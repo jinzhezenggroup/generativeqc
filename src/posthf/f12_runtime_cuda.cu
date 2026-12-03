@@ -77,15 +77,29 @@ DeviceBuffer<double> upload_span(std::span<const double> host, cudaStream_t stre
   return device;
 }
 
-std::vector<double> download_vector(const double* device_ptr, std::size_t count,
-                                    cudaStream_t stream) {
-  std::vector<double> host(count, 0.0);
-  if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), device_ptr, count * sizeof(double),
+class StreamSyncOnExit {
+ public:
+  explicit StreamSyncOnExit(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncOnExit() noexcept {
+    if (armed_) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamSyncOnExit(const StreamSyncOnExit&) = delete;
+  StreamSyncOnExit& operator=(const StreamSyncOnExit&) = delete;
+  void disarm() noexcept { armed_ = false; }
+
+ private:
+  cudaStream_t stream_;
+  bool armed_{true};
+};
+
+void enqueue_download(std::vector<double>& host, const double* device_ptr, cudaStream_t stream) {
+  if (!host.empty()) {
+    check_cuda(cudaMemcpyAsync(host.data(), device_ptr, host.size() * sizeof(double),
                                cudaMemcpyDeviceToHost, stream),
                "cudaMemcpyAsync D2H");
   }
-  return host;
 }
 
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* context) {
@@ -201,8 +215,20 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
              "cudaMemcpyAsync amplitudes D2D");
 
   CabsSinglesResult result;
-  auto energy_vec = download_vector(solve_out.energy, 1, stream);
-  result.amplitudes = download_vector(d_amplitudes.data(), occ_ext, stream);
+  std::vector<double> energy_vec(1, 0.0);
+  result.amplitudes.assign(occ_ext, 0.0);
+  result.residual.assign(occ_ext, 0.0);
+  if (compute_fock_vjp) {
+    result.bar_fock.assign(ri_sq, 0.0);
+    result.bar_fock_sym.assign(ri_sq, 0.0);
+  }
+  const double bar_energy = 1.0;
+
+  // Declare StreamSyncOnExit AFTER all host destinations so any exception
+  // synchronizes in-flight async D2H copies before host vectors are destroyed.
+  StreamSyncOnExit sync_guard(stream);
+  enqueue_download(energy_vec, solve_out.energy, stream);
+  enqueue_download(result.amplitudes, d_amplitudes.data(), stream);
   result.contraction_work = aot::cabs_singles_solve_contraction_work(n_occ, n_ext, kUnusedAux);
 
   aot::cabs_singles_eval_Inputs eval_in{};
@@ -211,11 +237,10 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   const auto eval_out =
       aot::run_cabs_singles_eval_cuda(n_occ, n_ext, kUnusedAux, eval_in, d_arena.data(),
                                       d_arena.size(), handle, stream, d_nonfinite.data());
-  result.residual = download_vector(eval_out.residual, occ_ext, stream);
+  enqueue_download(result.residual, eval_out.residual, stream);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
 
   if (compute_fock_vjp) {
-    const double bar_energy = 1.0;
     const auto d_bar_energy = upload_span(std::span<const double>(&bar_energy, 1), stream);
     aot::cabs_singles_fock_vjp_Inputs vjp_in{};
     vjp_in.amplitudes = d_amplitudes.data();
@@ -223,13 +248,14 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
     const auto vjp_out =
         aot::run_cabs_singles_fock_vjp_cuda(n_occ, n_ext, kUnusedAux, vjp_in, d_arena.data(),
                                             d_arena.size(), handle, stream, d_nonfinite.data());
-    result.bar_fock = download_vector(vjp_out.bar_fock, ri_sq, stream);
-    result.bar_fock_sym = download_vector(vjp_out.bar_fock_sym, ri_sq, stream);
+    enqueue_download(result.bar_fock, vjp_out.bar_fock, stream);
+    enqueue_download(result.bar_fock_sym, vjp_out.bar_fock_sym, stream);
     result.contraction_work +=
         aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
   }
 
   audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
+  sync_guard.disarm();
   result.energy = energy_vec[0];
   return result;
 }
@@ -270,11 +296,18 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(std::size_t n_aux, s
       n_aux, n_pairs, inputs, d_arena.data(), d_arena.size(), handle, stream, d_nonfinite.data());
 
   CoulombFitResponseResult result;
-  result.fit = download_vector(out.fit, aux_pairs, stream);
-  result.metric_bar = download_vector(out.metric_bar, aux_sq, stream);
-  result.three_center_bar = download_vector(out.three_center_bar, aux_pairs, stream);
-  result.contraction_work = aot::coulomb_fit_response_contraction_work(n_aux, n_pairs);
-  audit_device_nonfinite(d_nonfinite, stream, "evaluate_coulomb_fit_response_cuda");
+  result.fit.assign(aux_pairs, 0.0);
+  result.metric_bar.assign(aux_sq, 0.0);
+  result.three_center_bar.assign(aux_pairs, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(result.fit, out.fit, stream);
+    enqueue_download(result.metric_bar, out.metric_bar, stream);
+    enqueue_download(result.three_center_bar, out.three_center_bar, stream);
+    result.contraction_work = aot::coulomb_fit_response_contraction_work(n_aux, n_pairs);
+    audit_device_nonfinite(d_nonfinite, stream, "evaluate_coulomb_fit_response_cuda");
+    sync_guard.disarm();
+  }
   return result;
 }
 
@@ -322,9 +355,14 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size_t 
                                   d_arena.size(), handle, stream, d_nonfinite.data());
 
   CcsdF12VTileResult result;
-  result.v = download_vector(out.v, lr_size, stream);
-  result.contraction_work = aot::cc_f12_v_tile_contraction_work(n_obs, n_aux, n_left, n_right);
-  audit_device_nonfinite(d_nonfinite, stream, "evaluate_ccsd_f12_v_tile_cuda");
+  result.v.assign(lr_size, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(result.v, out.v, stream);
+    result.contraction_work = aot::cc_f12_v_tile_contraction_work(n_obs, n_aux, n_left, n_right);
+    audit_device_nonfinite(d_nonfinite, stream, "evaluate_ccsd_f12_v_tile_cuda");
+    sync_guard.disarm();
+  }
   return result;
 }
 
@@ -374,18 +412,28 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size
                                       d_arena.size(), handle, stream, d_nonfinite.data());
 
   CcsdF12VTileVjpResult result;
-  result.bar_fit_left = download_vector(out.bar_fit_left, fit_left_size, stream);
-  result.bar_geminal_coulomb = download_vector(out.bar_geminal_coulomb, lr_size, stream);
-  result.bar_geminal_obs = download_vector(out.bar_geminal_obs, obs_sq, stream);
-  result.bar_raw_coulomb_right = download_vector(out.bar_raw_coulomb_right, raw_right_size, stream);
-  result.contraction_work = aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
-  audit_device_nonfinite(d_nonfinite, stream, "pullback_ccsd_f12_v_tile_cuda");
+  result.bar_fit_left.assign(fit_left_size, 0.0);
+  result.bar_geminal_coulomb.assign(lr_size, 0.0);
+  result.bar_geminal_obs.assign(obs_sq, 0.0);
+  result.bar_raw_coulomb_right.assign(raw_right_size, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(result.bar_fit_left, out.bar_fit_left, stream);
+    enqueue_download(result.bar_geminal_coulomb, out.bar_geminal_coulomb, stream);
+    enqueue_download(result.bar_geminal_obs, out.bar_geminal_obs, stream);
+    enqueue_download(result.bar_raw_coulomb_right, out.bar_raw_coulomb_right, stream);
+    result.contraction_work =
+        aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
+    audit_device_nonfinite(d_nonfinite, stream, "pullback_ccsd_f12_v_tile_cuda");
+    sync_guard.disarm();
+  }
   return result;
 }
 
 TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const double> f12_increment,
                                 std::span<const double> triples, cublasHandle_t handle,
-                                cudaStream_t stream, std::span<const std::uint8_t> inactive) {
+                                cudaStream_t stream, std::span<const std::uint8_t> inactive,
+                                bool compute_cotangents) {
   require_handle(handle, "evaluate_tplus_cuda");
   const std::size_t n_channels = mp2.size();
   if (n_channels == 0) {
@@ -419,9 +467,11 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   }
 
   TPlusResult result;
-  result.mp2_cotangent.assign(n_channels, 0.0);
-  result.f12_cotangent.assign(n_channels, 0.0);
-  result.triples_cotangent.assign(n_channels, 0.0);
+  if (compute_cotangents) {
+    result.mp2_cotangent.assign(n_channels, 0.0);
+    result.f12_cotangent.assign(n_channels, 0.0);
+    result.triples_cotangent.assign(n_channels, 0.0);
+  }
   result.active_channels = active_indices.size();
   if (active_indices.empty()) {
     return result;
@@ -429,7 +479,6 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
 
   namespace aot = generativeqc::cc::tplus_cuda_aot;
   const std::size_t n_active = active_indices.size();
-  DeviceBuffer<double> d_arena(aot::tplus_arena_elements(n_active));
   DeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
@@ -437,6 +486,27 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   const auto d_f12 = upload_span(active_f12, stream);
   const auto d_triples = upload_span(active_triples, stream);
 
+  if (!compute_cotangents) {
+    DeviceBuffer<double> d_arena(aot::tplus_energy_arena_elements(n_active));
+    aot::tplus_energy_Inputs inputs{};
+    inputs.f12_increment = d_f12.data();
+    inputs.mp2 = d_mp2.data();
+    inputs.triples = d_triples.data();
+    const auto out = aot::run_tplus_energy_cuda(n_active, inputs, d_arena.data(), d_arena.size(),
+                                                handle, stream, d_nonfinite.data());
+    std::vector<double> energy_vec(1, 0.0);
+    {
+      StreamSyncOnExit sync_guard(stream);
+      enqueue_download(energy_vec, out.energy, stream);
+      audit_device_nonfinite(d_nonfinite, stream, "evaluate_tplus_cuda(energy)");
+      sync_guard.disarm();
+    }
+    result.energy = energy_vec[0];
+    result.contraction_work = aot::tplus_energy_contraction_work(n_active);
+    return result;
+  }
+
+  DeviceBuffer<double> d_arena(aot::tplus_arena_elements(n_active));
   aot::tplus_Inputs inputs{};
   inputs.f12_increment = d_f12.data();
   inputs.mp2 = d_mp2.data();
@@ -444,11 +514,20 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   const auto out = aot::run_tplus_cuda(n_active, inputs, d_arena.data(), d_arena.size(), handle,
                                        stream, d_nonfinite.data());
 
-  const auto energy_vec = download_vector(out.energy, 1, stream);
-  const auto mp2_cot = download_vector(out.mp2_cotangent, n_active, stream);
-  const auto f12_cot = download_vector(out.f12_cotangent, n_active, stream);
-  const auto tri_cot = download_vector(out.triples_cotangent, n_active, stream);
-  audit_device_nonfinite(d_nonfinite, stream, "evaluate_tplus_cuda");
+  // Pre-allocate all host destinations before enqueuing any async D2H copy.
+  std::vector<double> energy_vec(1, 0.0);
+  std::vector<double> mp2_cot(n_active, 0.0);
+  std::vector<double> f12_cot(n_active, 0.0);
+  std::vector<double> tri_cot(n_active, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(energy_vec, out.energy, stream);
+    enqueue_download(mp2_cot, out.mp2_cotangent, stream);
+    enqueue_download(f12_cot, out.f12_cotangent, stream);
+    enqueue_download(tri_cot, out.triples_cotangent, stream);
+    audit_device_nonfinite(d_nonfinite, stream, "evaluate_tplus_cuda");
+    sync_guard.disarm();
+  }
 
   result.energy = energy_vec[0];
   for (std::size_t k = 0; k < n_active; ++k) {
@@ -496,11 +575,17 @@ FocalCombineResult combine_focal_components_cuda(std::span<const double> weights
       aot::run_f12_focal_combine_cuda(n_components, n_coords, inputs, d_arena.data(),
                                       d_arena.size(), handle, stream, d_nonfinite.data());
 
-  const auto energy_vec = download_vector(out.total_energy, 1, stream);
+  std::vector<double> energy_vec(1, 0.0);
   FocalCombineResult result;
-  result.total_force = download_vector(out.total_force, n_coords, stream);
-  result.contraction_work = aot::f12_focal_combine_contraction_work(n_components, n_coords);
-  audit_device_nonfinite(d_nonfinite, stream, "combine_focal_components_cuda");
+  result.total_force.assign(n_coords, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(energy_vec, out.total_energy, stream);
+    enqueue_download(result.total_force, out.total_force, stream);
+    result.contraction_work = aot::f12_focal_combine_contraction_work(n_components, n_coords);
+    audit_device_nonfinite(d_nonfinite, stream, "combine_focal_components_cuda");
+    sync_guard.disarm();
+  }
   result.total_energy = energy_vec[0];
   return result;
 }

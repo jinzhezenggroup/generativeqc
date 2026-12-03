@@ -95,7 +95,12 @@ struct PreparedMolecularF12State {
     const core::System& df_aux_system, const MolecularDfMp2F12Options& options = {});
 
 #if GENERATIVEQC_HAS_CUDA
-/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on CUDA using build-time AOT kernels. */
+/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on CUDA using build-time AOT kernels.
+ *
+ * The borrowed `handle` must use `CUBLAS_POINTER_MODE_HOST` and must already be
+ * bound to `stream` so caller-owned custom cuBLAS workspaces are never cleared
+ * by `cublasSetStream`.
+ */
 [[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, cublasHandle_t handle, cudaStream_t stream = nullptr,

@@ -77,14 +77,29 @@ DeviceBuffer<double> upload_vec(const std::vector<double>& host, cudaStream_t st
   return dev;
 }
 
-std::vector<double> download_vec(const double* dev_ptr, std::size_t count, cudaStream_t stream) {
-  std::vector<double> host(count, 0.0);
-  if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev_ptr, count * sizeof(double), cudaMemcpyDeviceToHost,
-                               stream),
+class StreamSyncOnExit {
+ public:
+  explicit StreamSyncOnExit(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncOnExit() noexcept {
+    if (armed_) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamSyncOnExit(const StreamSyncOnExit&) = delete;
+  StreamSyncOnExit& operator=(const StreamSyncOnExit&) = delete;
+  void disarm() noexcept { armed_ = false; }
+
+ private:
+  cudaStream_t stream_;
+  bool armed_{true};
+};
+
+void enqueue_download(std::vector<double>& host, const double* dev_ptr, cudaStream_t stream) {
+  if (!host.empty()) {
+    check_cuda(cudaMemcpyAsync(host.data(), dev_ptr, host.size() * sizeof(double),
+                               cudaMemcpyDeviceToHost, stream),
                "cudaMemcpyAsync D2H");
   }
-  return host;
 }
 
 }  // namespace
@@ -132,8 +147,13 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   check_cuda(cudaMemcpyAsync(d_exchange_ri.data(), fock_out.exchange, n_ri * n_ri * sizeof(double),
                              cudaMemcpyDeviceToDevice, stream),
              "cudaMemcpyAsync exchange D2D");
-  const auto fock_ri_host = download_vec(d_fock_ri.data(), n_ri * n_ri, stream);
-  check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
+  std::vector<double> fock_ri_host(n_ri * n_ri, 0.0);
+  {
+    StreamSyncOnExit sync_guard(stream);
+    enqueue_download(fock_ri_host, d_fock_ri.data(), stream);
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
+    sync_guard.disarm();
+  }
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux);
 
@@ -166,6 +186,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   d_raw_f12_over_r_by_occ.reserve(n_occ);
   d_raw_comm_by_occ.reserve(n_occ);
   d_select.reserve(n_occ);
+  std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
   for (std::size_t i = 0; i < n_occ; ++i) {
     d_fit_by_occ.push_back(upload_vec(state.fit_by_occ[i], stream));
     d_raw_coul_by_occ.push_back(upload_vec(state.raw_coulomb_by_occ[i], stream));
@@ -173,9 +194,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     d_raw_f12_sq_by_occ.push_back(upload_vec(state.raw_f12_squared_by_occ[i], stream));
     d_raw_f12_over_r_by_occ.push_back(upload_vec(state.raw_f12_over_coulomb_by_occ[i], stream));
     d_raw_comm_by_occ.push_back(upload_vec(state.raw_double_commutator_by_occ[i], stream));
-    std::vector<double> sel(n_occ, 0.0);
-    sel[i] = 1.0;
-    d_select.push_back(upload_vec(sel, stream));
+    select_host[i][i] = 1.0;
+    d_select.push_back(upload_vec(select_host[i], stream));
   }
 
   namespace pair_aot = generativeqc::f12::mp2_pair_cuda_generated;
@@ -187,6 +207,11 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   double mp2_energy = 0.0;
   double f12_energy = 0.0;
   const std::size_t vir_sq = n_vir * n_vir;
+  // Pre-allocate host staging buffers once so no allocation can throw between
+  // enqueued async D2H copies and the stream synchronization barrier.
+  std::vector<double> pe_host(1, 0.0);
+  std::vector<double> g_host(vir_sq, 0.0);
+  std::vector<double> inv_gap_host(vir_sq, 0.0);
 
   for (std::size_t i = 0; i < n_occ; ++i) {
     pair_aot::mp2_f12_diag_Inputs din{};
@@ -207,12 +232,16 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     const auto dout =
         pair_aot::run_mp2_f12_diag_cuda(n_occ, n_vir, n_cabs, n_aux, din, d_pair_arena.data(),
                                         d_pair_arena.size(), handle, stream, d_nonfinite.data());
-    const auto pe = download_vec(dout.pair_energy, 1, stream);
-    const auto g_host = download_vec(dout.g, vir_sq, stream);
-    const auto inv_gap_host = download_vec(dout.inverse_gap, vir_sq, stream);
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize mp2_f12_diag");
+    {
+      StreamSyncOnExit sync_guard(stream);
+      enqueue_download(pe_host, dout.pair_energy, stream);
+      enqueue_download(g_host, dout.g, stream);
+      enqueue_download(inv_gap_host, dout.inverse_gap, stream);
+      check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize mp2_f12_diag");
+      sync_guard.disarm();
+    }
 
-    f12_energy += pe[0];
+    f12_energy += pe_host[0];
     total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
     for (std::size_t ab = 0; ab < vir_sq; ++ab) {
       mp2_energy -= g_host[ab] * g_host[ab] * inv_gap_host[ab];
@@ -243,18 +272,22 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
       const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(n_occ, n_vir, n_cabs, n_aux, oin,
                                                            d_pair_arena.data(), d_pair_arena.size(),
                                                            handle, stream, d_nonfinite.data());
-      const auto ope = download_vec(oout.pair_energy, 1, stream);
-      const auto og_host = download_vec(oout.g, vir_sq, stream);
-      const auto oinv_gap_host = download_vec(oout.inverse_gap, vir_sq, stream);
-      check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize mp2_f12_offdiag");
+      {
+        StreamSyncOnExit sync_guard(stream);
+        enqueue_download(pe_host, oout.pair_energy, stream);
+        enqueue_download(g_host, oout.g, stream);
+        enqueue_download(inv_gap_host, oout.inverse_gap, stream);
+        check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize mp2_f12_offdiag");
+        sync_guard.disarm();
+      }
 
-      f12_energy += ope[0];
+      f12_energy += pe_host[0];
       total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
-          const double gab = og_host[a * n_vir + b];
-          const double gba = og_host[b * n_vir + a];
-          const double d = oinv_gap_host[a * n_vir + b];
+          const double gab = g_host[a * n_vir + b];
+          const double gba = g_host[b * n_vir + a];
+          const double d = inv_gap_host[a * n_vir + b];
           mp2_energy -= 2.0 * (2.0 * gab - gba) * gab * d;
         }
       }

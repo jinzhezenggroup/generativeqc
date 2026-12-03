@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,6 +24,19 @@ void require(bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error("test_f12_molecular failure: " + message);
   }
+}
+
+void update_max_finite(double& worst, double value, const char* label) {
+  require(std::isfinite(value), std::string("non-finite value in ") + label);
+  worst = std::max(worst, std::abs(value));
+}
+
+void require_near(double actual, double reference, double tol, const std::string& label) {
+  require(std::isfinite(actual) && std::isfinite(reference), label + " contains non-finite value");
+  const double err = std::abs(actual - reference);
+  require(std::isfinite(err) && err < tol, label + " mismatch: actual=" + std::to_string(actual) +
+                                               " ref=" + std::to_string(reference) +
+                                               " err=" + std::to_string(err));
 }
 
 struct ShellBuilder {
@@ -203,12 +217,12 @@ void test_f12_df_integral_derivatives_fd() {
       for (std::size_t k = 0; k < m_sz; ++k) {
         const double sum =
             base.metric_derivative[axis * m_sz + k] + base.metric_derivative[(3 + axis) * m_sz + k];
-        worst_trans_err = std::max(worst_trans_err, std::abs(sum));
+        update_max_finite(worst_trans_err, sum, "metric translational invariance");
       }
       for (std::size_t k = 0; k < t_sz; ++k) {
         const double sum = base.three_center_derivative[axis * t_sz + k] +
                            base.three_center_derivative[(3 + axis) * t_sz + k];
-        worst_trans_err = std::max(worst_trans_err, std::abs(sum));
+        update_max_finite(worst_trans_err, sum, "three_center translational invariance");
       }
     }
 
@@ -232,12 +246,12 @@ void test_f12_df_integral_derivatives_fd() {
       for (std::size_t k = 0; k < m_sz; ++k) {
         const double fd = (plus.metric[k] - minus.metric[k]) / (2.0 * kStep);
         const double an = base.metric_derivative[coord * m_sz + k];
-        worst_fd_err = std::max(worst_fd_err, std::abs(an - fd));
+        update_max_finite(worst_fd_err, an - fd, "metric derivative FD");
       }
       for (std::size_t k = 0; k < t_sz; ++k) {
         const double fd = (plus.three_center[k] - minus.three_center[k]) / (2.0 * kStep);
         const double an = base.three_center_derivative[coord * t_sz + k];
-        worst_fd_err = std::max(worst_fd_err, std::abs(an - fd));
+        update_max_finite(worst_fd_err, an - fd, "three_center derivative FD");
       }
     }
   }
@@ -257,12 +271,26 @@ struct MoleculeRun {
   ShellBuilder cabs;
   ShellBuilder aux;
   double expected_hf_upper;
+  // Independent DF-MP2-F12/3C(FIX) reference energies (Hartree) computed with
+  // PySCF 2.14.0 (DF-RHF, CABS+, ordinary DF-MP2) and independent 1D
+  // Gauss-Hermite / Laplace Gauss-Legendre six-Gaussian Slater geminal
+  // integrals (beta = 1.0 bohr^-1, Psi4 1.11 f12_cgtg parameters).
+  double ref_hf_energy;
+  double ref_cabs_singles_energy;
+  double ref_mp2_ordinary_energy;
+  double ref_f12_correction_energy;
+  double ref_total_energy;
 };
 
 MoleculeRun make_h2() {
   MoleculeRun m;
   m.name = "H2";
   m.expected_hf_upper = -1.10;
+  m.ref_hf_energy = -1.128716699500937;
+  m.ref_cabs_singles_energy = -0.002482717383090;
+  m.ref_mp2_ordinary_energy = -0.026350087730477;
+  m.ref_f12_correction_energy = -0.007201384466312;
+  m.ref_total_energy = -1.164750889080815;
   const std::vector<generativeqc_atom> atoms{{1, 0.0, 0.0, -0.70}, {1, 0.0, 0.0, 0.70}};
   m.obs.atoms = atoms;
   m.cabs.atoms = atoms;
@@ -279,6 +307,11 @@ MoleculeRun make_lih() {
   MoleculeRun m;
   m.name = "LiH";
   m.expected_hf_upper = -7.90;
+  m.ref_hf_energy = -7.963653219003174;
+  m.ref_cabs_singles_energy = -0.007462799405829;
+  m.ref_mp2_ordinary_energy = -0.025040922713340;
+  m.ref_f12_correction_energy = -0.047395094921267;
+  m.ref_total_energy = -8.043552036043609;
   const std::vector<generativeqc_atom> atoms{{3, 0.0, 0.0, 0.0}, {1, 0.0, 0.0, 3.015}};
   m.obs.atoms = atoms;
   m.cabs.atoms = atoms;
@@ -357,6 +390,19 @@ void test_c_api_tplus_and_focal() {
               GENERATIVEQC_STATUS_INVALID_ARGUMENT,
           "tplus active zero rejection");
 
+  // Energy-only request (all cotangent pointers NULL) must succeed even when
+  // unrequested cotangents (e.g. triples / mp2^2) overflow FP64.
+  const double tiny_mp2[1] = {1e-310};
+  const double tiny_f12[1] = {1e-310};
+  const double unit_tri[1] = {0.1};
+  generativeqc_f12_tplus_result_v1 energy_only{};
+  energy_only.struct_size = sizeof(energy_only);
+  energy_only.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_f12_tplus_v1(1, tiny_mp2, tiny_f12, unit_tri, nullptr, &energy_only) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "tplus energy-only extreme exponent request should succeed");
+  require_near(energy_only.energy, 0.2, 1e-14, "tplus energy-only extreme exponent energy");
+
   const double weights[3] = {1.0, 0.75, -0.75};
   const double energies[3] = {-76.35, -76.28, -76.31};
   const double forces[9] = {0.1, -0.2, 0.3, 0.4, -0.5, 0.6, -0.2, 0.1, -0.4};
@@ -367,8 +413,68 @@ void test_c_api_tplus_and_focal() {
           "generativeqc_f12_focal_combine_v1");
   require(std::abs(tot_e - (-76.35 + 0.75 * (-76.28 + 76.31))) < 1e-12, "focal C API energy");
   require(std::abs(tot_f[0] - (0.1 + 0.75 * (0.4 + 0.2))) < 1e-13, "focal C API force[0]");
+  const std::size_t overflow_coords = (std::numeric_limits<std::size_t>::max() / 2) + 1;
+  require(generativeqc_f12_focal_combine_v1(2, overflow_coords, weights, energies, forces, &tot_e,
+                                            tot_f) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "focal C API overflow rejection");
   std::cout
       << "[PASS] Public C API generativeqc_f12_tplus_v1 & generativeqc_f12_focal_combine_v1\n";
+}
+
+void test_c_api_f12_contract_errors() {
+  generativeqc_context_descriptor cdesc{};
+  cdesc.struct_size = sizeof(cdesc);
+  cdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  cdesc.device_id = 0;
+  cdesc.backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  generativeqc_context* ctx = nullptr;
+  require(
+      generativeqc_context_create(&cdesc, &ctx) == GENERATIVEQC_STATUS_SUCCESS && ctx != nullptr,
+      "generativeqc_context_create for contract checks");
+
+  const auto h2 = make_h2();
+  generativeqc_system* obs_sys = h2.obs.create(ctx);
+  generativeqc_system* cabs_sys = h2.cabs.create(ctx);
+  generativeqc_system* aux_sys = h2.aux.create(ctx);
+
+  // Open-shell system must return NOT_IMPLEMENTED per include/generativeqc/f12.h.
+  auto open_shell_obs = h2.obs;
+  open_shell_obs.charge = 1;
+  open_shell_obs.multiplicity = 2;
+  generativeqc_system* open_obs_sys = open_shell_obs.create(ctx);
+
+  generativeqc_df_mp2_f12_descriptor_v1 fdesc{};
+  fdesc.struct_size = sizeof(fdesc);
+  fdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  fdesc.orbital_system = open_obs_sys;
+  fdesc.cabs_system = cabs_sys;
+  fdesc.auxiliary_system = aux_sys;
+  fdesc.slater_beta = 1.0;
+
+  generativeqc_df_mp2_f12_result_v1 res{};
+  res.struct_size = sizeof(res);
+  res.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(
+      generativeqc_df_mp2_f12_energy_v1(ctx, &fdesc, &res) == GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+      "open-shell DF-MP2-F12 must return NOT_IMPLEMENTED");
+
+  // Non-finite or negative cabs_eigenvalue_threshold must return INVALID_ARGUMENT.
+  fdesc.orbital_system = obs_sys;
+  fdesc.cabs_eigenvalue_threshold = std::numeric_limits<double>::quiet_NaN();
+  require(
+      generativeqc_df_mp2_f12_energy_v1(ctx, &fdesc, &res) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+      "NaN cabs_eigenvalue_threshold must return INVALID_ARGUMENT");
+  fdesc.cabs_eigenvalue_threshold = -1.0e-6;
+  require(
+      generativeqc_df_mp2_f12_energy_v1(ctx, &fdesc, &res) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+      "negative cabs_eigenvalue_threshold must return INVALID_ARGUMENT");
+
+  generativeqc_system_destroy(open_obs_sys);
+  generativeqc_system_destroy(aux_sys);
+  generativeqc_system_destroy(cabs_sys);
+  generativeqc_system_destroy(obs_sys);
+  generativeqc_context_destroy(ctx);
+  std::cout << "[PASS] Public C API DF-MP2-F12 contract error statuses\n";
 }
 
 }  // namespace
@@ -377,22 +483,33 @@ int main() {
   try {
     test_f12_df_integral_derivatives_fd();
     test_c_api_tplus_and_focal();
+    test_c_api_f12_contract_errors();
 
     const std::vector<MoleculeRun> molecules{make_h2(), make_lih()};
     std::vector<generativeqc_df_mp2_f12_result_v1> cpu_results;
+    constexpr double kRefEnergyTol = 1.0e-9;
 
     for (const auto& mol : molecules) {
       const auto r = run_c_api_molecule(mol, GENERATIVEQC_BACKEND_CPU_REFERENCE);
       require(r.executed_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE, "CPU backend tag");
+      require(std::isfinite(r.cabs_max_residual) && r.cabs_max_residual < 1e-13,
+              mol.name + " CABS residual too large");
       require(r.hf_energy < mol.expected_hf_upper,
               mol.name + " HF energy unexpectedly high: " + std::to_string(r.hf_energy));
       require(r.cabs_singles_energy < 0.0, mol.name + " CABS singles should lower energy");
-      require(r.cabs_max_residual < 1e-13, mol.name + " CABS residual too large");
       require(r.mp2_ordinary_energy < 0.0, mol.name + " ordinary MP2 should be negative");
       require(r.f12_correction_energy < 0.0,
               mol.name + " F12 3C(FIX) increment should be negative");
       require(r.total_energy < r.hf_energy + r.mp2_ordinary_energy,
               mol.name + " total F12 energy should beat ordinary MP2");
+      require_near(r.hf_energy, mol.ref_hf_energy, kRefEnergyTol, mol.name + " E_HF");
+      require_near(r.cabs_singles_energy, mol.ref_cabs_singles_energy, kRefEnergyTol,
+                   mol.name + " E_CABS");
+      require_near(r.mp2_ordinary_energy, mol.ref_mp2_ordinary_energy, kRefEnergyTol,
+                   mol.name + " E_MP2");
+      require_near(r.f12_correction_energy, mol.ref_f12_correction_energy, kRefEnergyTol,
+                   mol.name + " E_F12");
+      require_near(r.total_energy, mol.ref_total_energy, kRefEnergyTol, mol.name + " E_tot");
       require(r.contraction_work > 0, mol.name + " contraction_work must be positive");
       std::cout << "[PASS] CPU C-API DF-MP2-F12/3C(FIX) " << mol.name << " (occ=" << r.n_occ
                 << ", vir=" << r.n_vir << ", cabs=" << r.n_cabs << ", aux=" << r.n_aux
@@ -413,14 +530,15 @@ int main() {
         const auto& cpu = cpu_results[idx];
         const auto gpu = run_c_api_molecule(mol, GENERATIVEQC_BACKEND_CUDA);
         require(gpu.executed_backend == GENERATIVEQC_BACKEND_CUDA, "CUDA backend tag");
-        worst_diff = std::max(worst_diff, std::abs(cpu.hf_energy - gpu.hf_energy));
-        worst_diff =
-            std::max(worst_diff, std::abs(cpu.cabs_singles_energy - gpu.cabs_singles_energy));
-        worst_diff =
-            std::max(worst_diff, std::abs(cpu.mp2_ordinary_energy - gpu.mp2_ordinary_energy));
-        worst_diff =
-            std::max(worst_diff, std::abs(cpu.f12_correction_energy - gpu.f12_correction_energy));
-        worst_diff = std::max(worst_diff, std::abs(cpu.total_energy - gpu.total_energy));
+        update_max_finite(worst_diff, cpu.hf_energy - gpu.hf_energy, "CUDA parity hf_energy");
+        update_max_finite(worst_diff, cpu.cabs_singles_energy - gpu.cabs_singles_energy,
+                          "CUDA parity cabs_singles_energy");
+        update_max_finite(worst_diff, cpu.mp2_ordinary_energy - gpu.mp2_ordinary_energy,
+                          "CUDA parity mp2_ordinary_energy");
+        update_max_finite(worst_diff, cpu.f12_correction_energy - gpu.f12_correction_energy,
+                          "CUDA parity f12_correction_energy");
+        update_max_finite(worst_diff, cpu.total_energy - gpu.total_energy,
+                          "CUDA parity total_energy");
       }
       require(worst_diff < 1e-12, "CUDA vs CPU molecular DF-MP2-F12 parity exceeded 1e-12: " +
                                       std::to_string(worst_diff));

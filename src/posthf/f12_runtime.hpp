@@ -104,18 +104,22 @@ struct FocalCombineResult {
     std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
     const tensor::CpuLinalgPlan& plan = {});
 
-/** Evaluate the scaled bilinear (T+) correction and cotangents on CPU.
+/** Evaluate the scaled bilinear (T+) correction and optional cotangents on CPU.
  *
  * `inactive` is optional; when non-empty it must match `mp2.size()` and any
  * non-zero entry marks a structurally inactive spin channel whose energy and
  * cotangents are strictly zero even when `mp2[c] == 0.0`. Active channels with
  * `mp2[c] == 0.0` are rejected as singular without introducing fixed thresholds,
  * preserving full floating-point scale invariance across extreme exponents.
+ * When `compute_cotangents` is false, the energy-only AOT kernel is used so
+ * extreme-scale energy requests are not rejected due to unrepresentable
+ * cotangent intermediates (and cotangent vectors remain empty).
  */
 [[nodiscard]] TPlusResult evaluate_tplus_cpu(std::span<const double> mp2,
                                              std::span<const double> f12_increment,
                                              std::span<const double> triples,
-                                             std::span<const std::uint8_t> inactive = {});
+                                             std::span<const std::uint8_t> inactive = {},
+                                             bool compute_cotangents = true);
 
 /** Combine focal-point component energies and forces linearly on CPU. */
 [[nodiscard]] FocalCombineResult combine_focal_components_cpu(
@@ -126,6 +130,10 @@ struct FocalCombineResult {
 #if GENERATIVEQC_HAS_CUDA
 
 /** Solve restricted CABS singles on CUDA using a caller-owned cuBLAS handle.
+ *
+ * The borrowed `handle` must use `CUBLAS_POINTER_MODE_HOST` and must already be
+ * bound to `stream` so caller-owned custom cuBLAS workspaces are never cleared
+ * by `cublasSetStream`.
  *
  * Small `F_oo`/`F_ee` block eigendecompositions run on host using `eigen_plan`,
  * while all contractions, residual evaluations, and reverse-mode Fock VJP
@@ -157,12 +165,13 @@ struct FocalCombineResult {
     std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
     cublasHandle_t handle, cudaStream_t stream = nullptr);
 
-/** Evaluate the scaled bilinear (T+) correction and cotangents on CUDA. */
+/** Evaluate the scaled bilinear (T+) correction and optional cotangents on CUDA. */
 [[nodiscard]] TPlusResult evaluate_tplus_cuda(std::span<const double> mp2,
                                               std::span<const double> f12_increment,
                                               std::span<const double> triples,
                                               cublasHandle_t handle, cudaStream_t stream = nullptr,
-                                              std::span<const std::uint8_t> inactive = {});
+                                              std::span<const std::uint8_t> inactive = {},
+                                              bool compute_cotangents = true);
 
 /** Combine focal-point component energies and forces linearly on CUDA. */
 [[nodiscard]] FocalCombineResult combine_focal_components_cuda(

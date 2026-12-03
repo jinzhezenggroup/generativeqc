@@ -42,8 +42,7 @@
         "cublasDgemm": 1,
         "cublasDgemmStridedBatched": 1,
         "cublasGetPointerMode": 1,
-        "cublasGetStream": 1,
-        "cublasSetStream": 2
+        "cublasGetStream": 1
       }
     },
     "src/runtime/nvidia_host_api/generativeqc_nvidia_host_api.h": {

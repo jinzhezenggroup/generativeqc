@@ -22,11 +22,18 @@ void require(bool condition, const std::string& message) {
   }
 }
 
+double finite_abs_diff(double a, double b, const char* label) {
+  require(std::isfinite(a) && std::isfinite(b), std::string("non-finite operand in ") + label);
+  const double diff = std::abs(a - b);
+  require(std::isfinite(diff), std::string("non-finite difference in ") + label);
+  return diff;
+}
+
 double max_abs_diff(const std::vector<double>& a, const std::vector<double>& b) {
   require(a.size() == b.size(), "vector size mismatch in max_abs_diff");
   double max_err = 0.0;
   for (std::size_t i = 0; i < a.size(); ++i) {
-    max_err = std::max(max_err, std::abs(a[i] - b[i]));
+    max_err = std::max(max_err, finite_abs_diff(a[i], b[i], "max_abs_diff"));
   }
   return max_err;
 }
@@ -83,6 +90,7 @@ void test_cabs_singles_cpu(const std::vector<double>& fock, std::size_t n_occ, s
 
   double max_residual = 0.0;
   for (double r : res.residual) {
+    require(std::isfinite(r), "CABS singles residual contains non-finite entry");
     max_residual = std::max(max_residual, std::abs(r));
   }
   require(max_residual < 1e-13, "CABS singles residual too large: " + std::to_string(max_residual));
@@ -286,6 +294,18 @@ void test_tplus_cpu() {
   require_throws_invalid_argument(
       [&]() { (void)generativeqc::f12::evaluate_tplus_cpu(zero_mp2, f12, tri); },
       "active zero MP2 channel");
+
+  // Energy-only evaluation must succeed even when unrequested cotangents overflow double.
+  const std::vector<double> tiny_mp2{1e-310};
+  const std::vector<double> tiny_f12{1e-310};
+  const std::vector<double> unit_tri{0.1};
+  const auto energy_only =
+      generativeqc::f12::evaluate_tplus_cpu(tiny_mp2, tiny_f12, unit_tri, {}, false);
+  require(std::isfinite(energy_only.energy) && std::abs(energy_only.energy - 0.2) < 1e-14,
+          "(T+) energy-only extreme exponent evaluation failed");
+  require(energy_only.mp2_cotangent.empty() && energy_only.f12_cotangent.empty() &&
+              energy_only.triples_cotangent.empty(),
+          "(T+) energy-only mode should leave cotangents empty");
 }
 
 void test_focal_combine_cpu(const std::vector<double>& weights, const std::vector<double>& energies,
@@ -354,13 +374,15 @@ int main() {
       cudaStream_t stream = nullptr;
       require(cublasCreate(&handle) == CUBLAS_STATUS_SUCCESS, "cublasCreate");
       require(cudaStreamCreate(&stream) == cudaSuccess, "cudaStreamCreate");
+      require(cublasSetStream(handle, stream) == CUBLAS_STATUS_SUCCESS, "cublasSetStream");
 
       double worst_parity = 0.0;
       try {
         const auto cpu_cabs = generativeqc::f12::solve_cabs_singles_cpu(kOcc, kRi, fock, true);
         const auto gpu_cabs =
             generativeqc::f12::solve_cabs_singles_cuda(kOcc, kRi, fock, handle, stream, true);
-        worst_parity = std::max(worst_parity, std::abs(cpu_cabs.energy - gpu_cabs.energy));
+        worst_parity = std::max(worst_parity,
+                                finite_abs_diff(cpu_cabs.energy, gpu_cabs.energy, "cabs.energy"));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_cabs.amplitudes, gpu_cabs.amplitudes));
         worst_parity = std::max(worst_parity, max_abs_diff(cpu_cabs.residual, gpu_cabs.residual));
@@ -404,7 +426,8 @@ int main() {
         const auto cpu_tp = generativeqc::f12::evaluate_tplus_cpu(t_mp2, t_f12, t_tri, t_inactive);
         const auto gpu_tp =
             generativeqc::f12::evaluate_tplus_cuda(t_mp2, t_f12, t_tri, handle, stream, t_inactive);
-        worst_parity = std::max(worst_parity, std::abs(cpu_tp.energy - gpu_tp.energy));
+        worst_parity =
+            std::max(worst_parity, finite_abs_diff(cpu_tp.energy, gpu_tp.energy, "tplus.energy"));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_tp.mp2_cotangent, gpu_tp.mp2_cotangent));
         worst_parity =
@@ -419,14 +442,17 @@ int main() {
           const std::vector<double> s_tri{-0.1, -0.2};
           const auto gpu_scaled =
               generativeqc::f12::evaluate_tplus_cuda(s_mp2, s_f12, s_tri, handle, stream);
-          worst_parity = std::max(worst_parity, std::abs(gpu_scaled.energy - (-0.375)));
+          worst_parity = std::max(
+              worst_parity, finite_abs_diff(gpu_scaled.energy, -0.375, "tplus_scaled.energy"));
         }
 
         const auto cpu_fc =
             generativeqc::f12::combine_focal_components_cpu(weights, energies, forces, kCoords);
         const auto gpu_fc = generativeqc::f12::combine_focal_components_cuda(
             weights, energies, forces, kCoords, handle, stream);
-        worst_parity = std::max(worst_parity, std::abs(cpu_fc.total_energy - gpu_fc.total_energy));
+        worst_parity = std::max(
+            worst_parity,
+            finite_abs_diff(cpu_fc.total_energy, gpu_fc.total_energy, "focal.total_energy"));
         worst_parity = std::max(worst_parity, max_abs_diff(cpu_fc.total_force, gpu_fc.total_force));
       } catch (...) {
         cudaStreamDestroy(stream);

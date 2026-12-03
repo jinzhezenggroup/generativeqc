@@ -320,7 +320,7 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cpu(std::size_t n_obs, std::size_
 
 TPlusResult evaluate_tplus_cpu(std::span<const double> mp2, std::span<const double> f12_increment,
                                std::span<const double> triples,
-                               std::span<const std::uint8_t> inactive) {
+                               std::span<const std::uint8_t> inactive, bool compute_cotangents) {
   const std::size_t n_channels = mp2.size();
   if (n_channels == 0) {
     throw std::invalid_argument("evaluate_tplus_cpu requires at least one channel");
@@ -354,9 +354,11 @@ TPlusResult evaluate_tplus_cpu(std::span<const double> mp2, std::span<const doub
   }
 
   TPlusResult result;
-  result.mp2_cotangent.assign(n_channels, 0.0);
-  result.f12_cotangent.assign(n_channels, 0.0);
-  result.triples_cotangent.assign(n_channels, 0.0);
+  if (compute_cotangents) {
+    result.mp2_cotangent.assign(n_channels, 0.0);
+    result.f12_cotangent.assign(n_channels, 0.0);
+    result.triples_cotangent.assign(n_channels, 0.0);
+  }
   result.active_channels = active_indices.size();
   if (active_indices.empty()) {
     return result;
@@ -364,6 +366,20 @@ TPlusResult evaluate_tplus_cpu(std::span<const double> mp2, std::span<const doub
 
   namespace aot = generativeqc::cc::tplus_aot;
   const std::size_t n_active = active_indices.size();
+  if (!compute_cotangents) {
+    std::vector<double> arena(aot::tplus_energy_arena_elements(n_active), 0.0);
+    aot::tplus_energy_Inputs inputs{};
+    inputs.f12_increment = active_f12.data();
+    inputs.mp2 = active_mp2.data();
+    inputs.triples = active_triples.data();
+    const auto out =
+        aot::run_tplus_energy_cpu(n_active, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
+    require_finite_outputs(out.energy, 1, "tplus_energy.energy");
+    result.energy = out.energy[0];
+    result.contraction_work = aot::tplus_energy_contraction_work(n_active);
+    return result;
+  }
+
   std::vector<double> arena(aot::tplus_arena_elements(n_active), 0.0);
   aot::tplus_Inputs inputs{};
   inputs.f12_increment = active_f12.data();

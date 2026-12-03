@@ -106,8 +106,18 @@ def _tplus_shape_spec() -> RuntimeShapeSpec:
 
 
 def _tplus_aot_functions() -> tuple[RuntimeAotFunction, ...]:
-    program = prepare_runtime_program(build_tplus_program(_REP_ACTIVE))
-    return (RuntimeAotFunction("tplus", program),)
+    full = build_tplus_program(_REP_ACTIVE)
+    # Emit an energy-only entry point alongside the full energy+cotangent kernel
+    # so callers requesting only energy (e.g. C API with NULL cotangent pointers)
+    # do not overflow on unrequested 1/mp2^2 cotangent intermediates.
+    energy_only = Program(
+        {"energy": full.outputs["energy"]},
+        provenance=full.provenance,
+    )
+    return (
+        RuntimeAotFunction("tplus", prepare_runtime_program(full)),
+        RuntimeAotFunction("tplus_energy", prepare_runtime_program(energy_only)),
+    )
 
 
 def emit_tplus_aot_cpu(*, namespace: str = "generativeqc::cc::tplus_aot") -> str:

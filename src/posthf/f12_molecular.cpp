@@ -11,6 +11,7 @@
 
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_mp2_molecular_pair_cpu.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
@@ -133,10 +134,12 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
                                     const core::System& df_aux_system,
                                     const MolecularDfMp2F12Options& options) {
   if (obs_system.multiplicity != 1) {
-    throw std::invalid_argument("DF-MP2-F12 currently requires closed-shell multiplicity=1");
+    throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                              "DF-MP2-F12 currently requires closed-shell multiplicity=1");
   }
   if (!obs_system.ecp_terms.empty()) {
-    throw std::invalid_argument("DF-MP2-F12 does not yet admit ECP terms");
+    throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                              "DF-MP2-F12 does not yet admit ECP terms");
   }
   int ionic_sum = 0;
   for (const auto& atom : obs_system.atoms) {
@@ -406,6 +409,14 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
   if (!std::isfinite(options.slater_beta) || options.slater_beta <= 0.0) {
     throw std::invalid_argument("slater_beta must be finite and positive");
   }
+  if (!std::isfinite(options.metric_relative_threshold) ||
+      options.metric_relative_threshold < 0.0) {
+    throw std::invalid_argument("metric_relative_threshold must be finite and non-negative");
+  }
+  if (!std::isfinite(options.cabs_eigenvalue_threshold) ||
+      options.cabs_eigenvalue_threshold < 0.0) {
+    throw std::invalid_argument("cabs_eigenvalue_threshold must be finite and non-negative");
+  }
 
   // 1. Run closed-shell DF-RHF on OBS + DF auxiliary basis.
   const DfRhfResult rhf = run_closed_shell_df_rhf(obs_system, df_aux_system, options);
@@ -573,16 +584,6 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
     throw std::invalid_argument("failed to construct six-Gaussian Slater geminal fit");
   }
 
-  const auto df_f12 = integrals::build_f12_density_fitting_integrals(
-      ri_system, df_aux_system, integrals::GeminalProduct::factor, slater, slater, false);
-  const auto df_f12_sq = integrals::build_f12_density_fitting_integrals(
-      ri_system, df_aux_system, integrals::GeminalProduct::product, slater, slater, false);
-  const auto df_f12_over_r = integrals::build_f12_density_fitting_integrals(
-      ri_system, df_aux_system, integrals::GeminalProduct::factor_over_distance, slater, slater,
-      false);
-  const auto df_comm = integrals::build_f12_density_fitting_integrals(
-      ri_system, df_aux_system, integrals::GeminalProduct::gradient_product, slater, slater, false);
-
   PreparedMolecularF12State state;
   state.hf_energy = rhf.total_energy;
   state.n_occ = n_occ;
@@ -596,18 +597,26 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
   state.fit_occ = std::move(fit_occ);
   state.fit_by_occ = std::move(fit_by_occ);
   state.raw_coulomb_by_occ = std::move(raw_coulomb_by_occ);
-  state.raw_f12_by_occ = transform_occ_ri_three_center(
-      df_f12.three_center, n_ri_ao, n_aux, c_occ_ri, c_ri, n_occ, n_ri, options.linalg_plan);
-  state.raw_f12_squared_by_occ = transform_occ_ri_three_center(
-      df_f12_sq.three_center, n_ri_ao, n_aux, c_occ_ri, c_ri, n_occ, n_ri, options.linalg_plan);
-  state.raw_f12_over_coulomb_by_occ = transform_occ_ri_three_center(
-      df_f12_over_r.three_center, n_ri_ao, n_aux, c_occ_ri, c_ri, n_occ, n_ri, options.linalg_plan);
-  state.raw_double_commutator_by_occ = transform_occ_ri_three_center(
-      df_comm.three_center, n_ri_ao, n_aux, c_occ_ri, c_ri, n_occ, n_ri, options.linalg_plan);
-  state.metric_f12 = std::move(df_f12.metric);
-  state.metric_f12_squared = std::move(df_f12_sq.metric);
-  state.metric_f12_over_coulomb = std::move(df_f12_over_r.metric);
-  state.metric_double_commutator = std::move(df_comm.metric);
+
+  // Build and MO-transform each geminal operator in its own scope so dense AO
+  // three-center tensors are released before allocating the next operator.
+  auto build_and_transform_geminal = [&](integrals::GeminalProduct op,
+                                         std::vector<std::vector<double>>& raw_by_occ_out,
+                                         std::vector<double>& metric_out) {
+    auto df_op = integrals::build_f12_density_fitting_integrals(ri_system, df_aux_system, op,
+                                                                slater, slater, false);
+    raw_by_occ_out = transform_occ_ri_three_center(df_op.three_center, n_ri_ao, n_aux, c_occ_ri,
+                                                   c_ri, n_occ, n_ri, options.linalg_plan);
+    metric_out = std::move(df_op.metric);
+  };
+  build_and_transform_geminal(integrals::GeminalProduct::factor, state.raw_f12_by_occ,
+                              state.metric_f12);
+  build_and_transform_geminal(integrals::GeminalProduct::product, state.raw_f12_squared_by_occ,
+                              state.metric_f12_squared);
+  build_and_transform_geminal(integrals::GeminalProduct::factor_over_distance,
+                              state.raw_f12_over_coulomb_by_occ, state.metric_f12_over_coulomb);
+  build_and_transform_geminal(integrals::GeminalProduct::gradient_product,
+                              state.raw_double_commutator_by_occ, state.metric_double_commutator);
   return state;
 }
 

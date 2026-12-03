@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <span>
 
@@ -110,10 +111,13 @@ generativeqc_status generativeqc_f12_tplus_v1(size_t channel_count, const double
     const std::span<const std::uint8_t> inactive_span =
         inactive != nullptr ? std::span<const std::uint8_t>(inactive, channel_count)
                             : std::span<const std::uint8_t>{};
+    const bool need_cotangents = output->mp2_cotangent != nullptr ||
+                                 output->f12_cotangent != nullptr ||
+                                 output->triples_cotangent != nullptr;
     const auto res = generativeqc::f12::evaluate_tplus_cpu(
         std::span<const double>(mp2, channel_count),
         std::span<const double>(f12_increment, channel_count),
-        std::span<const double>(triples, channel_count), inactive_span);
+        std::span<const double>(triples, channel_count), inactive_span, need_cotangents);
     output->energy = res.energy;
     output->active_channels = static_cast<uint64_t>(res.active_channels);
     output->contraction_work = static_cast<uint64_t>(res.contraction_work);
@@ -140,6 +144,9 @@ generativeqc_status generativeqc_f12_focal_combine_v1(size_t component_count, si
   if (component_count == 0 || coord_count == 0 || weights == nullptr ||
       component_energies == nullptr || component_forces == nullptr || total_energy == nullptr ||
       total_force == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (coord_count > std::numeric_limits<std::size_t>::max() / component_count) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   try {
