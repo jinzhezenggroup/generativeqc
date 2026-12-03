@@ -334,6 +334,71 @@ The paired cohorts contain 1,200 returned attempts per arm and level before the 
 
 Sources [L3 paired timings](window-check-bb066df/g4p-rounds/l3/window-check.json), [L5 paired timings](window-check-bb066df/g4p-rounds/l5/window-check.json), [round-1 stall identification](RESULTS.md#stall-at-14281434-utc-level-5-generativeqc-direct).
 
+## Post-hoc window exclusion and GPU4PySCF attribution
+
+The headline estimates use all 1,200 configurations per level. The paired-round GPU4PySCF control showed the following in-window over out-of-window median timing ratios [95% CI]. L5 uses the control with the historical stall ID excluded.
+
+| Level | GPU4PySCF arm | GPU activity | Build | Shared-disk I/O |
+| --- | --- | --- | --- | --- |
+| L3 | DF | 1.0151 [1.0079, 1.0243] | 1.0211 [1.0128, 1.0284] | 1.0075 [1.0036, 1.0106] |
+| L3 | Direct | 1.0504 [1.0019, 1.0859] | 1.0250 [1.0022, 1.0576] | — |
+| L5 | DF | 0.9921 [0.9830, 0.9994] | 1.0044 [0.9945, 1.0110] | 0.9950 [0.9918, 0.9993] |
+| L5 | Direct | 1.0048 [0.9876, 1.0289] | 0.9979 [0.9786, 1.0168] | — |
+
+Paired exclusion removes a configuration from all four arms when any arm's production attempt overlaps the selected window set. A fully removed stream drops out of its atom-count bin. Attribution retains all configurations and divides overlapping GPU4PySCF seconds by the corresponding reference contrast. The union contrast pools membership across the diagnostic and build windows and counts each call once. Both analyses preserve startup overhead on retained streams and use the frozen estimator, published bin weights and paired bootstrap seed. Attribution CIs treat the contrast factors as fixed.
+
+The stream counts below follow the original atom-count bins: 4–9, 10–11, 12–13, 14–15, 16–17, and 18–23 atoms. A zero-count bin makes the exclusion ratio unavailable. A missing reference factor indicates an arm with zero overlapping production attempts. Attribution retains the full baseline stream counts.
+
+| Level | Window set | Dropped IDs | Streams remaining by bin | Empty bins | DF reference factor | Direct reference factor |
+| --- | --- | --- | --- | --- | --- | --- |
+| L3 | GPU activity | 235 | 4, 9, 13, 15, 6, 4 | — | 1.015085 | 1.050396 |
+| L3 | Build | 500 | 5, 9, 13, 6, 0, 2 | 5 | 1.021145 | 1.024981 |
+| L3 | Shared-disk I/O | 20 | 5, 9, 13, 15, 10, 7 | — | 1.007461 | — |
+| L3 | GPU activity ∪ build | 560 | 4, 9, 13, 6, 0, 1 | 5 | 1.021862 | 1.029132 |
+| L5 | GPU activity | 389 | 4, 9, 13, 12, 5, 0 | 6 | 0.992065 | 1.004839 |
+| L5 | Build | 420 | 5, 9, 13, 1, 4, 7 | — | 1.004437 | 0.997916 |
+| L5 | Shared-disk I/O | 20 | 5, 9, 13, 14, 11, 7 | — | 0.995017 | — |
+| L5 | GPU activity ∪ build | 660 | 4, 9, 13, 1, 1, 0 | 6 | 0.995275 | 0.991618 |
+
+Ratios are GenerativeQC/GPU4PySCF for throughput and GPU4PySCF/GenerativeQC for dataset GPU-hours. GPU-hours here are the frozen `dataset_estimate` with its measure-stream startup term. Changes are relative to the all-configuration point estimate.
+
+| Level | Window set | Ratio | All configs [95% CI] | Exclusion [95% CI] | Change | Attribution [95% CI] | Change |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| L3 | GPU activity | DF throughput | 1.6819 [1.6551, 1.7090] | 1.6752 [1.6462, 1.7031] | -0.397% | 1.6790 [1.6523, 1.7059] | -0.172% |
+| L3 | GPU activity | Direct throughput | 3.3327 [3.2390, 3.4324] | 3.2835 [3.1893, 3.3845] | -1.478% | 3.3141 [3.2239, 3.4104] | -0.560% |
+| L3 | GPU activity | DF dataset GPU-h | 1.6933 [1.6664, 1.7206] | 1.6865 [1.6574, 1.7145] | -0.401% | 1.6904 [1.6636, 1.7175] | -0.170% |
+| L3 | GPU activity | Direct dataset GPU-h | 3.3347 [3.2412, 3.4342] | 3.2855 [3.1915, 3.3864] | -1.474% | 3.3161 [3.2261, 3.4122] | -0.558% |
+| L3 | Build | DF throughput | 1.6819 [1.6551, 1.7090] | — | — | 1.6666 [1.6404, 1.6930] | -0.909% |
+| L3 | Build | Direct throughput | 3.3327 [3.2390, 3.4324] | — | — | 3.3015 [3.2095, 3.4001] | -0.936% |
+| L3 | Build | DF dataset GPU-h | 1.6933 [1.6664, 1.7206] | — | — | 1.6781 [1.6518, 1.7047] | -0.898% |
+| L3 | Build | Direct dataset GPU-h | 3.3347 [3.2412, 3.4342] | — | — | 3.3036 [3.2117, 3.4021] | -0.932% |
+| L3 | Shared-disk I/O | DF throughput | 1.6819 [1.6551, 1.7090] | 1.6825 [1.6553, 1.7094] | +0.036% | 1.6817 [1.6549, 1.7089] | -0.011% |
+| L3 | Shared-disk I/O | Direct throughput | 3.3327 [3.2390, 3.4324] | 3.3404 [3.2434, 3.4390] | +0.230% | 3.3327 [3.2390, 3.4324] | +0.000% |
+| L3 | Shared-disk I/O | DF dataset GPU-h | 1.6933 [1.6664, 1.7206] | 1.6939 [1.6666, 1.7210] | +0.036% | 1.6931 [1.6662, 1.7204] | -0.011% |
+| L3 | Shared-disk I/O | Direct dataset GPU-h | 3.3347 [3.2412, 3.4342] | 3.3423 [3.2455, 3.4408] | +0.230% | 3.3347 [3.2412, 3.4342] | +0.000% |
+| L3 | GPU activity ∪ build | DF throughput | 1.6819 [1.6551, 1.7090] | — | — | 1.6654 [1.6393, 1.6921] | -0.976% |
+| L3 | GPU activity ∪ build | Direct throughput | 3.3327 [3.2390, 3.4324] | — | — | 3.2933 [3.2013, 3.3917] | -1.182% |
+| L3 | GPU activity ∪ build | DF dataset GPU-h | 1.6933 [1.6664, 1.7206] | — | — | 1.6770 [1.6506, 1.7037] | -0.965% |
+| L3 | GPU activity ∪ build | Direct dataset GPU-h | 3.3347 [3.2412, 3.4342] | — | — | 3.2954 [3.2035, 3.3937] | -1.177% |
+| L5 | GPU activity | DF throughput | 1.3174 [1.2984, 1.3369] | — | — | 1.3201 [1.3009, 1.3399] | +0.205% |
+| L5 | GPU activity | Direct throughput | 2.4846 [2.4221, 2.5494] | — | — | 2.4816 [2.4194, 2.5461] | -0.118% |
+| L5 | GPU activity | DF dataset GPU-h | 1.3248 [1.3057, 1.3444] | — | — | 1.3275 [1.3083, 1.3474] | +0.203% |
+| L5 | GPU activity | Direct dataset GPU-h | 2.4874 [2.4250, 2.5522] | — | — | 2.4845 [2.4223, 2.5489] | -0.118% |
+| L5 | Build | DF throughput | 1.3174 [1.2984, 1.3369] | 1.3023 [1.2842, 1.3207] | -1.144% | 1.3152 [1.2963, 1.3347] | -0.164% |
+| L5 | Build | Direct throughput | 2.4846 [2.4221, 2.5494] | 2.5480 [2.4961, 2.5986] | +2.551% | 2.4865 [2.4240, 2.5513] | +0.076% |
+| L5 | Build | DF dataset GPU-h | 1.3248 [1.3057, 1.3444] | 1.3095 [1.2914, 1.3280] | -1.151% | 1.3226 [1.3036, 1.3422] | -0.163% |
+| L5 | Build | Direct dataset GPU-h | 2.4874 [2.4250, 2.5522] | 2.5508 [2.4990, 2.6014] | +2.547% | 2.4893 [2.4268, 2.5541] | +0.075% |
+| L5 | Shared-disk I/O | DF throughput | 1.3174 [1.2984, 1.3369] | 1.3170 [1.2977, 1.3368] | -0.028% | 1.3174 [1.2984, 1.3370] | +0.005% |
+| L5 | Shared-disk I/O | Direct throughput | 2.4846 [2.4221, 2.5494] | 2.4825 [2.4181, 2.5477] | -0.084% | 2.4846 [2.4221, 2.5494] | +0.000% |
+| L5 | Shared-disk I/O | DF dataset GPU-h | 1.3248 [1.3057, 1.3444] | 1.3244 [1.3050, 1.3442] | -0.028% | 1.3249 [1.3058, 1.3445] | +0.005% |
+| L5 | Shared-disk I/O | Direct dataset GPU-h | 2.4874 [2.4250, 2.5522] | 2.4853 [2.4210, 2.5505] | -0.084% | 2.4874 [2.4250, 2.5522] | +0.000% |
+| L5 | GPU activity ∪ build | DF throughput | 1.3174 [1.2984, 1.3369] | — | — | 1.3207 [1.3017, 1.3404] | +0.256% |
+| L5 | GPU activity ∪ build | Direct throughput | 2.4846 [2.4221, 2.5494] | — | — | 2.4953 [2.4328, 2.5603] | +0.433% |
+| L5 | GPU activity ∪ build | DF dataset GPU-h | 1.3248 [1.3057, 1.3444] | — | — | 1.3281 [1.3090, 1.3479] | +0.253% |
+| L5 | GPU activity ∪ build | Direct dataset GPU-h | 2.4874 [2.4250, 2.5522] | — | — | 2.4982 [2.4357, 2.5631] | +0.432% |
+
+[L3 frozen estimator results](window-check-bb066df/g4p-rounds/l3/ratio-sensitivity.json), [L5 frozen estimator results](window-check-bb066df/g4p-rounds/l5/ratio-sensitivity.json).
+
 ## DF route replay and fallback accounting
 
 The traced calls used the measured GQC DF build, method, analytic force endpoint and inputs. Replay traces add synchronization. The route timing distributions below use the original measure records. For the first build, route labels are inferred from the re-measurement replay; the unreplayed streams lack direct L5 trace labels. A replayed stream can contain both fitted and fallback calls.
