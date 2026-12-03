@@ -72,10 +72,12 @@ void sample_cpu_capacity(std::size_t) {}
 namespace dft {
 // CUDA_SEED_ORIGIN
 bool semilocal_family_requires_tau(int) { return false; }
+enum class RangeExchangeRoute : std::uint32_t { Absent, Fitted, Exact };
 struct Diagnostic {
   scf::CoulombExchangeWork coulomb_exchange_work = scf::CoulombExchangeWork::empty();
   std::uint64_t fock_builds{};
   bool initial_density_used{};
+  RangeExchangeRoute range_exchange_route{RangeExchangeRoute::Absent};
   // Sentinel follows the exported history through the real result adapter.
   std::shared_ptr<int> history;
 };
@@ -264,7 +266,7 @@ void set_coordinates(System& system, const std::vector<double>& positions) {
 // BIND_BATCH_ITEM
 }
 void add_transfers(int& previous, int current) { previous += current; }
-struct ExecutionPlan { bool automatic_program{}, cosx_v1{}; int semilocal_family{}; };
+struct ExecutionPlan { bool automatic_program{}, cosx_v1{}, range_exchange{}; int semilocal_family{}; };
 const char* ks_semilocal_family_name(const ExecutionPlan&) { return "probe"; }
 struct Plan {
   System system_;

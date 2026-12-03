@@ -88,6 +88,16 @@ struct ExecutionPlan {
 };
 struct Options { double screening_tolerance=1e-14,density_fitting_relative_threshold=1e-10; };
 bool ks_is_unrestricted(const ExecutionPlan&) { return false; }
+bool ks_is_wb97x_rks(const ExecutionPlan&) noexcept { return false; }
+enum class Wb97xLrResponseAction { KeepFitted, PrepareExact, RequireFreshPreparation };
+constexpr Wb97xLrResponseAction wb97x_lr_response_action(bool initial_geometry,
+                                                         bool primary_admitted,
+                                                         bool lr_admitted) noexcept {
+  if (lr_admitted) return Wb97xLrResponseAction::KeepFitted;
+  if (!initial_geometry) return Wb97xLrResponseAction::RequireFreshPreparation;
+  return primary_admitted ? Wb97xLrResponseAction::PrepareExact
+                          : Wb97xLrResponseAction::KeepFitted;
+}
 std::size_t ks_fitted_provider_budget(const Options&,const ExecutionPlan&,bool) { return 64; }
 std::size_t ks_provider_bytes(const core::System&,generativeqc_backend,unsigned) { return 32; }
 int ks_fitted_projection_reservation(const core::System&,const ExecutionPlan&,scf::Strategy) {
@@ -96,6 +106,7 @@ int ks_fitted_projection_reservation(const core::System&,const ExecutionPlan&,sc
 struct Primary {
   scf::Strategy strategy() const { return {{{scf::FockApproximation::DensityFitted}}}; }
   const core::System* auxiliary_system() const { return nullptr; }
+  bool density_fitting_response_valid() const noexcept { return true; }
 };
 struct Owner {
   ExecutionPlan execution_plan_;
@@ -105,6 +116,7 @@ struct Owner {
   Primary fock_;
   std::optional<scf::Strategy> range_strategy_;
   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
+  const void* cuda_stationary_shape_binding() const noexcept { return nullptr; }
 """
 
 FACTORY = r"""

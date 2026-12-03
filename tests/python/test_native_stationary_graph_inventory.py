@@ -230,6 +230,11 @@ struct NativeKsExecutionPlan {
 };
 unsigned ks_xc_functional_code(const NativeKsExecutionPlan& plan) { return plan.functional; }
 unsigned ks_scf_domain_version(const NativeKsExecutionPlan& plan) { return plan.domain; }
+bool ks_is_wb97x_rks(const NativeKsExecutionPlan& plan) noexcept {
+  return plan.spin_channels == 1 &&
+         dft::generated::is_wb97x_point(dft::generated::host_range_point(plan.functional)) &&
+         !plan.d4_correction && !plan.dispersion.kind && !plan.dispersion.composite_profile;
+}
 """
         + admission
         + r"""

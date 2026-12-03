@@ -177,6 +177,7 @@ struct NativeKsExecutionPlan {
   const void* automatic_program{};
   bool density_fitted_range_exchange=false;
 };
+bool ks_is_wb97x_rks(const NativeKsExecutionPlan&) noexcept { return false; }
 """
     unit += definition(
         method,
