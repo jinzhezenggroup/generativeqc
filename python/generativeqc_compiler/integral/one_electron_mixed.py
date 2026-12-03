@@ -100,9 +100,20 @@ bool attraction(const double* exponents, const double* centers,
   if (!shift_frame(3U, centers, left, right, coordinates, moving_left, moving_right)) {
     return false;
   }
+  double ab[3], left_ab[3], right_ab[3];
+  for (unsigned axis = 0U; axis < 3U; ++axis) {
+    ab[axis] = centers[axis] - centers[3U + axis];
+    left_ab[axis] = left[axis] - left[3U + axis];
+    right_ab[axis] = right[axis] - right[3U + axis];
+    if (!std::isfinite(ab[axis]) || !std::isfinite(left_ab[axis]) ||
+        !std::isfinite(right_ab[axis])) {
+      return false;
+    }
+  }
   std::array<double, 4> candidate{};
   detail::eval_attraction_mixed(alpha, beta, powers, coordinates,
-                                moving_left, moving_right, candidate.data());
+                                moving_left, moving_right, ab, left_ab,
+                                right_ab, candidate.data());
   for (double value : candidate) {
     if (!std::isfinite(value)) return false;
   }

@@ -26,7 +26,10 @@ import math
 
 from .recurrence_ir import (
     AccumScalar,
+    AssignIdx,
+    AssignScalar,
     CallStmt,
+    CondBinOp,
     CoulombRecurrence3D,
     ForLoop,
     IdxArrayLoad,
@@ -45,6 +48,7 @@ from .recurrence_ir import (
     TableSliceRef,
     TableStore,
     ValCall,
+    ValCmp,
     ValConst,
     ValExpr,
     ValIdx,
@@ -367,7 +371,10 @@ def _build_eval_overlap_kinetic_mixed(max_angular: int) -> RecurrenceFunc:
     s_cur = _jet_load("s", (a_p, b_p))
     s_p2 = _jet_load("s", (a_p, b_p + 2))
     s_m2 = _jet_load("s", (a_p, b_p - 2))
-    c_p2 = ValConst(-2.0) * beta * beta
+    # Apply one factor of beta directly to the raised overlap s_p2 before
+    # multiplying by -2*beta so extreme small/large exponents (e.g. 1e-170 or
+    # 1e160) neither underflow nor overflow an intermediate beta*beta product.
+    neg_two_beta = ValConst(-2.0) * beta
     c_0 = beta * (ValConst(2.0) * ValIdx(b_p) + ValConst(1.0))
     c_m2 = ValConst(-0.5) * ValIdx(b_p) * ValIdx(b_p - 1)
 
@@ -404,8 +411,8 @@ def _build_eval_overlap_kinetic_mixed(max_angular: int) -> RecurrenceFunc:
             LocalScalar("gl", dg * ldx, const=True),
             LocalScalar("gr", dg * rdx, const=True),
             LocalScalar("gm", d2g * ldx * rdx, const=True),
-            LocalScalar("pa_scale", -(beta * inv_p), const=True),
-            LocalScalar("pb_scale", alpha * inv_p, const=True),
+            LocalScalar("pa_scale", -(beta / p), const=True),
+            LocalScalar("pb_scale", alpha / p, const=True),
             CallStmt(
                 "fill_overlap_jet_1d",
                 (
@@ -423,10 +430,10 @@ def _build_eval_overlap_kinetic_mixed(max_angular: int) -> RecurrenceFunc:
             ),
             *ov_mul_stmts,
             *_jet_store("ov_ax", (axis,), ov_jet),
-            LocalScalar("t0", c_p2 * s_p2[0] + c_0 * s_cur[0]),
-            LocalScalar("tl", c_p2 * s_p2[1] + c_0 * s_cur[1]),
-            LocalScalar("tr", c_p2 * s_p2[2] + c_0 * s_cur[2]),
-            LocalScalar("tm", c_p2 * s_p2[3] + c_0 * s_cur[3]),
+            LocalScalar("t0", neg_two_beta * (beta * s_p2[0]) + c_0 * s_cur[0]),
+            LocalScalar("tl", neg_two_beta * (beta * s_p2[1]) + c_0 * s_cur[1]),
+            LocalScalar("tr", neg_two_beta * (beta * s_p2[2]) + c_0 * s_cur[2]),
+            LocalScalar("tm", neg_two_beta * (beta * s_p2[3]) + c_0 * s_cur[3]),
             IfStmt(
                 b_p.ge(2),
                 (
@@ -464,7 +471,14 @@ def _build_eval_overlap_kinetic_mixed(max_angular: int) -> RecurrenceFunc:
         LocalScalar("p", alpha + beta, const=True),
         LocalScalar("inv_p", ValConst(1.0) / p, const=True),
         LocalScalar("inv_2p", ValConst(0.5) * inv_p, const=True),
-        LocalScalar("mu", alpha * beta * inv_p, const=True),
+        # Compute min(alpha, beta) * (max(alpha, beta) / p) so the ratio stays
+        # in [0.5, 1.0] and alpha*beta never overflows or underflows prematurely.
+        LocalScalar(
+            "mu",
+            ValCall("std::min", (alpha, beta))
+            * (ValCall("std::max", (alpha, beta)) / p),
+            const=True,
+        ),
         LocalScalar(
             "sqrt_pi_p", ValCall("std::sqrt", (ValVar("kPi") * inv_p,)), const=True
         ),
@@ -540,21 +554,11 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
         (
             LocalIdx("a_p", IdxArrayLoad("powers", (axis,))),
             LocalIdx("b_p", IdxArrayLoad("powers", (axis + 3,))),
-            LocalScalar(
-                "dx",
-                TableLoad("coords", (axis,)) - TableLoad("coords", (axis + 3,)),
-                const=True,
-            ),
-            LocalScalar(
-                "ldx",
-                TableLoad("left", (axis,)) - TableLoad("left", (axis + 3,)),
-                const=True,
-            ),
-            LocalScalar(
-                "rdx",
-                TableLoad("right", (axis,)) - TableLoad("right", (axis + 3,)),
-                const=True,
-            ),
+            # Use direct A - B differences (not (A - C) - (B - C)) so a distant
+            # nuclear center C does not cancel out the Gaussian pair separation.
+            LocalScalar("dx", TableLoad("ab", (axis,)), const=True),
+            LocalScalar("ldx", TableLoad("left_ab", (axis,)), const=True),
+            LocalScalar("rdx", TableLoad("right_ab", (axis,)), const=True),
             LocalScalar("e0", ValCall("std::exp", (-(mu * dx * dx),)), const=True),
             LocalScalar("de", ValConst(-2.0) * mu * dx * e0, const=True),
             LocalScalar(
@@ -568,8 +572,8 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
             LocalScalar("el", de * ldx, const=True),
             LocalScalar("er", de * rdx, const=True),
             LocalScalar("em", d2e * ldx * rdx, const=True),
-            LocalScalar("pa_scale", -(beta * inv_p), const=True),
-            LocalScalar("pb_scale", alpha * inv_p, const=True),
+            LocalScalar("pa_scale", -(beta / p), const=True),
+            LocalScalar("pb_scale", alpha / p, const=True),
             CallStmt(
                 "fill_hermite_jet_1d",
                 (
@@ -600,34 +604,81 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
 
     lpc_x, lpc_y, lpc_z = ValVar("lpc_x"), ValVar("lpc_y"), ValVar("lpc_z")
     rpc_x, rpc_y, rpc_z = ValVar("rpc_x"), ValVar("rpc_y"), ValVar("rpc_z")
+    has_l = CondBinOp(
+        "||",
+        CondBinOp(
+            "||",
+            ValCmp("!=", lpc_x, ValConst(0.0)),
+            ValCmp("!=", lpc_y, ValConst(0.0)),
+        ),
+        ValCmp("!=", lpc_z, ValConst(0.0)),
+    )
+    has_r = CondBinOp(
+        "||",
+        CondBinOp(
+            "||",
+            ValCmp("!=", rpc_x, ValConst(0.0)),
+            ValCmp("!=", rpc_y, ValConst(0.0)),
+        ),
+        ValCmp("!=", rpc_z, ValConst(0.0)),
+    )
+    has_lr = CondBinOp("&&", has_l, has_r)
 
-    r_jet = (
-        TableLoad("r0", (t, u, v)),
-        lpc_x * TableLoad("r0", (t + 1, u, v))
-        + lpc_y * TableLoad("r0", (t, u + 1, v))
-        + lpc_z * TableLoad("r0", (t, u, v + 1)),
-        rpc_x * TableLoad("r0", (t + 1, u, v))
-        + rpc_y * TableLoad("r0", (t, u + 1, v))
-        + rpc_z * TableLoad("r0", (t, u, v + 1)),
-        lpc_x
-        * (
-            rpc_x * TableLoad("r0", (t + 2, u, v))
-            + rpc_y * TableLoad("r0", (t + 1, u + 1, v))
-            + rpc_z * TableLoad("r0", (t + 1, u, v + 1))
-        )
-        + lpc_y
-        * (
-            rpc_x * TableLoad("r0", (t + 1, u + 1, v))
-            + rpc_y * TableLoad("r0", (t, u + 2, v))
-            + rpc_z * TableLoad("r0", (t, u + 1, v + 1))
-        )
-        + lpc_z
-        * (
-            rpc_x * TableLoad("r0", (t + 1, u, v + 1))
-            + rpc_y * TableLoad("r0", (t, u + 1, v + 1))
-            + rpc_z * TableLoad("r0", (t, u, v + 2))
+    r_jet_stmts: tuple[RecurrenceStmt, ...] = (
+        LocalScalar("rj0", TableLoad("r0", (t, u, v)), const=True),
+        LocalScalar("rjl", ValConst(0.0)),
+        LocalScalar("rjr", ValConst(0.0)),
+        LocalScalar("rjm", ValConst(0.0)),
+        IfStmt(
+            has_l,
+            (
+                AssignScalar(
+                    "rjl",
+                    lpc_x * TableLoad("r0", (t + 1, u, v))
+                    + lpc_y * TableLoad("r0", (t, u + 1, v))
+                    + lpc_z * TableLoad("r0", (t, u, v + 1)),
+                ),
+            ),
+        ),
+        IfStmt(
+            has_r,
+            (
+                AssignScalar(
+                    "rjr",
+                    rpc_x * TableLoad("r0", (t + 1, u, v))
+                    + rpc_y * TableLoad("r0", (t, u + 1, v))
+                    + rpc_z * TableLoad("r0", (t, u, v + 1)),
+                ),
+            ),
+        ),
+        IfStmt(
+            has_lr,
+            (
+                AssignScalar(
+                    "rjm",
+                    lpc_x
+                    * (
+                        rpc_x * TableLoad("r0", (t + 2, u, v))
+                        + rpc_y * TableLoad("r0", (t + 1, u + 1, v))
+                        + rpc_z * TableLoad("r0", (t + 1, u, v + 1))
+                    )
+                    + lpc_y
+                    * (
+                        rpc_x * TableLoad("r0", (t + 1, u + 1, v))
+                        + rpc_y * TableLoad("r0", (t, u + 2, v))
+                        + rpc_z * TableLoad("r0", (t, u + 1, v + 1))
+                    )
+                    + lpc_z
+                    * (
+                        rpc_x * TableLoad("r0", (t + 1, u, v + 1))
+                        + rpc_y * TableLoad("r0", (t, u + 1, v + 1))
+                        + rpc_z * TableLoad("r0", (t, u, v + 2))
+                    ),
+                ),
+            ),
         ),
     )
+    r_jet = (ValVar("rj0"), ValVar("rjl"), ValVar("rjr"), ValVar("rjm"))
 
     vz_mul_stmts, vz_jet = _jet_mul_stmts(
         _jet_load("h_ax", (IdxConst(2), v)), r_jet, "vz"
@@ -670,6 +721,7 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
                         IdxConst(0),
                         mv,
                         (
+                            *r_jet_stmts,
                             *vz_mul_stmts,
                             AccumScalar("sv0", vz_jet[0]),
                             AccumScalar("svl", vz_jet[1]),
@@ -696,89 +748,71 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
         LocalScalar("p", alpha + beta, const=True),
         LocalScalar("inv_p", ValConst(1.0) / p, const=True),
         LocalScalar("inv_2p", ValConst(0.5) * inv_p, const=True),
-        LocalScalar("mu", alpha * beta * inv_p, const=True),
+        # Compute min(alpha, beta) * (max(alpha, beta) / p) so the ratio stays
+        # in [0.5, 1.0] and alpha*beta never overflows or underflows prematurely.
+        LocalScalar(
+            "mu",
+            ValCall("std::min", (alpha, beta))
+            * (ValCall("std::max", (alpha, beta)) / p),
+            const=True,
+        ),
         LocalArray("e", (a_dim, b_dim, t_dim, 4)),
         LocalArray("h_ax", (3, t_dim, 4)),
         axis_loop,
+        LocalScalar("a_over_p", alpha / p, const=True),
+        LocalScalar("b_over_p", beta / p, const=True),
         LocalScalar(
             "pc_x",
-            (
-                alpha * TableLoad("coords", (IdxConst(0),))
-                + beta * TableLoad("coords", (IdxConst(3),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("coords", (IdxConst(0),))
+            + ValVar("b_over_p") * TableLoad("coords", (IdxConst(3),)),
             const=True,
         ),
         LocalScalar(
             "pc_y",
-            (
-                alpha * TableLoad("coords", (IdxConst(1),))
-                + beta * TableLoad("coords", (IdxConst(4),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("coords", (IdxConst(1),))
+            + ValVar("b_over_p") * TableLoad("coords", (IdxConst(4),)),
             const=True,
         ),
         LocalScalar(
             "pc_z",
-            (
-                alpha * TableLoad("coords", (IdxConst(2),))
-                + beta * TableLoad("coords", (IdxConst(5),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("coords", (IdxConst(2),))
+            + ValVar("b_over_p") * TableLoad("coords", (IdxConst(5),)),
             const=True,
         ),
         LocalScalar(
             "lpc_x",
-            (
-                alpha * TableLoad("left", (IdxConst(0),))
-                + beta * TableLoad("left", (IdxConst(3),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("left", (IdxConst(0),))
+            + ValVar("b_over_p") * TableLoad("left", (IdxConst(3),)),
             const=True,
         ),
         LocalScalar(
             "lpc_y",
-            (
-                alpha * TableLoad("left", (IdxConst(1),))
-                + beta * TableLoad("left", (IdxConst(4),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("left", (IdxConst(1),))
+            + ValVar("b_over_p") * TableLoad("left", (IdxConst(4),)),
             const=True,
         ),
         LocalScalar(
             "lpc_z",
-            (
-                alpha * TableLoad("left", (IdxConst(2),))
-                + beta * TableLoad("left", (IdxConst(5),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("left", (IdxConst(2),))
+            + ValVar("b_over_p") * TableLoad("left", (IdxConst(5),)),
             const=True,
         ),
         LocalScalar(
             "rpc_x",
-            (
-                alpha * TableLoad("right", (IdxConst(0),))
-                + beta * TableLoad("right", (IdxConst(3),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("right", (IdxConst(0),))
+            + ValVar("b_over_p") * TableLoad("right", (IdxConst(3),)),
             const=True,
         ),
         LocalScalar(
             "rpc_y",
-            (
-                alpha * TableLoad("right", (IdxConst(1),))
-                + beta * TableLoad("right", (IdxConst(4),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("right", (IdxConst(1),))
+            + ValVar("b_over_p") * TableLoad("right", (IdxConst(4),)),
             const=True,
         ),
         LocalScalar(
             "rpc_z",
-            (
-                alpha * TableLoad("right", (IdxConst(2),))
-                + beta * TableLoad("right", (IdxConst(5),))
-            )
-            * inv_p,
+            ValVar("a_over_p") * TableLoad("right", (IdxConst(2),))
+            + ValVar("b_over_p") * TableLoad("right", (IdxConst(5),)),
             const=True,
         ),
         LocalIdx(
@@ -796,14 +830,20 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
             IdxArrayLoad("powers", (IdxConst(2),))
             + IdxArrayLoad("powers", (IdxConst(5),)),
         ),
+        # Only request the Coulomb derivative orders actually multiplied by
+        # non-zero lpc/rpc components; this avoids unnecessary (-2p)^2 scaling
+        # overflow for extreme exponents when directional displacements vanish.
+        LocalIdx("deriv_order", IdxConst(0), const=False),
+        IfStmt(has_l, (AssignIdx("deriv_order", IdxVar("deriv_order") + 1),)),
+        IfStmt(has_r, (AssignIdx("deriv_order", IdxVar("deriv_order") + 1),)),
         LocalArray("r0", (r_dim, r_dim, r_dim)),
         CallStmt(
             "fill_coulomb_r0",
             (
-                mt + 2,
-                mu_idx + 2,
-                mv + 2,
-                mt + mu_idx + mv + 2,
+                mt + IdxVar("deriv_order"),
+                mu_idx + IdxVar("deriv_order"),
+                mv + IdxVar("deriv_order"),
+                mt + mu_idx + mv + IdxVar("deriv_order"),
                 p,
                 ValVar("pc_x"),
                 ValVar("pc_y"),
@@ -832,6 +872,9 @@ def _build_eval_attraction_mixed(max_angular: int) -> RecurrenceFunc:
             ParamSpec("coords", "const_double_ptr"),
             ParamSpec("left", "const_double_ptr"),
             ParamSpec("right", "const_double_ptr"),
+            ParamSpec("ab", "const_double_ptr"),
+            ParamSpec("left_ab", "const_double_ptr"),
+            ParamSpec("right_ab", "const_double_ptr"),
             ParamSpec("out", "double_ptr"),
         ),
         body=body,
