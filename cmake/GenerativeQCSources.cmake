@@ -131,6 +131,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/hf/df_reference.cpp
     src/posthf/bridge.cpp
     src/posthf/cuda_derivative.cpp
+    src/posthf/f12_runtime.cpp
     src/posthf/mp2_derivative_cuda.cpp
     src/methods/gfn2_runtime_bridge.cpp
     src/methods/xtb_method.cpp)
@@ -141,6 +142,7 @@ function(generativeqc_add_posthf_cc_sources target)
       src/cc/df_source_cuda.cu
       src/posthf/df_mo_response.cu
       src/posthf/df_factor_blocks.cu
+      src/posthf/f12_runtime_cuda.cu
       src/cc/df_triples_cuda.cu
       src/cc/df_lambda_cuda.cu
       src/cc/cuda_solver.cu

@@ -671,6 +671,7 @@ def _work_terms_lines(
 def _emit_work_query(fn: RuntimeAotFunction, shape_spec: RuntimeShapeSpec) -> list[str]:
     lines = [
         f"inline std::size_t {fn.name}_contraction_work({shape_spec.dim_params()}) {{",
+        *(f"  (void){dim};" for dim in shape_spec.dimensions),
         *shape_spec.runtime_check_stmts(),
         *fn.runtime_check_stmts(),
         *shape_spec.derived_decls(),
@@ -700,6 +701,7 @@ def _emit_arena_query(
 ) -> list[str]:
     lines = [
         f"inline std::size_t {fn.name}_arena_elements({shape_spec.dim_params()}) {{",
+        *(f"  (void){dim};" for dim in shape_spec.dimensions),
         *shape_spec.runtime_check_stmts(),
         *fn.runtime_check_stmts(),
         *shape_spec.derived_decls(),
@@ -856,12 +858,12 @@ def _emit_cpu_node(
             "    std::size_t rem = flat;",
         ]
         coords = [""] * rank
+        used_axes = set(axes)
         for axis in reversed(range(rank)):
             dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
+            if axis in used_axes:
+                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
+            lines.append(f"    rem /= ({dim});")
             coords[axis] = f"c{axis}"
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
         lines += [
@@ -881,10 +883,9 @@ def _emit_cpu_node(
         src_coords = [""] * src_rank
         for axis in reversed(range(src_rank)):
             dim = shape_spec.dimension_for_index(src.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
+            if axis not in reduced:
+                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
+            lines.append(f"    rem /= ({dim});")
             src_coords[axis] = f"c{axis}"
         kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
         dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
@@ -1265,6 +1266,7 @@ def emit_runtime_aot_cpu(
             f"inline {out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
             f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
             "    HostGemmFn gemm = nullptr) {",
+            "  (void)gemm;",
             *shape_spec.runtime_check_stmts(),
             *fn.runtime_check_stmts(),
             *shape_spec.derived_decls(),
@@ -1589,12 +1591,12 @@ def _emit_cuda_node(
             "  std::size_t rem = flat;",
         ]
         coords = [""] * rank
+        used_axes = set(axes)
         for axis in reversed(range(rank)):
             dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            body += [
-                f"  const std::size_t c{axis} = rem % ({dim});",
-                f"  rem /= ({dim});",
-            ]
+            if axis in used_axes:
+                body.append(f"  const std::size_t c{axis} = rem % ({dim});")
+            body.append(f"  rem /= ({dim});")
             coords[axis] = f"c{axis}"
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
         body += [f"  out[flat] = a0[{src_idx}];", "}"]
