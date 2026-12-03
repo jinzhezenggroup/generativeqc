@@ -822,6 +822,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       const auto domain = execution_plan_.nonlocal_correlation
                               ? dft::nlc::Vv10DensityDomain::MolecularV1
                               : dft::nlc::Vv10DensityDomain::StrictPositive;
+      bool enlarged_fitted_scf = false;
       if (options_.automatic_xc_tile_points) {
         // Resolve the two consumers independently. Explicit SCF tiles retain
         // force inheritance; an explicit force tile always wins over this policy.
@@ -851,13 +852,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
             fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
             !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
             dft::compact_gga_grid(basis_.nao, grid_.point_count());
+        const bool compact_fitted =
+            fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count());
         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
         const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
                                     basis_.nao < 512 &&
                                     options_.application_precision_budget[0] == 0.0;
-        if (unconstrained && (compact_gga || large_nonlocal || small_nonlocal)) {
+        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
           runtime::CudaTargetInfo target;
           char device_name[256]{};
           auto status = runtime::cuda_device_facts(device, target, device_name);
@@ -873,11 +877,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
             if (status != cudaSuccess)
               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
             const bool headroom = available >= (1ULL << 30);
-            if (headroom || large_nonlocal)
+            if (compact_fitted) {
+              options_.xc_tile_points = dft::compact_fitted_scf_tile(
+                  basis_.nao, grid_.point_count(), available, target.compute_capability_major,
+                  target.fp32_fp64_ratio);
+              enlarged_fitted_scf = options_.xc_tile_points > 1024;
+            } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
                   execution_plan_.nonlocal_correlation, target.compute_capability_major,
                   target.fp32_fp64_ratio, fitted_rks_fp64, compact_gga);
+            }
             if (large_nonlocal && automatic_force && admitted_cuda_stationary_binding() &&
                 !application_gradient_qualification()) {
               std::size_t maximum_angular{};
@@ -902,20 +912,22 @@ class KsPreparedState final : public KsSingleOwnerPort {
             range_correction_.get(),
             execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr);
       };
-      try {
-        cuda_ = prepare_cuda();
-      } catch (const std::bad_alloc&) {
-        if (!options_.automatic_xc_tile_points || options_.xc_tile_points <= 256) throw;
-        // The free-memory observation is advisory: another owner can allocate
-        // before us. CudaKsPlan drains/releases its partial construction before
-        // this one bounded retry. Either host or device storage exhaustion may
-        // use the smaller owner; explicit requests and non-allocation failures
-        // propagate, and failure of the conservative retry also propagates.
-        const auto pending = cudaGetLastError();
-        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
-          throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
-        options_.xc_tile_points = 256;
-        cuda_ = prepare_cuda();
+      while (true) {
+        try {
+          cuda_ = prepare_cuda();
+          break;
+        } catch (const std::bad_alloc&) {
+          if (!options_.automatic_xc_tile_points || options_.xc_tile_points <= 256) throw;
+          // CudaKsPlan drains its partial construction before a smaller retry.
+          // Only allocation failures may change the automatic SCF tile.
+          const auto pending = cudaGetLastError();
+          if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
+            throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
+          if (enlarged_fitted_scf && options_.xc_tile_points > 1024)
+            options_.xc_tile_points /= 2;
+          else
+            options_.xc_tile_points = 256;
+        }
       }
     }
 #endif
