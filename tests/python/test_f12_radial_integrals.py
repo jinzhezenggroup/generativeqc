@@ -127,11 +127,29 @@ class GeminalIntegralTests(unittest.TestCase):
         folder = Path(tmp.name)
         flags = ["-x", "c++", "-fPIC"]
         if gpu:
-            cap = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-                text=True,
-            ).splitlines()[0]
-            cc = cap.strip().replace(".", "")
+            cc = ""
+            for lib_name in ("libcudart.so", "libcudart.so.12", "libcudart.so.11"):
+                try:
+                    cudart = ctypes.CDLL(lib_name)
+                except OSError:
+                    continue
+                major = ctypes.c_int()
+                minor = ctypes.c_int()
+                if (
+                    cudart.cudaDeviceGetAttribute(ctypes.byref(major), 75, 0) == 0
+                    and cudart.cudaDeviceGetAttribute(ctypes.byref(minor), 76, 0) == 0
+                ):
+                    cc = f"{major.value}{minor.value}"
+                    break
+            if not cc:
+                cmd = ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+                visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+                if visible:
+                    first_gpu = visible.split(",")[0].strip()
+                    if first_gpu and first_gpu != "-1":
+                        cmd = ["nvidia-smi", "-i", first_gpu, *cmd[1:]]
+                cap = subprocess.check_output(cmd, text=True).splitlines()[0]
+                cc = cap.strip().replace(".", "")
             supported = subprocess.check_output(
                 [compiler, "--list-gpu-arch"], text=True
             ).splitlines()

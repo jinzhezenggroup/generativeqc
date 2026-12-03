@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -20,14 +21,34 @@ from benchmarks.f12_df_integrals import check, polynomial_adapter
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _visible_cuda_compute_cap() -> str:
+    """Query the compute capability of CUDA-visible device 0."""
+    for lib_name in ("libcudart.so", "libcudart.so.12", "libcudart.so.11"):
+        try:
+            cudart = ctypes.CDLL(lib_name)
+        except OSError:
+            continue
+        major = ctypes.c_int()
+        minor = ctypes.c_int()
+        if (
+            cudart.cudaDeviceGetAttribute(ctypes.byref(major), 75, 0) == 0
+            and cudart.cudaDeviceGetAttribute(ctypes.byref(minor), 76, 0) == 0
+        ):
+            return f"{major.value}{minor.value}"
+    cmd = ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if visible:
+        first_gpu = visible.split(",")[0].strip()
+        if first_gpu and first_gpu != "-1":
+            cmd = ["nvidia-smi", "-i", first_gpu, *cmd[1:]]
+    cap = subprocess.check_output(cmd, text=True).splitlines()[0]
+    return cap.strip().replace(".", "")
+
+
 def _cuda_arch() -> str | None:
     if os.environ.get("GENERATIVEQC_TEST_CUDA") != "1":
         return None
-    cap = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-        text=True,
-    ).splitlines()[0]
-    cc = cap.strip().replace(".", "")
+    cc = _visible_cuda_compute_cap()
     nvcc = shutil.which("nvcc")
     if nvcc:
         supported = subprocess.check_output(
