@@ -212,7 +212,7 @@ static __global__ void canonical_frame_seed_kernel(
     if (p==q || (!overlap && cross)) continue;
     if (fabs(gap)<=gap_threshold) {
       if (overlap && cross) atomicExch(flags+2,1);
-      if (overlap && p<q) atomicAdd(unresolved_torque_squared,torque*torque);
+      if (overlap && unresolved_torque_squared && p<q) atomicAdd(unresolved_torque_squared,torque*torque);
       if (fabs(torque)>stationarity_threshold) atomicExch(flags+1,1);
       continue;
     }

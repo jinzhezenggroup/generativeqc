@@ -76,23 +76,32 @@ def scaled_bilinear_value(
     return np.ldexp(numerator / (me * mf), exponent - ee - ef)
 
 
-def emit_scaled_bilinear(prefix: str, *, dtype: str = "float64") -> str:
+def emit_scaled_bilinear(
+    prefix: str, *, dtype: str = "float64", atomic_error: bool = True
+) -> str:
     """Emit the selected dtype arithmetic contract, with exact FMA residuals.
 
     These mathematical helpers belong to the compiler, not runtime resource
     templates. Explicit round-to-nearest intrinsics prohibit reassociation;
     the primitive is the error boundary, not its normalized intermediates.
+    Set ``atomic_error=False`` when ``error`` points to a thread-local stack
+    variable rather than shared or global device memory.
     """
     scalar = scalar_type(dtype)
     ty, suffix = scalar.ctype, scalar.suffix
     add, sub, mul, div = (scalar.intrinsic(op) for op in ("add", "sub", "mul", "div"))
     fma = "__fmaf_rn" if dtype == "float32" else "__fma_rn"
     limit = 2 * scalar.precision + 4
+    record_error = (
+        "atomicCAS(error, 0, -(node + 1));"
+        if atomic_error
+        else "if (*error == 0) *error = -(node + 1);"
+    )
     return f"""
 __device__ inline {ty} {prefix}scaled_bilinear({ty} a, {ty} b, {ty} c,
     {ty} d, {ty} e, {ty} f, int* error, int node) {{
     if (e == {scalar.zero} || f == {scalar.zero}) {{
-        atomicCAS(error, 0, -(node + 1));
+        {record_error}
         return {scalar.zero};
     }}
     int ea, eb, ec, ed, ee, ef;

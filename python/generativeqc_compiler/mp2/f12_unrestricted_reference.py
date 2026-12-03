@@ -18,6 +18,7 @@ from ..tensor import (
 )
 from ..tensor.runtime_aot import (
     RuntimeAotFunction,
+    RuntimeAotSpecialization,
     RuntimeShapeSpec,
     SpacePartition,
     emit_runtime_aot_cpu,
@@ -332,6 +333,12 @@ def _uhf_ref_shape_spec() -> RuntimeShapeSpec:
             "obs_alpha": pa,
             "obs_beta": pb,
         },
+        runtime_checks=(
+            (
+                "(nalpha > 0 || nbeta > 0) && nalpha < orbitals && nbeta < orbitals && auxiliaries > 0",
+                "invalid DF-UHF reference dimensions: require nalpha + nbeta > 0, max(nalpha, nbeta) < orbitals, and auxiliaries > 0",
+            ),
+        ),
     )
 
 
@@ -341,8 +348,20 @@ def _uhf_ref_functions(
     action = unrestricted_df_orbital_action(
         _REP_NALPHA, _REP_NBETA, _REP_ORBITALS, _REP_AUX
     )
+    action_alpha_only = unrestricted_df_orbital_action(
+        _REP_NALPHA, 0, _REP_ORBITALS, _REP_AUX
+    )
+    action_beta_only = unrestricted_df_orbital_action(
+        0, _REP_NBETA, _REP_ORBITALS, _REP_AUX
+    )
     driver = unrestricted_df_canonical_driver(
         _REP_NALPHA, _REP_NBETA, _REP_ORBITALS, _REP_AUX
+    )
+    driver_alpha_only = unrestricted_df_canonical_driver(
+        _REP_NALPHA, 0, _REP_ORBITALS, _REP_AUX
+    )
+    driver_beta_only = unrestricted_df_canonical_driver(
+        0, _REP_NBETA, _REP_ORBITALS, _REP_AUX
     )
     direction = unrestricted_df_nuclear_direction(
         _REP_NALPHA, _REP_NBETA, _REP_ORBITALS, _REP_AUX, _REP_AO
@@ -355,22 +374,54 @@ def _uhf_ref_functions(
         _REP_AO,
         include_direct=include_direct,
     )
+    ao_check = (
+        (
+            "ao_functions >= orbitals",
+            "DF-UHF nuclear response requires ao_functions >= orbitals",
+        ),
+    )
     return (
         RuntimeAotFunction(
             "uhf_df_orbital_action",
             prepare_runtime_program(action, backend=backend),
+            specializations=(
+                RuntimeAotSpecialization(
+                    "alpha_only",
+                    "nbeta == 0",
+                    prepare_runtime_program(action_alpha_only, backend=backend),
+                ),
+                RuntimeAotSpecialization(
+                    "beta_only",
+                    "nalpha == 0",
+                    prepare_runtime_program(action_beta_only, backend=backend),
+                ),
+            ),
         ),
         RuntimeAotFunction(
             "uhf_df_canonical_driver",
             prepare_runtime_program(driver, backend=backend),
+            specializations=(
+                RuntimeAotSpecialization(
+                    "alpha_only",
+                    "nbeta == 0",
+                    prepare_runtime_program(driver_alpha_only, backend=backend),
+                ),
+                RuntimeAotSpecialization(
+                    "beta_only",
+                    "nalpha == 0",
+                    prepare_runtime_program(driver_beta_only, backend=backend),
+                ),
+            ),
         ),
         RuntimeAotFunction(
             "uhf_df_nuclear_direction",
             prepare_runtime_program(direction, backend=backend),
+            runtime_checks=ao_check,
         ),
         RuntimeAotFunction(
             "uhf_df_nuclear_weights",
             prepare_runtime_program(weights, backend=backend),
+            runtime_checks=ao_check,
         ),
     )
 

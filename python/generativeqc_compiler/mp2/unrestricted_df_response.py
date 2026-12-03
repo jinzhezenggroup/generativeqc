@@ -6,6 +6,7 @@ from ..tensor.ir import (
     Node,
     add,
     broadcast,
+    constant,
     divide,
     einsum,
     input_tensor,
@@ -115,6 +116,43 @@ def df_ump2_pair_response(
         if same
         else direct
     )
+    if same:
+        # Exclude Pauli-forbidden repeated same-spin indices (i == j or a == b)
+        # before dividing so 0 / 0 on degenerate repeated entries evaluates to
+        # 0.0 without masking zero denominators on allowed excitations.
+        i_idx, j_idx, a_idx, b_idx = direct.spec.indices
+        nocc, nvir = i_idx.extent, a_idx.extent
+        delta_o = constant(
+            tuple(1 if p == q else 0 for p in range(nocc) for q in range(nocc)),
+            TensorSpec((i_idx, j_idx), role="constant"),
+            structure="identity",
+        )
+        delta_v = constant(
+            tuple(1 if p == q else 0 for p in range(nvir) for q in range(nvir)),
+            TensorSpec((a_idx, b_idx), role="constant"),
+            structure="identity",
+        )
+        allowed_o = add(
+            broadcast(constant(1), (i_idx, j_idx), ()),
+            delta_o,
+            coefficients=(1, -1),
+        )
+        allowed_v = add(
+            broadcast(constant(1), (a_idx, b_idx), ()),
+            delta_v,
+            coefficients=(1, -1),
+        )
+        allowed = multiply(
+            broadcast(allowed_o, direct.spec.indices, (0, 1)),
+            broadcast(allowed_v, direct.spec.indices, (2, 3)),
+        )
+        forbidden = add(
+            broadcast(constant(1), direct.spec.indices, ()),
+            allowed,
+            coefficients=(1, -1),
+        )
+        numerator = multiply(numerator, allowed)
+        denominator = add(multiply(denominator, allowed), forbidden)
     amplitude = divide(numerator, denominator)
     weight = "1/4" if same else 1
     if occupied_partition:

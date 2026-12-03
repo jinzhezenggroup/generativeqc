@@ -126,10 +126,22 @@ def _frame_response_functions(backend: str) -> tuple[RuntimeAotFunction, ...]:
         RuntimeAotFunction(
             "full_rank_cabs_cotangent",
             prepare_runtime_program(full, backend=backend),
+            runtime_checks=(
+                (
+                    "obs > 0 && obs < atomic && cabs == atomic - obs",
+                    "full_rank_cabs_cotangent requires 0 < obs < atomic and cabs == atomic - obs",
+                ),
+            ),
         ),
         RuntimeAotFunction(
             "frame_kernel_cotangent",
             prepare_runtime_program(kernel, backend=backend),
+            runtime_checks=(
+                (
+                    "cabs > 0 && cabs <= atomic",
+                    "frame_kernel_cotangent requires 0 < cabs <= atomic",
+                ),
+            ),
         ),
     )
 

@@ -73,8 +73,16 @@ def all_pair_geminal_energy(occupied: int, virtual: int) -> Program:
         contract_occupied(v),
         einsum("mnmn->", b_row),
         einsum("mnnm->", b_row),
-        contract_occupied(einsum("ik,mnkj->mnij", f, projected_x)),
-        contract_occupied(einsum("mnik,jk->mnij", projected_x, f)),
+        add(
+            einsum("mk,mnkn->", f, projected_x),
+            einsum("nk,mnkm->", f, projected_x),
+            coefficients=(Fraction(5, 8), Fraction(-1, 8)),
+        ),
+        add(
+            einsum("mnmk,nk->", projected_x, f),
+            einsum("mnnk,mk->", projected_x, f),
+            coefficients=(Fraction(5, 8), Fraction(-1, 8)),
+        ),
         einsum("ijab,ijab->", c, weighted_pairs(t2)),
         coefficients=(2, Fraction(7, 32), Fraction(1, 32), -1, -1, 1),
     )

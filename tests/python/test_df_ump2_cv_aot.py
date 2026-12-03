@@ -381,6 +381,67 @@ extern "C" int eval_ump2_opp(
     assert errs_o[1] < 1e-7 * max(1.0, abs(an_o))
     assert errs_o[0] / max(errs_o[1], 1e-15) > 3.5
 
+    # 3. Degenerate repeated same-spin index (eo=[0,-1], ev=[0,1] -> denom[0,0,0,0]=0)
+    # must evaluate cleanly to exact distinct-pair energy, while an allowed zero denom still fails!
+    eo_deg = np.array([0.0, -1.0], dtype=np.float64)
+    ev_deg = np.array([0.0, 1.0], dtype=np.float64)
+    B_deg = rng.standard_normal((aux_u, 2, 2))
+    e_deg_c = ctypes.c_double(0.0)
+    pe_deg = np.zeros((2, 2))
+    bB_deg = np.zeros_like(B_deg)
+    bFo_deg = np.zeros((2, 2))
+    bFv_deg = np.zeros((2, 2))
+    assert (
+        lib.eval_ump2_same(
+            aux_u,
+            2,
+            2,
+            _dptr(B_deg),
+            _dptr(eo_deg),
+            _dptr(ev_deg),
+            ctypes.byref(e_deg_c),
+            _dptr(pe_deg),
+            _dptr(bB_deg),
+            _dptr(bFo_deg),
+            _dptr(bFv_deg),
+        )
+        == 0
+    )
+    e_deg = e_deg_c.value
+    g01 = float(
+        np.dot(B_deg[:, 0, 0], B_deg[:, 1, 1]) - np.dot(B_deg[:, 0, 1], B_deg[:, 1, 0])
+    )
+    expected_e = (g01 * g01) / (0.0 + (-1.0) - 0.0 - 1.0)
+    assert np.isfinite(e_deg) and np.all(np.isfinite(pe_deg))
+    assert (
+        np.all(np.isfinite(bB_deg))
+        and np.all(np.isfinite(bFo_deg))
+        and np.all(np.isfinite(bFv_deg))
+    )
+    assert np.isclose(e_deg, expected_e, rtol=1e-13, atol=1e-13)
+    assert np.isclose(np.sum(pe_deg), expected_e, rtol=1e-13, atol=1e-13)
+
+    # Allowed excitation (i=0,j=1,a=0,b=1) with zero denominator eo[0]+eo[1]-ev[0]-ev[1]=0 must still reject!
+    eo_bad = np.array([0.5, -0.5], dtype=np.float64)
+    ev_bad = np.array([0.5, -0.5], dtype=np.float64)
+    e_bad = ctypes.c_double(0.0)
+    assert (
+        lib.eval_ump2_same(
+            aux_u,
+            2,
+            2,
+            _dptr(B_deg),
+            _dptr(eo_bad),
+            _dptr(ev_bad),
+            ctypes.byref(e_bad),
+            _dptr(np.zeros((2, 2))),
+            _dptr(np.zeros_like(B_deg)),
+            _dptr(np.zeros((2, 2))),
+            _dptr(np.zeros((2, 2))),
+        )
+        != 0
+    )
+
 
 def test_phase_b_df_ump2_cuda_headers_compile_with_nvcc(tmp_path: Path) -> None:
     """Compile all Phase B ordinary DF and DF-UMP2 CUDA/cuBLAS headers with nvcc."""

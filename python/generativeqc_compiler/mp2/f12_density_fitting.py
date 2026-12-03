@@ -8,6 +8,7 @@ from ..tensor.program import Program
 from ..tensor.robust_density_fit import robust_fitted_operator
 from ..tensor.runtime_aot import (
     RuntimeAotFunction,
+    RuntimeAotSpecialization,
     RuntimeShapeSpec,
     SpacePartition,
     emit_runtime_aot_cpu,
@@ -198,18 +199,42 @@ def _mo_sources_shape_spec() -> RuntimeShapeSpec:
                 extents={(0, _REP_OCC): "occupied", (0, _REP_MO): "orbitals"},
             )
         },
+        runtime_checks=(
+            (
+                "atomic > 0 && orbitals > 0 && auxiliaries > 0 && occupied < orbitals && orbitals <= atomic",
+                "invalid F12 MO sources dimensions: require atomic > 0, auxiliaries > 0, and 0 <= occupied < orbitals <= atomic",
+            ),
+        ),
     )
 
 
 def _mo_sources_functions(backend: str) -> tuple[RuntimeAotFunction, ...]:
     primal = molecular_orbital_sources(_REP_AO, _REP_MO, _REP_OCC, _REP_AUX)
     vjp = transpose_program(primal, tuple(primal.outputs)).program
+    primal_zero = molecular_orbital_sources(_REP_AO, _REP_MO, 0, _REP_AUX)
+    vjp_zero = transpose_program(primal_zero, tuple(primal_zero.outputs)).program
     return (
         RuntimeAotFunction(
-            "f12_mo_sources", prepare_runtime_program(primal, backend=backend)
+            "f12_mo_sources",
+            prepare_runtime_program(primal, backend=backend),
+            specializations=(
+                RuntimeAotSpecialization(
+                    "zero_occupied",
+                    "occupied == 0",
+                    prepare_runtime_program(primal_zero, backend=backend),
+                ),
+            ),
         ),
         RuntimeAotFunction(
-            "f12_mo_sources_vjp", prepare_runtime_program(vjp, backend=backend)
+            "f12_mo_sources_vjp",
+            prepare_runtime_program(vjp, backend=backend),
+            specializations=(
+                RuntimeAotSpecialization(
+                    "zero_occupied",
+                    "occupied == 0",
+                    prepare_runtime_program(vjp_zero, backend=backend),
+                ),
+            ),
         ),
     )
 

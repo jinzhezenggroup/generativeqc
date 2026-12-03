@@ -323,6 +323,9 @@ def test_runtime_aot_cuda_emission_compiles_with_nvcc(tmp_path: Path) -> None:
     )
     assert "cublasDgemm" in header
     assert "identity_matrix_kernel" in header
+    assert "cublasGetPointerMode" in header
+    assert "CUBLAS_POINTER_MODE_HOST" in header
+    assert "cublas_handle_mutex" in header
     (tmp_path / "demo_aot.cuh").write_text(header)
     src = tmp_path / "smoke.cu"
     src.write_text(
@@ -335,3 +338,148 @@ def test_runtime_aot_cuda_emission_compiles_with_nvcc(tmp_path: Path) -> None:
         "}\n"
     )
     _compile_shared(src, tmp_path / "smoke.so", cuda=True)
+
+
+def test_runtime_aot_1x1_identity_selection_and_transposed_slice(
+    tmp_path: Path,
+) -> None:
+    """Verify 1x1 identity vs uniform classification, selected-axis rejection, compact slice offsets, and thread-local scaled_bilinear."""
+    from generativeqc_compiler.tensor.ir import constant, scaled_bilinear, transpose
+
+    # 1. Selected axes must be rejected by from_spaces dim_of.
+    sp = IndexSpace("s", "orbital", 3)
+    spec_sel = RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"s": "n"})
+    with pytest.raises(ValueError, match="selected axis"):
+        spec_sel.dimension_for_index(Index("i", sp, selection=(0, 2)))
+
+    # 2. 1x1 trace VJP identity vs genuine 1x1 uniform constant at runtime n=3.
+    sp1 = IndexSpace("m", "orbital", 1)
+    i1, j1 = Index("i", sp1), Index("j", sp1)
+    x1 = input_tensor("x", TensorSpec((i1, j1), role="input", differentiable=True))
+    tr_prog = Program({"tr": einsum("ii->", x1)})
+    tr_vjp = transpose_program(tr_prog, ("tr",)).program
+    unif_prog = Program({"ones": constant((1,), TensorSpec((i1, j1), role="constant"))})
+    sp_n = RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"m": "n"})
+    (tmp_path / "id_unif.hpp").write_text(
+        emit_runtime_aot_cpu(
+            (
+                RuntimeAotFunction(
+                    "tr_vjp", prepare_runtime_program(tr_vjp, backend="cpu")
+                ),
+                RuntimeAotFunction(
+                    "unif_ones", prepare_runtime_program(unif_prog, backend="cpu")
+                ),
+            ),
+            sp_n,
+            namespace="id_unif_aot",
+        )
+    )
+
+    # 3. Slice of a transposed compact partition: y=x[2:9], t=transpose(y,(0,)), z=t[3:7]
+    ext_sp = IndexSpace("ext", "orbital", 9)
+    e0 = Index("e0", ext_sp)
+    xin = input_tensor("x", TensorSpec((e0,), role="input"))
+    y = slice_tensor(xin, ((2, 9),))
+    t = transpose(y, (0,))
+    z = slice_tensor(t, ((3, 7),))
+    sl_prog = Program({"z": z})
+    sl_spec = RuntimeShapeSpec.from_spaces(
+        ("occ", "vir", "cabs"),
+        derived=(
+            ("obs", "checked_add(occ, vir)"),
+            ("ri", "checked_add(obs, cabs)"),
+            ("ext_v", "checked_add(vir, cabs)"),
+        ),
+        partitions={
+            "ext": SpacePartition(
+                boundaries={0: "0", 2: "occ", 5: "obs", 9: "ri"},
+                extents={
+                    (0, 9): "ri",
+                    (2, 9): "ext_v",
+                    (5, 9): "cabs",
+                },
+            )
+        },
+    )
+    (tmp_path / "compact_slice.hpp").write_text(
+        emit_runtime_aot_cpu(
+            (
+                RuntimeAotFunction(
+                    "compact_slice", prepare_runtime_program(sl_prog, backend="cpu")
+                ),
+            ),
+            sl_spec,
+            namespace="compact_slice_aot",
+        )
+    )
+
+    # 4. CUDA scaled_bilinear helper uses ordinary thread-local store (no atomicCAS on local memory).
+    sb_sp = IndexSpace("k", "orbital", 2)
+    k0 = Index("k", sb_sp)
+    s_in = [input_tensor(f"x{i}", TensorSpec((k0,), role="input")) for i in range(6)]
+    sb_prog = Program({"y": scaled_bilinear(*s_in)})
+    sb_cuda = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("sb", prepare_runtime_program(sb_prog, backend="cuda")),),
+        RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"k": "n"}),
+        namespace="sb_cuda",
+    )
+    assert "atomicCAS" not in sb_cuda
+
+    driver = tmp_path / "regression_driver.cpp"
+    driver.write_text(
+        r"""
+#include "id_unif.hpp"
+#include "compact_slice.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_checks(
+    std::size_t n, double* id_out, double* unif_out,
+    const double* x_in, double* z_out) {
+  try {
+    const double seed = 2.5;
+    id_unif_aot::tr_vjp_Inputs tin{};
+    tin.bar_tr = &seed;
+    std::vector<double> ta(id_unif_aot::tr_vjp_arena_elements(n));
+    auto tout = id_unif_aot::run_tr_vjp_cpu(n, tin, ta.data(), ta.size());
+    std::memcpy(id_out, tout.bar_x, n * n * sizeof(double));
+
+    id_unif_aot::unif_ones_Inputs uin{};
+    std::vector<double> ua(id_unif_aot::unif_ones_arena_elements(n));
+    auto uout = id_unif_aot::run_unif_ones_cpu(n, uin, ua.data(), ua.size());
+    std::memcpy(unif_out, uout.ones, n * n * sizeof(double));
+
+    compact_slice_aot::compact_slice_Inputs sin{};
+    sin.x = x_in;
+    std::vector<double> sa(compact_slice_aot::compact_slice_arena_elements(3, 5, 2));
+    auto sout = compact_slice_aot::run_compact_slice_cpu(3, 5, 2, sin, sa.data(), sa.size());
+    std::memcpy(z_out, sout.z, 2 * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+"""
+    )
+    so = tmp_path / "regression_driver.so"
+    _compile_shared(driver, so, cuda=False)
+    lib = ctypes.CDLL(str(so))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_checks.argtypes = [ctypes.c_size_t, dp, dp, dp, dp]
+    lib.run_checks.restype = ctypes.c_int
+
+    id_out = np.zeros((3, 3))
+    unif_out = np.zeros((3, 3))
+    x_in = np.arange(10, dtype=np.float64)
+    z_out = np.zeros(2)
+    assert (
+        lib.run_checks(
+            3,
+            id_out.ctypes.data_as(dp),
+            unif_out.ctypes.data_as(dp),
+            x_in.ctypes.data_as(dp),
+            z_out.ctypes.data_as(dp),
+        )
+        == 0
+    )
+    assert np.allclose(id_out, 2.5 * np.eye(3))
+    assert np.allclose(unif_out, np.ones((3, 3)))
+    assert np.allclose(z_out, x_in[8:10])

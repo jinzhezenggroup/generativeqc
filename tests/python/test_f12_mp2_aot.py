@@ -514,8 +514,10 @@ extern "C" int eval_triplet(
     *pair_e_out = out.pair_energy[0];
 
     const double seed = 1.0;
+    const double zero = 0.0;
     ss::mp2_f12_same_spin_vjp_Inputs vin{};
     vin.bar_pair_energy = &seed;
+    vin.bar_ordinary_pair_energy = &zero;
     vin.coulomb_co = c_co; vin.coulomb_obs = c_obs; vin.coulomb_oc = c_oc;
     vin.exchange = exch; vin.fock = fock;
     vin.geminal = gem; vin.select_i = sel_i; vin.select_j = sel_j;
@@ -550,8 +552,10 @@ extern "C" int eval_opp_spin(
     *ord_e_out = out.ordinary_pair_energy[0];
 
     const double seed = 1.0;
+    const double zero = 0.0;
     os::mp2_f12_opp_spin_vjp_Inputs vin{};
     vin.bar_pair_energy = &seed;
+    vin.bar_ordinary_pair_energy = &zero;
     vin.coulomb = coul; vin.cross_overlap = sab; vin.double_commutator = dc;
     vin.exchange_alpha = ka; vin.exchange_beta = kb; vin.fock_alpha = fa; vin.fock_beta = fb;
     vin.geminal = gem; vin.geminal_coulomb = fg; vin.select_i = sel_i; vin.select_j = sel_j;
@@ -970,3 +974,217 @@ extern "C" int eval_robust_df_vjp(
         errs.append(abs((ep - em) / (2.0 * h) - analytic))
     assert errs[1] < 1e-10
     assert errs[0] / max(errs[1], 1e-15) > 3.5
+
+
+def test_same_spin_ordinary_force_and_opposite_spin_bounds_aot_cpu(
+    tmp_path: Path,
+) -> None:
+    """Verify full same-spin force parity (ordinary + F12) and opposite-spin dim guards."""
+    from generativeqc_compiler.mp2.f12_unrestricted_force import polarized_pair_forces
+    from generativeqc_compiler.tensor.interpreter import execute
+
+    (tmp_path / "same_spin_aot.hpp").write_text(
+        emit_same_spin_pair_aot_cpu(with_df=False)
+    )
+    (tmp_path / "opp_spin_aot.hpp").write_text(
+        emit_opposite_spin_pair_aot_cpu(with_df=False)
+    )
+    src = tmp_path / "ordinary_and_bounds.cpp"
+    lib_path = tmp_path / "ordinary_and_bounds.so"
+    src.write_text(
+        r"""
+#include "same_spin_aot.hpp"
+#include "opp_spin_aot.hpp"
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace ss = generativeqc::f12::same_spin_generated;
+namespace os = generativeqc::f12::opp_spin_generated;
+
+extern "C" int eval_same_spin_full(
+    std::size_t occ, std::size_t vir, std::size_t cabs,
+    const double* c_co, const double* c_obs, const double* c_oc,
+    const double* dc, const double* exch, const double* fock,
+    const double* gem, const double* fg, const double* sel_i, const double* sel_j,
+    const double* f2_or, const double* f2_ro,
+    double seed_f12, double seed_ord,
+    double* total_e_out, double* ord_e_out,
+    double* bar_c_co, double* bar_c_obs, double* bar_c_oc,
+    double* bar_dc, double* bar_exch, double* bar_fock,
+    double* bar_gem, double* bar_fg, double* bar_f2_or, double* bar_f2_ro) {
+  try {
+    const std::size_t obs = occ + vir, ri = obs + cabs;
+    ss::mp2_f12_same_spin_Inputs in{};
+    in.coulomb_co = c_co; in.coulomb_obs = c_obs; in.coulomb_oc = c_oc;
+    in.double_commutator = dc; in.exchange = exch; in.fock = fock;
+    in.geminal = gem; in.geminal_coulomb = fg; in.select_i = sel_i; in.select_j = sel_j;
+    in.squared_occ_ri = f2_or; in.squared_ri_occ = f2_ro;
+    std::vector<double> arena(ss::mp2_f12_same_spin_arena_elements(occ, vir, cabs, 1));
+    auto out = ss::run_mp2_f12_same_spin_cpu(occ, vir, cabs, 1, in, arena.data(), arena.size());
+    *total_e_out = out.pair_energy[0] + out.ordinary_pair_energy[0];
+    *ord_e_out = out.ordinary_pair_energy[0];
+
+    ss::mp2_f12_same_spin_vjp_Inputs vin{};
+    vin.bar_pair_energy = &seed_f12;
+    vin.bar_ordinary_pair_energy = &seed_ord;
+    vin.coulomb_co = c_co; vin.coulomb_obs = c_obs; vin.coulomb_oc = c_oc;
+    vin.exchange = exch; vin.fock = fock;
+    vin.geminal = gem; vin.select_i = sel_i; vin.select_j = sel_j;
+    vin.squared_occ_ri = f2_or; vin.squared_ri_occ = f2_ro;
+    std::vector<double> varena(ss::mp2_f12_same_spin_vjp_arena_elements(occ, vir, cabs, 1));
+    auto vout = ss::run_mp2_f12_same_spin_vjp_cpu(occ, vir, cabs, 1, vin, varena.data(), varena.size());
+    std::memcpy(bar_c_co, vout.bar_coulomb_co, cabs * occ * sizeof(double));
+    std::memcpy(bar_c_obs, vout.bar_coulomb_obs, obs * obs * sizeof(double));
+    std::memcpy(bar_c_oc, vout.bar_coulomb_oc, occ * cabs * sizeof(double));
+    std::memcpy(bar_dc, vout.bar_double_commutator, occ * occ * sizeof(double));
+    std::memcpy(bar_exch, vout.bar_exchange, ri * ri * sizeof(double));
+    std::memcpy(bar_fock, vout.bar_fock, ri * ri * sizeof(double));
+    std::memcpy(bar_gem, vout.bar_geminal, ri * ri * sizeof(double));
+    std::memcpy(bar_fg, vout.bar_geminal_coulomb, occ * occ * sizeof(double));
+    std::memcpy(bar_f2_or, vout.bar_squared_occ_ri, occ * ri * sizeof(double));
+    std::memcpy(bar_f2_ro, vout.bar_squared_ri_occ, ri * occ * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+
+extern "C" int check_opp_invalid(std::size_t na, std::size_t nb, std::size_t obs, std::size_t ri) {
+  try {
+    (void)os::mp2_f12_opp_spin_arena_elements(na, nb, obs, ri, 1);
+    return 0;
+  } catch (const std::invalid_argument&) {
+    return 2;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    _compile(src, lib_path, cuda=False)
+    lib = ctypes.CDLL(str(lib_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.eval_same_spin_full.argtypes = (
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        *([dp] * 12),
+        ctypes.c_double,
+        ctypes.c_double,
+        *([dp] * 12),
+    )
+    lib.eval_same_spin_full.restype = ctypes.c_int
+    lib.check_opp_invalid.argtypes = [ctypes.c_size_t] * 4
+    lib.check_opp_invalid.restype = ctypes.c_int
+
+    # Opposite-spin dimension guard rejects obs > ri, obs == ri, na >= obs, na == 0
+    assert lib.check_opp_invalid(1, 2, 5, 4) == 2
+    assert lib.check_opp_invalid(1, 2, 4, 4) == 2
+    assert lib.check_opp_invalid(0, 2, 4, 6) == 2
+    assert lib.check_opp_invalid(4, 2, 4, 6) == 2
+
+    # Same-spin full force parity with a genuinely nonzero antisymmetric Coulomb block!
+    rng = np.random.default_rng(32099)
+    occ, vir, cabs = 2, 3, 2
+    obs, ri = occ + vir, occ + vir + cabs
+    tkeys = (
+        "coulomb_co",
+        "coulomb_obs",
+        "coulomb_oc",
+        "double_commutator",
+        "exchange",
+        "fock",
+        "geminal",
+        "geminal_coulomb",
+        "select_i",
+        "select_j",
+        "squared_occ_ri",
+        "squared_ri_occ",
+    )
+    diff_keys = (
+        "coulomb_co",
+        "coulomb_obs",
+        "coulomb_oc",
+        "double_commutator",
+        "exchange",
+        "fock",
+        "geminal",
+        "geminal_coulomb",
+        "squared_occ_ri",
+        "squared_ri_occ",
+    )
+    fock = np.diag(np.array([-1.4, -0.9, 0.4, 0.8, 1.3, 2.0, 2.5]))
+    fock = fock + 0.03 * rng.standard_normal((ri, ri))
+    fock = 0.5 * (fock + fock.T)
+    sel_i = np.zeros(occ)
+    sel_i[0] = 1.0
+    sel_j = np.zeros(occ)
+    sel_j[1] = 1.0
+    base = {
+        "coulomb_co": rng.standard_normal((cabs, occ)),
+        # Intentionally asymmetric OBS block so antisym_g = g - g^T != 0!
+        "coulomb_obs": rng.standard_normal((obs, obs)),
+        "coulomb_oc": rng.standard_normal((occ, cabs)),
+        "double_commutator": rng.standard_normal((occ, occ)),
+        "exchange": rng.standard_normal((ri, ri)),
+        "fock": fock,
+        "geminal": rng.standard_normal((ri, ri)),
+        "geminal_coulomb": rng.standard_normal((occ, occ)),
+        "select_i": sel_i,
+        "select_j": sel_j,
+        "squared_occ_ri": rng.standard_normal((occ, ri)),
+        "squared_ri_occ": rng.standard_normal((ri, occ)),
+    }
+
+    def run_same(
+        feed: dict[str, np.ndarray], *, seed_f12: float = 1.0, seed_ord: float = 1.0
+    ) -> tuple[float, float, dict[str, np.ndarray]]:
+        tot = ctypes.c_double(0.0)
+        ord_e = ctypes.c_double(0.0)
+        bars = {k: np.zeros_like(feed[k]) for k in diff_keys}
+        assert (
+            lib.eval_same_spin_full(
+                occ,
+                vir,
+                cabs,
+                *(np.ascontiguousarray(feed[k]).ctypes.data_as(dp) for k in tkeys),
+                seed_f12,
+                seed_ord,
+                ctypes.byref(tot),
+                ctypes.byref(ord_e),
+                *(bars[k].ctypes.data_as(dp) for k in diff_keys),
+            )
+            == 0
+        )
+        return tot.value, ord_e.value, bars
+
+    _tot0, ord0, bars_full = run_same(base, seed_f12=1.0, seed_ord=1.0)
+    _, _, bars_f12_only = run_same(base, seed_f12=1.0, seed_ord=0.0)
+    assert abs(ord0) > 1e-2
+    assert not np.allclose(bars_full["coulomb_obs"], bars_f12_only["coulomb_obs"])
+
+    # Contract bars_full through polarized_pair_forces with synthetic nuclear tangents!
+    atoms = 1
+    tangents = {k: rng.standard_normal((atoms, 3, *base[k].shape)) for k in diff_keys}
+    ref_grad = rng.standard_normal((atoms, 3))
+    force_prog = polarized_pair_forces(occ, vir, cabs, atoms)
+    force_inputs = {
+        "reference_gradient": ref_grad,
+        "singles_fock_bar": np.zeros_like(base["fock"]),
+        **{"bar_" + k: bars_full[k] for k in diff_keys},
+        **{"tangent_" + k: tangents[k] for k in diff_keys},
+    }
+    analytic_force = execute(force_prog, force_inputs).outputs["force"]
+    for axis in range(3):
+        h = 1e-5
+        fp = {
+            k: (base[k] + h * tangents[k][0, axis] if k in diff_keys else base[k])
+            for k in tkeys
+        }
+        fm = {
+            k: (base[k] - h * tangents[k][0, axis] if k in diff_keys else base[k])
+            for k in tkeys
+        }
+        ep = run_same(fp)[0]
+        em = run_same(fm)[0]
+        fd_force = -(ref_grad[0, axis] + (ep - em) / (2.0 * h))
+        assert np.isclose(analytic_force[0, axis], fd_force, rtol=1e-9, atol=1e-9)

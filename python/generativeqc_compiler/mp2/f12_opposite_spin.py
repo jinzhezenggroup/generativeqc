@@ -220,6 +220,12 @@ def opposite_spin_shape_spec(
                 },
             ),
         },
+        runtime_checks=(
+            (
+                "na > 0 && na < obs && nb > 0 && nb < obs && obs < ri",
+                "invalid opposite-spin F12 dimensions: require 0 < na < obs, 0 < nb < obs, and obs < ri",
+            ),
+        ),
     )
 
 
@@ -235,13 +241,22 @@ def _opposite_spin_aot_functions(
         auxiliaries=aux,
         prefactored_metric=prefactored_metric,
     )
-    vjp = transpose_program(primal, ("pair_energy",)).program
+    vjp = transpose_program(primal, ("pair_energy", "ordinary_pair_energy")).program
+    extra_checks = (
+        (("aux > 0", "density-fitted opposite-spin F12 requires aux > 0"),)
+        if with_df
+        else ()
+    )
     return (
         RuntimeAotFunction(
-            "mp2_f12_opp_spin", prepare_runtime_program(primal, backend=backend)
+            "mp2_f12_opp_spin",
+            prepare_runtime_program(primal, backend=backend),
+            runtime_checks=extra_checks,
         ),
         RuntimeAotFunction(
-            "mp2_f12_opp_spin_vjp", prepare_runtime_program(vjp, backend=backend)
+            "mp2_f12_opp_spin_vjp",
+            prepare_runtime_program(vjp, backend=backend),
+            runtime_checks=extra_checks,
         ),
     )
 

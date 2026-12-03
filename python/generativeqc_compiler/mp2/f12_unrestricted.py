@@ -155,7 +155,7 @@ def _same_spin_aot_functions(
         auxiliaries=auxiliaries,
         prefactored_metric=prefactored_metric,
     )
-    vjp = transpose_program(primal, ("pair_energy",)).program
+    vjp = transpose_program(primal, ("pair_energy", "ordinary_pair_energy")).program
     return (
         RuntimeAotFunction(
             "mp2_f12_same_spin", prepare_runtime_program(primal, backend=backend)

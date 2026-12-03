@@ -262,6 +262,228 @@ extern "C" int eval_cabs_frame(
     assert errs[0] / max(errs[1], 1e-15) > 3.5
 
 
+def test_phase_a_dimension_guards_and_empty_spin_specializations_aot_cpu(
+    tmp_path: Path,
+) -> None:
+    """Verify full-rank CABS, zero-occupied MO sources, empty-spin UHF, and canonical-seed guards."""
+    from generativeqc_compiler.mp2.f12_density_fitting import molecular_orbital_sources
+    from generativeqc_compiler.mp2.f12_unrestricted_reference import (
+        unrestricted_df_canonical_driver,
+        unrestricted_df_orbital_action,
+    )
+    from generativeqc_compiler.tensor.ad_program import transpose_program
+
+    seed_cuda = emit_canonical_frame_cuda()
+    assert "if (overlap && unresolved_torque_squared && p<q)" in seed_cuda
+
+    (tmp_path / "frame.hpp").write_text(emit_f12_frame_response_aot_cpu())
+    (tmp_path / "mo_src.hpp").write_text(emit_f12_mo_sources_aot_cpu())
+    (tmp_path / "uhf_ref.hpp").write_text(emit_unrestricted_df_reference_aot_cpu())
+    lib = _compile(
+        tmp_path,
+        "phase_a_contracts_driver",
+        r"""
+#include "frame.hpp"
+#include "mo_src.hpp"
+#include "uhf_ref.hpp"
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace fr = generativeqc::f12::frame_response_aot;
+namespace ms = generativeqc::f12::mo_sources_aot;
+namespace ur = generativeqc::f12::uhf_ref_aot;
+
+extern "C" int check_cabs_truncated(std::size_t ao, std::size_t obs, std::size_t cabs) {
+  int mask = 0;
+  try {
+    (void)fr::full_rank_cabs_cotangent_arena_elements(ao, obs, cabs);
+  } catch (const std::invalid_argument&) {
+    mask |= 1;
+  }
+  try {
+    (void)fr::frame_kernel_cotangent_arena_elements(ao, obs, cabs);
+    mask |= 2;
+  } catch (...) {}
+  return mask;
+}
+
+extern "C" int check_mo_invalid(std::size_t ao, std::size_t mo, std::size_t occ, std::size_t aux) {
+  try {
+    (void)ms::f12_mo_sources_arena_elements(ao, mo, occ, aux);
+    return 0;
+  } catch (const std::invalid_argument&) {
+    return 2;
+  }
+}
+
+extern "C" int eval_mo_zero_occ(
+    std::size_t ao, std::size_t mo, std::size_t aux,
+    const double* coeff, const double* hcore_ao, const double* ao_coul,
+    const double* bh, const double* bc,
+    double* h_out, double* rc_out,
+    double* bcoeff, double* bh_ao, double* bac) {
+  try {
+    // Omit all 4 F12 AO inputs and their VJP seeds (nullptr).
+    ms::f12_mo_sources_Inputs in{};
+    in.coefficients = coeff; in.hcore_ao = hcore_ao; in.ao_coulomb = ao_coul;
+    std::vector<double> a(ms::f12_mo_sources_arena_elements(ao, mo, 0, aux));
+    auto out = ms::run_f12_mo_sources_cpu(ao, mo, 0, aux, in, a.data(), a.size());
+    if (out.raw_f12 != nullptr) return 3;
+    std::memcpy(h_out, out.hcore, mo * mo * sizeof(double));
+    std::memcpy(rc_out, out.raw_coulomb, aux * mo * mo * sizeof(double));
+
+    ms::f12_mo_sources_vjp_Inputs vin{};
+    vin.coefficients = coeff; vin.hcore_ao = hcore_ao; vin.ao_coulomb = ao_coul;
+    vin.bar_hcore = bh; vin.bar_raw_coulomb = bc;
+    std::vector<double> va(ms::f12_mo_sources_vjp_arena_elements(ao, mo, 0, aux));
+    auto vout = ms::run_f12_mo_sources_vjp_cpu(ao, mo, 0, aux, vin, va.data(), va.size());
+    if (vout.bar_ao_f12 != nullptr) return 4;
+    std::memcpy(bcoeff, vout.bar_coefficients, ao * mo * sizeof(double));
+    std::memcpy(bh_ao, vout.bar_hcore_ao, ao * ao * sizeof(double));
+    std::memcpy(bac, vout.bar_ao_coulomb, aux * ao * ao * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+
+extern "C" int eval_uhf_alpha_only(
+    std::size_t na, std::size_t orb, std::size_t aux, std::size_t ao,
+    const double* vv_a, const double* oo_a, const double* vo_a, const double* tr_a, const double* gap_a,
+    const double* df_a, const double* seed_a,
+    double* act_a_out, double* drv_a_out) {
+  try {
+    const std::size_t va = orb - na;
+    // All beta inputs omitted (nullptr)!
+    ur::uhf_df_orbital_action_Inputs ain{};
+    ain.vv_alpha = vv_a; ain.oo_alpha = oo_a; ain.vo_alpha = vo_a;
+    ain.trial_alpha = tr_a; ain.gap_alpha = gap_a;
+    std::vector<double> aa(ur::uhf_df_orbital_action_arena_elements(na, 0, orb, aux, ao));
+    auto aout = ur::run_uhf_df_orbital_action_cpu(na, 0, orb, aux, ao, ain, aa.data(), aa.size());
+    if (aout.beta != nullptr) return 3;
+    std::memcpy(act_a_out, aout.alpha, va * na * sizeof(double));
+
+    ur::uhf_df_canonical_driver_Inputs din{};
+    din.df_alpha = df_a; din.fock_seed_alpha = seed_a;
+    std::vector<double> da(ur::uhf_df_canonical_driver_arena_elements(na, 0, orb, aux, ao));
+    auto dout = ur::run_uhf_df_canonical_driver_cpu(na, 0, orb, aux, ao, din, da.data(), da.size());
+    if (dout.beta != nullptr) return 4;
+    std::memcpy(drv_a_out, dout.alpha, va * na * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+""",
+    )
+    assert isinstance(lib, ctypes.CDLL)
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.check_cabs_truncated.argtypes = [ctypes.c_size_t] * 3
+    lib.check_mo_invalid.argtypes = [ctypes.c_size_t] * 4
+    lib.eval_mo_zero_occ.argtypes = [ctypes.c_size_t] * 3 + [dp] * 10
+    lib.eval_uhf_alpha_only.argtypes = [ctypes.c_size_t] * 4 + [dp] * 9
+
+    # Truncated CABS rejected by full_rank_cabs_cotangent (bit 1), accepted by frame_kernel_cotangent (bit 2).
+    assert lib.check_cabs_truncated(3, 1, 1) == 3
+    # Invalid MO sources partition rejected (atomic=2, orbitals=2, occupied=3).
+    assert lib.check_mo_invalid(2, 2, 3, 2) == 2
+    assert lib.check_mo_invalid(2, 3, 1, 2) == 2
+
+    # Zero-occupied MO sources primal & VJP parity with omitted F12 AO inputs.
+    rng = np.random.default_rng(32101)
+    ao, mo, aux = 4, 3, 2
+    coeff = rng.standard_normal((ao, mo))
+    h_ao = rng.standard_normal((ao, ao))
+    ao_c = rng.standard_normal((aux, ao, ao))
+    bh = rng.standard_normal((mo, mo))
+    bc = rng.standard_normal((aux, mo, mo))
+    h_out, rc_out = np.zeros((mo, mo)), np.zeros((aux, mo, mo))
+    bcoeff, bh_ao, bac = np.zeros((ao, mo)), np.zeros((ao, ao)), np.zeros((aux, ao, ao))
+    assert (
+        lib.eval_mo_zero_occ(
+            ao,
+            mo,
+            aux,
+            _dptr(coeff),
+            _dptr(h_ao),
+            _dptr(ao_c),
+            _dptr(bh),
+            _dptr(bc),
+            _dptr(h_out),
+            _dptr(rc_out),
+            _dptr(bcoeff),
+            _dptr(bh_ao),
+            _dptr(bac),
+        )
+        == 0
+    )
+    primal0 = molecular_orbital_sources(ao, mo, 0, aux)
+    ref_p = execute(
+        primal0, {"coefficients": coeff, "hcore_ao": h_ao, "ao_coulomb": ao_c}
+    ).outputs
+    vjp0 = transpose_program(primal0, tuple(primal0.outputs)).program
+    ref_v = execute(
+        vjp0,
+        {
+            "coefficients": coeff,
+            "hcore_ao": h_ao,
+            "ao_coulomb": ao_c,
+            "bar_hcore": bh,
+            "bar_raw_coulomb": bc,
+        },
+    ).outputs
+    assert np.allclose(h_out, ref_p["hcore"], rtol=1e-13, atol=1e-13)
+    assert np.allclose(rc_out, ref_p["raw_coulomb"], rtol=1e-13, atol=1e-13)
+    assert np.allclose(bcoeff, ref_v["bar_coefficients"], rtol=1e-13, atol=1e-13)
+    assert np.allclose(bh_ao, ref_v["bar_hcore_ao"], rtol=1e-13, atol=1e-13)
+    assert np.allclose(bac, ref_v["bar_ao_coulomb"], rtol=1e-13, atol=1e-13)
+
+    # Empty-beta UHF action & canonical driver (nalpha=1, nbeta=0, orbitals=2) with null beta inputs.
+    na, orb, aux_u, ao_u = 1, 2, 3, 4
+    va = orb - na
+    df_a = rng.standard_normal((aux_u, orb, orb))
+    df_a = 0.5 * (df_a + np.swapaxes(df_a, 1, 2))
+    vv_a = np.ascontiguousarray(df_a[:, na:, na:])
+    oo_a = np.ascontiguousarray(df_a[:, :na, :na])
+    vo_a = np.ascontiguousarray(df_a[:, na:, :na])
+    tr_a = rng.standard_normal((va, na))
+    gap_a = 1.0 + rng.random((va, na))
+    seed_a = rng.standard_normal((orb, orb))
+    act_out = np.zeros((va, na))
+    drv_out = np.zeros((va, na))
+    assert (
+        lib.eval_uhf_alpha_only(
+            na,
+            orb,
+            aux_u,
+            ao_u,
+            _dptr(vv_a),
+            _dptr(oo_a),
+            _dptr(vo_a),
+            _dptr(tr_a),
+            _dptr(gap_a),
+            _dptr(df_a),
+            _dptr(seed_a),
+            _dptr(act_out),
+            _dptr(drv_out),
+        )
+        == 0
+    )
+    ref_act = execute(
+        unrestricted_df_orbital_action(na, 0, orb, aux_u),
+        {
+            "vv_alpha": vv_a,
+            "oo_alpha": oo_a,
+            "vo_alpha": vo_a,
+            "trial_alpha": tr_a,
+            "gap_alpha": gap_a,
+        },
+    ).outputs["alpha"]
+    ref_drv = execute(
+        unrestricted_df_canonical_driver(na, 0, orb, aux_u),
+        {"df_alpha": df_a, "fock_seed_alpha": seed_a},
+    ).outputs["alpha"]
+    assert np.allclose(act_out, ref_act, rtol=1e-13, atol=1e-13)
+    assert np.allclose(drv_out, ref_drv, rtol=1e-13, atol=1e-13)
+
+
 def test_mo_sources_coulomb_fit_and_all_vx_aot_cpu(tmp_path: Path) -> None:
     """Verify AO->MO F12 transforms + VJP, Coulomb fit implicit response, and all_occupied_vx."""
     (tmp_path / "mo_src.hpp").write_text(emit_f12_mo_sources_aot_cpu())
