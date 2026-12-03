@@ -1334,7 +1334,11 @@ def native_cuda_stationary_model_available(
 
 
 def _native_cuda_stationary_inventory(
-    library: typing.Any, item: typing.Any, descriptor: typing.Any
+    library: typing.Any,
+    item: typing.Any,
+    descriptor: typing.Any,
+    *,
+    require_representation: bool = False,
 ) -> dict[str, int] | None:
     """Discover a complete per-item consumer, without CUDA or final-state work.
 
@@ -1344,19 +1348,18 @@ def _native_cuda_stationary_inventory(
     from . import _generated_methods, _native
 
     orbital = item["orbital"]
-    # The legacy metadata APIs cannot distinguish spherical from Cartesian f.
-    # Do not downgrade a layout-specific request to a shape-only quote.
-    layout_bound_pbe = (
+    # Layout-specific admissions require the representation-aware ABI.
+    layout_bound = require_representation or (
         orbital["maximum_angular"] == 3
         and descriptor.method == _generated_methods.METHOD_NAME_TO_ID["pbe-rks"]
         and descriptor.density_fitting_mode == _native.DENSITY_FITTING_NONE
     )
     layout_query = (
         getattr(library, "generativeqc_resource_ks_stationary_cuda_v3", None)
-        if layout_bound_pbe
+        if layout_bound
         else None
     )
-    if layout_bound_pbe and layout_query is None:
+    if layout_bound and layout_query is None:
         return None
     ragged_query = layout_query or (
         getattr(library, "generativeqc_resource_ks_stationary_cuda_v2", None)
@@ -2153,14 +2156,20 @@ def ks_resource_request(
         libxc_recipe
         and include_forces
         and any(
-            item["orbital"]["maximum_angular"] > 1
+            item["orbital"]["maximum_angular"]
+            > (
+                2
+                if wb97x_rks and item["orbital"]["representation"] == "spherical"
+                else 1
+            )
             or any(item["orbital"].get("ecp_core_electrons", ()))
             or item["orbital"].get("ecp_terms")
             for item in items
         )
     ):
         raise NotImplementedError(
-            "CUDA Libxc recipe forces require all-electron s/p shells"
+            "CUDA Libxc recipe forces require all-electron s/p shells "
+            "or spherical shells through d for WB97X RKS"
         )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's
@@ -2741,7 +2750,11 @@ def ks_resource_request(
                     else None,
                 )
                 stationary = [
-                    _native_cuda_stationary_inventory(library, item, descriptor)
+                    _native_cuda_stationary_inventory(
+                        library, item, descriptor, require_representation=True
+                    )
+                    if wb97x_rks and item["orbital"]["maximum_angular"] == 2
+                    else _native_cuda_stationary_inventory(library, item, descriptor)
                     for item in items
                 ]
             native_stationary = all(item is not None for item in stationary)
