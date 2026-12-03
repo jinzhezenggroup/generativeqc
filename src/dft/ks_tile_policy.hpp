@@ -27,6 +27,30 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
   return nao > 0 && nao <= 256 && points >= (1U << 19);
 }
 
+/** Compact, grid-heavy fitted RKS can amortize XC dispatch across larger panels.
+ * Kinetic-energy-density work uses more AO jets and retains the incumbent tile.
+ * Nonlocal, Direct, unrestricted and budgeted workloads keep their schedules. */
+constexpr bool compact_fitted_scf_grid(std::size_t nao, std::size_t points,
+                                       bool requires_tau) noexcept {
+  return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
+}
+
+/** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
+ * The reservation is advisory and uses live free bytes at preparation.
+ * A raced allocation can still fall back to a smaller tile. */
+constexpr std::size_t compact_fitted_scf_tile(std::size_t nao, std::size_t points,
+                                              bool requires_tau, std::size_t available,
+                                              int compute_major, int fp32_fp64_ratio) noexcept {
+  if (!compact_fitted_scf_grid(nao, points, requires_tau) ||
+      !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
+    return 1024;
+  constexpr std::size_t reserve = 1ULL << 30;
+  const std::size_t bytes_per_point = 2 * 4 * sizeof(double) * nao;
+  if (available >= reserve + bytes_per_point * 4096) return 4096;
+  if (available >= reserve + bytes_per_point * 2048) return 2048;
+  return 1024;
+}
+
 /** Resolve the public automatic CUDA SCF tile without changing an explicit request.
  * Semilocal XC defaults to 1024 points. A fitted pure GGA with a compact AO
  * panel can use 2048 on a full-rate FP64 device. Numeric resource promises
