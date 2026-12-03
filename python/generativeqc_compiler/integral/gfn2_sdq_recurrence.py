@@ -7,13 +7,15 @@ compact ``RecurrenceModule`` shared across host and CUDA backends.
 Mathematical identity:
   With bra at origin ``A = 0`` and ket at ``B = vector``, every GFN2 dipole
   (``r = e_i``) and second moment (``r = e_i + e_j``) is a raised-ket overlap
-  integral ``prefactor * S_0(a_x, b_x + r_x) * S_1(a_y, b_y + r_y) * S_2(a_z, b_z + r_z)``.
-  Because ``(x - B_x)^k * exp(-beta * (x - B_x)^2)`` differentiates to
-  ``(2 * beta * (x - B_x)^(k+1) - k * (x - B_x)^(k-1)) * exp(-beta * (x - B_x)^2)``,
-  a single 1D derivative table ``ds[a][k] = 2 * beta * s[a][k+1] - k * s[a][k-1]``
-  (with ``s`` up to ``k <= 5``, total 54 doubles per primitive pair) gives exact
-  ket gradients for overlap, dipole, and traceless quadrupole simultaneously via
-  the exact same multilinear 10-component formula.
+  integral ``prefactor * S_0(a_x, b_x + r_x) * S_1(a_y, b_y + r_y) * S_2(a_z, b_z + r_z)``
+  requiring 1D overlap entries through ket order ``k <= 4``.  Rather than
+  evaluating the ket raising/lowering identity ``2*beta*s[a][k+1] - k*s[a][k-1]``
+  (rejected because ``2 * ket_alpha`` can overflow and ``beta/p - 1`` suffers
+  catastrophic cancellation when ``bra_alpha << ket_alpha``), ``fill_sdq_deriv_1d``
+  differentiates the 1D Obara--Saika recurrence directly with respect to ``B``
+  and adds the Gaussian prefactor derivative ``-2 * reduced * B_axis * s[a][k]``,
+  giving exact ket gradients for overlap, dipole, and traceless quadrupole
+  simultaneously via the same multilinear 10-component formula.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import math
 
 from .recurrence_ir import (
     AccumScalar,
+    AssignScalar,
     BoolConst,
     CallStmt,
     CondCall,
@@ -308,14 +311,14 @@ def _sdq_10_stmts(
         LocalScalar(f"{prefix}_tr", mxx + myy + mzz, const=True),
         TableFieldStore(target, IdxConst(4), ValConst(1.5) * mxx - ValConst(0.5) * tr),
         TableFieldStore(
-            target, IdxConst(5), ValConst(1.5) * pref * fx[1] * fy[1] * fz[0]
+            target, IdxConst(5), (pref * fx[1] * fy[1] * fz[0]) * ValConst(1.5)
         ),
         TableFieldStore(target, IdxConst(6), ValConst(1.5) * myy - ValConst(0.5) * tr),
         TableFieldStore(
-            target, IdxConst(7), ValConst(1.5) * pref * fx[1] * fy[0] * fz[1]
+            target, IdxConst(7), (pref * fx[1] * fy[0] * fz[1]) * ValConst(1.5)
         ),
         TableFieldStore(
-            target, IdxConst(8), ValConst(1.5) * pref * fx[0] * fy[1] * fz[1]
+            target, IdxConst(8), (pref * fx[0] * fy[1] * fz[1]) * ValConst(1.5)
         ),
         TableFieldStore(target, IdxConst(9), ValConst(1.5) * mzz - ValConst(0.5) * tr),
     )
@@ -451,7 +454,14 @@ def _prefactor_stmts(math_prefix: str) -> tuple[RecurrenceStmt, ...]:
         LocalScalar("inv_2p", ValConst(0.5) * ValVar("inv_p"), const=True),
         LocalScalar("alpha_over_p", bra_alpha * ValVar("inv_p"), const=True),
         LocalScalar("beta_over_p", ket_alpha * ValVar("inv_p"), const=True),
-        LocalScalar("reduced", bra_alpha * ValVar("beta_over_p"), const=True),
+        # Multiply the smaller exponent by the O(1) ratio (>= 0.5) so reduced
+        # neither overflows (unlike alpha * beta) nor underflows when one
+        # exponent dominates the other by > 1000 binary orders of magnitude.
+        LocalScalar("reduced", ket_alpha * ValVar("alpha_over_p")),
+        IfStmt(
+            ValCmp("<=", bra_alpha, ket_alpha),
+            (AssignScalar("reduced", bra_alpha * ValVar("beta_over_p")),),
+        ),
         LocalScalar("r2", v0 * v0 + v1 * v1 + v2 * v2, const=True),
         LocalScalar(
             "prefactor",

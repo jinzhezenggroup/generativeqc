@@ -31,9 +31,10 @@ through `recurrence_cpp.py`):
   with respect to the ket coordinate $B$, using the bounded ratios
   `alpha_over_p = bra_alpha / p`, `beta_over_p = ket_alpha / p`, and the
   overflow-safe reduced exponent `reduced = bra_alpha * beta_over_p`.
-- Preserve identical primitive and shell-block public ABIs, single Gaussian
-  prefactor evaluation per shell block, and bit-identical primitive vs.
-  shell-block outputs across CPU and CUDA.
+- Preserve identical primitive and CPU shell-block public ABIs, single Gaussian
+  prefactor evaluation per CPU shell block, and bit-identical primitive vs.
+  shell-block outputs on CPU (while CUDA emits `shell_blocks=False` device
+  primitives only, validated separately against the incumbent CUDA DAG).
 - Fail closed in `recurrence_cpp.py` when any `StaticIntTable` entry is negative
   rather than silently emitting `-1U` into an `unsigned` array.
 
@@ -52,8 +53,8 @@ through `recurrence_cpp.py`):
 ## Invariants
 
 - Exact public CPU/CUDA ABIs (`Gfn2SdqPrimitive`, `evaluate_gfn2_*_primitive`,
-  `evaluate_gfn2_*_shell_block`) and bit-identical primitive vs. shell-block
-  results.
+  and CPU `evaluate_gfn2_*_shell_block`) with bit-identical primitive vs.
+  shell-block results on CPU.
 - One `exp()` and one `pow()` call per shell-block evaluator.
 - Finite zero gradients on near-`DBL_MAX` coincident pairs and full relative
   accuracy (`rtol <= 1e-12`) on extreme exponent ratios (`bra_alpha << ket_alpha`).

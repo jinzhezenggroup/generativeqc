@@ -176,7 +176,7 @@ def _emit_arg(
     if isinstance(arg, ValExpr):
         return _emit_val(arg, signed_vars=signed_vars)
     if isinstance(arg, IdxExpr):
-        return _emit_idx(arg)
+        return _emit_idx(arg, signed_context=_expr_uses_signed(arg, signed_vars))
     if isinstance(arg, CondExpr):
         return _emit_cond(arg, signed_vars=signed_vars)
     if isinstance(arg, TableSliceRef):
