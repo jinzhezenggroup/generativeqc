@@ -161,7 +161,6 @@ PREFIX = r"""
 #include <cmath>
 #include "generated_direct_fock_accumulation.cuh"
 #include "integrals/range_moments.hpp"
-#include "scf/cuda/direct_force_scatter.cuh"
 #include "scf/cuda/direct_gradient_types.cuh"
 #include "scf/cuda/direct_queue_index.cuh"
 #include "scf/cuda/scalar_math.cuh"

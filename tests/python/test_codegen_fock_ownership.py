@@ -117,9 +117,9 @@ def test_direct_force_component_normalization_has_one_compiler_owner() -> None:
 
     for name in (
         "direct_force_low_order.cuh",
+        "direct_force_low_order_sources.cuh",
         "direct_force_order2.cuh",
         "direct_force_order3.cuh",
-        "direct_native_psss.cuh",
     ):
         source = (REPOSITORY_ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
         assert "angular_coefficient" not in source

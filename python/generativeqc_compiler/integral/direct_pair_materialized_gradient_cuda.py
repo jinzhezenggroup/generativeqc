@@ -24,7 +24,7 @@ def emit_direct_pair_materialized_gradient_support() -> str:
 #include <limits>
 #include "scf/cuda/direct_force_density.cuh"
 #include "scf/cuda/direct_force_profile.cuh"
-#include "scf/cuda/direct_force_scatter.cuh"
+#include "generated_direct_fock_accumulation.cuh"
 #include "scf/cuda/direct_force_sources.hpp"
 
 namespace generativeqc::scf::cuda_execution {

@@ -1327,6 +1327,9 @@ macro(generativeqc_register_cuda_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_weighted_eri_kernels.py"
     OUTPUTS "${GENERATIVEQC_WEIGHTED_ERI_HEADER}" "${GENERATIVEQC_ORDER4_WEIGHTED_ERI_HEADER}"
             "${GENERATIVEQC_ORDER5_WEIGHTED_ERI_HEADER}"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/weighted_eri.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/weighted_eri_cuda.py"
     ARGS --output "${GENERATIVEQC_WEIGHTED_ERI_HEADER}"
          --order4-output "${GENERATIVEQC_ORDER4_WEIGHTED_ERI_HEADER}"
          --order5-output "${GENERATIVEQC_ORDER5_WEIGHTED_ERI_HEADER}")

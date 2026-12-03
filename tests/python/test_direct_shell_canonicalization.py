@@ -226,7 +226,11 @@ def test_component_and_recovered_center_mapping_is_preserved(
 
 
 def test_native_force_adapters_use_one_generated_slot_owner() -> None:
-    for name, calls in (("direct_force_order2.cuh", 3), ("direct_force_order3.cuh", 1)):
+    for name, calls in (
+        ("direct_force_low_order.cuh", 1),
+        ("direct_force_order2.cuh", 2),
+        ("direct_force_order3.cuh", 1),
+    ):
         source = (ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
         assert (
             source.count("generated_weighted_eri::canonicalize_direct_shell_slots(")
@@ -242,7 +246,10 @@ def test_native_force_adapters_use_one_generated_slot_owner() -> None:
     )
     assert "shell_class != kDsssShellClass" in order2
     assert "if (shell_class != TargetShellClass) return;" in order2
-    assert "if (shell_class != kPspsShellClass) return;" in order2
+    assert (
+        "contract_two_electron_force_order2_class_task_scaled<Unrestricted, kPspsShellClass>"
+        in order2
+    )
 
 
 def test_low_order_header_owns_helper_without_changing_standalone_interface() -> None:

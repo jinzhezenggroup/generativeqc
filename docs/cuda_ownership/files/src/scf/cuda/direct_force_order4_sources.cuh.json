@@ -1,7 +1,7 @@
 {
   "path": "src/scf/cuda/direct_force_order4_sources.cuh",
-  "role": "scientific",
+  "role": "runtime",
   "subsystem": "direct_integrals",
-  "reason": "Order-four s/p/d full-range J/K source dispatch binds compiler-owned external-weight derivative roots to the existing native canonicalization, density weights, primitive traversal and scatter adapter. The native class selection remains scientific composition; this experiment is not an ownership retirement or a performance qualification.",
+  "reason": "Order-four J/K source dispatch adapter only: Order4SourceRoots binding, external-weight derivative roots, shell/component canonicalization, primitive-pair contraction and scatter are compiler-owned. This file retains runtime shell-class switch dispatch.",
   "regions": []
 }

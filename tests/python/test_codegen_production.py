@@ -1027,25 +1027,27 @@ def test_psss_force_codegen_emits_only_independent_gradient_roots() -> None:
 def test_psss_force_math_is_unconditionally_generated() -> None:
     """Keep retired handwritten psss force math and its route selector absent."""
 
-    native_source = (REPOSITORY_ROOT / "src/scf/cuda/direct_native_psss.cuh").read_text(
-        encoding="utf-8"
-    )
+    assert not (REPOSITORY_ROOT / "src/scf/cuda/direct_native_psss.cuh").exists()
     low_order_source = (
         REPOSITORY_ROOT / "src/scf/cuda/direct_force_low_order.cuh"
     ).read_text(encoding="utf-8")
     policy_source = (REPOSITORY_ROOT / "src/scf/cuda/rhf_policy.cpp").read_text(
         encoding="utf-8"
     )
-    assert "GeneratedMath" not in native_source
-    assert "if constexpr (GeneratedMath)" not in native_source
-    assert "generated_weighted_eri::Geometry geometry;" in native_source
-    assert "generated_weighted_eri::Geometry geometry{};" not in native_source
-    assert "generated_weighted_eri::psss_force" in native_source
+    generated = emit_low_order_weighted_header(inline_single_use=True)
+    assert "GeneratedMath" not in low_order_source
+    assert "if constexpr (GeneratedMath)" not in low_order_source
+    assert "Geometry geometry;" in generated
+    assert "Geometry geometry{};" not in generated
+    assert "psss_force(" in generated
     assert "generated_psss_weighted" not in low_order_source
     assert "GENERATIVEQC_PSSS_WEIGHTED" not in policy_source
     assert (
-        "contracted_eri_cartesian_source_psss_weighted_gradient<ResidentBra>"
+        "generated_weighted_eri::LowOrderSourceRoots<kPsssShellClass>"
         in low_order_source
+    )
+    assert (
+        "generated_weighted_eri::contract_weighted_primitive_pairs" in low_order_source
     )
 
 
@@ -1131,7 +1133,13 @@ def test_ssss_force_retires_handwritten_math_and_selector() -> None:
     ).read_text(encoding="utf-8")
     assert "SsssWeightedGradient" not in types_source
     assert "contract_two_electron_force_ssss_task" in low_order_source
-    assert "generated_weighted_eri::ssss_force" in low_order_source
+    assert (
+        "generated_weighted_eri::LowOrderSourceRoots<kSsssShellClass>"
+        in low_order_source
+    )
+    assert (
+        "generated_weighted_eri::contract_weighted_primitive_pairs" in low_order_source
+    )
     assert "direct_native_order01_gradient.cuh" not in low_order_source
     assert "generated_math" not in low_order_source
     assert "geometry.product_scales[3]" not in low_order_source
@@ -1205,11 +1213,11 @@ def test_order2_force_retires_handwritten_gradient_bodies() -> None:
     source = (REPOSITORY_ROOT / "src/scf/cuda/direct_force_order2.cuh").read_text(
         encoding="utf-8"
     )
-    assert (
-        "contracted_eri_cartesian_source_order2_generated_weighted_gradient" in source
-    )
+    generated = emit_low_order_weighted_header(inline_single_use=True)
+    assert "generated_weighted_eri::LowOrderSourceRoots<TargetShellClass>" in source
+    assert "generated_weighted_eri::contract_weighted_primitive_pairs" in source
     for name in ("psps", "ppss", "dsss"):
-        assert f"generated_weighted_eri::{name}_force" in source
+        assert f"IndependentGradient {name}_force(" in generated
         assert f"direct_native_{name}_gradient.cuh" not in source
         assert f"contracted_eri_cartesian_source_{name}_weighted_gradient" not in source
     assert not (
@@ -1221,8 +1229,8 @@ def test_order2_force_retires_handwritten_gradient_bodies() -> None:
     ).read_text(encoding="utf-8")
     assert "direct_native_order2_gradient.cuh" not in quartet_source
     assert "contracted_eri_cartesian_source_order2_generated_gradient" in quartet_source
-    assert "generated_weighted_eri::Geometry geometry;" in source
-    assert "generated_weighted_eri::Geometry geometry{};" not in source
+    assert "Geometry geometry;" in generated
+    assert "Geometry geometry{};" not in generated
 
 
 def test_order3_force_retires_handwritten_gradient_bodies() -> None:
@@ -1242,11 +1250,8 @@ def test_order3_force_retires_handwritten_gradient_bodies() -> None:
     source = (REPOSITORY_ROOT / "src/scf/cuda/direct_force_order3.cuh").read_text(
         encoding="utf-8"
     )
-    assert (
-        "contracted_eri_cartesian_source_order3_generated_weighted_gradient" in source
-    )
-    for name in ("ppps", "dsps", "dpss", "fsss"):
-        assert f"generated_weighted_eri::{name}_force" in source
+    assert "generated_weighted_eri::LowOrderSourceRoots<TargetShellClass>" in source
+    assert "generated_weighted_eri::contract_weighted_primitive_pairs" in source
 
     generic = (REPOSITORY_ROOT / "src/scf/cuda/direct_force_quartet.cuh").read_text(
         encoding="utf-8"

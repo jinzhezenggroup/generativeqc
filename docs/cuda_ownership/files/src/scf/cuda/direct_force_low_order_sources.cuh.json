@@ -1,7 +1,7 @@
 {
   "path": "src/scf/cuda/direct_force_low_order_sources.cuh",
-  "role": "scientific",
+  "role": "runtime",
   "subsystem": "direct_integrals",
-  "reason": "Independent low-order J/K force adapters share AO traversal and immutable primitive geometry while retaining separate compiler-owned density coefficients and Weighted IntegralIR force roots. LR exchange reuses these roots with the shared range-moment primitive once per primitive quartet. Native component indexing, screening admission and primitive reductions remain scientific composition; source sharing does not retire or reclassify those responsibilities.",
+  "reason": "Multi-source low-order J/K/RSH force task adapter only: shell/component canonicalization, density weights, primitive-pair contraction, cached Gaussian geometry, LowOrderSourceRoots force evaluators, translational recovery and atom scatter are compiler-owned. This file retains runtime task decoding, source-buffer routing and Schwarz gating.",
   "regions": []
 }

@@ -6,6 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from generativeqc_compiler.integral.lowering.fock_accumulation import (
+    emit_direct_fock_accumulation_header,
+)
 from generativeqc_compiler.integral.weighted_eri_cuda import (
     emit_low_order_weighted_header,
 )
@@ -13,9 +16,10 @@ from generativeqc_compiler.integral.weighted_eri_cuda import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_order2_force_names_its_vector_accessor_owner() -> None:
+def test_order2_force_names_its_generated_and_geometry_owners() -> None:
     source = (ROOT / "src/scf/cuda/direct_force_order2.cuh").read_text()
-    assert '#include "scf/cuda/cartesian_angular.cuh"' in source
+    assert "#include <weighted_eri.cuh>" in source
+    assert '#include "scf/cuda/gaussian_geometry.cuh"' in source
 
 
 def test_order2_force_header_compiles_without_prior_native_math(tmp_path: Path) -> None:
@@ -23,6 +27,9 @@ def test_order2_force_header_compiles_without_prior_native_math(tmp_path: Path) 
     if not compiler:
         pytest.skip("NVCC unavailable for the standalone CUDA header gate")
     (tmp_path / "weighted_eri.cuh").write_text(emit_low_order_weighted_header())
+    (tmp_path / "generated_direct_fock_accumulation.cuh").write_text(
+        emit_direct_fock_accumulation_header()
+    )
     source = tmp_path / "probe.cu"
     source.write_text('#include "scf/cuda/direct_force_order2.cuh"\n')
     subprocess.run(
