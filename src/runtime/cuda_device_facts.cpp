@@ -1,8 +1,12 @@
 #include "runtime/cuda_device_facts.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <mutex>
+#include <set>
 #include <utility>
 
 #include "runtime/cuda_provider_identity.hpp"
@@ -227,18 +231,148 @@ cudaError_t selected_facts(int, CudaTargetInfo&, char (&)[256], bool&) noexcept 
 }
 #endif
 
+struct DeviceStack {
+  std::size_t baseline{};
+  std::multiset<std::size_t> leases;
+};
+
+struct StackRegistry {
+  // Keep driver get/set transactions and lease changes atomic without taking
+  // the allocation-ledger lock. Never hold this lock across a kernel launch.
+  std::mutex mutex;
+  std::map<int, DeviceStack> devices;
+};
+
+StackRegistry& stack_registry() {
+  // Plan owners may outlive other static objects during process teardown.
+  static auto* const registry = new StackRegistry;
+  return *registry;
+}
+
+void stack_cleanup_status(int device, const char* operation, cudaError_t status) noexcept {
+  if (status == cudaSuccess) return;
+  std::fprintf(stderr, "GenerativeQC CUDA stack management on device %d: %s returned %d\n", device,
+               operation, static_cast<int>(status));
+  // Recoverable cleanup errors must not poison the caller's next launch check.
+  // Leave asynchronous execution failures available to their normal checks.
+  if ((status == cudaErrorInvalidValue || status == cudaErrorNotSupported ||
+       status == cudaErrorMemoryAllocation) &&
+      cudaPeekAtLastError() == status)
+    (void)cudaGetLastError();
+}
+
+// Called with the registry lock held, after the retiring owner's work drains.
+void lower_stack(int device, const DeviceStack& stack, std::size_t recorded = 0) noexcept {
+  const auto largest_lease = stack.leases.empty() ? 0 : *stack.leases.rbegin();
+  const auto floor = std::max({recorded, stack.baseline, largest_lease});
+  int previous = -1;
+  auto status = cudaGetDevice(&previous);
+  if (status != cudaSuccess) {
+    stack_cleanup_status(device, "get device", status);
+    return;
+  }
+  if (previous != device) {
+    status = cudaSetDevice(device);
+    if (status != cudaSuccess) {
+      stack_cleanup_status(device, "select device", status);
+      return;
+    }
+  }
+  std::size_t current{};
+  status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
+  stack_cleanup_status(device, "query limit", status);
+  if (status == cudaSuccess && current > floor)
+    stack_cleanup_status(device, "lower limit", cudaDeviceSetLimit(cudaLimitStackSize, floor));
+  if (previous != device)
+    stack_cleanup_status(device, "restore device", cudaSetDevice(previous));
+}
+
 }  // namespace
 
-cudaError_t cuda_ensure_stack_limit(std::size_t minimum_bytes) {
-  // A dedicated lock must not hold the allocation-ledger mutex across driver
-  // calls, whose callbacks may retire registered resources. Context creation
-  // is infrequent; serializing across devices avoids a stale ordinal cache.
-  static std::mutex limit_mutex;
-  std::lock_guard<std::mutex> lock(limit_mutex);
+void cuda_record_stack_baseline(int device) {
+  auto& registry = stack_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  if (registry.devices.find(device) != registry.devices.end()) return;
   std::size_t current{};
   const auto status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
-  if (status != cudaSuccess || current >= minimum_bytes) return status;
-  return cudaDeviceSetLimit(cudaLimitStackSize, minimum_bytes);
+  if (status == cudaSuccess)
+    registry.devices.try_emplace(device, DeviceStack{current, {}});
+  else
+    stack_cleanup_status(device, "record baseline", status);
+}
+
+CudaStackLease::~CudaStackLease() noexcept { reset(); }
+
+CudaStackLease::CudaStackLease(CudaStackLease&& other) noexcept
+    : device_(std::exchange(other.device_, -1)), minimum_bytes_(other.minimum_bytes_) {}
+
+CudaStackLease& CudaStackLease::operator=(CudaStackLease&& other) noexcept {
+  if (this != &other) {
+    reset();
+    device_ = std::exchange(other.device_, -1);
+    minimum_bytes_ = other.minimum_bytes_;
+  }
+  return *this;
+}
+
+cudaError_t CudaStackLease::acquire(std::size_t minimum_bytes) {
+  int device = -1;
+  auto status = cudaGetDevice(&device);
+  if (status != cudaSuccess) return status;
+  if (device_ >= 0 && (device != device_ || minimum_bytes != minimum_bytes_))
+    return cudaErrorInvalidValue;
+  auto& registry = stack_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  std::size_t current{};
+  status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
+  if (status != cudaSuccess) return status;
+  if (device_ >= 0) {
+    return current >= minimum_bytes ? cudaSuccess
+                                    : cudaDeviceSetLimit(cudaLimitStackSize, minimum_bytes);
+  }
+  auto& stack = registry.devices.try_emplace(device, DeviceStack{current, {}}).first->second;
+  const auto lease = stack.leases.insert(minimum_bytes);
+  if (current < minimum_bytes) {
+    status = cudaDeviceSetLimit(cudaLimitStackSize, minimum_bytes);
+    if (status != cudaSuccess) {
+      stack.leases.erase(lease);
+      return status;
+    }
+  }
+  device_ = device;
+  minimum_bytes_ = minimum_bytes;
+  return cudaSuccess;
+}
+
+void CudaStackLease::reset() noexcept {
+  if (device_ < 0) return;
+  const int device = std::exchange(device_, -1);
+  auto& registry = stack_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  auto& stack = registry.devices.find(device)->second;
+  stack.leases.erase(stack.leases.find(minimum_bytes_));
+  lower_stack(device, stack);
+}
+
+cudaError_t CudaStackGrowthScope::begin() {
+  if (device_ >= 0) return cudaErrorInvalidValue;
+  int device = -1;
+  auto status = cudaGetDevice(&device);
+  if (status != cudaSuccess) return status;
+  auto& registry = stack_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  status = cudaDeviceGetLimit(&recorded_bytes_, cudaLimitStackSize);
+  if (status != cudaSuccess) return status;
+  registry.devices.try_emplace(device, DeviceStack{recorded_bytes_, {}});
+  device_ = device;
+  return cudaSuccess;
+}
+
+CudaStackGrowthScope::~CudaStackGrowthScope() noexcept {
+  if (device_ < 0) return;
+  auto& registry = stack_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  lower_stack(device_, registry.devices.find(device_)->second, recorded_bytes_);
 }
 
 cudaError_t cuda_device_facts(int device, CudaTargetInfo& target, char (&name)[256]) noexcept {

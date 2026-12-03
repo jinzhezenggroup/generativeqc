@@ -236,7 +236,8 @@ HEADER = r"""
 #pragma once
 #include <cstddef>
 using cudaError_t = int;
-constexpr int cudaSuccess=0, cudaErrorInvalidValue=1, cudaErrorNotSupported=801;
+constexpr int cudaSuccess=0, cudaErrorInvalidValue=1, cudaErrorMemoryAllocation=2;
+constexpr int cudaErrorNotSupported=801;
 enum cudaDeviceAttr {
   cudaDevAttrComputeCapabilityMajor, cudaDevAttrComputeCapabilityMinor,
   cudaDevAttrWarpSize, cudaDevAttrMaxThreadsPerBlock, cudaDevAttrMaxThreadsPerMultiProcessor,
@@ -259,6 +260,8 @@ cudaError_t cudaGetDeviceProperties(cudaDeviceProp*,int);
 cudaError_t cudaPeekAtLastError();
 cudaError_t cudaGetLastError();
 constexpr int cudaLimitStackSize=0;
+cudaError_t cudaGetDevice(int*);
+cudaError_t cudaSetDevice(int);
 cudaError_t cudaDeviceGetLimit(std::size_t*,int);
 cudaError_t cudaDeviceSetLimit(int,std::size_t);
 cudaError_t cudaRuntimeGetVersion(int*);
@@ -290,15 +293,27 @@ HARNESS = r"""
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <type_traits>
+#include <utility>
 using namespace generativeqc::runtime;
 int mode=0, epoch=0, attributes=0, properties=0, opens=0, last_error=0, clears=0;
-std::atomic<std::size_t> stack_bytes{1024};
-std::atomic<bool> small_read{false}, lowered{false};
+std::atomic<std::size_t> stack_bytes[]{1024, 2048};
+std::atomic<bool> small_read{false};
+thread_local int current_device=0;
 thread_local bool small_request=false;
+cudaError_t cudaGetDevice(int* device) {
+  if (mode==17) return 99;
+  *device=current_device;
+  return cudaSuccess;
+}
+cudaError_t cudaSetDevice(int device) {
+  current_device=device;
+  return cudaSuccess;
+}
 cudaError_t cudaDeviceGetLimit(std::size_t* output,int limit) {
   assert(limit==cudaLimitStackSize);
   if(mode==13) return 77;
-  *output=stack_bytes.load();
+  *output=stack_bytes[current_device].load();
   if(small_request) {
     small_read=true;
     // Expose an unprotected read/raise race without deadlocking a correct
@@ -309,8 +324,8 @@ cudaError_t cudaDeviceGetLimit(std::size_t* output,int limit) {
 }
 cudaError_t cudaDeviceSetLimit(int limit,std::size_t value) {
   assert(limit==cudaLimitStackSize);
-  if(mode==14) return 88;
-  if(stack_bytes.exchange(value)>value) lowered=true;
+  if(mode==14) return last_error=cudaErrorMemoryAllocation;
+  stack_bytes[current_device]=value;
   return cudaSuccess;
 }
 int values[]={12,0,32,1024,2048,32,65536,49152,101376,102400,100,64,1800000,1400000,512};
@@ -398,31 +413,124 @@ void check(int device,int expected_error=0) {
   char expected[256]{};device_name(expected,sizeof(expected),device);
   assert(std::strcmp(name,expected)==0);
 }
+void check_overlapping_leases() {
+  CudaStackLease small, large;
+  std::thread first([&] {
+    small_request=true;
+    assert(small.acquire(32768)==cudaSuccess);
+  });
+  std::thread second([&] {
+    while(!small_read.load()) std::this_thread::yield();
+    assert(large.acquire(65536)==cudaSuccess);
+  });
+  first.join();
+  second.join();
+  assert(stack_bytes[0]==65536);
+  assert(small.acquire(32768)==cudaSuccess);
+  {
+    CudaStackLease duplicate;
+    assert(duplicate.acquire(32768)==cudaSuccess);
+    small.reset();
+    assert(stack_bytes[0]==65536);
+    large.reset();
+    assert(stack_bytes[0]==32768);
+    CudaStackLease moved(std::move(duplicate));
+    CudaStackLease assigned;
+    assigned=std::move(moved);
+    assert(stack_bytes[0]==32768);
+  }
+  assert(stack_bytes[0]==1024);
+  {
+    CudaStackLease below_baseline;
+    assert(below_baseline.acquire(512)==cudaSuccess);
+    assert(stack_bytes[0]==1024);
+  }
+  assert(stack_bytes[0]==1024);
+}
+
+void check_growth_and_devices() {
+  // Model preparation that grows the limit before it can acquire a lease.
+  cuda_record_stack_baseline(0);
+  stack_bytes[0]=4096;
+  cuda_record_stack_baseline(0);
+  CudaStackLease seed;
+  assert(seed.acquire(4096)==cudaSuccess && stack_bytes[0]==4096);
+  seed.reset();
+  assert(stack_bytes[0]==1024);
+  stack_bytes[0]=8192;
+  {
+    CudaStackGrowthScope growth;
+    assert(growth.begin()==cudaSuccess);
+    stack_bytes[0]=43936;
+  }
+  assert(stack_bytes[0]==8192);
+  {
+    CudaStackGrowthScope growth;
+    assert(growth.begin()==cudaSuccess);
+    stack_bytes[0]=4096;
+  }
+  assert(stack_bytes[0]==4096);
+  CudaStackLease inside, other_device;
+  {
+    CudaStackGrowthScope growth;
+    assert(growth.begin()==cudaSuccess);
+    assert(inside.acquire(16384)==cudaSuccess);
+    stack_bytes[0]=43936;
+    assert(cudaSetDevice(1)==cudaSuccess);
+    assert(other_device.acquire(32768)==cudaSuccess);
+  }
+  assert(current_device==1 && stack_bytes[0]==16384 && stack_bytes[1]==32768);
+  inside.reset();
+  assert(current_device==1 && stack_bytes[0]==1024 && stack_bytes[1]==32768);
+  other_device.reset();
+  assert(stack_bytes[1]==2048);
+  assert(cudaSetDevice(0)==cudaSuccess);
+  {
+    CudaStackGrowthScope outer;
+    assert(outer.begin()==cudaSuccess);
+    stack_bytes[0]=8192;
+    {
+      CudaStackGrowthScope inner;
+      assert(inner.begin()==cudaSuccess);
+      stack_bytes[0]=43936;
+    }
+    assert(stack_bytes[0]==8192);
+  }
+  assert(stack_bytes[0]==1024);
+}
+
+void check_stack_errors() {
+  static_assert(std::is_nothrow_destructible_v<CudaStackLease>);
+  static_assert(std::is_nothrow_destructible_v<CudaStackGrowthScope>);
+  {
+    CudaStackLease lease;
+    CudaStackGrowthScope growth;
+    mode=17;
+    assert(lease.acquire(32768)==99 && growth.begin()==99);
+    mode=13;
+    assert(lease.acquire(32768)==77 && growth.begin()==77);
+    mode=14;
+    assert(lease.acquire(32768)==cudaErrorMemoryAllocation && stack_bytes[0]==1024);
+    mode=0;
+    last_error=0;
+    assert(lease.acquire(4096)==cudaSuccess);
+    assert(growth.begin()==cudaSuccess);
+    stack_bytes[0]=43936;
+    mode=14;
+  }
+  assert(stack_bytes[0]==43936 && last_error==cudaSuccess);
+  mode=0;
+  CudaStackLease subsequent;
+  assert(subsequent.acquire(4096)==cudaSuccess);
+  subsequent.reset();
+  assert(stack_bytes[0]==1024);
+}
+
 int main(int argc,char** argv) {
   assert(argc==2);mode=std::atoi(argv[1]);
-  if(mode>=12 && mode<=14) {
-    if(mode==13 || mode==14) {
-      assert(cuda_ensure_stack_limit(32768)==(mode==13 ? 77 : 88));
-      assert(stack_bytes==1024);
-      return 0;
-    }
-    std::thread small([] {
-      small_request=true;
-      assert(cuda_ensure_stack_limit(32768)==cudaSuccess);
-    });
-    std::thread large([] {
-      while(!small_read.load()) std::this_thread::yield();
-      assert(cuda_ensure_stack_limit(65536)==cudaSuccess);
-    });
-    small.join();large.join();
-    assert(!lowered && stack_bytes==65536);
-    assert(cuda_ensure_stack_limit(32768)==cudaSuccess && stack_bytes==65536);
-    // A newly selected context must be queried afresh, not skipped because
-    // this process previously established a larger floor elsewhere.
-    stack_bytes=1024;
-    assert(cuda_ensure_stack_limit(32768)==cudaSuccess && stack_bytes==32768);
-    return 0;
-  }
+  if (mode==12) { check_overlapping_leases(); return 0; }
+  if (mode==13) { mode=0; check_growth_and_devices(); return 0; }
+  if (mode==14) { check_stack_errors(); return 0; }
   if (mode==9 || mode==11) {
     last_error=mode==9 ? 700 : cudaErrorInvalidValue;
     check(7,last_error);

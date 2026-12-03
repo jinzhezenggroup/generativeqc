@@ -1354,8 +1354,7 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         maximum_shell_angular <= 2
             ? std::min(direct_schedule.cuda_stack_limit_bytes, std::size_t{16} << 10)
             : direct_schedule.cuda_stack_limit_bytes;
-    // Preserve a higher context-wide limit established by another live owner.
-    cuda_error = runtime::cuda_ensure_stack_limit(required_stack);
+    cuda_error = plan.stack_lease.acquire(required_stack);
     if (cuda_error != cudaSuccess) {
       fill_global_failure(outputs, cuda_status(cuda_error));
       return outputs;

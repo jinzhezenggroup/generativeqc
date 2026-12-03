@@ -55,7 +55,8 @@ cudaError_t cudaMemsetAsync(void* p,int v,std::size_t n,cudaStream_t) {
   std::memset(p,v,n); return cudaSuccess;
 }
 namespace runtime {
-cudaError_t cuda_ensure_stack_limit(std::size_t) { return cudaSuccess; }
+struct CudaStackLease { cudaError_t acquire(std::size_t); };
+cudaError_t CudaStackLease::acquire(std::size_t) { return cudaSuccess; }
 std::size_t size_mul(std::size_t a,std::size_t b) { return a*b; }
 std::size_t size_add(std::size_t a,std::size_t b) { return a+b; }
 int cuda_target_info_from_properties(cudaDeviceProp) { return 0; }
@@ -142,6 +143,7 @@ struct GeneratedShellPairStream {
   template<class... T> GeneratedShellPairStream(T...) {}
 };
 struct GeneratedCoulombPlan {
+  runtime::CudaStackLease stack_lease;
   DeviceBatch batch{};
   cudaStream_t stream{};
   int fp32_fp64_ratio{};

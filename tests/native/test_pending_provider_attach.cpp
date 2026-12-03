@@ -85,6 +85,10 @@ SOLVER_ABORT(cusolverDnXsyevjSetSortEig, (syevjInfo_t, int))
 #undef SOLVER_ABORT
 
 namespace generativeqc::runtime {
+CudaStackLease::~CudaStackLease() noexcept { reset(); }
+void CudaStackLease::reset() noexcept {
+  if (device_ >= 0) unexpected_hardware();
+}
 CudaProviderIdentityObservation observe_cuda_provider_identity(std::uint8_t,
                                                                const std::array<const void*, 3>&) {
   unexpected_hardware();

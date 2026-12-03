@@ -15,13 +15,11 @@ def stack_probe(tmp_path_factory: pytest.TempPathFactory, native_cxx: object) ->
     preparation = source[begin:end]
     # Inject at the runtime-owned reservation seam used by production. The
     # shared runtime's locking and get/set behavior are tested separately.
-    ensure_stack = (
-        "cudaError_t cuda_ensure_stack_limit(std::size_t) { return cudaSuccess; }"
-    )
-    assert STUBS.count(ensure_stack) == 1
+    acquire = "cudaError_t CudaStackLease::acquire(std::size_t) { return cudaSuccess; }"
+    assert STUBS.count(acquire) == 1
     stubs = STUBS.replace(
-        ensure_stack,
-        """cudaError_t cuda_ensure_stack_limit(std::size_t) {
+        acquire,
+        """cudaError_t CudaStackLease::acquire(std::size_t) {
   if (injected_stage == 6) {
     if (injected_kind == 1) return cudaErrorMemoryAllocation;
     if (injected_kind == 2) return cudaErrorUnknown;

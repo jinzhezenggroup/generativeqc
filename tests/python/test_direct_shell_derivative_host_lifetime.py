@@ -338,6 +338,7 @@ unsigned source_count=2, submitted_copies=0, traced_channels=0;
 std::size_t submitted_bytes=0;
 void* force_buffer=nullptr;
 bool tracking=false, pending=false, freed_pending=false;
+bool range_pending=false, restored_before_drain=false;
 void* watched[32]{}; unsigned watched_count=0; bool split=false;
 bool density_fixture=false, angular_schedule=false, separate_sources=true;
 bool bilinear_route=false;
@@ -385,7 +386,16 @@ int cudaStreamSynchronize(cudaStream_t) {
   int error=operation(); if(error) return error;
   for(unsigned i=0;i<copy_count;++i)
     std::memcpy(copies[i].dst,copies[i].values,copies[i].bytes);
-  pending=false; copy_count=0; return cudaSuccess;
+  pending=false; range_pending=false; copy_count=0; return cudaSuccess;
+}
+namespace generativeqc::runtime {
+struct CudaStackGrowthScope {
+  bool active=false;
+  cudaError_t begin() { active=true; return cudaSuccess; }
+  ~CudaStackGrowthScope() {
+    if(active && range_pending) restored_before_drain=true;
+  }
+};
 }
 namespace generativeqc::runtime::cuda_trace {
 struct TraceShape {
@@ -461,6 +471,7 @@ void full_sources(double* force,const double* density,double cj,double ck,
   }
 }
 void range_source(double* force,const double* density,double ck,bool accumulate=false) {
+  range_pending=true;
   const double k=density_fixture ? direct_force_density_coefficient_scaled<true>(
       2,0,0,density,1,1,0,0,0.0,ck) : ck;
   for(unsigned i=0;i<3;++i) force[i]=(accumulate ? force[i] : 0.0)-k*(20+i);
@@ -632,6 +643,7 @@ int main(int argc,char** argv) {
   catch(const std::exception&) { threw=true; }
   tracking=false;
   if(freed_pending) {std::cerr<<"result freed before queued D2H drained";return 2;}
+  if(restored_before_drain) {std::cerr<<"stack restored before the range launch drained";return 13;}
   if(shared.batch.direct_force_seed) {std::cerr<<"retained source identity changed";return 11;}
   if(pending) {std::cerr<<"D2H still pending at API return";return 3;}
   if(fail_step) {
@@ -646,7 +658,7 @@ int main(int argc,char** argv) {
   }
   // Reuse the same retained owner after the failed call.
   step=0;fail_step=0;syncs=0;throw_error=false;
-  if(execute()!=cudaSuccess || pending || syncs!=expected_syncs ||
+  if(execute()!=cudaSuccess || pending || restored_before_drain || syncs!=expected_syncs ||
      !dispatch_matches() || !result_matches()) {
     std::cerr<<"owner did not recover";return 8;
   }

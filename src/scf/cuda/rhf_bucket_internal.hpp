@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "runtime/cuda_device_facts.hpp"
 #include "scf/cuda/arena.hpp"
 #include "scf/cuda/resources.hpp"
 #include "scf/cuda/rhf_graph.hpp"
@@ -23,6 +24,8 @@ std::size_t host_batch_numeric_bytes(const HostBatch& host) noexcept;
 }
 
 struct CudaRhfBucketPlan {
+  // Resource teardown drains the stream before the lease restores its floor.
+  runtime::CudaStackLease stack_lease;
   cuda_execution::CudaResources resources;
   cuda_execution::RhfIterationGraphs graphs;
   bool captured_reference_startup{};

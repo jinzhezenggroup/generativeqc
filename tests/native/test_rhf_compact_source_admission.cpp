@@ -50,6 +50,9 @@ cudaError_t cudaMemcpyAsync(void* to, const void* from, std::size_t count, cudaM
   ++copies;
   return cudaSuccess;
 }
+namespace generativeqc::runtime {
+CudaStackLease::~CudaStackLease() noexcept = default;
+}  // namespace generativeqc::runtime
 namespace generativeqc::scf::cuda_execution {
 CudaResources::~CudaResources() = default;
 RhfIterationGraphs::~RhfIterationGraphs() = default;

@@ -234,8 +234,7 @@ std::unique_ptr<GeneratedCoulombPlan> prepare_generated_coulomb(
         plan->batch.direct_maximum_shell_angular <= 2
             ? std::min(schedule.cuda_stack_limit_bytes, std::size_t{16} << 10)
             : schedule.cuda_stack_limit_bytes;
-    // CUDA limits are context-wide: never lower another live owner's limit.
-    check(runtime::cuda_ensure_stack_limit(required_stack));
+    check(plan->stack_lease.acquire(required_stack));
     auto allocate = [&](std::size_t count, std::size_t width, const void* values = nullptr) {
       void* pointer{};
       const auto bytes = product(count, width);
@@ -1105,6 +1104,7 @@ cudaError_t consume_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
       "direct_rsh_force_resident", shared.stream,
       {static_cast<std::size_t>(shared.batch.batch_size),
        static_cast<std::size_t>(shared.batch.nbf), 0, true, true});
+  runtime::CudaStackGrowthScope stack_growth;
   struct Drain {
     cudaStream_t stream;
     bool active{true};
@@ -1126,6 +1126,8 @@ cudaError_t consume_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
   if (isolated_canonical_lr) {
     // Mixed DF owns J and full-range K elsewhere. Submit only the exact LR
     // source, directly into its third channel; the first two remain zero.
+    error = stack_growth.begin();
+    if (error != cudaSuccess) return error;
     error = enqueue_generated_long_range_force(p, unrestricted, omega, long_ck, p.force + 2 * nc);
   } else {
     // General RSH retains its qualified fused source traversal and three slots.
@@ -1146,6 +1148,10 @@ cudaError_t consume_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
   if (error != cudaSuccess) return error;
   consumer({CudaDerivativeSourceKind::RangeSeparatedJk, CudaDerivativeConvention::Force, device,
             reinterpret_cast<void*>(shared.stream), p.force, nc, 3});
+  if (isolated_canonical_lr) {
+    error = cudaStreamSynchronize(shared.stream);
+    if (error != cudaSuccess) return error;
+  }
   drain.active = false;
   return cudaSuccess;
 }
@@ -1182,6 +1188,7 @@ cudaError_t execute_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
       return cudaSuccess;
     }
     std::vector<double> long_force(coordinates);
+    runtime::CudaStackGrowthScope stack_growth;
     struct HostResultDrain {
       cudaStream_t stream;
       bool active{true};
@@ -1195,6 +1202,8 @@ cudaError_t execute_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
     error = cudaMemsetAsync(p.force, 0, coordinates * sizeof(double), shared.stream);
     if (error != cudaSuccess) return error;
     error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
+    if (error != cudaSuccess) return error;
+    error = stack_growth.begin();
     if (error != cudaSuccess) return error;
     error = enqueue_generated_long_range_force(p, unrestricted, omega, 1.0, p.force);
     if (error != cudaSuccess) return error;
