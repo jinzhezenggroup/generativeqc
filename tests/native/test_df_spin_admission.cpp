@@ -47,11 +47,13 @@ void public_plan_admission() {
             const auto status = generativeqc_fock_plan_create(&context, &orbital, &auxiliary, &spec,
                                                               nullptr, &plan);
             require(plan == nullptr, "admission failure must not publish a plan");
-            if (!restricted && angular == 4) {
+            const bool reject_unrestricted_g =
+                !restricted && angular == 4 && representation != GENERATIVEQC_BASIS_SPHERICAL;
+            if (reject_unrestricted_g) {
               require(status == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                      "unqualified unrestricted g must fail native admission");
-              require(context.last_detail.find("unrestricted CUDA DF") != std::string::npos,
-                      "unrestricted g must fail before provider or device setup");
+                      "unqualified unrestricted Cartesian g must fail native admission");
+              require(context.last_detail.find("unrestricted") != std::string::npos,
+                      "unrestricted Cartesian g must fail before provider or device setup");
             } else {
               // CUDA-enabled builds reach the invalid-device sentinel. Host
               // builds reach provider availability instead. Neither is a claim
@@ -59,7 +61,8 @@ void public_plan_admission() {
               require(status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED ||
                           (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
                            context.last_detail == "CUDA prepared Fock requires a device"),
-                      "restricted g and unrestricted f must pass spin admission");
+                      "restricted g, spherical all-electron unrestricted g, and f must pass spin "
+                      "admission");
             }
           }
         }
@@ -90,9 +93,9 @@ void resident_admission() {
                                                          {nullptr}, -1);
       }
     } catch (const std::invalid_argument& error) {
-      rejected = std::string(error.what()).find("unrestricted CUDA DF") != std::string::npos;
+      rejected = std::string(error.what()).find("unrestricted") != std::string::npos;
     }
-    require(rejected, "resident UHF entries must reject g before preparation");
+    require(rejected, "resident UHF entries must reject Cartesian g before preparation");
   }
 #endif
 }
