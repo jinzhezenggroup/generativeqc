@@ -143,19 +143,20 @@ class RuntimeShapeSpec:
         dimensions: tuple[str, ...],
         *,
         derived: tuple[tuple[str, str], ...] = (),
-        simple_spaces: Mapping[str, str] = (),
-        partitions: Mapping[str, SpacePartition] = (),
-        kind_fallback: Mapping[str, str] = (),
+        simple_spaces: Mapping[str, str] | None = None,
+        partitions: Mapping[str, SpacePartition] | None = None,
+        kind_fallback: Mapping[str, str] | None = None,
     ) -> RuntimeShapeSpec:
         """Construct a declarative shape mapping from named spaces and partitions."""
-        simple = dict(simple_spaces)
-        parts = dict(partitions)
-        kinds = dict(kind_fallback)
+        simple = dict(simple_spaces or {})
+        parts = dict(partitions or {})
+        kinds = dict(kind_fallback or {})
 
         def dim_of(index: Index) -> str:
             space_name = index.space.name
             if space_name in parts:
-                return parts[space_name].resolve_extent(index.start, index.stop)
+                stop = index.space.size if index.stop is None else index.stop
+                return parts[space_name].resolve_extent(index.start, stop)
             if space_name in simple:
                 if index.start != 0 or index.stop != index.space.size:
                     raise ValueError(
@@ -616,9 +617,9 @@ def _emit_cpu_node(
     if op == "constant":
         kind, value = _classify_constant(node)
         if kind == "scalar":
-            lines.append(f"  {out_ptr}[0] = {value.hex()};")
+            lines.append(f"  {out_ptr}[0] = {float(value).hex()};")
         elif kind == "uniform":
-            lines.append(f"  std::fill_n({out_ptr}, {size}, {value.hex()});")
+            lines.append(f"  std::fill_n({out_ptr}, {size}, {float(value).hex()});")
         elif kind == "identity":
             n = shape_spec.dimension_for_index(node.spec.indices[0])
             lines += [
@@ -822,17 +823,17 @@ def _emit_cpu_node(
             raise ValueError(
                 f"non-contiguous scatter_add positions {node.attrs['positions']!r} not supported in symbolic AOT"
             )
-        if shape_spec.offset_for_slice is None and start != 0:
-            raise ValueError(
-                "nonzero scatter_add offset requires shape_spec.offset_for_slice"
-            )
-        offset = (
-            "0"
-            if start == 0
-            else shape_spec.offset_for_slice(
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero scatter_add offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
                 node.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
-        )
         src_size = _spec_size(src.spec, shape_spec, checked=True)
         rank = len(src.spec.indices)
         lines += [
@@ -864,17 +865,17 @@ def _emit_cpu_node(
             raise ValueError(
                 f"non-contiguous indexed_gather positions {node.attrs['positions']!r} not supported in symbolic AOT"
             )
-        if shape_spec.offset_for_slice is None and start != 0:
-            raise ValueError(
-                "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
-            )
-        offset = (
-            "0"
-            if start == 0
-            else shape_spec.offset_for_slice(
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
                 src.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
-        )
         rank = len(node.spec.indices)
         lines += [
             f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
@@ -1177,7 +1178,7 @@ def _emit_cuda_node(
         kind, value = _classify_constant(node)
         if kind in ("scalar", "uniform"):
             return [
-                f'  if ({size}) {{ fill_value_kernel<<<cuda_grid({size}), 256, 0, stream>>>({out_ptr}, {size}, {value.hex()}); check_cuda_call(cudaGetLastError(), "AOT CUDA const"); }}'
+                f'  if ({size}) {{ fill_value_kernel<<<cuda_grid({size}), 256, 0, stream>>>({out_ptr}, {size}, {float(value).hex()}); check_cuda_call(cudaGetLastError(), "AOT CUDA const"); }}'
             ]
         if kind == "identity":
             n = shape_spec.dimension_for_index(node.spec.indices[0])
@@ -1444,13 +1445,17 @@ def _emit_cuda_node(
         start = _contiguous_scatter_start(node)
         if start is None:
             raise ValueError("non-contiguous scatter_add not supported in CUDA AOT")
-        offset = (
-            "0"
-            if start == 0
-            else shape_spec.offset_for_slice(
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero scatter_add offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
                 node.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
-        )
         src_size = _spec_size(src.spec, shape_spec, checked=True)
         rank = len(src.spec.indices)
         body = [
@@ -1482,13 +1487,17 @@ def _emit_cuda_node(
         start = _contiguous_scatter_start(node)
         if start is None:
             raise ValueError("non-contiguous indexed_gather not supported in CUDA AOT")
-        offset = (
-            "0"
-            if start == 0
-            else shape_spec.offset_for_slice(
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
                 src.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
-        )
         rank = len(node.spec.indices)
         body = [
             f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
