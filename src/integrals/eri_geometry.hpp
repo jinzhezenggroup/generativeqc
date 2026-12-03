@@ -94,9 +94,8 @@ GENERATIVEQC_ERI_HD bool make_eri_geometry(const double* exponents, const double
                                            unsigned maximum_order, CoulombRange range, double omega,
                                            Geometry& geometry) {
   double argument;
-  if (!bind_eri_centers<Geometry, MaximumOrder, UnitGaussianSlots>(exponents, centers,
-                                                                   maximum_order, geometry,
-                                                                   argument))
+  if (!bind_eri_centers<Geometry, MaximumOrder, UnitGaussianSlots>(
+          exponents, centers, maximum_order, geometry, argument))
     return false;
   if constexpr (PositiveFullRangeMoments) {
     if (range == CoulombRange::Full && omega == 0 &&

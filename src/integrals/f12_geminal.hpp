@@ -113,7 +113,7 @@ GQC_STG_HD bool make_fitted_geminal_geometry(const double* exponents, const doub
   return bind_eri_centers<Geometry, MaximumOrder, UnitGaussianSlots>(exponents, centers, order,
                                                                      geometry, t) &&
          fitted_geminal_moments<MaximumOrder>(order, t, geometry.rho, op, left, right,
-                                               geometry.boys);
+                                              geometry.boys);
 }
 
 }  // namespace generativeqc::integrals
