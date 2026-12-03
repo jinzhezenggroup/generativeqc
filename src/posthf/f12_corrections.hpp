@@ -1,0 +1,147 @@
+#ifndef GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
+#define GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+#include "core/types.hpp"
+#include "integrals/x2c_1e.hpp"
+#include "tensor/cpu_linalg.hpp"
+
+namespace generativeqc::f12 {
+
+/** Options shared by native #3205 ΔSR (spin-free X2C-1e / DLU-X2C-1e) and ΔCV drivers. */
+struct F12CorrectionOptions {
+  /** Number of frozen-core spatial orbitals for valence correlation (e.g., 1 for O/C/N/F). */
+  std::size_t n_frozen_valence{0};
+  /** Number of frozen-core spatial orbitals for core-valence correlation (0 = all-active). */
+  std::size_t n_frozen_cv{0};
+  /** Relative eigenvalue cutoff for DF Coulomb metric whitening J^{-1/2}. */
+  double metric_relative_threshold{1.0e-10};
+  /** Closed-shell DF-RHF SCF energy tolerance (Hartree). */
+  double scf_energy_tolerance{1.0e-12};
+  /** Closed-shell DF-RHF SCF orthonormal commutator tolerance. */
+  double scf_commutator_tolerance{1.0e-10};
+  /** Maximum SCF iterations. */
+  std::size_t scf_max_iterations{128};
+  /** Whether to compute exact analytic Cartesian nuclear forces (-dE/dR). */
+  bool compute_forces{true};
+  /** Spin-free X2C-1e / DLU-X2C-1e configuration (used by ΔSR). */
+  integrals::X2c1eOptions x2c{};
+  /** Host linear algebra plan (OpenBLAS / scalar). */
+  tensor::CpuLinalgPlan linalg_plan{};
+};
+
+/** Result of a native #3205 core-valence correction ΔCV = E_MP2(CV) - E_MP2(valence)
+ * evaluated on the exact same converged DF-RHF determinant and DF factors.
+ */
+struct DeltaCvResult {
+  double hf_energy{0.0};
+  double mp2_valence_energy{0.0};
+  double mp2_cv_energy{0.0};
+  double delta_cv_energy{0.0};
+  std::size_t n_occ{0};
+  std::size_t n_frozen_valence{0};
+  std::size_t n_frozen_cv{0};
+  /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔCV [3 * n_atoms]. */
+  std::vector<double> delta_cv_forces;
+  /** Exact analytic Cartesian nuclear forces of valence DF-MP2 correlation [3 * n_atoms]. */
+  std::vector<double> mp2_valence_forces;
+  /** Exact analytic Cartesian nuclear forces of CV DF-MP2 correlation [3 * n_atoms]. */
+  std::vector<double> mp2_cv_forces;
+};
+
+/** Result of a native #3205 scalar-relativistic correction ΔSR = E(X2C-1e) - E(nonrel)
+ * at both DF-HF and total DF-MP2 levels, with each Hamiltonian using its own converged orbitals
+ * while retaining identical scalar ECPs on heavy atoms on both sides.
+ */
+struct DeltaSrResult {
+  double hf_nonrel_energy{0.0};
+  double hf_x2c_energy{0.0};
+  double delta_sr_hf_energy{0.0};
+  double mp2_nonrel_energy{0.0};
+  double mp2_x2c_energy{0.0};
+  double delta_sr_mp2_corr_energy{0.0};
+  double delta_sr_total_energy{0.0};
+  /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at DF-HF [3 * n_atoms]. */
+  std::vector<double> delta_sr_hf_forces;
+  /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at total DF-MP2 [3 * n_atoms]. */
+  std::vector<double> delta_sr_total_forces;
+  /** Nonrelativistic total DF-MP2 forces [3 * n_atoms]. */
+  std::vector<double> total_nonrel_forces;
+  /** Relativistic X2C-1e total DF-MP2 forces [3 * n_atoms]. */
+  std::vector<double> total_x2c_forces;
+};
+
+/** Evaluate #3205 same-determinant DF-MP2 core-valence energy and analytic nuclear forces. */
+[[nodiscard]] DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
+                                                        const core::System& df_aux_system,
+                                                        const F12CorrectionOptions& options = {});
+
+/** Evaluate #3205 spin-free X2C-1e / DLU-X2C-1e scalar-relativistic ΔSR energy and
+ * analytic nuclear forces at DF-HF and total DF-MP2 levels.
+ */
+[[nodiscard]] DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
+                                                        const core::System& df_aux_system,
+                                                        const F12CorrectionOptions& options = {});
+
+/** Result of Kállay et al. occupied-orbital-scaled (T+) evaluation (#3202). */
+struct TPlusResult {
+  double energy{0.0};
+  std::vector<double> mp2_cotangent;
+  std::vector<double> f12_cotangent;
+  std::vector<double> triples_cotangent;
+  std::size_t contraction_work{0};
+};
+
+/** Evaluate #3202 Kállay (T+) energy and exact cotangents using build-time AOT kernels.
+ *
+ * Applies Eq. (12)-(13) (DOI 10.1063/5.0057426) with exponent-scaled bilinear arithmetic
+ * over packed active occupied orbitals; validates structural-inactivity and nonsingular
+ * MP2 denominators for both RHF and UHF spin blocks.
+ */
+[[nodiscard]] TPlusResult compute_tplus_correction_cpu(std::span<const double> mp2_occ,
+                                                       std::span<const double> f12_increment_occ,
+                                                       std::span<const double> triples_occ,
+                                                       std::span<const bool> inactive_mask = {});
+
+/** Result of energy-only closed-shell RHF singlet Köhn extended-SP (T)-F12 (#3202). */
+struct KohnTf12EnergyResult {
+  double conventional_triples_energy{0.0};
+  double f12_virtual_coupling_energy{0.0};
+  double f12_cabs_triples_energy{0.0};
+  double total_tf12_energy{0.0};
+  std::size_t contraction_work{0};
+};
+
+/** Evaluate #3202 energy-only closed-shell RHF singlet Köhn extended-SP (T)-F12.
+ *
+ * Enforces the explicit #3202 contract:
+ * - Closed-shell RHF singlet only (`is_closed_shell_singlet = true`); rejects UHF.
+ * - Energy-only (`request_forces = false`); rejects explicit (T)-F12 force requests.
+ * - Reduces identically to conventional closed-shell RCCSD(T) when the geminal coupling
+ *   intermediates `f_virt_cabs` and `c_tilde` vanish (or `n_cabs == 0`).
+ *
+ * Input layouts (row-major FP64, active occupied `no`, virtual `nv`, CABS `nx`):
+ * - `eps_occ`: `[no]`, `eps_vir`: `[nv]`, `eps_cabs`: `[nx]`
+ * - `t1`: `[no, nv]`, `t2`: `[no, no, nv, nv]`
+ * - `v_ovov`: `[no, nv, no, nv]` representing `(ia|jb)`
+ * - `v_vvvo`: `[nv, nv, nv, no]` representing `(ab|ci)`
+ * - `v_ooov`: `[no, no, no, nv]` representing `(ij|ka)`
+ * - `f_virt_cabs`: `[no, nv, nv, nx]` (optional empty -> zero geminal coupling)
+ * - `c_tilde`: `[no, no, nx, nv]` (optional empty -> zero geminal coupling)
+ * - `w_cabs`, `v_cabs`: `[no, no, no, nv, nv, nx]` (optional empty -> zero CABS triples block)
+ */
+[[nodiscard]] KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
+    std::size_t n_occ, std::size_t n_vir, std::size_t n_cabs, std::span<const double> eps_occ,
+    std::span<const double> eps_vir, std::span<const double> eps_cabs, std::span<const double> t1,
+    std::span<const double> t2, std::span<const double> v_ovov, std::span<const double> v_vvvo,
+    std::span<const double> v_ooov, std::span<const double> f_virt_cabs = {},
+    std::span<const double> c_tilde = {}, std::span<const double> w_cabs = {},
+    std::span<const double> v_cabs = {}, bool is_closed_shell_singlet = true,
+    bool request_forces = false, const tensor::CpuLinalgPlan& linalg_plan = {});
+
+}  // namespace generativeqc::f12
+
+#endif  // GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
