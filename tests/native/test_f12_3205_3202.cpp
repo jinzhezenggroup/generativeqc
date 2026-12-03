@@ -96,8 +96,9 @@ void test_3205_x2c_pyscf_oracle_and_derivatives() {
                                                    std::to_string(std::abs(fro - kPyscfFro)));
 
   // 2. Verify analytic dh^{X2C}/dR against 4-point Richardson FD for BOTH full X2C-1e and
-  // DLU-X2C-1e!
-  constexpr double kStep = 1.0e-4;
+  // DLU-X2C-1e! Use h = 1e-3 bohr: 4-point Richardson truncation is O(h^4) ~ 1e-12 while
+  // avoiding the O(c^2 * eps / h) Dirac-eigensolver roundoff amplification seen at h = 1e-4.
+  constexpr double kStep = 1.0e-3;
   for (bool use_dlu : {false, true}) {
     generativeqc::integrals::X2c1eOptions opts{};
     opts.dlu = use_dlu;
