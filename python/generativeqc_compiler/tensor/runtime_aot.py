@@ -671,6 +671,7 @@ def _work_terms_lines(
 def _emit_work_query(fn: RuntimeAotFunction, shape_spec: RuntimeShapeSpec) -> list[str]:
     lines = [
         f"inline std::size_t {fn.name}_contraction_work({shape_spec.dim_params()}) {{",
+        *(f"  (void){dim};" for dim in shape_spec.dimensions),
         *shape_spec.runtime_check_stmts(),
         *fn.runtime_check_stmts(),
         *shape_spec.derived_decls(),
@@ -700,6 +701,7 @@ def _emit_arena_query(
 ) -> list[str]:
     lines = [
         f"inline std::size_t {fn.name}_arena_elements({shape_spec.dim_params()}) {{",
+        *(f"  (void){dim};" for dim in shape_spec.dimensions),
         *shape_spec.runtime_check_stmts(),
         *fn.runtime_check_stmts(),
         *shape_spec.derived_decls(),
@@ -856,12 +858,12 @@ def _emit_cpu_node(
             "    std::size_t rem = flat;",
         ]
         coords = [""] * rank
+        used_axes = set(axes)
         for axis in reversed(range(rank)):
             dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
+            if axis in used_axes:
+                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
+            lines.append(f"    rem /= ({dim});")
             coords[axis] = f"c{axis}"
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
         lines += [
@@ -881,10 +883,9 @@ def _emit_cpu_node(
         src_coords = [""] * src_rank
         for axis in reversed(range(src_rank)):
             dim = shape_spec.dimension_for_index(src.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
+            if axis not in reduced:
+                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
+            lines.append(f"    rem /= ({dim});")
             src_coords[axis] = f"c{axis}"
         kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
         dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
@@ -1265,6 +1266,7 @@ def emit_runtime_aot_cpu(
             f"inline {out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
             f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
             "    HostGemmFn gemm = nullptr) {",
+            "  (void)gemm;",
             *shape_spec.runtime_check_stmts(),
             *fn.runtime_check_stmts(),
             *shape_spec.derived_decls(),
@@ -1302,15 +1304,15 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "inline unsigned cuda_grid(std::size_t n) {",
         "  return n ? static_cast<unsigned>((n + 255U) / 256U) : 0U;",
         "}",
-        "__global__ void fill_value_kernel(double* out, std::size_t n, double val) {",
+        "static __global__ void fill_value_kernel(double* out, std::size_t n, double val) {",
         "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
         "  if (i < n) out[i] = val;",
         "}",
-        "__global__ void identity_matrix_kernel(double* out, std::size_t n) {",
+        "static __global__ void identity_matrix_kernel(double* out, std::size_t n) {",
         "  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
         "  if (idx < n * n) out[idx] = (idx / n == idx % n) ? 1.0 : 0.0;",
         "}",
-        "__global__ void audit_finite_kernel(const double* data, std::size_t n, int* flag) {",
+        "static __global__ void audit_finite_kernel(const double* data, std::size_t n, int* flag) {",
         "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
         "  if (i < n && !isfinite(data[i])) atomicExch(flag, 1);",
         "}",
@@ -1349,16 +1351,10 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  if (pointer_mode != CUBLAS_POINTER_MODE_HOST) {",
         '    throw std::invalid_argument("cuBLAS handle must use CUBLAS_POINTER_MODE_HOST");',
         "  }",
-        "  cudaStream_t prev_stream = nullptr;",
-        '  check_cublas_call(cublasGetStream(handle, &prev_stream), "cuBLAS get stream");',
-        "  struct StreamRestore {",
-        "    cublasHandle_t handle;",
-        "    cudaStream_t prev;",
-        "    bool active;",
-        "    ~StreamRestore() { if (active) cublasSetStream(handle, prev); }",
-        "  } restore_stream{handle, prev_stream, prev_stream != stream};",
-        "  if (restore_stream.active) {",
-        '    check_cublas_call(cublasSetStream(handle, stream), "cuBLAS set stream");',
+        "  cudaStream_t bound_stream = nullptr;",
+        '  check_cublas_call(cublasGetStream(handle, &bound_stream), "cuBLAS get stream");',
+        "  if (bound_stream != stream) {",
+        '    throw std::invalid_argument("cuBLAS handle must already be bound to the requested CUDA stream");',
         "  }",
         "  if (batch == 1) {",
         "    check_cublas_call(cublasDgemm(handle, op_b, op_a, cu_m, cu_n, cu_k,",
@@ -1451,7 +1447,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     "  if (flat < n) out[flat] = " + " + ".join(terms) + ";",
                     "}",
@@ -1465,7 +1461,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     "  if (flat < n) out[flat] = a0[flat] * a1[flat];",
                     "}",
@@ -1479,7 +1475,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     "  if (flat < n) { const double d = a1[flat]; out[flat] = (d == 0.0) ? NAN : (a0[flat] / d); }",
                     "}",
@@ -1506,7 +1502,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     f"  if (flat < n) {{ const double b = a0[flat]; out[flat] = (b > 0.0 && isfinite(b)) ? ({expr}) : NAN; }}",
                     "}",
@@ -1523,7 +1519,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     f"  if (flat < n) {{ const double x = a0[flat]; out[flat] = ({cond}) ? {op}(x) : NAN; }}",
                     "}",
@@ -1538,7 +1534,7 @@ def _emit_cuda_node(
         kernels.append(
             "\n".join(
                 [
-                    f"__global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
+                    f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                     "  if (flat < n) {",
                     "    double v = 0.0;",
@@ -1556,7 +1552,7 @@ def _emit_cuda_node(
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
@@ -1583,18 +1579,18 @@ def _emit_cuda_node(
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
         ]
         coords = [""] * rank
+        used_axes = set(axes)
         for axis in reversed(range(rank)):
             dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            body += [
-                f"  const std::size_t c{axis} = rem % ({dim});",
-                f"  rem /= ({dim});",
-            ]
+            if axis in used_axes:
+                body.append(f"  const std::size_t c{axis} = rem % ({dim});")
+            body.append(f"  rem /= ({dim});")
             coords[axis] = f"c{axis}"
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
         body += [f"  out[flat] = a0[{src_idx}];", "}"]
@@ -1607,7 +1603,7 @@ def _emit_cuda_node(
         reduced = sorted(node.attrs["axes"])
         kept = [ax for ax in range(len(src.spec.indices)) if ax not in reduced]
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
         ]
@@ -1651,7 +1647,7 @@ def _emit_cuda_node(
             for ax, (start, stop) in enumerate(ranges)
         ]
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
@@ -1691,7 +1687,7 @@ def _emit_cuda_node(
         src_size = _spec_size(src.spec, shape_spec, checked=True)
         rank = len(src.spec.indices)
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
@@ -1732,7 +1728,7 @@ def _emit_cuda_node(
             )
         rank = len(node.spec.indices)
         body = [
-            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
@@ -1761,7 +1757,7 @@ def _emit_cuda_node(
             sub_kname = f"{kname}_s{idx_src}"
             src_size = _spec_size(src.spec, shape_spec, checked=True)
             body = [
-                f"__global__ void {sub_kname}(const double* a0, double* out, std::size_t n, std::size_t axis_offset, {dim_params}) {{",
+                f"static __global__ void {sub_kname}(const double* a0, double* out, std::size_t n, std::size_t axis_offset, {dim_params}) {{",
                 "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
                 "  if (flat >= n) return;",
                 "  std::size_t rem = flat;",
@@ -1801,7 +1797,7 @@ def _emit_cuda_node(
         dims = _label_dims(node, shape_spec)
         reduced = [lbl for lbl in sorted(dims) if lbl not in output]
         body = [
-            f"__global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
         ]

@@ -1,0 +1,128 @@
+"""Emit build-time dynamic-shape F12 C++/BLAS and CUDA/cuBLAS AOT headers (#3197).
+
+This generator runs under ``python -S`` using only the Python standard library
+and the repository-local ``generativeqc_compiler`` package.  Every emitted
+header encodes symbolic TensorIR contractions and compiler-derived reverse-mode
+adjoints lowered for arbitrary runtime orbital/auxiliary dimensions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path[:0] = [str(ROOT), str(ROOT / "python")]
+
+from generativeqc_compiler.cc.f12_residual import (
+    emit_ccsd_f12_v_tile_aot_cpu,
+    emit_ccsd_f12_v_tile_aot_cuda,
+)
+from generativeqc_compiler.cc.tplus import emit_tplus_aot_cpu, emit_tplus_aot_cuda
+from generativeqc_compiler.cc.uccsd_df_virtual_ladder import (
+    emit_uccsd_df_virtual_ladder_aot_cpu,
+    emit_uccsd_df_virtual_ladder_aot_cuda,
+)
+from generativeqc_compiler.method.f12_focal_extrapolation import (
+    emit_focal_linear_combine_aot_cpu,
+    emit_focal_linear_combine_aot_cuda,
+)
+from generativeqc_compiler.mp2.f12_cabs_singles import (
+    emit_cabs_singles_aot_cpu,
+    emit_cabs_singles_aot_cuda,
+)
+from generativeqc_compiler.mp2.f12_density_fitting import (
+    emit_coulomb_fit_response_aot_cpu,
+    emit_coulomb_fit_response_aot_cuda,
+)
+from generativeqc_compiler.mp2.f12_molecular_pair import (
+    emit_molecular_pair_aot_cpu,
+    emit_molecular_pair_aot_cuda,
+)
+from generativeqc_compiler.mp2.ordinary_df_factors import (
+    emit_ordinary_df_factors_aot_cpu,
+    emit_ordinary_df_factors_aot_cuda,
+)
+
+HeaderSpec = tuple[str, Callable[[], str]]
+
+CPU_HEADERS: tuple[HeaderSpec, ...] = (
+    ("generated_f12_cabs_singles_cpu.hpp", emit_cabs_singles_aot_cpu),
+    ("generated_f12_coulomb_fit_cpu.hpp", emit_coulomb_fit_response_aot_cpu),
+    ("generated_f12_mp2_molecular_pair_cpu.hpp", emit_molecular_pair_aot_cpu),
+    ("generated_f12_ccsd_v_tile_cpu.hpp", emit_ccsd_f12_v_tile_aot_cpu),
+    ("generated_f12_ucc_df_ladder_cpu.hpp", emit_uccsd_df_virtual_ladder_aot_cpu),
+    ("generated_f12_tplus_cpu.hpp", emit_tplus_aot_cpu),
+    ("generated_f12_ordinary_df_factors_cpu.hpp", emit_ordinary_df_factors_aot_cpu),
+    ("generated_f12_focal_combine_cpu.hpp", emit_focal_linear_combine_aot_cpu),
+)
+
+CUDA_HEADERS: tuple[HeaderSpec, ...] = (
+    ("generated_f12_cabs_singles_cuda.cuh", emit_cabs_singles_aot_cuda),
+    ("generated_f12_coulomb_fit_cuda.cuh", emit_coulomb_fit_response_aot_cuda),
+    ("generated_f12_mp2_molecular_pair_cuda.cuh", emit_molecular_pair_aot_cuda),
+    ("generated_f12_ccsd_v_tile_cuda.cuh", emit_ccsd_f12_v_tile_aot_cuda),
+    ("generated_f12_ucc_df_ladder_cuda.cuh", emit_uccsd_df_virtual_ladder_aot_cuda),
+    (
+        "generated_f12_tplus_cuda.cuh",
+        lambda: emit_tplus_aot_cuda(namespace="generativeqc::cc::tplus_cuda_aot"),
+    ),
+    ("generated_f12_ordinary_df_factors_cuda.cuh", emit_ordinary_df_factors_aot_cuda),
+    ("generated_f12_focal_combine_cuda.cuh", emit_focal_linear_combine_aot_cuda),
+)
+
+
+def _write_if_changed(path: Path, text: str) -> bool:
+    """Write text atomically only when the destination differs, preserving mtime."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return False
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+    return True
+
+
+def generate_f12_headers(output_dir: Path, backend: str) -> list[Path]:
+    """Emit all build-time F12 AOT headers for ``cpu``, ``cuda``, or ``all``."""
+
+    specs: list[HeaderSpec] = []
+    if backend in ("cpu", "all"):
+        specs.extend(CPU_HEADERS)
+    if backend in ("cuda", "all"):
+        specs.extend(CUDA_HEADERS)
+    if not specs:
+        raise ValueError(f"unsupported backend {backend!r}; expected cpu, cuda, or all")
+
+    written: list[Path] = []
+    for filename, emitter in specs:
+        destination = output_dir / filename
+        _write_if_changed(destination, emitter())
+        written.append(destination)
+    return written
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="Directory where generated F12 AOT headers are written.",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("cpu", "cuda", "all"),
+        required=True,
+        help="Backend header family to generate.",
+    )
+    args = parser.parse_args()
+    generate_f12_headers(args.output_dir, args.backend)
+
+
+if __name__ == "__main__":
+    main()

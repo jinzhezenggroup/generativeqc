@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "integrals/f12_geminal.hpp"
 #include "integrals/packed_spherical_eri.hpp"
 #include "integrals/range_moments.hpp"
 
@@ -265,6 +266,21 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
                                                            const core::System& auxiliary_system,
                                                            bool include_derivatives = true,
                                                            double omega = 0.0);
+
+/**
+ * Evaluate normalized two- and three-center F12 geminal density-fitting integrals
+ * (and optional nuclear derivatives) using the six-Gaussian Slater geminal fit (#3198).
+ *
+ * Uses the shared Hermite radial moments from `integrals/f12_geminal.hpp` up to
+ * total Cartesian angular degree 24 for values and 23 for nuclear derivatives
+ * (derivative requests require one additional moment; subject to the basis
+ * representation's own angular-momentum limits) and transforms Cartesian
+ * components into the public Cartesian or real-spherical AO representations
+ * selected by each system.
+ */
+DensityFittingIntegralData build_f12_density_fitting_integrals(
+    const core::System& orbital_system, const core::System& auxiliary_system, GeminalProduct op,
+    const FittedSlater& left, const FittedSlater& right, bool include_derivatives = false);
 
 /** Contract public-basis DF derivative weights directly into nuclear coordinates.
  *

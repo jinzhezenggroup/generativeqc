@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_molecular_cuda.cu",
+  "reason": "Device staging, CudaContractionContext lifetime management, and stream dispatch invoking build-time generated F12 CUDA/cuBLAS AOT headers for molecular DF-MP2-F12/3C(FIX).",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

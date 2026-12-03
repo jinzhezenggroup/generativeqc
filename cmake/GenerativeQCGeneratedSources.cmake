@@ -1030,6 +1030,34 @@ macro(generativeqc_register_host_generated_sources target)
   target_include_directories(${target} PRIVATE "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}")
   set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off;-Wno-unused-parameter>")
+
+  # Build-time dynamic-shape F12 C++/BLAS AOT headers (#3197).
+  set(GENERATIVEQC_F12_GENERATED_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/f12")
+  set(GENERATIVEQC_F12_CPU_AOT_HEADERS
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_cabs_singles_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_coulomb_fit_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cpu.hpp")
+  file(GLOB GENERATIVEQC_F12_AOT_GENERATOR_INPUTS CONFIGURE_DEPENDS
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/*.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/f12_*.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/tplus.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_df_virtual_ladder.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/f12_focal_extrapolation.py")
+  generativeqc_register_generated_sources(
+    NAME generativeqc_f12_cpu_aot_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_aot.py"
+    OUTPUTS ${GENERATIVEQC_F12_CPU_AOT_HEADERS}
+    DEPENDS ${GENERATIVEQC_F12_AOT_GENERATOR_INPUTS}
+    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cpu
+    COMMENT "Generating dynamic-shape F12 CPU/BLAS AOT headers")
 endmacro()
 
 macro(generativeqc_register_cuda_generated_sources target)
@@ -1863,6 +1891,25 @@ macro(generativeqc_register_cuda_generated_sources target)
     ARGS
       --cuda-dir "${GENERATIVEQC_MP2_GENERATED_DIRECTORY}"
       --architectures "${GENERATIVEQC_MP2_ARCHITECTURES}")
+
+  # Build-time dynamic-shape F12 CUDA/cuBLAS AOT headers (#3197).
+  set(GENERATIVEQC_F12_CUDA_AOT_HEADERS
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_cabs_singles_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_coulomb_fit_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cuda.cuh")
+  generativeqc_register_generated_sources(
+    NAME generativeqc_f12_cuda_aot_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_aot.py"
+    OUTPUTS ${GENERATIVEQC_F12_CUDA_AOT_HEADERS}
+    DEPENDS ${GENERATIVEQC_F12_AOT_GENERATOR_INPUTS}
+    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cuda
+    COMMENT "Generating dynamic-shape F12 CUDA/cuBLAS AOT headers")
 endmacro()
 
 macro(generativeqc_add_codegen_pilot)
