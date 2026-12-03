@@ -1,0 +1,115 @@
+{
+ "status": "inferred_no_fallback_in_unreplayed_streams",
+ "l3_full_cohort": {
+  "streams": 60,
+  "configurations": 1200,
+  "observed_fallbacks": 16
+ },
+ "l5_replayed": {
+  "streams": 20,
+  "configurations": 400,
+  "observed_fallbacks": 16,
+  "nonfallback_configurations": 384,
+  "fallback_ids": [
+   {
+    "stream": "C3H7NO/rxn3582",
+    "id": "t1x:C3H7NO/rxn3582:79"
+   },
+   {
+    "stream": "C4H3NO/rxn9431",
+    "id": "t1x:C4H3NO/rxn9431:53"
+   },
+   {
+    "stream": "C4H5N3/rxn6769",
+    "id": "t1x:C4H5N3/rxn6769:2544"
+   },
+   {
+    "stream": "C4H5NO2/rxn5175",
+    "id": "t1x:C4H5NO2/rxn5175:1205"
+   },
+   {
+    "stream": "C4H6N2/rxn1009",
+    "id": "t1x:C4H6N2/rxn1009:1218"
+   },
+   {
+    "stream": "C4H6O2/rxn9186",
+    "id": "t1x:C4H6O2/rxn9186:1772"
+   },
+   {
+    "stream": "C4H6O2/rxn9324",
+    "id": "t1x:C4H6O2/rxn9324:362"
+   },
+   {
+    "stream": "C5H11NO/rxn10024",
+    "id": "t1x:C5H11NO/rxn10024:1561"
+   },
+   {
+    "stream": "C5H12O2/rxn9646",
+    "id": "t1x:C5H12O2/rxn9646:3594"
+   },
+   {
+    "stream": "C5H12O2/rxn9652",
+    "id": "t1x:C5H12O2/rxn9652:1022"
+   },
+   {
+    "stream": "C5H7NO/rxn8559",
+    "id": "t1x:C5H7NO/rxn8559:561"
+   },
+   {
+    "stream": "C5H8O/rxn4770",
+    "id": "t1x:C5H8O/rxn4770:374"
+   },
+   {
+    "stream": "C5H9NO/rxn5222",
+    "id": "t1x:C5H9NO/rxn5222:1016"
+   },
+   {
+    "stream": "C5H9NO/rxn6736",
+    "id": "t1x:C5H9NO/rxn6736:436"
+   },
+   {
+    "stream": "C7H14/rxn5889",
+    "id": "t1x:C7H14/rxn5889:1358"
+   },
+   {
+    "stream": "C7H14/rxn5889",
+    "id": "t1x:C7H14/rxn5889:613"
+   }
+  ],
+  "matched_l3_configurations": 400,
+  "l3_disagreements": []
+ },
+ "l5_unreplayed": {
+  "streams": 40,
+  "configurations": 800,
+  "trace_route": "unknown",
+  "indicator_l3_same_ids": {
+   "configurations": 800,
+   "fallbacks": 0,
+   "nonfallbacks": 800,
+   "fallback_ids": []
+  },
+  "indicator_l5_memory": {
+   "threshold_mib": 10000,
+   "stream_count": 40,
+   "streams_with_marker": 0,
+   "streams_without_marker": 40,
+   "reading_counts_by_role": {
+    "warmup": 40,
+    "production": 800,
+    "repeat-first": 40
+   },
+   "at_or_above_threshold": [],
+   "missing_readings": []
+  }
+ },
+ "l5_paired_removal_interpretation": "under this inference",
+ "sources": {
+  "l3_classification": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/classification-l3.json",
+  "l5_classification": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/classification-l5.json",
+  "l5_measure": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-replay-20261203/postmeasure/local/records-l5-bb066df/measure",
+  "l5_accounting": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/accounting/bb066df-l5/accounting.json",
+  "manifest": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-out/manifest-v3.json",
+  "l5_gates": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/gates-measure-wb97mv-l5-bb066df.json"
+ }
+}

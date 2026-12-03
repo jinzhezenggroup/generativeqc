@@ -293,9 +293,50 @@ Source files [window-check-bb066df/gpu_diag/l3/window-check.json](./window-check
 
 Source files [window-check-bb066df/superseded-without-horm/gpu_diag/l3/window-check.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l3/window-check.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l3/absolute-timings.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l3/absolute-timings.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l5/window-check.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l5/window-check.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l5/absolute-timings.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l5/absolute-timings.json), [window-check-bb066df/superseded-without-horm/build/l3/window-check.json](./window-check-bb066df/superseded-without-horm/build/l3/window-check.json), [window-check-bb066df/superseded-without-horm/build/l3/absolute-timings.json](./window-check-bb066df/superseded-without-horm/build/l3/absolute-timings.json), [window-check-bb066df/superseded-without-horm/build/l5/window-check.json](./window-check-bb066df/superseded-without-horm/build/l5/window-check.json), [window-check-bb066df/superseded-without-horm/build/l5/absolute-timings.json](./window-check-bb066df/superseded-without-horm/build/l5/absolute-timings.json).
 
+## Post-hoc GPU4PySCF control across rounds
+
+Each production attempt is paired by configuration ID with the same GPU4PySCF arm and level in round 1. Both rounds recorded GPU4PySCF 1.9.3 and matching GPU4PySCF settings. For each pair, r is the round-2 time divided by the round-1 time. Window membership and the inside/outside comparison are defined entirely in round 2. A common multiplicative machine difference within an arm and level shifts overall r and cancels in the inside/outside ratio. Differences that vary with the configurations can still affect the comparison. Fully in-window stream arms contribute to this control.
+
+| Level | Round 1 physical node | Round 2 physical node |
+| --- | --- | --- |
+| L3 | qb-prod-gpu409 | qb-prod-gpu483 |
+| L5 | qb-prod-gpu031 | qb-prod-gpu172 |
+
+The paired cohorts contain 1,200 returned attempts per arm and level before the stall-ID sensitivity, with zero pair exclusions. The earlier stall sensitivity identified `t1x:C6H10O/rxn9898:1736` in L5 GenerativeQC Direct. The second panel excludes that configuration ID from both L5 GPU4PySCF arms. The L3 GPU4PySCF gap occurred between calls and its two panels are identical. Confidence intervals use 10,000 stream bootstrap draws within the original atom-count bins (seed 20261201), with the same stream draws in both groups. Intervals are conditional on draws with both groups. A window with zero inside attempts has no inside/outside ratio.
+
+### All matched attempts
+
+| Level | Arm | Window set | Inside n / median r [P10, P90] | Outside n / median r [P10, P90] | Inside/outside medians [95% CI] | Valid bootstrap draws |
+| --- | --- | --- | --- | --- | --- | --- |
+| L3 | DF | GPU activity | 134 / 1.001 [0.984, 1.020] | 1066 / 0.986 [0.944, 1.013] | 1.015 [1.008, 1.024] | 10,000 |
+| L3 | DF | Build | 467 / 0.999 [0.978, 1.019] | 733 / 0.978 [0.936, 1.008] | 1.021 [1.013, 1.028] | 10,000 |
+| L3 | DF | Shared-disk I/O | 16 / 0.996 [0.984, 1.003] | 1184 / 0.988 [0.946, 1.014] | 1.007 [1.004, 1.011] | 6,521 |
+| L3 | Direct | GPU activity | 151 / 0.969 [0.874, 1.014] | 1049 / 0.922 [0.860, 1.007] | 1.050 [1.002, 1.086] | 10,000 |
+| L3 | Direct | Build | 440 / 0.940 [0.875, 1.015] | 760 / 0.917 [0.854, 0.999] | 1.025 [1.002, 1.058] | 10,000 |
+| L3 | Direct | Shared-disk I/O | 0 / — [—, —] | 1200 / 0.928 [0.861, 1.010] | — | 0 |
+| L5 | DF | GPU activity | 300 / 1.022 [1.000, 1.043] | 900 / 1.030 [1.000, 1.049] | 0.992 [0.983, 0.999] | 10,000 |
+| L5 | DF | Build | 371 / 1.030 [0.991, 1.046] | 829 / 1.026 [1.001, 1.048] | 1.004 [0.994, 1.011] | 10,000 |
+| L5 | DF | Shared-disk I/O | 11 / 1.022 [1.010, 1.024] | 1189 / 1.027 [1.000, 1.048] | 0.995 [0.992, 0.999] | 6,451 |
+| L5 | Direct | GPU activity | 314 / 0.914 [0.879, 0.985] | 886 / 0.909 [0.845, 0.987] | 1.005 [0.988, 1.029] | 10,000 |
+| L5 | Direct | Build | 376 / 0.909 [0.824, 0.980] | 824 / 0.911 [0.858, 0.987] | 0.998 [0.978, 1.017] | 10,000 |
+| L5 | Direct | Shared-disk I/O | 0 / — [—, —] | 1200 / 0.910 [0.853, 0.986] | — | 0 |
+
+### Excluding the round-1 stall ID (L5)
+
+| Level | Arm | Window set | Inside n / median r [P10, P90] | Outside n / median r [P10, P90] | Inside/outside medians [95% CI] | Valid bootstrap draws |
+| --- | --- | --- | --- | --- | --- | --- |
+| L5 | DF | GPU activity | 300 / 1.022 [1.000, 1.043] | 899 / 1.030 [1.001, 1.049] | 0.992 [0.983, 0.999] | 10,000 |
+| L5 | DF | Build | 370 / 1.030 [0.991, 1.046] | 829 / 1.026 [1.001, 1.048] | 1.004 [0.995, 1.011] | 10,000 |
+| L5 | DF | Shared-disk I/O | 11 / 1.022 [1.010, 1.024] | 1188 / 1.027 [1.000, 1.048] | 0.995 [0.992, 0.999] | 6,451 |
+| L5 | Direct | GPU activity | 314 / 0.914 [0.879, 0.985] | 885 / 0.909 [0.845, 0.987] | 1.005 [0.988, 1.029] | 10,000 |
+| L5 | Direct | Build | 375 / 0.909 [0.825, 0.981] | 824 / 0.911 [0.858, 0.987] | 0.998 [0.979, 1.017] | 10,000 |
+| L5 | Direct | Shared-disk I/O | 0 / — [—, —] | 1199 / 0.910 [0.853, 0.986] | — | 0 |
+
+Sources [L3 paired timings](window-check-bb066df/g4p-rounds/l3/window-check.json), [L5 paired timings](window-check-bb066df/g4p-rounds/l5/window-check.json), [round-1 stall identification](RESULTS.md#stall-at-14281434-utc-level-5-generativeqc-direct).
+
 ## DF route replay and fallback accounting
 
-The traced calls used the measured GQC DF build, method, analytic force endpoint and inputs. Replay traces add synchronization. The route timing distributions below use the original measure records. For the first build, route labels are inferred from the re-measurement replay; unreplayed L5 streams remain unknown in both builds. A replayed stream can contain both fitted and fallback calls.
+The traced calls used the measured GQC DF build, method, analytic force endpoint and inputs. Replay traces add synchronization. The route timing distributions below use the original measure records. For the first build, route labels are inferred from the re-measurement replay; the unreplayed streams lack direct L5 trace labels. A replayed stream can contain both fitted and fallback calls.
 
 | Level | GPU start UTC | GPU finish UTC | Actual H100 card-h |
 | --- | --- | --- | --- |
@@ -309,6 +350,8 @@ The authorized notebook start placed the replay on `qb-prod-gpu089`. The ωB97X 
 Source files [route-replay-bb066df/card-hours.json](./route-replay-bb066df/card-hours.json), [route-replay-bb066df/l3-receipts/job-context.txt](./route-replay-bb066df/l3-receipts/job-context.txt), [route-replay-bb066df/l5-receipts/job-context.txt](./route-replay-bb066df/l5-receipts/job-context.txt).
 
 ### L3 Re-measurement (DF trace)
+
+The L3 trace covers all 60 measure streams and all 1,200 configurations. Its 16 fallbacks are a complete count.
 
 Production routes were 16 fallback configurations across 15 streams, 1184 fitted across 60 streams, and 0 unknown across 0 streams.
 
@@ -422,6 +465,15 @@ Source files [route-replay-bb066df/accounting/9d0b83c-l3/rxn6966-slowest.json](.
 
 ### L5 Re-measurement (DF trace)
 
+There were **16 observed in the 20 replayed streams**. On those streams, L3 and L5 agreed ID by ID on 400 of 400 configurations. L5 has no direct trace for the remaining 40 streams (800 configurations).
+
+- The L3 replay of the same geometries classified 800 of 800 as fitted and 0 as fallbacks.
+- The measured L5 DF memory crossed the 10,000 MiB threshold in 0 of 40 streams. This build retained stack memory after fallback. The indicator includes 800 production readings plus warm-up and repeat-first readings.
+
+The remaining 40 streams are inferred to have no fallback from these two agreeing indicators. The paired-removal throughput ratio is reported under this inference.
+
+[L5 route coverage](route-replay-bb066df/accounting/bb066df-l5/l5-route-coverage.json).
+
 Production routes were 16 fallback configurations across 15 streams, 384 fitted across 20 streams, and 800 unknown across 40 streams.
 
 | Route on paired ID | Arm | n | Mean s | Median s | P10 s | P90 s |
@@ -435,7 +487,7 @@ Production routes were 16 fallback configurations across 15 streams, 384 fitted 
 
 | DF ratio | All configurations [CI95] | After paired fallback removal [CI95] | After-removal CI95 relative width |
 | --- | --- | --- | --- |
-| Throughput | 1.317 [1.298, 1.337] | 1.326 [1.308, 1.345] | 2.758% |
+| Throughput (after removal under this inference) | 1.317 [1.298, 1.337] | 1.326 [1.308, 1.345] | 2.758% |
 | Dataset GPU hours | 1.325 [1.306, 1.344] | 1.333 [1.316, 1.352] | 2.757% |
 
 | Route | Converged pairs | Max \|ΔE\| Eh (ID) | Max \|ΔF\| Eh/Bohr (ID) | Frozen E / F caps | Exceedance IDs |
