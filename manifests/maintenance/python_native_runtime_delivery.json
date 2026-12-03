@@ -1,395 +1,1827 @@
 {
   "schema": "generativeqc.python-native-runtime-delivery.v2",
-  "source_sha": "3d6408331df7e48df100bf3e734df7598182bc5e",
-  "audited_on": "2026-11-24",
+  "source_sha": "2437980a578bedf1a6a3ddc8846ad4fa17d55aef",
+  "audited_on": "2026-12-03",
   "baseline": "manifests/maintenance/python_native_runtime_ownership.json",
   "coverage": "source-delivery-not-qualification",
   "interpretation": "A source-reviewed delivery/retirement snapshot for all 20 baseline domains, not a capability registry, executed-test receipt, numerical qualification, performance result or assertion about a newer HEAD. Each row explicitly records current method/backend/representation/property/spin/approximation audit_axes; these are audit domains, not Cartesian capability products. The linked historical baseline remains unchanged. Scoped call_paths connect caller and callee files and classify Python's role on each edge; null denotes a wholly native edge. These are navigation pointers, not an exhaustive static call graph or executable admission rules. Each delivered scope is conditional on the selected installed build and native prepared context. Listed tests are evidence locations, not claims that they ran in this audit. Original baseline IDs remain stable even when their historical names describe Python owners that have since migrated. Capability admission and independent source-matched qualification remain separate authorities.",
-  "required_slices": ["R0", "R1", "R2", "R3", "R4", "R5", "R6"],
+  "required_slices": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6"
+  ],
   "rows": [
     {
       "id": "hf-energy-force",
-      "audit_axes": {"method_selectors": ["rhf", "uhf"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting"]},
+      "audit_axes": {
+        "method_selectors": [
+          "rhf",
+          "uhf"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "energy",
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/batch.py", "python_role": "wrapper", "scope": "Prepared RHF/UHF execution; construction, application precision and progressive policy are audited separately."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/resources_hf.py", "python_role": "wrapper", "scope": "Selected Direct CUDA HF resource plans require the native fleet inventory; offline and CPU planning remain separate contracts."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/resources_native.py", "python_role": "wrapper", "scope": "Budgeted CUDA HF batch preparation requires the current native resource-owner ABI and does not fall back to legacy ledger binding."},
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Prepared fleet replay and detached energy/force publication for native-admitted systems."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/hf_method.cpp", "python_role": null, "scope": "Shared registered HF method execution for installed native batch consumers."}
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/batch.py",
+          "python_role": "wrapper",
+          "scope": "Prepared RHF/UHF execution; construction, application precision and progressive policy are audited separately."
+        },
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/resources_hf.py",
+          "python_role": "wrapper",
+          "scope": "Selected Direct CUDA HF resource plans require the native fleet inventory; offline and CPU planning remain separate contracts."
+        },
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "python/generativeqc/resources_native.py",
+          "python_role": "wrapper",
+          "scope": "Budgeted CUDA HF batch preparation requires the current native resource-owner ABI and does not fall back to legacy ledger binding."
+        },
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Prepared fleet replay and detached energy/force publication for native-admitted systems."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/hf_method.cpp",
+          "python_role": null,
+          "scope": "Shared registered HF method execution for installed native batch consumers."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R2", "R4", "R6"],
-      "python_roles": ["wrapper"],
+      "slices": [
+        "R2",
+        "R4",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
       "delivered_scope": [
         "Calculator and PreparedBatch marshal admitted RHF/UHF energy/force execution to the shared native method and batch owners; the native CLI uses the same method registry."
       ],
-      "retired_python_runtime": ["SCF iterations and analytic HF force assembly in this prepared energy/force dispatch."],
+      "retired_python_runtime": [
+        "SCF iterations and analytic HF force assembly in this prepared energy/force dispatch."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["Cross-cutting precision/progressive scheduling and whole-resource authority are tracked in their own rows; this dispatch does not complete R2/R4."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "python/generativeqc/resources_hf.py", "python/generativeqc/resources_native.py", "src/methods/hf_method.cpp", "src/api/c_api_batch.cpp", "src/cli/main.cpp"],
-      "tests": ["tests/native/test_rhf.cpp", "tests/native/test_uhf_final_state.cpp", "tests/python/test_calculator.py"]
+      "remaining_acceptance": [
+        "Cross-cutting precision/progressive scheduling and whole-resource authority are tracked in their own rows; this dispatch does not complete R2/R4."
+      ],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/batch.py",
+        "python/generativeqc/resources_hf.py",
+        "python/generativeqc/resources_native.py",
+        "src/methods/hf_method.cpp",
+        "src/api/c_api_batch.cpp",
+        "src/cli/main.cpp"
+      ],
+      "tests": [
+        "tests/native/test_rhf.cpp",
+        "tests/native/test_uhf_final_state.cpp",
+        "tests/python/test_calculator.py"
+      ]
     },
     {
       "id": "ks-energy",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting", "cosx", "range-separated", "nonlocal"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "energy"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting",
+          "cosx",
+          "range-separated",
+          "nonlocal"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Named or built automatic KS prepared energy replay; native model/provider admission is authoritative."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/dft_method.cpp", "python_role": null, "scope": "Electronic KS energy/SCF execution, not constructor resolution, application-precision scheduling or derivative admission."}
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Named or built automatic KS prepared energy replay; native model/provider admission is authoritative."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/dft_method.cpp",
+          "python_role": null,
+          "scope": "Electronic KS energy/SCF execution, not constructor resolution, application-precision scheduling or derivative admission."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R1", "R5", "R6"],
-      "python_roles": ["wrapper"],
+      "slices": [
+        "R1",
+        "R5",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
       "delivered_scope": [
         "Named KS and built automatic Libxc energy programs execute through the prepared native DFT method. The method catalog and selected native build, not this row, determine admitted model/backend domains."
       ],
-      "retired_python_runtime": ["Electronic SCF/XC energy iteration for admitted prepared native KS programs."],
+      "retired_python_runtime": [
+        "Electronic SCF/XC energy iteration for admitted prepared native KS programs."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["Energy registration is not molecular-force or second-derivative qualification; construction/model-resolution work is tracked separately."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "src/api/c_api_batch.cpp", "src/methods/dft_method.cpp", "src/methods/named_ks_catalog.cpp"],
-      "tests": ["tests/python/test_native_ks_catalog.py", "tests/python/test_libxc_automatic_cpu_ks.py", "tests/python/test_libxc_automatic_cuda_ks.py"]
+      "remaining_acceptance": [
+        "Energy registration is not molecular-force or second-derivative qualification; construction/model-resolution work is tracked separately."
+      ],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/batch.py",
+        "src/api/c_api_batch.cpp",
+        "src/methods/dft_method.cpp",
+        "src/methods/named_ks_catalog.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_ks_catalog.py",
+        "tests/python/test_libxc_automatic_cpu_ks.py",
+        "tests/python/test_libxc_automatic_cuda_ks.py"
+      ]
     },
     {
       "id": "ks-native-df-force",
-      "audit_axes": {"method_selectors": ["lda-rks", "lda-uks", "pbe-rks", "pbe-uks", "method-ir:PBE0/unpolarized"], "backends": ["cpu"], "representations": ["cartesian", "spherical"], "properties": ["forces"], "spins": ["restricted", "unrestricted"], "approximations": ["density-fitting-pbe-pbe0-full-range-all-electron", "ordinary-fp64-df-j"]},
+      "audit_axes": {
+        "method_selectors": [
+          "lda-rks",
+          "lda-uks",
+          "pbe-rks",
+          "pbe-uks",
+          "method-ir:PBE0/unpolarized"
+        ],
+        "backends": [
+          "cpu"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "density-fitting-pbe-pbe0-full-range-all-electron",
+          "ordinary-fp64-df-j"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Positive per-item prepared force capability selects native publication; a query or selected execution error never retries Python science."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/dft_method.cpp", "python_role": null, "scope": "The historical CPU-DF PBE/PBE0 domain is a subset of the shared contextual native force owner, not a separate whitelist."}
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Positive per-item prepared force capability selects native publication; a query or selected execution error never retries Python science."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/dft_method.cpp",
+          "python_role": null,
+          "scope": "The historical CPU-DF PBE/PBE0 domain is a subset of the shared contextual native force owner, not a separate whitelist."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R1", "R2", "R6"],
-      "python_roles": ["wrapper"],
+      "slices": [
+        "R1",
+        "R2",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
       "delivered_scope": [
         "The historical CPU-DF PBE/PBE0 force row is a subset of the current per-prepared-item native force consumer. Python queries that item's supported properties instead of using a method-name whitelist; selected execution failures do not invoke a second scientific owner.",
         "#3135 adds shared host admission for qualified all-electron LDA/PBE RKS/UKS ordinary FP64 DF-J energy and forces. The prepared batch gates replay on the admitted property set; this does not extend host-budgeted forces to PBE0 or ECP."
       ],
-      "retired_python_runtime": ["Stationary force assembly for contexts positively admitted by the native prepared force query."],
+      "retired_python_runtime": [
+        "Stationary force assembly for contexts positively admitted by the native prepared force query."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["Do not extrapolate admitted DF force contexts to arbitrary custom models, mixed precision or every backend; non-admitted stationary consumers remain in the CPU/CUDA force rows."],
-      "source_anchors": ["python/generativeqc/batch.py", "src/api/c_api_batch.cpp", "src/methods/dft_method.cpp", "src/dft/ks_final_state.cpp"],
-      "tests": ["tests/python/test_batch_properties.py", "tests/python/test_dft_df_public.py", "tests/native/test_cli_dft_df.py"]
+      "remaining_acceptance": [
+        "Do not extrapolate admitted DF force contexts to arbitrary custom models, mixed precision or every backend; non-admitted stationary consumers remain in the CPU/CUDA force rows."
+      ],
+      "source_anchors": [
+        "python/generativeqc/batch.py",
+        "src/api/c_api_batch.cpp",
+        "src/methods/dft_method.cpp",
+        "src/dft/ks_final_state.cpp"
+      ],
+      "tests": [
+        "tests/python/test_batch_properties.py",
+        "tests/python/test_dft_df_public.py",
+        "tests/native/test_cli_dft_df.py"
+      ]
     },
     {
       "id": "ks-python-cpu-force",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional"], "backends": ["cpu"], "representations": ["cartesian", "spherical"], "properties": ["forces"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting-range-separated", "ecp", "nonlocal", "corrections"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting-range-separated",
+          "ecp",
+          "nonlocal",
+          "corrections"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "CPU items positively admitted by the immutable prepared force query execute native force publication."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/_stationary_cpu.py", "python_role": "scientific-runtime", "scope": "Supported public CPU force contexts not admitted by the native force query retain Python stationary source/gradient control; native execution failure does not select this branch."}
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Public CPU KS force dispatch executes through the token-bound native prepared batch owner; native refusal never retries Python stationary force assembly."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/dft_method.cpp",
+          "python_role": null,
+          "scope": "Native CPU stationary KS force assembly across admitted Direct, DF-J, DF-JK, meta-GGA, hybrid, nonlocal, correction, and scalar-ECP domains."
+        }
       ],
-      "state": "partial-cutover",
-      "slices": ["R1", "R2", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
+      "state": "native-dispatch",
+      "slices": [
+        "R1",
+        "R2",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
       "delivered_scope": [
-        "PreparedBatch routes CPU items with native force capability to native publication, including admitted Direct and DF contexts. Admitted canonical hybrid def2-ECP contexts also use native analytic forces; this does not admit arbitrary ECP operators."
+        "Merged #3400 and #3431 retired the public CPU Python stationary force controller in PreparedBatch.execute in favor of the token-bound native prepared owner across admitted Direct, DF-J, DF-JK, meta-GGA, hybrid, nonlocal, correction, and scalar-ECP domains; _public_dft_cpu_force remains only an explicit private diagnostic hook."
       ],
-      "retired_python_runtime": ["Python snapshot/gradient orchestration for CPU items positively admitted by the prepared native force query."],
-      "remaining_python_runtime": ["Non-admitted public CPU force contexts still prepare stationary sources and assemble gradients through _stationary_cpu; native source actions alone do not retire that controller."],
-      "remaining_acceptance": ["Migrate remaining model/spin/ECP/approximation domains only with native prepared admission, independent full-gradient and matched complete-endpoint resource/performance evidence."],
-      "source_anchors": ["python/generativeqc/batch.py", "python/generativeqc/_stationary_cpu.py", "src/api/c_api_batch.cpp", "src/methods/dft_method.cpp", "src/api/c_api_ecp.cpp"],
-      "tests": ["tests/python/test_batch_properties.py", "tests/python/test_cpu_semilocal_force_contract.py", "tests/native/test_cli_dft_df.py"]
+      "retired_python_runtime": [
+        "Public CPU Python stationary snapshot/gradient orchestration in PreparedBatch.execute."
+      ],
+      "remaining_python_runtime": [],
+      "remaining_acceptance": [],
+      "source_anchors": [
+        "python/generativeqc/batch.py",
+        "python/generativeqc/_stationary_cpu.py",
+        "src/api/c_api_batch.cpp",
+        "src/methods/dft_method.cpp",
+        "src/api/c_api_ecp.cpp"
+      ],
+      "tests": [
+        "tests/python/test_batch_properties.py",
+        "tests/python/test_cpu_semilocal_force_contract.py",
+        "tests/python/test_r1_native_forces.py",
+        "tests/native/test_cli_dft_df.py"
+      ]
     },
     {
       "id": "ks-python-cuda-force",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional"], "backends": ["cuda"], "representations": ["cartesian", "spherical"], "properties": ["forces"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting", "cosx", "range-separated", "meta-gga", "nonlocal", "corrections"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting",
+          "cosx",
+          "range-separated",
+          "meta-gga",
+          "nonlocal",
+          "corrections"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Positive per-item admission selects linked native named/automatic force execution; automatic CUDA refusal precedes replay and cannot enter Python stationary/JIT work."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/_stationary_cuda.py", "python_role": "scientific-runtime", "scope": "Supported named non-admitted contexts retain Python stationary/grid/AO control; a missing selective-force ABI can retain the older whole-fleet route, unlike a selected native error."}
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Public CUDA KS force dispatch requires positive native prepared admission and executes native stationary forces; refusal never invokes _public_dft_cuda_force or Python stationary/JIT controllers."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/dft_method.cpp",
+          "python_role": null,
+          "scope": "Native CUDA stationary force owner across admitted named/automatic, Direct/DF, range-separated, meta-GGA, nonlocal, scalar-ECP, and CUDA precision=auto named-dispersion domains."
+        }
       ],
-      "state": "partial-cutover",
-      "slices": ["R1", "R2", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
+      "state": "native-dispatch",
+      "slices": [
+        "R1",
+        "R2",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
       "delivered_scope": [
-        "Named and automatic Libxc CUDA force items with linked AOT/provider closure and positive native prepared admission execute the native stationary force owner. Automatic Libxc CUDA force refusal is explicit before replay and cannot select Python stationary/JIT compatibility.",
-        "Mixed named fleets use selective per-item native force execution when the installed ABI supplies it, rather than demoting qualified neighbors wholesale.",
-        "Strict FP64 all-electron Direct CUDA PBE RKS with spherical through-f shells uses the linked native stationary force owner. The layout-aware capacity query and native host lease keep other through-f profiles outside this admission."
+        "Merged #3401-#3408, #3411, #3434, #3438, #3467, and #3486 retired the public CUDA Python compatibility force controller from PreparedBatch.execute. _public_dft_cuda_force is retained solely as an explicit private diagnostic/qualification hook; public execution never invokes it or constructs PreparedStationaryCudaExecution."
       ],
-      "retired_python_runtime": ["AO/Becke/XC/task scheduling and complete force assembly for positively admitted native CUDA force items."],
-      "remaining_python_runtime": ["Named non-admitted compatibility contexts still use the Python _stationary_cuda source/grid/AO/force controller; older whole-fleet ABIs retain their separate compatibility behavior."],
-      "remaining_acceptance": ["Compiled Libxc energy registrations are not all molecular-gradient qualifications. Remaining custom, unsupported, mixed-precision and other non-admitted contexts require independent native endpoint evidence; first derivatives do not admit HVP."],
-      "source_anchors": ["python/generativeqc/batch.py", "python/generativeqc/_stationary_cuda.py", "src/api/c_api_batch.cpp", "src/methods/dft_method.cpp", "src/dft/native_stationary_runtime.cuh"],
-      "tests": ["tests/python/test_batch_properties.py", "tests/python/test_libxc_native_cuda_forces.py", "tests/python/test_libxc_automatic_forces.py", "tests/python/test_native_pbe_f_stationary_cuda.py", "tests/python/test_native_cuda_force_resources.py", "tests/python/test_native_direct_cuda_ks_host_pool.py"]
+      "retired_python_runtime": [
+        "Public CUDA Python AO/Becke/XC/task scheduling, _stationary_cuda_compiler fallback, and compatibility force assembly in PreparedBatch.execute."
+      ],
+      "remaining_python_runtime": [],
+      "remaining_acceptance": [],
+      "source_anchors": [
+        "python/generativeqc/batch.py",
+        "python/generativeqc/_stationary_cuda.py",
+        "src/api/c_api_batch.cpp",
+        "src/methods/dft_method.cpp",
+        "src/dft/native_stationary_runtime.cuh"
+      ],
+      "tests": [
+        "tests/python/test_batch_properties.py",
+        "tests/python/test_libxc_native_cuda_forces.py",
+        "tests/python/test_libxc_automatic_forces.py",
+        "tests/python/test_native_pbe_f_stationary_cuda.py",
+        "tests/python/test_native_cuda_force_resources.py",
+        "tests/python/test_cuda_auto_dispersion_and_lifetime.py"
+      ]
     },
     {
       "id": "posthf-energy-force",
-      "audit_axes": {"method_selectors": ["catalog-family:perturbation", "catalog-family:coupled_cluster"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["conventional", "density-fitting", "cbs-focal-point"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "energy",
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "conventional",
+          "density-fitting",
+          "cbs-focal-point"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/cbs.py", "callee": "python/generativeqc/calculator.py", "python_role": "scientific-runtime", "scope": "CBS/focal-point grouping, coefficient-L1 budget distribution, sequential component execution and observable composition remain Python-owned."},
-        {"caller": "python/generativeqc/_cbs_plan.py", "callee": "src/api/c_api_correlation_convergence.cpp", "python_role": "wrapper", "scope": "Required native CBS coefficients and selected-library convergence metadata; missing or refused native support is not a Python arithmetic fallback."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/rccsd_method.cpp", "python_role": null, "scope": "Registered native correlated component execution; sibling MP2/UMP2/CC owners retain their own contextual property and response contracts."}
+        {
+          "caller": "python/generativeqc/cbs.py",
+          "callee": "src/api/c_api_cbs.cpp",
+          "python_role": "wrapper",
+          "scope": "CBSBasis value objects carry explicit caller cardinal/family declarations, authenticate built-in selectors against the native catalog, and marshal descriptors to the native CBS transaction owner."
+        },
+        {
+          "caller": "python/generativeqc/_cbs_plan.py",
+          "callee": "src/api/c_api_correlation_convergence.cpp",
+          "python_role": "wrapper",
+          "scope": "Required native CBS extrapolation coefficients and native stopping/convergence metadata."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/rccsd_method.cpp",
+          "python_role": null,
+          "scope": "Registered native correlated component execution (MP2, UMP2, RCCSD, RCCSD(T), UCCSD(T), DF-RCCSD(T)) including native Lambda/Z response and analytic forces."
+        }
       ],
-      "state": "partial-cutover",
-      "slices": ["R2", "R3", "R4", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
-      "delivered_scope": ["Registered executable MP2/UMP2 and coupled-cluster domains use native method owners. Energy-only versus analytic-force support remains method/context-specific; the shared registry must not acquire blanket force or Hessian capability.", "CBS weights and focal-point coefficients require the shared native extrapolation plan. Missing support or selected refusal fails before electronic execution; the same selected host library supplies convergence metadata."],
-      "retired_python_runtime": ["Production energy/force scientific assembly within admitted native post-HF method endpoints.", "Python inverse-power/exponential CBS extrapolation-weight arithmetic."],
-      "remaining_python_runtime": ["CBS basis-family/identity validation, method/basis grouping, coefficient-L1 budget allocation, sequential component execution and observable composition/publication remain Python-owned."],
-      "remaining_acceptance": ["General response migration must preserve nonsymmetric CC Lambda/Z equations, not substitute HF/KS response; resource and contextual property completeness remain separate gates.", "A complete shared native CBS endpoint and SDK/CLI parity still require independent physical E/F gates, failure-atomic lifetime behavior and whole-endpoint work/resource/performance qualification."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/cbs.py", "python/generativeqc/_cbs_plan.py", "src/core/cbs_extrapolation.hpp", "src/api/c_api_batch.cpp", "src/api/c_api_correlation_convergence.cpp", "src/methods/mp2_method.cpp", "src/methods/ump2_method.cpp", "src/methods/rccsd_method.cpp", "src/methods/df_rccsdt_method.cpp"],
-      "tests": ["tests/python/test_mp2_batch.py", "tests/python/test_df_cc_batched_replay.py", "tests/python/test_ccsd_t_force_publication.py", "tests/python/test_cbs_extrapolation.py", "tests/python/test_ccsdt_cbs.py", "tests/python/test_ccsdt_cbs_native.py"]
+      "state": "native-dispatch",
+      "slices": [
+        "R2",
+        "R3",
+        "R4",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
+      "delivered_scope": [
+        "Merged #3155-#3244, #3415, #3441, and #3457 deliver native correlated energy/force execution, native CBS extrapolation/grouping/sequential component transaction and observable composition, native CBS stopping policy, and role-aware native auxiliary basis expansion. Global CBS ResourceBudget is explicitly refused (R2.7); CPU RCCSD NumPy/TensorIR performance exception is classified in #926/#3475."
+      ],
+      "retired_python_runtime": [
+        "Production energy/force scientific assembly, CBS extrapolation-weight arithmetic, CBS grouping/sequential execution loop, and Python source-role auxiliary shell expansion."
+      ],
+      "remaining_python_runtime": [],
+      "remaining_acceptance": [],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/cbs.py",
+        "python/generativeqc/_cbs_plan.py",
+        "src/core/cbs_extrapolation.hpp",
+        "src/api/c_api_batch.cpp",
+        "src/api/c_api_cbs.cpp",
+        "src/api/c_api_correlation_convergence.cpp",
+        "src/methods/mp2_method.cpp",
+        "src/methods/ump2_method.cpp",
+        "src/methods/rccsd_method.cpp",
+        "src/methods/df_rccsdt_method.cpp"
+      ],
+      "tests": [
+        "tests/python/test_mp2_batch.py",
+        "tests/python/test_df_cc_batched_replay.py",
+        "tests/python/test_ccsd_t_force_publication.py",
+        "tests/python/test_cbs_extrapolation.py",
+        "tests/python/test_ccsdt_cbs.py",
+        "tests/python/test_ccsdt_cbs_native.py"
+      ]
     },
     {
       "id": "gfn2-energy-force",
-      "audit_axes": {"method_selectors": ["gfn2-xtb"], "backends": ["cpu", "cuda"], "representations": ["native-xtb"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["gfn2"]},
+      "audit_axes": {
+        "method_selectors": [
+          "gfn2-xtb"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "native-xtb"
+        ],
+        "properties": [
+          "energy",
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "gfn2"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Public prepared GFN2 energy/force replay and detached result transport."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/xtb_method.cpp", "python_role": null, "scope": "Native GFN2 CPU/CUDA method execution; no new backend, response or whole-process resource qualification follows from this edge."}
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Public prepared GFN2 energy/force replay and detached result transport."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/methods/xtb_method.cpp",
+          "python_role": null,
+          "scope": "Native GFN2 CPU/CUDA method execution; no new backend, response or whole-process resource qualification follows from this edge."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R2", "R6"],
-      "python_roles": ["wrapper"],
-      "delivered_scope": ["Admitted GFN2-xTB energy/force endpoints use the native method/runtime and native CPU/CUDA scientific owners; Python presents results."],
-      "retired_python_runtime": ["Scientific energy/force control in the public prepared GFN2 endpoint."],
+      "slices": [
+        "R2",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
+      "delivered_scope": [
+        "Admitted GFN2-xTB energy/force endpoints use the native method/runtime and native CPU/CUDA scientific owners; Python presents results."
+      ],
+      "retired_python_runtime": [
+        "Scientific energy/force control in the public prepared GFN2 endpoint."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["This row does not promote unsupported backend/property combinations or establish whole-process memory authority."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "src/api/c_api_batch.cpp", "src/methods/xtb_method.cpp", "src/xtb/native/src/model/gfn2/force.cpp", "src/xtb/native/src/runtime/gfn2_cuda_execution.cu"],
-      "tests": ["tests/python/test_calculator.py", "tests/native/test_cli_runtime.py", "tests/python/test_gfn2_xtb_force_qualification.py"]
+      "remaining_acceptance": [
+        "This row does not promote unsupported backend/property combinations or establish whole-process memory authority."
+      ],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/batch.py",
+        "src/api/c_api_batch.cpp",
+        "src/methods/xtb_method.cpp",
+        "src/xtb/native/src/model/gfn2/force.cpp",
+        "src/xtb/native/src/runtime/gfn2_cuda_execution.cu"
+      ],
+      "tests": [
+        "tests/python/test_calculator.py",
+        "tests/native/test_cli_runtime.py",
+        "tests/python/test_gfn2_xtb_force_qualification.py"
+      ]
     },
     {
       "id": "wb97mv-native-cuda-second-order",
-      "audit_axes": {"method_selectors": ["method-ir:wb97m-v-rks", "method-ir:wb97m-v-uks"], "backends": ["cuda"], "representations": ["cartesian", "spherical"], "properties": ["hvp", "hessian"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting", "range-separated", "nonlocal", "ecp"]},
+      "audit_axes": {
+        "method_selectors": [
+          "method-ir:wb97m-v-rks",
+          "method-ir:wb97m-v-uks"
+        ],
+        "backends": [
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "hvp",
+          "hessian"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting",
+          "range-separated",
+          "nonlocal",
+          "ecp"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/_native_hessian.py", "python_role": "wrapper", "scope": "Admitted composite CUDA Hessian/HVP public dispatch bypasses the Python CPU response and source controllers."},
-        {"caller": "python/generativeqc/_native_hessian.py", "callee": "src/api/c_api_ks_hessian.cpp", "python_role": "wrapper", "scope": "Linked AOT and model/provider admission is required; budgeted products require the native Hessian resource ABI and prepared device ledger. Unsupported context or native failure never selects Python/CuPy/JIT numerics."},
-        {"caller": "src/api/c_api_ks_hessian.cpp", "callee": "src/dft/cuda_ks_wb97mv_hessian.cu", "python_role": null, "scope": "Native token-bound second-order numerical execution with explicit per-endpoint capacities and detached final output."}
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/_native_hessian.py",
+          "python_role": "wrapper",
+          "scope": "Admitted composite CUDA Hessian/HVP public dispatch bypasses the Python CPU response and source controllers."
+        },
+        {
+          "caller": "python/generativeqc/_native_hessian.py",
+          "callee": "src/api/c_api_ks_hessian.cpp",
+          "python_role": "wrapper",
+          "scope": "Linked AOT and model/provider admission is required; budgeted products require the native Hessian resource ABI and prepared device ledger. Unsupported context or native failure never selects Python/CuPy/JIT numerics."
+        },
+        {
+          "caller": "src/api/c_api_ks_hessian.cpp",
+          "callee": "src/dft/cuda_ks_wb97mv_hessian.cu",
+          "python_role": null,
+          "scope": "Native token-bound second-order numerical execution with explicit per-endpoint capacities and detached final output."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R2", "R3", "R6"],
-      "python_roles": ["wrapper"],
-      "delivered_scope": ["The dedicated WB97M-V CUDA Hessian/HVP frontend marshals to a linked native second-order endpoint under native preparation, with detached results. In admitted public ResourceBudget contexts, SCF and the capped Hessian response share a composed plan and native device ledger. Missing AOT/version/provider closure is a refusal, not a Python/CuPy/JIT fallback."],
-      "retired_python_runtime": ["Python response, AO/snapshot and seven-source numerical control inside this dedicated native endpoint."],
+      "slices": [
+        "R2",
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper"
+      ],
+      "delivered_scope": [
+        "The dedicated WB97M-V CUDA Hessian/HVP frontend marshals to a linked native second-order endpoint under native preparation, with detached results. In admitted public ResourceBudget contexts, SCF and the capped Hessian response share a composed plan and native device ledger. Missing AOT/version/provider closure is a refusal, not a Python/CuPy/JIT fallback."
+      ],
+      "retired_python_runtime": [
+        "Python response, AO/snapshot and seven-source numerical control inside this dedicated native endpoint."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["The shared cap does not replace endpoint integral, grid, pair or output checks or imply process-wide memory coverage. Independently qualify exact/below-capacity, source work and full endpoint behavior per provider, spin and product; this is not general multi-RHS completeness."],
-      "source_anchors": ["python/generativeqc/_native_hessian.py", "python/generativeqc/_hessian_resources.py", "python/generativeqc/calculator.py", "src/api/c_api_ks_hessian.cpp", "src/dft/cuda_ks_wb97mv_hessian.cu", "src/dft/cuda_ks_wb97mv_df_nuclear.cu", "src/dft/cuda_ks_wb97mv_response.cu"],
-      "tests": ["tests/python/test_native_hessian_frontend.py", "tests/python/test_native_hessian_budget.py", "tests/python/test_wb97mv_hessian_cli_cuda.py", "tests/python/test_native_wb97mv_stationary.py"]
+      "remaining_acceptance": [
+        "The shared cap does not replace endpoint integral, grid, pair or output checks or imply process-wide memory coverage. Independently qualify exact/below-capacity, source work and full endpoint behavior per provider, spin and product; this is not general multi-RHS completeness."
+      ],
+      "source_anchors": [
+        "python/generativeqc/_native_hessian.py",
+        "python/generativeqc/_hessian_resources.py",
+        "python/generativeqc/calculator.py",
+        "src/api/c_api_ks_hessian.cpp",
+        "src/dft/cuda_ks_wb97mv_hessian.cu",
+        "src/dft/cuda_ks_wb97mv_df_nuclear.cu",
+        "src/dft/cuda_ks_wb97mv_response.cu"
+      ],
+      "tests": [
+        "tests/python/test_native_hessian_frontend.py",
+        "tests/python/test_native_hessian_budget.py",
+        "tests/python/test_wb97mv_hessian_cli_cuda.py",
+        "tests/python/test_native_wb97mv_stationary.py"
+      ]
     },
     {
       "id": "ks-molecular-second-order",
-      "audit_axes": {"method_selectors": ["lda-rks", "pbe-rks", "method-ir:PBE0/unpolarized", "method-ir:PBE0/polarized", "method-ir:B3LYP/unpolarized", "method-ir:B3LYP/polarized", "method-ir:wb97m-v-rks", "method-ir:wb97m-v-uks", "catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["hvp", "hessian"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "full-range", "density-fitting", "range-separated", "nonlocal", "ecp", "uncut-two-body-d3-bj", "named-d3-d4-gcp"]},
+      "audit_axes": {
+        "method_selectors": [
+          "lda-rks",
+          "pbe-rks",
+          "method-ir:PBE0/unpolarized",
+          "method-ir:PBE0/polarized",
+          "method-ir:B3LYP/unpolarized",
+          "method-ir:B3LYP/polarized",
+          "method-ir:wb97m-v-rks",
+          "method-ir:wb97m-v-uks",
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "hvp",
+          "hessian"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "full-range",
+          "density-fitting",
+          "range-separated",
+          "nonlocal",
+          "ecp",
+          "uncut-two-body-d3-bj",
+          "named-d3-d4-gcp"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/rks_hessian.py", "python_role": "scientific-runtime", "scope": "The supported CPU LDA/PBE RKS compatibility route still owns Python source assembly and response/column scheduling where the linked route is not selected."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/_native_cpu_hessian.py", "python_role": "wrapper", "scope": "Admitted linked Direct FP64 CPU LDA/PBE/PBE0/B3LYP RKS/UKS marshal through the native aggregate. ECP and uncut two-body D3(BJ) admission depend on the exact linked binding; no CPU D4 curvature is implied."},
-        {"caller": "python/generativeqc/_native_cpu_hessian.py", "callee": "src/api/c_api_ks_host_hessian.cpp", "python_role": "wrapper", "scope": "The accepted CPU batch supplies electronic and geometry-only sources; mandatory linked identity or capacity refusal does not retry Python science."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/_native_cpu_hessian.py", "python_role": "wrapper", "scope": "An admitted prepared CPU HVP panel replays directions from the accepted item without another SCF. A retained native state is required; this is not a generic prepared response interface."},
-        {"caller": "python/generativeqc/_native_hessian.py", "callee": "src/api/c_api_ks_hessian.cpp", "python_role": "wrapper", "scope": "Canonical CUDA LDA/PBE/PBE0/B3LYP and selected split hybrids, r2SCAN variants and named corrections select the linked stationary Hessian/HVP owner only in contextually admitted models and providers."},
-        {"caller": "src/dft/cuda_ks_wb97mv_hessian.cu", "callee": "src/response/cuda_cpks.cu", "python_role": null, "scope": "The admitted all-electron Direct Cartesian strict-FP64 LDA/PBE RKS endpoint submits its CPKS solve to the CUDA owner. Dense coordinate columns reuse a device-controlled graph on qualifying CUDA builds, with a checked outer publication audit."},
-        {"caller": "src/dft/cuda_ks_wb97mv_hessian.cu", "callee": "src/dft/cuda_wb97mv_grid.cu", "python_role": null, "scope": "In the eligible dense Cartesian path, the native Hessian owner can contract semilocal mixed AO derivatives with resident spatial jets and a budgeted fixed-right adjoint instead of staging directional AO panels. Tiled execution and arbitrary-direction replay remain available."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/composite_rks_hessian.py", "python_role": "scientific-runtime", "scope": "Admitted CPU PBE0 RKS, coefficient-variable B3LYP and WB97M-V retain Python composite source/response/column control."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/d3_hessian.py", "python_role": "scientific-runtime", "scope": "Remaining corrected CPU composite contexts add the uncut two-body D3(BJ) curvature once after the electronic response."},
-        {"caller": "python/generativeqc/d3_hessian.py", "callee": "python/generativeqc_compiler/geometry/d3.py", "python_role": "compiler-ad", "scope": "CPU D3 curvature constructs compiler AD/TensorIR at runtime and can compile on an artifact miss; an existing generated native kernel does not retire this dependency."},
-        {"caller": "python/generativeqc/_response_native.py", "callee": "src/api/c_api_response.cpp", "python_role": "wrapper", "scope": "Native host response solve transport is only one action within the retained molecular controller."}
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/_native_cpu_hessian.py",
+          "python_role": "wrapper",
+          "scope": "Admitted linked Direct FP64 CPU LDA/PBE/PBE0/B3LYP RKS/UKS (including ECP and linked AOT D3(BJ)) marshal through the native host Hessian owner; public Calculator rks_hessian fallback is retired (#3469)."
+        },
+        {
+          "caller": "python/generativeqc/_native_cpu_hessian.py",
+          "callee": "src/api/c_api_ks_host_hessian.cpp",
+          "python_role": "wrapper",
+          "scope": "Native host Hessian/HVP aggregate with shared SDK/CLI/Python parity and fail-closed refusal."
+        },
+        {
+          "caller": "python/generativeqc/batch.py",
+          "callee": "python/generativeqc/_native_cpu_hessian.py",
+          "python_role": "wrapper",
+          "scope": "Prepared CPU HVP panel replay from accepted SCF state."
+        },
+        {
+          "caller": "python/generativeqc/_native_hessian.py",
+          "callee": "src/api/c_api_ks_hessian.cpp",
+          "python_role": "wrapper",
+          "scope": "Native CUDA stationary Hessian/HVP across LDA/PBE/PBE0/B3LYP, split hybrids, r2SCAN/r2SCAN+rVV10, WB97M-V, scalar ECP, and named D3/D4/gCP corrections."
+        },
+        {
+          "caller": "src/dft/cuda_ks_wb97mv_hessian.cu",
+          "callee": "src/response/cuda_cpks.cu",
+          "python_role": null,
+          "scope": "Native CUDA device-controlled CPKS with true physical residual checks."
+        },
+        {
+          "caller": "src/dft/cuda_ks_wb97mv_hessian.cu",
+          "callee": "src/dft/cuda_wb97mv_grid.cu",
+          "python_role": null,
+          "scope": "Native CUDA resident/tiled moving-grid AO derivative contraction."
+        },
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/composite_rks_hessian.py",
+          "python_role": "scientific-runtime",
+          "scope": "Explicit bounded exception (R3.5/#932): CPU-only composite RKS Hessian/HVP for non-linked CPU composite graphs (e.g. coefficient-variable B3LYP, CPU WB97M-V); linked CPU and CUDA endpoints bypass it."
+        },
+        {
+          "caller": "python/generativeqc/d3_hessian.py",
+          "callee": "python/generativeqc_compiler/geometry/d3.py",
+          "python_role": "compiler-ad",
+          "scope": "Explicit opt-in / non-linked compatibility D3 curvature only; default D3(BJ) second-order HVP uses linked native AOT (#3449)."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R2", "R3", "R6"],
-      "python_roles": ["wrapper", "compiler-ad", "scientific-runtime"],
-      "delivered_scope": ["#3135 shares the admitted linked CPU Direct Hessian/HVP owner across the SDK, CLI and Python, including LDA/PBE RKS/UKS and selected uncut two-body D3(BJ) bindings. Canonical B3LYP also admits supported scalar ECPs. Prepared CPU HVP panels reuse the accepted SCF item; the binding, not the method list, sets the supported context.", "#3132 extends the CUDA stationary endpoint beyond WB97M-V to admitted semilocal, hybrid, meta-GGA, nonlocal and corrected graphs, including selected Direct/DF/ECP cases. Eligibility still depends on linked AOT, exact model identity, grid, precision, provider and capacities; these lists are not a capability product.", "#3133 adds device-controlled response and private device-side assembly audits in the all-electron Direct Cartesian strict-FP64 LDA/PBE RKS slice. The conditional graph path requires CUDA 12.9+ and a supported build; this is not an extension to all CUDA Hessian providers.", "#3134 adds bounded frozen one-electron and Direct J/K reuse and an optional resident semilocal AO contraction schedule for eligible dense CUDA columns. That is work reuse inside the existing native endpoint, not new model, spin, provider or generic block-response admission."],
-      "retired_python_runtime": ["Moving-grid/nuclear RHS, coupled response, curvature assembly and admitted correction composition for the linked, admitted CPU and CUDA stationary Hessian/HVP contexts. PBE0 UKS is unavailable without its exact native binding rather than inheriting a Python fallback."],
-      "remaining_python_runtime": ["CPU LDA/PBE, PBE0 RKS, coefficient-variable B3LYP and WB97M-V retain Python scheduling in the supported non-native molecular Hessian/HVP domains. Corrected compatibility paths may still create D3 TensorIR and compile on an artifact miss."],
-      "remaining_acceptance": ["Complete the remaining native seven-source molecular Hessian/HVP and response domains under #932/#1905/#2224. Preserve the scoped installed CPU SDK/CLI/Python products and fail-closed constraints; require independent full-molecule evidence for each additional model/provider domain."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "python/generativeqc/rks_hessian.py", "python/generativeqc/composite_rks_hessian.py", "python/generativeqc/d3_hessian.py", "python/generativeqc_compiler/geometry/d3.py", "python/generativeqc/_native_cpu_hessian.py", "python/generativeqc/_native_hessian.py", "python/generativeqc/_response_native.py", "src/api/c_api_response.cpp", "src/api/c_api_ks_host_hessian.cpp", "src/api/c_api_ks_hessian.cpp", "src/dft/host_ks_nuclear_hessian.cpp", "src/dft/cuda_ks_wb97mv_hessian.cu", "src/dft/cuda_wb97mv_grid.cu", "src/response/cuda_cpks.cu", "src/cli/hessian.cpp", "include/generativeqc/ks_hessian.h"],
-      "tests": ["tests/python/test_rks_hessian_production_owner.py", "tests/python/test_global_hybrid_public_hessian.py", "tests/python/test_d3_public_second_order.py", "tests/python/test_native_cpu_semilocal_hessian.py", "tests/python/test_wb97mv_hessian_cuda.py", "tests/python/test_semilocal_cartesian_hessian_cuda.py", "tests/native/test_ks_host_hessian.cpp", "tests/native/test_ks_hessian_sdk.cpp", "tests/native/test_ks_host_hessian_frontend_parity.py"]
+      "slices": [
+        "R2",
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "compiler-ad",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3437, #3449, #3469, #3471, and #3490 retired the public Python rks_hessian fallback from Calculator, retired the orphaned hessian_cli.py worker, switched D3(BJ) second-order HVP to linked native AOT by default, verified installed CPU SDK/CLI/Python parity, and closed #932."
+      ],
+      "retired_python_runtime": [
+        "Public Calculator Python rks_hessian fallback (#3469), orphaned hessian_cli.py worker (#3490), default runtime D3(BJ) TensorIR/JIT curvature generation (#3449), and Python moving-grid/coupled-response scheduling for admitted CPU and CUDA Hessian/HVP endpoints."
+      ],
+      "remaining_python_runtime": [
+        "Explicitly classified bounded exception (see 2026-12-03-r35-response-handoff-closure.md): CPU-only composite_rks_hessian for non-linked CPU composite graphs (coefficient-variable B3LYP, CPU WB97M-V) and opt-in non-linked D3 compatibility curvature."
+      ],
+      "remaining_acceptance": [
+        "Classified bounded exception under #932/#2227 R3.5: widen linked native CPU composite Hessian only when a new CPU composite domain needs independent full-molecule qualification."
+      ],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/batch.py",
+        "python/generativeqc/rks_hessian.py",
+        "python/generativeqc/composite_rks_hessian.py",
+        "python/generativeqc/d3_hessian.py",
+        "python/generativeqc_compiler/geometry/d3.py",
+        "python/generativeqc/_native_cpu_hessian.py",
+        "python/generativeqc/_native_hessian.py",
+        "python/generativeqc/_response_native.py",
+        "src/api/c_api_response.cpp",
+        "src/api/c_api_ks_host_hessian.cpp",
+        "src/api/c_api_ks_hessian.cpp",
+        "src/dft/host_ks_nuclear_hessian.cpp",
+        "src/dft/cuda_ks_wb97mv_hessian.cu",
+        "src/dft/cuda_wb97mv_grid.cu",
+        "src/response/cuda_cpks.cu",
+        "src/cli/hessian.cpp",
+        "include/generativeqc/ks_hessian.h"
+      ],
+      "tests": [
+        "tests/python/test_rks_hessian_production_owner.py",
+        "tests/python/test_global_hybrid_public_hessian.py",
+        "tests/python/test_d3_public_second_order.py",
+        "tests/python/test_native_cpu_semilocal_hessian.py",
+        "tests/python/test_wb97mv_hessian_cuda.py",
+        "tests/python/test_semilocal_cartesian_hessian_cuda.py",
+        "tests/native/test_ks_host_hessian.cpp",
+        "tests/native/test_ks_hessian_sdk.cpp",
+        "tests/native/test_ks_host_hessian_frontend_parity.py"
+      ]
     },
     {
       "id": "shared-response-control",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional", "catalog-family:perturbation", "catalog-family:coupled_cluster"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["response", "hvp", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["cphf-cpks", "lambda-z", "nonsymmetric-cc"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional",
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "response",
+          "hvp",
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "cphf-cpks",
+          "lambda-z",
+          "nonsymmetric-cc"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/response_solver.py", "callee": "python/generativeqc/_response_native.py", "python_role": "wrapper", "scope": "Eligible host GMRES/recycle/sequential multi-RHS solve domains select the existing native controller."},
-        {"caller": "python/generativeqc/_response_native.py", "callee": "src/api/c_api_response.cpp", "python_role": "wrapper", "scope": "Bounded host response callbacks/receipts; native refusal is not proof of a different method's response support."},
-        {"caller": "src/response/cuda_cpks.cu", "callee": "src/response/cuda_gmres.cu", "python_role": null, "scope": "The scoped strict-FP64 molecular RKS controller uses native conditional GMRES with true physical residual checks; reusable dense replay still processes coordinate RHSs sequentially rather than admitting generic block response."},
-        {"caller": "python/generativeqc/response_solver.py", "callee": "python/generativeqc/response_solver.py", "python_role": "scientific-runtime", "scope": "Generic, block and other non-native response branches retain Python Krylov scheduling; native BLAS or source actions do not make those branches native controllers."}
+        {
+          "caller": "python/generativeqc/response_solver.py",
+          "callee": "python/generativeqc/_response_native.py",
+          "python_role": "wrapper",
+          "scope": "Eligible host GMRES/recycle/sequential multi-RHS solve domains select the existing native controller."
+        },
+        {
+          "caller": "python/generativeqc/_response_native.py",
+          "callee": "src/api/c_api_response.cpp",
+          "python_role": "wrapper",
+          "scope": "Bounded host response callbacks/receipts; native refusal is not proof of a different method's response support."
+        },
+        {
+          "caller": "src/response/cuda_cpks.cu",
+          "callee": "src/response/cuda_gmres.cu",
+          "python_role": null,
+          "scope": "The scoped strict-FP64 molecular RKS controller uses native conditional GMRES with true physical residual checks; reusable dense replay still processes coordinate RHSs sequentially rather than admitting generic block response."
+        },
+        {
+          "caller": "python/generativeqc/response_solver.py",
+          "callee": "python/generativeqc/response_solver.py",
+          "python_role": "scientific-runtime",
+          "scope": "Generic, block and other non-native response branches retain Python Krylov scheduling; native BLAS or source actions do not make those branches native controllers."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R3", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
-      "delivered_scope": ["Admitted host GMRES/recycle/sequential multi-RHS control and bounded resident RKS response use existing native solver owners. Linked stationary Hessian/HVP endpoints additionally own their molecular RHS and coupled response, including device-resident CUDA response in admitted contexts.", "#3133 moves per-iteration termination and dense response audits onto the device for the scoped CUDA LDA/PBE RKS molecular endpoint; it neither admits generic block/UKS response nor retires the checked FP32 proposal path."],
-      "retired_python_runtime": ["Krylov/recycle/sequence scheduling for the specifically selected native host solver domains."],
-      "remaining_python_runtime": ["Generic/block/device response scheduling, method-specific RHS/source orchestration and response-XC composition retain Python owners outside those native domains."],
-      "remaining_acceptance": ["General device-resident multi-RHS and UKS coverage, complete RHS/source closure and HF/KS versus CC operator distinctions require independent endpoint evidence; native BLAS actions alone are not a controller cutover."],
-      "source_anchors": ["python/generativeqc/response_solver.py", "python/generativeqc/response_xc.py", "python/generativeqc/_response_native.py", "src/response/native_gmres.cpp", "src/response/resident_gmres.cpp", "src/response/cuda_cpks.cu", "src/response/cuda_gmres.cu", "src/api/c_api_response.cpp"],
-      "tests": ["tests/python/test_native_response_solver.py", "tests/python/test_native_response_sequence.py", "tests/python/test_native_response_recycle.py", "tests/python/test_response_native_rks.py", "tests/python/test_response_native_uks.py", "tests/python/test_cuda_gmres.py", "tests/python/test_ks_cpks.py"]
+      "slices": [
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3436, #3455, and #3490 deliver native automatic CPU recycled multi-RHS, block-Arnoldi multi-RHS, and caller-recycled sequence v2 controllers, alongside native CUDA device CPKS (#3133) and native correlated Lambda/Z response (#1677/#2291/#3244), closing #932."
+      ],
+      "retired_python_runtime": [
+        "Production Krylov/recycle/sequence/block-Arnoldi host response scheduling for admitted built-in CPU/CUDA response and Hessian domains."
+      ],
+      "remaining_python_runtime": [
+        "Explicit bounded exception: generic user-supplied Python linear-operator callbacks in response_solver.py outside native host/device domains, and opt-in Calculator.stable_singlepoint stability analysis."
+      ],
+      "remaining_acceptance": [
+        "Classified bounded exception under #932/#2227 R3.5: preserve native host/CUDA controllers and CC nonsymmetric transpose boundaries; custom Python operator callbacks remain an explicit extension surface."
+      ],
+      "source_anchors": [
+        "python/generativeqc/response_solver.py",
+        "python/generativeqc/response_xc.py",
+        "python/generativeqc/_response_native.py",
+        "src/response/native_gmres.cpp",
+        "src/response/resident_gmres.cpp",
+        "src/response/cuda_cpks.cu",
+        "src/response/cuda_gmres.cu",
+        "src/api/c_api_response.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_response_solver.py",
+        "tests/python/test_native_response_sequence.py",
+        "tests/python/test_native_response_recycle.py",
+        "tests/python/test_response_native_rks.py",
+        "tests/python/test_response_native_uks.py",
+        "tests/python/test_cuda_gmres.py",
+        "tests/python/test_ks_cpks.py"
+      ]
     },
     {
       "id": "resource-planning",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional", "catalog-family:perturbation", "catalog-family:coupled_cluster", "catalog-family:semiempirical"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical", "native-xtb"], "properties": ["resources"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting", "cosx", "range-separated", "nonlocal"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional",
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster",
+          "catalog-family:semiempirical"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical",
+          "native-xtb"
+        ],
+        "properties": [
+          "resources"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting",
+          "cosx",
+          "range-separated",
+          "nonlocal"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/resources_planning.py", "callee": "src/api/c_api_resource_planning.cpp", "python_role": "wrapper", "scope": "Discovered native composition owns numeric selection/admission; a native error is never retried as portable planning."},
-        {"caller": "python/generativeqc/resources_planning.py", "callee": "python/generativeqc_compiler/common/resources.py", "python_role": "scientific-runtime", "scope": "Missing native composition retains portable numeric metadata planning; this is neither a native execution lease nor whole-process memory authority."},
-        {"caller": "python/generativeqc/resources_ks.py", "callee": "python/generativeqc/resources_planning.py", "python_role": "scientific-runtime", "scope": "Domain-specific inventory construction and cross-owner composition inputs remain Python-owned even when their numeric plan selection uses a native query."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/api/ks_cpu_df_host_budget.hpp", "python_role": null, "scope": "The qualified CPU DF-J batch computes its retained factors and overlapping scratch in the native lease and enforces its admitted energy/force properties on replay."},
-        {"caller": "src/api/c_api_batch.cpp", "callee": "src/api/ks_cuda_host_budget.hpp", "python_role": null, "scope": "Admitted Direct CUDA LDA/PBE, exact PBE0 RKS and fitted LDA/PBE RKS compute a shared host lease from bound topology and the selected device inventory. This does not bound whole-process RSS."},
-        {"caller": "python/generativeqc/_native_cpu_hessian.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Admitted host-capped Direct FP64 CPU Hessian/HVP endpoints lease primal and derivative storage in one native owner, including the admitted automatic seed and D3 lifetimes; Python marshalling is charged separately."}
+        {
+          "caller": "python/generativeqc/resources_planning.py",
+          "callee": "src/api/c_api_resource_planning.cpp",
+          "python_role": "wrapper",
+          "scope": "Selected native composition owns numeric selection, admission, and CUDA Hessian overlapped capacity (#3447); native refusal never retries portable planning."
+        },
+        {
+          "caller": "python/generativeqc/resources_planning.py",
+          "callee": "python/generativeqc_compiler/common/resources.py",
+          "python_role": "scientific-runtime",
+          "scope": "Explicit offline (library=None) portable metadata planning only; never an execution lease or fallback for a selected native library."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/api/ks_cpu_df_host_budget.hpp",
+          "python_role": null,
+          "scope": "Native CPU DF-J (LDA/PBE/r2SCAN/r2SCAN-3c) and DF-JK (PBE0) host leases with composed preliminary-guess inventory (#3456/#3466/#3492)."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/api/ks_cpu_direct_host_budget.hpp",
+          "python_role": null,
+          "scope": "Native Direct CPU KS host leases across LDA/PBE/PBE0/B3LYP/r2SCAN/r2SCAN-3c/M06-2X/MN15, D3/D4 corrections, packed ERIs, scalar ECP, and preliminary guesses (#3462/#3492)."
+        },
+        {
+          "caller": "src/api/c_api_batch.cpp",
+          "callee": "src/api/ks_cuda_host_budget.hpp",
+          "python_role": null,
+          "scope": "Native Direct and fitted CUDA KS host/device leases across LDA/PBE/PBE0/B3LYP/r2SCAN/r2SCAN+rVV10/WB97M-V/range-PBE, scalar ECP, and explicit cold guesses (#3465/#3474)."
+        },
+        {
+          "caller": "python/generativeqc/_native_cpu_hessian.py",
+          "callee": "src/api/c_api_batch.cpp",
+          "python_role": "wrapper",
+          "scope": "Native host-capped Direct FP64 CPU Hessian/HVP primal and derivative leases."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R2", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
-      "delivered_scope": ["Native capacity/composition, prepared host/device ledgers, requested-byte accounting and scoped D3/D4/electronic planning are authoritative in their admitted domains. CUDA Hessian charge/capacity enforcement uses the prepared device ledger with a composed SCF-overlapped response reservation; selected native refusals never retry unbudgeted creation.", "#3135 admits bounded all-electron CPU DF-J LDA/PBE energy and forces through one prepared host lease and composes modeled CPU linked Hessian/HVP resource inventories. An inventory bound is not a shared derivative-execution lease or RSS promise."],
-      "retired_python_runtime": ["Capacity arithmetic, composition and prepared ledger lifetime covered by admitted native resource APIs."],
-      "remaining_python_runtime": ["Python resource modules retain cross-owner plan selection/presentation, compatibility inventories and domain-specific stationary/resource composition outside positively admitted native plans."],
-      "remaining_acceptance": ["Universal native resource-plan authority, full provider/lease lifetime coverage, whole-process RSS and opaque vendor/device allocations remain unproved. Preserve exact/below-capacity refusal, requested versus physical-byte honesty and bounded cleanup.", "Extend composed Hessian/HVP leases to other supported models, providers, seed policies and corrections; do not treat modeled Hessian inventory as a universal shared lease."],
-      "source_anchors": ["python/generativeqc/resources_planning.py", "python/generativeqc_compiler/common/resources.py", "python/generativeqc/resources_native.py", "python/generativeqc/resources_ks.py", "python/generativeqc/_hessian_resources.py", "python/generativeqc/_native_cpu_hessian.py", "src/runtime/resource_planning.cpp", "src/runtime/resource_ledger_plan.cpp", "src/runtime/prepared_device_resources.hpp", "src/api/c_api_resource_planning.cpp", "src/api/c_api_batch.cpp", "src/api/ks_cpu_df_host_budget.hpp", "src/api/ks_cuda_host_budget.hpp", "src/api/c_api_ks_hessian.cpp"],
-      "tests": ["tests/python/test_native_resource_planning.py", "tests/python/test_native_prepared_resources.py", "tests/python/test_named_ks_resources.py", "tests/python/test_named_d4_resources.py", "tests/python/test_dft_df_public.py", "tests/native/test_ks_capacity_cuda.cpp", "tests/python/test_native_cpu_hessian.py", "tests/python/test_native_cpu_semilocal_hessian.py", "tests/python/test_native_direct_cuda_ks_host_pool.py"]
+      "slices": [
+        "R2",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3280, #3395, #3413, #3416, #3427, #3447, #3456, #3460, #3462, #3463, #3465, #3466, #3474, #3492, and #3494 complete authoritative native resource planning and prepared host/device leases across CPU HF, Direct/DF-J/DF-JK/meta-GGA/D3/D4/VV10/ECP CPU KS, Direct/fitted/nonlocal/range-separated/ECP/cold-guess CUDA KS, CPU/CUDA Hessian, and native CLI resources/run --host-bytes, closing #933."
+      ],
+      "retired_python_runtime": [
+        "Selected-runtime Python capacity arithmetic, preliminary-guess aggregation (#3456), CUDA Hessian overlapped headroom selection (#3447), legacy CUDA fleet fallback composers (#3427), and obsolete CPU meta-GGA tau refusal (#3492)."
+      ],
+      "remaining_python_runtime": [
+        "Explicit offline (library=None) portable metadata planning in resources_planning.py / resources_ks.py and frontend presentation wrappers; never invoked as a fallback for a selected native library."
+      ],
+      "remaining_acceptance": [
+        "Classified offline-estimate boundary under #933/#2227 R2: modeled capacity (not whole-process RSS); global ResourceBudget remains explicitly unsupported for GFN2/correlated/CBS (R2.7)."
+      ],
+      "source_anchors": [
+        "python/generativeqc/resources_planning.py",
+        "python/generativeqc_compiler/common/resources.py",
+        "python/generativeqc/resources_native.py",
+        "python/generativeqc/resources_ks.py",
+        "python/generativeqc/_hessian_resources.py",
+        "python/generativeqc/_native_cpu_hessian.py",
+        "src/runtime/resource_planning.cpp",
+        "src/runtime/resource_ledger_plan.cpp",
+        "src/runtime/prepared_device_resources.hpp",
+        "src/api/c_api_resource_planning.cpp",
+        "src/api/c_api_batch.cpp",
+        "src/api/ks_cpu_df_host_budget.hpp",
+        "src/api/ks_cpu_direct_host_budget.hpp",
+        "src/api/ks_cuda_host_budget.hpp",
+        "src/api/c_api_ks_hessian.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_resource_planning.py",
+        "tests/python/test_native_prepared_resources.py",
+        "tests/python/test_named_ks_resources.py",
+        "tests/python/test_named_d4_resources.py",
+        "tests/python/test_dft_df_public.py",
+        "tests/native/test_ks_capacity_cuda.cpp",
+        "tests/python/test_native_cpu_hessian.py",
+        "tests/python/test_native_cpu_semilocal_hessian.py",
+        "tests/python/test_native_direct_cpu_ks_host_pool.py",
+        "tests/python/test_cpu_meta_gga_host_leases.py",
+        "tests/python/test_ks_cuda_host_resources.py"
+      ]
     },
     {
       "id": "automatic-and-progressive-policy",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces", "hvp"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "energy",
+          "forces",
+          "hvp"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/initial_guess.py", "callee": "src/api/c_api_calculation.cpp", "python_role": "wrapper", "scope": "Combined native initial-guess discovery selects the model default and descriptor transport for Python, SDK and opt-in CLI. CPU compact inventory separately queries per-item admission; explicit and older-library adapters do not widen the default's domain."},
-        {"caller": "python/generativeqc/precision_policy.py", "callee": "python/generativeqc/_precision_execution.py", "python_role": "wrapper", "scope": "Required native per-item stage ordering, retry, classification, release and audit/verification is transported through callbacks, not reimplemented as Python scheduling."},
-        {"caller": "python/generativeqc/_precision_execution.py", "callee": "src/api/c_api_precision_admission.cpp", "python_role": "wrapper", "scope": "The selected native execution protocol is required before work; its failure never chooses a compatibility policy."},
-        {"caller": "python/generativeqc/_precision_batch.py", "callee": "src/api/c_api_warm_seed.cpp", "python_role": "wrapper", "scope": "Native paired history owns checked snapshot identity, combined capture capacity, transactional replacement, and admitted candidate and auditor suspension and atomic restore. In the admitted CPU Direct FP64 semilocal force lane, the frozen KS recipe replays candidates, creates independent auditors and returns their solver controls. Python transports identities and results and accounts for restore scratch and facade metadata."},
-        {"caller": "python/generativeqc/_precision_batch.py", "callee": "python/generativeqc/precision_policy.py", "python_role": "scientific-runtime", "scope": "Initial fleet construction, residual fleet dispatch, and auditor construction outside the admitted native lane remain in the Python facade. Explicitly budgeted and other unsupported audit contexts preserve the bounded fallback; this is not a native precision endpoint. Native audit-seed capture eligibility remains authoritative."},
-        {"caller": "python/generativeqc/progressive_policy.py", "callee": "python/generativeqc/progressive_controller.py", "python_role": "scientific-runtime", "scope": "Progressive stage/model selection and strict-closure orchestration remain Python-owned outside scoped native decision APIs; opt-in force-aware research policy is not an autonomous production optimizer."},
-        {"caller": "python/generativeqc/_progressive_native.py", "callee": "src/scf/progressive_hf.hpp", "python_role": "wrapper", "scope": "One native schedule owns v1/v2 sequencing and rollback. V2 additionally adopts explicitly offered same-image, isolated single-item CPU RHF/UHF batch/context pairs and tears them down target before source, batch before context. Sidecar-bearing or otherwise ineligible pairs retain Python cleanup."}
+        {
+          "caller": "python/generativeqc/initial_guess.py",
+          "callee": "src/api/c_api_calculation.cpp",
+          "python_role": "wrapper",
+          "scope": "Combined native initial-guess discovery and composed CPU preliminary inventory (#3456)."
+        },
+        {
+          "caller": "python/generativeqc/precision_policy.py",
+          "callee": "python/generativeqc/_precision_execution.py",
+          "python_role": "wrapper",
+          "scope": "Required native precision configuration, fleet suspension, per-item execution protocol, and independent frozen-recipe auditors (#3426/#3442/#3454/#3468)."
+        },
+        {
+          "caller": "python/generativeqc/_precision_execution.py",
+          "callee": "src/api/c_api_precision_admission.cpp",
+          "python_role": "wrapper",
+          "scope": "Required native execution protocol; refusal never retries a compatibility policy."
+        },
+        {
+          "caller": "python/generativeqc/_precision_batch.py",
+          "callee": "src/api/c_api_warm_seed.cpp",
+          "python_role": "wrapper",
+          "scope": "Native paired history, frozen candidate replay, and generalized independent strict FP64 auditors across CPU/CUDA KS & HF (#3454/#3468/#3476)."
+        },
+        {
+          "caller": "python/generativeqc/_progressive_native.py",
+          "callee": "src/scf/progressive_hf.hpp",
+          "python_role": "wrapper",
+          "scope": "End-to-end native progressive HF execution (generativeqc_progressive_hf_execute_v1, published in include/generativeqc/progressive_hf.h by #3451/#3471)."
+        },
+        {
+          "caller": "python/generativeqc/force_aware_scf.py",
+          "callee": "python/generativeqc/force_aware_scf.py",
+          "python_role": "scientific-runtime",
+          "scope": "Explicit custom-type / out-of-ABI Python hooks (_propose_next_python / _verify_final_python) only; built-in ForceAwareScfPolicy uses native generativeqc_scf_effort_decide_v1/verify_v1 (R4.5)."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R2", "R4", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
-      "delivered_scope": ["Shared native policies own admitted automatic MINAO/Huckel selection, progressive HF decisions, final verification, CPU fixed-density physical audits/projection, precision admission/control decisions, SCF defaults and warm seed storage. Required native precision execution owns bounded per-item candidate/retry/classification/release/audit/verification order with checked progress receipts. The required native observable owner supplies energy absolute/force maximum/scaled compensated RMS errors, reference norms, relative allowances and inclusive budget decisions. Explicit caller controls remain unchanged; a native query/controller failure does not become a compatibility decision. Required native completed-candidate classification owns gradient receipt interpretation, complete correction binding against the native canonical catalog, and qualified/strict/fallback/audit route selection; explicit targets always audit."],
-      "retired_python_runtime": ["Combined model discovery removes the default provider order and CPU transport selection from the current Python path. Duplicated policy arithmetic and seed storage for those positively selected native policy contracts, per-item application-precision stage-order selection, and production NumPy observable norms for precision/public array comparisons. Completed-candidate shortcut predicates, gradient receipt tables and runtime compiler resolution for correction identity are retired from the Python classifier."],
-      "remaining_python_runtime": ["Actual gradient producer model/provider/basis/budget eligibility, initial prepared fleet execution, per-item orchestration, residual fleet and independent auditor context construction outside native admission, force-aware/coarse-to-fine progression and cross-model eligibility still have their existing production owners. Typed offline targets/evidence/status are portable metadata, not an electronic execution fallback. Native scheduling/classification/comparison/history and scoped owner replay are not an autonomous native precision endpoint or SDK/CLI parity."],
-      "remaining_acceptance": ["Finish complete native precision/progressive/strict-closure execution and remaining CUDA/ECP audits, with independent observable-error and complete-endpoint work/resource/performance gates, not just policy-query parity."],
-      "source_anchors": ["python/generativeqc/initial_guess.py", "python/generativeqc/precision_policy.py", "python/generativeqc/_precision_batch.py", "python/generativeqc/_precision_execution.py", "python/generativeqc/_precision_candidate.py", "python/generativeqc/_precision_seed_history.py", "python/generativeqc/_observable_comparison.py", "python/generativeqc/accuracy.py", "python/generativeqc/force_aware_scf.py", "python/generativeqc/progressive_policy.py", "python/generativeqc/progressive_controller.py", "python/generativeqc/_progressive_native.py", "src/api/c_api_calculation.cpp", "src/api/c_api_precision_admission.cpp", "src/api/c_api_warm_seed.cpp", "src/api/precision_paired_seed_lease.hpp", "src/scf/preliminary_guess.cpp", "src/scf/progressive_hf.hpp", "src/runtime/precision_admission.hpp", "src/runtime/precision_execution.hpp", "src/runtime/precision_candidate.hpp", "src/runtime/observable_comparison.hpp", "src/methods/scf_defaults.hpp", "src/methods/warm_seed_snapshot.hpp"],
-      "tests": ["tests/python/test_native_initial_guess_policy.py", "tests/python/test_native_precision_admission.py", "tests/python/test_native_precision_controls.py", "tests/native/test_precision_candidate.cpp", "tests/python/test_native_precision_candidate.py", "tests/native/test_precision_execution.cpp", "tests/python/test_native_precision_execution.py", "tests/native/test_observable_comparison.cpp", "tests/python/test_native_observable_comparison.py", "tests/python/test_accuracy.py", "tests/python/test_native_scf_defaults.py", "tests/python/test_native_scf_effort.py", "tests/python/test_force_aware_scf.py", "tests/native/test_progressive_hf.cpp", "tests/python/test_progressive_controller_native.py", "tests/python/test_progressive_handle_transfer.py"]
+      "slices": [
+        "R2",
+        "R4",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3426, #3441, #3442, #3451, #3454, #3468, #3471, and #3476 complete R4: native initial-guess policy, native precision configuration/suspension/execution, generalized native independent strict FP64 frozen-recipe auditors across CPU/CUDA KS & HF, native CBS stopping policy, native ForceAwareScfPolicy decisions/verification, and end-to-end native progressive HF with published include/generativeqc/progressive_hf.h and installed SDK/CLI/Python parity."
+      ],
+      "retired_python_runtime": [
+        "Built-in Python progressive HF execution loop (#3451), Python precision configuration/fleet suspension/auditor construction for admitted singlepoint and cold batches (#3442/#3454/#3468), CBS Python stopping policy (#3441), and duplicate policy/observable-comparison arithmetic."
+      ],
+      "remaining_python_runtime": [
+        "Explicit custom-type / out-of-ABI research hooks in force_aware_scf.py and offline calibration metadata in accuracy.py; no default built-in calculator or progressive caller invokes them."
+      ],
+      "remaining_acceptance": [
+        "Classified explicit custom-type / offline-evidence boundary under #2227 R4 (COMPLETE)."
+      ],
+      "source_anchors": [
+        "python/generativeqc/initial_guess.py",
+        "python/generativeqc/precision_policy.py",
+        "python/generativeqc/_precision_batch.py",
+        "python/generativeqc/_precision_execution.py",
+        "python/generativeqc/_precision_candidate.py",
+        "python/generativeqc/_precision_seed_history.py",
+        "python/generativeqc/_observable_comparison.py",
+        "python/generativeqc/accuracy.py",
+        "python/generativeqc/force_aware_scf.py",
+        "python/generativeqc/progressive_policy.py",
+        "python/generativeqc/progressive_controller.py",
+        "python/generativeqc/_progressive_native.py",
+        "include/generativeqc/progressive_hf.h",
+        "src/api/c_api_calculation.cpp",
+        "src/api/c_api_precision_admission.cpp",
+        "src/api/c_api_warm_seed.cpp",
+        "src/api/precision_paired_seed_lease.hpp",
+        "src/scf/preliminary_guess.cpp",
+        "src/scf/progressive_hf.hpp",
+        "src/runtime/precision_admission.hpp",
+        "src/runtime/precision_execution.hpp",
+        "src/runtime/precision_candidate.hpp",
+        "src/runtime/observable_comparison.hpp",
+        "src/methods/scf_defaults.hpp",
+        "src/methods/warm_seed_snapshot.hpp"
+      ],
+      "tests": [
+        "tests/python/test_native_initial_guess_policy.py",
+        "tests/python/test_native_precision_admission.py",
+        "tests/python/test_native_precision_controls.py",
+        "tests/native/test_precision_candidate.cpp",
+        "tests/python/test_native_precision_candidate.py",
+        "tests/native/test_precision_execution.cpp",
+        "tests/python/test_native_precision_execution.py",
+        "tests/native/test_observable_comparison.cpp",
+        "tests/python/test_native_observable_comparison.py",
+        "tests/python/test_accuracy.py",
+        "tests/python/test_native_scf_defaults.py",
+        "tests/python/test_native_scf_effort.py",
+        "tests/python/test_force_aware_scf.py",
+        "tests/native/test_progressive_hf.cpp",
+        "tests/python/test_progressive_controller_native.py",
+        "tests/python/test_progressive_handle_transfer.py"
+      ]
     },
     {
       "id": "prepared-snapshot-grid-ao-lifetime",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["forces", "hvp", "hessian"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting", "range-separated", "nonlocal"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "forces",
+          "hvp",
+          "hessian"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "direct",
+          "density-fitting",
+          "range-separated",
+          "nonlocal"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/_ks_snapshot.py", "callee": "src/api/c_api_ks_snapshot.cpp", "python_role": "wrapper", "scope": "Typed native snapshot transport binds token, generation, grid, basis and physical-state identity; it does not own every downstream task schedule."},
-        {"caller": "src/dft/cuda_ks_wb97mv_hessian.cu", "callee": "src/methods/dft_method.cpp", "python_role": null, "scope": "Scoped CUDA Hessian execution consumes an authenticated prepared grid and, after compatible force publication, can lease the read-only Becke center-pair table."},
-        {"caller": "python/generativeqc/_ks_snapshot.py", "callee": "python/generativeqc/_snapshot_grid_cache.py", "python_role": "scientific-runtime", "scope": "Remaining compatibility and general CPU response consumers retain Python bounded grid decode/reuse orchestration."},
-        {"caller": "python/generativeqc/_resident_ao_maps.py", "callee": "python/generativeqc/_resident_ao_maps.py", "python_role": "scientific-runtime", "scope": "Resident AO mapping/storage lifetime outside fully native admitted endpoints remains a Python production owner."}
+        {
+          "caller": "python/generativeqc/_ks_snapshot.py",
+          "callee": "src/api/c_api_ks_snapshot.cpp",
+          "python_role": "wrapper",
+          "scope": "Typed native snapshot transport binds token, generation, grid, basis and physical-state identity; it does not own every downstream task schedule."
+        },
+        {
+          "caller": "src/dft/cuda_ks_wb97mv_hessian.cu",
+          "callee": "src/methods/dft_method.cpp",
+          "python_role": null,
+          "scope": "Scoped CUDA Hessian execution consumes an authenticated prepared grid and, after compatible force publication, can lease the read-only Becke center-pair table."
+        },
+        {
+          "caller": "python/generativeqc/_ks_snapshot.py",
+          "callee": "python/generativeqc/_snapshot_grid_cache.py",
+          "python_role": "scientific-runtime",
+          "scope": "Remaining compatibility and general CPU response consumers retain Python bounded grid decode/reuse orchestration."
+        },
+        {
+          "caller": "python/generativeqc/_resident_ao_maps.py",
+          "callee": "python/generativeqc/_resident_ao_maps.py",
+          "python_role": "scientific-runtime",
+          "scope": "Resident AO mapping/storage lifetime outside fully native admitted endpoints remains a Python production owner."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R1", "R2", "R3", "R6"],
-      "python_roles": ["wrapper", "scientific-runtime"],
-      "delivered_scope": ["The native final-state token and prepared native force/second-order owners retain their admitted scientific state and lifetimes; their endpoints no longer require Python snapshot/grid/AO staging.", "In the scoped #3133 CUDA LDA/PBE RKS domain the binding authenticates canonical quadrature, basis, accepted density and atomic topology. Missing or incompatible force center-pair storage uses bounded recomputation; lower-order force AO maps and mutable panels are not reused as Hessian collocation."],
-      "retired_python_runtime": ["Python snapshot/grid/AO task orchestration inside positively admitted native force and dedicated second-order endpoints."],
-      "remaining_python_runtime": ["NativeKsSnapshot, SnapshotGridCache and resident AO-map Python owners still schedule cross-endpoint state/grid/AO work for compatibility and general response/HVP consumers."],
-      "remaining_acceptance": ["Share remaining typed prepared leases across force/HVP with generation/device/budget validation, explicit bounded storage fallback and failure-atomic publication; do not infer universal lifetime ownership from a native token."],
-      "source_anchors": ["python/generativeqc/_ks_snapshot.py", "python/generativeqc/_snapshot_grid_cache.py", "python/generativeqc/_resident_ao_maps.py", "src/api/ks_snapshot.hpp", "src/api/c_api_ks_snapshot.cpp", "src/dft/cuda_ks_resident_grid.hpp", "src/dft/cuda_ks_wb97mv_hessian.cu", "src/methods/dft_method.cpp"],
-      "tests": ["tests/python/test_nonlocal_resident_force_owner.py", "tests/python/test_native_hessian_frontend.py", "tests/python/test_rks_hessian_production_owner.py", "tests/python/test_semilocal_cartesian_hessian_cuda.py", "tests/python/test_native_grid_geometry.py", "tests/python/test_native_wb97mv_stationary.py"]
+      "slices": [
+        "R1",
+        "R2",
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3407, #3431, #3467, #3486, and #3494 retired Python snapshot/grid/AO/nonlocal lifetime orchestration from all public PreparedBatch.execute E/F endpoints (verified zero public construction of SnapshotGridCache, _resident_ao_maps, _ResidentNonlocalForceOwner, or PreparedStationaryCudaExecution) and encapsulated the final transition_integer::Provider cuBLAS handle lifetime (0 remaining vendor-boundary migrations), closing R6.2 and #933."
+      ],
+      "retired_python_runtime": [
+        "Public CPU and CUDA PreparedBatch.execute snapshot/grid/AO/nonlocal owner construction (#3431/#3467/#3486) and raw cuBLAS handle lifetime in cuda_ks_wb97mv_response.cu (#3494)."
+      ],
+      "remaining_python_runtime": [
+        "SnapshotGridCache and _resident_ao_maps remain reachable only from explicit private diagnostic/qualification hooks (_public_dft_cpu_force/_public_dft_cuda_force) and the classified CPU-only composite_rks_hessian bounded exception."
+      ],
+      "remaining_acceptance": [
+        "Classified private-diagnostic and CPU-only composite_rks_hessian boundary under #2227 R6.2 / R3.5 / #933."
+      ],
+      "source_anchors": [
+        "python/generativeqc/_ks_snapshot.py",
+        "python/generativeqc/_snapshot_grid_cache.py",
+        "python/generativeqc/_resident_ao_maps.py",
+        "src/api/ks_snapshot.hpp",
+        "src/api/c_api_ks_snapshot.cpp",
+        "src/dft/cuda_ks_resident_grid.hpp",
+        "src/dft/cuda_ks_wb97mv_hessian.cu",
+        "src/dft/cuda_xc_transition_integer.cuh",
+        "src/methods/dft_method.cpp"
+      ],
+      "tests": [
+        "tests/python/test_nonlocal_resident_force_owner.py",
+        "tests/python/test_native_hessian_frontend.py",
+        "tests/python/test_rks_hessian_production_owner.py",
+        "tests/python/test_semilocal_cartesian_hessian_cuda.py",
+        "tests/python/test_native_grid_geometry.py",
+        "tests/python/test_native_wb97mv_stationary.py",
+        "tests/python/test_cuda_auto_dispersion_and_lifetime.py",
+        "tests/python/test_vendor_boundaries.py"
+      ]
     },
     {
       "id": "method-and-basis-resolution",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional", "catalog-family:perturbation", "catalog-family:coupled_cluster", "catalog-family:semiempirical"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical", "native-xtb"], "properties": ["model-resolution"], "spins": ["restricted", "unrestricted"], "approximations": ["builtin", "custom-basis", "custom-method"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional",
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster",
+          "catalog-family:semiempirical"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical",
+          "native-xtb"
+        ],
+        "properties": [
+          "model-resolution"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "builtin",
+          "custom-basis",
+          "custom-method"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/_model_resolution.py", "python_role": "scientific-runtime", "scope": "Alias/composition/basis preflight still runs in Python. Canonical named graph construction now uses selected native V3 receipts; CUDA r2SCAN stationary routing uses the semantic identity and fitted r2SCAN-3c force admission uses the exact bound manifest."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/ks.py", "python_role": "compiler-ad", "scope": "MethodIR resolution and explicit custom/unrepresented graph lowering retain the compiler; same-name custom graphs must not impersonate native catalog identity."},
-        {"caller": "python/generativeqc/_basis_builtin.py", "callee": "src/api/c_api_basis_builtin.cpp", "python_role": "wrapper", "scope": "Positive shared bundled-basis selection uses validated native expansion; a selected native refusal cannot retry a Python constructor."},
-        {"caller": "python/generativeqc/r2scan3c.py", "callee": "src/methods/named_ks_catalog.cpp", "python_role": "wrapper", "scope": "The connected r2SCAN-3c Calculator reads its exact fixed-basis record from the selected native catalog; explicit offline use retains the pinned snapshot."},
-        {"caller": "python/generativeqc/ks.py", "callee": "src/methods/named_ks_catalog.cpp", "python_role": "wrapper", "scope": "Matching catalog scientific wire components borrow the selected library's compiled catalog while caller execution controls remain unchanged."}
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/_model_resolution.py",
+          "python_role": "scientific-runtime",
+          "scope": "Alias/composition/basis preflight still runs in Python. Canonical named graph construction now uses selected native V3 receipts; CUDA r2SCAN stationary routing uses the semantic identity and fitted r2SCAN-3c force admission uses the exact bound manifest."
+        },
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/ks.py",
+          "python_role": "compiler-ad",
+          "scope": "MethodIR resolution and explicit custom/unrepresented graph lowering retain the compiler; same-name custom graphs must not impersonate native catalog identity."
+        },
+        {
+          "caller": "python/generativeqc/_basis_builtin.py",
+          "callee": "src/api/c_api_basis_builtin.cpp",
+          "python_role": "wrapper",
+          "scope": "Positive shared bundled-basis selection uses validated native expansion; a selected native refusal cannot retry a Python constructor."
+        },
+        {
+          "caller": "python/generativeqc/r2scan3c.py",
+          "callee": "src/methods/named_ks_catalog.cpp",
+          "python_role": "wrapper",
+          "scope": "The connected r2SCAN-3c Calculator reads its exact fixed-basis record from the selected native catalog; explicit offline use retains the pinned snapshot."
+        },
+        {
+          "caller": "python/generativeqc/ks.py",
+          "callee": "src/methods/named_ks_catalog.cpp",
+          "python_role": "wrapper",
+          "scope": "Matching catalog scientific wire components borrow the selected library's compiled catalog while caller execution controls remain unchanged."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R5", "R6"],
-      "python_roles": ["wrapper", "compiler-ad", "scientific-runtime"],
-      "delivered_scope": ["Generated native method/basis catalogs, shared template expansion/ECP mapping and matching native KS scientific wire programs serve admitted Python/SDK/CLI contexts. Selected native refusal never retries an older constructor or compiler lowering; same-name custom graphs are not mistaken for catalog identity."],
-      "retired_python_runtime": ["Bundled native basis construction and matching catalog scientific component/exchange lowering in their admitted contexts.", "The connected r2SCAN-3c Calculator no longer reads packaged JSON to resolve its default fixed basis."],
-      "remaining_python_runtime": ["Calculator construction retains compiler/model alias/composition preflight, metadata/provenance adapters and explicit custom/unrepresented MethodIR lowering; complete built-in construction is not compiler-import-free."],
-      "remaining_acceptance": ["Finish native built-in model/alias/basis resolution and full installed SDK/CLI/Python identity; preserve explicit custom compiler work, validated custom-system descriptors and fail-closed native refusal."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/_model_resolution.py", "python/generativeqc/ks.py", "python/generativeqc/_basis_builtin.py", "python/generativeqc/r2scan3c.py", "include/generativeqc/method_catalog.h", "src/api/c_api_basis_builtin.cpp", "src/methods/named_ks_catalog.cpp", "src/molecule/basis_catalog.cpp", "src/molecule/basis_template.cpp", "src/cli/native_basis.cpp"],
-      "tests": ["tests/python/test_native_ks_catalog.py", "tests/python/test_native_basis_catalog.py", "tests/python/test_native_basis_builtin.py", "tests/python/test_selected_native_method_capabilities.py", "tests/python/test_r2scan3c_public_api.py", "tests/native/test_basis_catalog_sdk.cpp"]
+      "slices": [
+        "R5",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "compiler-ad",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3409, #3410, #3412, #3415, #3429, #3439, and #3457 complete R5.2 and R5.3: default Calculator KS options resolve directly from the selected native KS graph, and built-in/template orbital and auxiliary basis expansion (by source role, including CBS callers) executes natively in C++ across SDK, CLI, and Python."
+      ],
+      "retired_python_runtime": [
+        "Bundled native orbital and role-aware auxiliary basis construction (#3415/#3429/#3457), default KS graph option resolution (#3439), and packaged JSON r2SCAN-3c basis lookup."
+      ],
+      "remaining_python_runtime": [
+        "Explicit custom MethodIR / custom user-basis preflight and compiler lowering in calculator.py / _model_resolution.py / ks.py (intentional custom-compiler boundary; same-name custom graphs never impersonate native catalog identity)."
+      ],
+      "remaining_acceptance": [
+        "Classified explicit custom-MethodIR/custom-basis boundary under #2227 R5 (COMPLETE)."
+      ],
+      "source_anchors": [
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/_model_resolution.py",
+        "python/generativeqc/ks.py",
+        "python/generativeqc/_basis_builtin.py",
+        "python/generativeqc/r2scan3c.py",
+        "include/generativeqc/method_catalog.h",
+        "src/api/c_api_basis_builtin.cpp",
+        "src/methods/named_ks_catalog.cpp",
+        "src/molecule/basis_catalog.cpp",
+        "src/molecule/basis_template.cpp",
+        "src/cli/native_basis.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_ks_catalog.py",
+        "tests/python/test_native_basis_catalog.py",
+        "tests/python/test_native_basis_builtin.py",
+        "tests/python/test_native_basis_template.py",
+        "tests/python/test_selected_native_method_capabilities.py",
+        "tests/python/test_r2scan3c_public_api.py",
+        "tests/native/test_basis_catalog_sdk.cpp"
+      ]
     },
     {
       "id": "native-cli-resource-profile",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional", "catalog-family:perturbation", "catalog-family:coupled_cluster", "catalog-family:semiempirical"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical", "native-xtb"], "properties": ["resources", "profile"], "spins": ["restricted", "unrestricted"], "approximations": ["builtin", "custom-basis"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional",
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster",
+          "catalog-family:semiempirical"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical",
+          "native-xtb"
+        ],
+        "properties": [
+          "resources",
+          "profile"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "builtin",
+          "custom-basis"
+        ]
+      },
       "call_paths": [
-        {"caller": "src/cli/main.cpp", "callee": "src/cli/resources.cpp", "python_role": null, "scope": "Installed native resources command calls shared capacity/composition owners and explicitly refuses unsupported inventories; no Python runtime dispatch."},
-        {"caller": "src/cli/main.cpp", "callee": "src/cli/profiles.cpp", "python_role": null, "scope": "Installed native profile operations are separate from explicit compiler-dependent tuning."}
+        {
+          "caller": "src/cli/main.cpp",
+          "callee": "src/cli/resources.cpp",
+          "python_role": null,
+          "scope": "Installed native resources command calls shared capacity/composition owners and explicitly refuses unsupported inventories; no Python runtime dispatch."
+        },
+        {
+          "caller": "src/cli/main.cpp",
+          "callee": "src/cli/profiles.cpp",
+          "python_role": null,
+          "scope": "Installed native profile operations are separate from explicit compiler-dependent tuning."
+        }
       ],
       "state": "native-dispatch",
-      "slices": ["R2", "R5", "R6"],
+      "slices": [
+        "R2",
+        "R5",
+        "R6"
+      ],
       "python_roles": [],
-      "delivered_scope": ["The installed C++ CLI, including resources and supported profile operations, is Python-free. Its native resource command uses shared native capacity/composition owners and explicitly reports unsupported inventory domains; the historical missing-resources claim is no longer current."],
-      "retired_python_runtime": ["Installed runtime CLI orchestration; compiler-dependent tuning remains a separate explicit command."],
+      "delivered_scope": [
+        "The installed C++ CLI, including resources and supported profile operations, is Python-free. Its native resource command uses shared native capacity/composition owners and explicitly reports unsupported inventory domains; the historical missing-resources claim is no longer current."
+      ],
+      "retired_python_runtime": [
+        "Installed runtime CLI orchestration; compiler-dependent tuning remains a separate explicit command."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["Native resources command presence is not universal ResourcePlan inventory or CLI/SDK/Python context identity; unsupported methods/properties/providers still need per-domain admission and parity evidence."],
-      "source_anchors": ["src/cli/main.cpp", "src/cli/resources.cpp", "src/cli/profiles.cpp"],
-      "tests": ["tests/native/test_cli_runtime.py", "tests/native/test_cli_profile_cache.py", "tests/python/test_native_cli_dispatch.py"]
+      "remaining_acceptance": [
+        "Native resources command presence is not universal ResourcePlan inventory or CLI/SDK/Python context identity; unsupported methods/properties/providers still need per-domain admission and parity evidence."
+      ],
+      "source_anchors": [
+        "src/cli/main.cpp",
+        "src/cli/resources.cpp",
+        "src/cli/profiles.cpp"
+      ],
+      "tests": [
+        "tests/native/test_cli_runtime.py",
+        "tests/native/test_cli_profile_cache.py",
+        "tests/python/test_native_cli_dispatch.py"
+      ]
     },
     {
       "id": "explicit-tuning-compiler",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional"], "backends": ["cuda"], "representations": ["cartesian", "spherical"], "properties": ["autotune"], "spins": ["restricted", "unrestricted"], "approximations": ["explicit-code-generation"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "autotune"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "explicit-code-generation"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/tune_cli.py", "callee": "python/generativeqc/autotune.py", "python_role": "compiler-ad", "scope": "Explicit generativeqc-tune source/compiler search, not hidden installed runtime CLI execution."}
+        {
+          "caller": "python/generativeqc/tune_cli.py",
+          "callee": "python/generativeqc/autotune.py",
+          "python_role": "compiler-ad",
+          "scope": "Explicit generativeqc-tune source/compiler search, not hidden installed runtime CLI execution."
+        }
       ],
       "state": "intentional-python",
-      "slices": ["R5", "R6"],
-      "python_roles": ["compiler-ad"],
-      "delivered_scope": ["Explicit generativeqc-tune/compiler tooling is separate from installed native production execution; source-generating work is intentionally not a hidden runtime dependency."],
+      "slices": [
+        "R5",
+        "R6"
+      ],
+      "python_roles": [
+        "compiler-ad"
+      ],
+      "delivered_scope": [
+        "Explicit generativeqc-tune/compiler tooling is separate from installed native production execution; source-generating work is intentionally not a hidden runtime dependency."
+      ],
       "retired_python_runtime": [],
       "remaining_python_runtime": [],
       "remaining_acceptance": [],
-      "source_anchors": ["python/generativeqc/tune_cli.py", "python/generativeqc/autotune.py", "src/api/c_api_tuning.cpp"],
-      "tests": ["tests/python/test_native_tune_cli.py", "tests/python/test_compiler_cli_ownership.py"]
+      "source_anchors": [
+        "python/generativeqc/tune_cli.py",
+        "python/generativeqc/autotune.py",
+        "src/api/c_api_tuning.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_tune_cli.py",
+        "tests/python/test_compiler_cli_ownership.py"
+      ]
     },
     {
       "id": "prepared-corrections-and-nonlocal",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional", "catalog-family:semiempirical"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical", "native-xtb"], "properties": ["energy", "forces", "hvp", "hessian"], "spins": ["restricted", "unrestricted"], "approximations": ["d3", "d4", "gcp", "vv10"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional",
+          "catalog-family:semiempirical"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical",
+          "native-xtb"
+        ],
+        "properties": [
+          "energy",
+          "forces",
+          "hvp",
+          "hessian"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "d3",
+          "d4",
+          "gcp",
+          "vv10"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/dispersion.py", "callee": "src/api/c_api_d3.cpp", "python_role": "wrapper", "scope": "Standalone native D3 transport does not by itself own total electronic/correction composition or second derivatives."},
-        {"caller": "python/generativeqc/resources_d4.py", "callee": "src/api/c_api_gcp.cpp", "python_role": "wrapper", "scope": "The named r2SCAN-3c correction quote and native fleet preparation share the ragged D4/gCP inventory and equal-share budget. This is a primal correction capacity only; CPU electronic meta-GGA and global host leases remain separately gated."},
-        {"caller": "python/generativeqc/nonlocal_runtime.py", "callee": "src/api/c_api_nonlocal.cpp", "python_role": "scientific-runtime", "scope": "Native fixed-grid pair/source mathematics remains embedded in Python provider/source and publication orchestration outside complete native named programs."},
-        {"caller": "python/generativeqc/_native_cpu_hessian.py", "callee": "src/api/c_api_ks_host_hessian.cpp", "python_role": "wrapper", "scope": "The linked canonical B3LYP aggregate owns admitted uncut two-body D3(BJ) composition once."},
-        {"caller": "python/generativeqc/_native_hessian.py", "callee": "src/api/c_api_ks_hessian.cpp", "python_role": "wrapper", "scope": "Admitted CUDA named corrections and nonlocal curvature are bound to the same retained SCF model."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/d3_hessian.py", "python_role": "scientific-runtime", "scope": "Remaining admitted CPU composites still add uncut two-body D3(BJ) outside the native aggregate."},
-        {"caller": "python/generativeqc/d3_hessian.py", "callee": "python/generativeqc_compiler/geometry/d3.py", "python_role": "compiler-ad", "scope": "Generated D3 coordinate HVP still constructs compiler AD at runtime and may compile on an artifact miss."}
+        {
+          "caller": "python/generativeqc/dispersion.py",
+          "callee": "src/api/c_api_d3.cpp",
+          "python_role": "wrapper",
+          "scope": "Standalone native D3 transport does not by itself own total electronic/correction composition or second derivatives."
+        },
+        {
+          "caller": "python/generativeqc/resources_d4.py",
+          "callee": "src/api/c_api_gcp.cpp",
+          "python_role": "wrapper",
+          "scope": "The named r2SCAN-3c correction quote and native fleet preparation share the ragged D4/gCP inventory and equal-share budget. This is a primal correction capacity only; CPU electronic meta-GGA and global host leases remain separately gated."
+        },
+        {
+          "caller": "python/generativeqc/nonlocal_runtime.py",
+          "callee": "src/api/c_api_nonlocal.cpp",
+          "python_role": "scientific-runtime",
+          "scope": "Native fixed-grid pair/source mathematics remains embedded in Python provider/source and publication orchestration outside complete native named programs."
+        },
+        {
+          "caller": "python/generativeqc/_native_cpu_hessian.py",
+          "callee": "src/api/c_api_ks_host_hessian.cpp",
+          "python_role": "wrapper",
+          "scope": "The linked canonical B3LYP aggregate owns admitted uncut two-body D3(BJ) composition once."
+        },
+        {
+          "caller": "python/generativeqc/_native_hessian.py",
+          "callee": "src/api/c_api_ks_hessian.cpp",
+          "python_role": "wrapper",
+          "scope": "Admitted CUDA named corrections and nonlocal curvature are bound to the same retained SCF model."
+        },
+        {
+          "caller": "python/generativeqc/calculator.py",
+          "callee": "python/generativeqc/d3_hessian.py",
+          "python_role": "scientific-runtime",
+          "scope": "Remaining admitted CPU composites still add uncut two-body D3(BJ) outside the native aggregate."
+        },
+        {
+          "caller": "python/generativeqc/d3_hessian.py",
+          "callee": "python/generativeqc_compiler/geometry/d3.py",
+          "python_role": "compiler-ad",
+          "scope": "Generated D3 coordinate HVP still constructs compiler AD at runtime and may compile on an artifact miss."
+        }
       ],
       "state": "partial-cutover",
-      "slices": ["R1", "R2", "R3", "R5", "R6"],
-      "python_roles": ["wrapper", "compiler-ad", "scientific-runtime"],
-      "delivered_scope": ["Native D3/D4/gCP/nonlocal scientific owners and admitted named correction programs execute complete native compositions, including scoped CUDA D3, D4 and r2SCAN-3c (D4/gCP) curvature, as well as WB97M-V and r2SCAN+rVV10 nonlocal Hessian/HVP. Canonical linked CPU B3LYP includes its admitted uncut two-body D3(BJ) curvature. Selected native refusal does not retry external corrections."],
-      "retired_python_runtime": ["Correction composition/publication for positively selected complete native named programs."],
-      "remaining_python_runtime": ["Other standalone/custom correction composition and nonlocal source schedules retain Python orchestration. Supported non-native CPU composite D3(BJ) second order still composes generated curvature in Python, including runtime AD/code generation and possible artifact-miss compilation."],
-      "remaining_acceptance": ["Complete admitted model/property/resource composition and second-derivative source publication without changing D3/D4/gCP/VV10 semantics; individual D4 capacity is not gCP-composite or general nonlocal capacity."],
-      "source_anchors": ["python/generativeqc/dispersion.py", "python/generativeqc/resources_d4.py", "python/generativeqc/nonlocal_runtime.py", "python/generativeqc/calculator.py", "python/generativeqc/_native_cpu_hessian.py", "python/generativeqc/_native_hessian.py", "python/generativeqc/d3_hessian.py", "python/generativeqc_compiler/geometry/d3.py", "src/methods/named_ks_catalog.cpp", "src/api/c_api_d3.cpp", "src/api/c_api_d4.cpp", "src/api/c_api_gcp.cpp", "src/api/c_api_nonlocal.cpp", "src/api/c_api_ks_host_hessian.cpp", "src/api/c_api_ks_hessian.cpp"],
-      "tests": ["tests/python/test_native_ks_catalog.py", "tests/python/test_named_ks_resources.py", "tests/python/test_named_d4_resources.py", "tests/python/test_nonlocal_python_compatibility.py", "tests/python/test_d3_public_second_order.py"]
+      "slices": [
+        "R1",
+        "R2",
+        "R3",
+        "R5",
+        "R6"
+      ],
+      "python_roles": [
+        "wrapper",
+        "compiler-ad",
+        "scientific-runtime"
+      ],
+      "delivered_scope": [
+        "Merged #3448, #3449, #3462, #3463, and #3486 complete R6.3: native R2SCAN3CCorrectionBatch composite D4+gCP execution, linked native AOT D3(BJ) second-order HVP by default, authoritative CPU VV10/rVV10 pair admission, intrinsic pbe-d4-rks native receipt + Direct CPU D3/D4 host leases, and CUDA precision=auto native named dispersion across all 9 catalog-backed D3/D4/r2SCAN-3c methods."
+      ],
+      "retired_python_runtime": [
+        "Public named correction composition/publication (including CUDA precision=auto dispersion and r2SCAN-3c composite batching) and default runtime D3(BJ) TensorIR/JIT curvature generation (#3449)."
+      ],
+      "remaining_python_runtime": [
+        "Explicit standalone/custom correction composition and non-linked CPU composite D3(BJ) compatibility curvature inside the classified composite_rks_hessian boundary."
+      ],
+      "remaining_acceptance": [
+        "Classified standalone/custom correction and non-linked CPU composite boundary under #2227 R6.3 / R3.5."
+      ],
+      "source_anchors": [
+        "python/generativeqc/dispersion.py",
+        "python/generativeqc/resources_d4.py",
+        "python/generativeqc/nonlocal_runtime.py",
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/_native_cpu_hessian.py",
+        "python/generativeqc/_native_hessian.py",
+        "python/generativeqc/d3_hessian.py",
+        "python/generativeqc_compiler/geometry/d3.py",
+        "src/methods/named_ks_catalog.cpp",
+        "src/api/c_api_d3.cpp",
+        "src/api/c_api_d4.cpp",
+        "src/api/c_api_gcp.cpp",
+        "src/api/c_api_nonlocal.cpp",
+        "src/api/c_api_ks_host_hessian.cpp",
+        "src/api/c_api_ks_hessian.cpp"
+      ],
+      "tests": [
+        "tests/python/test_native_ks_catalog.py",
+        "tests/python/test_named_ks_resources.py",
+        "tests/python/test_named_d4_resources.py",
+        "tests/python/test_nonlocal_python_compatibility.py",
+        "tests/python/test_d3_public_second_order.py",
+        "tests/python/test_cuda_auto_dispersion_and_lifetime.py"
+      ]
     },
     {
       "id": "explicit-symbolic-compiler",
-      "audit_axes": {"method_selectors": ["catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["code-generation", "ad"], "spins": ["restricted", "unrestricted"], "approximations": ["method-ir"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "code-generation",
+          "ad"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "method-ir"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc_compiler/method/stationary_hvp.py", "callee": "python/generativeqc_compiler/tensor/__init__.py", "python_role": "compiler-ad", "scope": "Explicit stationary derivative planning generates bounded TensorIR source contracts; it neither executes CPKS nor publishes molecular Hessian capability."}
+        {
+          "caller": "python/generativeqc_compiler/method/stationary_hvp.py",
+          "callee": "python/generativeqc_compiler/tensor/__init__.py",
+          "python_role": "compiler-ad",
+          "scope": "Explicit stationary derivative planning generates bounded TensorIR source contracts; it neither executes CPKS nor publishes molecular Hessian capability."
+        }
       ],
       "state": "intentional-python",
-      "slices": ["R3", "R6"],
-      "python_roles": ["compiler-ad"],
-      "delivered_scope": ["Python symbolic IR/AD and explicit code generation remain the scientific compiler authority; generated native artifacts execute in production. Moving runtime ownership does not authorize copying equations into handwritten native controllers."],
+      "slices": [
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "compiler-ad"
+      ],
+      "delivered_scope": [
+        "Python symbolic IR/AD and explicit code generation remain the scientific compiler authority; generated native artifacts execute in production. Moving runtime ownership does not authorize copying equations into handwritten native controllers."
+      ],
       "retired_python_runtime": [],
       "remaining_python_runtime": [],
       "remaining_acceptance": [],
-      "source_anchors": ["python/generativeqc_compiler/method/stationary_hvp.py", "python/generativeqc_compiler/tensor/__init__.py", "src/integrals/hvp_assembly_runtime.cu"],
-      "tests": ["tests/python/test_stationary_hvp_plan.py"]
+      "source_anchors": [
+        "python/generativeqc_compiler/method/stationary_hvp.py",
+        "python/generativeqc_compiler/tensor/__init__.py",
+        "src/integrals/hvp_assembly_runtime.cu"
+      ],
+      "tests": [
+        "tests/python/test_stationary_hvp_plan.py"
+      ]
     },
     {
       "id": "independent-oracles",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional", "catalog-family:perturbation", "catalog-family:coupled_cluster", "catalog-family:semiempirical"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical", "native-xtb"], "properties": ["reference-energy", "reference-forces", "reference-hvp"], "spins": ["restricted", "unrestricted"], "approximations": ["independent-reference"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional",
+          "catalog-family:perturbation",
+          "catalog-family:coupled_cluster",
+          "catalog-family:semiempirical"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical",
+          "native-xtb"
+        ],
+        "properties": [
+          "reference-energy",
+          "reference-forces",
+          "reference-hvp"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "independent-reference"
+        ]
+      },
       "call_paths": [
-        {"caller": "tests/native/test_cli_dft_df.py", "callee": "src/cli/main.cpp", "python_role": "reference-oracle", "scope": "External CLI reconverged-energy finite differences independently check force publication; the reference is not a production runtime consumer."}
+        {
+          "caller": "tests/native/test_cli_dft_df.py",
+          "callee": "src/cli/main.cpp",
+          "python_role": "reference-oracle",
+          "scope": "External CLI reconverged-energy finite differences independently check force publication; the reference is not a production runtime consumer."
+        }
       ],
       "state": "intentional-python",
-      "slices": ["R0", "R1", "R3", "R6"],
-      "python_roles": ["reference-oracle"],
-      "delivered_scope": ["Independent Python/PySCF/reconverged finite-difference oracles remain qualification tools, not silent production consumers. Their existence or a saved test path is not a new execution receipt."],
+      "slices": [
+        "R0",
+        "R1",
+        "R3",
+        "R6"
+      ],
+      "python_roles": [
+        "reference-oracle"
+      ],
+      "delivered_scope": [
+        "Independent Python/PySCF/reconverged finite-difference oracles remain qualification tools, not silent production consumers. Their existence or a saved test path is not a new execution receipt."
+      ],
       "retired_python_runtime": [],
       "remaining_python_runtime": [],
       "remaining_acceptance": [],
-      "source_anchors": ["tests/native/test_cli_dft_df.py", "tests/python/test_hessian_public_rks.py", "src/cli/main.cpp"],
-      "tests": ["tests/native/test_cli_dft_df.py", "tests/python/test_hessian_public_rks.py"]
+      "source_anchors": [
+        "tests/native/test_cli_dft_df.py",
+        "tests/python/test_hessian_public_rks.py",
+        "src/cli/main.cpp"
+      ],
+      "tests": [
+        "tests/native/test_cli_dft_df.py",
+        "tests/python/test_hessian_public_rks.py"
+      ]
     },
     {
       "id": "old-native-library-compatibility",
-      "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["missing-additive-symbol"]},
+      "audit_axes": {
+        "method_selectors": [
+          "catalog-family:hartree_fock",
+          "catalog-family:density_functional"
+        ],
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "representations": [
+          "cartesian",
+          "spherical"
+        ],
+        "properties": [
+          "energy",
+          "forces"
+        ],
+        "spins": [
+          "restricted",
+          "unrestricted"
+        ],
+        "approximations": [
+          "missing-additive-symbol"
+        ]
+      },
       "call_paths": [
-        {"caller": "python/generativeqc/initial_guess.py", "callee": "python/generativeqc/initial_guess.py", "python_role": "compatibility", "scope": "Missing/incompatible automatic-guess schema or provider capability retains Hcore; unexpected native query errors remain visible."}
+        {
+          "caller": "python/generativeqc/initial_guess.py",
+          "callee": "python/generativeqc/initial_guess.py",
+          "python_role": "compatibility",
+          "scope": "Missing/incompatible automatic-guess schema or provider capability retains Hcore; unexpected native query errors remain visible."
+        }
       ],
       "state": "compatibility",
-      "slices": ["R2", "R4", "R6"],
-      "python_roles": ["compatibility"],
-      "delivered_scope": ["Budgeted CUDA preparation and CUDA HF fleet plans require current native inventory/owner interfaces. Offline planning and providers without a composed CPU preliminary owner retain their separate contracts. Selected-native failures never retry unbudgeted execution."],
-      "retired_python_runtime": ["A missing composed preliminary inventory no longer falls back to standalone initial-guess sizing for selected strict FP64 Direct CPU HF/KS.", "Missing public CUDA resource-owner transport no longer selects legacy frontend ledger binding for prepared batches or singletons.", "Legacy Direct CUDA HF and CUDA DF fleet composers now serve only as test references."],
+      "slices": [
+        "R2",
+        "R4",
+        "R6"
+      ],
+      "python_roles": [
+        "compatibility"
+      ],
+      "delivered_scope": [
+        "Merged #3440 retired obsolete selected-production ABI fallbacks with closure audit under .agents/notes/implemented/compatibility/2026-12-02-r66-current-runtime-closure.md; remaining compatibility guards apply solely to explicit offline/v1-stub boundaries and fail closed on selected native errors."
+      ],
+      "retired_python_runtime": [
+        "A missing composed preliminary inventory no longer falls back to standalone initial-guess sizing for selected strict FP64 Direct CPU HF/KS.",
+        "Missing public CUDA resource-owner transport no longer selects legacy frontend ledger binding for prepared batches or singletons.",
+        "Legacy Direct CUDA HF and CUDA DF fleet composers now serve only as test references."
+      ],
       "remaining_python_runtime": [],
-      "remaining_acceptance": ["Remove obsolete ABI compatibility under the pre-release direct-migration policy once consumers are migrated; separately qualified resource/scientific fallback domains are not obsolete ABI aliases and cannot be removed without replacement qualification."],
-      "source_anchors": ["python/generativeqc/initial_guess.py", "python/generativeqc/calculator.py", "python/generativeqc/batch.py", "python/generativeqc/resources_native.py", "python/generativeqc/resources_hf.py", "python/generativeqc/resources_hf_df.py", "src/api/c_api_resources.cpp", "src/api/c_api_batch.cpp"],
-      "tests": ["tests/python/test_initial_guess_capabilities.py", "tests/python/test_native_preliminary_resources.py", "tests/python/test_native_prepared_resources.py", "tests/python/test_hf_cuda_fleet_resources.py", "tests/python/test_hf_df_fleet_resources.py", "tests/python/test_batch_properties.py"]
+      "remaining_acceptance": [],
+      "source_anchors": [
+        "python/generativeqc/initial_guess.py",
+        "python/generativeqc/calculator.py",
+        "python/generativeqc/batch.py",
+        "python/generativeqc/resources_native.py",
+        "python/generativeqc/resources_hf.py",
+        "python/generativeqc/resources_hf_df.py",
+        "src/api/c_api_resources.cpp",
+        "src/api/c_api_batch.cpp"
+      ],
+      "tests": [
+        "tests/python/test_initial_guess_capabilities.py",
+        "tests/python/test_native_preliminary_resources.py",
+        "tests/python/test_native_prepared_resources.py",
+        "tests/python/test_hf_cuda_fleet_resources.py",
+        "tests/python/test_hf_df_fleet_resources.py",
+        "tests/python/test_batch_properties.py"
+      ]
     }
   ]
 }
