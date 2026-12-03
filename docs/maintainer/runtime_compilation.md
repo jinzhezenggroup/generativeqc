@@ -1,8 +1,10 @@
 # Calculation-time compilation inventory
 
-This inventory describes the README energy plus analytic-force paths. Routing
-and module families were inspected at source commit
-`9916b99f7838d5da3ce81dffd09f82d848c77fe4`; the
+This inventory describes the README energy plus analytic-force paths and the
+public built-in versus explicit compilation boundary. Routing and module
+families were inspected at source commit
+`7f27810b9c08e23a198e4f1d8d47846641` (after `#2227` R0–R6 retirement, including
+`#3467`, `#3449`, `#3469`, `#3486`, `#3490`, and `#3498`); the
 [canonical source publisher][source-publication] defines the byte contract below.
 This is source inspection, not a compilation-count, first-use latency, GPU execution or
 scientific qualification result. `NOT_OBSERVED` means no calculation-time
@@ -21,23 +23,30 @@ owners, not a second method-capability ledger.
 ## Public routing and module families
 
 `Calculator.singlepoint` uses `PreparedBatch`; the latter asks the native
-**prepared item** for its supported properties. It runs native full forces when
-that item supports them, otherwise its admitted Python compatibility consumer.
-An older library without the query retains compatibility routing; a query error
-is not silently downgraded. See [public routing][batch] (`execute`,
-`_native_dft_force_eligible`, `_public_dft_cuda_force`) and the
-[native capability owner][dft-method] (`native_cuda_stationary_binding`,
-`admitted_cuda_stationary_binding`, `add_prepared_native_forces`).
+**prepared item** for its supported properties (`_native_dft_force_eligible` →
+`generativeqc_ks_batch_supported_properties_v1`) and dispatches public CPU and
+CUDA DFT energy and analytic-force execution **exclusively** to the native
+prepared runtime (`generativeqc_batch_execute` → `add_prepared_native_forces`).
+Unqualified items fail closed per slot (or raise before replay on explicit
+budget/automatic-force mismatches); public execution never falls back to
+`_public_dft_cuda_force`, `_public_dft_cpu_force`, or implicit runtime
+compilation. Those two hooks remain **private diagnostic and schedule-trial
+entry points** only. A missing or failing native routing query fails before
+replay rather than downgrading the fleet. See [public routing][batch]
+(`execute`, `_native_dft_force_eligible`, private `_public_dft_cuda_force` and
+`_public_dft_cpu_force`) and the [native capability owner][dft-method]
+(`native_cuda_stationary_binding`, `admitted_cuda_stationary_binding`,
+`add_prepared_native_forces`).
 
 | Family | Calculation-time work and trigger | Compilation owner / result |
 | --- | --- | --- |
-| N: native energy and native complete force | Prepared HF/KS SCF, integrals, DF, XC, response and admitted complete stationary-force controllers execute linked code. Native KS force eligibility checks the actual model, shape, precision, grid, Fock provider and bindings; it excludes fitted, range/nonlocal and D4 plans in the inspected CUDA binding rule. | Build-time generated/native C++ and CUDA in `libgenerativeqc`; calculation-time compiler **NOT_OBSERVED** in this traced route. [HF][hf-method], [DFT][dft-method], [generated build][generated-build]. |
-| P: packaged ordinary CUDA stationary force | When native full force is not selected, an all-electron electronic MethodIR with an exact packaged profile loads the matching s/p or s/p/d stationary artifact. Matching includes full exchange composition and spin, not just an XC integer. | [Stationary loader][stationary-compiler] `load_stationary_aot_artifact`; native AO/grid and integral-derivative bridges remain separate. No NVCC discovery on this packaged public route. A declared missing, stale or corrupt package fails closed; it does **not** fall back to JIT. |
-| J: generated ordinary CUDA stationary force | An admitted compatibility force without packaged plan coverage, or the ECP route, generates bounded primitive derivatives plus stationary AO/geometry/Becke contractions. Large admitted native-integral domains can reduce the generated primitive demand to nuclear repulsion; they do not remove the stationary wrapper. | [Stationary compiler][stationary-compiler] `compile_stationary_cuda` writes primitive and wrapper `.cu` files, calls `compile_cuda_object`, then `link_cuda_objects`. NVCC compiles PIC relocatable objects and links a shared library on artifact misses. |
-| C: composite CUDA stationary force | WB97M-V's admitted range-exchange plus VV10 force uses native integral/RSH derivatives, native AO/grid and resident VV10 owners, plus nuclear and semilocal geometry/Becke stationary work. All-electron canonical WB97M-V (`partition_iterations == 3`) selects the packaged `wb97mv` AOT profile via `composite_stationary_aot_profile` without discovering a compiler; custom Hamiltonians, point models, or partition iteration counts retain bounded JIT. | [Composite consumer][composite] checks `composite_stationary_aot_profile` first (loading the packaged `wb97mv` AOT bundle fail-closed via `load_stationary_aot_artifact`), and calls `compile_stationary_cuda` (or `replay_stationary_cuda` for verified toolchain-free replay) only for unprofiled/custom domains. Unchanged prepared identities reuse owners; changed identities close and rebuild them, which can still hit persistent artifacts. Current final source assembly is `_canonical_gradient_sum` on already host-resident gradients, **not** an additional TensorIR CUDA reduction compile. |
-| T: extra generated tensor CUDA programs | The ordinary ECP compatibility route plans separate local/nonlocal ECP contractions and final reduction. These are conditional additions to J, not ordinary all-electron P requirements. | [Stationary consumer][stationary-consumer] `_plan_stationary_cuda_tile`, `_tensor_execution` → [TensorIR][tensor-execute] `compile_cuda` → NVCC shared compilation on a tensor artifact miss. |
-| G: stand-alone generated CUDA grid | Diagnostic callers that supply no native grid library can compile a generated grid executor. The inspected public CUDA force routes supply the native library instead. | [Stationary consumer][stationary-consumer] chooses `compile_grid` only when `native_grid_library is None`; [grid compiler][grid-execute] owns emission/runtime compilation. Do not count this diagnostic option as a mandatory public endpoint compile. |
-| D: separate r2SCAN-3c corrections | Public construction separates canonical D4 and gCP from the electronic graph; the correction batch adds their energy/force contributions. | [Public constructor][calculator] and [dispersion owner][dispersion]. Native D4 and CPU gCP execution is explicit; calculation-time compilation **NOT_OBSERVED** in these correction consumers. CPU gCP is part of this declared composite contract. |
+| N: native energy and native complete force | Prepared HF/KS SCF, integrals, DF, XC, response and admitted complete stationary-force controllers execute linked build-time code in `libgenerativeqc` (and linked/packaged stationary AOT bindings where enabled). Native KS force eligibility checks the actual model, shape, representation, precision, grid, Fock provider, and bindings per prepared item. | Build-time generated/native C++ and CUDA in `libgenerativeqc` (plus packaged AOT DSO where bound); calculation-time compiler **NOT_OBSERVED** on public `Calculator` / `PreparedBatch.execute` routes. [HF][hf-method], [DFT][dft-method], [generated build][generated-build]. |
+| P: packaged ordinary CUDA stationary force | Both native stationary loading and the private `_public_dft_cuda_force` diagnostic hook match an all-electron electronic MethodIR (full exchange composition and spin, not just an XC integer) against packaged s/p or s/p/d stationary AOT profiles (`manifests/stationary_aot_profiles.json` + `libgenerativeqc_stationary_force.so`). | [Stationary loader][stationary-compiler] `load_stationary_aot_artifact` (and native stationary runtime binding). No NVCC discovery on packaged hits. A declared missing, stale or corrupt package fails closed; it does **not** fall back to JIT. |
+| J: generated ordinary CUDA stationary force (private diagnostic hook only) | Invoked only through the private `_public_dft_cuda_force` diagnostic/qualification hook when an admitted compatibility force lacks packaged plan coverage (or for the private ECP compatibility route). Public `PreparedBatch.execute` does **not** enter this family. | [Stationary compiler][stationary-compiler] `compile_stationary_cuda` writes primitive and wrapper `.cu` files, calls `compile_cuda_object`, then `link_cuda_objects`. NVCC compiles PIC relocatable objects and links a shared library on artifact misses. |
+| C: composite CUDA stationary force (private diagnostic hook only) | In the private `_public_dft_cuda_force` diagnostic hook, WB97M-V's range-exchange plus VV10 force uses native integral/RSH derivatives, native AO/grid and resident VV10 owners, plus nuclear and semilocal geometry/Becke stationary work. All-electron canonical WB97M-V (`partition_iterations == 3`) selects the packaged `wb97mv` AOT profile via `composite_stationary_aot_profile` without discovering a compiler; custom Hamiltonians, point models, or partition iteration counts retain bounded JIT in that private hook. Public `PreparedBatch.execute` dispatches WB97M-V forces directly through N. | [Composite consumer][composite] checks `composite_stationary_aot_profile` first (loading the packaged `wb97mv` AOT bundle fail-closed via `load_stationary_aot_artifact`), and calls `compile_stationary_cuda` (or `replay_stationary_cuda` for verified toolchain-free replay) only for unprofiled/custom domains in the private diagnostic hook. Current final source assembly is `_canonical_gradient_sum` on already host-resident gradients, **not** an additional TensorIR CUDA reduction compile. |
+| T: extra generated tensor CUDA programs (private diagnostic hook only) | The private ordinary ECP compatibility route plans separate local/nonlocal ECP contractions and final reduction. These are conditional additions to private J, never triggered by public `PreparedBatch.execute`. | [Stationary consumer][stationary-consumer] `_plan_stationary_cuda_tile`, `_tensor_execution` → [TensorIR][tensor-execute] `compile_cuda` → NVCC shared compilation on a tensor artifact miss. |
+| G: stand-alone generated CUDA grid | Diagnostic callers that supply no native grid library can compile a generated grid executor. Both public native routes and private `_public_dft_cuda_force` supply the native library instead. | [Stationary consumer][stationary-consumer] chooses `compile_grid` only when `native_grid_library is None`; [grid compiler][grid-execute] owns emission/runtime compilation. Do not count this diagnostic option as a public endpoint compile. |
+| D: separate r2SCAN-3c / dispersion corrections | Public construction separates canonical D4 and gCP (or D3) where detached; native D4/gCP and D3 correction batches add energy/force contributions without runtime compilation. | [Public constructor][calculator] and [dispersion owner][dispersion]. Native D4, D3, and CPU gCP execution is explicit; calculation-time compilation **NOT_OBSERVED** in these correction consumers. CPU gCP is part of this declared composite contract. |
 
 The source name `compile_ks_execution_plan`, for example, denotes mathematical
 planning, not an NVCC subprocess. Similarly, emitting primitive sources or
@@ -51,25 +60,25 @@ derivatives. Range-separated DF can retain an exact long-range correction;
 it must not be described as all-range fitted exchange. See the
 [density-fitting contract](../user/dft_density_fitting.md).
 
-| Method | Primary | Energy compilation | Additional force compilation / selection |
+| Method | Primary | Energy compilation | Additional public force compilation / selection |
 | --- | --- | --- | --- |
 | HF | Direct | N; **NOT_OBSERVED** | N; native HF derivative provider, **NOT_OBSERVED**. |
 | HF | DF | N; **NOT_OBSERVED** | N; native fitted response/metric derivatives, **NOT_OBSERVED**. |
-| PBE | Direct | N; **NOT_OBSERVED** | Native full force when admitted; otherwise P (`pbe`, both spins) for all-electron, J + T for admitted ECP compatibility. |
-| PBE | DF | N; **NOT_OBSERVED** | P (`pbe`, both spins) for admitted all-electron compatibility, with native DF derivatives. Native Direct full-force eligibility must not be transferred to DF. |
-| PBE0 | Direct | N; **NOT_OBSERVED** | Native full force when admitted; otherwise P (`pbe0`, both spins) for all-electron, J + T for admitted ECP compatibility. |
-| PBE0 | DF | N; **NOT_OBSERVED** | P (`pbe0`, both spins) for admitted all-electron compatibility, plus native DF derivatives. |
-| B3LYP | Direct | N; **NOT_OBSERVED** | Native full force when admitted; otherwise P (`b3lyp`, both spins) for all-electron, J + T for admitted ECP compatibility. |
-| B3LYP | DF | N; **NOT_OBSERVED** | P (`b3lyp`, both spins) for admitted all-electron compatibility, plus native DF derivatives. |
-| r2SCAN | Direct | N; **NOT_OBSERVED** | Native full force when admitted; otherwise P (`r2scan`, both spins) for all-electron, J + T for admitted ECP compatibility. |
-| r2SCAN | DF | N; **NOT_OBSERVED** | P (`r2scan`, both spins) for admitted all-electron compatibility, plus native DF derivatives. |
-| r2SCAN-3c | Direct | N + D; **NOT_OBSERVED** | P (`r2scan`, both spins) for the admitted canonical all-electron electronic graph; separate D correction gradients. Canonical s/p/d basis does not by itself imply JIT in this source. |
-| r2SCAN-3c | DF | N + D; **NOT_OBSERVED** | P for the admitted electronic graph, native fitted derivatives, then D. This is still a gated complete composite. |
-| M06-2X | Direct | N; **NOT_OBSERVED** | Native full force only under actual model/shape qualification; otherwise P (`m06_2x`, both spins) for admitted all-electron compatibility. Other domains require separate admission. |
-| M06-2X | DF | N; **NOT_OBSERVED** | P (`m06_2x`, both spins) for admitted all-electron compatibility, plus native DF derivatives. |
-| MN15 | Direct / DF | N; **NOT_OBSERVED** | P (`mn15`, both spins, `split:MN15`) in [profile manifest][profile-manifest] for admitted all-electron compatibility (plus native DF derivatives for DF). |
-| WB97M-V | Direct | N; **NOT_OBSERVED** | C: packaged P (`wb97mv`, `libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16`) for canonical all-electron `partition_iterations == 3` via `composite_stationary_aot_profile` (no NVCC discovery on packaged hit), plus native RSH and VV10 derivatives; custom Hamiltonians/point models/partition counts retain bounded NVCC JIT (`compile_stationary_cuda`). |
-| WB97M-V | DF | N; **NOT_OBSERVED** | C with the admitted mixed fitted-primary/exact-range source and native DF response: packaged `wb97mv` AOT profile when `composite_stationary_aot_profile` matches, otherwise bounded NVCC JIT; different scientific/source identities. No implicit switch to exact HF/Direct. |
+| PBE | Direct | N; **NOT_OBSERVED** | N (native complete stationary force, **NOT_OBSERVED**); unqualified domains fail closed without invoking private J/T compatibility hooks. |
+| PBE | DF | N; **NOT_OBSERVED** | N (native DF derivatives + native stationary binding, **NOT_OBSERVED**); private `_public_dft_cuda_force` diagnostic hook uses P (`pbe`, both spins) for all-electron. |
+| PBE0 | Direct | N; **NOT_OBSERVED** | N (native complete stationary force, **NOT_OBSERVED**); unqualified domains fail closed without invoking private J/T compatibility hooks. |
+| PBE0 | DF | N; **NOT_OBSERVED** | N (native DF derivatives + native stationary binding, **NOT_OBSERVED**); private diagnostic hook uses P (`pbe0`, both spins) for all-electron. |
+| B3LYP | Direct | N; **NOT_OBSERVED** | N (native complete stationary force, **NOT_OBSERVED**); unqualified domains fail closed without invoking private J/T compatibility hooks. |
+| B3LYP | DF | N; **NOT_OBSERVED** | N (native DF derivatives + native stationary binding, **NOT_OBSERVED**); private diagnostic hook uses P (`b3lyp`, both spins) for all-electron. |
+| r2SCAN | Direct | N; **NOT_OBSERVED** | N (native complete stationary force, **NOT_OBSERVED**); unqualified domains fail closed without invoking private J/T compatibility hooks. |
+| r2SCAN | DF | N; **NOT_OBSERVED** | N (native DF derivatives + native stationary binding, **NOT_OBSERVED**); private diagnostic hook uses P (`r2scan`, both spins) for all-electron. |
+| r2SCAN-3c | Direct | N + D; **NOT_OBSERVED** | N + D (native electronic stationary force + native D4/gCP correction batch, **NOT_OBSERVED**). |
+| r2SCAN-3c | DF | N + D; **NOT_OBSERVED** | N + D (native fitted electronic stationary force + native D4/gCP correction batch, **NOT_OBSERVED**). |
+| M06-2X | Direct | N; **NOT_OBSERVED** | N (native stationary force when built/qualified, **NOT_OBSERVED**); private diagnostic hook uses P (`m06_2x`, both spins) for all-electron. |
+| M06-2X | DF | N; **NOT_OBSERVED** | N (native fitted derivatives + stationary binding when built/qualified, **NOT_OBSERVED**); private diagnostic hook uses P (`m06_2x`, both spins) for all-electron. |
+| MN15 | Direct / DF | N; **NOT_OBSERVED** | N when built/qualified (**NOT_OBSERVED**); private diagnostic hook uses P (`mn15`, both spins, `split:MN15`) in [profile manifest][profile-manifest]. |
+| WB97M-V | Direct | N; **NOT_OBSERVED** | N (native RSH, VV10, and stationary force binding, **NOT_OBSERVED**); private diagnostic hook C selects packaged P (`wb97mv`, `libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16`) for canonical all-electron `partition_iterations == 3` via `composite_stationary_aot_profile` without NVCC discovery, retaining bounded NVCC JIT only for custom/unprofiled domains. |
+| WB97M-V | DF | N; **NOT_OBSERVED** | N (native mixed fitted-primary/exact-range DF response + stationary binding, **NOT_OBSERVED**); private diagnostic hook C selects packaged `wb97mv` AOT when `composite_stationary_aot_profile` matches. No implicit switch to exact HF/Direct. |
 
 The P assignments can be checked without loading a native library or probing a
 GPU: resolve each MethodIR for each spin, apply the public constructor's
@@ -106,25 +115,57 @@ CPU DF, open-shell, ECP and frozen-core CBS E+F must not be inferred from the
 conventional CPU row; follow the [CBS model contract](../user/ccsdt_cbs.md).
 Legacy CUDA RI-MP2's energy-only path is not a complete CBS E+F model.
 
-## CPU compatibility consumers
+## CPU compatibility consumers (private diagnostic hook only)
 
-CPU energy and native complete-force routes use N. If the public admitted KS
-force instead selects `_public_dft_cpu_force`, its
+Public CPU energy and analytic-force routes execute exclusively through N
+(`generativeqc_batch_execute` → `add_prepared_native_forces`); unqualified
+items fail closed per slot without falling back to Python or runtime
+compilation. The private `_public_dft_cpu_force` diagnostic hook is retained
+only for offline qualification harnesses. When called explicitly, its
 [CPU stationary consumer][cpu-consumer] constructs `CppCompilerAdapter` from
 `CXX` (default `c++`). Native fitted primary derivatives still require a
 generated nuclear-only consumer. Direct component execution selects packaged
 s/p/d derivative dispatchers when available, otherwise bounded generated
 primitive consumers. The [streaming component owner][cpu-streaming] also
 checks the native component ABI before choosing its packaged executor; absent
-coverage uses `compile_runtime`. The same compatibility consumer also prepares
+coverage uses `compile_runtime`. The same diagnostic consumer also prepares
 generated [TensorIR weight/contraction/reduction programs][cpu-tensor],
 [XC geometry contractions][cpu-xc] and [Becke grid contractions][cpu-grid];
 each calls `compile_runtime` on an artifact miss. Range plans add their
 [range exchange][cpu-rsh] derivative consumer and its
 [range value owner][cpu-range]. Nonlocal pairs use the native provider;
 the CPU geometry/grid chain can additionally prepare a nonlocal-grid Becke
-contraction when its partition iterations differ. These paths are not a
-claim that every CPU DFT E+F call compiles, nor a CPU fallback for CUDA refusal.
+contraction when its partition iterations differ.
+
+## Second-order and explicit opt-in compilation boundaries
+
+Public second-order endpoints (`Calculator.hessian`, `Calculator.hessian_vector_product`,
+and `PreparedBatch.hessian_vector_products`) execute through the linked native
+CPU and CUDA second-order owners (`c_api_ks_host_hessian.cpp`,
+`c_api_ks_hessian.cpp`, `cuda_ks_wb97mv_hessian.cu`) and linked AOT D3(BJ)
+second-order HVP (`#3449`, `#3469`, `#3490`) with no calculation-time compiler
+invocation (**NOT_OBSERVED**). The retired Python `rks_hessian` fallback and
+default runtime D3 codegen are no longer invoked by public `Calculator`. The
+only retained bounded Python second-order exception is CPU-only
+`composite_rks_hessian` for non-linked CPU composites (which can invoke
+`compile_runtime` only on explicit non-linked CPU composite/D3 compatibility
+requests) and explicit low-level `cuda_composite_hessian` /
+`_cuda_hessian_execution` developer hooks.
+
+Runtime compilation remains **explicitly opt-in** for advanced extension and
+research surfaces, never activated by ordinary built-in execution:
+
+- **Public TensorIR JIT** (`generativeqc.extensions.tensor.compile`): explicit
+  bounded CPU and CUDA TensorIR compilation (`#1107`, `#3432`); inspection and
+  capability queries (`compile_capabilities`) never probe a toolchain.
+- **Custom user XC expressions** (`generativeqc.extensions.xc.compile_expression`
+  and `compile_expression_method`): explicit host/CUDA scalar-expression point
+  compilation (`#3296`, `#3437`, `#3438`); `Calculator` refuses uncompiled
+  `UserExpression` graphs fail-closed and never invokes a compiler during
+  preparation or execution.
+- **Experimental integral autodiff** (`generativeqc.experimental.integral_autodiff`)
+  and **explicit autotuning** (`generativeqc-tune`): opt-in developer/tuning
+  entry points only.
 
 The C++ adapter uses Unix-style shared/PIC flags and the runtime artifacts here
 are `.so` libraries. CUDA identities query NVCC/PTXAS and a host compiler;
@@ -211,7 +252,9 @@ Hessian/HVP consumers are outside this E+F inventory.
 Existing executable contracts include
 [launcher selection/miss wrapping][test-launcher],
 [semantic source reuse/invalidation][test-semantic],
-[packaged force routing and missing-package refusal][test-aot], and
+[packaged force routing and missing-package refusal][test-aot],
+[built-in toolchain-free and installed-wheel activation][test-no-toolchain],
+[extension optimization inheritance and observability][test-ext-inheritance], and
 [native artifact integrity/launcher-free hits][test-native-cache]. Mocked
 compiler tests validate routing/cache behavior, not device execution or latency.
 Keep independent binary/static-data integrity and ABI tests; no permanent
@@ -262,4 +305,6 @@ none of those timing or scientific acceptance results.
 [test-launcher]: ../../tests/python/test_compiler_cache.py
 [test-semantic]: ../../tests/python/test_stationary_semantic_cache.py
 [test-aot]: ../../tests/python/test_stationary_aot_no_compiler.py
+[test-no-toolchain]: ../../tests/python/test_builtin_aot_no_toolchain.py
+[test-ext-inheritance]: ../../tests/python/test_extension_optimization_inheritance.py
 [test-native-cache]: ../../tests/python/test_native_runtime_cache.py
