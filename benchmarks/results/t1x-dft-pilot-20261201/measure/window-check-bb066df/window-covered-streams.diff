@@ -1,0 +1,36 @@
+--- diag_window_check.py
++++ diag_window_check.py
+@@ -30,6 +30,7 @@
+     ratios_by_overlap = {arm: {"overlap_production": [], "non_overlapping_production": []}
+                          for arm in ARMS}
+     replaced = set()
++    all_in_window_replacement_streams = {arm: [] for arm in ARMS}
+     for arm, streams in arms.items():
+         for stream, item in streams.items():
+             def overlap(row: dict) -> list[int]:
+@@ -43,6 +44,16 @@
+                         if row["role"] == "production" and row["status"] == "returned" and not indices]
+             typical = median(controls) if controls else None
+             replacement_median = typical
++            has_production_overlap = any(
++                row["role"] == "production" and indices
++                for row, indices in zip(item["records"], hits, strict=True)
++            )
++            if typical is None and not replace_only and has_production_overlap:
++                all_returned = [row["seconds"] for row in item["production"]
++                                if row["status"] == "returned"]
++                if all_returned:
++                    replacement_median = median(all_returned)
++                    all_in_window_replacement_streams[arm].append(stream)
+             if replace_only:
+                 unselected = [row["seconds"] for row in item["production"]
+                               if row["status"] == "returned" and f"{arm}:{row['id']}" not in replace_only]
+@@ -69,7 +80,7 @@
+                                      "sensitivity_seconds": replacement})
+     if set(replace_only) - replaced:
+         raise ValueError(f"{root}: requested replacement does not overlap: {set(replace_only) - replaced}")
+-    return {"overlaps": matches, "ratio_to_stream_arm_median": {
++    return {"overlaps": matches, "all_in_window_replacement_streams": all_in_window_replacement_streams, "ratio_to_stream_arm_median": {
+                 arm: {group: stats(values) for group, values in groups.items()}
+                 for arm, groups in ratios_by_overlap.items()},
+             "baseline": ratios(arms, manifest),

@@ -1,0 +1,141 @@
+{
+ "n_markers": 15,
+ "all_in_fallback_set": true,
+ "markers": [
+  {
+   "stream": "C3H7NO/rxn3582",
+   "id": "t1x:C3H7NO/rxn3582:79",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H3NO/rxn9431",
+   "id": "t1x:C4H3NO/rxn9431:53",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H5N3/rxn6769",
+   "id": "t1x:C4H5N3/rxn6769:2544",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H5NO2/rxn5175",
+   "id": "t1x:C4H5NO2/rxn5175:1205",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H6N2/rxn1009",
+   "id": "t1x:C4H6N2/rxn1009:1218",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H6O2/rxn9186",
+   "id": "t1x:C4H6O2/rxn9186:1772",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C4H6O2/rxn9324",
+   "id": "t1x:C4H6O2/rxn9324:362",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H11NO/rxn10024",
+   "id": "t1x:C5H11NO/rxn10024:1561",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H12O2/rxn9646",
+   "id": "t1x:C5H12O2/rxn9646:3594",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H12O2/rxn9652",
+   "id": "t1x:C5H12O2/rxn9652:1022",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H7NO/rxn8559",
+   "id": "t1x:C5H7NO/rxn8559:561",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H8O/rxn4770",
+   "id": "t1x:C5H8O/rxn4770:374",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H9NO/rxn5222",
+   "id": "t1x:C5H9NO/rxn5222:1016",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C5H9NO/rxn6736",
+   "id": "t1x:C5H9NO/rxn6736:436",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  },
+  {
+   "stream": "C7H14/rxn5889",
+   "id": "t1x:C7H14/rxn5889:613",
+   "role": "production",
+   "before_mib": 668,
+   "after_mib": 11646,
+   "in_fallback_set": true,
+   "replay_route": "fallback"
+  }
+ ]
+}

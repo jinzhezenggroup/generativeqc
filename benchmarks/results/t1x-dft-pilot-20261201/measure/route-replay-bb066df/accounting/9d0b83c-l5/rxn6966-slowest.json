@@ -1,0 +1,48 @@
+{
+ "packed_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-replay-20261203/measure/records-l5/measure/streams.json.xz",
+ "stream": "C3H3NO3/rxn6966",
+ "stream_median_iterations": 25.0,
+ "stream_median_seconds": 3.7701042629778385,
+ "five_slowest_calls": [
+  {
+   "id": "t1x:C3H3NO3/rxn6966:128",
+   "route": "fitted",
+   "seconds": 5.514600278344005,
+   "iterations": 28,
+   "iterations_over_stream_median": 1.12,
+   "fock_builds": null
+  },
+  {
+   "id": "t1x:C3H3NO3/rxn6966:237",
+   "route": "fitted",
+   "seconds": 4.898268825840205,
+   "iterations": 34,
+   "iterations_over_stream_median": 1.36,
+   "fock_builds": null
+  },
+  {
+   "id": "t1x:C3H3NO3/rxn6966:309",
+   "route": "fitted",
+   "seconds": 4.8763726670295,
+   "iterations": 34,
+   "iterations_over_stream_median": 1.36,
+   "fock_builds": null
+  },
+  {
+   "id": "t1x:C3H3NO3/rxn6966:165",
+   "route": "fitted",
+   "seconds": 4.85750574618578,
+   "iterations": 34,
+   "iterations_over_stream_median": 1.36,
+   "fock_builds": null
+  },
+  {
+   "id": "t1x:C3H3NO3/rxn6966:38",
+   "route": "fitted",
+   "seconds": 4.010724124033004,
+   "iterations": 27,
+   "iterations_over_stream_median": 1.08,
+   "fock_builds": null
+  }
+ ]
+}

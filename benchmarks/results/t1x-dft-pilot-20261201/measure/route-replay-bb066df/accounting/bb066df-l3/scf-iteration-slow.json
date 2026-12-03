@@ -1,0 +1,13 @@
+{
+ "selection": "At least 1.5x stream median iterations, among the 20 slowest calls or rxn6966. Known fallbacks are excluded.",
+ "structures": [
+  {
+   "id": "t1x:C5H10O/rxn9468:443",
+   "route": "fitted",
+   "seconds": 3.0961866113357246,
+   "iterations": 29,
+   "stream_median_iterations": 19.0,
+   "fock_builds": null
+  }
+ ]
+}

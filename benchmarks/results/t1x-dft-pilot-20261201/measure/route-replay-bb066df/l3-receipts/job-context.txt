@@ -1,0 +1,16 @@
+utc=2026-12-03T14:17:23Z
+hostname=gqc-dft-t1x-1201--ff07a1aefba6-ko2tr2vm7l
+gpu (name,uuid,pci.bus_id,driver_version,power.limit):
+NVIDIA H100 80GB HBM3, GPU-6ef1c5a7-7670-54ca-a92f-c82acd7a22f5, 00000000:3A:00.0, 595.58.03, 700.00 W
+nproc=192
+cpu.max=2000000 100000
+sha256:
+2bf354a4f651d5d8a0b00d341f644f01d46bc3b49b6bffb12cffae556f87eaa6  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-replay-20261203/postmeasure/remote/run_h100_route_replay.sh
+0a212403a179afa6bd164b60af43f0b9246382271a8e7351fbf620f7d5f1fe8f  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/run_streams.py
+26be517d3a1334001f319870114c013ac549945cdc079cb9e69d786d214eed7a  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/dft_stream.py
+5f74d432bc4155a2f804eab7e0bfc7d4862d0d1a560495109b13f6731a42eec0  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/bse_inputs.py
+82a4317fdf35d958d52f03fff136b2710ec3488d02a2db514aaee59b2649b7f9  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/campaign-config-g4p-latest.json
+1d479eb501f26495b23aeb820006c726dd56d627afa29bfe660d49d08803597c  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/gates-measure-wb97mv-l3-bb066df.json
+7e9793274de38aab9273a50df4189c0229c85ed242faec8432c0063a9fc6fa37  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v8/stream/caps-measure-wb97mv-l3-bb066df.json
+cfc4cf2d1459cc0a00b15001880bdbea67d842d4e0943b21fcc5cd57bb195480  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/build/libgenerativeqc.so
+285717a1d4acd318a53439d4a9ddeb1ada111bce17544c94f7ffad61001079eb  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/route-replay-wb97mv-l3-bb066df/selected-streams.txt

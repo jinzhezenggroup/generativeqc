@@ -1,0 +1,12 @@
+{
+ "strict_limits": {
+  "energy_abs": 1e-08,
+  "force_component_max_abs": 1e-06
+ },
+ "compared_by_role": {
+  "warmup": 60,
+  "production": 1200,
+  "repeat-first": 60
+ },
+ "exceedances": []
+}

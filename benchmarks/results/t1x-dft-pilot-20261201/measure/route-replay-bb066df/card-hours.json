@@ -1,0 +1,39 @@
+{
+ "levels": {
+  "3": {
+   "started": "2026-12-03T14:17:19Z",
+   "finished": "2026-12-03T15:00:34Z",
+   "seconds": 2595.0,
+   "card_hours": 0.7208333333333333,
+   "source": {
+    "started": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/gpu/l3.started",
+    "finished": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/gpu/l3.finished"
+   },
+   "job_context": [
+    "utc=2026-12-03T14:17:23Z",
+    "hostname=gqc-dft-t1x-1201--ff07a1aefba6-ko2tr2vm7l",
+    "gpu (name,uuid,pci.bus_id,driver_version,power.limit):",
+    "NVIDIA H100 80GB HBM3, GPU-6ef1c5a7-7670-54ca-a92f-c82acd7a22f5, 00000000:3A:00.0, 595.58.03, 700.00 W",
+    "nproc=192"
+   ]
+  },
+  "5": {
+   "started": "2026-12-03T15:00:34Z",
+   "finished": "2026-12-03T15:24:46Z",
+   "seconds": 1452.0,
+   "card_hours": 0.4033333333333333,
+   "source": {
+    "started": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/gpu/l5.started",
+    "finished": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/route-replay-bb066df/gpu/l5.finished"
+   },
+   "job_context": [
+    "utc=2026-12-03T15:00:37Z",
+    "hostname=gqc-dft-t1x-1201--ff07a1aefba6-ko2tr2vm7l",
+    "gpu (name,uuid,pci.bus_id,driver_version,power.limit):",
+    "NVIDIA H100 80GB HBM3, GPU-6ef1c5a7-7670-54ca-a92f-c82acd7a22f5, 00000000:3A:00.0, 595.58.03, 700.00 W",
+    "nproc=192"
+   ]
+  }
+ },
+ "total_card_hours": 1.1241666666666665
+}
