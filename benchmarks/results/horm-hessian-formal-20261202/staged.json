@@ -1,0 +1,23 @@
+{
+  "status": "HOST_STAGED_NO_GPU_EXECUTION",
+  "native_source_identity": "637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21",
+  "source": {
+    "revision": "bb066dfaff93a3b644ece1c64928ef153f2b5048",
+    "tree": "d797647de8140eceebe2669d5a53ed5f9a9e2c0d",
+    "fetched_utc": "2026-12-02T17:48:25+00:00",
+    "note": "GenerativeQC origin/master after #3458 and #3459 merged; unmodified git archive",
+    "authorization": "qz H100 standing benchmark authorization (2026-11-11); formal HORM rerun planned with the user 2026-12-02",
+    "files": {
+      "source.tar.gz": "01cbc4d7486e5852b93ed934d472e670f51b4f81b1137a6ac370abdb4deccce9",
+      "run_task.py": "d3e816c983f5f6fcbd8e1881d09f625a6928d7fa0c3878d72176e23d1a33995e",
+      "gqc_hessian.py": "5aa7f73330925adbb22ba0fa4753e2b900fd69efc36776e89447e876ad4025be",
+      "g4p_hessian.py": "63c14299019269d4e245044469be621088b4515d0507fcb7b8f12dbe7f82c7ec",
+      "PROTOCOL.md": "6e4b1ed71c3b7863729e51170f9c55247fc8767193bfefac0284ba3ded146c65",
+      "stage_remote.py": "cb94de11441f01799ff5c1856b68a946ffbc6bf0fa6871079378063cd62ca1d8",
+      "inputs/6-31gs-pyscf270.json": "062918e2775d31ed9deee6550e400625758df5262c0886e5dabc2659a3a07fe6",
+      "inputs/cc-pvdz-jkfit-pyscf270.json": "a9ffff3d63bec77d27beb2db86a3601dbffe72d92810be79f970b0bf71a6b0d6",
+      "inputs/speed-ts1x.npz": "21fe3fe301159afb33a4c338cb3a167f66b63f0da9b7479f4b94305d48d45ed1",
+      "inputs/tuning-ts1x.npz": "77ca8a9a8589f184f8573f69cecb0e051be368b72ea8eb0e609534ab18481ff6"
+    }
+  }
+}
