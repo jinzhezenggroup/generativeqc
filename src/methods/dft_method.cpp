@@ -5044,7 +5044,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
            std::any_of(system.atoms.begin(), system.atoms.end(),
                        [](const auto& atom) { return atom.ecp_core != 0; });
   };
-  const bool wb97x_df = backend == GENERATIVEQC_BACKEND_CUDA &&
+  const bool wb97x_df = context.requested_backend == GENERATIVEQC_BACKEND_CUDA &&
                         options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
                         ks_is_wb97x_rks(execution_plan);
   if (wb97x_df) {
