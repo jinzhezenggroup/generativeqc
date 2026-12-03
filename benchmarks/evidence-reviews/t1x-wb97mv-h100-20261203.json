@@ -1,0 +1,153 @@
+{
+  "schema": "generativeqc.legacy-large-evidence-family.v1",
+  "family": "t1x-wb97mv-h100-20261203",
+  "owner": "Transition1x omegaB97M-V H100 re-measurement pilot",
+  "reason": "These hash-bound compact parts retain the full-precision stream energies and forces, call timings, route labels and paired cohort needed to audit the throughput estimates and recompute the window and fallback checks.",
+  "review_document": "benchmarks/results/t1x-wb97mv-h100-20261203/README.md",
+  "files": [
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-01.json.xz",
+      "bytes": 481936,
+      "sha256": "7f631c598df4e1336e1e2c25379c0da3551fca2393bfb4ee6bc7bf0c3ee83a54",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-02.json.xz",
+      "bytes": 572536,
+      "sha256": "3d6fe1de8fbf8c2296eff8e3b6b3cb945c082503c7a6a31ea2826b292d09b996",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-03.json.xz",
+      "bytes": 599852,
+      "sha256": "63e7ceda3b266f4289212066b054fe58dccd4fe3c7e7179a6c5764803b899999",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-04.json.xz",
+      "bytes": 667496,
+      "sha256": "8cf8fa32f53702de863631abeefdc36f390f25ce9c211f0f439f7b321d2ffe87",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-01.json.xz",
+      "bytes": 482584,
+      "sha256": "5430fecb5334f8e8df994a6a47f531adabd99876ca78607c977ba5d50639d0c7",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-02.json.xz",
+      "bytes": 574816,
+      "sha256": "942e7c1e95862d3465479f6ade89c1cfda98c7b543d9b04693d58a9fd929f067",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-03.json.xz",
+      "bytes": 603504,
+      "sha256": "7b4562a17a83c00bf8bdbac75b7d089fe83cfcf14971f8171f775701c8db9ad8",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-04.json.xz",
+      "bytes": 670492,
+      "sha256": "6df1c38f79f9553c21048ec8fed2c186c54a6856cc9f82f6c42edb815d03ca9c",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-01.json.xz",
+      "bytes": 482124,
+      "sha256": "2e22fdb22b17bf1fba85d8f4f982bdd5d54a9414a6fd258bf72acfebd5ca6a2c",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-02.json.xz",
+      "bytes": 571764,
+      "sha256": "4cd772c8016afe0093635d25b7da5e682696f8f79ead85775626814c44f44e30",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-03.json.xz",
+      "bytes": 600496,
+      "sha256": "a226f1677a57ffd12c52570fadd3be68e4e69b0ba849edde864998eba3e3891f",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-04.json.xz",
+      "bytes": 667872,
+      "sha256": "ab21e123bc9e914acf5e04e3f2728f127a4e17291aa59e3f3286d6989b8f9a32",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l3/route_classify.json.xz",
+      "bytes": 494096,
+      "sha256": "efdeb9a33c25976d545ead58691ca0c66b109b14cee46449b2b74e3acc99ed1f",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "paired-route-evidence"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-01.json.xz",
+      "bytes": 482472,
+      "sha256": "5045d6dd8f5484f8d893f3272ecd54d211c58e81aa089ddf021dc2bb583d595e",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-02.json.xz",
+      "bytes": 573972,
+      "sha256": "c585d41ad582ccfaef9e16922ec9995e82badbe32406c62274add3d4c9c1cdf1",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-03.json.xz",
+      "bytes": 603740,
+      "sha256": "2ab77facda43bc6567e339ee6a43a2cf6b5108b492317cc23e8f197bf12e2799",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-04.json.xz",
+      "bytes": 671304,
+      "sha256": "56cd2bb76ec8e6a8290b58f10d5c67948bd2f5f1cffbefa5eda6b1e7b2b1d359",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "packed-stream-records"
+    },
+    {
+      "path": "benchmarks/results/t1x-wb97mv-h100-20261203/l5/route_classify.json.xz",
+      "bytes": 160240,
+      "sha256": "be533862f1c5e24359fc74ac6b657c9b9b04c3c37821c8ce835f6f1f36b2c509",
+      "family": "t1x-wb97mv-h100-20261203",
+      "classification": "required-compact-accepted-evidence",
+      "role": "paired-route-evidence"
+    }
+  ]
+}

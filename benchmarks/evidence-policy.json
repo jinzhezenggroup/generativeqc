@@ -2,6 +2,132 @@
   "benchmark_results_max_bytes": 108840966,
   "change_review_max_bytes": 2097152,
   "exceptions": {
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "7f631c598df4e1336e1e2c25379c0da3551fca2393bfb4ee6bc7bf0c3ee83a54",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "3d6fe1de8fbf8c2296eff8e3b6b3cb945c082503c7a6a31ea2826b292d09b996",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "63e7ceda3b266f4289212066b054fe58dccd4fe3c7e7179a6c5764803b899999",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "8cf8fa32f53702de863631abeefdc36f390f25ce9c211f0f439f7b321d2ffe87",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l3/records/startup-empty-streams-01.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "fa326274b805f057257034a5b344701a1099fdd4164894070ad8da63f090f44e",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "5430fecb5334f8e8df994a6a47f531adabd99876ca78607c977ba5d50639d0c7",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "942e7c1e95862d3465479f6ade89c1cfda98c7b543d9b04693d58a9fd929f067",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "7b4562a17a83c00bf8bdbac75b7d089fe83cfcf14971f8171f775701c8db9ad8",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/first-round-9d0b83c/l5/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "6df1c38f79f9553c21048ec8fed2c186c54a6856cc9f82f6c42edb815d03ca9c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "2e22fdb22b17bf1fba85d8f4f982bdd5d54a9414a6fd258bf72acfebd5ca6a2c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "4cd772c8016afe0093635d25b7da5e682696f8f79ead85775626814c44f44e30",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "a226f1677a57ffd12c52570fadd3be68e4e69b0ba849edde864998eba3e3891f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l3/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "ab21e123bc9e914acf5e04e3f2728f127a4e17291aa59e3f3286d6989b8f9a32",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l3/route_classify.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains per-configuration DF routes and replay endpoints used to verify and account for fallback.",
+      "sha256": "efdeb9a33c25976d545ead58691ca0c66b109b14cee46449b2b74e3acc99ed1f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "5045d6dd8f5484f8d893f3272ecd54d211c58e81aa089ddf021dc2bb583d595e",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "c585d41ad582ccfaef9e16922ec9995e82badbe32406c62274add3d4c9c1cdf1",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "2ab77facda43bc6567e339ee6a43a2cf6b5108b492317cc23e8f197bf12e2799",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l5/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "56cd2bb76ec8e6a8290b58f10d5c67948bd2f5f1cffbefa5eda6b1e7b2b1d359",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/l5/route_classify.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains per-configuration DF routes and replay endpoints used to verify and account for fallback.",
+      "sha256": "be533862f1c5e24359fc74ac6b657c9b9b04c3c37821c8ce835f6f1f36b2c509",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/summary.json": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains source-linked numerical, timing, QC, route and window results used to audit the reported comparison.",
+      "sha256": "51676b4ccb2ded490d9a94ed89c970ecdeeb3ae35e37db806cedafdc127e70a1",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97mv-h100-20261203/tools/manifest-v3.json.xz": {
+      "owner": "t1x-wb97mv-h100-20261203",
+      "reason": "Retains the fixed cohort and bin weights needed to reproduce the throughput estimates.",
+      "sha256": "4af284d32a0a4a4aa9ed240756a2eb1196b9a42f0b7751d70d7defc59f415f05",
+      "review_change": true
+    },
     "benchmarks/results/array-api-rhf-slurm-20261011/build/configure.log": {
       "owner": "array-api-rhf-slurm-20261011",
       "reason": "Small exact compiler/toolkit/profile qualification receipt for the frozen source-matched Release/sm_120 CUDA library. Retains initial/final configuration provenance, distinguishing the measured force-AOT-off build from an unverified prebuilt library; objects and full build logs remain ignored.",
