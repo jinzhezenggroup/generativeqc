@@ -89,8 +89,8 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
 
 **Work counts** (`analysis.json`, `molecules.<id>.work`).
 - GPU4PySCF used 99,584–168,704 grid points.
-- GenerativeQC completed 3N response directions with 6N induced Fock actions and zero GMRES/CPKS iterations. The
-  primitive-integral and grid-contraction counts are listed per molecule.
+- GenerativeQC completed 3N response directions with 6N induced Fock actions. The primitive-integral and
+  grid-contraction counts are listed per molecule.
 - Every GenerativeQC call reports:
   - compiler-AD derivatives;
   - device-resident execution;
@@ -98,7 +98,25 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
   - no host numerical fallback;
   - no displaced SCF evaluations;
   - no post-hoc symmetrization.
-- GenerativeQC's grid point count and the SCF iteration counts of either engine are not recorded.
+- Not recorded: GenerativeQC's grid point count, either engine's SCF iteration count, and GPU4PySCF's CPHF iteration
+  count.
+
+**Coupled-perturbed solve** (code at `bb066dfaf`).
+- GenerativeQC built the complete FP64 CPKS operator for every call. Its order is n_occ·n_vir = 896–1679 (6–22 MiB).
+  - Admission and allocation: `src/dft/cuda_ks_wb97mv_hessian.cu` L2061–2110.
+- It factorized the operator by Cholesky; the triangular solve seeds restarted GMRES on the same operator.
+  - Cholesky admission: L441–499. Factorization and solve: L501–551.
+  - Seeding and the GMRES call: `src/response/cuda_cpks.cu` L814–819 and L861.
+- In all 51 calls every seed already met the GMRES tolerance, so GMRES ran zero iterations. In effect this is a direct
+  solve.
+- A direction is accepted only if its true residual is within the tolerance. The residual is rebuilt from a physical
+  induced-Fock evaluation (`cuda_cpks.cu` L420–431, L901 and L937).
+  - The tolerance is max(1e-12, 1e-10·‖b‖).
+  - The recorded residuals, from the last direction of each call, are 1.8e-15–1.2e-14, at most 1.5e-4 of the tolerance.
+- GPU4PySCF solves CPHF iteratively with `conv_tol_cpscf` 1e-10.
+- The dense operator and its Cholesky seed have their own byte and work bounds, not the 96-AO grid limit; the seed
+  requires CPKS dimension − 1 < 288 × 3N. Under the explicit lease, all 16 molecules used them. Other sizes and leases
+  were not measured.
 
 **Cold calls and whole processes.**
 - First call of each process (946):
