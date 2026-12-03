@@ -416,10 +416,17 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const auto point_angular_limit =
       execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
                                                                                               : 1U;
-  const bool catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
+  const auto* catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
+  // The canonical WB97X RKS graph can use the existing spherical d-shell
+  // geometry, one-electron and split Direct SR/LR derivative providers.
+  const bool spherical_wb97x_rks =
+      dft::generated::is_wb97x_point(catalog_recipe) && execution_plan.spin_channels == 1 &&
+      representation == core::kSphericalBasis && !execution_plan.d4_correction &&
+      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile;
+  const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
   if ((execution_plan.automatic_program || catalog_recipe) &&
       (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       maximum_angular > (catalog_recipe ? 1U : point_angular_limit) ||
+       maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
