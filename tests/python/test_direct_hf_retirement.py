@@ -5,8 +5,13 @@ import json
 from pathlib import Path
 
 import pytest
+from generativeqc_compiler.integral.lowering.fock_accumulation import (
+    emit_direct_fock_accumulation_header,
+)
 from generativeqc_compiler.integral.weighted_eri_cuda import (
     emit_low_order_weighted_header,
+    emit_order4_weighted_header,
+    emit_order5_weighted_header,
 )
 
 from tools.check_direct_hf_retirement import (
@@ -85,65 +90,93 @@ def test_scientific_family_cannot_claim_independent_oracle_status() -> None:
     "name",
     [
         "direct_force_low_order.cuh",
+        "direct_force_low_order_sources.cuh",
         "direct_force_order2.cuh",
         "direct_force_order3.cuh",
-        "direct_native_psss.cuh",
+        "direct_force_order4_sources.cuh",
+        "direct_force_order5_sources.cuh",
+        "direct_force_quartet.cuh",
     ],
 )
-def test_low_order_force_adapters_remain_scientific(name: str) -> None:
-    """Generated geometry and roots do not yet retire native force composition."""
+def test_low_order_force_adapters_are_runtime_only(name: str) -> None:
+    """Retired low-order Direct-force adapters are thin runtime task wrappers."""
     retirement, ownership = _inputs()
+    assert not (ROOT / "src/scf/cuda/direct_native_psss.cuh").exists()
+    assert not (ROOT / "src/scf/cuda/direct_force_scatter.cuh").exists()
     path = f"src/scf/cuda/{name}"
     roles = {row["path"]: row["role"] for row in ownership["files"]}
-    assert roles[path] == "scientific"
-    owners = [
-        family["id"] for family in retirement["families"] if path in family["files"]
-    ]
-    assert owners == ["native-low-order-force"]
+    assert roles[path] == "runtime"
+    assert all(
+        family["id"] != "native-low-order-force" for family in retirement["families"]
+    )
+    assert all(path not in family["files"] for family in retirement["families"])
 
 
 @pytest.mark.parametrize(
     "name",
     [
         "direct_force_low_order.cuh",
+        "direct_force_low_order_sources.cuh",
         "direct_force_order2.cuh",
         "direct_force_order3.cuh",
-        "direct_native_psss.cuh",
     ],
 )
-def test_low_order_cached_geometry_is_compiler_owned(name: str) -> None:
-    """Keep cached Gaussian geometry out of the remaining native adapters."""
+def test_low_order_cached_geometry_and_contraction_are_compiler_owned(
+    name: str,
+) -> None:
+    """Keep cached Gaussian geometry and primitive-pair contraction compiler-owned."""
     source = (ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
-    assert "generated_weighted_eri::make_direct_cached_geometry" in source
+    assert "generated_weighted_eri::contract_weighted_primitive_pairs" in source
     assert "geometry.rho = p * q / (p + q)" not in source
     assert "2.0 * pow(kPi, 2.5)" not in source
     assert "geometry.decay[0][axis] =" not in source
 
 
-def test_direct_cached_geometry_is_generated_from_shared_ir() -> None:
-    """Keep Direct cached-pair Gaussian geometry compiler-owned."""
-    source = emit_low_order_weighted_header(inline_single_use=True)
-    assert "make_direct_cached_geometry" in source
-    assert "first_pair.reduced_exponent" in source
-    assert "second_pair.reduced_exponent" in source
-    assert "first_pair.weighted_coefficient" in source
-    assert "second_pair.weighted_coefficient" in source
-    assert "return boys_argument;" in source
+def test_direct_cached_geometry_and_source_roots_are_generated_from_shared_ir() -> None:
+    """Keep Direct cached-pair geometry, primitive contraction, and root tables compiler-owned."""
+    low_order = emit_low_order_weighted_header(inline_single_use=True)
+    assert "make_direct_cached_geometry" in low_order
+    assert "canonical_component_index" in low_order
+    assert "contract_weighted_primitive_pairs" in low_order
+    assert "struct LowOrderSourceRoots" in low_order
+    assert "first_pair.reduced_exponent" in low_order
+    assert "second_pair.reduced_exponent" in low_order
+    assert "first_pair.weighted_coefficient" in low_order
+    assert "second_pair.weighted_coefficient" in low_order
+    assert "return boys_argument;" in low_order
+    for name in (
+        "ssss",
+        "psss",
+        "psps",
+        "ppss",
+        "dsss",
+        "ppps",
+        "dsps",
+        "dpss",
+        "fsss",
+    ):
+        assert f"IndependentGradient {name}_force(" in low_order
+
+    order4 = emit_order4_weighted_header()
+    assert "struct Order4SourceRoots" in order4
+    order5 = emit_order5_weighted_header()
+    assert "struct Order5SourceRoots" in order5
 
 
 @pytest.mark.parametrize(
     "name",
     [
         "direct_force_low_order.cuh",
+        "direct_force_low_order_sources.cuh",
         "direct_force_order2.cuh",
         "direct_force_order3.cuh",
         "direct_force_quartet.cuh",
     ],
 )
-def test_direct_force_unique_center_collection_has_one_shared_owner(name: str) -> None:
-    """Keep unique-center ordering in one shared Direct-force owner."""
+def test_direct_force_unique_center_collection_is_compiler_owned(name: str) -> None:
+    """Keep unique-center collection in the compiler-generated Fock/force scatter header."""
     source = (ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
-    assert '#include "scf/cuda/direct_force_scatter.cuh"' in source
+    assert '#include "scf/cuda/direct_force_scatter.cuh"' not in source
     assert "direct_force_unique_center_atoms" in source
     assert "duplicate_center" not in source
 
@@ -152,38 +185,52 @@ def test_direct_force_unique_center_collection_has_one_shared_owner(name: str) -
     "name",
     [
         "direct_force_low_order.cuh",
+        "direct_force_low_order_sources.cuh",
         "direct_force_order2.cuh",
         "direct_force_order3.cuh",
     ],
 )
-def test_low_order_force_recovery_and_scatter_have_one_shared_owner(name: str) -> None:
-    """Keep translational recovery and atom scatter out of low-order adapters."""
+def test_low_order_force_recovery_and_scatter_are_compiler_owned(name: str) -> None:
+    """Keep translational recovery and atom scatter in compiler-generated code."""
     source = (ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
     assert "scatter_direct_force_independent_gradient" in source
     assert "double derivative_sum[3]{};" not in source
     assert "fourth_derivative" not in source
 
-    shared = (ROOT / "src/scf/cuda/direct_force_scatter.cuh").read_text(
-        encoding="utf-8"
+    generated = emit_direct_fock_accumulation_header()
+    assert "direct_force_unique_center_atoms(" in generated
+    assert "scatter_direct_force_independent_gradient(" in generated
+    assert "recover_direct_force_cartesian_gradient(" in generated
+    assert "accumulate_direct_force_unique_center_gradient(" in generated
+    assert "scatter_direct_force_unique_center_step(" in generated
+    assert "scatter_direct_force_recovered_center(" in generated
+    assert "fourth_derivative -= value" in generated
+    assert (
+        "atomicAdd(forces + final_coordinate + axis, derivative_sum[axis])" in generated
     )
-    assert "fourth_derivative -= value" in shared
-    assert "atomicAdd(forces + final_coordinate + axis, derivative_sum[axis])" in shared
 
 
 def test_generated_low_order_force_roots_remain_in_use() -> None:
-    """Preserve generated force roots while tracking their native inputs honestly."""
+    """Preserve generated force roots across all low-order runtime adapters."""
     assert not (ROOT / "src/scf/cuda/direct_native_pair_order2_gradient.cuh").exists()
     low_order = (ROOT / "src/scf/cuda/direct_force_low_order.cuh").read_text(
         encoding="utf-8"
     )
-    assert "generated_weighted_eri::ssss_force" in low_order
-    psss = (ROOT / "src/scf/cuda/direct_native_psss.cuh").read_text(encoding="utf-8")
-    assert "generated_weighted_eri::psss_force" in psss
+    assert "generated_weighted_eri::LowOrderSourceRoots<kSsssShellClass>" in low_order
+    assert "generated_weighted_eri::LowOrderSourceRoots<kPsssShellClass>" in low_order
 
     order2 = (ROOT / "src/scf/cuda/direct_force_order2.cuh").read_text(encoding="utf-8")
-    for name in ("psps", "ppss", "dsss"):
-        assert f"generated_weighted_eri::{name}_force" in order2
+    assert "generated_weighted_eri::LowOrderSourceRoots<TargetShellClass>" in order2
 
     order3 = (ROOT / "src/scf/cuda/direct_force_order3.cuh").read_text(encoding="utf-8")
-    for name in ("ppps", "dsps", "dpss", "fsss"):
-        assert f"generated_weighted_eri::{name}_force" in order3
+    assert "generated_weighted_eri::LowOrderSourceRoots<TargetShellClass>" in order3
+
+    order4 = (ROOT / "src/scf/cuda/direct_force_order4_sources.cuh").read_text(
+        encoding="utf-8"
+    )
+    assert "using generated_weighted_eri::Order4SourceRoots;" in order4
+
+    order5 = (ROOT / "src/scf/cuda/direct_force_order5_sources.cuh").read_text(
+        encoding="utf-8"
+    )
+    assert "using generated_weighted_eri::Order5SourceRoots;" in order5

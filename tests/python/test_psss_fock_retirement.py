@@ -20,15 +20,16 @@ def test_fixed_topology_psss_is_not_excluded_from_generated_fock() -> None:
 
 def test_psss_fock_has_no_dedicated_handwritten_scientific_body() -> None:
     assert not (ROOT / "src/scf/cuda/direct_fock_psss.cuh").exists()
+    assert not (ROOT / "src/scf/cuda/direct_native_psss.cuh").exists()
     angular = _source("src/scf/cuda/direct_angular_fock.cu")
     bounded = _source("src/scf/cuda/direct_bounded_fallback.cu")
-    native_psss = _source("src/scf/cuda/direct_native_psss.cuh")
+    low_order = _source("src/scf/cuda/direct_force_low_order.cuh")
     assert "build_fock_direct_psss_persistent_kernel" not in angular
     assert "contract_fock_direct_psss_task" not in angular
     assert "contract_fock_direct_psss_task" not in bounded
-    assert "contracted_eri_cartesian_source_psss(" not in native_psss
-    assert "PsssIntegralVector" not in native_psss
-    assert "generated_weighted_eri::psss_force" in native_psss
+    assert "contracted_eri_cartesian_source_psss(" not in low_order
+    assert "PsssIntegralVector" not in low_order
+    assert "generated_weighted_eri::LowOrderSourceRoots<kPsssShellClass>" in low_order
 
 
 def test_bounded_fock_keeps_generic_order_one_fallback() -> None:

@@ -355,6 +355,209 @@ def emit_psss_weighted_header(*, inline_single_use: typing.Any = False) -> str:
     )
 
 
+def _shell_class_id(angular: tuple[int, int, int, int]) -> int:
+    """Return the canonical triangular pair-of-pairs shell class identifier."""
+    a, b, c, d = angular
+    bra = a * (a + 1) // 2 + b
+    ket = c * (c + 1) // 2 + d
+    return bra * (bra + 1) // 2 + ket
+
+
+def _emit_source_roots_struct(
+    struct_name: str,
+    classes: tuple[tuple[int, int, int, int], ...],
+    *,
+    include_separable: bool = False,
+) -> str:
+    """Emit compiler-owned shell-class-to-root bindings from authoritative specs."""
+    entries = []
+    for angular in classes:
+        class_id = _shell_class_id(angular)
+        name = "".join("spdf"[value] for value in angular)
+        shape = tuple((value + 1) * (value + 2) // 2 for value in angular)
+        bra = prod(shape[:2])
+        ket = prod(shape[2:])
+        entries.append((class_id, sum(angular), name, prod(shape), bra, ket))
+
+    valid_predicate = " || ".join(f"ShellClass == {cid}U" for cid, *_ in entries)
+    order_expr = " : ".join(
+        f"ShellClass == {cid}U ? {order}U" for cid, order, *_ in entries[:-1]
+    )
+    order_expr = (
+        f"{entries[0][1]}U"
+        if len({e[1] for e in entries}) == 1
+        else f"{order_expr} : {entries[-1][1]}U"
+    )
+    count_expr = " : ".join(
+        f"ShellClass == {cid}U ? {count}U" for cid, _, _, count, _, _ in entries[:-1]
+    )
+    count_expr = f"{count_expr} : {entries[-1][3]}U"
+
+    def _dispatch(
+        method: str,
+        suffix: str,
+        *,
+        subset: list[tuple[typing.Any, ...]] | None = None,
+        args: str = "geometry, weights",
+    ) -> str:
+        items = entries if subset is None else subset
+        branches = []
+        for idx, (cid, order, name, *_rest) in enumerate(items):
+            target = (
+                f"{name}_force"
+                if (method == "relative" and order == 0)
+                else f"{name}_force{suffix}"
+            )
+            prefix = "if constexpr" if idx == 0 else "else if constexpr"
+            if idx + 1 == len(items):
+                branches.append(f"    else\n      return {target}({args});")
+            else:
+                branches.append(
+                    f"    {prefix} (ShellClass == {cid}U)\n      return {target}({args});"
+                )
+        return "\n".join(branches)
+
+    separable_block = ""
+    pair_fields = ""
+    if include_separable:
+        bra_expr = " : ".join(
+            f"ShellClass == {cid}U ? {bra}U" for cid, _, _, _, bra, _ in entries[:-1]
+        )
+        bra_expr = f"{bra_expr} : {entries[-1][4]}U"
+        pair_fields = (
+            f"  static constexpr unsigned bra_pair_components = {bra_expr};\n"
+            "  static constexpr unsigned ket_pair_components = component_count / bra_pair_components;\n"
+        )
+        separable_entries = [e for e in entries if min(e[4], e[5]) > 1]
+        excluded = [e[0] for e in entries if min(e[4], e[5]) <= 1]
+        requires_clause = (
+            "\n    requires("
+            + " && ".join(f"ShellClass != {cid}U" for cid in excluded)
+            + ")"
+            if excluded
+            else ""
+        )
+        separable_block = f"""
+  __device__ static __forceinline__ IndependentGradient evaluate_separable(
+      const Geometry& geometry, const double* bra, const double* ket){requires_clause} {{
+{_dispatch("separable", "_separable", subset=separable_entries, args="geometry, bra, ket")}
+  }}
+"""
+
+    return f"""/** Compiler-owned shell-class binding to generated weighted ERI force roots. */
+template <unsigned ShellClass>
+struct {struct_name} {{
+  static_assert({valid_predicate});
+  static constexpr unsigned angular_order = {order_expr};
+  static constexpr unsigned component_count = {count_expr};
+{pair_fields}{separable_block}
+  __device__ static __forceinline__ IndependentGradient evaluate(
+      const Geometry& geometry, const double* weights) {{
+{_dispatch("strict", "")}
+  }}
+
+  __device__ static __forceinline__ IndependentGradientF32 evaluate_mixed(
+      const Geometry& geometry, const double* weights) {{
+{_dispatch("mixed", "_fp32")}
+  }}
+
+  __device__ static __forceinline__ IndependentGradient evaluate_relative(
+      const Geometry& geometry, const double* weights) {{
+{_dispatch("relative", "_relative")}
+  }}
+}};
+"""
+
+
+def emit_direct_force_weighted_adapters() -> str:
+    """Emit compiler-owned component indexing and primitive-pair contraction loops."""
+    low_order_classes = (
+        (0, 0, 0, 0),
+        (1, 0, 0, 0),
+        (1, 0, 1, 0),
+        (1, 1, 0, 0),
+        (1, 1, 1, 0),
+        (2, 0, 0, 0),
+        (2, 0, 1, 0),
+        (2, 1, 0, 0),
+        (3, 0, 0, 0),
+    )
+    return (
+        "\nnamespace generativeqc::scf::generated_weighted_eri {\n"
+        r"""/** Map four raw AO indices into the canonical Cartesian component index. */
+template <class ComponentBegin, class ComponentCount, class RawAo>
+__device__ __forceinline__ bool canonical_component_index(
+    const unsigned (&canonical_raw_slot)[4],
+    const ComponentBegin (&component_begin)[4],
+    const ComponentCount (&component_count)[4],
+    const RawAo (&raw_ao)[4],
+    unsigned max_components,
+    unsigned& output) {
+  unsigned flat = 0U;
+#pragma unroll
+  for (unsigned center = 0; center < 4U; ++center) {
+    const auto canonical_ao = raw_ao[canonical_raw_slot[center]];
+    if (canonical_ao < component_begin[center]) return false;
+    const auto component = static_cast<unsigned>(canonical_ao - component_begin[center]);
+    if (component >= component_count[center]) return false;
+    flat = flat * component_count[center] + component;
+  }
+  if (flat >= max_components) return false;
+  output = flat;
+  return true;
+}
+
+/** Contract cached primitive pairs through generated geometry and weighted force roots.
+ *
+ * Boys/range radial-moment numerical policy and resident-bra storage loading are
+ * supplied by the caller so numerical policy and runtime leases stay decoupled
+ * from the generated primitive-pair loop.
+ */
+template <class LocalGradient, unsigned SourceCount, class FirstLoader,
+          class SecondLoader, class Position, class RadialMoments,
+          class RootEvaluator>
+__device__ __forceinline__ void contract_weighted_primitive_pairs(
+    long long first_begin, long long first_end,
+    long long second_begin, long long second_end,
+    bool reverse_first, bool reverse_second,
+    const Position (&position)[4],
+    const bool (&source_active)[SourceCount],
+    FirstLoader&& load_first, SecondLoader&& load_second,
+    RadialMoments&& evaluate_moments, RootEvaluator&& evaluate_root,
+    LocalGradient (&result)[SourceCount]) {
+  for (long long first_primitive = first_begin; first_primitive < first_end;
+       ++first_primitive) {
+    const auto first_data = load_first(first_primitive);
+    for (long long second_primitive = second_begin; second_primitive < second_end;
+         ++second_primitive) {
+      const auto second_data = load_second(second_primitive);
+      Geometry geometry;
+      const double boys_argument = make_direct_cached_geometry(
+          first_data, second_data, reverse_first, reverse_second,
+          position[0], position[1], position[2], position[3], geometry);
+      evaluate_moments(boys_argument, geometry);
+#pragma unroll
+      for (unsigned source = 0; source < SourceCount; ++source) {
+        if (!source_active[source]) continue;
+        const auto primitive = evaluate_root(source, geometry);
+#pragma unroll
+        for (unsigned center = 0; center < 3U; ++center) {
+#pragma unroll
+          for (unsigned axis = 0; axis < 3U; ++axis) {
+            result[source].center[center][axis] += primitive.center[center][axis];
+          }
+        }
+      }
+    }
+  }
+}
+
+"""
+        + _emit_source_roots_struct("LowOrderSourceRoots", low_order_classes)
+        + "}  // namespace generativeqc::scf::generated_weighted_eri\n"
+    )
+
+
 def emit_low_order_weighted_header(*, inline_single_use: typing.Any = False) -> str:
     """Generate native low-order helpers with force-only Direct-HF specializations."""
     ssss = build_weighted_eri_kernel(build_weighted_eri_ir((0, 0, 0, 0)))
@@ -477,7 +680,9 @@ def emit_low_order_weighted_header(*, inline_single_use: typing.Any = False) -> 
         + order3_force
         + mixed_force
         + relative_force
-        + marker
+        + "}  // namespace generativeqc::scf::generated_weighted_eri\n"
+        + emit_direct_force_weighted_adapters()
+        + "#endif\n"
     )
 
 
@@ -496,8 +701,14 @@ def emit_order4_weighted_header() -> str:
         (2, 1, 1, 0),
         (2, 2, 0, 0),
     )
-    return _emit_weighted_force_classes(classes) + _emit_pair_separable_force_classes(
-        classes
+    return (
+        _emit_weighted_force_classes(classes)
+        + _emit_pair_separable_force_classes(classes)
+        + "\nnamespace generativeqc::scf::generated_weighted_eri {\n"
+        + _emit_source_roots_struct(
+            "Order4SourceRoots", classes, include_separable=True
+        )
+        + "}  // namespace generativeqc::scf::generated_weighted_eri\n"
     )
 
 
@@ -512,8 +723,14 @@ def emit_order5_weighted_header() -> str:
     the arbitrary-weight helpers and their differentiation choice remain intact.
     """
     classes = ((2, 1, 1, 1), (2, 1, 2, 0), (2, 2, 1, 0))
-    return _emit_weighted_force_classes(classes) + _emit_pair_separable_force_classes(
-        classes
+    return (
+        _emit_weighted_force_classes(classes)
+        + _emit_pair_separable_force_classes(classes)
+        + "\nnamespace generativeqc::scf::generated_weighted_eri {\n"
+        + _emit_source_roots_struct(
+            "Order5SourceRoots", classes, include_separable=True
+        )
+        + "}  // namespace generativeqc::scf::generated_weighted_eri\n"
     )
 
 

@@ -203,7 +203,6 @@ def _direct_cuda_source() -> typing.Any:
             "cuda/direct_queue_scan.cu",
             "cuda/direct_queue_diagnostics.cu",
             "cuda/direct_gradient_types.cuh",
-            "cuda/direct_native_psss.cuh",
             "cuda/eri_tensor_index.cuh",
             "cuda/direct_eri_symmetry.cuh",
             "cuda/direct_fock_accumulation.cuh",

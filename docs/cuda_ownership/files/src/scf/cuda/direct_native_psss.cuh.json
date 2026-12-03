@@ -1,7 +1,0 @@
-{
-  "path": "src/scf/cuda/direct_native_psss.cuh",
-  "role": "scientific",
-  "subsystem": "direct_integrals",
-  "reason": "PSSS primitive adapter consumes compiler-normalized external component weights, compiler-generated cached-pair Gaussian geometry and generated_weighted_eri::psss_force. Resident-bra traversal is runtime; retained primitive traversal and shared Boys numerical policy remain the scientific boundary.",
-  "regions": []
-}

@@ -391,6 +391,153 @@ __device__ __forceinline__ bool direct_coulomb_density_active(
 """
 
 
+def emit_direct_force_scatter() -> str:
+    """Emit compiler-owned Direct-force center recovery and atom scatter helpers.
+
+    Weighted IntegralIR and Cartesian-source force roots emit independent
+    derivatives for centers 0/1/2 (or raw four-center gradients). Translation
+    invariance supplies the final unique center so every quartet contribution
+    remains exactly translation-balanced.
+    """
+
+    return """/** Preserve first-occurrence atom order while collapsing repeated shell centers. */
+__device__ __forceinline__ unsigned direct_force_unique_center_atoms(
+    const std::int32_t* center_atoms, std::int32_t* unique_center_atoms) {
+  unsigned unique_center_count = 0;
+  for (unsigned center = 0; center < 4; ++center) {
+    bool duplicate_center = false;
+    for (unsigned previous = 0; previous < unique_center_count; ++previous) {
+      duplicate_center = duplicate_center || center_atoms[center] == unique_center_atoms[previous];
+    }
+    if (!duplicate_center) {
+      unique_center_atoms[unique_center_count++] = center_atoms[center];
+    }
+  }
+  return unique_center_count;
+}
+
+/**
+ * Recover the omitted fourth shell-center derivative and accumulate atom forces.
+ *
+ * Generated low-order force roots carry independent centers 0/1/2. Translation
+ * invariance supplies center 3. Repeated shell centers are accumulated into one
+ * atom contribution, and the final unique atom is recovered from the negative
+ * sum so the quartet contribution remains exactly translation-balanced.
+ */
+template <class Gradient>
+__device__ __forceinline__ void scatter_direct_force_independent_gradient(
+    const std::int32_t* center_atoms, const std::int32_t* unique_center_atoms,
+    unsigned unique_center_count, const Gradient& gradient, double* forces) {
+  if (unique_center_count <= 1U) return;
+
+  double derivative_sum[3]{};
+  for (unsigned atom = 0; atom + 1 < unique_center_count; ++atom) {
+    const std::int64_t coordinate = static_cast<std::int64_t>(unique_center_atoms[atom]) * 3;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+      double derivative = 0.0;
+      double fourth_derivative = 0.0;
+      for (unsigned center = 0; center < 3; ++center) {
+        const double value = gradient.center[center][axis];
+        fourth_derivative -= value;
+        if (center_atoms[center] == unique_center_atoms[atom]) {
+          derivative += value;
+        }
+      }
+      if (center_atoms[3] == unique_center_atoms[atom]) {
+        derivative += fourth_derivative;
+      }
+      derivative_sum[axis] += derivative;
+      if (derivative != 0.0) {
+        atomicAdd(forces + coordinate + axis, -derivative);
+      }
+    }
+  }
+
+  const std::int64_t final_coordinate =
+      static_cast<std::int64_t>(unique_center_atoms[unique_center_count - 1]) * 3;
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    if (derivative_sum[axis] != 0.0) {
+      atomicAdd(forces + final_coordinate + axis, derivative_sum[axis]);
+    }
+  }
+}
+
+/** Map a three-center canonical gradient back to all four raw shell centers. */
+template <class CartesianGradient, class IndependentGradient>
+__device__ __forceinline__ CartesianGradient recover_direct_force_cartesian_gradient(
+    const unsigned (&canonical_raw_slot)[4], const IndependentGradient& gradient) {
+  CartesianGradient result{};
+#pragma unroll
+  for (unsigned axis = 0; axis < 3U; ++axis) {
+    double fourth = 0.0;
+#pragma unroll
+    for (unsigned canonical = 0; canonical < 3U; ++canonical) {
+      const double value = gradient.center[canonical][axis];
+      result.center[canonical_raw_slot[canonical]][axis] = value;
+      fourth -= value;
+    }
+    result.center[canonical_raw_slot[3]][axis] = fourth;
+  }
+  return result;
+}
+
+/** Fold a four-center shell gradient onto first-occurrence unique participating atoms. */
+template <class CartesianGradient>
+__device__ __forceinline__ void accumulate_direct_force_unique_center_gradient(
+    const std::int32_t* center_atoms, const std::int32_t* unique_center_atoms,
+    const CartesianGradient& explicit_gradient, double (&unique_gradient)[4][3]) {
+  for (unsigned shell_center = 0; shell_center < 4U; ++shell_center) {
+    unsigned atom = 0U;
+    while (unique_center_atoms[atom] != center_atoms[shell_center]) ++atom;
+    for (unsigned axis = 0; axis < 3U; ++axis) {
+      unique_gradient[atom][axis] += explicit_gradient.center[shell_center][axis];
+    }
+  }
+}
+
+/** Scatter one independent unique-center source contribution and accumulate translational sum. */
+template <unsigned SourceCount>
+__device__ __forceinline__ void scatter_direct_force_unique_center_step(
+    std::int32_t atom, const double (&contributions)[SourceCount][3], std::size_t source_stride,
+    double* forces, double (&recovered)[SourceCount][3]) {
+  const std::size_t coordinate = static_cast<std::size_t>(atom) * 3U;
+#pragma unroll
+  for (unsigned source = 0; source < SourceCount; ++source) {
+#pragma unroll
+    for (unsigned axis = 0; axis < 3U; ++axis) {
+      const double contribution = contributions[source][axis];
+      recovered[source][axis] += contribution;
+      if (contribution != 0.0) {
+        atomicAdd(forces + source * source_stride + coordinate + axis, -contribution);
+      }
+    }
+  }
+}
+
+/** Scatter the recovered final unique-center contribution from translational invariance. */
+template <unsigned SourceCount>
+__device__ __forceinline__ void scatter_direct_force_recovered_center(
+    const std::int32_t* unique_center_atoms, unsigned unique_center_count,
+    const double (&recovered)[SourceCount][3], std::size_t source_stride, double* forces) {
+  if (unique_center_count <= 1U) {
+    return;
+  }
+  const std::size_t final_coordinate =
+      static_cast<std::size_t>(unique_center_atoms[unique_center_count - 1U]) * 3U;
+#pragma unroll
+  for (unsigned source = 0; source < SourceCount; ++source) {
+#pragma unroll
+    for (unsigned axis = 0; axis < 3U; ++axis) {
+      if (recovered[source][axis] != 0.0) {
+        atomicAdd(forces + source * source_stride + final_coordinate + axis,
+                  recovered[source][axis]);
+      }
+    }
+  }
+}
+"""
+
+
 def emit_direct_fock_accumulation_header() -> str:
     """Emit the native fallback adapter from the same compiler-owned equations."""
 
@@ -430,6 +577,7 @@ def emit_direct_fock_accumulation_header() -> str:
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 
 #include "scf/cuda/direct_eri_symmetry.cuh"
 #include "scf/cuda/matrix_index.cuh"
@@ -445,5 +593,6 @@ namespace generativeqc::scf::cuda_execution {{
 {emit_direct_force_component_weight()}
 {emit_direct_force_pair_weight()}
 {emit_direct_bilinear_density_coefficient()}
+{emit_direct_force_scatter()}
 }}  // namespace generativeqc::scf::cuda_execution
 """
