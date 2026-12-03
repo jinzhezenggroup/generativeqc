@@ -372,6 +372,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/integrals/s_integrals.cpp
       src/integrals/generated_df_cpu.cpp
       src/integrals/ecp.cpp
+      src/integrals/ecp_f12_catalog.cpp
       src/integrals/ecp_direction.cpp
       src/integrals/ecp_curvature.cpp
       src/integrals/stationary_component_contract.cpp
@@ -389,6 +390,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/scf/density_factor.cpp
       src/scf/df_response_weights.cpp
       src/scf/fock_build.cpp
+      src/scf/orbital_stability.cpp
       src/scf/fock_provider.cpp
       src/scf/fock_execution.cpp
       src/scf/stationary_integral_gradient.cpp

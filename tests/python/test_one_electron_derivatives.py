@@ -302,7 +302,8 @@ def test_emitted_cuda_attraction_gradient_large_common_origin_and_linkage(
     header = emit_one_electron_derivatives_cuda(maximum_angular_momentum=1).replace(
         "#include <cuda_runtime.h>", ""
     )
-    assert "static __device__ constexpr unsigned kComponentPowers" in header
+    assert "static __device__ __constant__" in header
+    assert "unsigned kComponentPowers" in header
     assert "static __device__ __forceinline__ void eval_v_grad_x_pair(" in header
 
     host_header = (
