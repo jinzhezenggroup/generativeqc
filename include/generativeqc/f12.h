@@ -114,6 +114,28 @@ generativeqc_f12_focal_combine_v1(size_t component_count, size_t coord_count, co
                                   const double* component_energies, const double* component_forces,
                                   double* total_energy, double* total_force);
 
+/** @native-contract generativeqc_df_mp2_f12_forces_v1
+ * @behavior Execute a complete native closed-shell DF-MP2-F12/3C(FIX) energy and
+ * analytic Cartesian nuclear force calculation (#3199/#3200), optionally writing
+ * per-component force buffers (HF, CABS singles, ordinary MP2, F12 correction)
+ * and total forces (-dE/dR, Hartree/Bohr).
+ * @inputs Validated context, current-ABI descriptor with matching OBS, CABS, and DF
+ * auxiliary systems, current-ABI energy/diagnostic output struct, non-NULL total_forces
+ * buffer of length force_count == 3 * natoms, and optional component force buffers.
+ * @outputs Atomically writes energies, diagnostics, total_forces, and any non-NULL
+ * per-component force arrays.
+ * @errors INVALID_ARGUMENT for NULL/inconsistent inputs or wrong force_count;
+ * ABI_MISMATCH for incompatible headers; NOT_IMPLEMENTED for unsupported backend.
+ * @lifetime Borrows all inputs and caller-owned output buffers for the synchronous call.
+ * @execution Synchronous and serialized by the supplied context lock. Zero Python execution.
+ * @units Energies are Hartree, forces are Hartree/Bohr, slater_beta is bohr^-1.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_df_mp2_f12_forces_v1(
+    generativeqc_context* context, const generativeqc_df_mp2_f12_descriptor_v1* descriptor,
+    size_t force_count, generativeqc_df_mp2_f12_result_v1* output, double* total_forces,
+    double* hf_forces, double* cabs_singles_forces, double* mp2_ordinary_forces,
+    double* f12_correction_forces);
+
 #ifdef __cplusplus
 }
 #endif
