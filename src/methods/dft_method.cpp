@@ -2891,15 +2891,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
 #endif
   }
 
-  const dft::CudaStationaryBinding* admitted_cuda_stationary_binding(
-      bool qualify_through_d = false) const noexcept {
+  const dft::CudaStationaryBinding* cuda_stationary_shape_binding() const noexcept {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
-    if (ks_is_wb97x_rks(execution_plan_) &&
-        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
-        (!fock_.density_fitting_response_valid() || !range_correction_ ||
-         (execution_plan_.density_fitted_range_exchange &&
-          !range_correction_->density_fitting_response_valid())))
-      return {};
     const bool all_electron = system_.ecp_terms.empty() &&
                               std::none_of(system_.atoms.begin(), system_.atoms.end(),
                                            [](const auto& atom) { return atom.ecp_core != 0; });
@@ -2909,6 +2902,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
     return native_cuda_stationary_binding(execution_plan_, options_, grid_.spec(), all_electron,
                                           maximum_angular, basis_.nao, basis_.natom, false,
                                           system_.basis_representation);
+  }
+
+  const dft::CudaStationaryBinding* admitted_cuda_stationary_binding() const noexcept {
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
+    if (ks_is_wb97x_rks(execution_plan_) &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+        (!fock_.density_fitting_response_valid() || !range_correction_ ||
+         (execution_plan_.density_fitted_range_exchange &&
+          !range_correction_->density_fitting_response_valid())))
+      return {};
+    return cuda_stationary_shape_binding();
   }
 
   /** Both capacity planning and execution consume the same budget/model gate.
@@ -3500,11 +3504,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (!range_correction_)
         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           "WB97X fitted LR preparation did not construct a correction");
+      const bool stationary_lr_refused = !range_correction_->density_fitting_response_valid() &&
+                                         cuda_stationary_shape_binding();
       // A precision replay can create a fresh owner with an already pinned route.
       const auto action = wb97x_lr_response_action(
           initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
-          fock_.density_fitting_response_valid(),
-          range_correction_->density_fitting_response_valid());
+          fock_.density_fitting_response_valid(), !stationary_lr_refused);
       if (action == Wb97xLrResponseAction::RequireFreshPreparation)
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "WB97X fitted LR response refused on replay; prepare the new geometry");
