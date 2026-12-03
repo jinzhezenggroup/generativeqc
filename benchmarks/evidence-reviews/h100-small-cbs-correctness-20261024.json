@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-small-cbs-correctness-20261024",
-  "owner": "H100 small CBS bounded correctness and admission evidence",
-  "reason": "Retains all255 actual originals,16 numerical returns,two provider refusals and14 NOT_RUN slots with independent reference/model gates and executable offline replay. Historical HOST source/test/cache packets are recoverable byte-for-byte from the verified already-merged Git snapshot; they are not active numerical inputs. The fixed32 matrix remains incomplete; caps and scientific gates are unchanged. Historical large raw payloads now have exact existing-Git recovery in benchmarks/results/h100-history-retention-20261031/snapshot.manifest.json; numerical summaries, original decisions and test inputs remain unchanged. No large payload from this family remains in the current checkout.",
-  "review_document": "benchmarks/results/h100-small-cbs-correctness-20261024/README.md",
-  "files": []
-}

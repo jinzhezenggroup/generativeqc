@@ -1,9 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "scf-convergence-probes-20261024",
-  "owner": "SCF/DFT convergence and complete-endpoint diagnosis",
-  "reason": "Retain all 76 source-bound cold/warm populations, independent force references, four native-image identities and three rejected solver patches. Includes both guarded Fast force failures and three fresh alternating confirmation rounds. Full transient logs stay in ignored task storage; no numerical gate or storage budget changes. Exact compressed archive is now read from existing local Git via the explicit authenticated snapshot; every original byte and gate remains.",
-  "review_document": "benchmarks/results/scf-convergence-probes-20261024/README.md",
-  "files": [],
-  "historical_snapshot": "benchmarks/results/scf-convergence-probes-20261024/historical-snapshot.json"
-}

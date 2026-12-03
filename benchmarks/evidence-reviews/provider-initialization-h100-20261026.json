@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "provider-initialization-h100-20261026",
-  "owner": "native provider initialization engineering / issue 2809",
-  "reason": "All seven task-owned historical initialization-only engineering files restore exactly from the pinned already-merged Git snapshot. The current checkout keeps the verified snapshot manifest and recovery procedure. No scientific oracle, molecular/solver array, failure or legacy refusal is dropped or relabelled; full SDK/science acceptance is unchanged.",
-  "review_document": "benchmarks/results/provider-initialization-h100-20261026/README.md",
-  "files": []
-}

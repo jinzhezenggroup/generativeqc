@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-integrated-baseline-20261030",
-  "owner": "H100 integrated baseline full-vector qualification",
-  "reason": "Retain all 396 complete E+F observations and both complete global policies, including unfavorable outcomes, with all 509 normalized campaign originals. Little-endian FP64 coordinates reconstruct every normalized original JSON before independent scientific replay. The selected policy has 19/30 exploratory single-process ratios above 1.05; this is not final three-pair majority acceptance or qualification of a later source. Lossless compression of two existing subthreshold Becke publications keeps the unchanged aggregate evidence budget. Historical large raw payloads now have exact existing-Git recovery in benchmarks/results/h100-history-retention-20261031/snapshot.manifest.json; numerical summaries, original decisions and test inputs remain unchanged. No large payload from this family remains in the current checkout.",
-  "review_document": "benchmarks/results/h100-integrated-baseline-20261030/README.md",
-  "files": []
-}

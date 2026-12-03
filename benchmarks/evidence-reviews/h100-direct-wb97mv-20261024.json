@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-direct-wb97mv-20261024",
-  "owner": "#2732 bounded Direct WB97M-V water48/96 H100 evidence",
-  "reason": "Exact historical terminal and HOST capsules now use authenticated existing-Git recovery. Default terminal replay checks the immutable580440-byte capsule and original SHA before decoding all98EF,72formal and10NOT_RUN outcomes; no scientific value,unfavorable timing,negative control or numeric gate changes. Current checkout retains outcomes,independent references and restoration manifests.",
-  "review_document": "benchmarks/results/h100-direct-wb97mv-20261024/README.md",
-  "files": []
-}
