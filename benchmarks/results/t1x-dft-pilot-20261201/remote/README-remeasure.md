@@ -268,7 +268,11 @@ writes `build-identity.txt`, and exits 4 on any mismatch. Fetch
 `origin master` again just before submitting and record the head. Do not
 rebuild. If a commit since `bb066df` targets the performance of this path
 (VV10, the SCF tile policy, RSH Direct or DF Fock builds, or the ωB97M-V
-AOT kernels), stop and report before submitting.
+AOT kernels), stop and report before submitting. The addendum lists the
+drift through `9ef9807aa`. The list comes from reading the source and was not
+measured. #3474 changes host admission on the ωB97M-V paths, so the
+start-up and device-memory behaviour of `bb066df` does not represent later
+revisions. That includes the GQC DF memory jump.
 
 ```sh
 ID="EXPECT_LIBRARY_SHA256=cfc4cf2d1459cc0a00b15001880bdbea67d842d4e0943b21fcc5cd57bb195480 EXPECT_NATIVE_SOURCE_IDENTITY=637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21"

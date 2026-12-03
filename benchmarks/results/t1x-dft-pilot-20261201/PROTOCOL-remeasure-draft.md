@@ -30,13 +30,31 @@ This build is pinned for the re-tune, freeze and both measure Jobs. It was
 not rebuilt when `origin/master` moved during the re-measurement. Commits
 after `bb066df` are not measured. The head was `8f681438e` when the L5
 re-tune Job was submitted (2026-12-02T19:13:40Z) and `[head]` when the
-measure Jobs were submitted. A source reading of `bb066df..4a988f0eb`
-found the #3420 runtime changes gated on Libxc range-point recipes, which
-exclude ωB97M-V. #3420 also turns the automatic Libxc CUDA catalog on by
-default in CUDA builds. The reading did not establish whether the #3483
-compiler changes or the stationary/automatic CUDA generator changes alter
-the generated ωB97M-V kernels. No measurement on a newer build checked any
-of this. The start-up figures in particular hold for `bb066df` only,
+measure Jobs were submitted. The source reading
+below covers the 28 commits in `bb066df..9ef9807aa` (fetched
+2026-12-03T04:42:18Z). No measurement on a newer build checks it.
+
+- None of them changes `src/dft/nonlocal_correlation`, `ks_tile_policy.hpp`
+  or `cuda_xc.cpp`.
+- `cuda_ks.cpp` and `cuda_fock_execution.cpp` do change.
+- #3474 extends the CUDA KS host-memory leases and admission accounting to
+  the ωB97M-V Direct and fitted DF paths, including the VV10 workspace and
+  the radial Fock host capacity. It does not describe a kernel or schedule
+  change.
+- #3464 (complete CUDA RI-J/K for ωB97X), #3452 and #3453 (ωB97X forces)
+  change files that the ωB97M-V path shares: `cuda_ks.cpp`,
+  `dft_method.cpp`, `dft_method_preparation.cpp` and `resources_ks.py`.
+- The #3420 runtime changes are gated on Libxc range-point recipes, which
+  exclude ωB97M-V. #3420 also turns the automatic Libxc CUDA catalog on by
+  default in CUDA builds.
+- The reading did not establish whether the compiler and generator commits
+  (#3483, #3493, #3496, #3497 and the stationary and automatic CUDA
+  generators) alter the generated ωB97M-V kernels.
+
+In the first run, the GQC DF device-memory jump affected 15 of 60 streams.
+It is not explained, and #3474 changes host admission on that path. The
+`bb066df` behaviour on this point therefore says nothing about later
+revisions. The start-up figures in particular hold for `bb066df` only,
 because a larger library can change load time. Each measure Job verifies
 the library SHA-256 and native source identity against the campaign config
 and build receipt before timing starts (`build-identity.txt`).
