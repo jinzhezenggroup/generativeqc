@@ -1,0 +1,252 @@
+[
+ {
+  "label": "build-base",
+  "start": "2026-12-03T08:23:02Z",
+  "end": "2026-12-03T08:27:08Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 1,
+    "text": "2026-12-03T08:23:02Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 2,
+    "text": "2026-12-03T08:27:08Z END build-base start=2026-12-03T08:23:02Z state=reclaimed node=qb-prod-gpu175 no-sentinel"
+   }
+  ],
+  "flags": [
+   "reclaimed"
+  ],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "build-base",
+  "start": "2026-12-03T08:29:15Z",
+  "end": "2026-12-03T08:29:17Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 5,
+    "text": "2026-12-03T08:29:15Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 6,
+    "text": "2026-12-03T08:29:17Z END build-base start=2026-12-03T08:29:15Z exit=1"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "build-base",
+  "start": "2026-12-03T08:32:01Z",
+  "end": "2026-12-03T09:16:09Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 7,
+    "text": "2026-12-03T08:32:01Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 14,
+    "text": "2026-12-03T09:16:09Z END build-base start=2026-12-03T08:32:01Z exit=2"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "build-fix",
+  "start": "2026-12-03T09:18:07Z",
+  "end": "2026-12-03T10:03:14Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 24,
+    "text": "2026-12-03T09:18:07Z START build-fix 488386278918088951b5259898b8c262e544d197"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 27,
+    "text": "2026-12-03T10:03:14Z END build-fix start=2026-12-03T09:18:07Z exit=0"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "trace-interposer-build",
+  "start": "2026-12-03T10:05:18Z",
+  "end": "2026-12-03T10:05:18Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 38,
+    "text": "2026-12-03T10:05:18Z START trace-interposer-build"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 39,
+    "text": "2026-12-03T10:05:18Z END trace-interposer-build exit=0"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "trace-interposer-build",
+  "start": "2026-12-03T10:06:44Z",
+  "end": "2026-12-03T10:06:44Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 44,
+    "text": "2026-12-03T10:06:44Z START trace-interposer-build"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 45,
+    "text": "2026-12-03T10:06:44Z END trace-interposer-build exit=0"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "HORM inventory, configure and ninja build (299 KB inventory JSON)",
+  "start": "2026-12-03T10:08:10Z",
+  "end": "2026-12-03T11:13:24Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "other-session-windows.txt",
+    "line": 8,
+    "text": "2026-12-03T10:08:10Z START horm-probe inventory+configure (CPU) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build"
+   },
+   {
+    "file": "other-session-windows.txt",
+    "line": 9,
+    "text": "2026-12-03T10:08:31Z END horm-probe inventory+configure"
+   },
+   {
+    "file": "other-session-windows.txt",
+    "line": 10,
+    "text": "2026-12-03T10:08:31Z START horm-probe build ninja -j18 (CPU only) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build"
+   },
+   {
+    "file": "other-session-windows.txt",
+    "line": 11,
+    "text": "2026-12-03T11:13:24Z END horm-probe build"
+   }
+  ],
+  "source_session": "generativeqc-code-3a",
+  "flags": [],
+  "split": "reported",
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "node": "qb-prod-gpu523"
+ },
+ {
+  "label": "build-fix",
+  "start": "2026-12-03T10:08:36Z",
+  "end": "2026-12-03T10:10:24Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 50,
+    "text": "2026-12-03T10:08:36Z START build-fix 373058464554b42dd288f1f28e204524439f4d88"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 53,
+    "text": "2026-12-03T10:10:24Z END build-fix start=2026-12-03T10:08:36Z exit=0"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "build",
+  "start": "2026-12-03T10:35:28Z",
+  "end": "2026-12-03T11:23:21Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "wb97x-20261203/windows.txt",
+    "line": 2,
+    "text": "2026-12-03T10:35:28Z\t2026-12-03T11:23:21Z\tqb-prod-gpu114\tbuild\t1"
+   }
+  ],
+  "flags": [],
+  "node": "qb-prod-gpu114",
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ },
+ {
+  "label": "build-base-test-only",
+  "start": "2026-12-03T10:41:10Z",
+  "end": "2026-12-03T10:42:37Z",
+  "kind": "build",
+  "source": [
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 106,
+    "text": "2026-12-03T10:41:10Z START build-base-test-only"
+   },
+   {
+    "file": "fix-memjump-20261203/windows.txt",
+    "line": 107,
+    "text": "2026-12-03T10:42:37Z END build-base-test-only exit=0"
+   }
+  ],
+  "flags": [],
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ],
+  "source_session": "dft-t1x"
+ }
+]

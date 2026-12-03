@@ -1,0 +1,27 @@
+[
+ {
+  "label": "HORM shared-disk extract (191 MB, 15,868 files)",
+  "start": "2026-12-03T10:03:03Z",
+  "end": "2026-12-03T10:04:52Z",
+  "kind": "shared_disk_io",
+  "source": [
+   {
+    "file": "other-session-windows.txt",
+    "line": 18,
+    "text": "2026-12-03T10:03:03Z START horm-probe staging: scp source.tar.gz 95 MB + tar extract on the shared disk (191 MB, 15,868 files) source_session=generativeqc-code-3a set=shared_disk_io"
+   },
+   {
+    "file": "other-session-windows.txt",
+    "line": 19,
+    "text": "2026-12-03T10:04:52Z END horm-probe staging"
+   }
+  ],
+  "source_session": "generativeqc-code-3a",
+  "flags": [],
+  "split": "reported",
+  "overlaps_jobs": [
+   "3",
+   "5"
+  ]
+ }
+]

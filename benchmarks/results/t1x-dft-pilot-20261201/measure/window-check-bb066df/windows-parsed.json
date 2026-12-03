@@ -1,1487 +1,1650 @@
 {
-  "job_receipts": {
-    "3": {
-      "started": {
-        "file": "runs/measure-wb97mv-l3-bb066df/started",
-        "line": 1,
-        "text": "2026-12-03T04:45:26Z"
-      },
-      "finished": {
-        "file": "runs/measure-wb97mv-l3-bb066df/finished",
-        "line": 1,
-        "text": "2026-12-03T13:25:42Z"
-      },
-      "exits": {
-        "build-identity.exit": 0,
-        "measure.exit": 0,
-        "startup-empty.exit": 0,
-        "startup-warm.exit": 0,
-        "threads-1.exit": 0,
-        "threads-8.exit": 0
-      }
-    },
-    "5": {
-      "started": {
-        "file": "runs/measure-wb97mv-l5-bb066df/started",
-        "line": 1,
-        "text": "2026-12-03T04:44:24Z"
-      },
-      "finished": {
-        "file": "runs/measure-wb97mv-l5-bb066df/finished",
-        "line": 1,
-        "text": "2026-12-03T14:08:00Z"
-      },
-      "exits": {
-        "build-identity.exit": 0,
-        "measure.exit": 0,
-        "startup-empty.exit": 0,
-        "startup-warm.exit": 0
-      }
-    }
+ "job_receipts": {
+  "3": {
+   "started": {
+    "file": "runs/measure-wb97mv-l3-bb066df/started",
+    "line": 1,
+    "text": "2026-12-03T04:45:26Z"
+   },
+   "finished": {
+    "file": "runs/measure-wb97mv-l3-bb066df/finished",
+    "line": 1,
+    "text": "2026-12-03T13:25:42Z"
+   },
+   "exits": {
+    "build-identity.exit": 0,
+    "measure.exit": 0,
+    "startup-empty.exit": 0,
+    "startup-warm.exit": 0,
+    "threads-1.exit": 0,
+    "threads-8.exit": 0
+   }
   },
-  "gpu_diag": [
+  "5": {
+   "started": {
+    "file": "runs/measure-wb97mv-l5-bb066df/started",
+    "line": 1,
+    "text": "2026-12-03T04:44:24Z"
+   },
+   "finished": {
+    "file": "runs/measure-wb97mv-l5-bb066df/finished",
+    "line": 1,
+    "text": "2026-12-03T14:08:00Z"
+   },
+   "exits": {
+    "build-identity.exit": 0,
+    "measure.exit": 0,
+    "startup-empty.exit": 0,
+    "startup-warm.exit": 0
+   }
+  }
+ },
+ "gpu_diag": [
+  {
+   "label": "#3503 diagnostic 1",
+   "start": "2026-12-03T05:08:41Z",
+   "end": "2026-12-03T05:09:25Z",
+   "kind": "gpu_diag",
+   "source": [
     {
-      "label": "#3503 diagnostic 1",
-      "start": "2026-12-03T05:08:41Z",
-      "end": "2026-12-03T05:09:25Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "codex-task-postmeasure.md",
-          "line": 36,
-          "text": "05:08:41\u201305:09:25"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "#3503 diagnostic 2",
-      "start": "2026-12-03T05:11:29Z",
-      "end": "2026-12-03T05:11:41Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "codex-task-postmeasure.md",
-          "line": 36,
-          "text": "05:11:29\u201305:11:41"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "#3503 diagnostic 3",
-      "start": "2026-12-03T05:15:46Z",
-      "end": "2026-12-03T05:16:02Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "codex-task-postmeasure.md",
-          "line": 36,
-          "text": "05:15:46\u201305:16:02"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-repro-df",
-      "start": "2026-12-03T09:17:13Z",
-      "end": "2026-12-03T09:17:31Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 16,
-          "text": "2026-12-03T09:17:13Z START base-repro-df"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 17,
-          "text": "2026-12-03T09:17:31Z END base-repro-df exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-repro-df-energy",
-      "start": "2026-12-03T09:17:31Z",
-      "end": "2026-12-03T09:17:41Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 18,
-          "text": "2026-12-03T09:17:31Z START base-repro-df-energy"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 19,
-          "text": "2026-12-03T09:17:41Z END base-repro-df-energy exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-repro-direct",
-      "start": "2026-12-03T09:17:41Z",
-      "end": "2026-12-03T09:18:05Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 20,
-          "text": "2026-12-03T09:17:41Z START base-repro-direct"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 21,
-          "text": "2026-12-03T09:18:05Z END base-repro-direct exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-cuobjdump",
-      "start": "2026-12-03T09:18:05Z",
-      "end": "2026-12-03T09:18:07Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 22,
-          "text": "2026-12-03T09:18:05Z START base-cuobjdump"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 23,
-          "text": "2026-12-03T09:18:07Z END base-cuobjdump exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-count-smoke",
-      "start": "2026-12-03T09:21:03Z",
-      "end": "2026-12-03T09:21:32Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 25,
-          "text": "2026-12-03T09:21:03Z START base-count-smoke"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 26,
-          "text": "2026-12-03T09:21:32Z END base-count-smoke exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-df",
-      "start": "2026-12-03T10:03:14Z",
-      "end": "2026-12-03T10:03:32Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 28,
-          "text": "2026-12-03T10:03:14Z START fix-repro-df"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 29,
-          "text": "2026-12-03T10:03:32Z END fix-repro-df exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-df-energy",
-      "start": "2026-12-03T10:03:32Z",
-      "end": "2026-12-03T10:03:42Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 30,
-          "text": "2026-12-03T10:03:32Z START fix-repro-df-energy"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 31,
-          "text": "2026-12-03T10:03:42Z END fix-repro-df-energy exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-direct",
-      "start": "2026-12-03T10:03:42Z",
-      "end": "2026-12-03T10:04:06Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 32,
-          "text": "2026-12-03T10:03:42Z START fix-repro-direct"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 33,
-          "text": "2026-12-03T10:04:06Z END fix-repro-direct exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-cuobjdump",
-      "start": "2026-12-03T10:04:07Z",
-      "end": "2026-12-03T10:04:08Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 34,
-          "text": "2026-12-03T10:04:07Z START fix-cuobjdump"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 35,
-          "text": "2026-12-03T10:04:08Z END fix-cuobjdump exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-1-base",
-      "start": "2026-12-03T10:04:08Z",
-      "end": "2026-12-03T10:04:39Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 36,
-          "text": "2026-12-03T10:04:08Z START timing-1-base"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 37,
-          "text": "2026-12-03T10:04:39Z END timing-1-base state=halted-for-explicit-lease-diagnosis"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "stack-trace-energy",
-      "start": "2026-12-03T10:05:18Z",
-      "end": "2026-12-03T10:05:24Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 40,
-          "text": "2026-12-03T10:05:18Z START stack-trace-energy"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 41,
-          "text": "2026-12-03T10:05:24Z END stack-trace-energy exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "stack-trace-force",
-      "start": "2026-12-03T10:05:24Z",
-      "end": "2026-12-03T10:05:27Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 42,
-          "text": "2026-12-03T10:05:24Z START stack-trace-force"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 43,
-          "text": "2026-12-03T10:05:27Z END stack-trace-force exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "stack-trace2-energy",
-      "start": "2026-12-03T10:06:44Z",
-      "end": "2026-12-03T10:06:54Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 46,
-          "text": "2026-12-03T10:06:44Z START stack-trace2-energy"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 47,
-          "text": "2026-12-03T10:06:54Z END stack-trace2-energy exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "stack-trace2-force",
-      "start": "2026-12-03T10:06:54Z",
-      "end": "2026-12-03T10:07:08Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 48,
-          "text": "2026-12-03T10:06:54Z START stack-trace2-force"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 49,
-          "text": "2026-12-03T10:07:08Z END stack-trace2-force exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "base-repeat-direct-frame9",
-      "start": "2026-12-03T10:09:27Z",
-      "end": "2026-12-03T10:09:51Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 51,
-          "text": "2026-12-03T10:09:27Z START base-repeat-direct-frame9"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 52,
-          "text": "2026-12-03T10:09:51Z END base-repeat-direct-frame9 exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-df",
-      "start": "2026-12-03T10:10:25Z",
-      "end": "2026-12-03T10:10:41Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 54,
-          "text": "2026-12-03T10:10:25Z START fix-repro-df"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 55,
-          "text": "2026-12-03T10:10:41Z END fix-repro-df exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-df-energy",
-      "start": "2026-12-03T10:10:41Z",
-      "end": "2026-12-03T10:10:51Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 56,
-          "text": "2026-12-03T10:10:41Z START fix-repro-df-energy"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 57,
-          "text": "2026-12-03T10:10:51Z END fix-repro-df-energy exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repro-direct",
-      "start": "2026-12-03T10:10:51Z",
-      "end": "2026-12-03T10:11:15Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 58,
-          "text": "2026-12-03T10:10:51Z START fix-repro-direct"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 59,
-          "text": "2026-12-03T10:11:15Z END fix-repro-direct exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-cuobjdump",
-      "start": "2026-12-03T10:11:15Z",
-      "end": "2026-12-03T10:11:17Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 60,
-          "text": "2026-12-03T10:11:15Z START fix-cuobjdump"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 61,
-          "text": "2026-12-03T10:11:17Z END fix-cuobjdump exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-repeat-direct-frame9",
-      "start": "2026-12-03T10:11:33Z",
-      "end": "2026-12-03T10:11:56Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 62,
-          "text": "2026-12-03T10:11:33Z START fix-repeat-direct-frame9"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 63,
-          "text": "2026-12-03T10:11:56Z END fix-repeat-direct-frame9 exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-1-base",
-      "start": "2026-12-03T10:11:56Z",
-      "end": "2026-12-03T10:15:48Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 64,
-          "text": "2026-12-03T10:11:56Z START timing-1-base"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 65,
-          "text": "2026-12-03T10:15:48Z END timing-1-base exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-1-fix",
-      "start": "2026-12-03T10:15:48Z",
-      "end": "2026-12-03T10:19:42Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 66,
-          "text": "2026-12-03T10:15:48Z START timing-1-fix"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 67,
-          "text": "2026-12-03T10:19:42Z END timing-1-fix exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-2-base",
-      "start": "2026-12-03T10:19:42Z",
-      "end": "2026-12-03T10:23:35Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 68,
-          "text": "2026-12-03T10:19:42Z START timing-2-base"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 69,
-          "text": "2026-12-03T10:23:35Z END timing-2-base exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-2-fix",
-      "start": "2026-12-03T10:23:35Z",
-      "end": "2026-12-03T10:27:29Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 70,
-          "text": "2026-12-03T10:23:35Z START timing-2-fix"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 71,
-          "text": "2026-12-03T10:27:29Z END timing-2-fix exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-3-base",
-      "start": "2026-12-03T10:27:29Z",
-      "end": "2026-12-03T10:31:21Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 72,
-          "text": "2026-12-03T10:27:29Z START timing-3-base"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 73,
-          "text": "2026-12-03T10:31:21Z END timing-3-base exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "timing-3-fix",
-      "start": "2026-12-03T10:31:21Z",
-      "end": "2026-12-03T10:35:14Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 74,
-          "text": "2026-12-03T10:31:21Z START timing-3-fix"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 75,
-          "text": "2026-12-03T10:35:14Z END timing-3-fix exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-native-and-python-tests",
-      "start": "2026-12-03T10:35:14Z",
-      "end": "2026-12-03T10:37:37Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 76,
-          "text": "2026-12-03T10:35:14Z START fix-native-and-python-tests"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 83,
-          "text": "2026-12-03T10:37:37Z END fix-native-and-python-tests start=2026-12-03T10:35:14Z exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-python-cuda",
-      "start": "2026-12-03T10:36:02Z",
-      "end": "2026-12-03T10:36:04Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 77,
-          "text": "2026-12-03T10:36:02Z START test-python-cuda"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 78,
-          "text": "2026-12-03T10:36:04Z END test-python-cuda exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-facts",
-      "start": "2026-12-03T10:36:06Z",
-      "end": "2026-12-03T10:36:06Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 79,
-          "text": "2026-12-03T10:36:06Z START test-native-facts"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 80,
-          "text": "2026-12-03T10:36:06Z END test-native-facts exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-ctest",
-      "start": "2026-12-03T10:37:33Z",
-      "end": "2026-12-03T10:37:33Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 81,
-          "text": "2026-12-03T10:37:33Z START test-ctest"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 82,
-          "text": "2026-12-03T10:37:33Z END test-ctest exit=127"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-ctest-retry",
-      "start": "2026-12-03T10:38:32Z",
-      "end": "2026-12-03T10:38:38Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 84,
-          "text": "2026-12-03T10:38:32Z START test-ctest-retry"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 85,
-          "text": "2026-12-03T10:38:38Z END test-ctest-retry exit=8"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-python-wb97x",
-      "start": "2026-12-03T10:38:38Z",
-      "end": "2026-12-03T10:38:42Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 86,
-          "text": "2026-12-03T10:38:38Z START test-python-wb97x"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 87,
-          "text": "2026-12-03T10:38:42Z END test-python-wb97x exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-base-density-provider",
-      "start": "2026-12-03T10:40:02Z",
-      "end": "2026-12-03T10:40:02Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 88,
-          "text": "2026-12-03T10:40:02Z START test-base-density-provider"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 89,
-          "text": "2026-12-03T10:40:02Z END test-base-density-provider exit=127"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-base-wb97x",
-      "start": "2026-12-03T10:40:02Z",
-      "end": "2026-12-03T10:40:06Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 90,
-          "text": "2026-12-03T10:40:02Z START test-base-wb97x"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 91,
-          "text": "2026-12-03T10:40:06Z END test-base-wb97x exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-df-range",
-      "start": "2026-12-03T10:40:24Z",
-      "end": "2026-12-03T10:40:24Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 94,
-          "text": "2026-12-03T10:40:24Z START test-native-df-range"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 95,
-          "text": "2026-12-03T10:40:24Z END test-native-df-range exit=127"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-wb-composition",
-      "start": "2026-12-03T10:40:24Z",
-      "end": "2026-12-03T10:40:24Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 96,
-          "text": "2026-12-03T10:40:24Z START test-native-wb-composition"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 97,
-          "text": "2026-12-03T10:40:24Z END test-native-wb-composition exit=127"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-hf-matrix",
-      "start": "2026-12-03T10:40:24Z",
-      "end": "2026-12-03T10:40:29Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 98,
-          "text": "2026-12-03T10:40:24Z START test-native-hf-matrix"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 99,
-          "text": "2026-12-03T10:40:29Z END test-native-hf-matrix exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-range-runtime",
-      "start": "2026-12-03T10:40:29Z",
-      "end": "2026-12-03T10:40:29Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 100,
-          "text": "2026-12-03T10:40:29Z START test-native-range-runtime"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 101,
-          "text": "2026-12-03T10:40:29Z END test-native-range-runtime exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-df-range-test-enabled",
-      "start": "2026-12-03T10:41:06Z",
-      "end": "2026-12-03T10:41:08Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 102,
-          "text": "2026-12-03T10:41:06Z START test-native-df-range-test-enabled"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 103,
-          "text": "2026-12-03T10:41:08Z END test-native-df-range-test-enabled exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-native-wb-test-enabled",
-      "start": "2026-12-03T10:41:08Z",
-      "end": "2026-12-03T10:41:10Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 104,
-          "text": "2026-12-03T10:41:08Z START test-native-wb-test-enabled"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 105,
-          "text": "2026-12-03T10:41:10Z END test-native-wb-test-enabled exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "test-base-density-provider-enabled",
-      "start": "2026-12-03T10:42:37Z",
-      "end": "2026-12-03T10:42:38Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 108,
-          "text": "2026-12-03T10:42:37Z START test-base-density-provider-enabled"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 109,
-          "text": "2026-12-03T10:42:38Z END test-base-density-provider-enabled exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "accept-df",
-      "start": "2026-12-03T11:33:54Z",
-      "end": "2026-12-03T11:34:04Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 3,
-          "text": "2026-12-03T11:33:54Z\t2026-12-03T11:34:04Z\tqb-prod-gpu114\taccept-df\t0"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "accept-range",
-      "start": "2026-12-03T11:34:43Z",
-      "end": "2026-12-03T11:34:58Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 4,
-          "text": "2026-12-03T11:34:43Z\t2026-12-03T11:34:58Z\tqb-prod-gpu114\taccept-range\t0"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "accept-capability",
-      "start": "2026-12-03T11:36:50Z",
-      "end": "2026-12-03T11:36:55Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 5,
-          "text": "2026-12-03T11:36:50Z\t2026-12-03T11:36:55Z\tqb-prod-gpu114\taccept-capability\t0"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "smoke",
-      "start": "2026-12-03T11:37:24Z",
-      "end": "2026-12-03T11:40:57Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 6,
-          "text": "2026-12-03T11:37:24Z\t2026-12-03T11:40:57Z\tqb-prod-gpu114\tsmoke\t0"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "stack",
-      "start": "2026-12-03T11:41:40Z",
-      "end": "2026-12-03T11:42:06Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 7,
-          "text": "2026-12-03T11:41:40Z\t2026-12-03T11:42:06Z\tqb-prod-gpu114\tstack\t0"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "l3",
-      "start": "2026-12-03T11:43:54Z",
-      "end": "2026-12-03T14:08:00Z",
-      "kind": "gpu_diag",
-      "source": [
-        {
-          "file": "wb97x-20261203/l3-attempt-1.started",
-          "line": 1,
-          "text": "2026-12-03T11:43:54Z\tqb-prod-gpu114\tl3"
-        },
-        {
-          "file": "runs/measure-wb97mv-l5-bb066df/finished",
-          "line": 1,
-          "text": "2026-12-03T14:08:00Z"
-        }
-      ],
-      "flags": [
-        "unclosed",
-        "end censored at L5 finish"
-      ],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
+     "file": "codex-task-postmeasure.md",
+     "line": 36,
+     "text": "05:08:41\u201305:09:25"
     }
-  ],
-  "build": [
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "#3503 diagnostic 2",
+   "start": "2026-12-03T05:11:29Z",
+   "end": "2026-12-03T05:11:41Z",
+   "kind": "gpu_diag",
+   "source": [
     {
-      "label": "build-base",
-      "start": "2026-12-03T08:23:02Z",
-      "end": "2026-12-03T08:27:08Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 1,
-          "text": "2026-12-03T08:23:02Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 2,
-          "text": "2026-12-03T08:27:08Z END build-base start=2026-12-03T08:23:02Z state=reclaimed node=qb-prod-gpu175 no-sentinel"
-        }
-      ],
-      "flags": [
-        "reclaimed"
-      ],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build-base",
-      "start": "2026-12-03T08:29:15Z",
-      "end": "2026-12-03T08:29:17Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 5,
-          "text": "2026-12-03T08:29:15Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 6,
-          "text": "2026-12-03T08:29:17Z END build-base start=2026-12-03T08:29:15Z exit=1"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build-base",
-      "start": "2026-12-03T08:32:01Z",
-      "end": "2026-12-03T09:16:09Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 7,
-          "text": "2026-12-03T08:32:01Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 14,
-          "text": "2026-12-03T09:16:09Z END build-base start=2026-12-03T08:32:01Z exit=2"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build-fix",
-      "start": "2026-12-03T09:18:07Z",
-      "end": "2026-12-03T10:03:14Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 24,
-          "text": "2026-12-03T09:18:07Z START build-fix 488386278918088951b5259898b8c262e544d197"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 27,
-          "text": "2026-12-03T10:03:14Z END build-fix start=2026-12-03T09:18:07Z exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "trace-interposer-build",
-      "start": "2026-12-03T10:05:18Z",
-      "end": "2026-12-03T10:05:18Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 38,
-          "text": "2026-12-03T10:05:18Z START trace-interposer-build"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 39,
-          "text": "2026-12-03T10:05:18Z END trace-interposer-build exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "trace-interposer-build",
-      "start": "2026-12-03T10:06:44Z",
-      "end": "2026-12-03T10:06:44Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 44,
-          "text": "2026-12-03T10:06:44Z START trace-interposer-build"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 45,
-          "text": "2026-12-03T10:06:44Z END trace-interposer-build exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build-fix",
-      "start": "2026-12-03T10:08:36Z",
-      "end": "2026-12-03T10:10:24Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 50,
-          "text": "2026-12-03T10:08:36Z START build-fix 373058464554b42dd288f1f28e204524439f4d88"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 53,
-          "text": "2026-12-03T10:10:24Z END build-fix start=2026-12-03T10:08:36Z exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build",
-      "start": "2026-12-03T10:35:28Z",
-      "end": "2026-12-03T11:23:21Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "wb97x-20261203/windows.txt",
-          "line": 2,
-          "text": "2026-12-03T10:35:28Z\t2026-12-03T11:23:21Z\tqb-prod-gpu114\tbuild\t1"
-        }
-      ],
-      "flags": [],
-      "node": "qb-prod-gpu114",
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "build-base-test-only",
-      "start": "2026-12-03T10:41:10Z",
-      "end": "2026-12-03T10:42:37Z",
-      "kind": "build",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 106,
-          "text": "2026-12-03T10:41:10Z START build-base-test-only"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 107,
-          "text": "2026-12-03T10:42:37Z END build-base-test-only exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
+     "file": "codex-task-postmeasure.md",
+     "line": 36,
+     "text": "05:11:29\u201305:11:41"
     }
-  ],
-  "cpu_excluded": [
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "#3503 diagnostic 3",
+   "start": "2026-12-03T05:15:46Z",
+   "end": "2026-12-03T05:16:02Z",
+   "kind": "gpu_diag",
+   "source": [
     {
-      "label": "fix-host-preflight",
-      "start": "2026-12-03T08:33:47Z",
-      "end": "2026-12-03T08:41:03Z",
-      "kind": "cpu_excluded",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 8,
-          "text": "2026-12-03T08:33:47Z START fix-host-preflight"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 11,
-          "text": "2026-12-03T08:41:03Z END fix-host-preflight start=2026-12-03T08:33:47Z exit=143"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "fix-host-preflight-retry",
-      "start": "2026-12-03T08:39:12Z",
-      "end": "2026-12-03T08:40:00Z",
-      "kind": "cpu_excluded",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 9,
-          "text": "2026-12-03T08:39:12Z START fix-host-preflight-retry"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 10,
-          "text": "2026-12-03T08:40:00Z END fix-host-preflight-retry start=2026-12-03T08:39:12Z exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "retained-host-fixture-error-check",
-      "start": "2026-12-03T08:49:27Z",
-      "end": "2026-12-03T08:49:27Z",
-      "kind": "cpu_excluded",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 12,
-          "text": "2026-12-03T08:49:27Z START retained-host-fixture-error-check"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 13,
-          "text": "2026-12-03T08:49:27Z END retained-host-fixture-error-check exit=134"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "restore-science-library",
-      "start": "2026-12-03T10:40:06Z",
-      "end": "2026-12-03T10:40:24Z",
-      "kind": "cpu_excluded",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 92,
-          "text": "2026-12-03T10:40:06Z START restore-science-library"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 93,
-          "text": "2026-12-03T10:40:24Z END restore-science-library exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
-    },
-    {
-      "label": "restore-base-science",
-      "start": "2026-12-03T10:42:38Z",
-      "end": "2026-12-03T10:42:52Z",
-      "kind": "cpu_excluded",
-      "source": [
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 110,
-          "text": "2026-12-03T10:42:38Z START restore-base-science"
-        },
-        {
-          "file": "fix-memjump-20261203/windows.txt",
-          "line": 111,
-          "text": "2026-12-03T10:42:52Z END restore-base-science exit=0"
-        }
-      ],
-      "flags": [],
-      "overlaps_jobs": [
-        "3",
-        "5"
-      ]
+     "file": "codex-task-postmeasure.md",
+     "line": 36,
+     "text": "05:15:46\u201305:16:02"
     }
-  ]
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-repro-df",
+   "start": "2026-12-03T09:17:13Z",
+   "end": "2026-12-03T09:17:31Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 16,
+     "text": "2026-12-03T09:17:13Z START base-repro-df"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 17,
+     "text": "2026-12-03T09:17:31Z END base-repro-df exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-repro-df-energy",
+   "start": "2026-12-03T09:17:31Z",
+   "end": "2026-12-03T09:17:41Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 18,
+     "text": "2026-12-03T09:17:31Z START base-repro-df-energy"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 19,
+     "text": "2026-12-03T09:17:41Z END base-repro-df-energy exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-repro-direct",
+   "start": "2026-12-03T09:17:41Z",
+   "end": "2026-12-03T09:18:05Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 20,
+     "text": "2026-12-03T09:17:41Z START base-repro-direct"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 21,
+     "text": "2026-12-03T09:18:05Z END base-repro-direct exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-cuobjdump",
+   "start": "2026-12-03T09:18:05Z",
+   "end": "2026-12-03T09:18:07Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 22,
+     "text": "2026-12-03T09:18:05Z START base-cuobjdump"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 23,
+     "text": "2026-12-03T09:18:07Z END base-cuobjdump exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-count-smoke",
+   "start": "2026-12-03T09:21:03Z",
+   "end": "2026-12-03T09:21:32Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 25,
+     "text": "2026-12-03T09:21:03Z START base-count-smoke"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 26,
+     "text": "2026-12-03T09:21:32Z END base-count-smoke exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-df",
+   "start": "2026-12-03T10:03:14Z",
+   "end": "2026-12-03T10:03:32Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 28,
+     "text": "2026-12-03T10:03:14Z START fix-repro-df"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 29,
+     "text": "2026-12-03T10:03:32Z END fix-repro-df exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-df-energy",
+   "start": "2026-12-03T10:03:32Z",
+   "end": "2026-12-03T10:03:42Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 30,
+     "text": "2026-12-03T10:03:32Z START fix-repro-df-energy"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 31,
+     "text": "2026-12-03T10:03:42Z END fix-repro-df-energy exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-direct",
+   "start": "2026-12-03T10:03:42Z",
+   "end": "2026-12-03T10:04:06Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 32,
+     "text": "2026-12-03T10:03:42Z START fix-repro-direct"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 33,
+     "text": "2026-12-03T10:04:06Z END fix-repro-direct exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-cuobjdump",
+   "start": "2026-12-03T10:04:07Z",
+   "end": "2026-12-03T10:04:08Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 34,
+     "text": "2026-12-03T10:04:07Z START fix-cuobjdump"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 35,
+     "text": "2026-12-03T10:04:08Z END fix-cuobjdump exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-1-base",
+   "start": "2026-12-03T10:04:08Z",
+   "end": "2026-12-03T10:04:39Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 36,
+     "text": "2026-12-03T10:04:08Z START timing-1-base"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 37,
+     "text": "2026-12-03T10:04:39Z END timing-1-base state=halted-for-explicit-lease-diagnosis"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "stack-trace-energy",
+   "start": "2026-12-03T10:05:18Z",
+   "end": "2026-12-03T10:05:24Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 40,
+     "text": "2026-12-03T10:05:18Z START stack-trace-energy"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 41,
+     "text": "2026-12-03T10:05:24Z END stack-trace-energy exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "stack-trace-force",
+   "start": "2026-12-03T10:05:24Z",
+   "end": "2026-12-03T10:05:27Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 42,
+     "text": "2026-12-03T10:05:24Z START stack-trace-force"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 43,
+     "text": "2026-12-03T10:05:27Z END stack-trace-force exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "stack-trace2-energy",
+   "start": "2026-12-03T10:06:44Z",
+   "end": "2026-12-03T10:06:54Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 46,
+     "text": "2026-12-03T10:06:44Z START stack-trace2-energy"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 47,
+     "text": "2026-12-03T10:06:54Z END stack-trace2-energy exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "stack-trace2-force",
+   "start": "2026-12-03T10:06:54Z",
+   "end": "2026-12-03T10:07:08Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 48,
+     "text": "2026-12-03T10:06:54Z START stack-trace2-force"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 49,
+     "text": "2026-12-03T10:07:08Z END stack-trace2-force exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "base-repeat-direct-frame9",
+   "start": "2026-12-03T10:09:27Z",
+   "end": "2026-12-03T10:09:51Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 51,
+     "text": "2026-12-03T10:09:27Z START base-repeat-direct-frame9"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 52,
+     "text": "2026-12-03T10:09:51Z END base-repeat-direct-frame9 exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-df",
+   "start": "2026-12-03T10:10:25Z",
+   "end": "2026-12-03T10:10:41Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 54,
+     "text": "2026-12-03T10:10:25Z START fix-repro-df"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 55,
+     "text": "2026-12-03T10:10:41Z END fix-repro-df exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-df-energy",
+   "start": "2026-12-03T10:10:41Z",
+   "end": "2026-12-03T10:10:51Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 56,
+     "text": "2026-12-03T10:10:41Z START fix-repro-df-energy"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 57,
+     "text": "2026-12-03T10:10:51Z END fix-repro-df-energy exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repro-direct",
+   "start": "2026-12-03T10:10:51Z",
+   "end": "2026-12-03T10:11:15Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 58,
+     "text": "2026-12-03T10:10:51Z START fix-repro-direct"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 59,
+     "text": "2026-12-03T10:11:15Z END fix-repro-direct exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-cuobjdump",
+   "start": "2026-12-03T10:11:15Z",
+   "end": "2026-12-03T10:11:17Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 60,
+     "text": "2026-12-03T10:11:15Z START fix-cuobjdump"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 61,
+     "text": "2026-12-03T10:11:17Z END fix-cuobjdump exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-repeat-direct-frame9",
+   "start": "2026-12-03T10:11:33Z",
+   "end": "2026-12-03T10:11:56Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 62,
+     "text": "2026-12-03T10:11:33Z START fix-repeat-direct-frame9"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 63,
+     "text": "2026-12-03T10:11:56Z END fix-repeat-direct-frame9 exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-1-base",
+   "start": "2026-12-03T10:11:56Z",
+   "end": "2026-12-03T10:15:48Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 64,
+     "text": "2026-12-03T10:11:56Z START timing-1-base"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 65,
+     "text": "2026-12-03T10:15:48Z END timing-1-base exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-1-fix",
+   "start": "2026-12-03T10:15:48Z",
+   "end": "2026-12-03T10:19:42Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 66,
+     "text": "2026-12-03T10:15:48Z START timing-1-fix"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 67,
+     "text": "2026-12-03T10:19:42Z END timing-1-fix exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-2-base",
+   "start": "2026-12-03T10:19:42Z",
+   "end": "2026-12-03T10:23:35Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 68,
+     "text": "2026-12-03T10:19:42Z START timing-2-base"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 69,
+     "text": "2026-12-03T10:23:35Z END timing-2-base exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-2-fix",
+   "start": "2026-12-03T10:23:35Z",
+   "end": "2026-12-03T10:27:29Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 70,
+     "text": "2026-12-03T10:23:35Z START timing-2-fix"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 71,
+     "text": "2026-12-03T10:27:29Z END timing-2-fix exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-3-base",
+   "start": "2026-12-03T10:27:29Z",
+   "end": "2026-12-03T10:31:21Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 72,
+     "text": "2026-12-03T10:27:29Z START timing-3-base"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 73,
+     "text": "2026-12-03T10:31:21Z END timing-3-base exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "timing-3-fix",
+   "start": "2026-12-03T10:31:21Z",
+   "end": "2026-12-03T10:35:14Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 74,
+     "text": "2026-12-03T10:31:21Z START timing-3-fix"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 75,
+     "text": "2026-12-03T10:35:14Z END timing-3-fix exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-native-and-python-tests",
+   "start": "2026-12-03T10:35:14Z",
+   "end": "2026-12-03T10:37:37Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 76,
+     "text": "2026-12-03T10:35:14Z START fix-native-and-python-tests"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 83,
+     "text": "2026-12-03T10:37:37Z END fix-native-and-python-tests start=2026-12-03T10:35:14Z exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-python-cuda",
+   "start": "2026-12-03T10:36:02Z",
+   "end": "2026-12-03T10:36:04Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 77,
+     "text": "2026-12-03T10:36:02Z START test-python-cuda"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 78,
+     "text": "2026-12-03T10:36:04Z END test-python-cuda exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-facts",
+   "start": "2026-12-03T10:36:06Z",
+   "end": "2026-12-03T10:36:06Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 79,
+     "text": "2026-12-03T10:36:06Z START test-native-facts"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 80,
+     "text": "2026-12-03T10:36:06Z END test-native-facts exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-ctest",
+   "start": "2026-12-03T10:37:33Z",
+   "end": "2026-12-03T10:37:33Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 81,
+     "text": "2026-12-03T10:37:33Z START test-ctest"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 82,
+     "text": "2026-12-03T10:37:33Z END test-ctest exit=127"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-ctest-retry",
+   "start": "2026-12-03T10:38:32Z",
+   "end": "2026-12-03T10:38:38Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 84,
+     "text": "2026-12-03T10:38:32Z START test-ctest-retry"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 85,
+     "text": "2026-12-03T10:38:38Z END test-ctest-retry exit=8"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-python-wb97x",
+   "start": "2026-12-03T10:38:38Z",
+   "end": "2026-12-03T10:38:42Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 86,
+     "text": "2026-12-03T10:38:38Z START test-python-wb97x"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 87,
+     "text": "2026-12-03T10:38:42Z END test-python-wb97x exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-base-density-provider",
+   "start": "2026-12-03T10:40:02Z",
+   "end": "2026-12-03T10:40:02Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 88,
+     "text": "2026-12-03T10:40:02Z START test-base-density-provider"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 89,
+     "text": "2026-12-03T10:40:02Z END test-base-density-provider exit=127"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-base-wb97x",
+   "start": "2026-12-03T10:40:02Z",
+   "end": "2026-12-03T10:40:06Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 90,
+     "text": "2026-12-03T10:40:02Z START test-base-wb97x"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 91,
+     "text": "2026-12-03T10:40:06Z END test-base-wb97x exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-df-range",
+   "start": "2026-12-03T10:40:24Z",
+   "end": "2026-12-03T10:40:24Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 94,
+     "text": "2026-12-03T10:40:24Z START test-native-df-range"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 95,
+     "text": "2026-12-03T10:40:24Z END test-native-df-range exit=127"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-wb-composition",
+   "start": "2026-12-03T10:40:24Z",
+   "end": "2026-12-03T10:40:24Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 96,
+     "text": "2026-12-03T10:40:24Z START test-native-wb-composition"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 97,
+     "text": "2026-12-03T10:40:24Z END test-native-wb-composition exit=127"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-hf-matrix",
+   "start": "2026-12-03T10:40:24Z",
+   "end": "2026-12-03T10:40:29Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 98,
+     "text": "2026-12-03T10:40:24Z START test-native-hf-matrix"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 99,
+     "text": "2026-12-03T10:40:29Z END test-native-hf-matrix exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-range-runtime",
+   "start": "2026-12-03T10:40:29Z",
+   "end": "2026-12-03T10:40:29Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 100,
+     "text": "2026-12-03T10:40:29Z START test-native-range-runtime"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 101,
+     "text": "2026-12-03T10:40:29Z END test-native-range-runtime exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-df-range-test-enabled",
+   "start": "2026-12-03T10:41:06Z",
+   "end": "2026-12-03T10:41:08Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 102,
+     "text": "2026-12-03T10:41:06Z START test-native-df-range-test-enabled"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 103,
+     "text": "2026-12-03T10:41:08Z END test-native-df-range-test-enabled exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-native-wb-test-enabled",
+   "start": "2026-12-03T10:41:08Z",
+   "end": "2026-12-03T10:41:10Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 104,
+     "text": "2026-12-03T10:41:08Z START test-native-wb-test-enabled"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 105,
+     "text": "2026-12-03T10:41:10Z END test-native-wb-test-enabled exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "test-base-density-provider-enabled",
+   "start": "2026-12-03T10:42:37Z",
+   "end": "2026-12-03T10:42:38Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 108,
+     "text": "2026-12-03T10:42:37Z START test-base-density-provider-enabled"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 109,
+     "text": "2026-12-03T10:42:38Z END test-base-density-provider-enabled exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "HORM GPU probe stages",
+   "start": "2026-12-03T11:13:26Z",
+   "end": "2026-12-03T11:28:59Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "other-session-windows.txt",
+     "line": 14,
+     "text": "2026-12-03T11:13:26Z START horm-probe GPU stages (gqc/g4p B3LYP and PBE0 on 946, 58733, 14839, 22994) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=gpu_diag"
+    },
+    {
+     "file": "other-session-windows.txt",
+     "line": 15,
+     "text": "2026-12-03T11:28:59Z END horm-probe GPU stages"
+    }
+   ],
+   "source_session": "generativeqc-code-3a",
+   "flags": [],
+   "split": "reported",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "node": "qb-prod-gpu523"
+  },
+  {
+   "label": "accept-df",
+   "start": "2026-12-03T11:33:54Z",
+   "end": "2026-12-03T11:34:04Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 3,
+     "text": "2026-12-03T11:33:54Z\t2026-12-03T11:34:04Z\tqb-prod-gpu114\taccept-df\t0"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "accept-range",
+   "start": "2026-12-03T11:34:43Z",
+   "end": "2026-12-03T11:34:58Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 4,
+     "text": "2026-12-03T11:34:43Z\t2026-12-03T11:34:58Z\tqb-prod-gpu114\taccept-range\t0"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "accept-capability",
+   "start": "2026-12-03T11:36:50Z",
+   "end": "2026-12-03T11:36:55Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 5,
+     "text": "2026-12-03T11:36:50Z\t2026-12-03T11:36:55Z\tqb-prod-gpu114\taccept-capability\t0"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "smoke",
+   "start": "2026-12-03T11:37:24Z",
+   "end": "2026-12-03T11:40:57Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 6,
+     "text": "2026-12-03T11:37:24Z\t2026-12-03T11:40:57Z\tqb-prod-gpu114\tsmoke\t0"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "stack",
+   "start": "2026-12-03T11:41:40Z",
+   "end": "2026-12-03T11:42:06Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 7,
+     "text": "2026-12-03T11:41:40Z\t2026-12-03T11:42:06Z\tqb-prod-gpu114\tstack\t0"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "l3",
+   "start": "2026-12-03T11:43:54Z",
+   "end": "2026-12-03T14:08:00Z",
+   "kind": "gpu_diag",
+   "source": [
+    {
+     "file": "wb97x-20261203/l3-attempt-1.started",
+     "line": 1,
+     "text": "2026-12-03T11:43:54Z\tqb-prod-gpu114\tl3"
+    },
+    {
+     "file": "runs/measure-wb97mv-l3-bb066df/finished",
+     "line": 1,
+     "text": "2026-12-03T13:25:42Z"
+    },
+    {
+     "file": "runs/measure-wb97mv-l5-bb066df/finished",
+     "line": 1,
+     "text": "2026-12-03T14:08:00Z"
+    }
+   ],
+   "flags": [
+    "unclosed",
+    "end censored at each measure Job's finish"
+   ],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x",
+   "end_by_level": {
+    "3": "2026-12-03T13:25:42Z",
+    "5": "2026-12-03T14:08:00Z"
+   }
+  }
+ ],
+ "build": [
+  {
+   "label": "build-base",
+   "start": "2026-12-03T08:23:02Z",
+   "end": "2026-12-03T08:27:08Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 1,
+     "text": "2026-12-03T08:23:02Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 2,
+     "text": "2026-12-03T08:27:08Z END build-base start=2026-12-03T08:23:02Z state=reclaimed node=qb-prod-gpu175 no-sentinel"
+    }
+   ],
+   "flags": [
+    "reclaimed"
+   ],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "build-base",
+   "start": "2026-12-03T08:29:15Z",
+   "end": "2026-12-03T08:29:17Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 5,
+     "text": "2026-12-03T08:29:15Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 6,
+     "text": "2026-12-03T08:29:17Z END build-base start=2026-12-03T08:29:15Z exit=1"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "build-base",
+   "start": "2026-12-03T08:32:01Z",
+   "end": "2026-12-03T09:16:09Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 7,
+     "text": "2026-12-03T08:32:01Z START build-base 2a72c310ef9af927a87f7f7ba29a2153e79c43d7"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 14,
+     "text": "2026-12-03T09:16:09Z END build-base start=2026-12-03T08:32:01Z exit=2"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "build-fix",
+   "start": "2026-12-03T09:18:07Z",
+   "end": "2026-12-03T10:03:14Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 24,
+     "text": "2026-12-03T09:18:07Z START build-fix 488386278918088951b5259898b8c262e544d197"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 27,
+     "text": "2026-12-03T10:03:14Z END build-fix start=2026-12-03T09:18:07Z exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "trace-interposer-build",
+   "start": "2026-12-03T10:05:18Z",
+   "end": "2026-12-03T10:05:18Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 38,
+     "text": "2026-12-03T10:05:18Z START trace-interposer-build"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 39,
+     "text": "2026-12-03T10:05:18Z END trace-interposer-build exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "trace-interposer-build",
+   "start": "2026-12-03T10:06:44Z",
+   "end": "2026-12-03T10:06:44Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 44,
+     "text": "2026-12-03T10:06:44Z START trace-interposer-build"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 45,
+     "text": "2026-12-03T10:06:44Z END trace-interposer-build exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "HORM inventory, configure and ninja build (299 KB inventory JSON)",
+   "start": "2026-12-03T10:08:10Z",
+   "end": "2026-12-03T11:13:24Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "other-session-windows.txt",
+     "line": 8,
+     "text": "2026-12-03T10:08:10Z START horm-probe inventory+configure (CPU) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build"
+    },
+    {
+     "file": "other-session-windows.txt",
+     "line": 9,
+     "text": "2026-12-03T10:08:31Z END horm-probe inventory+configure"
+    },
+    {
+     "file": "other-session-windows.txt",
+     "line": 10,
+     "text": "2026-12-03T10:08:31Z START horm-probe build ninja -j18 (CPU only) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build"
+    },
+    {
+     "file": "other-session-windows.txt",
+     "line": 11,
+     "text": "2026-12-03T11:13:24Z END horm-probe build"
+    }
+   ],
+   "source_session": "generativeqc-code-3a",
+   "flags": [],
+   "split": "reported",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "node": "qb-prod-gpu523"
+  },
+  {
+   "label": "build-fix",
+   "start": "2026-12-03T10:08:36Z",
+   "end": "2026-12-03T10:10:24Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 50,
+     "text": "2026-12-03T10:08:36Z START build-fix 373058464554b42dd288f1f28e204524439f4d88"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 53,
+     "text": "2026-12-03T10:10:24Z END build-fix start=2026-12-03T10:08:36Z exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "build",
+   "start": "2026-12-03T10:35:28Z",
+   "end": "2026-12-03T11:23:21Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "wb97x-20261203/windows.txt",
+     "line": 2,
+     "text": "2026-12-03T10:35:28Z\t2026-12-03T11:23:21Z\tqb-prod-gpu114\tbuild\t1"
+    }
+   ],
+   "flags": [],
+   "node": "qb-prod-gpu114",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "build-base-test-only",
+   "start": "2026-12-03T10:41:10Z",
+   "end": "2026-12-03T10:42:37Z",
+   "kind": "build",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 106,
+     "text": "2026-12-03T10:41:10Z START build-base-test-only"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 107,
+     "text": "2026-12-03T10:42:37Z END build-base-test-only exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  }
+ ],
+ "cpu_excluded": [
+  {
+   "label": "fix-host-preflight",
+   "start": "2026-12-03T08:33:47Z",
+   "end": "2026-12-03T08:41:03Z",
+   "kind": "cpu_excluded",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 8,
+     "text": "2026-12-03T08:33:47Z START fix-host-preflight"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 11,
+     "text": "2026-12-03T08:41:03Z END fix-host-preflight start=2026-12-03T08:33:47Z exit=143"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "fix-host-preflight-retry",
+   "start": "2026-12-03T08:39:12Z",
+   "end": "2026-12-03T08:40:00Z",
+   "kind": "cpu_excluded",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 9,
+     "text": "2026-12-03T08:39:12Z START fix-host-preflight-retry"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 10,
+     "text": "2026-12-03T08:40:00Z END fix-host-preflight-retry start=2026-12-03T08:39:12Z exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "retained-host-fixture-error-check",
+   "start": "2026-12-03T08:49:27Z",
+   "end": "2026-12-03T08:49:27Z",
+   "kind": "cpu_excluded",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 12,
+     "text": "2026-12-03T08:49:27Z START retained-host-fixture-error-check"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 13,
+     "text": "2026-12-03T08:49:27Z END retained-host-fixture-error-check exit=134"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "restore-science-library",
+   "start": "2026-12-03T10:40:06Z",
+   "end": "2026-12-03T10:40:24Z",
+   "kind": "cpu_excluded",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 92,
+     "text": "2026-12-03T10:40:06Z START restore-science-library"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 93,
+     "text": "2026-12-03T10:40:24Z END restore-science-library exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  },
+  {
+   "label": "restore-base-science",
+   "start": "2026-12-03T10:42:38Z",
+   "end": "2026-12-03T10:42:52Z",
+   "kind": "cpu_excluded",
+   "source": [
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 110,
+     "text": "2026-12-03T10:42:38Z START restore-base-science"
+    },
+    {
+     "file": "fix-memjump-20261203/windows.txt",
+     "line": 111,
+     "text": "2026-12-03T10:42:52Z END restore-base-science exit=0"
+    }
+   ],
+   "flags": [],
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ],
+   "source_session": "dft-t1x"
+  }
+ ],
+ "shared_disk_io": [
+  {
+   "label": "HORM shared-disk extract (191 MB, 15,868 files)",
+   "start": "2026-12-03T10:03:03Z",
+   "end": "2026-12-03T10:04:52Z",
+   "kind": "shared_disk_io",
+   "source": [
+    {
+     "file": "other-session-windows.txt",
+     "line": 18,
+     "text": "2026-12-03T10:03:03Z START horm-probe staging: scp source.tar.gz 95 MB + tar extract on the shared disk (191 MB, 15,868 files) source_session=generativeqc-code-3a set=shared_disk_io"
+    },
+    {
+     "file": "other-session-windows.txt",
+     "line": 19,
+     "text": "2026-12-03T10:04:52Z END horm-probe staging"
+    }
+   ],
+   "source_session": "generativeqc-code-3a",
+   "flags": [],
+   "split": "reported",
+   "overlaps_jobs": [
+    "3",
+    "5"
+   ]
+  }
+ ],
+ "scope": "Known other activity. The paper session ran nothing on qz that day. Activity by the user's own Codex sessions and by njzjz-bot on qz is unknown to us."
 }

@@ -1,0 +1,23 @@
+# Known activity by other sessions during the bb066df measure Jobs (2026-12-03, UTC). Not a complete list of all qz activity.
+# Source: HORM session generativeqc-code-3a, its message of 13:35Z (job events +8h checked against epoch fields,
+# task-receipt.json, remote mtimes, transcript). Cross-checked by the dft-t1x coordinator: created_at 10:05:58Z,
+# finished_at 11:29:16Z, node qb-prod-gpu523 (inspire job status/instances/events).
+# Split: build vs GPU, as reported by generativeqc-code-3a (split: reported).
+#
+# --- build set (CPU compile on the H100 node; node-local /tmp build dir and sccache) ---
+2026-12-03T10:08:10Z START horm-probe inventory+configure (CPU) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build
+2026-12-03T10:08:31Z END horm-probe inventory+configure
+2026-12-03T10:08:31Z START horm-probe build ninja -j18 (CPU only) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=build
+2026-12-03T11:13:24Z END horm-probe build
+#
+# --- gpu_diag set (single-GPU Hessian probe stages, back to back) ---
+2026-12-03T11:13:26Z START horm-probe GPU stages (gqc/g4p B3LYP and PBE0 on 946, 58733, 14839, 22994) node=qb-prod-gpu523 source_session=generativeqc-code-3a set=gpu_diag
+2026-12-03T11:28:59Z END horm-probe GPU stages
+#
+# --- shared-disk I/O (reported separately; not a GPU or build window) ---
+2026-12-03T10:03:03Z START horm-probe staging: scp source.tar.gz 95 MB + tar extract on the shared disk (191 MB, 15,868 files) source_session=generativeqc-code-3a set=shared_disk_io
+2026-12-03T10:04:52Z END horm-probe staging
+# Smaller CPU-notebook activity (a few MB): 05:08-05:15, 05:36-05:42, 05:46 HORM publishing; 05:52-05:53 and 06:05-06:06 #3507 packing; 13:34:06 one ssh stat of 7 files (metadata only).
+# Duplicate Job gqc-horm-probe-wide-2c13c2c-b: RUNNING ~10:07:17, stopped ~10:07:18, deleted; command never executed; node unknown.
+# Paper session (claude-fix-paper): no qz instances, jobs, builds or bulk I/O today (its report).
+# Not known: the user's own Codex sessions and njzjz-bot activity on qz.

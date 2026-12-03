@@ -138,131 +138,160 @@ The tune-block comparison pairs the same returned steady structures at one and e
 
 Source files [measure-wb97mv-l3-bb066df/compare_runs.json](./measure-wb97mv-l3-bb066df/compare_runs.json).
 
-## Concurrent activity and window checks
+## Known other activity and window checks
 
-测速期间在另一张 H100 上做过显存诊断。Fix validation and the ωB97X acceptance, smoke, stack check and tune also ran on other H100s. The time windows below are UTC on 2026-12-03.
+测速期间在另一张 H100 上做过显存诊断。Fix validation and the ωB97X acceptance, smoke, stack check and tune also ran on other H100s. The paper session ran nothing on qz on 2026-12-03. Activity by the user's own Codex sessions and by njzjz-bot on qz is unknown to us. The intervals below are UTC on 2026-12-03.
 
-**GPU diagnostics and concurrent GPU work**
+**GPU activity**
 
-| Activity | Start (UTC) | End (UTC) | Overlaps Jobs | Interval notes |
+| Activity | Source session | Start UTC | End UTC | Interval notes |
 | --- | --- | --- | --- | --- |
-| #3503 diagnostic 1 | 05:08:41 | 05:09:25 | L3, L5 | — |
-| #3503 diagnostic 2 | 05:11:29 | 05:11:41 | L3, L5 | — |
-| #3503 diagnostic 3 | 05:15:46 | 05:16:02 | L3, L5 | — |
-| base-repro-df | 09:17:13 | 09:17:31 | L3, L5 | — |
-| base-repro-df-energy | 09:17:31 | 09:17:41 | L3, L5 | — |
-| base-repro-direct | 09:17:41 | 09:18:05 | L3, L5 | — |
-| base-cuobjdump | 09:18:05 | 09:18:07 | L3, L5 | — |
-| base-count-smoke | 09:21:03 | 09:21:32 | L3, L5 | — |
-| fix-repro-df | 10:03:14 | 10:03:32 | L3, L5 | — |
-| fix-repro-df-energy | 10:03:32 | 10:03:42 | L3, L5 | — |
-| fix-repro-direct | 10:03:42 | 10:04:06 | L3, L5 | — |
-| fix-cuobjdump | 10:04:07 | 10:04:08 | L3, L5 | — |
-| timing-1-base | 10:04:08 | 10:04:39 | L3, L5 | — |
-| stack-trace-energy | 10:05:18 | 10:05:24 | L3, L5 | — |
-| stack-trace-force | 10:05:24 | 10:05:27 | L3, L5 | — |
-| stack-trace2-energy | 10:06:44 | 10:06:54 | L3, L5 | — |
-| stack-trace2-force | 10:06:54 | 10:07:08 | L3, L5 | — |
-| base-repeat-direct-frame9 | 10:09:27 | 10:09:51 | L3, L5 | — |
-| fix-repro-df | 10:10:25 | 10:10:41 | L3, L5 | — |
-| fix-repro-df-energy | 10:10:41 | 10:10:51 | L3, L5 | — |
-| fix-repro-direct | 10:10:51 | 10:11:15 | L3, L5 | — |
-| fix-cuobjdump | 10:11:15 | 10:11:17 | L3, L5 | — |
-| fix-repeat-direct-frame9 | 10:11:33 | 10:11:56 | L3, L5 | — |
-| timing-1-base | 10:11:56 | 10:15:48 | L3, L5 | — |
-| timing-1-fix | 10:15:48 | 10:19:42 | L3, L5 | — |
-| timing-2-base | 10:19:42 | 10:23:35 | L3, L5 | — |
-| timing-2-fix | 10:23:35 | 10:27:29 | L3, L5 | — |
-| timing-3-base | 10:27:29 | 10:31:21 | L3, L5 | — |
-| timing-3-fix | 10:31:21 | 10:35:14 | L3, L5 | — |
-| fix-native-and-python-tests | 10:35:14 | 10:37:37 | L3, L5 | — |
-| test-python-cuda | 10:36:02 | 10:36:04 | L3, L5 | — |
-| test-native-facts | 10:36:06 | 10:36:06 | L3, L5 | — |
-| test-ctest | 10:37:33 | 10:37:33 | L3, L5 | — |
-| test-ctest-retry | 10:38:32 | 10:38:38 | L3, L5 | — |
-| test-python-wb97x | 10:38:38 | 10:38:42 | L3, L5 | — |
-| test-base-density-provider | 10:40:02 | 10:40:02 | L3, L5 | — |
-| test-base-wb97x | 10:40:02 | 10:40:06 | L3, L5 | — |
-| test-native-df-range | 10:40:24 | 10:40:24 | L3, L5 | — |
-| test-native-wb-composition | 10:40:24 | 10:40:24 | L3, L5 | — |
-| test-native-hf-matrix | 10:40:24 | 10:40:29 | L3, L5 | — |
-| test-native-range-runtime | 10:40:29 | 10:40:29 | L3, L5 | — |
-| test-native-df-range-test-enabled | 10:41:06 | 10:41:08 | L3, L5 | — |
-| test-native-wb-test-enabled | 10:41:08 | 10:41:10 | L3, L5 | — |
-| test-base-density-provider-enabled | 10:42:37 | 10:42:38 | L3, L5 | — |
-| accept-df | 11:33:54 | 11:34:04 | L3, L5 | — |
-| accept-range | 11:34:43 | 11:34:58 | L3, L5 | — |
-| accept-capability | 11:36:50 | 11:36:55 | L3, L5 | — |
-| smoke | 11:37:24 | 11:40:57 | L3, L5 | — |
-| stack | 11:41:40 | 11:42:06 | L3, L5 | — |
-| l3 | 11:43:54 | 14:08:00 | L3, L5 | unclosed, end censored at L5 finish |
+| #3503 diagnostic 1 | dft-t1x | 05:08:41 | 05:09:25 | — |
+| #3503 diagnostic 2 | dft-t1x | 05:11:29 | 05:11:41 | — |
+| #3503 diagnostic 3 | dft-t1x | 05:15:46 | 05:16:02 | — |
+| base-repro-df | dft-t1x | 09:17:13 | 09:17:31 | — |
+| base-repro-df-energy | dft-t1x | 09:17:31 | 09:17:41 | — |
+| base-repro-direct | dft-t1x | 09:17:41 | 09:18:05 | — |
+| base-cuobjdump | dft-t1x | 09:18:05 | 09:18:07 | — |
+| base-count-smoke | dft-t1x | 09:21:03 | 09:21:32 | — |
+| fix-repro-df | dft-t1x | 10:03:14 | 10:03:32 | — |
+| fix-repro-df-energy | dft-t1x | 10:03:32 | 10:03:42 | — |
+| fix-repro-direct | dft-t1x | 10:03:42 | 10:04:06 | — |
+| fix-cuobjdump | dft-t1x | 10:04:07 | 10:04:08 | — |
+| timing-1-base | dft-t1x | 10:04:08 | 10:04:39 | — |
+| stack-trace-energy | dft-t1x | 10:05:18 | 10:05:24 | — |
+| stack-trace-force | dft-t1x | 10:05:24 | 10:05:27 | — |
+| stack-trace2-energy | dft-t1x | 10:06:44 | 10:06:54 | — |
+| stack-trace2-force | dft-t1x | 10:06:54 | 10:07:08 | — |
+| base-repeat-direct-frame9 | dft-t1x | 10:09:27 | 10:09:51 | — |
+| fix-repro-df | dft-t1x | 10:10:25 | 10:10:41 | — |
+| fix-repro-df-energy | dft-t1x | 10:10:41 | 10:10:51 | — |
+| fix-repro-direct | dft-t1x | 10:10:51 | 10:11:15 | — |
+| fix-cuobjdump | dft-t1x | 10:11:15 | 10:11:17 | — |
+| fix-repeat-direct-frame9 | dft-t1x | 10:11:33 | 10:11:56 | — |
+| timing-1-base | dft-t1x | 10:11:56 | 10:15:48 | — |
+| timing-1-fix | dft-t1x | 10:15:48 | 10:19:42 | — |
+| timing-2-base | dft-t1x | 10:19:42 | 10:23:35 | — |
+| timing-2-fix | dft-t1x | 10:23:35 | 10:27:29 | — |
+| timing-3-base | dft-t1x | 10:27:29 | 10:31:21 | — |
+| timing-3-fix | dft-t1x | 10:31:21 | 10:35:14 | — |
+| fix-native-and-python-tests | dft-t1x | 10:35:14 | 10:37:37 | — |
+| test-python-cuda | dft-t1x | 10:36:02 | 10:36:04 | — |
+| test-native-facts | dft-t1x | 10:36:06 | 10:36:06 | — |
+| test-ctest | dft-t1x | 10:37:33 | 10:37:33 | — |
+| test-ctest-retry | dft-t1x | 10:38:32 | 10:38:38 | — |
+| test-python-wb97x | dft-t1x | 10:38:38 | 10:38:42 | — |
+| test-base-density-provider | dft-t1x | 10:40:02 | 10:40:02 | — |
+| test-base-wb97x | dft-t1x | 10:40:02 | 10:40:06 | — |
+| test-native-df-range | dft-t1x | 10:40:24 | 10:40:24 | — |
+| test-native-wb-composition | dft-t1x | 10:40:24 | 10:40:24 | — |
+| test-native-hf-matrix | dft-t1x | 10:40:24 | 10:40:29 | — |
+| test-native-range-runtime | dft-t1x | 10:40:29 | 10:40:29 | — |
+| test-native-df-range-test-enabled | dft-t1x | 10:41:06 | 10:41:08 | — |
+| test-native-wb-test-enabled | dft-t1x | 10:41:08 | 10:41:10 | — |
+| test-base-density-provider-enabled | dft-t1x | 10:42:37 | 10:42:38 | — |
+| HORM GPU probe stages | generativeqc-code-3a | 11:13:26 | 11:28:59 | reported split |
+| accept-df | dft-t1x | 11:33:54 | 11:34:04 | — |
+| accept-range | dft-t1x | 11:34:43 | 11:34:58 | — |
+| accept-capability | dft-t1x | 11:36:50 | 11:36:55 | — |
+| smoke | dft-t1x | 11:37:24 | 11:40:57 | — |
+| stack | dft-t1x | 11:41:40 | 11:42:06 | — |
+| l3 | dft-t1x | 11:43:54 | L3 13:25:42 / L5 14:08:00 | unclosed, end censored at each measure Job's finish |
 
-**Builds**
+**Build**
 
-| Activity | Start (UTC) | End (UTC) | Overlaps Jobs | Interval notes |
+| Activity | Source session | Start UTC | End UTC | Interval notes |
 | --- | --- | --- | --- | --- |
-| build-base | 08:23:02 | 08:27:08 | L3, L5 | reclaimed |
-| build-base | 08:29:15 | 08:29:17 | L3, L5 | — |
-| build-base | 08:32:01 | 09:16:09 | L3, L5 | — |
-| build-fix | 09:18:07 | 10:03:14 | L3, L5 | — |
-| trace-interposer-build | 10:05:18 | 10:05:18 | L3, L5 | — |
-| trace-interposer-build | 10:06:44 | 10:06:44 | L3, L5 | — |
-| build-fix | 10:08:36 | 10:10:24 | L3, L5 | — |
-| build | 10:35:28 | 11:23:21 | L3, L5 | — |
-| build-base-test-only | 10:41:10 | 10:42:37 | L3, L5 | — |
+| build-base | dft-t1x | 08:23:02 | 08:27:08 | reclaimed |
+| build-base | dft-t1x | 08:29:15 | 08:29:17 | — |
+| build-base | dft-t1x | 08:32:01 | 09:16:09 | — |
+| build-fix | dft-t1x | 09:18:07 | 10:03:14 | — |
+| trace-interposer-build | dft-t1x | 10:05:18 | 10:05:18 | — |
+| trace-interposer-build | dft-t1x | 10:06:44 | 10:06:44 | — |
+| HORM inventory, configure and ninja build (299 KB inventory JSON) | generativeqc-code-3a | 10:08:10 | 11:13:24 | reported split |
+| build-fix | dft-t1x | 10:08:36 | 10:10:24 | — |
+| build | dft-t1x | 10:35:28 | 11:23:21 | — |
+| build-base-test-only | dft-t1x | 10:41:10 | 10:42:37 | — |
 
-Source files [window-check-bb066df/windows-parsed.json](./window-check-bb066df/windows-parsed.json).
+**Shared-disk I/O**
 
-The ωB97X L3 tune receipt records its start. Its closing row was absent when the overlap inventory was made, so the check bounds the interval at the L5 measure-job finish.
+| Activity | Source session | Start UTC | End UTC | Interval notes |
+| --- | --- | --- | --- | --- |
+| HORM shared-disk extract (191 MB, 15,868 files) | generativeqc-code-3a | 10:03:03 | 10:04:52 | reported split |
 
-Time differences are the mean seconds per production attempt inside minus outside the window set. The normalized column shows in/out means after dividing each call by its stream-and-arm median from returned calls outside the windows. Streams with no outside controls contribute to the absolute comparison and are absent from the normalized one.
+Source files [window-check-bb066df/windows-parsed.json](./window-check-bb066df/windows-parsed.json), [window-check-bb066df/other-session-windows.txt](./window-check-bb066df/other-session-windows.txt).
 
-| Level | Arm | GPU work in/out (n) | GPU work mean s in/out | GPU work Δs | GPU work normalized in/out | Builds in/out (n) | Builds mean s in/out | Builds Δs | Builds normalized in/out |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 3 | GenerativeQC DF | 118 / 1082 | 1.665 / 1.491 | +0.174 | 1.015 / 1.034 | 392 / 808 | 1.789 / 1.372 | +0.418 | 1.012 / 1.033 |
-| 3 | GPU4PySCF DF | 94 / 1106 | 2.834 / 2.503 | +0.330 | 1.044 / 1.009 | 399 / 801 | 2.870 / 2.360 | +0.510 | 1.011 / 1.012 |
-| 3 | GenerativeQC Direct | 100 / 1100 | 3.023 / 2.684 | +0.339 | 1.022 / 1.008 | 397 / 803 | 3.322 / 2.411 | +0.911 | 0.952 / 1.010 |
-| 3 | GPU4PySCF Direct | 111 / 1089 | 9.422 / 9.034 | +0.388 | 0.988 / 1.012 | 375 / 825 | 9.217 / 9.003 | +0.213 | 0.945 / 1.012 |
-| 5 | GenerativeQC DF | 280 / 920 | 3.388 / 2.512 | +0.876 | 1.043 / 1.018 | 340 / 860 | 2.900 / 2.644 | +0.256 | — / 1.021 |
-| 5 | GPU4PySCF DF | 260 / 940 | 4.200 / 3.386 | +0.814 | 1.023 / 1.011 | 328 / 872 | 3.811 / 3.469 | +0.341 | 1.008 / 1.010 |
-| 5 | GenerativeQC Direct | 264 / 936 | 4.919 / 3.636 | +1.283 | 1.019 / 1.003 | 340 / 860 | 4.397 / 3.729 | +0.668 | — / 1.003 |
-| 5 | GPU4PySCF Direct | 278 / 922 | 10.207 / 9.591 | +0.616 | 1.010 / 1.010 | 311 / 889 | 9.826 / 9.701 | +0.125 | 1.006 / 1.010 |
+The revised checks use the reported HORM split. The shared-disk extract is a separate, reported-only window set. The open ωB97X L3 tune is bounded at each measure Job's own finish. The original GPU and build checks were preserved as a superseded version.
 
-| Level | Treatment | Ratio metric | Full cohort [CI95] | GPU-window replacements [CI95] | Build-window replacements [CI95] |
+**Post-hoc coverage handling.** The superseded checks replaced times with the within-window production median for stream arms with no outside controls. The separate [post-hoc checker](../stream/diag_window_check_posthoc.py) now provides an opt-in `--keep-fully-covered` flag. The revised checks used it to leave fully covered stream arms uncorrected. Their sensitivity inputs equal their baseline inputs by construction. The frozen checker retains its original behavior. Other stream arms use the median of returned production calls outside the windows. The normalized comparison uses only stream arms with an outside control.
+
+The absolute comparison shows the mean seconds per production attempt inside and outside the windows. The normalized comparison divides each time by its stream-and-arm outside-window median before averaging.
+
+| Level | Window set | GenerativeQC DF | GPU4PySCF DF | GenerativeQC Direct | GPU4PySCF Direct |
 | --- | --- | --- | --- | --- | --- |
-| 3 | DF | Throughput | 1.682 [1.655, 1.709] | 1.684 [1.657, 1.712] | 1.696 [1.669, 1.723] |
-| 3 | DF | Dataset hours | 1.693 [1.666, 1.721] | 1.696 [1.669, 1.724] | 1.707 [1.680, 1.735] |
-| 3 | Direct | Throughput | 3.333 [3.239, 3.432] | 3.336 [3.242, 3.437] | 3.340 [3.241, 3.446] |
-| 3 | Direct | Dataset hours | 3.335 [3.241, 3.434] | 3.338 [3.244, 3.438] | 3.342 [3.243, 3.447] |
-| 5 | DF | Throughput | 1.317 [1.298, 1.337] | 1.322 [1.303, 1.341] | 1.318 [1.299, 1.338] |
-| 5 | DF | Dataset hours | 1.325 [1.306, 1.344] | 1.329 [1.310, 1.348] | 1.326 [1.307, 1.345] |
-| 5 | Direct | Throughput | 2.485 [2.422, 2.549] | 2.484 [2.422, 2.550] | 2.483 [2.420, 2.547] |
-| 5 | Direct | Dataset hours | 2.487 [2.425, 2.552] | 2.487 [2.425, 2.553] | 2.486 [2.423, 2.550] |
+| 3 | GPU activity | 6 | 5 | 5 | 5 |
+| 3 | Build | 22 | 23 | 23 | 20 |
+| 3 | Shared-disk I/O | 0 | 0 | 0 | 0 |
+| 5 | GPU activity | 15 | 14 | 14 | 13 |
+| 5 | Build | 19 | 17 | 19 | 18 |
+| 5 | Shared-disk I/O | 0 | 0 | 0 | 0 |
 
-The sensitivity replaces overlapping production seconds with the same stream and arm's median outside the windows. Fully covered stream arms use the median of all their returned production calls. Their replacement provides a within-stream comparison, with no independent outside-window baseline.
+The counts above are fully covered stream arms left at baseline.
 
-| Level | Window set | Arm | Fully covered stream arms |
-| --- | --- | --- | --- |
-| 3 | gpu_diag | GenerativeQC DF | 4 |
-| 3 | build | GenerativeQC DF | 19 |
-| 3 | gpu_diag | GPU4PySCF DF | 3 |
-| 3 | build | GPU4PySCF DF | 19 |
-| 3 | gpu_diag | GenerativeQC Direct | 3 |
-| 3 | build | GenerativeQC Direct | 19 |
-| 3 | gpu_diag | GPU4PySCF Direct | 3 |
-| 3 | build | GPU4PySCF Direct | 16 |
-| 5 | gpu_diag | GenerativeQC DF | 13 |
-| 5 | build | GenerativeQC DF | 17 |
-| 5 | gpu_diag | GPU4PySCF DF | 12 |
-| 5 | build | GPU4PySCF DF | 15 |
-| 5 | gpu_diag | GenerativeQC Direct | 12 |
-| 5 | build | GenerativeQC Direct | 17 |
-| 5 | gpu_diag | GPU4PySCF Direct | 12 |
-| 5 | build | GPU4PySCF Direct | 14 |
+| Level | Window set | Arm | In/out (n) | Mean seconds in/out | Δ seconds | Normalized in/out |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3 | GPU activity | GenerativeQC DF | 158 / 1042 | 1.736 / 1.474 | +0.262 | 1.015 / 1.034 |
+| 3 | GPU activity | GPU4PySCF DF | 134 / 1066 | 2.892 / 2.484 | +0.408 | 1.044 / 1.010 |
+| 3 | GPU activity | GenerativeQC Direct | 146 / 1054 | 3.102 / 2.658 | +0.444 | 1.022 / 1.009 |
+| 3 | GPU activity | GPU4PySCF Direct | 151 / 1049 | 9.312 / 9.035 | +0.277 | 0.988 / 1.013 |
+| 3 | Build | GenerativeQC DF | 452 / 748 | 1.785 / 1.341 | +0.444 | 1.012 / 1.033 |
+| 3 | Build | GPU4PySCF DF | 467 / 733 | 2.859 / 2.319 | +0.540 | 1.069 / 1.012 |
+| 3 | Build | GenerativeQC Direct | 477 / 723 | 3.261 / 2.350 | +0.911 | 0.952 / 1.010 |
+| 3 | Build | GPU4PySCF Direct | 440 / 760 | 9.294 / 8.940 | +0.354 | 0.997 / 1.012 |
+| 3 | Shared-disk I/O | GenerativeQC DF | 16 / 1184 | 1.845 / 1.504 | +0.342 | 1.020 / 1.033 |
+| 3 | Shared-disk I/O | GPU4PySCF DF | 16 / 1184 | 2.855 / 2.525 | +0.331 | 1.030 / 1.009 |
+| 3 | Shared-disk I/O | GenerativeQC Direct | 0 / 1200 | — / 2.712 | — | — / 1.010 |
+| 3 | Shared-disk I/O | GPU4PySCF Direct | 0 / 1200 | — / 9.070 | — | — / 1.012 |
+| 5 | GPU activity | GenerativeQC DF | 320 / 880 | 3.297 / 2.505 | +0.792 | 1.043 / 1.018 |
+| 5 | GPU activity | GPU4PySCF DF | 300 / 900 | 4.124 / 3.376 | +0.748 | 1.023 / 1.010 |
+| 5 | GPU activity | GenerativeQC Direct | 304 / 896 | 4.762 / 3.632 | +1.130 | 1.019 / 1.003 |
+| 5 | GPU activity | GPU4PySCF Direct | 314 / 886 | 10.097 / 9.604 | +0.493 | 1.030 / 1.009 |
+| 5 | Build | GenerativeQC DF | 380 / 820 | 2.926 / 2.619 | +0.307 | — / 1.022 |
+| 5 | Build | GPU4PySCF DF | 371 / 829 | 3.859 / 3.430 | +0.428 | 1.011 / 1.009 |
+| 5 | Build | GenerativeQC Direct | 380 / 820 | 4.423 / 3.685 | +0.738 | — / 1.004 |
+| 5 | Build | GPU4PySCF Direct | 376 / 824 | 10.030 / 9.598 | +0.433 | 0.994 / 1.010 |
+| 5 | Shared-disk I/O | GenerativeQC DF | 0 / 1200 | — / 2.716 | — | — / 1.020 |
+| 5 | Shared-disk I/O | GPU4PySCF DF | 11 / 1189 | 3.605 / 3.562 | +0.043 | 1.020 / 1.011 |
+| 5 | Shared-disk I/O | GenerativeQC Direct | 15 / 1185 | 3.782 / 3.920 | -0.138 | 1.010 / 1.004 |
+| 5 | Shared-disk I/O | GPU4PySCF Direct | 0 / 1200 | — / 9.733 | — | — / 1.010 |
 
-Source files [window-check-bb066df/window-covered-streams.diff](./window-check-bb066df/window-covered-streams.diff).
+| Level | Treatment | Ratio | Full cohort [CI95] | GPU activity [CI95] | Build [CI95] | Shared-disk I/O [CI95] |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3 | DF | Throughput | 1.682 [1.655, 1.709] | 1.680 [1.654, 1.708] | 1.681 [1.654, 1.708] | 1.682 [1.655, 1.709] |
+| 3 | DF | Dataset hours | 1.693 [1.666, 1.721] | 1.692 [1.665, 1.719] | 1.693 [1.666, 1.720] | 1.693 [1.666, 1.720] |
+| 3 | Direct | Throughput | 3.333 [3.239, 3.432] | 3.336 [3.241, 3.437] | 3.331 [3.237, 3.431] | 3.333 [3.239, 3.432] |
+| 3 | Direct | Dataset hours | 3.335 [3.241, 3.434] | 3.338 [3.243, 3.439] | 3.333 [3.239, 3.433] | 3.335 [3.241, 3.434] |
+| 5 | DF | Throughput | 1.317 [1.298, 1.337] | 1.318 [1.299, 1.337] | 1.317 [1.298, 1.336] | 1.317 [1.298, 1.337] |
+| 5 | DF | Dataset hours | 1.325 [1.306, 1.344] | 1.325 [1.307, 1.345] | 1.324 [1.305, 1.344] | 1.325 [1.306, 1.344] |
+| 5 | Direct | Throughput | 2.485 [2.422, 2.549] | 2.483 [2.421, 2.546] | 2.485 [2.423, 2.549] | 2.485 [2.422, 2.550] |
+| 5 | Direct | Dataset hours | 2.487 [2.425, 2.552] | 2.485 [2.424, 2.549] | 2.488 [2.425, 2.552] | 2.488 [2.425, 2.553] |
 
-Source files [window-check-bb066df/gpu_diag/l3/window-check.json](./window-check-bb066df/gpu_diag/l3/window-check.json), [window-check-bb066df/gpu_diag/l3/absolute-timings.json](./window-check-bb066df/gpu_diag/l3/absolute-timings.json), [window-check-bb066df/gpu_diag/l5/window-check.json](./window-check-bb066df/gpu_diag/l5/window-check.json), [window-check-bb066df/gpu_diag/l5/absolute-timings.json](./window-check-bb066df/gpu_diag/l5/absolute-timings.json), [window-check-bb066df/build/l3/window-check.json](./window-check-bb066df/build/l3/window-check.json), [window-check-bb066df/build/l3/absolute-timings.json](./window-check-bb066df/build/l3/absolute-timings.json), [window-check-bb066df/build/l5/window-check.json](./window-check-bb066df/build/l5/window-check.json), [window-check-bb066df/build/l5/absolute-timings.json](./window-check-bb066df/build/l5/absolute-timings.json).
+Source files [window-check-bb066df/gpu_diag/l3/window-check.json](./window-check-bb066df/gpu_diag/l3/window-check.json), [window-check-bb066df/gpu_diag/l3/absolute-timings.json](./window-check-bb066df/gpu_diag/l3/absolute-timings.json), [window-check-bb066df/gpu_diag/l5/window-check.json](./window-check-bb066df/gpu_diag/l5/window-check.json), [window-check-bb066df/gpu_diag/l5/absolute-timings.json](./window-check-bb066df/gpu_diag/l5/absolute-timings.json), [window-check-bb066df/build/l3/window-check.json](./window-check-bb066df/build/l3/window-check.json), [window-check-bb066df/build/l3/absolute-timings.json](./window-check-bb066df/build/l3/absolute-timings.json), [window-check-bb066df/build/l5/window-check.json](./window-check-bb066df/build/l5/window-check.json), [window-check-bb066df/build/l5/absolute-timings.json](./window-check-bb066df/build/l5/absolute-timings.json), [window-check-bb066df/shared_disk_io/l3/window-check.json](./window-check-bb066df/shared_disk_io/l3/window-check.json), [window-check-bb066df/shared_disk_io/l3/absolute-timings.json](./window-check-bb066df/shared_disk_io/l3/absolute-timings.json), [window-check-bb066df/shared_disk_io/l5/window-check.json](./window-check-bb066df/shared_disk_io/l5/window-check.json), [window-check-bb066df/shared_disk_io/l5/absolute-timings.json](./window-check-bb066df/shared_disk_io/l5/absolute-timings.json).
+
+### Superseded results without HORM
+
+| Level | Treatment | Ratio | Original GPU activity [CI95] | Original build [CI95] |
+| --- | --- | --- | --- | --- |
+| 3 | DF | Throughput | 1.684 [1.657, 1.712] | 1.696 [1.669, 1.723] |
+| 3 | DF | Dataset hours | 1.696 [1.669, 1.724] | 1.707 [1.680, 1.735] |
+| 3 | Direct | Throughput | 3.336 [3.242, 3.437] | 3.340 [3.241, 3.446] |
+| 3 | Direct | Dataset hours | 3.338 [3.244, 3.438] | 3.342 [3.243, 3.447] |
+| 5 | DF | Throughput | 1.322 [1.303, 1.341] | 1.318 [1.299, 1.338] |
+| 5 | DF | Dataset hours | 1.329 [1.310, 1.348] | 1.326 [1.307, 1.345] |
+| 5 | Direct | Throughput | 2.484 [2.422, 2.550] | 2.483 [2.420, 2.547] |
+| 5 | Direct | Dataset hours | 2.487 [2.425, 2.553] | 2.486 [2.423, 2.550] |
+
+Source files [window-check-bb066df/superseded-without-horm/gpu_diag/l3/window-check.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l3/window-check.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l3/absolute-timings.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l3/absolute-timings.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l5/window-check.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l5/window-check.json), [window-check-bb066df/superseded-without-horm/gpu_diag/l5/absolute-timings.json](./window-check-bb066df/superseded-without-horm/gpu_diag/l5/absolute-timings.json), [window-check-bb066df/superseded-without-horm/build/l3/window-check.json](./window-check-bb066df/superseded-without-horm/build/l3/window-check.json), [window-check-bb066df/superseded-without-horm/build/l3/absolute-timings.json](./window-check-bb066df/superseded-without-horm/build/l3/absolute-timings.json), [window-check-bb066df/superseded-without-horm/build/l5/window-check.json](./window-check-bb066df/superseded-without-horm/build/l5/window-check.json), [window-check-bb066df/superseded-without-horm/build/l5/absolute-timings.json](./window-check-bb066df/superseded-without-horm/build/l5/absolute-timings.json).
 
 ## DF route replay and fallback accounting
 
