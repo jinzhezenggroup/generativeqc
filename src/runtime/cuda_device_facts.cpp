@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "runtime/cuda_provider_identity.hpp"
@@ -232,16 +233,76 @@ cudaError_t selected_facts(int, CudaTargetInfo&, char (&)[256], bool&) noexcept 
 }
 #endif
 
+struct StackContextKey {
+  int device{-1};
+  bool has_context_id{false};
+  std::uint64_t context_id{};
+
+  bool operator<(const StackContextKey& other) const noexcept {
+    return std::tie(device, has_context_id, context_id) <
+           std::tie(other.device, other.has_context_id, other.context_id);
+  }
+  bool operator==(const StackContextKey& other) const noexcept {
+    return std::tie(device, has_context_id, context_id) ==
+           std::tie(other.device, other.has_context_id, other.context_id);
+  }
+  bool operator!=(const StackContextKey& other) const noexcept { return !(*this == other); }
+};
+
+// Query the active CUDA context's monotonic driver ID when libcuda is loaded
+// so leases and baselines remain isolated across distinct or recreated contexts
+// on the same device ordinal. Falls back to device-ordinal keying otherwise.
+StackContextKey current_stack_context(int device) noexcept {
+  StackContextKey key{device, false, 0};
+#if defined(__linux__) && !GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  struct ContextDriver {
+    decltype(&cuCtxGetCurrent) current{};
+    decltype(&cuCtxGetId) id{};
+    bool resolved{false};
+  };
+  static std::mutex driver_mutex;
+  static ContextDriver driver;
+  decltype(&cuCtxGetCurrent) current_fn{};
+  decltype(&cuCtxGetId) id_fn{};
+  {
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    if (!driver.resolved) {
+      if (void* handle = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD)) {
+        driver.current =
+            reinterpret_cast<decltype(driver.current)>(dlsym(handle, "cuCtxGetCurrent"));
+        driver.id = reinterpret_cast<decltype(driver.id)>(dlsym(handle, "cuCtxGetId"));
+        if (driver.current && driver.id) driver.resolved = true;
+      }
+    }
+    current_fn = driver.current;
+    id_fn = driver.id;
+  }
+  if (current_fn && id_fn) {
+    CUcontext ctx{};
+    unsigned long long id{};
+    if (current_fn(&ctx) == 0 && ctx != nullptr && id_fn(ctx, &id) == 0) {
+      key.has_context_id = true;
+      key.context_id = static_cast<std::uint64_t>(id);
+    }
+  }
+#endif
+  return key;
+}
+
 struct DeviceStack {
   std::size_t baseline{};
   std::multiset<std::size_t> leases;
+  // Track concurrent growth scopes so overlapping non-LIFO scopes do not lock
+  // in launch-induced growth introduced by an earlier live scope.
+  std::size_t active_growth_scopes{};
+  std::size_t pre_growth_external_floor{};
 };
 
 struct StackRegistry {
   // Keep driver get/set transactions and lease changes atomic without taking
   // the allocation-ledger lock. Never hold this lock across a kernel launch.
   std::mutex mutex;
-  std::map<int, DeviceStack> devices;
+  std::map<StackContextKey, DeviceStack> contexts;
 };
 
 StackRegistry& stack_registry() {
@@ -263,28 +324,36 @@ void stack_cleanup_status(int device, const char* operation, cudaError_t status)
 }
 
 // Called with the registry lock held, after the retiring owner's work drains.
-void lower_stack(int device, const DeviceStack& stack, std::size_t recorded = 0) noexcept {
+void lower_stack(const StackContextKey& key, const DeviceStack& stack,
+                 std::size_t recorded = 0) noexcept {
   const auto largest_lease = stack.leases.empty() ? 0 : *stack.leases.rbegin();
   const auto floor = std::max({recorded, stack.baseline, largest_lease});
   int previous = -1;
   auto status = cudaGetDevice(&previous);
   if (status != cudaSuccess) {
-    stack_cleanup_status(device, "get device", status);
+    stack_cleanup_status(key.device, "get device", status);
     return;
   }
-  if (previous != device) {
-    status = cudaSetDevice(device);
+  if (previous != key.device) {
+    status = cudaSetDevice(key.device);
     if (status != cudaSuccess) {
-      stack_cleanup_status(device, "select device", status);
+      stack_cleanup_status(key.device, "select device", status);
       return;
     }
   }
-  std::size_t current{};
-  status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
-  stack_cleanup_status(device, "query limit", status);
-  if (status == cudaSuccess && current > floor)
-    stack_cleanup_status(device, "lower limit", cudaDeviceSetLimit(cudaLimitStackSize, floor));
-  if (previous != device) stack_cleanup_status(device, "restore device", cudaSetDevice(previous));
+  // Only modify the stack limit if the owning CUDA context is still current on
+  // this device; never lower a different or recreated context's stack limit.
+  const bool same_context = !key.has_context_id || current_stack_context(key.device) == key;
+  if (same_context) {
+    std::size_t current{};
+    status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
+    stack_cleanup_status(key.device, "query limit", status);
+    if (status == cudaSuccess && current > floor)
+      stack_cleanup_status(key.device, "lower limit",
+                           cudaDeviceSetLimit(cudaLimitStackSize, floor));
+  }
+  if (previous != key.device)
+    stack_cleanup_status(key.device, "restore device", cudaSetDevice(previous));
 }
 
 }  // namespace
@@ -292,24 +361,30 @@ void lower_stack(int device, const DeviceStack& stack, std::size_t recorded = 0)
 void cuda_record_stack_baseline(int device) {
   auto& registry = stack_registry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  if (registry.devices.find(device) != registry.devices.end()) return;
   std::size_t current{};
   const auto status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
-  if (status == cudaSuccess)
-    registry.devices.try_emplace(device, DeviceStack{current, {}});
-  else
+  if (status != cudaSuccess) {
     stack_cleanup_status(device, "record baseline", status);
+    return;
+  }
+  const auto key = current_stack_context(device);
+  registry.contexts.try_emplace(key, DeviceStack{current, {}, 0, 0});
 }
 
 CudaStackLease::~CudaStackLease() noexcept { reset(); }
 
 CudaStackLease::CudaStackLease(CudaStackLease&& other) noexcept
-    : device_(std::exchange(other.device_, -1)), minimum_bytes_(other.minimum_bytes_) {}
+    : device_(std::exchange(other.device_, -1)),
+      has_context_id_(std::exchange(other.has_context_id_, false)),
+      context_id_(std::exchange(other.context_id_, 0)),
+      minimum_bytes_(other.minimum_bytes_) {}
 
 CudaStackLease& CudaStackLease::operator=(CudaStackLease&& other) noexcept {
   if (this != &other) {
     reset();
     device_ = std::exchange(other.device_, -1);
+    has_context_id_ = std::exchange(other.has_context_id_, false);
+    context_id_ = std::exchange(other.context_id_, 0);
     minimum_bytes_ = other.minimum_bytes_;
   }
   return *this;
@@ -319,18 +394,19 @@ cudaError_t CudaStackLease::acquire(std::size_t minimum_bytes) {
   int device = -1;
   auto status = cudaGetDevice(&device);
   if (status != cudaSuccess) return status;
-  if (device_ >= 0 && (device != device_ || minimum_bytes != minimum_bytes_))
-    return cudaErrorInvalidValue;
   auto& registry = stack_registry();
   std::lock_guard<std::mutex> lock(registry.mutex);
   std::size_t current{};
   status = cudaDeviceGetLimit(&current, cudaLimitStackSize);
   if (status != cudaSuccess) return status;
+  const auto key = current_stack_context(device);
   if (device_ >= 0) {
+    const StackContextKey owned{device_, has_context_id_, context_id_};
+    if (key != owned || minimum_bytes != minimum_bytes_) return cudaErrorInvalidValue;
     return current >= minimum_bytes ? cudaSuccess
                                     : cudaDeviceSetLimit(cudaLimitStackSize, minimum_bytes);
   }
-  auto& stack = registry.devices.try_emplace(device, DeviceStack{current, {}}).first->second;
+  auto& stack = registry.contexts.try_emplace(key, DeviceStack{current, {}, 0, 0}).first->second;
   const auto lease = stack.leases.insert(minimum_bytes);
   if (current < minimum_bytes) {
     status = cudaDeviceSetLimit(cudaLimitStackSize, minimum_bytes);
@@ -339,19 +415,25 @@ cudaError_t CudaStackLease::acquire(std::size_t minimum_bytes) {
       return status;
     }
   }
-  device_ = device;
+  device_ = key.device;
+  has_context_id_ = key.has_context_id;
+  context_id_ = key.context_id;
   minimum_bytes_ = minimum_bytes;
   return cudaSuccess;
 }
 
 void CudaStackLease::reset() noexcept {
   if (device_ < 0) return;
-  const int device = std::exchange(device_, -1);
+  const StackContextKey key{std::exchange(device_, -1), std::exchange(has_context_id_, false),
+                            std::exchange(context_id_, 0)};
   auto& registry = stack_registry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  auto& stack = registry.devices.find(device)->second;
-  stack.leases.erase(stack.leases.find(minimum_bytes_));
-  lower_stack(device, stack);
+  auto it = registry.contexts.find(key);
+  if (it == registry.contexts.end()) return;
+  auto& stack = it->second;
+  auto lease_it = stack.leases.find(minimum_bytes_);
+  if (lease_it != stack.leases.end()) stack.leases.erase(lease_it);
+  lower_stack(key, stack);
 }
 
 cudaError_t CudaStackGrowthScope::begin() {
@@ -363,16 +445,35 @@ cudaError_t CudaStackGrowthScope::begin() {
   std::lock_guard<std::mutex> lock(registry.mutex);
   status = cudaDeviceGetLimit(&recorded_bytes_, cudaLimitStackSize);
   if (status != cudaSuccess) return status;
-  registry.devices.try_emplace(device, DeviceStack{recorded_bytes_, {}});
-  device_ = device;
+  const auto key = current_stack_context(device);
+  auto& stack =
+      registry.contexts.try_emplace(key, DeviceStack{recorded_bytes_, {}, 0, 0}).first->second;
+  if (stack.active_growth_scopes == 0) {
+    const auto largest_lease = stack.leases.empty() ? 0 : *stack.leases.rbegin();
+    const auto managed_floor = std::max(stack.baseline, largest_lease);
+    stack.pre_growth_external_floor = recorded_bytes_ > managed_floor ? recorded_bytes_ : 0;
+  }
+  ++stack.active_growth_scopes;
+  device_ = key.device;
+  has_context_id_ = key.has_context_id;
+  context_id_ = key.context_id;
   return cudaSuccess;
 }
 
 CudaStackGrowthScope::~CudaStackGrowthScope() noexcept {
   if (device_ < 0) return;
+  const StackContextKey key{std::exchange(device_, -1), std::exchange(has_context_id_, false),
+                            std::exchange(context_id_, 0)};
   auto& registry = stack_registry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  lower_stack(device_, registry.devices.find(device_)->second, recorded_bytes_);
+  auto it = registry.contexts.find(key);
+  if (it == registry.contexts.end()) return;
+  auto& stack = it->second;
+  if (stack.active_growth_scopes > 0) --stack.active_growth_scopes;
+  const std::size_t floor_hint = stack.active_growth_scopes == 0
+                                     ? std::exchange(stack.pre_growth_external_floor, 0)
+                                     : recorded_bytes_;
+  lower_stack(key, stack, floor_hint);
 }
 
 cudaError_t cuda_device_facts(int device, CudaTargetInfo& target, char (&name)[256]) noexcept {

@@ -293,15 +293,27 @@ HARNESS = r"""
 #include <dlfcn.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <thread>
 #include <type_traits>
 #include <utility>
 using namespace generativeqc::runtime;
 int mode=0, epoch=0, attributes=0, properties=0, opens=0, last_error=0, clears=0;
 std::atomic<std::size_t> stack_bytes[]{1024, 2048};
+std::atomic<unsigned long long> active_context_id[]{1001ULL, 2001ULL};
 std::atomic<bool> small_read{false};
 thread_local int current_device=0;
 thread_local bool small_request=false;
+int stub_ctx_get_current(void** ctx) {
+  const auto id=active_context_id[current_device].load();
+  *ctx=reinterpret_cast<void*>(static_cast<std::uintptr_t>(id));
+  return 0;
+}
+int stub_ctx_get_id(void* ctx, unsigned long long* id) {
+  *id=static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(ctx));
+  return 0;
+}
 cudaError_t cudaGetDevice(int* device) {
   if (mode==17) return 99;
   *device=current_device;
@@ -344,6 +356,8 @@ extern "C" void* dlopen(const char* name,int flags) noexcept {
 extern "C" void* dlsym(void*,const char* name) noexcept {
   if (std::strcmp(name,"cuDeviceGet")==0) return reinterpret_cast<void*>(&get_device);
   if (std::strcmp(name,"cuDeviceGetName")==0) return reinterpret_cast<void*>(&get_name);
+  if (std::strcmp(name,"cuCtxGetCurrent")==0) return reinterpret_cast<void*>(&stub_ctx_get_current);
+  if (std::strcmp(name,"cuCtxGetId")==0) return reinterpret_cast<void*>(&stub_ctx_get_id);
   assert(std::strcmp(name,"cuDeviceTotalMem_v2")==0);
   return mode==3 ? nullptr : reinterpret_cast<void*>(&get_memory);
 }
@@ -498,6 +512,53 @@ void check_growth_and_devices() {
     assert(stack_bytes[0]==8192);
   }
   assert(stack_bytes[0]==1024);
+  // Partially overlapping (non-LIFO) growth scopes must not pin launch-induced
+  // growth from an earlier live scope above the surviving lease floor.
+  {
+    CudaStackLease floor_lease;
+    assert(floor_lease.acquire(16384)==cudaSuccess);
+    auto scope_a=std::make_unique<CudaStackGrowthScope>();
+    auto scope_b=std::make_unique<CudaStackGrowthScope>();
+    assert(scope_a->begin()==cudaSuccess);
+    stack_bytes[0]=43936;
+    assert(scope_b->begin()==cudaSuccess);
+    scope_a.reset();
+    assert(stack_bytes[0]==16384);
+    stack_bytes[0]=43936;
+    scope_b.reset();
+    assert(stack_bytes[0]==16384);
+  }
+  assert(stack_bytes[0]==1024);
+#if defined(__linux__) && !GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  // Distinct/recreated CUDA contexts on the same device must not share
+  // baselines or lower another context's stack limit.
+  active_context_id[0]=5001ULL;
+  stack_bytes[0]=65536;
+  cuda_record_stack_baseline(0);
+  {
+    CudaStackLease ctx_a_lease;
+    assert(ctx_a_lease.acquire(65536)==cudaSuccess);
+  }
+  assert(stack_bytes[0]==65536);
+  active_context_id[0]=5002ULL;
+  stack_bytes[0]=1024;
+  {
+    CudaStackLease ctx_b_lease;
+    assert(ctx_b_lease.acquire(16384)==cudaSuccess);
+    assert(stack_bytes[0]==16384);
+  }
+  assert(stack_bytes[0]==1024);
+  {
+    CudaStackLease ctx_b_lease;
+    assert(ctx_b_lease.acquire(16384)==cudaSuccess);
+    active_context_id[0]=5001ULL;
+    stack_bytes[0]=65536;
+    // Releasing ctx_b's lease while ctx_a is current must not lower ctx_a.
+  }
+  assert(stack_bytes[0]==65536);
+  active_context_id[0]=1001ULL;
+  stack_bytes[0]=1024;
+#endif
 }
 
 void check_stack_errors() {
