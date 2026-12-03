@@ -1,0 +1,3982 @@
+{
+  "l3": {
+    "gpu4pyscf-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"chain\"]"
+    },
+    "gpu4pyscf-df.steady_seconds": {
+      "value": {
+        "p50": 2.536082966485992,
+        "p90": 3.0938225198537115,
+        "mean": 2.529260970398706
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-df.iterations_p50": {
+      "value": 11.0,
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"iterations_p50\"]"
+    },
+    "gpu4pyscf-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"chain\"]"
+    },
+    "gpu4pyscf-direct.steady_seconds": {
+      "value": {
+        "p50": 8.942993200616911,
+        "p90": 10.53918327591382,
+        "mean": 9.070011706576528
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-direct.iterations_p50": {
+      "value": 11.0,
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"iterations_p50\"]"
+    },
+    "gqc-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"chain\"]"
+    },
+    "gqc-df.steady_seconds": {
+      "value": {
+        "p50": 1.4618991778697819,
+        "p90": 2.0104821983724834,
+        "mean": 1.5081429776619188
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"steady_seconds\"]"
+    },
+    "gqc-df.iterations_p50": {
+      "value": 20.0,
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"iterations_p50\"]"
+    },
+    "gqc-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"chain\"]"
+    },
+    "gqc-direct.steady_seconds": {
+      "value": {
+        "p50": 2.6630778594408184,
+        "p90": 3.7015326173510403,
+        "mean": 2.712084881111514
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"steady_seconds\"]"
+    },
+    "gqc-direct.iterations_p50": {
+      "value": 17.0,
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"iterations_p50\"]"
+    },
+    "stream_analyze.dataset_estimate.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.681850385537963,
+          "ci95": [
+            1.6550664433812807,
+            1.7089960186616553
+          ],
+          "ci95_relative_width": 0.03206561995294513,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.693299573653296,
+          "ci95": [
+            1.6664014156629448,
+            1.7205557797057283
+          ],
+          "ci95_relative_width": 0.031981561257908665,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 3.3327306412545603,
+          "ci95": [
+            3.239047331699855,
+            3.432389642940914
+          ],
+          "ci95_relative_width": 0.05801318259800258,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 3.334682078172033,
+          "ci95": [
+            3.2412062859354003,
+            3.4341993293948327
+          ],
+          "ci95_relative_width": 0.057874495659635754,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l3/stream_analyze.json.xz",
+      "json_path": "$[\"dataset_estimate\"][\"ratios\"]"
+    },
+    "engine_agreement.treatments.df.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "l3/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"df\"][\"exceedances\"]"
+    },
+    "engine_agreement.treatments.direct.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 2e-09,
+          "force_component_abs": 4e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "l3/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"direct\"][\"exceedances\"]"
+    },
+    "dataset_hours.arms": {
+      "value": {
+        "gpu4pyscf-df": {
+          "dataset_gpu_hours": 6822.866861482849,
+          "dataset_gpu_hours_steady": 6808.118373660761,
+          "dataset_gpu_hours_startup_warm": 14.74272462068158,
+          "dataset_gpu_hours_compilation": 0.005763201406472503,
+          "dataset_gpu_hours_empty_cache": 6891.306156567598,
+          "bin_warm_overhead_seconds": [
+            4.748533708974719,
+            4.952725596958771,
+            5.070157610811293,
+            5.348213634919375,
+            5.675094542792067,
+            5.957962122512981
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gpu4pyscf-direct": {
+          "dataset_gpu_hours": 24396.157243538284,
+          "dataset_gpu_hours_steady": 24362.190862099196,
+          "dataset_gpu_hours_startup_warm": 33.96101140856212,
+          "dataset_gpu_hours_compilation": 0.005370030524209142,
+          "dataset_gpu_hours_empty_cache": 24459.77333936718,
+          "bin_warm_overhead_seconds": [
+            12.11621615709737,
+            12.401270555797964,
+            12.106354422867298,
+            11.80841906182468,
+            12.484436391154304,
+            12.08097340585664
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-df": {
+          "dataset_gpu_hours": 4060.6183246442843,
+          "dataset_gpu_hours_steady": 4047.9928727329034,
+          "dataset_gpu_hours_startup_warm": 12.625429687839674,
+          "dataset_gpu_hours_compilation": 2.2223541052127726e-05,
+          "dataset_gpu_hours_empty_cache": 4069.7501279703247,
+          "bin_warm_overhead_seconds": [
+            4.0296604740433395,
+            4.243367313873023,
+            4.4625407012645155,
+            4.448481287807226,
+            4.888399358838797,
+            5.132416314911097
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-direct": {
+          "dataset_gpu_hours": 7326.529735930181,
+          "dataset_gpu_hours_steady": 7309.978958554055,
+          "dataset_gpu_hours_startup_warm": 16.550763441922157,
+          "dataset_gpu_hours_compilation": 1.3934204735877839e-05,
+          "dataset_gpu_hours_empty_cache": 7334.964103317235,
+          "bin_warm_overhead_seconds": [
+            5.256244495045394,
+            5.396074685966596,
+            5.842938742367551,
+            5.700980179943144,
+            6.733293492812663,
+            6.933720407774672
+          ],
+          "arm_mean_fallback_bins": []
+        }
+      },
+      "source_file": "l3/dataset_hours.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "gpu4pyscf-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 25.97947336609165,
+        "min": 24.774063971824944,
+        "p50": 26.013700178125873,
+        "max": 27.023662958294153
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 5.3415309749967,
+        "min": 4.748533708974719,
+        "p50": 5.263051586225629,
+        "max": 6.024903987068683
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 20.747525063301012,
+        "min": 20.271491196472198,
+        "p50": 20.648568098898977,
+        "max": 22.00706467870623
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 31.396483673054416,
+        "min": 30.22547148587182,
+        "p50": 31.29945743503049,
+        "max": 32.76559157110751
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 12.17082943928174,
+        "min": 11.445790888741612,
+        "p50": 12.171047234907746,
+        "max": 13.04814050393179
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 19.33210988715291,
+        "min": 18.277581402100623,
+        "p50": 19.230062214657664,
+        "max": 20.37045634398237
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 4.602699723637973,
+        "min": 3.972274030558765,
+        "p50": 4.600136040942743,
+        "max": 5.174314321484417
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 4.580006402493878,
+        "min": 4.0296604740433395,
+        "p50": 4.525591706391424,
+        "max": 5.1967557282187045
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.08000474778765981,
+        "min": -0.0658141509629786,
+        "p50": 0.05607810756191611,
+        "max": 0.3577059814706445
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 5.978629884038431,
+        "min": 4.721504588145763,
+        "p50": 6.052721594227478,
+        "max": 6.949961068574339
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 6.0427508647976955,
+        "min": 4.8229378294199705,
+        "p50": 5.9692115425132215,
+        "max": 7.029394433833659
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.05016313704916022,
+        "min": -0.24022797215729952,
+        "p50": -0.08271274762228131,
+        "max": 0.7430393216200173
+      },
+      "source_file": "l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-df.max_device_memory_mib_after": {
+      "value": 1490,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-df.max_sampled_device_memory_mib": {
+      "value": 2493,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gpu4pyscf-direct.max_device_memory_mib_after": {
+      "value": 3320,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-direct.max_sampled_device_memory_mib": {
+      "value": 3999,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-df.max_device_memory_mib_after": {
+      "value": 11646,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-df.max_sampled_device_memory_mib": {
+      "value": 13635,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-direct.max_device_memory_mib_after": {
+      "value": 19616,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-direct.max_sampled_device_memory_mib": {
+      "value": 20589,
+      "source_file": "l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "fallback_accounting.production_routes": {
+      "value": {
+        "fallback": 16,
+        "fitted": 1184,
+        "unknown": 0
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"production_routes\"]"
+    },
+    "fallback_accounting.fallback_production_ids_by_stream": {
+      "value": {
+        "C3H7NO/rxn3582": [
+          "t1x:C3H7NO/rxn3582:79"
+        ],
+        "C4H3NO/rxn9431": [
+          "t1x:C4H3NO/rxn9431:53"
+        ],
+        "C4H5N3/rxn6769": [
+          "t1x:C4H5N3/rxn6769:2544"
+        ],
+        "C4H5NO2/rxn5175": [
+          "t1x:C4H5NO2/rxn5175:1205"
+        ],
+        "C4H6N2/rxn1009": [
+          "t1x:C4H6N2/rxn1009:1218"
+        ],
+        "C4H6O2/rxn9186": [
+          "t1x:C4H6O2/rxn9186:1772"
+        ],
+        "C4H6O2/rxn9324": [
+          "t1x:C4H6O2/rxn9324:362"
+        ],
+        "C5H11NO/rxn10024": [
+          "t1x:C5H11NO/rxn10024:1561"
+        ],
+        "C5H12O2/rxn9646": [
+          "t1x:C5H12O2/rxn9646:3594"
+        ],
+        "C5H12O2/rxn9652": [
+          "t1x:C5H12O2/rxn9652:1022"
+        ],
+        "C5H7NO/rxn8559": [
+          "t1x:C5H7NO/rxn8559:561"
+        ],
+        "C5H8O/rxn4770": [
+          "t1x:C5H8O/rxn4770:374"
+        ],
+        "C5H9NO/rxn5222": [
+          "t1x:C5H9NO/rxn5222:1016"
+        ],
+        "C5H9NO/rxn6736": [
+          "t1x:C5H9NO/rxn6736:436"
+        ],
+        "C7H14/rxn5889": [
+          "t1x:C7H14/rxn5889:613",
+          "t1x:C7H14/rxn5889:1358"
+        ]
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"fallback_production_ids_by_stream\"]"
+    },
+    "fallback_accounting.ratios.after_paired_removal": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.7016470829268755,
+          "ci95": [
+            1.6760501564279973,
+            1.727647103344709
+          ],
+          "ci95_relative_width": 0.03032176732437589,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.7131268858830349,
+          "ci95": [
+            1.6873474041551317,
+            1.739275052872616
+          ],
+          "ci95_relative_width": 0.030311618564504646,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        }
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"ratios\"][\"after_paired_removal\"]"
+    },
+    "fallback_accounting.memory_check_counts": {
+      "value": {
+        "match": 60,
+        "mismatch": 0,
+        "indeterminate": 0,
+        "unknown": 0,
+        "provisional": 0
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"memory_check_counts\"]"
+    },
+    "thread_comparison": {
+      "value": {
+        "gpu4pyscf-df": {
+          "structures": 36,
+          "seconds_mean_a": 2.48263618894594,
+          "seconds_mean_b": 2.4966098947269426,
+          "b_over_a": 1.005628575722541,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032267981920917584,
+          "net_torque_max_b": 0.00032267992594786437,
+          "energy_diff_max_abs": 2.0463630789890885e-12,
+          "force_component_diff_max_abs": 5.74509328998829e-10,
+          "iterations_mean_a": 11.666666666666666,
+          "iterations_mean_b": 11.666666666666666,
+          "scf_seconds_mean_a": 1.9517061767659873,
+          "scf_seconds_mean_b": 1.96279450000212,
+          "force_seconds_mean_a": 0.5297221031505615,
+          "force_seconds_mean_b": 0.5326257618790906
+        },
+        "gpu4pyscf-direct": {
+          "structures": 36,
+          "seconds_mean_a": 9.254369584015674,
+          "seconds_mean_b": 9.511433496308099,
+          "b_over_a": 1.0277775714443511,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032270237258684204,
+          "net_torque_max_b": 0.0003227023723718766,
+          "energy_diff_max_abs": 1.5916157281026244e-12,
+          "force_component_diff_max_abs": 2.7711166694643907e-13,
+          "iterations_mean_a": 11.63888888888889,
+          "iterations_mean_b": 11.63888888888889,
+          "scf_seconds_mean_a": 7.911892941945957,
+          "scf_seconds_mean_b": 8.149658381227507,
+          "force_seconds_mean_a": 1.3412283362898354,
+          "force_seconds_mean_b": 1.3604804390342906
+        },
+        "gqc-df": {
+          "structures": 36,
+          "seconds_mean_a": 1.437023790165161,
+          "seconds_mean_b": 1.4357883803442948,
+          "b_over_a": 0.999140299674006,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032272463916239677,
+          "net_torque_max_b": 0.0003227246689831006,
+          "energy_diff_max_abs": 3.410605131648481e-13,
+          "force_component_diff_max_abs": 5.112643641780323e-10,
+          "iterations_mean_a": 19.97222222222222,
+          "iterations_mean_b": 19.97222222222222
+        },
+        "gqc-direct": {
+          "structures": 36,
+          "seconds_mean_a": 2.71715643904948,
+          "seconds_mean_b": 2.7261985486968316,
+          "b_over_a": 1.0033277839720243,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032451391788884665,
+          "net_torque_max_b": 0.000324513917188119,
+          "energy_diff_max_abs": 4.3712589103961363e-11,
+          "force_component_diff_max_abs": 1.1903924727718618e-05,
+          "iterations_mean_a": 18.36111111111111,
+          "iterations_mean_b": 18.416666666666668
+        }
+      },
+      "source_file": "l3/compare_runs.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "replay_card_hours": {
+      "value": 0.7208333333333333,
+      "source_file": "l3/route_classify.json.xz",
+      "json_path": "$[\"replay_elapsed\"][\"card_hours\"]"
+    },
+    "maximum_replay_energy_delta": {
+      "value": {
+        "max": 3.979039320256561e-13,
+        "max_id": "t1x:C3H3NO3/rxn6966:2",
+        "median": 5.684341886080802e-14
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"replay_vs_measure\"][\"energy_abs\"]"
+    },
+    "maximum_replay_force_delta": {
+      "value": {
+        "max": 7.183730726945114e-08,
+        "max_id": "t1x:C4H3NO/rxn9431:3549",
+        "median": 3.5046410218342317e-11
+      },
+      "source_file": "l3/fallback_accounting.json.xz",
+      "json_path": "$[\"replay_vs_measure\"][\"force_component_max_abs\"]"
+    },
+    "gpu4pyscf-df.paired_round_window_control": {
+      "value": {
+        "gpu_diag": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 134,
+              "median": 1.0007519534028537,
+              "p10": 0.9844042057020435,
+              "p90": 1.0202006248782594
+            },
+            "outside": {
+              "n": 1066,
+              "median": 0.9858801870496079,
+              "p10": 0.9441657353043194,
+              "p90": 1.0131537338441197
+            },
+            "inside_over_outside_median": 1.0150847603477577,
+            "ci95": [
+              1.0079141215450866,
+              1.0242500823050817
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 9,
+            "streams_with_outside": 55,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9652",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 134,
+              "median": 1.0007519534028537,
+              "p10": 0.9844042057020435,
+              "p90": 1.0202006248782594
+            },
+            "outside": {
+              "n": 1066,
+              "median": 0.9858801870496079,
+              "p10": 0.9441657353043194,
+              "p90": 1.0131537338441197
+            },
+            "inside_over_outside_median": 1.0150847603477577,
+            "ci95": [
+              1.0079141215450866,
+              1.0242500823050817
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 9,
+            "streams_with_outside": 55,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9652",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736"
+            ]
+          }
+        },
+        "build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 467,
+              "median": 0.9990400471093528,
+              "p10": 0.9784288619258337,
+              "p90": 1.0188491702765394
+            },
+            "outside": {
+              "n": 733,
+              "median": 0.9783526148481257,
+              "p10": 0.9359137608218799,
+              "p90": 1.0075825183214069
+            },
+            "inside_over_outside_median": 1.0211451698981133,
+            "ci95": [
+              1.012849943325892,
+              1.0284129747709472
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 24,
+            "streams_with_outside": 37,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 467,
+              "median": 0.9990400471093528,
+              "p10": 0.9784288619258337,
+              "p90": 1.0188491702765394
+            },
+            "outside": {
+              "n": 733,
+              "median": 0.9783526148481257,
+              "p10": 0.9359137608218799,
+              "p90": 1.0075825183214069
+            },
+            "inside_over_outside_median": 1.0211451698981133,
+            "ci95": [
+              1.012849943325892,
+              1.0284129747709472
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 24,
+            "streams_with_outside": 37,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          }
+        },
+        "shared_disk_io": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 16,
+              "median": 0.9957912778390794,
+              "p10": 0.9841113911929945,
+              "p90": 1.002949448926627
+            },
+            "outside": {
+              "n": 1184,
+              "median": 0.9884168634478694,
+              "p10": 0.9463760467132856,
+              "p90": 1.0144626621964243
+            },
+            "inside_over_outside_median": 1.0074608342531572,
+            "ci95": [
+              1.0036486798064443,
+              1.0106181621457568
+            ],
+            "bootstrap_replicates_valid": 6521,
+            "streams_with_inside": 1,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 16,
+              "median": 0.9957912778390794,
+              "p10": 0.9841113911929945,
+              "p90": 1.002949448926627
+            },
+            "outside": {
+              "n": 1184,
+              "median": 0.9884168634478694,
+              "p10": 0.9463760467132856,
+              "p90": 1.0144626621964243
+            },
+            "inside_over_outside_median": 1.0074608342531572,
+            "ci95": [
+              1.0036486798064443,
+              1.0106181621457568
+            ],
+            "bootstrap_replicates_valid": 6521,
+            "streams_with_inside": 1,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          }
+        },
+        "gpu_diag_or_build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 487,
+              "median": 0.9990437913421112,
+              "p10": 0.9785120040974659,
+              "p90": 1.0185626616184298
+            },
+            "outside": {
+              "n": 713,
+              "median": 0.9776695494695198,
+              "p10": 0.9355198814724424,
+              "p90": 1.007467586193299
+            },
+            "inside_over_outside_median": 1.021862440007658,
+            "ci95": [
+              1.0141479025350335,
+              1.0291448549273488
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 26,
+            "streams_with_outside": 37,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 487,
+              "median": 0.9990437913421112,
+              "p10": 0.9785120040974659,
+              "p90": 1.0185626616184298
+            },
+            "outside": {
+              "n": 713,
+              "median": 0.9776695494695198,
+              "p10": 0.9355198814724424,
+              "p90": 1.007467586193299
+            },
+            "inside_over_outside_median": 1.021862440007658,
+            "ci95": [
+              1.0141479025350335,
+              1.0291448549273488
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 26,
+            "streams_with_outside": 37,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          }
+        }
+      },
+      "source_file": "l3/window_check_g4p_rounds.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"window_comparisons\"]"
+    },
+    "gpu4pyscf-direct.paired_round_window_control": {
+      "value": {
+        "gpu_diag": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 151,
+              "median": 0.9686877740018426,
+              "p10": 0.8738250297589528,
+              "p90": 1.0136400996216575
+            },
+            "outside": {
+              "n": 1049,
+              "median": 0.9222122313272769,
+              "p10": 0.8596136905043561,
+              "p90": 1.0071362008369615
+            },
+            "inside_over_outside_median": 1.0503957127175343,
+            "ci95": [
+              1.0019204364774776,
+              1.0858576929878931
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 11,
+            "streams_with_outside": 55,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9652",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 151,
+              "median": 0.9686877740018426,
+              "p10": 0.8738250297589528,
+              "p90": 1.0136400996216575
+            },
+            "outside": {
+              "n": 1049,
+              "median": 0.9222122313272769,
+              "p10": 0.8596136905043561,
+              "p90": 1.0071362008369615
+            },
+            "inside_over_outside_median": 1.0503957127175343,
+            "ci95": [
+              1.0019204364774776,
+              1.0858576929878931
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 11,
+            "streams_with_outside": 55,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9652",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736"
+            ]
+          }
+        },
+        "build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 440,
+              "median": 0.9403523858597075,
+              "p10": 0.8751265654896699,
+              "p90": 1.0154237609367398
+            },
+            "outside": {
+              "n": 760,
+              "median": 0.9174337002396395,
+              "p10": 0.8536243581372928,
+              "p90": 0.9986164049550821
+            },
+            "inside_over_outside_median": 1.0249812990454585,
+            "ci95": [
+              1.0021796332313286,
+              1.0576342275450212
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 24,
+            "streams_with_outside": 40,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 440,
+              "median": 0.9403523858597075,
+              "p10": 0.8751265654896699,
+              "p90": 1.0154237609367398
+            },
+            "outside": {
+              "n": 760,
+              "median": 0.9174337002396395,
+              "p10": 0.8536243581372928,
+              "p90": 0.9986164049550821
+            },
+            "inside_over_outside_median": 1.0249812990454585,
+            "ci95": [
+              1.0021796332313286,
+              1.0576342275450212
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 24,
+            "streams_with_outside": 40,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          }
+        },
+        "shared_disk_io": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 0,
+              "median": null,
+              "p10": null,
+              "p90": null
+            },
+            "outside": {
+              "n": 1200,
+              "median": 0.9280120682724851,
+              "p10": 0.8614047203949571,
+              "p90": 1.0096489688893506
+            },
+            "inside_over_outside_median": null,
+            "ci95": null,
+            "bootstrap_replicates_valid": 0,
+            "streams_with_inside": 0,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 0,
+              "median": null,
+              "p10": null,
+              "p90": null
+            },
+            "outside": {
+              "n": 1200,
+              "median": 0.9280120682724851,
+              "p10": 0.8614047203949571,
+              "p90": 1.0096489688893506
+            },
+            "inside_over_outside_median": null,
+            "ci95": null,
+            "bootstrap_replicates_valid": 0,
+            "streams_with_inside": 0,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          }
+        },
+        "gpu_diag_or_build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 492,
+              "median": 0.9425270311276932,
+              "p10": 0.8764520541964668,
+              "p90": 1.0140958978287449
+            },
+            "outside": {
+              "n": 708,
+              "median": 0.9158464150931538,
+              "p10": 0.8521684743122778,
+              "p90": 0.9963889591743651
+            },
+            "inside_over_outside_median": 1.0291321946505907,
+            "ci95": [
+              1.0081487912598484,
+              1.057640824450784
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 28,
+            "streams_with_outside": 39,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 492,
+              "median": 0.9425270311276932,
+              "p10": 0.8764520541964668,
+              "p90": 1.0140958978287449
+            },
+            "outside": {
+              "n": 708,
+              "median": 0.9158464150931538,
+              "p10": 0.8521684743122778,
+              "p90": 0.9963889591743651
+            },
+            "inside_over_outside_median": 1.0291321946505907,
+            "ci95": [
+              1.0081487912598484,
+              1.057640824450784
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 28,
+            "streams_with_outside": 39,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn5222",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H14/rxn5889"
+            ]
+          }
+        }
+      },
+      "source_file": "l3/window_check_g4p_rounds.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"window_comparisons\"]"
+    },
+    "gpu_diag.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.6804888057814542,
+          "ci95": [
+            1.6536617695727893,
+            1.7079166784370476
+          ],
+          "ci95_relative_width": 0.03228519504420556,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.6919767519666282,
+          "ci95": [
+            1.6650380145060695,
+            1.719495441354087
+          ],
+          "ci95_relative_width": 0.032185682684304204,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 3.336075927591253,
+          "ci95": [
+            3.241300920337575,
+            3.4372581390927475
+          ],
+          "ci95_relative_width": 0.05873883658776903,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 3.3379606231098484,
+          "ci95": [
+            3.2433294597681317,
+            3.4389725732896057
+          ],
+          "ci95_relative_width": 0.058611570240514374,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l3/window_check_gpu_diag.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "gpu_diag.covered_stream_arms": {
+      "value": {
+        "gqc-df": [
+          "C4HNO/rxn3724",
+          "C5H10O/rxn3809",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736"
+        ],
+        "gpu4pyscf-df": [
+          "C5H10O/rxn3809",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736"
+        ],
+        "gqc-direct": [
+          "C5H10O/rxn3809",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736"
+        ],
+        "gpu4pyscf-direct": [
+          "C5H10O/rxn3809",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736"
+        ]
+      },
+      "source_file": "l3/window_check_gpu_diag.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    },
+    "build.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.6812790182903663,
+          "ci95": [
+            1.6544125290908667,
+            1.7084791784314233
+          ],
+          "ci95_relative_width": 0.03215804679198048,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.692744746847693,
+          "ci95": [
+            1.6657304982594798,
+            1.7200725270748138
+          ],
+          "ci95_relative_width": 0.032102907964436,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 3.331322639956898,
+          "ci95": [
+            3.237193401344679,
+            3.431159072839194
+          ],
+          "ci95_relative_width": 0.058224823128216925,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 3.3332951998409004,
+          "ci95": [
+            3.239460856929313,
+            3.4330526679976927
+          ],
+          "ci95_relative_width": 0.05807820773798248,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l3/window_check_build.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "build.covered_stream_arms": {
+      "value": {
+        "gqc-df": [
+          "C4H8N2O/rxn9894",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O/rxn3042",
+          "C5H7NO/rxn8248",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn4770",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362",
+          "C6H9N/rxn7507",
+          "C7H14/rxn5889"
+        ],
+        "gpu4pyscf-df": [
+          "C4H8N2O/rxn9894",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H7NO/rxn8248",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn4770",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362",
+          "C6H9N/rxn7507",
+          "C7H14/rxn5889"
+        ],
+        "gqc-direct": [
+          "C4H8N2O/rxn9894",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O/rxn3042",
+          "C5H7NO/rxn8248",
+          "C5H8O2/rxn5811",
+          "C5H8O2/rxn7883",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362",
+          "C6H9N/rxn7507",
+          "C7H14/rxn5889"
+        ],
+        "gpu4pyscf-direct": [
+          "C4H8N2O/rxn9894",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O/rxn3042",
+          "C5H8O2/rxn7883",
+          "C5H9NO/rxn5222",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362",
+          "C6H9N/rxn7507",
+          "C7H14/rxn5889"
+        ]
+      },
+      "source_file": "l3/window_check_build.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    },
+    "shared_disk_io.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.6816389427731435,
+          "ci95": [
+            1.654832531304123,
+            1.7089313415870981
+          ],
+          "ci95_relative_width": 0.03217028870285456,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.693096930941625,
+          "ci95": [
+            1.6661462851148934,
+            1.720393371274948
+          ],
+          "ci95_relative_width": 0.032040153855742194,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 3.3327306412545603,
+          "ci95": [
+            3.239047331699855,
+            3.432389642940914
+          ],
+          "ci95_relative_width": 0.05801318259800258,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 3.334682078172033,
+          "ci95": [
+            3.2412062859354003,
+            3.4341993293948327
+          ],
+          "ci95_relative_width": 0.057874495659635754,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l3/window_check_shared_disk_io.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "shared_disk_io.covered_stream_arms": {
+      "value": {
+        "gqc-df": [],
+        "gpu4pyscf-df": [],
+        "gqc-direct": [],
+        "gpu4pyscf-direct": []
+      },
+      "source_file": "l3/window_check_shared_disk_io.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    }
+  },
+  "first-round-9d0b83c/l3": {
+    "gpu4pyscf-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"chain\"]"
+    },
+    "gpu4pyscf-df.steady_seconds": {
+      "value": {
+        "p50": 2.575296021066606,
+        "p90": 3.0722799908369782,
+        "mean": 2.5777921084330107
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-df.iterations_p50": {
+      "value": 11.0,
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"iterations_p50\"]"
+    },
+    "gpu4pyscf-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"chain\"]"
+    },
+    "gpu4pyscf-direct.steady_seconds": {
+      "value": {
+        "p50": 9.54690716136247,
+        "p90": 10.8286892099306,
+        "mean": 9.72167930276754
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-direct.iterations_p50": {
+      "value": 11.0,
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"iterations_p50\"]"
+    },
+    "gqc-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"chain\"]"
+    },
+    "gqc-df.steady_seconds": {
+      "value": {
+        "p50": 2.008322712033987,
+        "p90": 2.7475684428587557,
+        "mean": 2.087405481839863
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"steady_seconds\"]"
+    },
+    "gqc-df.iterations_p50": {
+      "value": 20.0,
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"iterations_p50\"]"
+    },
+    "gqc-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"chain\"]"
+    },
+    "gqc-direct.steady_seconds": {
+      "value": {
+        "p50": 3.201962693594396,
+        "p90": 4.358038318343461,
+        "mean": 3.2530177440633996
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"steady_seconds\"]"
+    },
+    "gqc-direct.iterations_p50": {
+      "value": 17.0,
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"iterations_p50\"]"
+    },
+    "stream_analyze.dataset_estimate.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.2374074903953947,
+          "ci95": [
+            1.2196462489899007,
+            1.2552707260075016
+          ],
+          "ci95_relative_width": 0.028789608349806897,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.2477234153634735,
+          "ci95": [
+            1.2298004979850563,
+            1.2656643769137135
+          ],
+          "ci95_relative_width": 0.028743452665116236,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 2.972044834495225,
+          "ci95": [
+            2.894151418278098,
+            3.054724976574587
+          ],
+          "ci95_relative_width": 0.05402797307523166,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 2.9754633570922437,
+          "ci95": [
+            2.897527899815231,
+            3.058189254388837
+          ],
+          "ci95_relative_width": 0.053995406863491566,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "first-round-9d0b83c/l3/stream_analyze.json.xz",
+      "json_path": "$[\"dataset_estimate\"][\"ratios\"]"
+    },
+    "engine_agreement.treatments.df.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "first-round-9d0b83c/l3/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"df\"][\"exceedances\"]"
+    },
+    "engine_agreement.treatments.direct.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 2e-09,
+          "force_component_abs": 4e-05
+        },
+        "count": 1,
+        "ids": [
+          "t1x:C5H10O/rxn9468:627"
+        ],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 1,
+        "force_ids": [
+          "t1x:C5H10O/rxn9468:627"
+        ]
+      },
+      "source_file": "first-round-9d0b83c/l3/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"direct\"][\"exceedances\"]"
+    },
+    "dataset_hours.arms": {
+      "value": {
+        "gpu4pyscf-df": {
+          "dataset_gpu_hours": 6941.086322865898,
+          "dataset_gpu_hours_steady": 6926.347358666058,
+          "dataset_gpu_hours_startup_warm": 14.73288001053475,
+          "dataset_gpu_hours_compilation": 0.006084189304254121,
+          "dataset_gpu_hours_empty_cache": 7013.321590778633,
+          "bin_warm_overhead_seconds": [
+            4.8355787098407745,
+            4.8287203991785645,
+            5.196217700839043,
+            5.377093330025673,
+            5.522548276931047,
+            5.925686792470515
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gpu4pyscf-direct": {
+          "dataset_gpu_hours": 26084.861639083752,
+          "dataset_gpu_hours_steady": 26051.382072428685,
+          "dataset_gpu_hours_startup_warm": 33.47372206081714,
+          "dataset_gpu_hours_compilation": 0.0058445942482318386,
+          "dataset_gpu_hours_empty_cache": 26160.32201037885,
+          "bin_warm_overhead_seconds": [
+            12.123085824772716,
+            11.992389110848308,
+            11.92348419688642,
+            11.739924655295908,
+            12.294316324405372,
+            12.006177306175232
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-df": {
+          "dataset_gpu_hours": 5611.641660456791,
+          "dataset_gpu_hours_steady": 5597.466810591918,
+          "dataset_gpu_hours_startup_warm": 14.17479542530685,
+          "dataset_gpu_hours_compilation": 5.443956590060032e-05,
+          "dataset_gpu_hours_empty_cache": 5620.894426138174,
+          "bin_warm_overhead_seconds": [
+            4.565343953669071,
+            4.628812858834863,
+            4.968344657681882,
+            4.987454160116613,
+            5.658399889245629,
+            5.841036185622215
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-direct": {
+          "dataset_gpu_hours": 8783.233171719101,
+          "dataset_gpu_hours_steady": 8765.474117369191,
+          "dataset_gpu_hours_startup_warm": 17.758922099794987,
+          "dataset_gpu_hours_compilation": 0.00013225011621611287,
+          "dataset_gpu_hours_empty_cache": 8792.016190696393,
+          "bin_warm_overhead_seconds": [
+            5.324715888127685,
+            5.576092457398772,
+            6.208441153168678,
+            6.263359405100346,
+            7.351696856319904,
+            7.553331893868744
+          ],
+          "arm_mean_fallback_bins": []
+        }
+      },
+      "source_file": "first-round-9d0b83c/l3/dataset_hours.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "gpu4pyscf-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 27.18580667938416,
+        "min": 25.034967500716448,
+        "p50": 26.914347955957055,
+        "max": 29.410279415547848
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 5.321464700793678,
+        "min": 4.792173007503152,
+        "p50": 5.3823732025921345,
+        "max": 5.934199251234531
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 21.903081495314837,
+        "min": 20.242794493213296,
+        "p50": 21.626104725524783,
+        "max": 24.1819464340806
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 32.93001150044923,
+        "min": 30.83934105746448,
+        "p50": 32.00994734745473,
+        "max": 35.9320217166096
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 12.00324263745411,
+        "min": 11.33190362341702,
+        "p50": 12.026335461065173,
+        "max": 12.680450988933444
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 21.04053929363462,
+        "min": 19.325557893142104,
+        "p50": 20.19830353744328,
+        "max": 24.600118093192577
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 5.452208648590992,
+        "min": 4.2316078543663025,
+        "p50": 4.971874190494418,
+        "max": 7.1457960437983274
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 5.157585405151952,
+        "min": 4.370523167774081,
+        "p50": 5.096629526466131,
+        "max": 5.933057080954313
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.19598243724216113,
+        "min": -0.34543855115771294,
+        "p50": -0.061692310497164726,
+        "max": 1.2127389628440142
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 6.802228243711094,
+        "min": 5.0561699364334345,
+        "p50": 6.877850360237062,
+        "max": 9.001222824677825
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 6.475505401803688,
+        "min": 5.069683277979493,
+        "p50": 6.418874595314264,
+        "max": 7.721207428723574
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.4761004183780063,
+        "min": -0.09181732684373856,
+        "p50": 0.31016335263848305,
+        "max": 1.3418647088110447
+      },
+      "source_file": "first-round-9d0b83c/l3/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-df.max_device_memory_mib_after": {
+      "value": 1484,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-df.max_sampled_device_memory_mib": {
+      "value": 2479,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gpu4pyscf-direct.max_device_memory_mib_after": {
+      "value": 3320,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-direct.max_sampled_device_memory_mib": {
+      "value": 3999,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-df.max_device_memory_mib_after": {
+      "value": 11646,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-df.max_sampled_device_memory_mib": {
+      "value": 13569,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-direct.max_device_memory_mib_after": {
+      "value": 19616,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-direct.max_sampled_device_memory_mib": {
+      "value": 20523,
+      "source_file": "first-round-9d0b83c/l3/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "fallback_accounting.production_routes": {
+      "value": {
+        "fallback": 16,
+        "fitted": 1184,
+        "unknown": 0
+      },
+      "source_file": "first-round-9d0b83c/l3/fallback_accounting.json.xz",
+      "json_path": "$[\"production_routes\"]"
+    },
+    "fallback_accounting.fallback_production_ids_by_stream": {
+      "value": {
+        "C3H7NO/rxn3582": [
+          "t1x:C3H7NO/rxn3582:79"
+        ],
+        "C4H3NO/rxn9431": [
+          "t1x:C4H3NO/rxn9431:53"
+        ],
+        "C4H5N3/rxn6769": [
+          "t1x:C4H5N3/rxn6769:2544"
+        ],
+        "C4H5NO2/rxn5175": [
+          "t1x:C4H5NO2/rxn5175:1205"
+        ],
+        "C4H6N2/rxn1009": [
+          "t1x:C4H6N2/rxn1009:1218"
+        ],
+        "C4H6O2/rxn9186": [
+          "t1x:C4H6O2/rxn9186:1772"
+        ],
+        "C4H6O2/rxn9324": [
+          "t1x:C4H6O2/rxn9324:362"
+        ],
+        "C5H11NO/rxn10024": [
+          "t1x:C5H11NO/rxn10024:1561"
+        ],
+        "C5H12O2/rxn9646": [
+          "t1x:C5H12O2/rxn9646:3594"
+        ],
+        "C5H12O2/rxn9652": [
+          "t1x:C5H12O2/rxn9652:1022"
+        ],
+        "C5H7NO/rxn8559": [
+          "t1x:C5H7NO/rxn8559:561"
+        ],
+        "C5H8O/rxn4770": [
+          "t1x:C5H8O/rxn4770:374"
+        ],
+        "C5H9NO/rxn5222": [
+          "t1x:C5H9NO/rxn5222:1016"
+        ],
+        "C5H9NO/rxn6736": [
+          "t1x:C5H9NO/rxn6736:436"
+        ],
+        "C7H14/rxn5889": [
+          "t1x:C7H14/rxn5889:613",
+          "t1x:C7H14/rxn5889:1358"
+        ]
+      },
+      "source_file": "first-round-9d0b83c/l3/fallback_accounting.json.xz",
+      "json_path": "$[\"fallback_production_ids_by_stream\"]"
+    },
+    "fallback_accounting.ratios.after_paired_removal": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.24788566882755,
+          "ci95": [
+            1.230974450303455,
+            1.2649864527207053
+          ],
+          "ci95_relative_width": 0.027255704001478184,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.2582472821923474,
+          "ci95": [
+            1.2411637102874855,
+            1.2754902574782412
+          ],
+          "ci95_relative_width": 0.02728124087893575,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        }
+      },
+      "source_file": "first-round-9d0b83c/l3/fallback_accounting.json.xz",
+      "json_path": "$[\"ratios\"][\"after_paired_removal\"]"
+    },
+    "fallback_accounting.memory_check_counts": {
+      "value": {
+        "match": 60,
+        "mismatch": 0,
+        "indeterminate": 0,
+        "unknown": 0,
+        "provisional": 0
+      },
+      "source_file": "first-round-9d0b83c/l3/fallback_accounting.json.xz",
+      "json_path": "$[\"memory_check_counts\"]"
+    },
+    "thread_comparison": {
+      "value": {
+        "gpu4pyscf-df": {
+          "structures": 36,
+          "seconds_mean_a": 2.4982923893257976,
+          "seconds_mean_b": 2.4905967448010213,
+          "b_over_a": 0.9969196381665907,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032267968394211397,
+          "net_torque_max_b": 0.0003226794526846599,
+          "energy_diff_max_abs": 1.8189894035458565e-12,
+          "force_component_diff_max_abs": 5.824691839961815e-10,
+          "iterations_mean_a": 11.666666666666666,
+          "iterations_mean_b": 11.666666666666666,
+          "scf_seconds_mean_a": 1.9685254107850294,
+          "scf_seconds_mean_b": 1.961411947850138,
+          "force_seconds_mean_a": 0.5284481410764985,
+          "force_seconds_mean_b": 0.5279107764363289
+        },
+        "gpu4pyscf-direct": {
+          "structures": 36,
+          "seconds_mean_a": 9.561661328706476,
+          "seconds_mean_b": 9.484879206245145,
+          "b_over_a": 0.991969792714702,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032270237253137306,
+          "net_torque_max_b": 0.0003227023723988392,
+          "energy_diff_max_abs": 1.4779288903810084e-12,
+          "force_component_diff_max_abs": 3.019806626980426e-13,
+          "iterations_mean_a": 11.63888888888889,
+          "iterations_mean_b": 11.63888888888889,
+          "scf_seconds_mean_a": 8.18987889851754,
+          "scf_seconds_mean_b": 8.132840700033638,
+          "force_seconds_mean_a": 1.3704321527232726,
+          "force_seconds_mean_b": 1.3507108660932217
+        },
+        "gqc-df": {
+          "structures": 36,
+          "seconds_mean_a": 1.9982918338953621,
+          "seconds_mean_b": 2.0008868469028838,
+          "b_over_a": 1.0012986156293613,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032272465733080387,
+          "net_torque_max_b": 0.0003227246507042118,
+          "energy_diff_max_abs": 2.8421709430404007e-13,
+          "force_component_diff_max_abs": 2.5627233668501503e-10,
+          "iterations_mean_a": 19.97222222222222,
+          "iterations_mean_b": 19.97222222222222
+        },
+        "gqc-direct": {
+          "structures": 36,
+          "seconds_mean_a": 3.251733425901168,
+          "seconds_mean_b": 3.25597767961315,
+          "b_over_a": 1.0013052280602632,
+          "passed_a": 36,
+          "passed_b": 36,
+          "net_torque_max_a": 0.00032451391781556293,
+          "net_torque_max_b": 0.0003245139174163596,
+          "energy_diff_max_abs": 3.979039320256561e-13,
+          "force_component_diff_max_abs": 7.748494290638064e-09,
+          "iterations_mean_a": 18.36111111111111,
+          "iterations_mean_b": 18.36111111111111
+        }
+      },
+      "source_file": "first-round-9d0b83c/l3/compare_runs.json.xz",
+      "json_path": "$[\"arms\"]"
+    }
+  },
+  "l5": {
+    "gpu4pyscf-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"chain\"]"
+    },
+    "gpu4pyscf-df.steady_seconds": {
+      "value": {
+        "p50": 3.5572232147678733,
+        "p90": 4.340570938028396,
+        "mean": 3.5627367775126673
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-df.iterations_p50": {
+      "value": 11.0,
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"iterations_p50\"]"
+    },
+    "gpu4pyscf-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"chain\"]"
+    },
+    "gpu4pyscf-direct.steady_seconds": {
+      "value": {
+        "p50": 9.661794203333557,
+        "p90": 11.092729539051653,
+        "mean": 9.73325109873588
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-direct.iterations_p50": {
+      "value": 11.0,
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"iterations_p50\"]"
+    },
+    "gqc-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"chain\"]"
+    },
+    "gqc-df.steady_seconds": {
+      "value": {
+        "p50": 2.6493447236716747,
+        "p90": 3.506110027618706,
+        "mean": 2.7163661389999714
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"steady_seconds\"]"
+    },
+    "gqc-df.iterations_p50": {
+      "value": 21.0,
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"iterations_p50\"]"
+    },
+    "gqc-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"chain\"]"
+    },
+    "gqc-direct.steady_seconds": {
+      "value": {
+        "p50": 3.8235702803358436,
+        "p90": 5.154476774670184,
+        "mean": 3.918452805552321
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"steady_seconds\"]"
+    },
+    "gqc-direct.iterations_p50": {
+      "value": 21.0,
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"iterations_p50\"]"
+    },
+    "stream_analyze.dataset_estimate.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.3173738792715393,
+          "ci95": [
+            1.298402893305674,
+            1.336925138065851
+          ],
+          "ci95_relative_width": 0.029241694682361843,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.3247911978127727,
+          "ci95": [
+            1.3057051591038804,
+            1.3444121124635515
+          ],
+          "ci95_relative_width": 0.029217399257766966,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 2.484573476971975,
+          "ci95": [
+            2.4220868340219712,
+            2.549383027279669
+          ],
+          "ci95_relative_width": 0.051234626159189875,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 2.487438923127129,
+          "ci95": [
+            2.4249657367892867,
+            2.5521949286318644
+          ],
+          "ci95_relative_width": 0.05114866968577832,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l5/stream_analyze.json.xz",
+      "json_path": "$[\"dataset_estimate\"][\"ratios\"]"
+    },
+    "engine_agreement.treatments.df.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "l5/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"df\"][\"exceedances\"]"
+    },
+    "engine_agreement.treatments.direct.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 3e-09,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "l5/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"direct\"][\"exceedances\"]"
+    },
+    "dataset_hours.arms": {
+      "value": {
+        "gpu4pyscf-df": {
+          "dataset_gpu_hours": 9616.172702242287,
+          "dataset_gpu_hours_steady": 9598.958790335637,
+          "dataset_gpu_hours_startup_warm": 17.208096808670863,
+          "dataset_gpu_hours_compilation": 0.005815097980690424,
+          "dataset_gpu_hours_empty_cache": 9685.56574799707,
+          "bin_warm_overhead_seconds": [
+            5.531429687514901,
+            5.680373156443238,
+            6.000257831998169,
+            6.200423265807331,
+            6.633565606549382,
+            7.057583687826991
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gpu4pyscf-direct": {
+          "dataset_gpu_hours": 26200.33872012242,
+          "dataset_gpu_hours_steady": 26167.263667411324,
+          "dataset_gpu_hours_startup_warm": 33.069489792139635,
+          "dataset_gpu_hours_compilation": 0.005562918958291788,
+          "dataset_gpu_hours_empty_cache": 26266.66238110254,
+          "bin_warm_overhead_seconds": [
+            12.774981912225485,
+            11.75088017899543,
+            11.980620595626533,
+            11.371356757357717,
+            11.854405322112143,
+            12.415272876620293
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-df": {
+          "dataset_gpu_hours": 7302.462966168264,
+          "dataset_gpu_hours_steady": 7286.434733048993,
+          "dataset_gpu_hours_startup_warm": 16.02820586286951,
+          "dataset_gpu_hours_compilation": 2.7256401895423128e-05,
+          "dataset_gpu_hours_empty_cache": 7311.013059256371,
+          "bin_warm_overhead_seconds": [
+            5.171954723075032,
+            5.26897500269115,
+            5.573978221975267,
+            5.74217682890594,
+            6.276254231110215,
+            6.560570677742362
+          ],
+          "arm_mean_fallback_bins": []
+        },
+        "gqc-direct": {
+          "dataset_gpu_hours": 10551.747454326342,
+          "dataset_gpu_hours_steady": 10531.893667037837,
+          "dataset_gpu_hours_startup_warm": 19.853767101255816,
+          "dataset_gpu_hours_compilation": 2.018724892739997e-05,
+          "dataset_gpu_hours_empty_cache": 10559.721542059384,
+          "bin_warm_overhead_seconds": [
+            6.01643225364387,
+            6.5061123026534915,
+            6.96077081002295,
+            6.787985486909747,
+            8.184712757356465,
+            8.610367989167571
+          ],
+          "arm_mean_fallback_bins": []
+        }
+      },
+      "source_file": "l5/dataset_hours.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "gpu4pyscf-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 27.057292400704075,
+        "min": 25.733791988343,
+        "p50": 27.042087092995644,
+        "max": 28.034808412194252
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 6.243257889524102,
+        "min": 5.454402299597859,
+        "p50": 6.249751001596451,
+        "max": 7.145286591723561
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 20.934352730485525,
+        "min": 20.505454160273075,
+        "p50": 20.867373753339052,
+        "max": 21.960335290059447
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 31.877406523252528,
+        "min": 30.717234157025814,
+        "p50": 31.819525562226772,
+        "max": 33.802852269262075
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 11.956368488513611,
+        "min": 10.907818969339132,
+        "p50": 11.894623821601272,
+        "max": 12.935921931639314
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gpu4pyscf-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 20.026508249850437,
+        "min": 18.39599640481174,
+        "p50": 20.06237567216158,
+        "max": 20.86693033762276
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-df.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 5.844765716077139,
+        "min": 5.041970429942012,
+        "p50": 5.6877061277627945,
+        "max": 6.918692359700799
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-df.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 5.819624058902264,
+        "min": 4.950460575520992,
+        "p50": 5.917160304263234,
+        "max": 6.56434241309762
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-df.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.09812304682352326,
+        "min": -0.3857443556189537,
+        "p50": 0.11844471096992493,
+        "max": 0.4189919847995043
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"one_time_compilation_seconds\"]"
+    },
+    "gqc-direct.empty_cache.overhead": {
+      "value": {
+        "n": 12,
+        "mean": 7.208762998847912,
+        "min": 5.5894099827855825,
+        "p50": 7.152487273328006,
+        "max": 8.640931403264403
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"empty_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.warm_cache.overhead": {
+      "value": {
+        "n": 11,
+        "mean": 7.283302813260392,
+        "min": 5.73949159309268,
+        "p50": 7.272733012214303,
+        "max": 8.703026060014963
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"warm_cache\"][\"overhead\"]"
+    },
+    "gqc-direct.one_time_compilation": {
+      "value": {
+        "n": 11,
+        "mean": 0.07267409613863988,
+        "min": -0.08699587918817997,
+        "p50": -0.0019026603549718857,
+        "max": 0.43354446068406105
+      },
+      "source_file": "l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"one_time_compilation_seconds\"]"
+    },
+    "gpu4pyscf-df.max_device_memory_mib_after": {
+      "value": 1860,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-df.max_sampled_device_memory_mib": {
+      "value": 2525,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gpu4pyscf-direct.max_device_memory_mib_after": {
+      "value": 3328,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-direct.max_sampled_device_memory_mib": {
+      "value": 4101,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-df.max_device_memory_mib_after": {
+      "value": 11646,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-df.max_sampled_device_memory_mib": {
+      "value": 13521,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-direct.max_device_memory_mib_after": {
+      "value": 19616,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-direct.max_sampled_device_memory_mib": {
+      "value": 20581,
+      "source_file": "l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "fallback_accounting.production_routes": {
+      "value": {
+        "fallback": 16,
+        "fitted": 384,
+        "unknown": 800
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"production_routes\"]"
+    },
+    "fallback_accounting.fallback_production_ids_by_stream": {
+      "value": {
+        "C3H7NO/rxn3582": [
+          "t1x:C3H7NO/rxn3582:79"
+        ],
+        "C4H3NO/rxn9431": [
+          "t1x:C4H3NO/rxn9431:53"
+        ],
+        "C4H5N3/rxn6769": [
+          "t1x:C4H5N3/rxn6769:2544"
+        ],
+        "C4H5NO2/rxn5175": [
+          "t1x:C4H5NO2/rxn5175:1205"
+        ],
+        "C4H6N2/rxn1009": [
+          "t1x:C4H6N2/rxn1009:1218"
+        ],
+        "C4H6O2/rxn9186": [
+          "t1x:C4H6O2/rxn9186:1772"
+        ],
+        "C4H6O2/rxn9324": [
+          "t1x:C4H6O2/rxn9324:362"
+        ],
+        "C5H11NO/rxn10024": [
+          "t1x:C5H11NO/rxn10024:1561"
+        ],
+        "C5H12O2/rxn9646": [
+          "t1x:C5H12O2/rxn9646:3594"
+        ],
+        "C5H12O2/rxn9652": [
+          "t1x:C5H12O2/rxn9652:1022"
+        ],
+        "C5H7NO/rxn8559": [
+          "t1x:C5H7NO/rxn8559:561"
+        ],
+        "C5H8O/rxn4770": [
+          "t1x:C5H8O/rxn4770:374"
+        ],
+        "C5H9NO/rxn5222": [
+          "t1x:C5H9NO/rxn5222:1016"
+        ],
+        "C5H9NO/rxn6736": [
+          "t1x:C5H9NO/rxn6736:436"
+        ],
+        "C7H14/rxn5889": [
+          "t1x:C7H14/rxn5889:613",
+          "t1x:C7H14/rxn5889:1358"
+        ]
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"fallback_production_ids_by_stream\"]"
+    },
+    "fallback_accounting.ratios.after_paired_removal": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.3260602919784419,
+          "ci95": [
+            1.3081644978374964,
+            1.3447309797838685
+          ],
+          "ci95_relative_width": 0.027575278565815386,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.3334988663358298,
+          "ci95": [
+            1.3155323325256665,
+            1.352296026018676
+          ],
+          "ci95_relative_width": 0.027569347392119158,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        }
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"ratios\"][\"after_paired_removal\"]"
+    },
+    "fallback_accounting.memory_check_counts": {
+      "value": {
+        "match": 20,
+        "mismatch": 0,
+        "indeterminate": 0,
+        "unknown": 40,
+        "provisional": 0
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"memory_check_counts\"]"
+    },
+    "replay_card_hours": {
+      "value": 0.4033333333333333,
+      "source_file": "l5/route_classify.json.xz",
+      "json_path": "$[\"replay_elapsed\"][\"card_hours\"]"
+    },
+    "maximum_replay_energy_delta": {
+      "value": {
+        "max": 4.547473508864641e-13,
+        "max_id": "t1x:C3H3NO3/rxn6966:201",
+        "median": 1.1368683772161603e-13
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"replay_vs_measure\"][\"energy_abs\"]"
+    },
+    "maximum_replay_force_delta": {
+      "value": {
+        "max": 2.3454127529021207e-10,
+        "max_id": "t1x:C7H14/rxn5889:1060",
+        "median": 3.225153477615095e-11
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"replay_vs_measure\"][\"force_component_max_abs\"]"
+    },
+    "gpu4pyscf-df.paired_round_window_control": {
+      "value": {
+        "gpu_diag": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 300,
+              "median": 1.0218442228489284,
+              "p10": 0.999965197766106,
+              "p90": 1.0434773977211995
+            },
+            "outside": {
+              "n": 900,
+              "median": 1.0300049651986352,
+              "p10": 1.0003487014223744,
+              "p90": 1.0485920294572288
+            },
+            "inside_over_outside_median": 0.9920769873685678,
+            "ci95": [
+              0.9830385665097959,
+              0.9994342278067943
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 18,
+            "streams_with_outside": 46,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H12O/rxn6259",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 300,
+              "median": 1.0218442228489284,
+              "p10": 0.999965197766106,
+              "p90": 1.0434773977211995
+            },
+            "outside": {
+              "n": 899,
+              "median": 1.0300174177651278,
+              "p10": 1.0005635639375947,
+              "p90": 1.0486137388587322
+            },
+            "inside_over_outside_median": 0.9920649934892042,
+            "ci95": [
+              0.9830204972150149,
+              0.9993680138676339
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 18,
+            "streams_with_outside": 46,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H12O/rxn6259",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          }
+        },
+        "build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 371,
+              "median": 1.0303045151388202,
+              "p10": 0.9908152552519008,
+              "p90": 1.045518165399396
+            },
+            "outside": {
+              "n": 829,
+              "median": 1.0258141259173754,
+              "p10": 1.0012810790739086,
+              "p90": 1.0479444945478378
+            },
+            "inside_over_outside_median": 1.004377390706556,
+            "ci95": [
+              0.994464982454498,
+              1.0109596031095696
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 21,
+            "streams_with_outside": 43,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 370,
+              "median": 1.0303659435989334,
+              "p10": 0.9910622833216515,
+              "p90": 1.0455231207749638
+            },
+            "outside": {
+              "n": 829,
+              "median": 1.0258141259173754,
+              "p10": 1.0012810790739086,
+              "p90": 1.0479444945478378
+            },
+            "inside_over_outside_median": 1.0044372733486073,
+            "ci95": [
+              0.9945431010393381,
+              1.0109936614728023
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 21,
+            "streams_with_outside": 43,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362"
+            ]
+          }
+        },
+        "shared_disk_io": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 11,
+              "median": 1.0223488420479991,
+              "p10": 1.009608229819129,
+              "p90": 1.0240546168705216
+            },
+            "outside": {
+              "n": 1189,
+              "median": 1.0273821547173836,
+              "p10": 1.0000209386031602,
+              "p90": 1.0475285926563522
+            },
+            "inside_over_outside_median": 0.9951008369706703,
+            "ci95": [
+              0.991847206180214,
+              0.9994061203831482
+            ],
+            "bootstrap_replicates_valid": 6451,
+            "streams_with_inside": 1,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 11,
+              "median": 1.0223488420479991,
+              "p10": 1.009608229819129,
+              "p90": 1.0240546168705216
+            },
+            "outside": {
+              "n": 1188,
+              "median": 1.027468864299673,
+              "p10": 1.00010040005818,
+              "p90": 1.0475302563912285
+            },
+            "inside_over_outside_median": 0.9950168589729834,
+            "ci95": [
+              0.9918340401978061,
+              0.9993065420536377
+            ],
+            "bootstrap_replicates_valid": 6451,
+            "streams_with_inside": 1,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          }
+        },
+        "gpu_diag_or_build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 580,
+              "median": 1.0247698337254583,
+              "p10": 0.9938129971583731,
+              "p90": 1.0454122303793316
+            },
+            "outside": {
+              "n": 620,
+              "median": 1.0296625007867506,
+              "p10": 1.0049417049928657,
+              "p90": 1.049386806457321
+            },
+            "inside_over_outside_median": 0.9952482808128353,
+            "ci95": [
+              0.9875121783718703,
+              1.0036766139921098
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 31,
+            "streams_with_outside": 32,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H12O/rxn6259",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 579,
+              "median": 1.0247974549140846,
+              "p10": 0.9939114623533547,
+              "p90": 1.045415704439212
+            },
+            "outside": {
+              "n": 620,
+              "median": 1.0296625007867506,
+              "p10": 1.0049417049928657,
+              "p90": 1.049386806457321
+            },
+            "inside_over_outside_median": 0.9952751062907034,
+            "ci95": [
+              0.9876311995902042,
+              1.0037319283659671
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 31,
+            "streams_with_outside": 32,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O/rxn4770",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7883",
+              "C5H9NO/rxn6736",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H12O/rxn6259",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          }
+        }
+      },
+      "source_file": "l5/window_check_g4p_rounds.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"window_comparisons\"]"
+    },
+    "gpu4pyscf-direct.paired_round_window_control": {
+      "value": {
+        "gpu_diag": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 314,
+              "median": 0.9136411492203934,
+              "p10": 0.8785193565260151,
+              "p90": 0.9847706871621863
+            },
+            "outside": {
+              "n": 886,
+              "median": 0.9091851255779005,
+              "p10": 0.84518164237126,
+              "p90": 0.9869199503727957
+            },
+            "inside_over_outside_median": 1.0049011180640033,
+            "ci95": [
+              0.9876401946097343,
+              1.0290646522931715
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 19,
+            "streams_with_outside": 47,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H12O/rxn6259",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 314,
+              "median": 0.9136411492203934,
+              "p10": 0.8785193565260151,
+              "p90": 0.9847706871621863
+            },
+            "outside": {
+              "n": 885,
+              "median": 0.9092417323822172,
+              "p10": 0.8454073515453984,
+              "p90": 0.9869210936421137
+            },
+            "inside_over_outside_median": 1.0048385557783954,
+            "ci95": [
+              0.9876101496676668,
+              1.0289057770216123
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 19,
+            "streams_with_outside": 47,
+            "streams_entirely_inside": [
+              "C5H10O/rxn3809",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H12O/rxn6259",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          }
+        },
+        "build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 376,
+              "median": 0.9092502599278414,
+              "p10": 0.8238020140011179,
+              "p90": 0.9803868596714764
+            },
+            "outside": {
+              "n": 824,
+              "median": 0.9111580196292144,
+              "p10": 0.8578895573742156,
+              "p90": 0.9868461504272907
+            },
+            "inside_over_outside_median": 0.9979062251988416,
+            "ci95": [
+              0.9784117105576853,
+              1.0166807111223752
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 20,
+            "streams_with_outside": 42,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H7NO/rxn8248",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7882",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 375,
+              "median": 0.9092587874734657,
+              "p10": 0.8245063449449673,
+              "p90": 0.9805486443762801
+            },
+            "outside": {
+              "n": 824,
+              "median": 0.9111580196292144,
+              "p10": 0.8578895573742156,
+              "p90": 0.9868461504272907
+            },
+            "inside_over_outside_median": 0.9979155842182879,
+            "ci95": [
+              0.9785998549334726,
+              1.0167870867902984
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 20,
+            "streams_with_outside": 42,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H7NO/rxn8248",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7882",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H8O/rxn8362"
+            ]
+          }
+        },
+        "shared_disk_io": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 0,
+              "median": null,
+              "p10": null,
+              "p90": null
+            },
+            "outside": {
+              "n": 1200,
+              "median": 0.9103502038877913,
+              "p10": 0.8525442508508753,
+              "p90": 0.9860209703803136
+            },
+            "inside_over_outside_median": null,
+            "ci95": null,
+            "bootstrap_replicates_valid": 0,
+            "streams_with_inside": 0,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 0,
+              "median": null,
+              "p10": null,
+              "p90": null
+            },
+            "outside": {
+              "n": 1199,
+              "median": 0.9103505110952084,
+              "p10": 0.8526361655441126,
+              "p90": 0.9860258389971014
+            },
+            "inside_over_outside_median": null,
+            "ci95": null,
+            "bootstrap_replicates_valid": 0,
+            "streams_with_inside": 0,
+            "streams_with_outside": 60,
+            "streams_entirely_inside": []
+          }
+        },
+        "gpu_diag_or_build": {
+          "with_stall_ids": {
+            "inside": {
+              "n": 595,
+              "median": 0.9063113001520471,
+              "p10": 0.8496218517334057,
+              "p90": 0.9784172636422097
+            },
+            "outside": {
+              "n": 605,
+              "median": 0.9139948591924223,
+              "p10": 0.8538086470095775,
+              "p90": 0.9905693219431269
+            },
+            "inside_over_outside_median": 0.9915934329793012,
+            "ci95": [
+              0.9765514209583853,
+              1.0066990092583155
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 33,
+            "streams_with_outside": 32,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7882",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H12O/rxn6259",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          },
+          "without_stall_ids": {
+            "inside": {
+              "n": 594,
+              "median": 0.9063341646221311,
+              "p10": 0.8500934933422302,
+              "p90": 0.9784910374477409
+            },
+            "outside": {
+              "n": 605,
+              "median": 0.9139948591924223,
+              "p10": 0.8538086470095775,
+              "p90": 0.9905693219431269
+            },
+            "inside_over_outside_median": 0.9916184489516058,
+            "ci95": [
+              0.9767064132903284,
+              1.0067691561025254
+            ],
+            "bootstrap_replicates_valid": 10000,
+            "streams_with_inside": 33,
+            "streams_with_outside": 32,
+            "streams_entirely_inside": [
+              "C4H8N2O/rxn9894",
+              "C4H8O3/rxn9485",
+              "C4H9NO/rxn0789",
+              "C4H9NO/rxn4424",
+              "C4H9NO/rxn9158",
+              "C5H10O/rxn3809",
+              "C5H10O/rxn9468",
+              "C5H10O2/rxn5078",
+              "C5H10O2/rxn5391",
+              "C5H11NO/rxn10024",
+              "C5H12O/rxn3042",
+              "C5H12O2/rxn9646",
+              "C5H12O2/rxn9652",
+              "C5H7NO/rxn8248",
+              "C5H7NO/rxn8559",
+              "C5H8O/rxn1105",
+              "C5H8O2/rxn5811",
+              "C5H8O2/rxn7882",
+              "C5H8O2/rxn7883",
+              "C6H10O/rxn8658",
+              "C6H10O/rxn9692",
+              "C6H10O/rxn9820",
+              "C6H10O/rxn9898",
+              "C6H12O/rxn6259",
+              "C6H8O/rxn8362",
+              "C6H9N/rxn7507",
+              "C7H12/rxn5641",
+              "C7H14/rxn5889"
+            ]
+          }
+        }
+      },
+      "source_file": "l5/window_check_g4p_rounds.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"window_comparisons\"]"
+    },
+    "l5_route_coverage": {
+      "value": {
+        "status": "inferred_no_fallback_in_unreplayed_streams",
+        "l3_full_cohort": {
+          "streams": 60,
+          "configurations": 1200,
+          "observed_fallbacks": 16
+        },
+        "l5_replayed": {
+          "streams": 20,
+          "configurations": 400,
+          "observed_fallbacks": 16,
+          "nonfallback_configurations": 384,
+          "fallback_ids": [
+            {
+              "stream": "C3H7NO/rxn3582",
+              "id": "t1x:C3H7NO/rxn3582:79"
+            },
+            {
+              "stream": "C4H3NO/rxn9431",
+              "id": "t1x:C4H3NO/rxn9431:53"
+            },
+            {
+              "stream": "C4H5N3/rxn6769",
+              "id": "t1x:C4H5N3/rxn6769:2544"
+            },
+            {
+              "stream": "C4H5NO2/rxn5175",
+              "id": "t1x:C4H5NO2/rxn5175:1205"
+            },
+            {
+              "stream": "C4H6N2/rxn1009",
+              "id": "t1x:C4H6N2/rxn1009:1218"
+            },
+            {
+              "stream": "C4H6O2/rxn9186",
+              "id": "t1x:C4H6O2/rxn9186:1772"
+            },
+            {
+              "stream": "C4H6O2/rxn9324",
+              "id": "t1x:C4H6O2/rxn9324:362"
+            },
+            {
+              "stream": "C5H11NO/rxn10024",
+              "id": "t1x:C5H11NO/rxn10024:1561"
+            },
+            {
+              "stream": "C5H12O2/rxn9646",
+              "id": "t1x:C5H12O2/rxn9646:3594"
+            },
+            {
+              "stream": "C5H12O2/rxn9652",
+              "id": "t1x:C5H12O2/rxn9652:1022"
+            },
+            {
+              "stream": "C5H7NO/rxn8559",
+              "id": "t1x:C5H7NO/rxn8559:561"
+            },
+            {
+              "stream": "C5H8O/rxn4770",
+              "id": "t1x:C5H8O/rxn4770:374"
+            },
+            {
+              "stream": "C5H9NO/rxn5222",
+              "id": "t1x:C5H9NO/rxn5222:1016"
+            },
+            {
+              "stream": "C5H9NO/rxn6736",
+              "id": "t1x:C5H9NO/rxn6736:436"
+            },
+            {
+              "stream": "C7H14/rxn5889",
+              "id": "t1x:C7H14/rxn5889:1358"
+            },
+            {
+              "stream": "C7H14/rxn5889",
+              "id": "t1x:C7H14/rxn5889:613"
+            }
+          ],
+          "matched_l3_configurations": 400,
+          "l3_disagreements": []
+        },
+        "l5_unreplayed": {
+          "streams": 40,
+          "configurations": 800,
+          "trace_route": "unknown",
+          "indicator_l3_same_ids": {
+            "configurations": 800,
+            "fallbacks": 0,
+            "nonfallbacks": 800,
+            "fallback_ids": []
+          },
+          "indicator_l5_memory": {
+            "threshold_mib": 10000,
+            "stream_count": 40,
+            "streams_with_marker": 0,
+            "streams_without_marker": 40,
+            "reading_counts_by_role": {
+              "warmup": 40,
+              "production": 800,
+              "repeat-first": 40
+            },
+            "at_or_above_threshold": [],
+            "missing_readings": []
+          }
+        },
+        "l5_paired_removal_interpretation": "under this inference",
+        "sources": {
+          "l3_classification": "${R}/analysis/route-replay-bb066df/classification-l3.json",
+          "l5_classification": "${R}/analysis/route-replay-bb066df/classification-l5.json",
+          "l5_measure": "${R}/prep-replay-20261203/postmeasure/local/records-l5-bb066df/measure",
+          "l5_accounting": "${R}/analysis/route-replay-bb066df/accounting/bb066df-l5/accounting.json",
+          "manifest": "${R}/prep-out/manifest-v3.json",
+          "l5_gates": "${R}/work-v8/stream/gates-measure-wb97mv-l5-bb066df.json"
+        }
+      },
+      "source_file": "l5/fallback_accounting.json.xz",
+      "json_path": "$[\"l5_route_coverage\"]"
+    },
+    "gpu_diag.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.3179699718989961,
+          "ci95": [
+            1.299248420784779,
+            1.337408360937993
+          ],
+          "ci95_relative_width": 0.028953573273168946,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.3253801552107751,
+          "ci95": [
+            1.3065511133675642,
+            1.3448994307819035
+          ],
+          "ci95_relative_width": 0.028933824958500887,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 2.4825304925557092,
+          "ci95": [
+            2.4206666905775327,
+            2.546255545219014
+          ],
+          "ci95_relative_width": 0.05058904815795043,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 2.4854397079228656,
+          "ci95": [
+            2.4235672789190064,
+            2.5492115296778333
+          ],
+          "ci95_relative_width": 0.050552121766747844,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l5/window_check_gpu_diag.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "gpu_diag.covered_stream_arms": {
+      "value": {
+        "gqc-df": [
+          "C4H3NO/rxn9431",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H8O2/rxn7883",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H12O/rxn6259",
+          "C6H9N/rxn7507",
+          "C7H12/rxn5641",
+          "C7H14/rxn5889"
+        ],
+        "gpu4pyscf-df": [
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H8O2/rxn7883",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H12O/rxn6259",
+          "C6H9N/rxn7507",
+          "C7H12/rxn5641",
+          "C7H14/rxn5889"
+        ],
+        "gqc-direct": [
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H8O2/rxn7883",
+          "C5H9NO/rxn6736",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H12O/rxn6259",
+          "C6H9N/rxn7507",
+          "C7H12/rxn5641",
+          "C7H14/rxn5889"
+        ],
+        "gpu4pyscf-direct": [
+          "C5H10O/rxn3809",
+          "C5H11NO/rxn10024",
+          "C5H12O2/rxn9646",
+          "C5H12O2/rxn9652",
+          "C5H12O/rxn3042",
+          "C5H7NO/rxn8248",
+          "C5H8O2/rxn7883",
+          "C6H10O/rxn9692",
+          "C6H10O/rxn9820",
+          "C6H12O/rxn6259",
+          "C6H9N/rxn7507",
+          "C7H12/rxn5641",
+          "C7H14/rxn5889"
+        ]
+      },
+      "source_file": "l5/window_check_gpu_diag.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    },
+    "build.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.3169141542410352,
+          "ci95": [
+            1.2979592690942012,
+            1.3364598006224586
+          ],
+          "ci95_relative_width": 0.02923541477951996,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.3243421752132392,
+          "ci95": [
+            1.305281402531341,
+            1.3439924357885253
+          ],
+          "ci95_relative_width": 0.029230386211140044,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 2.484965317407493,
+          "ci95": [
+            2.4225847052712224,
+            2.549332616483836
+          ],
+          "ci95_relative_width": 0.05100590753711079,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 2.487821920486916,
+          "ci95": [
+            2.425450004134573,
+            2.552103107804596
+          ],
+          "ci95_relative_width": 0.05090923213878381,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l5/window_check_build.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "build.covered_stream_arms": {
+      "value": {
+        "gqc-df": [
+          "C4H8N2O/rxn9894",
+          "C4H8O3/rxn9485",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H7NO/rxn8559",
+          "C5H8O2/rxn5811",
+          "C5H8O2/rxn7882",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn1105",
+          "C5H8O/rxn4770",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362"
+        ],
+        "gpu4pyscf-df": [
+          "C4H8N2O/rxn9894",
+          "C4H8O3/rxn9485",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn3809",
+          "C5H10O/rxn9468",
+          "C5H7NO/rxn8559",
+          "C5H8O2/rxn5811",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn1105",
+          "C5H8O/rxn4770",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362"
+        ],
+        "gqc-direct": [
+          "C3H8N2O2/rxn9727",
+          "C4H8N2O/rxn9894",
+          "C4H8O3/rxn9485",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn9468",
+          "C5H7NO/rxn8248",
+          "C5H7NO/rxn8559",
+          "C5H8O2/rxn5811",
+          "C5H8O2/rxn7882",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn1105",
+          "C5H8O/rxn4770",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362"
+        ],
+        "gpu4pyscf-direct": [
+          "C4H8N2O/rxn9894",
+          "C4H8O3/rxn9485",
+          "C4H9NO/rxn0789",
+          "C4H9NO/rxn4424",
+          "C4H9NO/rxn9158",
+          "C5H10O2/rxn5078",
+          "C5H10O2/rxn5391",
+          "C5H10O/rxn9468",
+          "C5H7NO/rxn8248",
+          "C5H7NO/rxn8559",
+          "C5H8O2/rxn5811",
+          "C5H8O2/rxn7882",
+          "C5H8O2/rxn7883",
+          "C5H8O/rxn1105",
+          "C6H10O/rxn8658",
+          "C6H10O/rxn9820",
+          "C6H10O/rxn9898",
+          "C6H8O/rxn8362"
+        ]
+      },
+      "source_file": "l5/window_check_build.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    },
+    "shared_disk_io.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 1.3170950197379423,
+          "ci95": [
+            1.2982553388380806,
+            1.3365816030265256
+          ],
+          "ci95_relative_width": 0.02909908823136437,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 1.3245188301486863,
+          "ci95": [
+            1.3055924292489567,
+            1.3441100993042765
+          ],
+          "ci95_relative_width": 0.029080500162459704,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 2.484921075913712,
+          "ci95": [
+            2.4223492687184973,
+            2.549804570280128
+          ],
+          "ci95_relative_width": 0.05129148881107421,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 2.487779068200507,
+          "ci95": [
+            2.42521587084402,
+            2.55264141118572
+          ],
+          "ci95_relative_width": 0.051220601527880466,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "l5/window_check_shared_disk_io.json.xz",
+      "json_path": "$[\"sensitivity\"][\"ratios\"]"
+    },
+    "shared_disk_io.covered_stream_arms": {
+      "value": {
+        "gqc-df": [],
+        "gpu4pyscf-df": [],
+        "gqc-direct": [],
+        "gpu4pyscf-direct": []
+      },
+      "source_file": "l5/window_check_shared_disk_io.json.xz",
+      "json_path": "$[\"fully_covered_uncorrected\"]"
+    }
+  },
+  "first-round-9d0b83c/l5": {
+    "gpu4pyscf-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"chain\"]"
+    },
+    "gpu4pyscf-df.steady_seconds": {
+      "value": {
+        "p50": 3.460199265740812,
+        "p90": 4.262843913771213,
+        "mean": 3.486347902114503
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-df.iterations_p50": {
+      "value": 11.0,
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"iterations_p50\"]"
+    },
+    "gpu4pyscf-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"chain\"]"
+    },
+    "gpu4pyscf-direct.steady_seconds": {
+      "value": {
+        "p50": 10.546951861353591,
+        "p90": 12.034810765180739,
+        "mean": 10.660473330583578
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"steady_seconds\"]"
+    },
+    "gpu4pyscf-direct.iterations_p50": {
+      "value": 11.0,
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"iterations_p50\"]"
+    },
+    "gqc-df.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"chain\"]"
+    },
+    "gqc-df.steady_seconds": {
+      "value": {
+        "p50": 4.104962373152375,
+        "p90": 5.616014072159306,
+        "mean": 4.2540472684893755
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"steady_seconds\"]"
+    },
+    "gqc-df.iterations_p50": {
+      "value": 21.0,
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"iterations_p50\"]"
+    },
+    "gqc-direct.chain": {
+      "value": {
+        "sampled": 1200,
+        "returned": 1200,
+        "converged": 1200,
+        "passed_qc": 1200
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"chain\"]"
+    },
+    "gqc-direct.steady_seconds": {
+      "value": {
+        "p50": 5.281102858250961,
+        "p90": 7.24349172716029,
+        "mean": 5.728081654789857
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"steady_seconds\"]"
+    },
+    "gqc-direct.iterations_p50": {
+      "value": 21.0,
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"iterations_p50\"]"
+    },
+    "stream_analyze.dataset_estimate.ratios": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 0.821300637969745,
+          "ci95": [
+            0.8098542476815096,
+            0.8327956796893445
+          ],
+          "ci95_relative_width": 0.027933050270782883,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 0.8267107596614133,
+          "ci95": [
+            0.8151915938669559,
+            0.8383881876739862
+          ],
+          "ci95_relative_width": 0.02805889912032907,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__throughput": {
+          "value": 1.8530415464716528,
+          "ci95": [
+            1.6685731319466288,
+            1.9884088309121455
+          ],
+          "ci95_relative_width": 0.1726003928916277,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+          "value": 1.8559858702103087,
+          "ci95": [
+            1.6721413941020966,
+            1.990997019258275
+          ],
+          "ci95_relative_width": 0.1717985197376787,
+          "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+        }
+      },
+      "source_file": "first-round-9d0b83c/l5/stream_analyze.json.xz",
+      "json_path": "$[\"dataset_estimate\"][\"ratios\"]"
+    },
+    "engine_agreement.treatments.df.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "first-round-9d0b83c/l5/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"df\"][\"exceedances\"]"
+    },
+    "engine_agreement.treatments.direct.exceedances": {
+      "value": {
+        "caps": {
+          "energy_abs": 3e-09,
+          "force_component_abs": 5e-05
+        },
+        "count": 0,
+        "ids": [],
+        "energy_count": 0,
+        "energy_ids": [],
+        "force_count": 0,
+        "force_ids": []
+      },
+      "source_file": "first-round-9d0b83c/l5/engine_agreement.json.xz",
+      "json_path": "$[\"treatments\"][\"direct\"][\"exceedances\"]"
+    },
+    "dataset_hours.arms": {
+      "value": {
+        "gpu4pyscf-df": {
+          "dataset_gpu_hours_steady": 9383.801574278446
+        },
+        "gpu4pyscf-direct": {
+          "dataset_gpu_hours_steady": 28582.903971783937
+        },
+        "gqc-df": {
+          "dataset_gpu_hours_steady": 11425.53790957134
+        },
+        "gqc-direct": {
+          "dataset_gpu_hours_steady": 15424.858674220335
+        }
+      },
+      "source_file": "first-round-9d0b83c/l5/dataset_hours.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "dataset_hours.status": {
+      "value": "steady_only",
+      "source_file": "first-round-9d0b83c/l5/dataset_hours.json.xz",
+      "json_path": "$[\"status\"]"
+    },
+    "startup_analyze.arms": {
+      "value": {},
+      "source_file": "first-round-9d0b83c/l5/startup_analyze.json.xz",
+      "json_path": "$[\"arms\"]"
+    },
+    "startup_analyze.status": {
+      "value": "not_measured",
+      "source_file": "first-round-9d0b83c/l5/startup_analyze.json.xz",
+      "json_path": "$[\"status\"]"
+    },
+    "gpu4pyscf-df.max_device_memory_mib_after": {
+      "value": 1868,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-df.max_sampled_device_memory_mib": {
+      "value": 2537,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gpu4pyscf-direct.max_device_memory_mib_after": {
+      "value": 3328,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gpu4pyscf-direct.max_sampled_device_memory_mib": {
+      "value": 4007,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gpu4pyscf-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-df.max_device_memory_mib_after": {
+      "value": 11646,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-df.max_sampled_device_memory_mib": {
+      "value": 13505,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-df\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "gqc-direct.max_device_memory_mib_after": {
+      "value": 19616,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_device_memory_mib_after\"]"
+    },
+    "gqc-direct.max_sampled_device_memory_mib": {
+      "value": 20553,
+      "source_file": "first-round-9d0b83c/l5/memory_peaks.json.xz",
+      "json_path": "$[\"arms\"][\"gqc-direct\"][\"max_sampled_device_memory_mib\"]"
+    },
+    "fallback_accounting.production_routes": {
+      "value": {
+        "fallback": 16,
+        "fitted": 384,
+        "unknown": 800
+      },
+      "source_file": "first-round-9d0b83c/l5/fallback_accounting.json.xz",
+      "json_path": "$[\"production_routes\"]"
+    },
+    "fallback_accounting.fallback_production_ids_by_stream": {
+      "value": {
+        "C3H7NO/rxn3582": [
+          "t1x:C3H7NO/rxn3582:79"
+        ],
+        "C4H3NO/rxn9431": [
+          "t1x:C4H3NO/rxn9431:53"
+        ],
+        "C4H5N3/rxn6769": [
+          "t1x:C4H5N3/rxn6769:2544"
+        ],
+        "C4H5NO2/rxn5175": [
+          "t1x:C4H5NO2/rxn5175:1205"
+        ],
+        "C4H6N2/rxn1009": [
+          "t1x:C4H6N2/rxn1009:1218"
+        ],
+        "C4H6O2/rxn9186": [
+          "t1x:C4H6O2/rxn9186:1772"
+        ],
+        "C4H6O2/rxn9324": [
+          "t1x:C4H6O2/rxn9324:362"
+        ],
+        "C5H11NO/rxn10024": [
+          "t1x:C5H11NO/rxn10024:1561"
+        ],
+        "C5H12O2/rxn9646": [
+          "t1x:C5H12O2/rxn9646:3594"
+        ],
+        "C5H12O2/rxn9652": [
+          "t1x:C5H12O2/rxn9652:1022"
+        ],
+        "C5H7NO/rxn8559": [
+          "t1x:C5H7NO/rxn8559:561"
+        ],
+        "C5H8O/rxn4770": [
+          "t1x:C5H8O/rxn4770:374"
+        ],
+        "C5H9NO/rxn5222": [
+          "t1x:C5H9NO/rxn5222:1016"
+        ],
+        "C5H9NO/rxn6736": [
+          "t1x:C5H9NO/rxn6736:436"
+        ],
+        "C7H14/rxn5889": [
+          "t1x:C7H14/rxn5889:613",
+          "t1x:C7H14/rxn5889:1358"
+        ]
+      },
+      "source_file": "first-round-9d0b83c/l5/fallback_accounting.json.xz",
+      "json_path": "$[\"fallback_production_ids_by_stream\"]"
+    },
+    "fallback_accounting.ratios.after_paired_removal": {
+      "value": {
+        "gqc-df_over_gpu4pyscf-df__throughput": {
+          "value": 0.8247552433676191,
+          "ci95": [
+            0.8137209885790854,
+            0.8359775152911502
+          ],
+          "ci95_relative_width": 0.02698561408495874,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+          "value": 0.830181106826294,
+          "ci95": [
+            0.8190344842762816,
+            0.8415355372755196
+          ],
+          "ci95_relative_width": 0.02710378833512298,
+          "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+        }
+      },
+      "source_file": "first-round-9d0b83c/l5/fallback_accounting.json.xz",
+      "json_path": "$[\"ratios\"][\"after_paired_removal\"]"
+    },
+    "fallback_accounting.memory_check_counts": {
+      "value": {
+        "match": 20,
+        "mismatch": 0,
+        "indeterminate": 0,
+        "unknown": 40,
+        "provisional": 0
+      },
+      "source_file": "first-round-9d0b83c/l5/fallback_accounting.json.xz",
+      "json_path": "$[\"memory_check_counts\"]"
+    }
+  }
+}

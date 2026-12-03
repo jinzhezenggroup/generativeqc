@@ -1,0 +1,78 @@
+Known other activity during the measure Jobs (2026-12-03, UTC).
+The paper session ran nothing on qz that day.
+Activity by the user's own Codex sessions and by njzjz-bot on qz is unknown to us.
+
+[gpu_diag]
+2026-12-03T05:08:41Z to 2026-12-03T05:09:25Z  #3503 diagnostic 1; source_session=dft-t1x; source=codex-task-postmeasure.md:36
+2026-12-03T05:11:29Z to 2026-12-03T05:11:41Z  #3503 diagnostic 2; source_session=dft-t1x; source=codex-task-postmeasure.md:36
+2026-12-03T05:15:46Z to 2026-12-03T05:16:02Z  #3503 diagnostic 3; source_session=dft-t1x; source=codex-task-postmeasure.md:36
+2026-12-03T09:17:13Z to 2026-12-03T09:17:31Z  base-repro-df; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:16, fix-memjump-20261203/windows.txt:17
+2026-12-03T09:17:31Z to 2026-12-03T09:17:41Z  base-repro-df-energy; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:18, fix-memjump-20261203/windows.txt:19
+2026-12-03T09:17:41Z to 2026-12-03T09:18:05Z  base-repro-direct; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:20, fix-memjump-20261203/windows.txt:21
+2026-12-03T09:18:05Z to 2026-12-03T09:18:07Z  base-cuobjdump; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:22, fix-memjump-20261203/windows.txt:23
+2026-12-03T09:21:03Z to 2026-12-03T09:21:32Z  base-count-smoke; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:25, fix-memjump-20261203/windows.txt:26
+2026-12-03T10:03:14Z to 2026-12-03T10:03:32Z  fix-repro-df; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:28, fix-memjump-20261203/windows.txt:29
+2026-12-03T10:03:32Z to 2026-12-03T10:03:42Z  fix-repro-df-energy; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:30, fix-memjump-20261203/windows.txt:31
+2026-12-03T10:03:42Z to 2026-12-03T10:04:06Z  fix-repro-direct; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:32, fix-memjump-20261203/windows.txt:33
+2026-12-03T10:04:07Z to 2026-12-03T10:04:08Z  fix-cuobjdump; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:34, fix-memjump-20261203/windows.txt:35
+2026-12-03T10:04:08Z to 2026-12-03T10:04:39Z  timing-1-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:36, fix-memjump-20261203/windows.txt:37
+2026-12-03T10:05:18Z to 2026-12-03T10:05:24Z  stack-trace-energy; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:40, fix-memjump-20261203/windows.txt:41
+2026-12-03T10:05:24Z to 2026-12-03T10:05:27Z  stack-trace-force; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:42, fix-memjump-20261203/windows.txt:43
+2026-12-03T10:06:44Z to 2026-12-03T10:06:54Z  stack-trace2-energy; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:46, fix-memjump-20261203/windows.txt:47
+2026-12-03T10:06:54Z to 2026-12-03T10:07:08Z  stack-trace2-force; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:48, fix-memjump-20261203/windows.txt:49
+2026-12-03T10:09:27Z to 2026-12-03T10:09:51Z  base-repeat-direct-frame9; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:51, fix-memjump-20261203/windows.txt:52
+2026-12-03T10:10:25Z to 2026-12-03T10:10:41Z  fix-repro-df; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:54, fix-memjump-20261203/windows.txt:55
+2026-12-03T10:10:41Z to 2026-12-03T10:10:51Z  fix-repro-df-energy; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:56, fix-memjump-20261203/windows.txt:57
+2026-12-03T10:10:51Z to 2026-12-03T10:11:15Z  fix-repro-direct; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:58, fix-memjump-20261203/windows.txt:59
+2026-12-03T10:11:15Z to 2026-12-03T10:11:17Z  fix-cuobjdump; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:60, fix-memjump-20261203/windows.txt:61
+2026-12-03T10:11:33Z to 2026-12-03T10:11:56Z  fix-repeat-direct-frame9; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:62, fix-memjump-20261203/windows.txt:63
+2026-12-03T10:11:56Z to 2026-12-03T10:15:48Z  timing-1-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:64, fix-memjump-20261203/windows.txt:65
+2026-12-03T10:15:48Z to 2026-12-03T10:19:42Z  timing-1-fix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:66, fix-memjump-20261203/windows.txt:67
+2026-12-03T10:19:42Z to 2026-12-03T10:23:35Z  timing-2-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:68, fix-memjump-20261203/windows.txt:69
+2026-12-03T10:23:35Z to 2026-12-03T10:27:29Z  timing-2-fix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:70, fix-memjump-20261203/windows.txt:71
+2026-12-03T10:27:29Z to 2026-12-03T10:31:21Z  timing-3-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:72, fix-memjump-20261203/windows.txt:73
+2026-12-03T10:31:21Z to 2026-12-03T10:35:14Z  timing-3-fix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:74, fix-memjump-20261203/windows.txt:75
+2026-12-03T10:35:14Z to 2026-12-03T10:37:37Z  fix-native-and-python-tests; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:76, fix-memjump-20261203/windows.txt:83
+2026-12-03T10:36:02Z to 2026-12-03T10:36:04Z  test-python-cuda; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:77, fix-memjump-20261203/windows.txt:78
+2026-12-03T10:36:06Z to 2026-12-03T10:36:06Z  test-native-facts; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:79, fix-memjump-20261203/windows.txt:80
+2026-12-03T10:37:33Z to 2026-12-03T10:37:33Z  test-ctest; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:81, fix-memjump-20261203/windows.txt:82
+2026-12-03T10:38:32Z to 2026-12-03T10:38:38Z  test-ctest-retry; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:84, fix-memjump-20261203/windows.txt:85
+2026-12-03T10:38:38Z to 2026-12-03T10:38:42Z  test-python-wb97x; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:86, fix-memjump-20261203/windows.txt:87
+2026-12-03T10:40:02Z to 2026-12-03T10:40:02Z  test-base-density-provider; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:88, fix-memjump-20261203/windows.txt:89
+2026-12-03T10:40:02Z to 2026-12-03T10:40:06Z  test-base-wb97x; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:90, fix-memjump-20261203/windows.txt:91
+2026-12-03T10:40:24Z to 2026-12-03T10:40:24Z  test-native-df-range; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:94, fix-memjump-20261203/windows.txt:95
+2026-12-03T10:40:24Z to 2026-12-03T10:40:24Z  test-native-wb-composition; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:96, fix-memjump-20261203/windows.txt:97
+2026-12-03T10:40:24Z to 2026-12-03T10:40:29Z  test-native-hf-matrix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:98, fix-memjump-20261203/windows.txt:99
+2026-12-03T10:40:29Z to 2026-12-03T10:40:29Z  test-native-range-runtime; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:100, fix-memjump-20261203/windows.txt:101
+2026-12-03T10:41:06Z to 2026-12-03T10:41:08Z  test-native-df-range-test-enabled; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:102, fix-memjump-20261203/windows.txt:103
+2026-12-03T10:41:08Z to 2026-12-03T10:41:10Z  test-native-wb-test-enabled; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:104, fix-memjump-20261203/windows.txt:105
+2026-12-03T10:42:37Z to 2026-12-03T10:42:38Z  test-base-density-provider-enabled; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:108, fix-memjump-20261203/windows.txt:109
+2026-12-03T11:13:26Z to 2026-12-03T11:28:59Z  HORM GPU probe stages; source_session=generativeqc-code-3a node=qb-prod-gpu523 split=reported; source=other-session-windows.txt:14, other-session-windows.txt:15
+2026-12-03T11:33:54Z to 2026-12-03T11:34:04Z  accept-df; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:3
+2026-12-03T11:34:43Z to 2026-12-03T11:34:58Z  accept-range; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:4
+2026-12-03T11:36:50Z to 2026-12-03T11:36:55Z  accept-capability; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:5
+2026-12-03T11:37:24Z to 2026-12-03T11:40:57Z  smoke; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:6
+2026-12-03T11:41:40Z to 2026-12-03T11:42:06Z  stack; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:7
+2026-12-03T11:43:54Z to L3 2026-12-03T13:25:42Z, L5 2026-12-03T14:08:00Z  l3; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/l3-attempt-1.started:1, runs/measure-wb97mv-l3-bb066df/finished:1, runs/measure-wb97mv-l5-bb066df/finished:1; unclosed, end censored at each measure Job's finish
+
+[build]
+2026-12-03T08:23:02Z to 2026-12-03T08:27:08Z  build-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:1, fix-memjump-20261203/windows.txt:2; reclaimed
+2026-12-03T08:29:15Z to 2026-12-03T08:29:17Z  build-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:5, fix-memjump-20261203/windows.txt:6
+2026-12-03T08:32:01Z to 2026-12-03T09:16:09Z  build-base; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:7, fix-memjump-20261203/windows.txt:14
+2026-12-03T09:18:07Z to 2026-12-03T10:03:14Z  build-fix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:24, fix-memjump-20261203/windows.txt:27
+2026-12-03T10:05:18Z to 2026-12-03T10:05:18Z  trace-interposer-build; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:38, fix-memjump-20261203/windows.txt:39
+2026-12-03T10:06:44Z to 2026-12-03T10:06:44Z  trace-interposer-build; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:44, fix-memjump-20261203/windows.txt:45
+2026-12-03T10:08:10Z to 2026-12-03T11:13:24Z  HORM inventory, configure and ninja build (299 KB inventory JSON); source_session=generativeqc-code-3a node=qb-prod-gpu523 split=reported; source=other-session-windows.txt:8, other-session-windows.txt:9, other-session-windows.txt:10, other-session-windows.txt:11
+2026-12-03T10:08:36Z to 2026-12-03T10:10:24Z  build-fix; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:50, fix-memjump-20261203/windows.txt:53
+2026-12-03T10:35:28Z to 2026-12-03T11:23:21Z  build; source_session=dft-t1x node=qb-prod-gpu114; source=wb97x-20261203/windows.txt:2
+2026-12-03T10:41:10Z to 2026-12-03T10:42:37Z  build-base-test-only; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:106, fix-memjump-20261203/windows.txt:107
+
+[shared_disk_io]
+2026-12-03T10:03:03Z to 2026-12-03T10:04:52Z  HORM shared-disk extract (191 MB, 15,868 files); source_session=generativeqc-code-3a split=reported; source=other-session-windows.txt:18, other-session-windows.txt:19
+
+[cpu_excluded]
+2026-12-03T08:33:47Z to 2026-12-03T08:41:03Z  fix-host-preflight; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:8, fix-memjump-20261203/windows.txt:11
+2026-12-03T08:39:12Z to 2026-12-03T08:40:00Z  fix-host-preflight-retry; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:9, fix-memjump-20261203/windows.txt:10
+2026-12-03T08:49:27Z to 2026-12-03T08:49:27Z  retained-host-fixture-error-check; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:12, fix-memjump-20261203/windows.txt:13
+2026-12-03T10:40:06Z to 2026-12-03T10:40:24Z  restore-science-library; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:92, fix-memjump-20261203/windows.txt:93
+2026-12-03T10:42:38Z to 2026-12-03T10:42:52Z  restore-base-science; source_session=dft-t1x; source=fix-memjump-20261203/windows.txt:110, fix-memjump-20261203/windows.txt:111

@@ -1,0 +1,44 @@
+{
+ "schema": "generativeqc.t1x-dft-pilot-config.v1",
+ "source": "${R}/build-bb066df/source",
+ "source_revision": "bb066dfaff93a3b644ece1c64928ef153f2b5048",
+ "native_source_identity": "637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21",
+ "library_sha256": "cfc4cf2d1459cc0a00b15001880bdbea67d842d4e0943b21fcc5cd57bb195480",
+ "profiles": [
+  "b3lyp_rks",
+  "wb97mv_rks"
+ ],
+ "pci": "0000:19:00.0",
+ "interpreters": {
+  "gqc": "${R}/../h100-portability/20261027-fd06/env/bin/python",
+  "gpu4pyscf": "${R}/../h100-portability/20261027-fd06/env/bin/python"
+ },
+ "environment": {
+  "PYTHONPATH": "${R}/build-bb066df/source:${R}/build-bb066df/source/python",
+  "OMP_NUM_THREADS": "1",
+  "OPENBLAS_NUM_THREADS": "1",
+  "MKL_NUM_THREADS": "1",
+  "NUMEXPR_NUM_THREADS": "1",
+  "PYTHONNOUSERSITE": "1",
+  "PYTHONDONTWRITEBYTECODE": "1",
+  "SCCACHE_DIR": "${R}/../h100-portability/20261027-fd06/cache/sccache",
+  "PATH": "${R}/../h100-portability/20261027-fd06/env/bin:${R}/../h100-portability/20261027-fd06/env/bin:/opt/generativeqc-reuse/cuda-12.9/bin:/usr/bin:/bin"
+ },
+ "arm_environment": {
+  "gqc": {
+   "GENERATIVEQC_LIBRARY": "${R}/build-bb066df/build/libgenerativeqc.so",
+   "GENERATIVEQC_PROFILE": "off",
+   "LD_LIBRARY_PATH": "${R}/build-bb066df/build:${R}/../h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+  },
+  "gpu4pyscf": {
+   "PYTHONPATH": "${R}/g4p-latest-20261202/site:${R}/build-bb066df/source:${R}/build-bb066df/source/python",
+   "LD_LIBRARY_PATH": "${R}/g4p-latest-20261202/site/cutensor/lib:${R}/g4p-latest-20261202/site/gpu4pyscf/lib:${R}/g4p-latest-20261202/site/gpu4pyscf/lib/deps/lib:${R}/../h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+  }
+ },
+ "qz_instance_name": null,
+ "library_file": "${R}/build-bb066df/build/libgenerativeqc.so.0.1.0",
+ "gpu4pyscf_override": {
+  "site": "${R}/g4p-latest-20261202/site",
+  "label": "latest-20261202"
+ }
+}
