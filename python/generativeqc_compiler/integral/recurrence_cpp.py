@@ -214,6 +214,8 @@ def _emit_param(param: ParamSpec) -> str:
         return f"double* {pname}"
     if param.kind == "const_double_ptr":
         return f"const double* {pname}"
+    if param.kind == "const_unsigned_ptr":
+        return f"const unsigned* {pname}"
     if param.kind == "double_ref":
         return f"double& {pname}"
     raise ValueError(f"unsupported ParamSpec kind: {param.kind!r}")
