@@ -588,8 +588,7 @@ def _build_attraction_func(
                 ),
             )
         )
-    # Subtract absolute centers before adding relative product shift (preserves
-    # translation precision on large molecular coordinates, matching one_electron_values.py).
+    # Keep (a + pa) - c grouping to match the incumbent host recurrence rounding.
     stmts.extend(
         (
             LocalIdx("mt", a[0] + b[0]),

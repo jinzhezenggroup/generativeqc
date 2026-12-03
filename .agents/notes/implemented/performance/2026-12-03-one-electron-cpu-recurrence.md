@@ -41,7 +41,7 @@ The entire `namespace generativeqc::integrals::generated_one_electron_cpu` API (
 - Exact `namespace generativeqc::integrals::generated_one_electron_cpu` public types and signatures.
 - Zero handwritten C++ math template strings in `one_electron_cpu.py`; all recurrence loops and contractions are lowered from `RecurrenceModule`.
 - Zero CUDA qualifiers (`__device__`, `__forceinline__`, `__noinline__`) in emitted host code.
-- Machine-precision parity (`<= 1e-12` relative / `<= 1e-14` absolute) against the independent symbolic DAG oracle across all 400 `s/p/d/f` Cartesian pairs (`max_angular=3`) and all 1,225 `s/p/d/f/g` pairs (`max_angular=4`), plus central finite-difference gradient verification.
+- Machine-precision parity (`rel <= 1e-12` / `abs <= 1e-13`) against the independent symbolic DAG oracle on representative Cartesian pairs for `max_angular=3` (`s/p/d/f`) and `max_angular=4` (`g`), plus central finite-difference gradient verification.
 - Clean compilation under `-Wall -Wextra -Werror` and zero errors under `-fsanitize=address,undefined` across all 400 (`max_angular=3`) and 1,225 (`max_angular=4`) component pairs.
 
 ## Evidence
@@ -51,7 +51,7 @@ Measured against the incumbent 291,187-line header (`origin/master`, GCC 11.4.0,
 - **Header size**: `291,187 lines (10,491 KB)` -> `484 lines (19.8 KB)` for `max_angular=3` (**~600x smaller**), and `516 lines (20.6 KB)` for `max_angular=4` (`g`-shells).
 - **Production TU compile time & object size (`Release`, GCC 11.4.0, Ninja + `sccache`)**:
   - `s_integrals.cpp.o`: `202.34 s` -> `27.75 s` (**7.3x faster**); `6.29 MB` -> `2.68 MB` (**-3.6 MB**), zero warnings from `generated_one_electron_st_cpu.hpp`.
-  - `host_nuclear_integrals.cpp.o`: `140.68 s` -> `5.27 MB` (down from `7.62 MB`, **-2.35 MB**).
+  - `host_nuclear_integrals.cpp.o`: `7.62 MB` -> `5.27 MB` object size (**-2.35 MB**).
 - **Isolated compile time (`g++ -std=c++20 -O3 -Wall -Wextra -Werror`)**: `169.56 s` -> `0.99 s` (`max_angular=3`, **~170x faster**) and `1.18 s` (`max_angular=4`).
 - **Sanitizer verification (`-fsanitize=address,undefined -Wall -Wextra -Werror`)**: 0 errors across all 400 `s/p/d/f` pairs (`max_angular=3`) and all 1,225 `s/p/d/f/g` pairs (`max_angular=4`) for all 4 operators (`overlap_kinetic`, `overlap_kinetic_gradient`, `attraction`, `attraction_gradient`).
 - **Native CTests & Python tests**: `generativeqc_cartesian_integral_tests`, `generativeqc_spherical_tests`, `generativeqc_stationary_integral_gradient_tests`, `test_one_electron_cpu_codegen.py` (`s/p/d/f` + `g` oracle & finite-difference parity), `test_compiler_structure.py`, `test_source_identity_manifest.py` all passed.

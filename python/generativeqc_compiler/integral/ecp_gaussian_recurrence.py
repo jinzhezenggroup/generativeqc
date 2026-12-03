@@ -1660,6 +1660,10 @@ def build_ecp_gaussian_recurrence_module(
     public_funcs: list[RecurrenceFunc] = []
     for spec in specs:
         first, second, channel, scaled = spec
+        if not (0 <= first <= max_degree and 0 <= second <= max_degree):
+            raise ValueError(
+                f"Gaussian ECP spec {(first, second)} exceeds module max_degree={max_degree}"
+            )
         symbol = name_fn(spec)
         if channel == -1:
             params = (

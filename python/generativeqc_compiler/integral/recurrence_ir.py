@@ -21,7 +21,8 @@ No C++/CUDA syntax or method policy belongs in this module.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import TYPE_CHECKING, Any
 
 from generativeqc_compiler.common.provenance import canonical_hash
@@ -498,6 +499,26 @@ class RecurrenceFunc:
     detail: bool = True
 
 
+def _serialize_ir(obj: Any) -> Any:
+    """Recursively serialize Recurrence IR nodes into JSON-compatible data."""
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return {
+            "__type__": type(obj).__name__,
+            **{f.name: _serialize_ir(getattr(obj, f.name)) for f in fields(obj)},
+        }
+    if isinstance(obj, float):
+        if math.isnan(obj):
+            return {"__float__": "nan"}
+        if math.isinf(obj):
+            return {"__float__": "+inf" if obj > 0 else "-inf"}
+        return obj
+    if isinstance(obj, (tuple, list)):
+        return [_serialize_ir(item) for item in obj]
+    if isinstance(obj, dict):
+        return {str(k): _serialize_ir(v) for k, v in sorted(obj.items())}
+    return obj
+
+
 @dataclass(frozen=True)
 class RecurrenceModule:
     """Complete backend-neutral recurrence module ready for code emission."""
@@ -512,19 +533,16 @@ class RecurrenceModule:
 
     @property
     def identity(self) -> str:
-        """Deterministic SHA-256 identity of this RecurrenceModule."""
+        """Deterministic SHA-256 identity of this RecurrenceModule (full AST)."""
         return canonical_hash(
             {
-                "schema": "generativeqc.integral.recurrence-module.v1",
+                "schema": "generativeqc.integral.recurrence-module.v2",
                 "name": self.name,
                 "max_angular": self.max_angular,
                 "constants": list(self.constants),
                 "tables": [(t.name, list(t.rows)) for t in self.int_tables],
                 "double_tables": [(t.name, list(t.values)) for t in self.double_tables],
-                "functions": [
-                    (f.name, f.return_type, len(f.params), len(f.body), f.detail)
-                    for f in self.functions
-                ],
+                "functions": _serialize_ir(self.functions),
                 "diagnostics": self.pass_diagnostics,
             }
         )
@@ -571,12 +589,28 @@ def prove_inplace_reverse_schedule(
     is therefore provably free of write-after-read hazards and eliminates the
     second 3D buffer entirely.
     """
+    expected_stencil = {
+        (-1, 0, 0),
+        (-2, 0, 0),
+        (0, -1, 0),
+        (0, -2, 0),
+        (0, 0, -1),
+        (0, 0, -2),
+    }
+    if not spec.dependency_offsets:
+        raise ValueError("CoulombRecurrence3D requires non-empty dependency_offsets")
     for dt, du, dv in spec.dependency_offsets:
         if dt > 0 or du > 0 or dv > 0 or (dt == 0 and du == 0 and dv == 0):
             raise ValueError(
                 f"in-place descending Coulomb schedule requires strictly negative "
                 f"offsets, got {(dt, du, dv)}"
             )
+    if set(spec.dependency_offsets) != expected_stencil:
+        raise ValueError(
+            "CoulombRecurrence3D lowering requires the standard 6-point "
+            f"McMurchie-Davidson stencil {sorted(expected_stencil)}, "
+            f"got {sorted(set(spec.dependency_offsets))}"
+        )
 
     n_slots = spec.table_size
     max_t = IdxVar("max_t")
@@ -853,12 +887,12 @@ def factor_shared_axis_contractions(
       are fused into a single dual/multi-accumulator 3D pass reading ``R[t][u][v]`` once.
     """
     stmts: list[RecurrenceStmt] = []
-    # Group by identical z-axis factor.
+    # Group by identical (r_table, z-axis factor).
     z_groups: dict[
-        tuple[str, tuple[IdxExpr, ...], IdxExpr], list[Contraction3DSpec]
+        tuple[str, str, tuple[IdxExpr, ...], IdxExpr], list[Contraction3DSpec]
     ] = {}
     for c in contractions:
-        z_groups.setdefault((c.z_table, c.z_prefix, c.z_max), []).append(c)
+        z_groups.setdefault((c.r_table, c.z_table, c.z_prefix, c.z_max), []).append(c)
 
     factored_z_groups = 0
     fused_outer_pairs = 0
@@ -869,52 +903,81 @@ def factor_shared_axis_contractions(
     u = IdxVar("u")
     v = IdxVar("v")
 
-    for (z_table, z_prefix, z_max), members in z_groups.items():
+    for (r_table, z_table, z_prefix, z_max), members in z_groups.items():
         if len(members) < 2:
             continue
-        factored_z_groups += 1
-        # Determine exact union (t, u) domain: compute tightest upper bounds.
-        # In attraction_gradient, x-members have (mt+1, mu) and y-members have (mt, mu+1),
-        # so the union is t <= max_t_all with u <= (t <= min_t ? max_u_all : min_u).
         unique_t = list(dict.fromkeys(m.x_max for m in members))
         unique_u = list(dict.fromkeys(m.y_max for m in members))
-        stmts.append(LocalArray(shared_z_table_name, (table_size, table_size)))
-        if len(unique_t) == 2 and len(unique_u) == 2:
-            # Find which (t_max, u_max) pair has the larger t_max vs larger u_max.
-            # By construction: x-pair has (mt+1, mu) and y-pair has (mt, mu+1).
-            t_large = next(m.x_max for m in members if isinstance(m.x_max, IdxBinOp))
-            t_small = next(m.x_max for m in members if m.x_max != t_large)
-            u_large = next(m.y_max for m in members if isinstance(m.y_max, IdxBinOp))
-            u_small = next(m.y_max for m in members if m.y_max != u_large)
-            u_end_expr: IdxExpr = IdxVar("u_end")
-            u_bound_stmt: tuple[RecurrenceStmt, ...] = (
-                IfStmt(
-                    t.le(t_small),
-                    (LocalIdx("u_end", u_large),),
-                    (LocalIdx("u_end", u_small),),
+        gz_name = (
+            shared_z_table_name
+            if factored_z_groups == 0
+            else f"{shared_z_table_name}_{factored_z_groups}"
+        )
+        z_inner = ForLoop(
+            "v",
+            IdxConst(0),
+            z_max,
+            (
+                AccumScalar(
+                    "s",
+                    TableLoad(z_table, (*z_prefix, v)) * TableLoad(r_table, (t, u, v)),
                 ),
+            ),
+        )
+        u_body = (
+            LocalScalar("s", ValConst(0.0)),
+            z_inner,
+            TableStore(gz_name, (t, u), ValVar("s")),
+        )
+        if len(unique_t) == 1 and len(unique_u) == 1:
+            factored_z_groups += 1
+            stmts.append(LocalArray(gz_name, (table_size, table_size)))
+            stmts.append(
+                ForLoop(
+                    "t",
+                    IdxConst(0),
+                    unique_t[0],
+                    (ForLoop("u", IdxConst(0), unique_u[0], u_body),),
+                )
             )
-            # Use conditional expression cleanly via a single LocalIdx with ternary?
-            # Even cleaner: declare u_end via IfStmt/Assign? No, emit two branches or
-            # loop up to u_large when t <= t_small else u_small.
-            del u_end_expr, u_bound_stmt
-            z_inner = ForLoop(
-                "v",
-                IdxConst(0),
-                z_max,
+        elif len(unique_t) == 2 and len(unique_u) == 2:
+            # Verify the exact 2-domain L-shaped union {(t_small+k, u_small), (t_small, u_small+k)}
+            # so every consumer's reads are provably covered by the gz fill.
+            t_large = next(
                 (
-                    AccumScalar(
-                        "s",
-                        TableLoad(z_table, (*z_prefix, v))
-                        * TableLoad(members[0].r_table, (t, u, v)),
-                    ),
+                    expr
+                    for expr in unique_t
+                    if isinstance(expr, IdxBinOp)
+                    and expr.op == "+"
+                    and expr.left in unique_t
+                    and isinstance(expr.right, IdxConst)
+                    and expr.right.value > 0
                 ),
+                None,
             )
-            u_body = (
-                LocalScalar("s", ValConst(0.0)),
-                z_inner,
-                TableStore(shared_z_table_name, (t, u), ValVar("s")),
+            u_large = next(
+                (
+                    expr
+                    for expr in unique_u
+                    if isinstance(expr, IdxBinOp)
+                    and expr.op == "+"
+                    and expr.left in unique_u
+                    and isinstance(expr.right, IdxConst)
+                    and expr.right.value > 0
+                ),
+                None,
             )
+            if t_large is None or u_large is None:
+                continue
+            t_small = t_large.left
+            u_small = u_large.left
+            if any(
+                (m.x_max, m.y_max) not in {(t_large, u_small), (t_small, u_large)}
+                for m in members
+            ):
+                continue
+            factored_z_groups += 1
+            stmts.append(LocalArray(gz_name, (table_size, table_size)))
             stmts.append(
                 ForLoop(
                     "t",
@@ -930,38 +993,8 @@ def factor_shared_axis_contractions(
                 )
             )
         else:
-            t_bound = unique_t[0]
-            u_bound = unique_u[0]
-            stmts.append(
-                ForLoop(
-                    "t",
-                    IdxConst(0),
-                    t_bound,
-                    (
-                        ForLoop(
-                            "u",
-                            IdxConst(0),
-                            u_bound,
-                            (
-                                LocalScalar("s", ValConst(0.0)),
-                                ForLoop(
-                                    "v",
-                                    IdxConst(0),
-                                    z_max,
-                                    (
-                                        AccumScalar(
-                                            "s",
-                                            TableLoad(z_table, (*z_prefix, v))
-                                            * TableLoad(members[0].r_table, (t, u, v)),
-                                        ),
-                                    ),
-                                ),
-                                TableStore(shared_z_table_name, (t, u), ValVar("s")),
-                            ),
-                        ),
-                    ),
-                )
-            )
+            # Irregular multi-domain bounds fall through to direct 3D lowering.
+            continue
 
         # Within this shared-z group, fuse pairs sharing (y_table, y_prefix, y_max, x_max)
         # or sharing (x_table, x_prefix, x_max, y_max).
@@ -1000,7 +1033,7 @@ def factor_shared_axis_contractions(
                                     AccumScalar(
                                         "su",
                                         TableLoad(y_table, (*y_prefix, u))
-                                        * TableLoad(shared_z_table_name, (t, u)),
+                                        * TableLoad(gz_name, (t, u)),
                                     ),
                                 ),
                             ),
@@ -1054,7 +1087,7 @@ def factor_shared_axis_contractions(
                             (
                                 LocalScalar(
                                     "g",
-                                    TableLoad(shared_z_table_name, (t, u)),
+                                    TableLoad(gz_name, (t, u)),
                                     const=True,
                                 ),
                                 *u_accums,
