@@ -1,7 +1,7 @@
 {
   "path": "src/scf/cuda/direct_force_order2.cuh",
-  "role": "scientific",
+  "role": "runtime",
   "subsystem": "direct_integrals",
-  "reason": "Order-two Direct-force adapters consume compiler-generated stable shell-slot canonicalization, density coefficients, Cartesian AO-normalized component weights, cached geometry and Weighted IntegralIR roots. Native AO/component indexing and primitive contraction remain scientific composition; center recovery and atom scatter are shared.",
+  "reason": "Order-two force task adapter only: shell/component canonicalization, density coefficients, AO-normalized component weights, primitive-pair contraction, cached Gaussian geometry, LowOrderSourceRoots force evaluators, translational recovery and atom scatter are compiler-owned. This file retains runtime task decoding, Schwarz gating and generated-class dispatch.",
   "regions": []
 }

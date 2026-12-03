@@ -2,92 +2,25 @@
 
 #include <cuda_runtime.h>
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <weighted_eri.cuh>
 
 #include "scf/cuda/boys_table.cuh"
-#include "scf/cuda/cartesian_angular.cuh"
 #include "scf/cuda/direct_constants.hpp"
 #include "scf/cuda/direct_force_density.cuh"
-#include "scf/cuda/direct_force_scatter.cuh"
 #include "scf/cuda/direct_metadata.hpp"
 #include "scf/cuda/direct_queue_index.cuh"
 #include "scf/cuda/gaussian_geometry.cuh"
 #include "scf/cuda/matrix_index.cuh"
 #include "scf/cuda/packed_basis.hpp"
-#include "scf/cuda/scalar_math.cuh"
+
+// Runtime task adapters for order-three (ppps/dsps/dpss/fsss) Direct-HF force tiles.
+// Shell/component canonicalization, cached geometry, density weights, AO
+// normalization, primitive-pair contraction, force roots, and translational
+// scatter are compiler-owned.
 
 namespace generativeqc::scf::cuda_execution {
-
-namespace order3_detail {
-
-__device__ inline unsigned cartesian_component_count(unsigned angular) {
-  return (angular + 1U) * (angular + 2U) / 2U;
-}
-
-}  // namespace order3_detail
-
-template <unsigned TargetShellClass>
-__device__ inline __noinline__ generated_weighted_eri::IndependentGradient
-contracted_eri_cartesian_source_order3_generated_weighted_gradient(
-    const DeviceBatch& batch, std::size_t first_shell_pair, std::size_t second_shell_pair,
-    std::int32_t first_shell, std::int32_t second_shell, std::int32_t third_shell,
-    std::int32_t fourth_shell, const double* component_weight) {
-  static_assert(TargetShellClass == kPppsShellClass || TargetShellClass == kDspsShellClass ||
-                TargetShellClass == kDpssShellClass || TargetShellClass == kFsssShellClass);
-
-  const Vec3<double> position[4] = {
-      atom_position<double>(batch, batch.shell_atoms[first_shell], -1),
-      atom_position<double>(batch, batch.shell_atoms[second_shell], -1),
-      atom_position<double>(batch, batch.shell_atoms[third_shell], -1),
-      atom_position<double>(batch, batch.shell_atoms[fourth_shell], -1),
-  };
-  const bool first_pair_matches_canonical_order =
-      batch.shell_pair_first[first_shell_pair] == first_shell;
-  const bool second_pair_matches_canonical_order =
-      batch.shell_pair_first[second_shell_pair] == third_shell;
-  const std::int64_t first_pair_begin = batch.shell_pair_primitive_offsets[first_shell_pair];
-  const std::int64_t first_pair_end = batch.shell_pair_primitive_offsets[first_shell_pair + 1];
-  const std::int64_t second_pair_begin = batch.shell_pair_primitive_offsets[second_shell_pair];
-  const std::int64_t second_pair_end = batch.shell_pair_primitive_offsets[second_shell_pair + 1];
-
-  generated_weighted_eri::IndependentGradient result{};
-  for (std::int64_t first_primitive = first_pair_begin; first_primitive < first_pair_end;
-       ++first_primitive) {
-    const PrimitivePairData first_data = batch.shell_primitive_pairs[first_primitive];
-    for (std::int64_t second_primitive = second_pair_begin; second_primitive < second_pair_end;
-         ++second_primitive) {
-      const PrimitivePairData second_data = batch.shell_primitive_pairs[second_primitive];
-      generated_weighted_eri::Geometry geometry;
-      const double boys_argument = generated_weighted_eri::make_direct_cached_geometry(
-          first_data, second_data, !first_pair_matches_canonical_order,
-          !second_pair_matches_canonical_order, position[0], position[1], position[2], position[3],
-          geometry);
-      boys_values<4>(boys_argument, geometry.boys);
-
-      generated_weighted_eri::IndependentGradient primitive{};
-      if constexpr (TargetShellClass == kPppsShellClass) {
-        primitive = generated_weighted_eri::ppps_force(geometry, component_weight);
-      } else if constexpr (TargetShellClass == kDspsShellClass) {
-        primitive = generated_weighted_eri::dsps_force(geometry, component_weight);
-      } else if constexpr (TargetShellClass == kDpssShellClass) {
-        primitive = generated_weighted_eri::dpss_force(geometry, component_weight);
-      } else {
-        primitive = generated_weighted_eri::fsss_force(geometry, component_weight);
-      }
-#pragma unroll
-      for (unsigned center = 0; center < 3; ++center) {
-#pragma unroll
-        for (unsigned axis = 0; axis < 3; ++axis) {
-          result.center[center][axis] += primitive.center[center][axis];
-        }
-      }
-    }
-  }
-  return result;
-}
 
 template <bool Unrestricted, unsigned TargetShellClass>
 __device__ inline __noinline__ void contract_two_electron_force_order3_class_task_scaled(
@@ -112,43 +45,33 @@ __device__ inline __noinline__ void contract_two_electron_force_order3_class_tas
   unsigned canonical_raw_slot[4];
   generated_weighted_eri::canonicalize_direct_shell_slots(batch.shell_angular, raw_shell,
                                                           canonical_raw_slot);
-  const std::int32_t canonical_shell[4] = {
-      raw_shell[canonical_raw_slot[0]],
-      raw_shell[canonical_raw_slot[1]],
-      raw_shell[canonical_raw_slot[2]],
-      raw_shell[canonical_raw_slot[3]],
-  };
-  const std::size_t canonical_pair[2] = {
-      canonical_raw_slot[0] < 2U ? first_pair : second_pair,
-      canonical_raw_slot[2] < 2U ? first_pair : second_pair,
-  };
-
-  const std::int32_t canonical_center_atoms[4] = {
-      batch.shell_atoms[canonical_shell[0]],
-      batch.shell_atoms[canonical_shell[1]],
-      batch.shell_atoms[canonical_shell[2]],
-      batch.shell_atoms[canonical_shell[3]],
-  };
-  std::int32_t unique_center_atoms[4];
-  const unsigned unique_center_count =
-      direct_force_unique_center_atoms(canonical_center_atoms, unique_center_atoms);
-  if (unique_center_count == 1) return;
-
+  std::int32_t canonical_shell[4];
+  std::int32_t canonical_center_atoms[4];
+  std::size_t canonical_component_begin[4];
+  unsigned canonical_component_count[4];
   const std::size_t n = static_cast<std::size_t>(batch.direct_nbf);
   const std::size_t matrix_size = n * n;
   const std::size_t physical_offset = static_cast<std::size_t>(system) * matrix_size;
   const std::size_t spin_offset = static_cast<std::size_t>(system) * 2 * matrix_size;
   const std::size_t system_ao_begin = static_cast<std::size_t>(system) * n;
-  std::size_t canonical_component_begin[4];
-  unsigned canonical_component_count[4];
 #pragma unroll
-  for (unsigned center = 0; center < 4; ++center) {
+  for (unsigned center = 0; center < 4U; ++center) {
+    canonical_shell[center] = raw_shell[canonical_raw_slot[center]];
+    canonical_center_atoms[center] = batch.shell_atoms[canonical_shell[center]];
     canonical_component_begin[center] =
         static_cast<std::size_t>(batch.shell_direct_ao_offsets[canonical_shell[center]]) -
         system_ao_begin;
-    canonical_component_count[center] =
-        order3_detail::cartesian_component_count(batch.shell_angular[canonical_shell[center]]);
+    const unsigned angular = batch.shell_angular[canonical_shell[center]];
+    canonical_component_count[center] = (angular + 1U) * (angular + 2U) / 2U;
   }
+  const std::size_t canonical_pair[2] = {
+      canonical_raw_slot[0] < 2U ? first_pair : second_pair,
+      canonical_raw_slot[2] < 2U ? first_pair : second_pair,
+  };
+  std::int32_t unique_center_atoms[4];
+  const unsigned unique_center_count =
+      direct_force_unique_center_atoms(canonical_center_atoms, unique_center_atoms);
+  if (unique_center_count == 1) return;
 
   const DirectShellAoQuartetLayout ao_quartet_layout =
       direct_shell_ao_quartet_layout(batch, first_pair, second_pair);
@@ -170,21 +93,12 @@ __device__ inline __noinline__ void contract_two_electron_force_order3_class_tas
         coulomb_coefficient, exchange_coefficient, batch.direct_force_seed);
     if (density_coefficient == 0.0) continue;
 
-    unsigned component[4];
-#pragma unroll
-    for (unsigned center = 0; center < 4; ++center) {
-      const std::size_t canonical_ao = raw_ao[canonical_raw_slot[center]];
-      if (canonical_ao < canonical_component_begin[center]) return;
-      component[center] = static_cast<unsigned>(canonical_ao - canonical_component_begin[center]);
-      if (component[center] >= canonical_component_count[center]) return;
+    unsigned output = 0U;
+    if (!generated_weighted_eri::canonical_component_index(
+            canonical_raw_slot, canonical_component_begin, canonical_component_count, raw_ao, 27U,
+            output)) {
+      return;
     }
-    const unsigned output = ((component[0] * canonical_component_count[1] + component[1]) *
-                                 canonical_component_count[2] +
-                             component[2]) *
-                                canonical_component_count[3] +
-                            component[3];
-    if (output >= 27U) return;
-
     component_weight[output] +=
         direct_force_component_weight(batch.direct_ao_coefficients, system_ao_begin, raw_ao[0],
                                       raw_ao[1], raw_ao[2], raw_ao[3], density_coefficient);
@@ -192,13 +106,32 @@ __device__ inline __noinline__ void contract_two_electron_force_order3_class_tas
   }
   if (!any_component) return;
 
-  const auto gradient =
-      contracted_eri_cartesian_source_order3_generated_weighted_gradient<TargetShellClass>(
-          batch, canonical_pair[0], canonical_pair[1], canonical_shell[0], canonical_shell[1],
-          canonical_shell[2], canonical_shell[3], component_weight);
+  const Vec3<double> position[4] = {
+      atom_position<double>(batch, canonical_center_atoms[0], -1),
+      atom_position<double>(batch, canonical_center_atoms[1], -1),
+      atom_position<double>(batch, canonical_center_atoms[2], -1),
+      atom_position<double>(batch, canonical_center_atoms[3], -1),
+  };
+  const bool reverse_first = batch.shell_pair_first[canonical_pair[0]] != canonical_shell[0];
+  const bool reverse_second = batch.shell_pair_first[canonical_pair[1]] != canonical_shell[2];
+  const bool source_active[1] = {true};
+  generated_weighted_eri::IndependentGradient result[1]{};
+  generated_weighted_eri::contract_weighted_primitive_pairs(
+      batch.shell_pair_primitive_offsets[canonical_pair[0]],
+      batch.shell_pair_primitive_offsets[canonical_pair[0] + 1],
+      batch.shell_pair_primitive_offsets[canonical_pair[1]],
+      batch.shell_pair_primitive_offsets[canonical_pair[1] + 1], reverse_first, reverse_second,
+      position, source_active, [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
+      [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
+      [&](double arg, generated_weighted_eri::Geometry& geom) { boys_values<4>(arg, geom.boys); },
+      [&](unsigned, const generated_weighted_eri::Geometry& geom) {
+        return generated_weighted_eri::LowOrderSourceRoots<TargetShellClass>::evaluate(
+            geom, component_weight);
+      },
+      result);
 
   scatter_direct_force_independent_gradient(canonical_center_atoms, unique_center_atoms,
-                                            unique_center_count, gradient, forces);
+                                            unique_center_count, result[0], forces);
 }
 
 template <bool Unrestricted>

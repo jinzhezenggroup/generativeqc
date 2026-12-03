@@ -13,7 +13,6 @@
 #include "generated_direct_source_contraction.cuh"
 #include "scf/cuda/direct_force_density.cuh"
 #include "scf/cuda/direct_force_order2.cuh"
-#include "scf/cuda/direct_force_scatter.cuh"
 #include "scf/cuda/direct_gradient_types.cuh"
 #include "scf/cuda/direct_metadata.hpp"
 #include "scf/cuda/direct_queue_index.cuh"
@@ -165,77 +164,45 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_scal
             batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(k), static_cast<std::int32_t>(l));
       }
-      for (unsigned center = 0; center < 4; ++center) {
-        unsigned unique_center = 0;
-        while (unique_center_atoms[unique_center] != center_atoms[center]) {
-          ++unique_center;
-        }
-        for (unsigned coordinate = 0; coordinate < 3; ++coordinate) {
-          explicit_unique_gradient[unique_center][coordinate] +=
-              explicit_gradient.center[center][coordinate];
-        }
-      }
+      accumulate_direct_force_unique_center_gradient(center_atoms, unique_center_atoms,
+                                                     explicit_gradient, explicit_unique_gradient);
     }
-    double derivative_sum_x = 0.0;
-    double derivative_sum_y = 0.0;
-    double derivative_sum_z = 0.0;
+    double recovered[source_count][3]{};
     for (unsigned center = 0; center + 1 < unique_center_count; ++center) {
       const std::int64_t coordinate = static_cast<std::int64_t>(unique_center_atoms[center]) * 3;
-      double derivative_x = 0.0;
-      double derivative_y = 0.0;
-      double derivative_z = 0.0;
+      double derivative[3]{};
       if constexpr (AngularOrder == 2U || (AngularOrder >= 4U && AngularOrder <= 6U)) {
-        derivative_x = explicit_unique_gradient[center][0];
-        derivative_y = explicit_unique_gradient[center][1];
-        derivative_z = explicit_unique_gradient[center][2];
+        derivative[0] = explicit_unique_gradient[center][0];
+        derivative[1] = explicit_unique_gradient[center][1];
+        derivative[2] = explicit_unique_gradient[center][2];
       } else if (shared_response) {
-        derivative_x = explicit_unique_gradient[center][0];
-        derivative_y = explicit_unique_gradient[center][1];
-        derivative_z = explicit_unique_gradient[center][2];
+        derivative[0] = explicit_unique_gradient[center][0];
+        derivative[1] = explicit_unique_gradient[center][1];
+        derivative[2] = explicit_unique_gradient[center][2];
       } else {
-        const Dual3 derivative =
+        const Dual3 evaluated =
             dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
                 shell_class, batch, system, static_cast<std::int32_t>(i),
                 static_cast<std::int32_t>(j), static_cast<std::int32_t>(k),
                 static_cast<std::int32_t>(l), coordinate);
-        derivative_x = derivative.derivative_x;
-        derivative_y = derivative.derivative_y;
-        derivative_z = derivative.derivative_z;
+        derivative[0] = evaluated.derivative_x;
+        derivative[1] = evaluated.derivative_y;
+        derivative[2] = evaluated.derivative_z;
       }
-      derivative_sum_x += derivative_x;
-      derivative_sum_y += derivative_y;
-      derivative_sum_z += derivative_z;
+      double contributions[source_count][3]{};
+#pragma unroll
       for (unsigned source = 0; source < source_count; ++source) {
         const double weight = source_coefficients[source];
-        double* output = forces + source * source_stride + coordinate;
-        if (weight != 0.0 && derivative_x != 0.0) {
-          atomicAdd(output, -weight * derivative_x);
-        }
-        if (weight != 0.0 && derivative_y != 0.0) {
-          atomicAdd(output + 1, -weight * derivative_y);
-        }
-        if (weight != 0.0 && derivative_z != 0.0) {
-          atomicAdd(output + 2, -weight * derivative_z);
+#pragma unroll
+        for (unsigned axis = 0; axis < 3U; ++axis) {
+          contributions[source][axis] = weight * derivative[axis];
         }
       }
+      scatter_direct_force_unique_center_step<source_count>(
+          unique_center_atoms[center], contributions, source_stride, forces, recovered);
     }
-    if (unique_center_count > 1) {
-      const std::int64_t final_coordinate =
-          static_cast<std::int64_t>(unique_center_atoms[unique_center_count - 1]) * 3;
-      for (unsigned source = 0; source < source_count; ++source) {
-        const double weight = source_coefficients[source];
-        double* output = forces + source * source_stride + final_coordinate;
-        if (weight != 0.0 && derivative_sum_x != 0.0) {
-          atomicAdd(output, weight * derivative_sum_x);
-        }
-        if (weight != 0.0 && derivative_sum_y != 0.0) {
-          atomicAdd(output + 1, weight * derivative_sum_y);
-        }
-        if (weight != 0.0 && derivative_sum_z != 0.0) {
-          atomicAdd(output + 2, weight * derivative_sum_z);
-        }
-      }
-    }
+    scatter_direct_force_recovered_center<source_count>(unique_center_atoms, unique_center_count,
+                                                        recovered, source_stride, forces);
   }
 }
 
@@ -357,19 +324,13 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rang
             batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), omega);
       }
-      // The generated consumer restores raw shell order. Combine repeated
-      // atoms before restoring the last unique atom by translation invariance.
-      for (unsigned shell_center = 0; shell_center < 4; ++shell_center) {
-        unsigned atom = 0;
-        while (unique_center_atoms[atom] != center_atoms[shell_center]) ++atom;
-        for (unsigned axis = 0; axis < 3; ++axis)
-          explicit_unique_gradient[atom][axis] += gradient.center[shell_center][axis];
-      }
+      accumulate_direct_force_unique_center_gradient(center_atoms, unique_center_atoms, gradient,
+                                                     explicit_unique_gradient);
       shared_long_range = true;
     }
   }
 
-  double derivative_sum[3]{};
+  double recovered[1][3]{};
   if constexpr (AngularOrder >= 7U && AngularOrder < kMaximumCoulombOrder &&
                 (PackagedShellClass < 0 ||
                  PackagedRange == generativeqc::integrals::CoulombRange::Long)) {
@@ -404,25 +365,17 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rang
           shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
           static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate, range, omega);
     }
-    const double value[3] = {
-        derivative.derivative_x,
-        derivative.derivative_y,
-        derivative.derivative_z,
-    };
-#pragma unroll
-    for (unsigned axis = 0; axis < 3; ++axis) {
-      derivative_sum[axis] += value[axis];
-      if (value[axis] != 0.0)
-        atomicAdd(forces + static_cast<std::size_t>(coordinate) + axis, -coefficient * value[axis]);
-    }
+    const double contributions[1][3] = {{
+        coefficient * derivative.derivative_x,
+        coefficient * derivative.derivative_y,
+        coefficient * derivative.derivative_z,
+    }};
+    scatter_direct_force_unique_center_step<1U>(unique_center_atoms[center], contributions, 0U,
+                                                forces, recovered);
   }
 
-  const std::size_t final_coordinate =
-      static_cast<std::size_t>(unique_center_atoms[unique_center_count - 1U]) * 3U;
-#pragma unroll
-  for (unsigned axis = 0; axis < 3; ++axis)
-    if (derivative_sum[axis] != 0.0)
-      atomicAdd(forces + final_coordinate + axis, coefficient * derivative_sum[axis]);
+  scatter_direct_force_recovered_center<1U>(unique_center_atoms, unique_center_count, recovered, 0U,
+                                            forces);
 }
 
 /**
@@ -567,13 +520,8 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rsh_
             batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(k), static_cast<std::int32_t>(l));
       }
-      for (unsigned shell_center = 0; shell_center < 4; ++shell_center) {
-        unsigned unique_center = 0;
-        while (unique_center_atoms[unique_center] != center_atoms[shell_center]) ++unique_center;
-        for (unsigned axis = 0; axis < 3; ++axis)
-          explicit_unique_gradient[unique_center][axis] +=
-              explicit_gradient.center[shell_center][axis];
-      }
+      accumulate_direct_force_unique_center_gradient(center_atoms, unique_center_atoms,
+                                                     explicit_gradient, explicit_unique_gradient);
     }
   }
 
@@ -610,33 +558,19 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rsh_
         long_range.derivative_y,
         long_range.derivative_z,
     };
+    double contributions[3][3]{};
 #pragma unroll
     for (unsigned axis = 0; axis < 3; ++axis) {
-      const double contribution[3] = {
-          source_coefficient[0] * full_value[axis],
-          source_coefficient[1] * (full_value[axis] - long_value[axis]),
-          source_coefficient[2] * long_value[axis],
-      };
-#pragma unroll
-      for (unsigned source = 0; source < 3; ++source) {
-        reconstructed[source][axis] += contribution[source];
-        if (contribution[source] != 0.0)
-          atomicAdd(
-              source_forces + source * source_stride + static_cast<std::size_t>(coordinate) + axis,
-              -contribution[source]);
-      }
+      contributions[0][axis] = source_coefficient[0] * full_value[axis];
+      contributions[1][axis] = source_coefficient[1] * (full_value[axis] - long_value[axis]);
+      contributions[2][axis] = source_coefficient[2] * long_value[axis];
     }
+    scatter_direct_force_unique_center_step<3U>(unique_center_atoms[center], contributions,
+                                                source_stride, source_forces, reconstructed);
   }
 
-  const std::size_t final_coordinate =
-      static_cast<std::size_t>(unique_center_atoms[unique_center_count - 1U]) * 3U;
-#pragma unroll
-  for (unsigned source = 0; source < 3; ++source)
-#pragma unroll
-    for (unsigned axis = 0; axis < 3; ++axis)
-      if (reconstructed[source][axis] != 0.0)
-        atomicAdd(source_forces + source * source_stride + final_coordinate + axis,
-                  reconstructed[source][axis]);
+  scatter_direct_force_recovered_center<3U>(unique_center_atoms, unique_center_count, reconstructed,
+                                            source_stride, source_forces);
 }
 
 template <bool Unrestricted, unsigned AngularOrder>

@@ -13,7 +13,6 @@
 #include "scf/cuda/direct_constants.hpp"
 #include "scf/cuda/direct_force_density.cuh"
 #include "scf/cuda/direct_force_profile.cuh"
-#include "scf/cuda/direct_force_scatter.cuh"
 #include "scf/cuda/direct_force_sources.hpp"
 #include "scf/cuda/direct_queue_index.cuh"
 #include "scf/cuda/gaussian_geometry.cuh"
@@ -78,91 +77,8 @@ __device__ inline bool direct_force_complete_schwarz_mask(
   return true;
 }
 
-/** Bind one low-order class to radial-moment-parametric compiler force roots. */
-template <unsigned ShellClass>
-struct LowOrderSourceRoots {
-  static constexpr unsigned angular_order = direct_shell_class_angular_order(ShellClass);
-  static_assert(angular_order <= 3U);
-  static constexpr unsigned component_count =
-      ShellClass == kSsssShellClass                                    ? 1U
-      : ShellClass == kPsssShellClass                                  ? 3U
-      : ShellClass == kDsssShellClass                                  ? 6U
-      : ShellClass == kFsssShellClass                                  ? 10U
-      : ShellClass == kPppsShellClass                                  ? 27U
-      : ShellClass == kDspsShellClass || ShellClass == kDpssShellClass ? 18U
-                                                                       : 9U;
-
-  __device__ static __forceinline__ generated_weighted_eri::IndependentGradientF32 evaluate_mixed(
-      const generated_weighted_eri::Geometry& geometry, const double* weights) {
-    if constexpr (ShellClass == kSsssShellClass)
-      return generated_weighted_eri::ssss_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kPsssShellClass)
-      return generated_weighted_eri::psss_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kPspsShellClass)
-      return generated_weighted_eri::psps_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kPpssShellClass)
-      return generated_weighted_eri::ppss_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kDsssShellClass)
-      return generated_weighted_eri::dsss_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kPppsShellClass)
-      return generated_weighted_eri::ppps_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kDspsShellClass)
-      return generated_weighted_eri::dsps_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kDpssShellClass)
-      return generated_weighted_eri::dpss_force_fp32(geometry, weights);
-    else if constexpr (ShellClass == kFsssShellClass)
-      return generated_weighted_eri::fsss_force_fp32(geometry, weights);
-  }
-
-  __device__ static __forceinline__ generated_weighted_eri::IndependentGradient evaluate(
-      const generated_weighted_eri::Geometry& geometry, const double* weights) {
-    if constexpr (ShellClass == kSsssShellClass) {
-      return generated_weighted_eri::ssss_force(geometry, weights);
-    } else if constexpr (ShellClass == kPsssShellClass) {
-      return generated_weighted_eri::psss_force(geometry, weights);
-    } else if constexpr (ShellClass == kPspsShellClass) {
-      return generated_weighted_eri::psps_force(geometry, weights);
-    } else if constexpr (ShellClass == kPpssShellClass) {
-      return generated_weighted_eri::ppss_force(geometry, weights);
-    } else if constexpr (ShellClass == kDsssShellClass) {
-      return generated_weighted_eri::dsss_force(geometry, weights);
-    } else if constexpr (ShellClass == kPppsShellClass) {
-      return generated_weighted_eri::ppps_force(geometry, weights);
-    } else if constexpr (ShellClass == kDspsShellClass) {
-      return generated_weighted_eri::dsps_force(geometry, weights);
-    } else if constexpr (ShellClass == kDpssShellClass) {
-      return generated_weighted_eri::dpss_force(geometry, weights);
-    } else {
-      static_assert(ShellClass == kFsssShellClass);
-      return generated_weighted_eri::fsss_force(geometry, weights);
-    }
-  }
-
-  /** The scalar ssss root is already smaller than a relative-frame rewrite. */
-  __device__ static __forceinline__ generated_weighted_eri::IndependentGradient evaluate_relative(
-      const generated_weighted_eri::Geometry& geometry, const double* weights) {
-    if constexpr (ShellClass == kSsssShellClass)
-      return evaluate(geometry, weights);
-    else if constexpr (ShellClass == kPsssShellClass)
-      return generated_weighted_eri::psss_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kPspsShellClass)
-      return generated_weighted_eri::psps_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kPpssShellClass)
-      return generated_weighted_eri::ppss_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kDsssShellClass)
-      return generated_weighted_eri::dsss_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kPppsShellClass)
-      return generated_weighted_eri::ppps_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kDspsShellClass)
-      return generated_weighted_eri::dsps_force_relative(geometry, weights);
-    else if constexpr (ShellClass == kDpssShellClass)
-      return generated_weighted_eri::dpss_force_relative(geometry, weights);
-    else {
-      static_assert(ShellClass == kFsssShellClass);
-      return generated_weighted_eri::fsss_force_relative(geometry, weights);
-    }
-  }
-};
+/** Compiler-owned shell-class binding for orders 0..3 weighted force roots. */
+using generated_weighted_eri::LowOrderSourceRoots;
 
 /** The ordinary instantiation retains no pair-array stack frame. */
 template <class Roots, bool Enabled>
@@ -320,15 +236,11 @@ __device__ inline __noinline__ bool contract_two_electron_force_low_order_source
         continue;
       }
       unsigned output = 0U;
-#pragma unroll
-      for (unsigned center = 0; center < 4; ++center) {
-        const std::size_t canonical_ao = raw_ao[canonical_raw_slot[center]];
-        if (canonical_ao < component_begin[center]) return true;
-        const auto component = static_cast<unsigned>(canonical_ao - component_begin[center]);
-        if (component >= component_count[center]) return true;
-        output = output * component_count[center] + component;
+      if (!generated_weighted_eri::canonical_component_index(canonical_raw_slot, component_begin,
+                                                             component_count, raw_ao,
+                                                             Roots::component_count, output)) {
+        return true;
       }
-      if (output >= Roots::component_count) return true;
 #pragma unroll
       for (unsigned source = 0; source < source_count; ++source) {
         const auto coefficients =
@@ -394,57 +306,44 @@ __device__ inline __noinline__ bool contract_two_electron_force_low_order_source
                                            generated_weighted_eri::IndependentGradient>;
   LocalGradient result[source_count]{};
   unsigned long long primitive_sources = 0;
-  for (std::int64_t first_primitive = first_begin; first_primitive < first_end; ++first_primitive) {
-    const PrimitivePairData first_data = use_resident
-                                             ? resident_first_pairs[first_primitive - first_begin]
-                                             : batch.shell_primitive_pairs[first_primitive];
-    for (std::int64_t second_primitive = second_begin; second_primitive < second_end;
-         ++second_primitive) {
-      if constexpr (PairSeparable) {
-        if (pair_work) atomicAdd(&pair_work->primitive_products, 1ULL);
-      }
-      const PrimitivePairData second_data = batch.shell_primitive_pairs[second_primitive];
-      generated_weighted_eri::Geometry geometry;
-      const double boys_argument = generated_weighted_eri::make_direct_cached_geometry(
-          first_data, second_data, reverse_first, reverse_second, position[0], position[1],
-          position[2], position[3], geometry);
-      if constexpr (LongRange) {
-        const bool valid = generativeqc::integrals::range_moments(
-            Roots::angular_order + 1U, boys_argument, geometry.rho,
-            generativeqc::integrals::CoulombRange::Long, omega, geometry.boys);
-        // Preserve the existing nonfinite-result failure contract. An invalid
-        // ladder must not leave uninitialized moments or silently omit work.
-        if (!valid) {
-          for (unsigned order = 0; order <= Roots::angular_order + 1U; ++order)
-            geometry.boys[order] = kInvalidDirectForceMoment;
+  generated_weighted_eri::contract_weighted_primitive_pairs(
+      first_begin, first_end, second_begin, second_end, reverse_first, reverse_second, position,
+      source_active,
+      [&](long long first_primitive) {
+        return use_resident ? resident_first_pairs[first_primitive - first_begin]
+                            : batch.shell_primitive_pairs[first_primitive];
+      },
+      [&](long long second_primitive) { return batch.shell_primitive_pairs[second_primitive]; },
+      [&](double boys_argument, generated_weighted_eri::Geometry& geometry) {
+        if constexpr (PairSeparable) {
+          if (pair_work) atomicAdd(&pair_work->primitive_products, 1ULL);
         }
-      } else {
-        boys_values<Roots::angular_order + 1U>(boys_argument, geometry.boys);
-      }
-#pragma unroll
-      for (unsigned source = 0; source < source_count; ++source) {
-        if (!source_active[source]) continue;
-        const auto primitive = [&] {
-          if constexpr (PairSeparable)
-            return Roots::evaluate_separable(geometry, pair_weights.bra, pair_weights.ket);
-          else if constexpr (RelativeResponse)
-            return Roots::evaluate_relative(geometry, weights[source]);
-          else if constexpr (Mixed)
-            return Roots::evaluate_mixed(geometry, weights[source]);
-          else
-            return Roots::evaluate(geometry, weights[source]);
-        }();
-        if constexpr (Mixed) ++primitive_sources;
-#pragma unroll
-        for (unsigned center = 0; center < 3; ++center) {
-#pragma unroll
-          for (unsigned axis = 0; axis < 3; ++axis) {
-            result[source].center[center][axis] += primitive.center[center][axis];
+        if constexpr (LongRange) {
+          const bool valid = generativeqc::integrals::range_moments(
+              Roots::angular_order + 1U, boys_argument, geometry.rho,
+              generativeqc::integrals::CoulombRange::Long, omega, geometry.boys);
+          // Preserve the existing nonfinite-result failure contract. An invalid
+          // ladder must not leave uninitialized moments or silently omit work.
+          if (!valid) {
+            for (unsigned order = 0; order <= Roots::angular_order + 1U; ++order)
+              geometry.boys[order] = kInvalidDirectForceMoment;
           }
+        } else {
+          boys_values<Roots::angular_order + 1U>(boys_argument, geometry.boys);
         }
-      }
-    }
-  }
+      },
+      [&](unsigned source, const generated_weighted_eri::Geometry& geometry) {
+        if constexpr (Mixed) ++primitive_sources;
+        if constexpr (PairSeparable)
+          return Roots::evaluate_separable(geometry, pair_weights.bra, pair_weights.ket);
+        else if constexpr (RelativeResponse)
+          return Roots::evaluate_relative(geometry, weights[source]);
+        else if constexpr (Mixed)
+          return Roots::evaluate_mixed(geometry, weights[source]);
+        else
+          return Roots::evaluate(geometry, weights[source]);
+      },
+      result);
   if (diagnostic && !PairSeparable) {
     const auto elapsed = sampled ? clock64() - started : 0ULL;
     auto& scalar = diagnostic->scalar;
