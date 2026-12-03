@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "integrals/electron_interaction_source.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/direct_jk_plan.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"
@@ -50,6 +51,9 @@ cudaError_t cudaMemcpyAsync(void* to, const void* from, std::size_t count, cudaM
   ++copies;
   return cudaSuccess;
 }
+namespace generativeqc::runtime {
+CudaStackLease::~CudaStackLease() noexcept = default;
+}  // namespace generativeqc::runtime
 namespace generativeqc::scf::cuda_execution {
 CudaResources::~CudaResources() = default;
 RhfIterationGraphs::~RhfIterationGraphs() = default;

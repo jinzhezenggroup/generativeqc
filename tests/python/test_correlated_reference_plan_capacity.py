@@ -241,6 +241,7 @@ PREFIX = r"""
 #include <type_traits>
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/reference_eri_policy.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"
@@ -249,6 +250,9 @@ PREFIX = r"""
 using namespace generativeqc;
 void require(bool good,const char* message) { if(!good) throw std::runtime_error(message); }
 int created=0, destroyed=0;
+namespace generativeqc::runtime {
+CudaStackLease::~CudaStackLease() noexcept = default;
+}
 namespace generativeqc::scf::cuda_execution {
 CudaResources::~CudaResources() { if(arena_) ++destroyed; }
 RhfIterationGraphs::~RhfIterationGraphs() = default;

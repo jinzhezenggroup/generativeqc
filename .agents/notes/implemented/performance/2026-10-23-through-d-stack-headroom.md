@@ -55,3 +55,6 @@ New recurrence owners, compilers, devices or larger angular domains require
 renewed execution qualification. Never lower a context-wide limit to reclaim
 memory while unrelated owners may still depend on it. If a new path needs more
 stack, raise its request explicitly and retain the optional range-cache fallback.
+
+The stack-lowering prohibition above is superseded by the
+[CUDA stack backing lifetime decision](2026-12-03-cuda-stack-backing-lifetime.md).

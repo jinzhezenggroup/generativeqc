@@ -1,0 +1,14 @@
+{
+  "path": "src/runtime/cuda_stack_lease.hpp",
+  "reason": "Host-side lifetime controls for per-device CUDA stack backing.",
+  "regions": [
+    {
+      "reason": "Baseline recording, stack-floor leases, and scoped restoration after launch work drains.",
+      "role": "runtime",
+      "start": "void cuda_record_stack_baseline(int device);",
+      "stop": "}  // namespace generativeqc::runtime"
+    }
+  ],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

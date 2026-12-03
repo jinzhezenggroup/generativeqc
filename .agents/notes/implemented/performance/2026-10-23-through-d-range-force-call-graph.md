@@ -66,3 +66,6 @@ ignored stage-eight artifacts locally and on n1.
 New angular domains, recurrence implementations or compilers change linked
 frames. Keep higher-angular and optional-storage fallbacks explicit, and qualify
 complete original/moved endpoints after any new resource-policy change.
+
+The stack-lowering prohibition above is superseded by the
+[CUDA stack backing lifetime decision](2026-12-03-cuda-stack-backing-lifetime.md).

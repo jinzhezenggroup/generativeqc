@@ -711,6 +711,8 @@ CUDA_ALLOWED["cuda_hf_bucket"] = (
     # execution. It never owns or calls the underlying integral kernels.
     "integrals/ecp_cuda.hpp",
     "runtime/cuda_device_scope.hpp",
+    # The bucket plan owns a lifetime stack lease through this host-side RAII interface.
+    "runtime/cuda_stack_lease.hpp",
     "runtime/resource_usage.hpp",
     "molecule/basis.hpp",
     "scf/cuda/rhf_bucket.",
@@ -806,6 +808,7 @@ CUDA_ALLOWED["cuda_hf_driver"] = (
     "runtime/cuda_component_trace.hpp",
     "runtime/cuda_device_facts.hpp",
     "runtime/cuda_device_scope.hpp",
+    "runtime/cuda_stack_lease.hpp",
     # Exact loaded-object metadata is observed before preparing an opt-in
     # calibration. Lifecycle/planning owners may consume only its value record.
     "runtime/loaded_provider_identity.hpp",
