@@ -23,7 +23,10 @@ esac
 
 R=${R:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201}
 PY=${PY:-$HOME/.local/bin/python3.11}
-W=${W:-$R/work-v8}
+case "$METHOD" in
+  wb97x) W=${W:-$R/work-wb97x-$TAG} ;;
+  *) W=${W:-$R/work-v8} ;;
+esac
 MANIFEST=${MANIFEST:-$R/prep-out/manifest-v3.json}
 GATES=$W/stream/gates-measure-$METHOD-l$LEVEL-$TAG.json
 CAPS=$W/stream/caps-measure-$METHOD-l$LEVEL-$TAG.json

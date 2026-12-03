@@ -30,7 +30,10 @@ R=${R:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261
 B=$R/build-$TAG
 C=$B/campaign-config-g4p-latest.json
 PY=${PY:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python}
-W=${W:-$R/work-v8}
+case "$METHOD" in
+  wb97x) W=${W:-$R/work-wb97x-$TAG} ;;
+  *) W=${W:-$R/work-v8} ;;
+esac
 IN=$R/inputs/t1x-v3
 INS=$R/inputs/t1x-v3-short
 BS=$R/inputs/basis
@@ -110,7 +113,8 @@ write_context() {
 write_context > "$OUT/job-context.txt" 2>&1 || exit 1
 date -u +%FT%TZ > "$OUT/started" || exit 1
 unset CACHE_ROOT THREADS RESIDUALS GQC_CONV STEP_SAMPLER
-export NLC_GRID=3 WARMUP=1
+export WARMUP=1
+if [ "$METHOD" = wb97mv ]; then export NLC_GRID=3; else unset NLC_GRID; fi
 
 run_step() (
   step=$1 inputs=$2 block=$3

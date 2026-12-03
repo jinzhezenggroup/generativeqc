@@ -73,7 +73,7 @@ def main() -> int:
                     "--ids", str(inputs / "ids" / f"{name}.txt"),
                     "--orbital-basis", str(basis / ORBITAL), "--aux-basis", str(basis / AUXILIARY),
                     "--grid-level", grid, "--gates", gates, "--out", str(out), "--repeat-first"]
-            if os.environ.get("NLC_GRID"):
+            if method == "wb97mv" and os.environ.get("NLC_GRID"):
                 argv += ["--nlc-grid-level", os.environ["NLC_GRID"]]
             if "energy" in flags:
                 argv.append("--energy-only")

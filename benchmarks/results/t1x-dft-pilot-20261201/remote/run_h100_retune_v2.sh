@@ -23,7 +23,10 @@ R=${R:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261
 B=$R/build-$TAG
 C=$B/campaign-config-g4p-latest.json
 PY=${PY:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python}
-W=${W:-$R/work-v8}
+case "$METHOD" in
+  wb97x) W=${W:-$R/work-wb97x-$TAG} ;;
+  *) W=${W:-$R/work-v8} ;;
+esac
 IN=$R/inputs/t1x-v3
 INP=$R/inputs/t1x-v3-protocol
 BS=$R/inputs/basis
@@ -42,7 +45,8 @@ for input in "$C" "$G" "$RS"; do
 done
 cd "$B/source" || exit 1
 mkdir -p "$OUT" || exit 3
-export THREADS=1 RESIDUALS=1 NLC_GRID=3
+export THREADS=1 RESIDUALS=1
+if [ "$METHOD" = wb97mv ]; then export NLC_GRID=3; else unset NLC_GRID; fi
 unset CACHE_ROOT WARMUP
 
 run_step() (
