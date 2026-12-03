@@ -3500,8 +3500,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (!range_correction_)
         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           "WB97X fitted LR preparation did not construct a correction");
+      // A precision replay can create a fresh owner with an already pinned route.
       const auto action = wb97x_lr_response_action(
-          initial_geometry, fock_.density_fitting_response_valid(),
+          initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
+          fock_.density_fitting_response_valid(),
           range_correction_->density_fitting_response_valid());
       if (action == Wb97xLrResponseAction::RequireFreshPreparation)
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
