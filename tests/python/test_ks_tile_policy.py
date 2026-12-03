@@ -263,7 +263,9 @@ int main() {
     assert list(map(int, result.stdout.split())) == [expected for _, expected in cases]
 
 
-def test_compact_fitted_scf_uses_measured_headroom(tmp_path, required_native_cxx):
+def test_compact_fitted_scf_uses_measured_headroom(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
     """Compact fitted workloads step down through both bounded SCF tiles."""
     unit = tmp_path / "fitted_tiles.cpp"
     unit.write_text(
@@ -285,5 +287,8 @@ int main() {}
     required_native_cxx.build_executable(
         [unit],
         tmp_path / "fitted_tiles",
-        compile_args=("-std=c++20", "-I" + str(Path(__file__).resolve().parents[2] / "src")),
+        compile_args=(
+            "-std=c++20",
+            "-I" + str(Path(__file__).resolve().parents[2] / "src"),
+        ),
     )
