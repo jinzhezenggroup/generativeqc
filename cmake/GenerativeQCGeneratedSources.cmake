@@ -1099,7 +1099,9 @@ macro(generativeqc_register_cuda_generated_sources target)
   set(GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/df_shells")
   set(GENERATIVEQC_DF_SHELL_SOURCES)
   set(GENERATIVEQC_DF_SHELL_UNIT_OUTPUTS
-      "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_shell_dispatch.hpp")
+      "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_shell_dispatch.hpp"
+      "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_fp32_derivatives.cuh"
+      "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_fp32_auxiliary_g_derivatives.cuh")
   foreach(_a RANGE 0 3)
     foreach(_b RANGE 0 ${_a})
       foreach(_c RANGE 0 4)
