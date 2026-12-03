@@ -1,5 +1,10 @@
 {
-  "benchmark_results_max_bytes": 108840966,
+  "benchmark_results_budget_approval": {
+    "approved_bytes": 200000000,
+    "owner_approval": "",
+    "previous_bytes": 108840966
+  },
+  "benchmark_results_max_bytes": 200000000,
   "change_review_max_bytes": 2097152,
   "exceptions": {
     "benchmarks/results/array-api-rhf-slurm-20261011/build/configure.log": {

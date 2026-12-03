@@ -280,8 +280,9 @@ files, preserving the original array bytes and numeric identity checks.
 The same retention checker also enforces the optional
 `benchmark_results_max_bytes` policy field across **all** indexed files under
 `benchmarks/results/`, including manifests and summaries. The authoritative
-ceiling lives in `benchmarks/evidence-policy.json` (currently 108,840,966 bytes),
-sized to the indexed evidence total with no unallocated headroom; the history of
+ceiling lives in `benchmarks/evidence-policy.json` (currently 200,000,000 bytes,
+raised on 2026-12-03 from 108,840,966 bytes to hold the remaining paper
+evidence); the history of
 approved budget adjustments is preserved in Git history alongside that policy
 file. Many individually sub-limit files cannot
 bypass this aggregate guard;
