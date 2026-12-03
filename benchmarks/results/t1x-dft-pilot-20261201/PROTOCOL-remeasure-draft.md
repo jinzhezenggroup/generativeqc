@@ -29,7 +29,7 @@ AOT audit PASS for `b3lyp_rks` and `wb97mv_rks`
 This build is pinned for the re-tune, freeze and both measure Jobs. It was
 not rebuilt when `origin/master` moved during the re-measurement. Commits
 after `bb066df` are not measured. The head was `8f681438e` when the L5
-re-tune Job was submitted (2026-12-02T19:13:40Z) and `[head]` when the
+re-tune Job was submitted (2026-12-02T19:13:40Z) and `9ef9807aa3051fc3591d791c088aa2eb1c530f03` (fetched 2026-12-03T04:42:57Z) when the
 measure Jobs were submitted. The source reading
 below covers the 28 commits in `bb066df..9ef9807aa` (fetched
 2026-12-03T04:42:18Z). No measurement on a newer build checks it.
@@ -117,7 +117,9 @@ Tune provenance: `runs/retune-wb97mv-bb066df/tune-l3` (notebook
 19:14:34–21:06:47 UTC). Codex ran the build, smoke and both re-tunes. Codex
 reached its usage limit at 22:33 UTC, and the coordinator ran the analyses and
 the freeze at about 22:45 UTC on the CPU notebook. Coordinator freeze commit
-`[revision]`. Measure Job IDs and start times `[L3]` and `[L5]`.
+`5a9d0ec84` (drift record `c0d4eea2d`). Measure Job IDs and start times
+`t1x-wb97mv-remeasure-l3-bb066df` (`job-fd48830a-7309-4cf1-925d-7bd4b1c1b644`, started 2026-12-03T04:45:26Z) and
+`t1x-wb97mv-remeasure-l5-bb066df` (`job-0150a763-3c4d-498f-8b5d-c1b667b56510`, started 2026-12-03T04:44:24Z).
 
 The first formal run on `9d0b83c` is retained with its original inputs,
 freeze and outputs and will be reported alongside the re-measurement. Both
