@@ -13,6 +13,7 @@
 #include "f12/generated_f12_mp2_molecular_pair_cpu.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_runtime.hpp"
@@ -67,7 +68,7 @@ void validate_matching_atoms(const core::System& a, const core::System& b, const
   }
   for (std::size_t i = 0; i < a.atoms.size(); ++i) {
     if (a.atoms[i].atomic_number != b.atoms[i].atomic_number ||
-        a.atoms[i].ecp_core != b.atoms[i].ecp_core) {
+        (b.atoms[i].ecp_core != 0 && a.atoms[i].ecp_core != b.atoms[i].ecp_core)) {
       throw std::invalid_argument(std::string(label) + " atomic species mismatch");
     }
     for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -136,10 +137,6 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   if (obs_system.multiplicity != 1) {
     throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                               "DF-MP2-F12 currently requires closed-shell multiplicity=1");
-  }
-  if (!obs_system.ecp_terms.empty()) {
-    throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                              "DF-MP2-F12 does not yet admit ECP terms");
   }
   int ionic_sum = 0;
   for (const auto& atom : obs_system.atoms) {
@@ -402,6 +399,7 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
                                                        const MolecularDfMp2F12Options& options) {
   validate_matching_atoms(obs_system, cabs_system, "CABS");
   validate_matching_atoms(obs_system, df_aux_system, "DF auxiliary");
+  integrals::validate_f12_ecp_assignment(obs_system, cabs_system, df_aux_system);
   if (obs_system.basis_representation != cabs_system.basis_representation) {
     throw std::invalid_argument(
         "OBS and CABS systems must share Cartesian/spherical representation");

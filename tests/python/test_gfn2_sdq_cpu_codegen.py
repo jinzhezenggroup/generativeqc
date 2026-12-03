@@ -58,7 +58,8 @@ def test_gfn2_sdq_cuda_emitter_is_device_generated_math() -> None:
     assert "__device__ inline bool evaluate_gfn2_sdq_values_primitive" in source
     assert "std::isfinite" not in source
     assert "make_axis_overlap" not in source
-    assert "static __device__ constexpr unsigned kComponentPowers" in source
+    assert "static __device__ __constant__" in source
+    assert "unsigned kComponentPowers" in source
     assert len(source.splitlines()) < 1000
 
 

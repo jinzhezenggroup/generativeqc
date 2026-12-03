@@ -424,9 +424,10 @@ def test_emitted_cuda_values_internal_linkage_and_large_origin_invariance(
     header = emit_one_electron_values_cuda(maximum_angular_momentum=1).replace(
         "#include <cuda_runtime.h>", ""
     )
-    # Functions reading static __device__ constexpr lookup tables must also use
+    # Functions reading static __device__ __constant__ lookup tables must also use
     # internal linkage so multi-TU header inclusion obeys C++ [basic.def.odr].
-    assert "static __device__ constexpr unsigned kComponentPowers" in header
+    assert "static __device__ __constant__" in header
+    assert "unsigned kComponentPowers" in header
     assert "static __device__ __forceinline__ void eval_st_pair(" in header
     assert "static __device__ __forceinline__ double eval_v_pair(" in header
 

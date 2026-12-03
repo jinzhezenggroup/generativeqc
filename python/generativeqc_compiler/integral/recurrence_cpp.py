@@ -439,12 +439,12 @@ def emit_recurrence_module_cpp(
     """Lower a ``RecurrenceModule`` AST into clean C++ or CUDA source text."""
     pub_qual = device_qualifier if public_qualifier is None else public_qualifier
     is_cuda = "__device__" in device_qualifier
-    # NVCC whole-program mode (-rdc=false) requires __device__ constexpr tables
-    # in headers to have internal linkage (``static``). Any emitted function in
-    # the module that can read those tables must share internal linkage so
-    # multi-TU inclusion does not violate C++ [basic.def.odr].
+    # NVCC 12.9 on Blackwell (sm_120) miscompiles `static __device__ constexpr`
+    # arrays when accessed from `__noinline__` device functions, silently
+    # returning corrupted table entries. Place CUDA lookup tables in explicit
+    # constant memory (`static __device__ __constant__`) under `__CUDACC__`
+    # while keeping `static constexpr` for host-C++ compilation tests.
     has_tables = bool(module.int_tables or module.double_tables)
-    table_qual = "static __device__ constexpr" if is_cuda else "inline constexpr"
     detail_qual = (
         _ensure_internal_linkage(device_qualifier)
         if is_cuda and has_tables
@@ -455,6 +455,17 @@ def emit_recurrence_module_cpp(
     lines: list[str] = ["namespace detail {"]
     for name, value in module.constants:
         lines.append(f"inline constexpr double {name} = {_emit_float(value)};")
+    if is_cuda and has_tables:
+        lines.extend(
+            [
+                "#ifdef __CUDACC__",
+                "#define GENERATIVEQC_RECURRENCE_TABLE static __device__ __constant__",
+                "#else",
+                "#define GENERATIVEQC_RECURRENCE_TABLE static constexpr",
+                "#endif",
+            ]
+        )
+    table_qual = "GENERATIVEQC_RECURRENCE_TABLE" if is_cuda else "inline constexpr"
     for table in module.int_tables:
         cols = len(table.rows[0])
         lines.append(
@@ -475,6 +486,8 @@ def emit_recurrence_module_cpp(
         lines.append(
             f"{table_qual} double {dtable.name}[{len(dtable.values)}] = {{{entries}}};"
         )
+    if is_cuda and has_tables:
+        lines.append("#undef GENERATIVEQC_RECURRENCE_TABLE")
     for func in module.functions:
         if func.detail:
             lines.extend(_emit_func(func, detail_qual))
