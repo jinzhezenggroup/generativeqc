@@ -852,8 +852,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
             fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
             !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
             dft::compact_gga_grid(basis_.nao, grid_.point_count());
-        const bool compact_fitted = fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
-                                    dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count());
+        const bool compact_fitted =
+            fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
@@ -878,8 +879,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
             const bool headroom = available >= (1ULL << 30);
             if (compact_fitted) {
               options_.xc_tile_points = dft::compact_fitted_scf_tile(
-                  basis_.nao, grid_.point_count(), available, target.compute_capability_major,
-                  target.fp32_fp64_ratio);
+                  basis_.nao, grid_.point_count(), metadata.requires_tau, available,
+                  target.compute_capability_major, target.fp32_fp64_ratio);
               enlarged_fitted_scf = options_.xc_tile_points > 1024;
             } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(

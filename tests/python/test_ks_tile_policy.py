@@ -274,13 +274,14 @@ def test_compact_fitted_scf_uses_measured_headroom(
 using generativeqc::dft::compact_fitted_scf_tile;
 constexpr std::size_t reserve = 1ULL << 30;
 constexpr std::size_t bytes_per_point = 2 * 4 * 8 * 128;
-static_assert(compact_fitted_scf_tile(128, 65536, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
-static_assert(compact_fitted_scf_tile(128, 65536, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
-static_assert(compact_fitted_scf_tile(128, 65536, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
-static_assert(compact_fitted_scf_tile(129, 65536, reserve * 2, 9, 2) == 1024);
-static_assert(compact_fitted_scf_tile(128, 65535, reserve * 2, 9, 2) == 1024);
-static_assert(compact_fitted_scf_tile(128, 1048577, reserve * 2, 9, 2) == 1024);
-static_assert(compact_fitted_scf_tile(128, 65536, reserve * 2, 9, 64) == 1024);
+static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
+static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
+static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
+static_assert(compact_fitted_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
+static_assert(compact_fitted_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
+static_assert(compact_fitted_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
+static_assert(compact_fitted_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
+static_assert(compact_fitted_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
 int main() {}
 """
     )
