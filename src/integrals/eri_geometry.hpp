@@ -13,26 +13,18 @@
 
 namespace generativeqc::integrals {
 
-/** Bind unnormalized primitive geometry to a generated Hermite/AD callable.
- * The caller supplies four positive exponents and twelve center coordinates.
- * Contraction coefficients, component normalization and external cotangents
- * belong in the callable's weights, exactly once. The Geometry template is
- * the compiler's existing geometry-factored weighted ERI interface.
- *
- * This binder uses the explicit radial operator and never screens. It does
- * not replace the established full-Coulomb native/HF geometry path. Derived
- * overflow is reported to the caller; there is no fallback to another kernel.
- * PositiveFullRangeMoments opts qualified CPU consumers into the shared
- * positive Full-moment evaluator. The default and all LR/SR calls retain their
- * existing schedule, and the opt-in does not widen the geometry input domain.
+/** Bind unnormalized primitive Gaussian centers for a shared radial kernel.
+ * All radial operators (Coulomb, range-separated, and F12 geminal) share these
+ * product centers, pair decay factors, prefactor, and T = rho |P - Q|^2.
+ * Unit Gaussian slots describe a three-center integral (slot 3) or a
+ * two-center metric (slots 1 and 3).
  */
-template <typename Geometry, unsigned MaximumOrder = 13, unsigned UnitGaussianSlots = 0,
-          bool PositiveFullRangeMoments = false>
-GENERATIVEQC_ERI_HD bool make_eri_geometry(const double* exponents, const double* centers,
-                                           unsigned maximum_order, CoulombRange range, double omega,
-                                           Geometry& geometry) {
+template <typename Geometry, unsigned MaximumOrder = 13, unsigned UnitGaussianSlots = 0>
+GENERATIVEQC_ERI_HD bool bind_eri_centers(const double* exponents, const double* centers,
+                                          unsigned maximum_order, Geometry& geometry,
+                                          double& argument) {
   // The explicit bound protects both legacy fourteen-moment geometry and
-  // second-order geometry. A smaller caller array cannot silently overflow.
+  // second-order / F12 geometry. A smaller caller array cannot silently overflow.
   static_assert(std::extent<decltype(geometry.boys)>::value > MaximumOrder,
                 "ERI geometry must own every moment in its declared domain");
   // Internal DF lowering may attach a zero-exponent, zero-angular unit Gaussian
@@ -78,16 +70,40 @@ GENERATIVEQC_ERI_HD bool make_eri_geometry(const double* exponents, const double
   constexpr double pi = 0x1.921fb54442d18p+1;
   geometry.prefactor =
       (2 * std::pow(pi, 2.5) / p / q / std::sqrt(p + q)) * std::exp(-decay_argument);
-  if (!std::isfinite(geometry.prefactor)) return false;
+  argument = geometry.rho * distance;
+  return std::isfinite(geometry.prefactor) && std::isfinite(argument) &&
+         std::isfinite(geometry.rho) && geometry.rho > 0.;
+}
+
+/** Bind unnormalized primitive geometry to a generated Hermite/AD callable.
+ * The caller supplies four positive exponents and twelve center coordinates.
+ * Contraction coefficients, component normalization and external cotangents
+ * belong in the callable's weights, exactly once. The Geometry template is
+ * the compiler's existing geometry-factored weighted ERI interface.
+ *
+ * This binder uses the explicit radial operator and never screens. It does
+ * not replace the established full-Coulomb native/HF geometry path. Derived
+ * overflow is reported to the caller; there is no fallback to another kernel.
+ * PositiveFullRangeMoments opts qualified CPU consumers into the shared
+ * positive Full-moment evaluator. The default and all LR/SR calls retain their
+ * existing schedule, and the opt-in does not widen the geometry input domain.
+ */
+template <typename Geometry, unsigned MaximumOrder = 13, unsigned UnitGaussianSlots = 0,
+          bool PositiveFullRangeMoments = false>
+GENERATIVEQC_ERI_HD bool make_eri_geometry(const double* exponents, const double* centers,
+                                           unsigned maximum_order, CoulombRange range, double omega,
+                                           Geometry& geometry) {
+  double argument;
+  if (!bind_eri_centers<Geometry, MaximumOrder, UnitGaussianSlots>(
+          exponents, centers, maximum_order, geometry, argument))
+    return false;
   if constexpr (PositiveFullRangeMoments) {
-    if (range == CoulombRange::Full && omega == 0 && std::isfinite(geometry.rho) &&
-        geometry.rho > 0 &&
-        bounded_full_range_moments<MaximumOrder>(maximum_order, geometry.rho * distance,
-                                                 geometry.boys))
+    if (range == CoulombRange::Full && omega == 0 &&
+        bounded_full_range_moments<MaximumOrder>(maximum_order, argument, geometry.boys))
       return true;
   }
-  return bounded_range_moments<MaximumOrder>(maximum_order, geometry.rho * distance, geometry.rho,
-                                             range, omega, geometry.boys);
+  return bounded_range_moments<MaximumOrder>(maximum_order, argument, geometry.rho, range, omega,
+                                             geometry.boys);
 }
 }  // namespace generativeqc::integrals
 #undef GENERATIVEQC_ERI_HD

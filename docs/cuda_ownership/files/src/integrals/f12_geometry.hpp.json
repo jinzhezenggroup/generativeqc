@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/f12_geometry.hpp",
+  "reason": "Shared host/device elementary Gaussian geminal radial seed moments matching the ordinary ERI recurrence contract; no shell recurrence duplicate.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

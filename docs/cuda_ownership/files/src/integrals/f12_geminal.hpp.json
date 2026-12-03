@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/f12_geminal.hpp",
+  "reason": "Shared host/device six-Gaussian Slater geminal fit and operator-product radial-moment adapter over f12_geometry.hpp; no shell recurrence or derivative authority.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
