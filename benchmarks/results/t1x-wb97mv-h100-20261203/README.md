@@ -103,14 +103,17 @@ Issue #3503 describes the cause. PR #3509, merged after this measurement, releas
 
 ## Main results
 
-The ratios are GenerativeQC over GPU4PySCF within each J/K treatment, with 95% intervals. Sources are `l3/stream_analyze.json.xz` and `l5/stream_analyze.json.xz`, `dataset_estimate.ratios`.
+All ratios compare GenerativeQC against GPU4PySCF within each J/K treatment so that values above 1 favor GenerativeQC:
+- **Throughput** is GenerativeQC divided by GPU4PySCF (`labels_per_gpu_hour_steady`), with 95% bootstrap intervals from `l{3,5}/stream_analyze.json.xz` (`dataset_estimate.ratios`).
+- **Dataset GPU hours (warm-cache protocol)** is GPU4PySCF divided by GenerativeQC (`arms.<arm>.dataset_gpu_hours`) from `l{3,5}/dataset_hours.json.xz`, combining steady time, warm-cache startup overhead, and one-time compilation per `protocol/PROTOCOL.md`.
+- **Dataset GPU hours (empty-cache measure-stream)** is GPU4PySCF divided by GenerativeQC from `l{3,5}/stream_analyze.json.xz` (`dataset_estimate.ratios`), which extrapolates empty-cache measure-stream startup overhead with 95% bootstrap intervals.
 
-| Level | Treatment | Throughput (QC-passed labels per GPU hour) | Dataset GPU hours |
-| --- | --- | --- | --- |
-| 3 | DF | 1.682 [1.655, 1.709] | 1.693 [1.666, 1.721] |
-| 3 | Direct | 3.333 [3.239, 3.432] | 3.335 [3.241, 3.434] |
-| 5 | DF | 1.317 [1.298, 1.337] | 1.325 [1.306, 1.344] |
-| 5 | Direct | 2.485 [2.422, 2.549] | 2.487 [2.425, 2.552] |
+| Level | Treatment | Throughput (GQC / GPU4PySCF) | Dataset GPU hours, warm-cache protocol (GPU4PySCF / GQC) | Dataset GPU hours, empty-cache measure-stream (GPU4PySCF / GQC) |
+| --- | --- | --- | --- | --- |
+| 3 | DF | 1.682 [1.655, 1.709] | 1.680 (6,822.9 / 4,060.6 h) | 1.693 [1.666, 1.721] |
+| 3 | Direct | 3.333 [3.239, 3.432] | 3.330 (24,396.2 / 7,326.5 h) | 3.335 [3.241, 3.434] |
+| 5 | DF | 1.317 [1.298, 1.337] | 1.317 (9,616.2 / 7,302.5 h) | 1.325 [1.306, 1.344] |
+| 5 | Direct | 2.485 [2.422, 2.549] | 2.483 (26,200.3 / 10,551.7 h) | 2.487 [2.425, 2.552] |
 
 The first measurement on `9d0b83c` gave these throughput ratios, from `first-round-9d0b83c/l{3,5}/stream_analyze.json.xz`:
 
