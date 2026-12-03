@@ -1,10 +1,10 @@
 """Analyze the HORM Hessian formal rerun exactly as PROTOCOL.md fixes it.
 
-Usage: python analyze_formal.py <dir> [--json out.json] [--inputs a.npz,b.npz] [--hessian-manifest out.json]
+Usage: python analyze_formal.py <dir> [--json out.json] [--inputs a.npz,b.npz]
 
 <dir> is either the raw task directory (stages/<arm>-r<rep>/records.jsonl and H-*.npy, task-receipt.json) or
-this published directory (records.json.xz, task-receipt.json.xz). The accuracy block needs the H-*.npy arrays,
-which are not in the published directory (hessians.json.xz lists their SHA-256); without them it is skipped.
+this published directory (records.json.xz, task-receipt.json.xz, hessians/*.npy.xz indexed by hessians.json.xz,
+samples.json for the formulas). Both give the same analysis.json.
 Warm = median over processes of each molecule's warm call (946: second call); range beside it.
 Cold = the first call (946) of each process. Failed calls are counted and listed.
 The descriptive fields (natoms, nao, formula, work counts, process and construction seconds, SCF convergence, call
@@ -12,6 +12,7 @@ counts, runtime flags, raw checks over every GenerativeQC call and the cold 946 
 and unconverged-SCF failure rules were added after the run; they do not change any statistic above.
 """
 import hashlib
+import io
 import json
 import lzma
 import statistics
@@ -26,6 +27,27 @@ REPS = (1, 2, 3)
 EVENT = {"gqc": "hessian", "g4p193": "run", "g4p190": "run"}
 RAW = (ROOT / "stages").is_dir()
 PUBLISHED = None if RAW else json.loads(lzma.decompress((ROOT / "records.json.xz").read_bytes()))["stages"]
+ARRAYS = RAW or (ROOT / "hessians").is_dir()
+PACK = None if RAW or not ARRAYS else json.loads(lzma.decompress((ROOT / "hessians.json.xz").read_bytes()))["molecules"]
+STACKS = {}
+
+
+def handle(arm, rep, sid, call):
+    name = f"H-{sid}-call{call}.npy"
+    return ROOT / "stages" / f"{arm}-r{rep}" / name if RAW else (sid, f"{arm}-r{rep}", name)
+
+
+def load(h):
+    if RAW:
+        return np.load(h)
+    sid, stage, name = h
+    if sid not in STACKS:  # verify the packed file, then keep its (k, 3N, 3N) stack
+        packed = (ROOT / PACK[sid]["file"]).read_bytes()
+        if hashlib.sha256(packed).hexdigest() != PACK[sid]["xz_sha256"]:
+            raise ValueError(f"{PACK[sid]['file']} differs from hessians.json.xz")
+        STACKS[sid] = np.load(io.BytesIO(lzma.decompress(packed)), allow_pickle=False)
+    rows = PACK[sid]["rows"]
+    return STACKS[sid][next(i for i, r in enumerate(rows) if r["stage"] == stage and r["file"] == name)]
 
 
 def arg(name):
@@ -90,14 +112,14 @@ for arm in ARMS:
                     flags.setdefault(key, set()).add(json.dumps(dg.get(key)))
             if r["call_index"] == 0:
                 cold.setdefault(arm, []).append(r["seconds"])
-                if RAW:
-                    H0[(arm, rep)] = ROOT / "stages" / f"{arm}-r{rep}" / f"H-{r['id']}-call0.npy"
+                if ARRAYS:
+                    H0[(arm, rep)] = handle(arm, rep, r["id"], 0)
                 continue  # the first 946 call is the cold sample, never warm
             data.setdefault(arm, {}).setdefault(r["id"], []).append(r["seconds"])
             if r["id"] not in ids:
                 ids.append(r["id"])
-            if RAW:
-                H[(arm, rep, r["id"])] = ROOT / "stages" / f"{arm}-r{rep}" / f"H-{r['id']}-call{r['call_index']}.npy"
+            if ARRAYS:
+                H[(arm, rep, r["id"])] = handle(arm, rep, r["id"], r["call_index"])
 
 formula = {}
 if arg("--inputs"):
@@ -112,6 +134,8 @@ if arg("--inputs"):
                     counts[sym] = counts.get(sym, 0) + 1
                 order = [s for s in ("C", "H") if s in counts] + sorted(s for s in counts if s not in ("C", "H"))
                 formula[sid] = "".join(s + (str(counts[s]) if counts[s] > 1 else "") for s in order)
+elif (ROOT / "samples.json").exists():  # the published directory carries the formulas, not the coordinates
+    formula = {s["id"]: s["formula"] for s in json.loads((ROOT / "samples.json").read_text())["samples"]}
 
 out = {"molecules": {}, "cold": {a: cold.get(a, []) for a in ARMS}, "failures": failures}
 print(f"{'id':>6} {'GQC warm (range)':>22} {'G4P1.9.3':>20} {'G4P1.9.0':>20} {'r193':>5} {'r190':>5} "
@@ -122,8 +146,8 @@ for sid in ids:
         t = data.get(arm, {}).get(sid, [])
         m[arm] = {"n": len(t), "median": statistics.median(t) if t else None, "min": min(t) if t else None,
                   "max": max(t) if t else None}
-    g = [np.load(H[k]) for k in sorted(H) if k[0] == "gqc" and k[2] == sid]
-    ref = {arm: [np.load(H[k]) for k in sorted(H) if k[0] == arm and k[2] == sid] for arm in ("g4p193", "g4p190")}
+    g = [load(H[k]) for k in sorted(H) if k[0] == "gqc" and k[2] == sid]
+    ref = {arm: [load(H[k]) for k in sorted(H) if k[0] == arm and k[2] == sid] for arm in ("g4p193", "g4p190")}
     acc = {}
     if g:
         n = g[0].shape[0] // 3
@@ -159,8 +183,8 @@ for arm in ARMS:
 g193 = [v["accuracy"].get("g4p193_vs_190") for v in out["molecules"].values() if v["accuracy"].get("g4p193_vs_190") is not None]
 if g193:
     print(f"G4P 1.9.3 vs 1.9.0 max|dH| {max(g193):.1e}")
-if not RAW:
-    print("accuracy: skipped, the H-*.npy arrays are not in this directory (see hessians.json.xz)")
+if not ARRAYS:
+    print("accuracy: skipped, no Hessian arrays in this directory")
 print("failures:", failures or "none")
 
 rp = ROOT / "task-receipt.json"
@@ -173,19 +197,19 @@ out["calls"] = {"ok": calls[0], "total": calls[1]}
 out["gqc_every_call"] = every_call
 out["gqc_flags"] = {k: sorted(json.loads(x) for x in v) if len(v) > 1 else json.loads(next(iter(v)))
                     for k, v in flags.items()}
-if RAW and H0:  # cold 946 Hessians: raw checks, repeat against the warm call, and difference to GPU4PySCF
+if ARRAYS and H0:  # cold 946 Hessians: raw checks, repeat against the warm call, and difference to GPU4PySCF
     c = {}
     for (arm, rep), p in sorted(H0.items()):
         if arm != "gqc":
             continue
-        h, w = np.load(p), np.load(H[("gqc", rep, "946")])
+        h, w = load(p), load(H[("gqc", rep, "946")])
         n = h.shape[0] // 3
         c["asym"] = max(c.get("asym", 0.0), float(np.abs(h - h.T).max()))
         c["transl"] = max(c.get("transl", 0.0), float(np.abs(h.reshape(n, 3, n, 3).sum(axis=2)).max()))
         c["cold_vs_warm"] = max(c.get("cold_vs_warm", 0.0), float(np.abs(h - w).max()))
         for g in ("g4p193", "g4p190"):
-            refs = [np.load(q) for (a2, _), q in H0.items() if a2 == g]
-            refs += [np.load(H[k]) for k in H if k[0] == g and k[2] == "946"]
+            refs = [load(q) for (a2, _), q in H0.items() if a2 == g]
+            refs += [load(H[k]) for k in H if k[0] == g and k[2] == "946"]
             c[f"dH_{g}"] = max([c.get(f"dH_{g}", 0.0)] + [float(np.abs(h - r).max()) for r in refs])
     out["gqc_cold_946"] = c
 print("process seconds:", {a: [round(x, 1) for x in v if x] for a, v in out["process_seconds"].items()})
@@ -195,10 +219,3 @@ if arg("--json"):  # one line per molecule and per top-level field, to stay with
     mols = ",\n".join(f" {c(k)}:{c(v)}" for k, v in out["molecules"].items())
     rest = "".join(f',\n{c(k)}:{c(v)}' for k, v in out.items() if k != "molecules")
     Path(arg("--json")).write_text('{"molecules":{\n' + mols + "\n}" + rest + "\n}\n")
-if arg("--hessian-manifest") and RAW:
-    man = []
-    for p in sorted((ROOT / "stages").glob("*/H-*.npy")):
-        a = np.load(p)
-        man.append({"stage": p.parent.name, "file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
-                    "dtype": str(a.dtype), "shape": list(a.shape)})
-    Path(arg("--hessian-manifest")).write_text(json.dumps({"arrays": man}, indent=1) + "\n")
