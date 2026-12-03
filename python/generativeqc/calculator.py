@@ -2414,15 +2414,18 @@ class Calculator:
         """Allow creating an ECP system for a native fitted KS admission check."""
         # A CPU ECP system describes only the orbital Hamiltonian. Let the
         # prepared owner authenticate the actual method, auxiliary and bounds.
-        # Composite methods can share a semilocal native carrier, so check the
-        # canonical method name as well as its carrier id before admitting Auto.
-        cpu_auto_semilocal_ecp = (
+        # Composite methods and user-composed hybrids can share a semilocal
+        # native carrier, so authenticate canonical LDA/PBE identity rather
+        # than relying on carrier or method spelling.
+        cpu_auto_semilocal_ecp = False
+        if (
             self._device_name == "cpu"
             and self._capabilities.family == "density_functional"
             and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
             and self._precision_mode == _native.PRECISION_FP64
             and self._auxiliary_basis is not None
-            and self._method_name in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            and self._dispersion_method_ir is None
+            and self._ks_options is not None
             and self._method
             in (
                 _native.METHOD_LDA_RKS,
@@ -2430,7 +2433,16 @@ class Calculator:
                 _native.METHOD_PBE_RKS,
                 _native.METHOD_PBE_UKS,
             )
-        )
+        ):
+            from .ks import resolve_ks_method
+
+            semilocal_identities = frozenset(
+                resolve_ks_method(selector)[0].identity
+                for selector in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            )
+            cpu_auto_semilocal_ecp = (
+                self._ks_options.method_ir.identity in semilocal_identities
+            )
         return (
             (
                 self._device_name == "cpu"
@@ -3611,9 +3623,11 @@ class Calculator:
 
         if self._direct_cpu_native_d4() or self._direct_cpu_native_d3():
             return True
+        # Match by canonical MethodIR identity through the native catalog so
+        # user-composed MethodIR recipes and Libxc aliases inherit the same
+        # energy-only resource quoting as built-in named hybrid selectors.
         return (
             self._ordinary_cpu_direct_context()
-            and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
             and self._resource_dispersion_graph() is None
             and select_named_program(
                 self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
