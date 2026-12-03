@@ -114,9 +114,11 @@ def _emit_gradient_shell_helper(attraction: bool, angular: tuple[int, int]) -> s
     if attraction:
         tet_slots = tetrahedral_count(a + b + 1)
         lines += [
-            "  const double pc_x = pair.a_x + pair.pa_x - c_x;",
-            "  const double pc_y = pair.a_y + pair.pa_y - c_y;",
-            "  const double pc_z = pair.a_z + pair.pa_z - c_z;",
+            "  // Subtract absolute centers before adding the relative product shift",
+            "  // to preserve precision under a large common origin.",
+            "  const double pc_x = (pair.a_x - c_x) + pair.pa_x;",
+            "  const double pc_y = (pair.a_y - c_y) + pair.pa_y;",
+            "  const double pc_z = (pair.a_z - c_z) + pair.pa_z;",
             f"  double r0[{tet_slots}];",
             "  const double v_scale = -detail::kTwoPi * pair.inverse_p * pair.decay;",
             "  detail::eval_v_grad_x_pair(c_a, c_b, pair.alpha, pair.beta, pair.p,",
@@ -184,9 +186,11 @@ def _emit_gradient_helpers(
             "  const unsigned b_ord = "
             + _shell_index_expression("second", limits)
             + ";",
-            "  const double pc_x = pair.a_x + pair.pa_x - c_x;",
-            "  const double pc_y = pair.a_y + pair.pa_y - c_y;",
-            "  const double pc_z = pair.a_z + pair.pa_z - c_z;",
+            "  // Subtract absolute centers before adding the relative product shift",
+            "  // to preserve precision under a large common origin.",
+            "  const double pc_x = (pair.a_x - c_x) + pair.pa_x;",
+            "  const double pc_y = (pair.a_y - c_y) + pair.pa_y;",
+            "  const double pc_z = (pair.a_z - c_z) + pair.pa_z;",
             "  const double boys_arg = pair.p * (pc_x * pc_x + pc_y * pc_y + pc_z * pc_z);",
             f"  double boys[{maximum_boys_order + 1}];",
             "  switch (a_ord + b_ord + 1U) {",
@@ -254,7 +258,7 @@ def emit_one_electron_derivatives_cuda(
     prefix = _emit_support_cuda(2 * maximum + 1, owner=owner, derivatives=True)
     module = build_one_electron_derivatives_cuda_module(maximum)
     ir_body = emit_recurrence_module_cpp(
-        module, device_qualifier="__device__ __forceinline__"
+        module, device_qualifier="static __device__ __forceinline__"
     )
     return "\n".join(
         [

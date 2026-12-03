@@ -187,9 +187,11 @@ def _emit_operator_helpers(
             order = a + b
             tet_slots = tetrahedral_count(order)
             lines += [
-                "  const double pc_x = pair.a_x + pair.pa_x - c_x;",
-                "  const double pc_y = pair.a_y + pair.pa_y - c_y;",
-                "  const double pc_z = pair.a_z + pair.pa_z - c_z;",
+                "  // Subtract absolute centers before adding the relative product shift",
+                "  // to preserve precision under a large common origin.",
+                "  const double pc_x = (pair.a_x - c_x) + pair.pa_x;",
+                "  const double pc_y = (pair.a_y - c_y) + pair.pa_y;",
+                "  const double pc_z = (pair.a_z - c_z) + pair.pa_z;",
                 "  const double arg = pair.p * (pc_x * pc_x + pc_y * pc_y + pc_z * pc_z);",
                 f"  double boys[{order + 1}];",
                 f"  boys_values<{order}>(arg, boys);",
@@ -350,7 +352,7 @@ def emit_one_electron_values_cuda(
     namespace, _ = _emission_symbols(owner)
     module = build_one_electron_values_cuda_module(maximum)
     ir_body = emit_recurrence_module_cpp(
-        module, device_qualifier="__device__ __forceinline__"
+        module, device_qualifier="static __device__ __forceinline__"
     )
     return "\n".join(
         [

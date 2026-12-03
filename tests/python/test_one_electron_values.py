@@ -410,3 +410,64 @@ def test_one_electron_inventory_retains_operator_and_output_contracts() -> None:
     ).supported
     # The legacy quartet task ABI must still reject this two-center request.
     assert not query_integral_capability(request, backend="cuda").supported
+
+
+def test_emitted_cuda_values_internal_linkage_and_large_origin_invariance(
+    tmp_path: typing.Any,
+    required_native_cxx: typing.Any,
+) -> None:
+    """Verify multi-TU ODR-safe linkage and large-origin Boys precision for V."""
+    from generativeqc_compiler.integral.one_electron_cuda import (
+        emit_one_electron_values_cuda,
+    )
+
+    header = emit_one_electron_values_cuda(maximum_angular_momentum=1).replace(
+        "#include <cuda_runtime.h>", ""
+    )
+    # Functions reading static __device__ constexpr lookup tables must also use
+    # internal linkage so multi-TU header inclusion obeys C++ [basic.def.odr].
+    assert "static __device__ constexpr unsigned kComponentPowers" in header
+    assert "static __device__ __forceinline__ void eval_st_pair(" in header
+    assert "static __device__ __forceinline__ double eval_v_pair(" in header
+
+    host_header = (
+        "#define __device__\n#define __forceinline__ inline\n#define __noinline__\n"
+        + header
+    )
+    (tmp_path / "one_electron_values.hpp").write_text(host_header)
+    tu1 = tmp_path / "tu1.cpp"
+    tu2 = tmp_path / "tu2.cpp"
+    tu1.write_text(
+        '#include "one_electron_values.hpp"\n'
+        "namespace one = generativeqc::scf::generated_one_electron;\n"
+        'extern "C" double eval_v_tu1(double a, double b, double ax, double bx, double cx) {\n'
+        "  const auto pair = one::make_pair(a, b, ax, 0.0, 0.0, bx, 0.0, 0.0);\n"
+        "  return one::attraction(pair, 0U, 0U, cx, 0.0, 0.0);\n"
+        "}\n"
+    )
+    tu2.write_text(
+        '#include "one_electron_values.hpp"\n'
+        "namespace one = generativeqc::scf::generated_one_electron;\n"
+        'extern "C" double eval_st_tu2(double a, double b, double ax, double bx) {\n'
+        "  const auto pair = one::make_pair(a, b, ax, 0.0, 0.0, bx, 0.0, 0.0);\n"
+        "  return one::overlap_kinetic(pair, 0U, 0U).overlap;\n"
+        "}\n"
+    )
+    libpath = tmp_path / "two_tu.so"
+    required_native_cxx.build_shared(
+        [tu1, tu2],
+        libpath,
+        compile_args=["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"],
+        compile_timeout=120,
+    )
+    lib = ctypes.CDLL(str(libpath))
+    lib.eval_v_tu1.argtypes = [ctypes.c_double] * 5
+    lib.eval_v_tu1.restype = ctypes.c_double
+    lib.eval_st_tu2.argtypes = [ctypes.c_double] * 4
+    lib.eval_st_tu2.restype = ctypes.c_double
+
+    origin_v = lib.eval_v_tu1(0.5, 0.5, 0.0, 1.0, 0.0)
+    shift = float(2**52)
+    shifted_v = lib.eval_v_tu1(0.5, 0.5, shift, shift + 1.0, shift)
+    np.testing.assert_allclose(shifted_v, origin_v, atol=1e-14, rtol=1e-13)
+    assert lib.eval_st_tu2(0.5, 0.5, shift, shift + 1.0) > 0.0
