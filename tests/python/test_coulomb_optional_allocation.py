@@ -24,12 +24,12 @@ STUBS = r"""
 #include <new>
 #include <stdexcept>
 #include <vector>
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/direct_block_schedule.hpp"
 #include "scf/cuda/direct_spd_force_schedule.hpp"
 using generativeqc::scf::cuda_execution::select_direct_order_seven_page_size;
 using generativeqc::scf::cuda_execution::select_direct_weighted_force_response;
 using cudaStream_t = void*;
-enum cudaError_t { cudaSuccess, cudaErrorMemoryAllocation, cudaErrorUnknown };
 constexpr int cudaLimitStackSize=0, cudaMemcpyHostToDevice=1, cudaMemcpyDeviceToHost=2;
 int injected_stage=0, injected_kind=0, live_allocations=0, fences=0;
 void fault(int stage) {
@@ -54,8 +54,12 @@ cudaError_t cudaMemcpyAsync(void* d,const void* s,std::size_t n,int,cudaStream_t
 cudaError_t cudaMemsetAsync(void* p,int v,std::size_t n,cudaStream_t) {
   std::memset(p,v,n); return cudaSuccess;
 }
+namespace generativeqc::runtime {
+CudaStackLease::~CudaStackLease() noexcept = default;
+cudaError_t CudaStackLease::acquire(std::size_t) { return cudaSuccess; }
+}
 namespace runtime {
-cudaError_t cuda_ensure_stack_limit(std::size_t) { return cudaSuccess; }
+using generativeqc::runtime::CudaStackLease;
 std::size_t size_mul(std::size_t a,std::size_t b) { return a*b; }
 std::size_t size_add(std::size_t a,std::size_t b) { return a+b; }
 int cuda_target_info_from_properties(cudaDeviceProp) { return 0; }
@@ -142,6 +146,7 @@ struct GeneratedShellPairStream {
   template<class... T> GeneratedShellPairStream(T...) {}
 };
 struct GeneratedCoulombPlan {
+  runtime::CudaStackLease stack_lease;
   DeviceBatch batch{};
   cudaStream_t stream{};
   int fp32_fp64_ratio{};
@@ -339,6 +344,13 @@ int main(int argc,char** argv) {
 """
 
 
+def write_fake_cuda_runtime(directory: Path) -> None:
+    (directory / "cuda_runtime_api.h").write_text(
+        "#pragma once\n"
+        "enum cudaError_t { cudaSuccess, cudaErrorMemoryAllocation, cudaErrorUnknown };\n"
+    )
+
+
 def compile_cached_probe(
     cpp: Path, binary: Path, *, include_dirs: tuple[Path, ...] = ()
 ) -> None:
@@ -395,9 +407,10 @@ def allocation_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         assert preparation.count(anchor) == 1
         preparation = preparation.replace(anchor, f"fault({stage});\n" + anchor)
     directory = tmp_path_factory.mktemp("coulomb-allocation")
+    write_fake_cuda_runtime(directory)
     cpp, binary = directory / "probe.cpp", directory / "probe"
     cpp.write_text(STUBS + preparation + DRIVER)
-    compile_cached_probe(cpp, binary)
+    compile_cached_probe(cpp, binary, include_dirs=(directory,))
     return binary
 
 

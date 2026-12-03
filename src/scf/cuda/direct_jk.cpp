@@ -18,6 +18,7 @@
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "runtime/resource_usage.hpp"
@@ -714,6 +715,9 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
                                                 host.primitive_exponents.size(), derivative_order),
         "direct J/K allocation inventory drifted from packed storage");
     direct_jk_check(cudaSetDevice(device_id));
+    // The independent Schwarz bounds launch can grow the stack before the
+    // optional generated owner is prepared. Capture the baseline before it.
+    runtime::cuda_record_stack_baseline(device_id);
     auto plan = std::make_unique<CudaDirectJkPlan>();
     const bool optional_coulomb = direct_coulomb_optional_authorized();
     plan->device_id = device_id;

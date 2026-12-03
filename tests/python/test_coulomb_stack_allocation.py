@@ -4,7 +4,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_coulomb_optional_allocation import DRIVER, ROOT, STUBS
+from test_coulomb_optional_allocation import (
+    DRIVER,
+    ROOT,
+    STUBS,
+    write_fake_cuda_runtime,
+)
 
 
 @pytest.fixture(scope="module")
@@ -15,13 +20,11 @@ def stack_probe(tmp_path_factory: pytest.TempPathFactory, native_cxx: object) ->
     preparation = source[begin:end]
     # Inject at the runtime-owned reservation seam used by production. The
     # shared runtime's locking and get/set behavior are tested separately.
-    ensure_stack = (
-        "cudaError_t cuda_ensure_stack_limit(std::size_t) { return cudaSuccess; }"
-    )
-    assert STUBS.count(ensure_stack) == 1
+    acquire = "cudaError_t CudaStackLease::acquire(std::size_t) { return cudaSuccess; }"
+    assert STUBS.count(acquire) == 1
     stubs = STUBS.replace(
-        ensure_stack,
-        """cudaError_t cuda_ensure_stack_limit(std::size_t) {
+        acquire,
+        """cudaError_t CudaStackLease::acquire(std::size_t) {
   if (injected_stage == 6) {
     if (injected_kind == 1) return cudaErrorMemoryAllocation;
     if (injected_kind == 2) return cudaErrorUnknown;
@@ -31,12 +34,13 @@ def stack_probe(tmp_path_factory: pytest.TempPathFactory, native_cxx: object) ->
 }""",
     )
     directory = tmp_path_factory.mktemp("coulomb-stack-allocation")
+    write_fake_cuda_runtime(directory)
     cpp, binary = directory / "probe.cpp", directory / "probe"
     cpp.write_text(stubs + preparation + DRIVER)
     native_cxx.build_executable(
         [cpp],
         binary,
-        compile_args=("-std=c++17", "-I", str(ROOT / "src")),
+        compile_args=("-std=c++17", "-I", str(directory), "-I", str(ROOT / "src")),
         compile_timeout=30,
         link_timeout=30,
     )

@@ -276,6 +276,7 @@ class NativePendingReferenceOwner final
     if (bucket_) {
       bucket_->graphs.mark_provider_closed();
       bucket_->resources.mark_teardown_complete();
+      bucket_->stack_lease.reset();
       if (cache_slot_ && *cache_slot_ == bucket_) *cache_slot_ = nullptr;
       auto* released = std::exchange(bucket_, nullptr);
       delete released;  // every physical member is already closed; no CUDA dtor calls

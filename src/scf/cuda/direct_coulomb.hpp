@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/cuda/direct_fock_lowering.hpp"
 #include "scf/cuda/direct_force_schedule.hpp"
 #include "scf/cuda/direct_jk_kernels.hpp"
@@ -49,6 +50,7 @@ bool direct_shared_rsh_values_requested() noexcept;
  * topology, Cartesian transforms and scratch. No quartet list is materialized.
  */
 struct GeneratedCoulombPlan {
+  runtime::CudaStackLease stack_lease;
   DeviceBatch batch{};
   cudaStream_t stream{};
   std::vector<void*> allocations;
