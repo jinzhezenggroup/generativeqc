@@ -438,7 +438,7 @@ def _emit_source_roots_struct(
             else ""
         )
         separable_block = f"""
-  __device__ static __forceinline__ IndependentGradient evaluate_separable(
+  static __device__ __forceinline__ IndependentGradient evaluate_separable(
       const Geometry& geometry, const double* bra, const double* ket){requires_clause} {{
 {_dispatch("separable", "_separable", subset=separable_entries, args="geometry, bra, ket")}
   }}
@@ -451,17 +451,17 @@ struct {struct_name} {{
   static constexpr unsigned angular_order = {order_expr};
   static constexpr unsigned component_count = {count_expr};
 {pair_fields}{separable_block}
-  __device__ static __forceinline__ IndependentGradient evaluate(
+  static __device__ __forceinline__ IndependentGradient evaluate(
       const Geometry& geometry, const double* weights) {{
 {_dispatch("strict", "")}
   }}
 
-  __device__ static __forceinline__ IndependentGradientF32 evaluate_mixed(
+  static __device__ __forceinline__ IndependentGradientF32 evaluate_mixed(
       const Geometry& geometry, const double* weights) {{
 {_dispatch("mixed", "_fp32")}
   }}
 
-  __device__ static __forceinline__ IndependentGradient evaluate_relative(
+  static __device__ __forceinline__ IndependentGradient evaluate_relative(
       const Geometry& geometry, const double* weights) {{
 {_dispatch("relative", "_relative")}
   }}
