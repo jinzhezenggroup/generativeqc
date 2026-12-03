@@ -77,6 +77,7 @@
     "tools/generate_eri_cpu.py",
     "tools/generate_grid_kernels.py",
     "tools/generate_mp2_native.py",
+    "tools/generate_f12_aot.py",
     "tools/generate_df_mo_source.py",
     "tools/generate_df_ao_native.py",
     "tools/generate_df_cc_source.py",

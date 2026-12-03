@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_molecular.hpp",
+  "reason": "Declares end-to-end closed-shell DF-MP2-F12/3C(FIX) molecular preparation and CPU/CUDA execution wrappers around build-time generated F12 AOT kernels.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

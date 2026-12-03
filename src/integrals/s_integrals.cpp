@@ -282,6 +282,91 @@ CoulombAuxiliary fill_coulomb(unsigned maximum_angular, double exponent, const V
       boys_values(maximum_angular, exponent * distance_squared(product, center)));
 }
 
+CoulombAuxiliary fill_f12_geminal(unsigned maximum_angular, double exponent, const Vec3& product,
+                                  const Vec3& center, GeminalProduct op, const FittedSlater& left,
+                                  const FittedSlater& right) {
+  constexpr unsigned kMaxGeminalOrder = 24;
+  const std::size_t ncoord = product[0].derivative.size();
+  const bool has_derivative = ncoord > 0;
+  const unsigned needed_order = maximum_angular + (has_derivative ? 1U : 0U);
+  if (needed_order > kMaxGeminalOrder) {
+    throw std::invalid_argument("F12 geminal angular order exceeds supported moment bound");
+  }
+  const Jet t_jet = exponent * distance_squared(product, center);
+  std::array<double, kMaxGeminalOrder + 1> moments{};
+  if (!fitted_geminal_moments<kMaxGeminalOrder>(needed_order, t_jet.value, exponent, op, left,
+                                                right, moments.data())) {
+    throw std::runtime_error("failed to evaluate fitted Slater geminal radial moments");
+  }
+  std::vector<Jet> radial;
+  radial.reserve(static_cast<std::size_t>(maximum_angular) + 1);
+  for (unsigned n = 0; n <= maximum_angular; ++n) {
+    Jet entry(moments[n], ncoord);
+    if (has_derivative) {
+      // Every fitted geminal moment family obeys dM_n/dT = -M_{n+1}.
+      const double slope = -moments[n + 1];
+      for (std::size_t k = 0; k < ncoord; ++k) {
+        entry.derivative[k] = slope * t_jet.derivative[k];
+      }
+    }
+    radial.push_back(std::move(entry));
+  }
+  return fill_coulomb_recurrence(maximum_angular, exponent, product, center, radial);
+}
+
+Jet primitive_f12_eri_cartesian(double alpha, const Vec3& a,
+                                const molecule::CartesianComponent& angular_a, double beta,
+                                const Vec3& b, const molecule::CartesianComponent& angular_b,
+                                double gamma, const Vec3& c,
+                                const molecule::CartesianComponent& angular_c, double delta,
+                                const Vec3& d, const molecule::CartesianComponent& angular_d,
+                                GeminalProduct op, const FittedSlater& left,
+                                const FittedSlater& right) {
+  const double p = alpha + beta;
+  const double q = gamma + delta;
+  const double rho = p * q / (p + q);
+  const Vec3 product_p = product_center(alpha, a, beta, b);
+  const Vec3 product_q = product_center(gamma, c, delta, d);
+  std::array<HermiteCoefficients, 3> first_coefficients{
+      fill_hermite(angular_a[0], angular_b[0], product_p[0], a[0], b[0], alpha, beta),
+      fill_hermite(angular_a[1], angular_b[1], product_p[1], a[1], b[1], alpha, beta),
+      fill_hermite(angular_a[2], angular_b[2], product_p[2], a[2], b[2], alpha, beta)};
+  std::array<HermiteCoefficients, 3> second_coefficients{
+      fill_hermite(angular_c[0], angular_d[0], product_q[0], c[0], d[0], gamma, delta),
+      fill_hermite(angular_c[1], angular_d[1], product_q[1], c[1], d[1], gamma, delta),
+      fill_hermite(angular_c[2], angular_d[2], product_q[2], c[2], d[2], gamma, delta)};
+  const unsigned maximum = angular_a[0] + angular_a[1] + angular_a[2] + angular_b[0] +
+                           angular_b[1] + angular_b[2] + angular_c[0] + angular_c[1] +
+                           angular_c[2] + angular_d[0] + angular_d[1] + angular_d[2];
+  const CoulombAuxiliary auxiliary =
+      fill_f12_geminal(maximum, rho, product_p, product_q, op, left, right);
+
+  Jet value(0.0, a[0].derivative.size());
+  for (unsigned t = 0; t <= angular_a[0] + angular_b[0]; ++t) {
+    for (unsigned u = 0; u <= angular_a[1] + angular_b[1]; ++u) {
+      for (unsigned v = 0; v <= angular_a[2] + angular_b[2]; ++v) {
+        const Jet first = first_coefficients[0].at(angular_a[0], angular_b[0], t) *
+                          first_coefficients[1].at(angular_a[1], angular_b[1], u) *
+                          first_coefficients[2].at(angular_a[2], angular_b[2], v);
+        for (unsigned tau = 0; tau <= angular_c[0] + angular_d[0]; ++tau) {
+          for (unsigned nu = 0; nu <= angular_c[1] + angular_d[1]; ++nu) {
+            for (unsigned phi = 0; phi <= angular_c[2] + angular_d[2]; ++phi) {
+              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+              value = value + sign * first *
+                                  second_coefficients[0].at(angular_c[0], angular_d[0], tau) *
+                                  second_coefficients[1].at(angular_c[1], angular_d[1], nu) *
+                                  second_coefficients[2].at(angular_c[2], angular_d[2], phi) *
+                                  auxiliary.at(0, t + tau, u + nu, v + phi);
+            }
+          }
+        }
+      }
+    }
+  }
+  const double prefactor = 2.0 * std::pow(std::numbers::pi, 2.5) / (p * q * std::sqrt(p + q));
+  return prefactor * value;
+}
+
 CoulombAuxiliary fill_range_coulomb(unsigned maximum_angular, double exponent, const Vec3& product,
                                     const Vec3& center, CoulombRange range, double omega) {
   if (range == CoulombRange::Full)
@@ -1764,6 +1849,106 @@ DensityFittingIntegralData transform_density_fitting_integrals(
                                                three_center_derivative.end());
   }
   return transformed;
+}
+
+DensityFittingIntegralData build_f12_density_fitting_integrals(
+    const core::System& orbital_system, const core::System& auxiliary_system, GeminalProduct op,
+    const FittedSlater& left, const FittedSlater& right, bool include_derivatives) {
+  require_matching_density_fitting_geometry(orbital_system, auxiliary_system);
+
+  DensityFittingIntegralData cartesian;
+  cartesian.nbf = molecule::cartesian_ao_count(orbital_system);
+  cartesian.naux = molecule::cartesian_ao_count(auxiliary_system);
+  const std::size_t jet_ncoord = include_derivatives ? orbital_system.atoms.size() * 3 : 0;
+  cartesian.ncoord = orbital_system.atoms.size() * 3;
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(auxiliary_system);
+
+  std::vector<Vec3> atom_coordinates;
+  atom_coordinates.reserve(orbital_system.atoms.size());
+  for (std::size_t atom = 0; atom < orbital_system.atoms.size(); ++atom) {
+    Vec3 position;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      const double coordinate = orbital_system.atoms[atom].position[axis];
+      position[axis] = include_derivatives ? Jet::variable(coordinate, jet_ncoord, atom * 3 + axis)
+                                           : Jet(coordinate, 0);
+    }
+    atom_coordinates.push_back(std::move(position));
+  }
+
+  const molecule::CartesianComponent zero_angular{0, 0, 0};
+  std::vector<Jet> metric(cartesian.naux * cartesian.naux, Jet(0.0, jet_ncoord));
+  for (std::size_t p = 0; p < cartesian.naux; ++p) {
+    const AoView& first_auxiliary = auxiliary_aos[p];
+    const Vec3& first_center = atom_coordinates[first_auxiliary.shell->atom_index];
+    for (std::size_t q = p; q < cartesian.naux; ++q) {
+      const AoView& second_auxiliary = auxiliary_aos[q];
+      const Vec3& second_center = atom_coordinates[second_auxiliary.shell->atom_index];
+      Jet value(0.0, jet_ncoord);
+      const double component_factor =
+          first_auxiliary.component_normalization * second_auxiliary.component_normalization;
+      for (const core::Primitive& first_primitive : first_auxiliary.shell->primitives) {
+        for (const core::Primitive& second_primitive : second_auxiliary.shell->primitives) {
+          const double weight =
+              component_factor * first_primitive.coefficient * second_primitive.coefficient;
+          value =
+              value + weight * primitive_f12_eri_cartesian(
+                                   first_primitive.exponent, first_center, first_auxiliary.angular,
+                                   0.0, first_center, zero_angular, second_primitive.exponent,
+                                   second_center, second_auxiliary.angular, 0.0, second_center,
+                                   zero_angular, op, left, right);
+        }
+      }
+      metric[matrix_index(p, q, cartesian.naux)] = value;
+      if (q != p) {
+        metric[matrix_index(q, p, cartesian.naux)] = std::move(value);
+      }
+    }
+  }
+
+  std::vector<Jet> three_center(cartesian.nbf * cartesian.nbf * cartesian.naux,
+                                Jet(0.0, jet_ncoord));
+  for (std::size_t i = 0; i < cartesian.nbf; ++i) {
+    const AoView& first_ao = orbital_aos[i];
+    const Vec3& first_center = atom_coordinates[first_ao.shell->atom_index];
+    for (std::size_t j = i; j < cartesian.nbf; ++j) {
+      const AoView& second_ao = orbital_aos[j];
+      const Vec3& second_center = atom_coordinates[second_ao.shell->atom_index];
+      for (std::size_t p = 0; p < cartesian.naux; ++p) {
+        const AoView& auxiliary_ao = auxiliary_aos[p];
+        const Vec3& auxiliary_center = atom_coordinates[auxiliary_ao.shell->atom_index];
+        Jet value(0.0, jet_ncoord);
+        const double component_factor = first_ao.component_normalization *
+                                        second_ao.component_normalization *
+                                        auxiliary_ao.component_normalization;
+        for (const core::Primitive& first_primitive : first_ao.shell->primitives) {
+          for (const core::Primitive& second_primitive : second_ao.shell->primitives) {
+            for (const core::Primitive& auxiliary_primitive : auxiliary_ao.shell->primitives) {
+              const double weight = component_factor * first_primitive.coefficient *
+                                    second_primitive.coefficient * auxiliary_primitive.coefficient;
+              value = value + weight * primitive_f12_eri_cartesian(
+                                           first_primitive.exponent, first_center, first_ao.angular,
+                                           second_primitive.exponent, second_center,
+                                           second_ao.angular, auxiliary_primitive.exponent,
+                                           auxiliary_center, auxiliary_ao.angular, 0.0,
+                                           auxiliary_center, zero_angular, op, left, right);
+            }
+          }
+        }
+        three_center[three_center_index(i, j, p, cartesian.nbf, cartesian.naux)] = value;
+        if (j != i) {
+          three_center[three_center_index(j, i, p, cartesian.nbf, cartesian.naux)] =
+              std::move(value);
+        }
+      }
+    }
+  }
+
+  unpack_jets(metric, cartesian.metric, cartesian.metric_derivative, jet_ncoord);
+  unpack_jets(three_center, cartesian.three_center, cartesian.three_center_derivative, jet_ncoord);
+  auto result = transform_density_fitting_integrals(cartesian, orbital_system, auxiliary_system);
+  result.ncoord = jet_ncoord;
+  return result;
 }
 
 void position_integrals(const core::System& system, std::span<double> output) {

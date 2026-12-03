@@ -1,0 +1,118 @@
+#ifndef GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
+#define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
+
+#include <cstddef>
+#include <vector>
+
+#include "core/types.hpp"
+#include "tensor/cpu_linalg.hpp"
+
+#if GENERATIVEQC_HAS_CUDA
+#include <cublas_v2.h>
+#include <cuda_runtime_api.h>
+#endif
+
+namespace generativeqc::f12 {
+
+/** Configuration for an end-to-end native closed-shell DF-MP2-F12/3C(FIX) calculation. */
+struct MolecularDfMp2F12Options {
+  /** Slater-type geminal exponent beta in bohr^-1 (f(r) = -exp(-beta*r)/beta). */
+  double slater_beta{1.0};
+  /** Relative eigenvalue threshold for Coulomb DF metric whitening J^{-1/2}. */
+  double metric_relative_threshold{1.0e-10};
+  /** Eigenvalue cutoff for canonical orthogonalization of the CABS+ complement. */
+  double cabs_eigenvalue_threshold{1.0e-6};
+  /** Closed-shell DF-RHF SCF energy convergence tolerance (Hartree). */
+  double scf_energy_tolerance{1.0e-12};
+  /** Closed-shell DF-RHF SCF density RMS convergence tolerance. */
+  double scf_density_tolerance{1.0e-10};
+  /** Maximum closed-shell DF-RHF SCF iterations. */
+  std::size_t scf_max_iterations{128};
+  /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
+  tensor::CpuLinalgPlan linalg_plan{};
+};
+
+/** Complete energy breakdown and diagnostics of a native DF-MP2-F12/3C(FIX) calculation. */
+struct MolecularDfMp2F12Result {
+  double hf_energy{0.0};
+  double cabs_singles_energy{0.0};
+  double mp2_ordinary_energy{0.0};
+  double f12_correction_energy{0.0};
+  double total_energy{0.0};
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_cabs{0};
+  std::size_t n_aux{0};
+  std::size_t scf_iterations{0};
+  double cabs_max_residual{0.0};
+  std::size_t contraction_work{0};
+};
+
+/** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
+ *
+ * All arrays are row-major FP64 in the orthonormal extended RI frame
+ * `[occ | vir | cabs]` (size `n_ri = n_occ + n_vir + n_cabs`):
+ * - `hcore_ri`: `[n_ri, n_ri]`
+ * - `raw_coulomb_all`: `[n_aux, n_ri, n_ri]`
+ * - `fit_occ`: `[n_aux, n_occ, n_ri]` (for `extended_df_fock`)
+ * - `fit_by_occ[i]` and `raw_*_by_occ[i]`: `[n_aux, n_ri]` per occupied orbital `i`
+ * - `metric_*`: `[n_aux, n_aux]`
+ */
+struct PreparedMolecularF12State {
+  double hf_energy{0.0};
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_cabs{0};
+  std::size_t n_ri{0};
+  std::size_t n_aux{0};
+  std::size_t scf_iterations{0};
+
+  std::vector<double> hcore_ri;
+  std::vector<double> raw_coulomb_all;
+  std::vector<double> fit_occ;
+
+  std::vector<std::vector<double>> fit_by_occ;
+  std::vector<std::vector<double>> raw_coulomb_by_occ;
+  std::vector<std::vector<double>> raw_f12_by_occ;
+  std::vector<std::vector<double>> raw_f12_squared_by_occ;
+  std::vector<std::vector<double>> raw_f12_over_coulomb_by_occ;
+  std::vector<std::vector<double>> raw_double_commutator_by_occ;
+
+  std::vector<double> metric_f12;
+  std::vector<double> metric_f12_squared;
+  std::vector<double> metric_f12_over_coulomb;
+  std::vector<double> metric_double_commutator;
+};
+
+/** Prepare the closed-shell DF-RHF reference, CABS+ frame, and MO-transformed F12 DF tensors. */
+[[nodiscard]] PreparedMolecularF12State prepare_molecular_df_mp2_f12(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, const MolecularDfMp2F12Options& options = {});
+
+/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on CPU using build-time AOT kernels. */
+[[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, const MolecularDfMp2F12Options& options = {});
+
+#if GENERATIVEQC_HAS_CUDA
+/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on CUDA using build-time AOT kernels.
+ *
+ * The borrowed `handle` must use `CUBLAS_POINTER_MODE_HOST` and must already be
+ * bound to `stream` so caller-owned custom cuBLAS workspaces are never cleared
+ * by `cublasSetStream`.
+ */
+[[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, cublasHandle_t handle, cudaStream_t stream = nullptr,
+    const MolecularDfMp2F12Options& options = {});
+
+/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on a CUDA device using a
+ * bounded RAII CudaContractionContext (no caller-supplied cuBLAS handle needed). */
+[[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda_device(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, int device_id, const MolecularDfMp2F12Options& options = {});
+#endif
+
+}  // namespace generativeqc::f12
+
+#endif  // GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
