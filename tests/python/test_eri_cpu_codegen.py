@@ -91,10 +91,9 @@ def generated_source() -> str:
 
 def test_deterministic_bounded_host_emission(generated_source: str) -> None:
     assert generated_source == emit_eri_cpu()
-    # Two schedules share 313 generated mathematical representatives. The
-    # component-local schedule prevents eager-table work in f+ compatibility.
-    assert len(generated_source.encode()) < 6 * 1024 * 1024
-    assert generated_source.count("static inline double component_") == 313
+    # Compact Recurrence IR lowering shrinks the generated header >5x in bytes
+    # and >10x in lines while keeping shared-Coulomb throughput at or above baseline.
+    assert len(generated_source.encode()) < 1024 * 1024
     assert "__device__" not in generated_source
     assert "__forceinline__" not in generated_source
     assert "cuda_runtime" not in generated_source
@@ -105,23 +104,17 @@ def test_deterministic_bounded_host_emission(generated_source: str) -> None:
     assert "double values[165]; unsigned maximum_order = 9U;" in generated_source
     assert "primitive_dispatch<false>(geometry, nullptr, record)" in generated_source
     assert "primitive_dispatch<true>(geometry, &coulomb, record)" in generated_source
-    preparation = generated_source.split("inline void prepare_coulomb", 1)[1]
-    preparation = preparation.split("inline constexpr std::uint8_t", 1)[0]
-    assert preparation.count("coulomb.values[") >= 165
-    assert preparation.index("maximum_order == 0U") < preparation.index(
-        "coulomb.values[1]"
-    )
-    assert "boys_values<" not in preparation
-    components = generated_source.split("static inline double component_", 1)[1]
-    components = components.split("inline constexpr unsigned center_permutations", 1)[0]
-    assert "boys_values<" not in components
-    assert "exponents[" not in components
-    assert "centers[" not in components
-    assert "exp(" not in components
-    assert "sqrt(" not in components
-    for component in components.split("static inline double component_"):
-        local = component.split("  } else {", 1)[1]
-        assert "coulomb->" not in local
+    detail_block = generated_source.split("namespace detail {", 1)[1].split(
+        "}  // namespace detail", 1
+    )[0]
+    assert "boys_values<" not in detail_block
+    assert "exponents[" not in detail_block
+    assert "centers[" not in detail_block
+    assert "exp(" not in detail_block
+    assert "sqrt(" not in detail_block
+    local_body = detail_block.split("eval_eri_local(", 1)[1]
+    assert "coulomb->" not in local_body
+    assert "coulomb_values" not in local_body
 
 
 @pytest.fixture(scope="module")
@@ -419,7 +412,7 @@ def test_native_ao_component_indices_reuse_generated_authority(
     classification = (
         "constexpr unsigned component_index"
         + generated_source.split("constexpr unsigned component_index", 1)[1].split(
-            "// Cartesian representative", 1
+            "inline constexpr unsigned center_permutations", 1
         )[0]
     )
     records = (

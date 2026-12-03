@@ -447,6 +447,15 @@ class IfStmt(RecurrenceStmt):
 
 
 @dataclass(frozen=True)
+class SwitchStmt(RecurrenceStmt):
+    """Multi-way unsigned integer dispatch lowered to a C++ ``switch`` statement."""
+
+    expr: IdxExpr
+    cases: tuple[tuple[int, tuple[RecurrenceStmt, ...]], ...]
+    default_body: tuple[RecurrenceStmt, ...] = ()
+
+
+@dataclass(frozen=True)
 class ForLoop(RecurrenceStmt):
     """Bounded integer loop (ascending or descending, inclusive or exclusive)."""
 

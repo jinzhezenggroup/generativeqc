@@ -14,13 +14,14 @@ from itertools import permutations, product
 from typing import Any
 
 from .blocks import RawBlock, TensorLayout
+from .eri_cpu_recurrence import build_eri_cpu_recurrence_module
 from .expr import AlgebraForm, PowerLowering
 from .ir import IntegralIR, build_integral_ir
 from .ir_serialization import integral_to_payload
 from .one_electron_cuda import _emit_boys_support
+from .recurrence_cpp import emit_recurrence_module_cpp
 from .scalar_c import ScalarCEmitter
 from .shell_class import (
-    ShellClassComponentKernel,
     build_coulomb_derivative_algebra,
     build_shell_class_component_kernel,
 )
@@ -241,163 +242,14 @@ def _emit_geometry() -> str:
     return "\n".join(lines)
 
 
-def _emit_component(index: int, component_indices: tuple[int, ...]) -> str:
-    components = tuple(COMPONENTS[item] for item in component_indices)
-    integral = _value_integral(tuple(map(len, components)))
-    kernel = build_shell_class_component_kernel(
-        integral.spec, components, integral=integral
-    )
-    shared = _emit_component_body(kernel, shared_coulomb=True)
-    local = _emit_component_body(kernel, shared_coulomb=False)
-    return "\n".join(
-        [
-            f"// Cartesian representative {components!r}; value-only IntegralIR.",
-            "template <bool SharedCoulomb>",
-            f"static inline double component_{index}(const Geometry& geometry,",
-            "    [[maybe_unused]] const CoulombValues* coulomb,",
-            "    [[maybe_unused]] const unsigned* center_order,",
-            "    [[maybe_unused]] const unsigned* axis_order,",
-            "    [[maybe_unused]] const std::uint8_t* coulomb_order,",
-            "    [[maybe_unused]] double difference_sign) {",
-            "  if constexpr (SharedCoulomb) {",
-            *("  " + line for line in shared),
-            "  } else {",
-            *("  " + line for line in local),
-            "  }",
-            "}",
-        ]
-    )
-
-
-def _emit_component_body(
-    kernel: ShellClassComponentKernel, *, shared_coulomb: bool
-) -> list[str]:
-    # Cut the original DAG at its exact shared geometry nodes before algebraic
-    # factoring. No recurrence or Gaussian-product equations live in this backend.
-    replacements = {
-        root: kernel.graph.variable(f"geometry_{name}")
-        for name, root in kernel.geometry_roots
-    }
-    orders, _ = eri_cpu_coulomb_layout()
-    order_indices = {order: index for index, order in enumerate(orders)}
-    if shared_coulomb:
-        replacements.update(
-            {
-                root: kernel.graph.variable(f"coulomb_{order_indices[order]}")
-                for order, root in kernel.coulomb_roots
-            }
-        )
-    prepared_value = kernel.graph.replace_subexpressions((kernel.value,), replacements)
-    graph, roots = kernel.graph.apply_algebra_form(
-        prepared_value,
-        AlgebraForm.FACTORED_NARY,
-        PowerLowering.SMALL_INTEGER,
-    )
-    variables = {
-        f"geometry_{name}": f"geometry.{field}"
-        for name, field in _geometry_fields().items()
-    }
-    variables.update(
-        {
-            "geometry_inverse_two_p": "geometry.inverse_two[center_order[0] / 2]",
-            "geometry_inverse_two_q": "geometry.inverse_two[center_order[2] / 2]",
-            **{
-                f"geometry_{pair}_{axis}": f"geometry.pair_shifts[center_order[{slot}]][axis_order[{coordinate}]]"
-                for slot, pair in enumerate(("pa", "pb", "qc", "qd"))
-                for coordinate, axis in enumerate("xyz")
-            },
-            **{
-                f"geometry_difference_{axis}": f"(difference_sign * geometry.difference[axis_order[{coordinate}]])"
-                for coordinate, axis in enumerate("xyz")
-            },
-        }
-    )
-    variables.update({f"boys_{order}": f"geometry.boys[{order}]" for order in range(9)})
-    if shared_coulomb:
-        variables.update(
-            {
-                f"coulomb_{index}": (
-                    "geometry.boys[0]"
-                    if index == 0
-                    else (
-                        f"(difference_sign * coulomb->values[coulomb_order[{index}]])"
-                        if sum(order) % 2
-                        else f"coulomb->values[coulomb_order[{index}]]"
-                    )
-                )
-                for index, order in enumerate(orders)
-            }
-        )
-    required_variables = {
-        str(graph.nodes[identifier].payload)
-        for identifier in graph.topological_order(roots)
-        if graph.nodes[identifier].operation == "variable"
-    }
-    if not required_variables.issubset(variables):
-        raise ValueError(
-            "prepared CPU ERI component retained primitive geometry inputs"
-        )
-    # Name each used view field once rather than expanding permutation indexing
-    # throughout the recurrence. This also keeps the generated header bounded.
-    references = {
-        name: f"g{index}"
-        for index, name in enumerate(variables)
-        if name in required_variables
-    }
-    emitter = ScalarCEmitter(graph, references)
-    emitter.emit(roots)
-    return [
-        *(
-            f"  const double {reference} = {variables[name]};"
-            for name, reference in references.items()
-        ),
-        *emitter.lines,
-        f"  return {emitter.reference(roots[0])};",
-    ]
-
-
-def _emit_coulomb() -> str:
-    algebra = build_coulomb_derivative_algebra(8)
-    orders, permutations_ = eri_cpu_coulomb_layout()
-    graph, roots = algebra.graph.apply_algebra_form(
-        tuple(root for _, root in algebra.roots),
-        AlgebraForm.FACTORED_NARY,
-        PowerLowering.SMALL_INTEGER,
-    )
-    variables = {"rho": "geometry.rho"}
-    variables.update(
-        {
-            f"difference_{axis}": f"geometry.difference[{i}]"
-            for i, axis in enumerate("xyz")
-        }
-    )
-    variables.update({f"boys_{order}": f"geometry.boys[{order}]" for order in range(9)})
-    emitter = ScalarCEmitter(graph, variables)
-    for index, (order, root) in enumerate(zip(orders, roots, strict=True)):
-        emitter.emit_assignment(root, f"coulomb.values[{index}]")
-        if index + 1 == len(orders) or sum(orders[index + 1]) != sum(order):
-            emitter.lines.append(
-                f"  if (geometry.maximum_order == {sum(order)}U) return;"
-            )
-    lines = [
-        "/** Caller-owned scratch; only the requested graded prefix is initialized. */",
-        "struct CoulombValues { double values[165]; unsigned maximum_order = 9U; };",
-        "/** Fill once per geometry, before any shared-component consumers. */",
-        "inline void prepare_coulomb(const Geometry& geometry, CoulombValues& coulomb) {",
-        "  coulomb.maximum_order = geometry.maximum_order;",
-        "  if (geometry.maximum_order > 8U) return;",
-        *emitter.lines,
-        "}",
-        "inline constexpr std::uint8_t coulomb_axis_permutations[6][165] = {",
-        *("  {" + ", ".join(map(str, row)) + "}," for row in permutations_),
-        "};",
-    ]
-    return "\n".join(lines)
-
-
 def emit_eri_cpu() -> str:
-    """Emit one bounded header; native callers own all contraction policy."""
+    """Emit one compact Recurrence IR header; native callers own contraction policy."""
     representatives, records = eri_cpu_component_map()
+    orders, permutations_ = eri_cpu_coulomb_layout()
+    module = build_eri_cpu_recurrence_module(
+        COMPONENTS, representatives, orders, max_angular=2
+    )
+    ir_body = emit_recurrence_module_cpp(module, device_qualifier="inline")
     boys = _emit_boys_support(8).replace("__device__ __forceinline__", "inline")
     lines = [
         "// Generated by tools/generate_eri_cpu.py; do not edit.",
@@ -408,7 +260,20 @@ def emit_eri_cpu() -> str:
         "namespace generativeqc::integrals::generated_eri_cpu {",
         boys,
         _emit_geometry(),
-        _emit_coulomb(),
+        ir_body,
+        "/** Caller-owned scratch; only the requested graded prefix is initialized. */",
+        "struct CoulombValues { double values[165]; unsigned maximum_order = 9U; };",
+        "/** Fill once per geometry, before any shared-component consumers. */",
+        "inline void prepare_coulomb(const Geometry& geometry, CoulombValues& coulomb) {",
+        "  coulomb.maximum_order = geometry.maximum_order;",
+        "  if (geometry.maximum_order > 8U) return;",
+        "  detail::fill_coulomb_prefix(geometry.maximum_order, geometry.rho,",
+        "      geometry.difference[0], geometry.difference[1], geometry.difference[2],",
+        "      geometry.boys, coulomb.values);",
+        "}",
+        "inline constexpr std::uint8_t coulomb_axis_permutations[6][165] = {",
+        *("  {" + ", ".join(map(str, row)) + "}," for row in permutations_),
+        "};",
         "/** CCA-ordered Cartesian s/p/d index; 10 denotes unsupported angular momentum. */",
         "constexpr unsigned component_index(unsigned x, unsigned y, unsigned z) {",
     ]
@@ -416,18 +281,14 @@ def emit_eri_cpu() -> str:
         x, y, z = (component.count(axis) for axis in "xyz")
         lines.append(f"  if (x == {x} && y == {y} && z == {z}) return {index};")
     lines.extend(("  return 10;", "}"))
-    lines.extend(
-        _emit_component(index, component)
-        for index, component in enumerate(representatives)
-    )
-    for name, permutations_ in (
+    for name, perm_table in (
         ("center_permutations", CENTER_PERMUTATIONS),
         ("axis_permutations", AXIS_PERMUTATIONS),
     ):
         lines.append(
-            f"inline constexpr unsigned {name}[{len(permutations_)}][{len(permutations_[0])}] = {{"
+            f"inline constexpr unsigned {name}[{len(perm_table)}][{len(perm_table[0])}] = {{"
         )
-        lines.extend("  {" + ", ".join(map(str, item)) + "}," for item in permutations_)
+        lines.extend("  {" + ", ".join(map(str, item)) + "}," for item in perm_table)
         lines.append("};")
     lines.append("inline constexpr std::uint16_t component_map[10000] = {")
     lines.extend(
@@ -454,32 +315,62 @@ def emit_eri_cpu() -> str:
             "/** Unnormalized, unscreened component using previously prepared geometry. */",
             "template <bool SharedCoulomb>",
             "inline double primitive_dispatch(const Geometry& geometry, const CoulombValues* coulomb, unsigned record) {",
-            "  if ((record >> 6) >= 313U || (record & 7U) >= 6U ||",
+            "  const unsigned rep = record >> 6;",
+            "  if (rep >= 313U || (record & 7U) >= 6U ||",
             "      geometry.maximum_order > 8U ||",
-            "      representative_orders[record >> 6] > geometry.maximum_order) return NAN;",
+            "      representative_orders[rep] > geometry.maximum_order) return NAN;",
             "  if constexpr (SharedCoulomb)",
             "    if (coulomb == nullptr || coulomb->maximum_order != geometry.maximum_order) return NAN;",
+            "  if (rep == 0U) {",
+            "    if constexpr (SharedCoulomb) return geometry.prefactor * coulomb->values[0];",
+            "    else return geometry.prefactor * geometry.boys[0];",
+            "  }",
             "  const auto& center_order = center_permutations[(record >> 3) & 7U];",
             "  const auto& axis_order = axis_permutations[record & 7U];",
-            "  const auto& coulomb_order = coulomb_axis_permutations[record & 7U];",
             "  const double difference_sign = center_order[0] < 2U ? 1.0 : -1.0;",
-            "  switch (record >> 6) {",
-        )
-    )
-    lines.extend(
-        f"    case {index}: return component_{index}<SharedCoulomb>(geometry, coulomb, center_order, axis_order, coulomb_order, difference_sign);"
-        for index in range(len(representatives))
-    )
-    lines.extend(
-        (
+            "  const double inv_2p = geometry.inverse_two[center_order[0] / 2U];",
+            "  const double inv_2q = geometry.inverse_two[center_order[2] / 2U];",
+            "  if constexpr (SharedCoulomb) {",
+            "    const auto& coulomb_order = coulomb_axis_permutations[record & 7U];",
+            "    const double* pa_p = geometry.pair_shifts[center_order[0]];",
+            "    const double* pb_p = geometry.pair_shifts[center_order[1]];",
+            "    const double* qc_p = geometry.pair_shifts[center_order[2]];",
+            "    const double* qd_p = geometry.pair_shifts[center_order[3]];",
+            "    const unsigned ord = representative_orders[rep];",
+            "    if (ord <= 4U)",
+            "      return detail::eval_eri_shared_low(rep, geometry.prefactor, inv_2p, inv_2q,",
+            "          pa_p, pb_p, qc_p, qd_p, axis_order, coulomb->values, coulomb_order, difference_sign);",
+            "    switch (ord) {",
+            *(
+                f"      case {ord_}U: return detail::eval_eri_shared_order_{ord_}("
+                "rep, geometry.prefactor, inv_2p, inv_2q, pa_p, pb_p, qc_p, qd_p, "
+                "axis_order, coulomb->values, coulomb_order, difference_sign);"
+                for ord_ in range(5, 9)
+            ),
+            "      default: return NAN;",
+            "    }",
+            "  } else {",
+            "    double pa[3], pb[3], qc[3], qd[3];",
+            "    for (unsigned ax = 0U; ax < 3U; ++ax) {",
+            "      const unsigned phys = axis_order[ax];",
+            "      pa[ax] = geometry.pair_shifts[center_order[0]][phys];",
+            "      pb[ax] = geometry.pair_shifts[center_order[1]][phys];",
+            "      qc[ax] = geometry.pair_shifts[center_order[2]][phys];",
+            "      qd[ax] = geometry.pair_shifts[center_order[3]][phys];",
+            "    }",
+            "    return detail::eval_eri_local(rep, geometry.prefactor, inv_2p, inv_2q,",
+            "        pa, pb, qc, qd, geometry.rho,",
+            "        difference_sign * geometry.difference[axis_order[0]],",
+            "        difference_sign * geometry.difference[axis_order[1]],",
+            "        difference_sign * geometry.difference[axis_order[2]],",
+            "        geometry.boys);",
             "  }",
-            "  return NAN;",
             "}",
             "/** The scratch must have been prepared from this exact geometry. */",
             "inline double prepared_primitive(const Geometry& geometry, const CoulombValues& coulomb, unsigned record) {",
             "  return primitive_dispatch<true>(geometry, &coulomb, record);",
             "}",
-            "/** Single-component compatibility preserves its component-local CSE schedule. */",
+            "/** Single-component compatibility preserves its component-local schedule. */",
             "inline double prepared_primitive(const Geometry& geometry, unsigned record) {",
             "  return primitive_dispatch<false>(geometry, nullptr, record);",
             "}",
