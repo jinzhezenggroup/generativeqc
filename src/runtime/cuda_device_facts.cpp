@@ -283,8 +283,7 @@ void lower_stack(int device, const DeviceStack& stack, std::size_t recorded = 0)
   stack_cleanup_status(device, "query limit", status);
   if (status == cudaSuccess && current > floor)
     stack_cleanup_status(device, "lower limit", cudaDeviceSetLimit(cudaLimitStackSize, floor));
-  if (previous != device)
-    stack_cleanup_status(device, "restore device", cudaSetDevice(previous));
+  if (previous != device) stack_cleanup_status(device, "restore device", cudaSetDevice(previous));
 }
 
 }  // namespace
