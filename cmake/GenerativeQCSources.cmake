@@ -43,6 +43,7 @@ function(generativeqc_add_api_sources target)
     src/api/c_api_hf_verification.cpp
     src/api/c_api_hf_plan.cpp
     src/api/c_api_cbs.cpp
+    src/api/c_api_f12.cpp
     src/api/c_api_correlation_convergence.cpp
     src/api/c_api_precision_admission.cpp
     src/api/c_api_precision_candidate.cpp
@@ -131,6 +132,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/hf/df_reference.cpp
     src/posthf/bridge.cpp
     src/posthf/cuda_derivative.cpp
+    src/posthf/f12_molecular.cpp
     src/posthf/f12_runtime.cpp
     src/posthf/mp2_derivative_cuda.cpp
     src/methods/gfn2_runtime_bridge.cpp
@@ -142,6 +144,7 @@ function(generativeqc_add_posthf_cc_sources target)
       src/cc/df_source_cuda.cu
       src/posthf/df_mo_response.cu
       src/posthf/df_factor_blocks.cu
+      src/posthf/f12_molecular_cuda.cu
       src/posthf/f12_runtime_cuda.cu
       src/cc/df_triples_cuda.cu
       src/cc/df_lambda_cuda.cu
