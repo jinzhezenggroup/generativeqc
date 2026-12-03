@@ -529,6 +529,20 @@ void check_growth_and_devices() {
     assert(stack_bytes[0]==16384);
   }
   assert(stack_bytes[0]==1024);
+  // Releasing a lease while a growth scope is active must preserve the scope's
+  // pre-growth external floor.
+  stack_bytes[0]=32768;
+  {
+    CudaStackGrowthScope guarded;
+    assert(guarded.begin()==cudaSuccess);
+    {
+      CudaStackLease smaller_lease;
+      assert(smaller_lease.acquire(16384)==cudaSuccess);
+    }
+    assert(stack_bytes[0]==32768);
+  }
+  assert(stack_bytes[0]==32768);
+  stack_bytes[0]=1024;
 #if defined(__linux__) && !GENERATIVEQC_CUDA_PROVIDER_CUMETAL
   // Distinct/recreated CUDA contexts on the same device must not share
   // baselines or lower another context's stack limit.

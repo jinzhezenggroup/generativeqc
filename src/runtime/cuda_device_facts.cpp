@@ -433,7 +433,11 @@ void CudaStackLease::reset() noexcept {
   auto& stack = it->second;
   auto lease_it = stack.leases.find(minimum_bytes_);
   if (lease_it != stack.leases.end()) stack.leases.erase(lease_it);
-  lower_stack(key, stack);
+  // Preserve any active growth scope's pre-growth external floor so releasing
+  // a lease during a live growth scope never lowers below the pre-launch limit.
+  const std::size_t floor_hint =
+      stack.active_growth_scopes == 0 ? 0 : stack.pre_growth_external_floor;
+  lower_stack(key, stack, floor_hint);
 }
 
 cudaError_t CudaStackGrowthScope::begin() {
