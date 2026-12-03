@@ -27,6 +27,19 @@ void require(bool condition, const std::string& message) {
   }
 }
 
+void update_max_finite(double& worst, double value, const char* label) {
+  require(std::isfinite(value), std::string("non-finite value in ") + label);
+  worst = std::max(worst, std::abs(value));
+}
+
+void require_near(double actual, double ref, double tol, const std::string& label) {
+  require(std::isfinite(actual) && std::isfinite(ref), label + " contains non-finite value");
+  const double err = std::abs(actual - ref);
+  require(std::isfinite(err) && err < tol, label + " mismatch: actual=" + std::to_string(actual) +
+                                               " ref=" + std::to_string(ref) +
+                                               " err=" + std::to_string(err));
+}
+
 generativeqc::core::System make_normalized_system(std::vector<generativeqc::core::Atom> atoms,
                                                   std::vector<generativeqc::core::Shell> shells,
                                                   int charge, unsigned multiplicity,
@@ -85,10 +98,79 @@ void test_3203_counterexample_61_directions() {
   require(full.status == generativeqc::scf::OrbitalStabilityStatus::Unstable,
           "full 61-direction search must detect the -1.0 instability");
   require(full.full_space_certified, "full search must certify full space");
+  require(full.searched_subspace_dim == 61, "full search should report searched_subspace_dim=61");
   require(std::abs(full.lowest_eigenvalue - (-1.0)) < 1e-10,
           "full lowest eigenvalue should be -1.0");
+
+  // Also test genuine direction-cap exhaustion (with nonzero residual at the cap)
+  // using a 60-site tridiagonal positive-definite Toeplitz block (lowest mode spans
+  // all 60 sites, so Davidson from e_0..e_3 must propagate across sites) plus a
+  // hidden 61st negative mode at -1.0.
+  std::vector<double> coupled_diag(kDim, 0.0);
+  for (std::size_t i = 0; i < 60; ++i) {
+    coupled_diag[i] = 2.0 + 1e-4 * static_cast<double>(i);
+  }
+  coupled_diag[60] = 100.0;
+  auto coupled_action = [](std::span<const double> x) {
+    std::vector<double> y(x.size(), 0.0);
+    for (std::size_t i = 0; i < 60; ++i) {
+      y[i] = (2.0 + 1e-4 * static_cast<double>(i)) * x[i];
+      if (i > 0) y[i] -= 0.45 * x[i - 1];
+      if (i + 1 < 60) y[i] -= 0.45 * x[i + 1];
+    }
+    y[60] = -1.0 * x[60];
+    return y;
+  };
+  generativeqc::scf::UhfStabilityOptions exhaust_opts{};
+  exhaust_opts.max_subspace_directions = 50;
+  exhaust_opts.max_davidson_iterations = 100;
+  exhaust_opts.davidson_residual_tolerance = 1e-12;
+  const auto exhausted = generativeqc::scf::check_internal_stability_operator(
+      coupled_diag, coupled_action, exhaust_opts);
+  require(exhausted.status == generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit,
+          "coupled 50-direction cap must report InconclusiveSubspaceLimit");
+  require(!exhausted.full_space_certified, "exhausted cap must not claim full_space_certified");
+  require(exhausted.searched_subspace_dim == 50,
+          "exhausted search must inspect all 50 allowed directions, got " +
+              std::to_string(exhausted.searched_subspace_dim));
+  require(std::isfinite(exhausted.residual_norm) && exhausted.residual_norm > 1e-4,
+          "exhausted cap test must still have nonzero residual at cap, got " +
+              std::to_string(exhausted.residual_norm));
+
+  // Edge checks: zero iterations report 0 searched directions; short Hessian spans
+  // and overflowing rotation generators throw std::invalid_argument.
+  generativeqc::scf::UhfStabilityOptions zero_iter_opts{};
+  zero_iter_opts.max_subspace_directions = 10;
+  zero_iter_opts.max_davidson_iterations = 0;
+  const auto zero_iter =
+      generativeqc::scf::check_internal_stability_operator(diag, action, zero_iter_opts);
+  require(zero_iter.searched_subspace_dim == 0 && !zero_iter.full_space_certified &&
+              zero_iter.lowest_eigenvector.empty(),
+          "zero Davidson iterations must report 0 searched directions and no Ritz pair");
+
+  bool bad_hess_rejected = false;
+  try {
+    const std::vector<double> short_eps{0.0};
+    const std::vector<double> dummy_b(4, 0.0);
+    (void)generativeqc::scf::check_df_uhf_internal_stability(1, 2, 1, 1, short_eps, short_eps,
+                                                             dummy_b, dummy_b);
+  } catch (const std::invalid_argument&) {
+    bad_hess_rejected = true;
+  }
+  require(bad_hess_rejected, "short orbital energy span must throw std::invalid_argument");
+
+  bool bad_rot_rejected = false;
+  try {
+    const std::vector<double> eye{1.0, 0.0, 0.0, 1.0};
+    const std::vector<double> rot{2.0};
+    (void)generativeqc::scf::rotate_mo_coefficients_orthogonal(eye, 2, 2, 1, rot, 1.0e308);
+  } catch (const std::invalid_argument&) {
+    bad_rot_rejected = true;
+  }
+  require(bad_rot_rejected, "overflowing orbital rotation step must throw std::invalid_argument");
+
   std::cout << "[PASS] #3203 61-direction negative-curvature counterexample (capped=Inconclusive "
-               "+1.5, full=Unstable -1.0)\n";
+               "+1.5, exhausted=50, full=Unstable -1.0)\n";
 }
 
 void test_3203_stretched_h2_stability_and_hessian_fd() {
@@ -137,6 +219,52 @@ void test_3203_stretched_h2_stability_and_hessian_fd() {
   std::vector<double> b_ao(naux * nbf * nbf, 0.0);
   generativeqc::tensor::cpu_gemm('N', 'T', naux, nbf * nbf, naux, metric.inverse_square_root.data(),
                                  df.three_center.data(), b_ao.data(), 1.0, 0.0);
+
+  // Verify the reported orthonormal commutator directly against the returned
+  // saddle orbitals (self-consistency between returned C_a/C_b and diagnostics).
+  {
+    const auto sym_inv_sqrt =
+        generativeqc::scf::symmetric_overlap_inv_sqrt(one_e.overlap, nbf, 1e-10);
+    auto build_spin_d = [&](const std::vector<double>& c, std::size_t nocc) {
+      std::vector<double> co(nbf * nocc, 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t i = 0; i < nocc; ++i) co[mu * nocc + i] = c[mu * n_mo + i];
+      }
+      std::vector<double> d(nbf * nbf, 0.0);
+      generativeqc::tensor::cpu_gemm('N', 'T', nbf, nbf, nocc, co.data(), co.data(), d.data());
+      return std::pair{co, d};
+    };
+    const auto [coa, da] = build_spin_d(saddle.c_alpha, saddle.n_occ_a);
+    const auto [cob, db] = build_spin_d(saddle.c_beta, saddle.n_occ_b);
+    std::vector<double> dtot(nbf * nbf, 0.0), q(naux, 0.0), jmat(nbf * nbf, 0.0),
+        ka(nbf * nbf, 0.0), kb(nbf * nbf, 0.0), ha(nbf * saddle.n_occ_a, 0.0),
+        hb(nbf * saddle.n_occ_b, 0.0), fa(nbf * nbf, 0.0), fb(nbf * nbf, 0.0);
+    for (std::size_t k = 0; k < nbf * nbf; ++k) dtot[k] = da[k] + db[k];
+    generativeqc::tensor::cpu_gemv('N', naux, nbf * nbf, b_ao.data(), dtot.data(), q.data());
+    generativeqc::tensor::cpu_gemv('T', naux, nbf * nbf, b_ao.data(), q.data(), jmat.data());
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf * nbf;
+      generativeqc::tensor::cpu_gemm('N', 'N', nbf, saddle.n_occ_a, nbf, bp, coa.data(), ha.data());
+      generativeqc::tensor::cpu_gemm('N', 'T', nbf, nbf, saddle.n_occ_a, ha.data(), ha.data(),
+                                     ka.data(), 1.0, 1.0);
+      generativeqc::tensor::cpu_gemm('N', 'N', nbf, saddle.n_occ_b, nbf, bp, cob.data(), hb.data());
+      generativeqc::tensor::cpu_gemm('N', 'T', nbf, nbf, saddle.n_occ_b, hb.data(), hb.data(),
+                                     kb.data(), 1.0, 1.0);
+    }
+    for (std::size_t k = 0; k < nbf * nbf; ++k) {
+      fa[k] = one_e.hcore[k] + jmat[k] - ka[k];
+      fb[k] = one_e.hcore[k] + jmat[k] - kb[k];
+    }
+    const double recomputed_comm = std::max(generativeqc::scf::orthonormal_physical_commutator_norm(
+                                                fa, da, one_e.overlap, sym_inv_sqrt, nbf),
+                                            generativeqc::scf::orthonormal_physical_commutator_norm(
+                                                fb, db, one_e.overlap, sym_inv_sqrt, nbf));
+    require(std::isfinite(recomputed_comm) && recomputed_comm < 1e-9,
+            "recomputed commutator for returned saddle orbitals exceeded 1e-9: " +
+                std::to_string(recomputed_comm));
+    require_near(saddle.max_orthonormal_commutator, recomputed_comm, 1e-12,
+                 "reported vs recomputed saddle commutator");
+  }
 
   auto eval_mo_grad = [&](const std::vector<double>& ca, const std::vector<double>& cb) {
     const std::size_t oa = saddle.n_occ_a;
@@ -230,7 +358,8 @@ void test_3203_stretched_h2_stability_and_hessian_fd() {
   double max_hess_err = 0.0;
   for (std::size_t k = 0; k < dir.size(); ++k) {
     const double fd = (gp[k] - gm[k]) / (2.0 * kStep);
-    max_hess_err = std::max(max_hess_err, std::abs(hx[k] - fd));
+    require(std::isfinite(hx[k]) && std::isfinite(fd), "non-finite stability Hessian FD operand");
+    update_max_finite(max_hess_err, hx[k] - fd, "DF-UHF stability Hessian FD");
   }
   require(max_hess_err < 1e-9,
           "DF-UHF stability Hessian FD mismatch: " + std::to_string(max_hess_err));
@@ -300,13 +429,14 @@ void test_3203_cuda_spherical_g_h_uhf_gradient_fd() {
   const auto [obs0, aux0] = make_oh(kR0);
   const auto res_cpu = generativeqc::scf::run_uhf_density_fitting(obs0, aux0, opts);
   const auto res0 = generativeqc::scf::run_uhf_density_fitting_cuda(obs0, aux0, opts, 0);
+  require(res_cpu.converged, "CPU spherical g/h DF-UHF must converge");
+  require(res_cpu.forces.size() == 6, "CPU OH must produce 6 force components");
   require(res0.converged, "CUDA spherical g/h DF-UHF must converge");
-  require(res0.forces.size() == 6, "OH must produce 6 force components");
-  require(std::abs(res0.energy - res_cpu.energy) < 1e-10,
-          "CUDA vs CPU spherical g/h DF-UHF energy mismatch");
+  require(res0.forces.size() == 6, "CUDA OH must produce 6 force components");
+  require_near(res0.energy, res_cpu.energy, 1e-10, "CUDA vs CPU spherical g/h DF-UHF energy");
   for (std::size_t c = 0; c < 6; ++c) {
-    require(std::abs(res0.forces[c] - res_cpu.forces[c]) < 1e-8,
-            "CUDA vs CPU spherical g/h DF-UHF force mismatch on coord " + std::to_string(c));
+    require_near(res0.forces[c], res_cpu.forces[c], 1e-8,
+                 "CUDA vs CPU spherical g/h DF-UHF force coord " + std::to_string(c));
   }
 
   // Central finite difference along H-z (coord 5, force = -dE/dR).
@@ -316,7 +446,11 @@ void test_3203_cuda_spherical_g_h_uhf_gradient_fd() {
   const auto [obsm, auxm] = make_oh(kR0 - kStep);
   const auto resp = generativeqc::scf::run_uhf_density_fitting_cuda(obsp, auxp, opts, 0);
   const auto resm = generativeqc::scf::run_uhf_density_fitting_cuda(obsm, auxm, opts, 0);
+  require(resp.converged && resm.converged,
+          "CUDA spherical g/h DF-UHF displaced geometries must both converge");
   const double fd_force_hz = -(resp.energy - resm.energy) / (2.0 * kStep);
+  require(std::isfinite(fd_force_hz) && std::isfinite(res0.forces[5]),
+          "CUDA spherical g/h DF-UHF H-z force must be finite");
   const double err = std::abs(res0.forces[5] - fd_force_hz);
   require(err < 1e-7, "CUDA spherical g/h DF-UHF H-z force FD error: " + std::to_string(err) +
                           " analytic=" + std::to_string(res0.forces[5]) +
@@ -332,7 +466,19 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
   // 1) ECP-free auxiliary guard rejects ECP on CABS/aux;
   // 2) Combined OBS+CABS one-electron H_core nuclear derivatives match central FD (<1e-8);
   // 3) End-to-end native DF-MP2-F12/3C(FIX) runs on HBr and HI (CPU + CUDA parity <1e-12)!
-  auto run_hx = [](const std::string& label, int z_heavy, int expected_core, double bond_bohr) {
+  // Independent PySCF 2.14.0 references (gto.M + ECPscalar + DF-RHF) for HBr
+  // (ECP10MDF) and HI (ECP28MDF) covering OBS-CABS and CABS-CABS H_core blocks,
+  // their H-z nuclear derivatives, and DF-RHF total energies.
+  struct HxEcpReference {
+    double ref_hf_energy;
+    double ref_h_oc_frob;
+    double ref_h_cc_frob;
+    double ref_h_cc_trace;
+    double ref_dh_oc_hz_frob;
+    double ref_dh_cc_hz_frob;
+  };
+  auto run_hx = [](const std::string& label, int z_heavy, int expected_core, double bond_bohr,
+                   const HxEcpReference& ref) {
     const std::vector<generativeqc::core::Atom> atoms{{z_heavy, {0.0, 0.0, 0.0}, 0},
                                                       {1, {0.0, 0.0, bond_bohr}, 0}};
     // Compact valence basis for 25 valence electrons on Br/I (3s, 3p, 3d, 4s, 4p) + H.
@@ -384,12 +530,54 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
     }
     require(rejected, label + " must reject ECP terms attached to CABS/OptRI");
 
-    // Combined OBS+CABS one-electron H_core nuclear derivative FD check
-    // (differentiates BOTH Gaussian centers AND semilocal ECP center).
+    // Incomplete OBS ECP guard: nonzero ecp_core with missing ecp_terms must be rejected.
+    auto incomplete_obs = obs;
+    incomplete_obs.ecp_terms.clear();
+    bool rejected_incomplete = false;
+    try {
+      generativeqc::integrals::validate_f12_ecp_assignment(incomplete_obs, cabs, aux);
+    } catch (const std::invalid_argument&) {
+      rejected_incomplete = true;
+    }
+    require(rejected_incomplete,
+            label + " must reject OBS atom with nonzero ecp_core and missing ECP terms");
+
+    // Combined OBS+CABS one-electron H_core nuclear derivative FD check + independent
+    // PySCF ECPscalar block norms/traces (proving single-contribution OBS-CABS & CABS-CABS ECP).
+    const std::size_t n_obs = generativeqc::integrals::build_integrals(obs, false, false).nbf;
     auto ri = obs;
     ri.shells.insert(ri.shells.end(), cabs.shells.begin(), cabs.shells.end());
     const auto base_1e = generativeqc::integrals::build_integrals(ri, true, false);
     const std::size_t n_ri = base_1e.nbf;
+    double h_oc_sq = 0.0, h_cc_sq = 0.0, h_cc_tr = 0.0;
+    double dh_oc_sq = 0.0, dh_cc_sq = 0.0;
+    for (std::size_t mu = 0; mu < n_obs; ++mu) {
+      for (std::size_t nu = n_obs; nu < n_ri; ++nu) {
+        const double h = base_1e.hcore[mu * n_ri + nu];
+        const double dh = base_1e.hcore_derivative[5 * n_ri * n_ri + mu * n_ri + nu];
+        require(std::isfinite(h) && std::isfinite(dh), label + " non-finite OBS-CABS H_core");
+        h_oc_sq += h * h;
+        dh_oc_sq += dh * dh;
+      }
+    }
+    for (std::size_t mu = n_obs; mu < n_ri; ++mu) {
+      h_cc_tr += base_1e.hcore[mu * n_ri + mu];
+      for (std::size_t nu = n_obs; nu < n_ri; ++nu) {
+        const double h = base_1e.hcore[mu * n_ri + nu];
+        const double dh = base_1e.hcore_derivative[5 * n_ri * n_ri + mu * n_ri + nu];
+        require(std::isfinite(h) && std::isfinite(dh), label + " non-finite CABS-CABS H_core");
+        h_cc_sq += h * h;
+        dh_cc_sq += dh * dh;
+      }
+    }
+    require_near(std::sqrt(h_oc_sq), ref.ref_h_oc_frob, 1e-8, label + " ||H_oc||_F vs PySCF");
+    require_near(std::sqrt(h_cc_sq), ref.ref_h_cc_frob, 1e-8, label + " ||H_cc||_F vs PySCF");
+    require_near(h_cc_tr, ref.ref_h_cc_trace, 1e-8, label + " tr(H_cc) vs PySCF");
+    require_near(std::sqrt(dh_oc_sq), ref.ref_dh_oc_hz_frob, 1e-6,
+                 label + " ||dH_oc/dHz||_F vs PySCF");
+    require_near(std::sqrt(dh_cc_sq), ref.ref_dh_cc_hz_frob, 1e-6,
+                 label + " ||dH_cc/dHz||_F vs PySCF");
+
     constexpr double kStep = 1e-5;
     double worst_hcore_fd = 0.0;
     for (const std::size_t coord : {std::size_t{2}, std::size_t{5}}) {
@@ -402,7 +590,9 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
       for (std::size_t k = 0; k < n_ri * n_ri; ++k) {
         const double fd = (p1e.hcore[k] - m1e.hcore[k]) / (2.0 * kStep);
         const double an = base_1e.hcore_derivative[coord * n_ri * n_ri + k];
-        worst_hcore_fd = std::max(worst_hcore_fd, std::abs(an - fd));
+        require(std::isfinite(fd) && std::isfinite(an),
+                label + " non-finite H_core nuclear derivative FD operand");
+        update_max_finite(worst_hcore_fd, an - fd, "OBS+CABS ECP H_core nuclear derivative FD");
       }
     }
     require(worst_hcore_fd < 1e-7, label + " OBS+CABS ECP H_core nuclear derivative FD error: " +
@@ -413,21 +603,28 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
     f12_opts.slater_beta = 1.0;
     const auto cpu = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, f12_opts);
     require(cpu.n_occ == 13, label + " must have 13 valence occupied orbitals ((25+1)/2)");
+    require_near(cpu.hf_energy, ref.ref_hf_energy, 1e-8, label + " DF-RHF E_HF vs PySCF");
     require(cpu.cabs_singles_energy < 0.0, label + " CABS singles should lower energy");
     require(cpu.mp2_ordinary_energy < 0.0, label + " MP2 should be negative");
     require(cpu.f12_correction_energy < 0.0, label + " F12 increment should be negative");
 
+    bool ran_cuda = false;
     double gpu_diff = 0.0;
 #if GENERATIVEQC_HAS_CUDA
     int dev_count = 0;
     if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0) {
+      ran_cuda = true;
       const auto gpu =
           generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(obs, cabs, aux, 0, f12_opts);
-      gpu_diff = std::max({std::abs(cpu.hf_energy - gpu.hf_energy),
-                           std::abs(cpu.cabs_singles_energy - gpu.cabs_singles_energy),
-                           std::abs(cpu.mp2_ordinary_energy - gpu.mp2_ordinary_energy),
-                           std::abs(cpu.f12_correction_energy - gpu.f12_correction_energy),
-                           std::abs(cpu.total_energy - gpu.total_energy)});
+      update_max_finite(gpu_diff, cpu.hf_energy - gpu.hf_energy, "ECP CUDA parity hf_energy");
+      update_max_finite(gpu_diff, cpu.cabs_singles_energy - gpu.cabs_singles_energy,
+                        "ECP CUDA parity cabs_singles_energy");
+      update_max_finite(gpu_diff, cpu.mp2_ordinary_energy - gpu.mp2_ordinary_energy,
+                        "ECP CUDA parity mp2_ordinary_energy");
+      update_max_finite(gpu_diff, cpu.f12_correction_energy - gpu.f12_correction_energy,
+                        "ECP CUDA parity f12_correction_energy");
+      update_max_finite(gpu_diff, cpu.total_energy - gpu.total_energy,
+                        "ECP CUDA parity total_energy");
       require(gpu_diff < 1e-11,
               label + " CPU vs CUDA DF-MP2-F12 ECP mismatch: " + std::to_string(gpu_diff));
     }
@@ -435,11 +632,37 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
     std::cout << "[PASS] #3204 " << label << " (ECP" << expected_core << "MDF, n_occ=" << cpu.n_occ
               << ", OBS+CABS H_core d/dR FD=" << worst_hcore_fd << "): E_HF=" << cpu.hf_energy
               << ", E_CABS=" << cpu.cabs_singles_energy << ", E_MP2=" << cpu.mp2_ordinary_energy
-              << ", E_F12=" << cpu.f12_correction_energy << ", CUDA_diff=" << gpu_diff << "\n";
+              << ", E_F12=" << cpu.f12_correction_energy;
+    if (ran_cuda) {
+      std::cout << ", CUDA_diff=" << gpu_diff << "\n";
+    } else {
+      std::cout << ", CUDA_parity=skipped\n";
+    }
   };
 
-  run_hx("HBr", 35, 10, 2.673);
-  run_hx("HI", 53, 28, 3.041);
+  // Atomic staging check: failed attach on a later atom must not mutate earlier Br atom.
+  {
+    generativeqc::core::System br_i;
+    br_i.atoms = {{35, {0.0, 0.0, 0.0}, 0}, {53, {0.0, 0.0, 4.5}, 28}};
+    br_i.ecp_terms.push_back(generativeqc::core::EcpTerm{1U, 0, 2, 10.0, 1.0});
+    br_i.electron_count = 60;
+    bool threw = false;
+    try {
+      (void)generativeqc::integrals::attach_small_core_mdf_ecp(br_i);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "attach_small_core_mdf_ecp must fail on pre-existing I terms");
+    require(br_i.atoms[0].ecp_core == 0 && br_i.ecp_terms.size() == 1 && br_i.electron_count == 60,
+            "failed attach_small_core_mdf_ecp must leave system completely unchanged");
+  }
+
+  run_hx("HBr", 35, 10, 2.673,
+         HxEcpReference{-385.633373796635851, 105.369070165105086, 83.416272380739315,
+                        -266.252635828573034, 13.678777254240808, 9.064880820440363});
+  run_hx("HI", 53, 28, 3.041,
+         HxEcpReference{-280.800349390032636, 78.263064170764636, 64.705099795616903,
+                        -201.701603519868939, 8.357536294519001, 5.822895773036540});
 }
 
 }  // namespace

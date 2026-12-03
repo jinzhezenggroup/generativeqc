@@ -70,7 +70,7 @@ typedef struct generativeqc_f12_tplus_result_v1 {
  * @outputs Atomically publishes HF, CABS singles, ordinary MP2, F12 correction, and total
  * energies (Hartree) together with orbital/auxiliary dimensions and semantic work counts.
  * @errors INVALID_ARGUMENT for NULL/inconsistent inputs, ABI_MISMATCH for incompatible
- * headers, NOT_IMPLEMENTED for unsupported backend or open-shell/ECP requests.
+ * headers, NOT_IMPLEMENTED for unsupported backend or open-shell requests.
  * @lifetime Borrows all inputs and output only for the synchronous call.
  * @execution Synchronous and serialized by the supplied context lock. Zero Python execution.
  * @units Energies are Hartree, slater_beta is bohr^-1.

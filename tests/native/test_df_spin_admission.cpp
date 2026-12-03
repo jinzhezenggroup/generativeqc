@@ -56,13 +56,19 @@ void public_plan_admission() {
                       "unrestricted Cartesian g must fail before provider or device setup");
             } else {
               // CUDA-enabled builds reach the invalid-device sentinel. Host
-              // builds reach provider availability instead. Neither is a claim
-              // that these numerical endpoints were executed by this test.
-              require(status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED ||
-                          (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
-                           context.last_detail == "CUDA prepared Fock requires a device"),
-                      "restricted g, spherical all-electron unrestricted g, and f must pass spin "
-                      "admission");
+              // builds reach CUDA provider unavailability instead. Neither is a
+              // claim that these numerical endpoints were executed by this test.
+#if GENERATIVEQC_HAS_CUDA
+              require(status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+                          context.last_detail == "CUDA prepared Fock requires a device",
+                      "restricted g, spherical all-electron unrestricted g, and f must reach "
+                      "the CUDA invalid-device sentinel");
+#else
+              require(status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+                          context.last_detail.find("CUDA") != std::string::npos,
+                      "restricted g, spherical all-electron unrestricted g, and f must reach "
+                      "CUDA provider unavailability on CPU-only builds");
+#endif
             }
           }
         }
@@ -120,6 +126,22 @@ void independent_source_limits() {
   policy.range_omega = 0.3;
   require(!cuda_df_value_domain(orbital, auxiliary, policy, detail),
           "spin admission must not widen range-separated source qualification");
+
+  // Unrestricted spherical g must be rejected whenever any atom carries a
+  // nonzero ecp_core, even if ecp_terms is empty.
+  generativeqc::core::System ecp_core_only;
+  ecp_core_only.basis_representation = generativeqc::core::kSphericalBasis;
+  ecp_core_only.atoms = {{35, {0.0, 0.0, 0.0}, 10}};
+  ecp_core_only.shells = {{0, 4, {{1.0, 1.0}}}};
+  bool rejected_ecp_core = false;
+  try {
+    require_cuda_df_spin_domain(ecp_core_only, FockSpin::Unrestricted);
+  } catch (const std::invalid_argument&) {
+    rejected_ecp_core = true;
+  }
+  require(rejected_ecp_core,
+          "unrestricted spherical g with nonzero ecp_core must be rejected even if ecp_terms is "
+          "empty");
 }
 }  // namespace
 

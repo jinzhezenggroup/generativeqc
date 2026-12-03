@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "core/types.hpp"
@@ -15,8 +16,10 @@ namespace generativeqc::scf::cuda_execution {
  */
 inline void require_cuda_df_spin_domain(const core::System& orbital, FockSpin spin) {
   if (spin != FockSpin::Unrestricted) return;
-  const bool spherical_all_electron =
-      orbital.basis_representation == core::kSphericalBasis && orbital.ecp_terms.empty();
+  const bool no_ecp_cores = std::all_of(orbital.atoms.begin(), orbital.atoms.end(),
+                                        [](const core::Atom& atom) { return atom.ecp_core == 0; });
+  const bool spherical_all_electron = orbital.basis_representation == core::kSphericalBasis &&
+                                      orbital.ecp_terms.empty() && no_ecp_cores;
   const unsigned max_l = spherical_all_electron ? 4U : 3U;
   for (const auto& shell : orbital.shells) {
     if (shell.angular_momentum > max_l) {
