@@ -420,9 +420,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // WB97X RKS shares the spherical d-shell geometry across radial providers.
   const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
   const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
-  const bool fitted_wb97x_rks =
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
-      (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
+  const bool fitted_wb97x_rks = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+                                (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
   const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
   if ((execution_plan.automatic_program || catalog_recipe) &&
       (!all_electron ||
@@ -3504,8 +3503,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (!range_correction_)
         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           "WB97X fitted LR preparation did not construct a correction");
-      const bool stationary_lr_refused = !range_correction_->density_fitting_response_valid() &&
-                                         cuda_stationary_shape_binding();
+      const bool stationary_lr_refused =
+          !range_correction_->density_fitting_response_valid() && cuda_stationary_shape_binding();
       // A precision replay can create a fresh owner with an already pinned route.
       const auto action = wb97x_lr_response_action(
           initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
@@ -4008,9 +4007,9 @@ class KsPreparedBatch final : public PreparedBatch,
       observed.add(native.dft_diagnostic.coulomb_exchange_work);
       native.dft_diagnostic.coulomb_exchange_work = observed;
       if (execution_plan_.range_exchange)
-        native.dft_diagnostic.range_exchange_route =
-            items_[i].density_fitted_range_exchange ? dft::RangeExchangeRoute::Fitted
-                                                    : dft::RangeExchangeRoute::Exact;
+        native.dft_diagnostic.range_exchange_route = items_[i].density_fitted_range_exchange
+                                                         ? dft::RangeExchangeRoute::Fitted
+                                                         : dft::RangeExchangeRoute::Exact;
       if (preliminary_requested[i] && !native.preliminary_guess.requested_kind)
         native.preliminary_guess = preliminary_diagnostics[i];
       result.calculation = adapt_result(std::move(native), backend_);
@@ -4779,14 +4778,13 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   };
   const bool wb97x = ks_is_wb97x_rks(plan);
   const auto bytes = wb97x ? options.density_fitting_memory_budget_bytes
-                            : ks_fitted_provider_budget(options, plan, false);
+                           : ks_fitted_provider_budget(options, plan, false);
   if (wb97x && bytes == 1) throw std::bad_alloc();
-  const auto policy = wb97x
-                          ? KsRangeExchangePolicy::Automatic
-                          : ks_range_exchange_policy(
-                                true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv
-                                          ? KsRangeExchangePolicy::Automatic
-                                          : KsRangeExchangePolicy::Exact);
+  const auto policy =
+      wb97x ? KsRangeExchangePolicy::Automatic
+            : ks_range_exchange_policy(true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv
+                                                 ? KsRangeExchangePolicy::Automatic
+                                                 : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
   if (policy != KsRangeExchangePolicy::Fitted)
     host_bytes = runtime::size_add(full_df_host(bytes), exact_host());

@@ -2053,7 +2053,9 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         ("batch", [ctypes.c_void_p, ctypes.c_uint32]),
     ):
         route_query = getattr(
-            library, f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1", None
+            library,
+            f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1",
+            None,
         )
         if route_query is not None:
             route_query.argtypes = [*prefix, ctypes.POINTER(ctypes.c_uint32)]

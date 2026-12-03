@@ -670,7 +670,8 @@ generativeqc_internal_calculation_get_ks_range_exchange_route_v1(
   if (!calculation || !out) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
   const auto& diagnostic = calculation->ks_diagnostic;
-  if (!diagnostic || diagnostic->range_exchange_route == generativeqc::dft::RangeExchangeRoute::Absent)
+  if (!diagnostic ||
+      diagnostic->range_exchange_route == generativeqc::dft::RangeExchangeRoute::Absent)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   *out = static_cast<uint32_t>(diagnostic->range_exchange_route);
   return GENERATIVEQC_STATUS_SUCCESS;

@@ -185,7 +185,9 @@ def _range_exchange_route(
     library: typing.Any, handle: typing.Any, index: int | None
 ) -> str | None:
     kind = "calculation" if index is None else "batch"
-    query = getattr(library, f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1", None)
+    query = getattr(
+        library, f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1", None
+    )
     if query is None:
         return None
     prefix = (handle,) if index is None else (handle, index)

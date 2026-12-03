@@ -1,13 +1,21 @@
 """Exercise the WB97X radial decision and its prepared CUDA replay."""
 
+from __future__ import annotations
+
 import os
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
+if TYPE_CHECKING:
+    from conftest import NativeCxx
 
-def test_wb97x_fitted_lr_response_policy(tmp_path, required_native_cxx):
+
+def test_wb97x_fitted_lr_response_policy(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
     source = tmp_path / "wb97x_lr_response.cpp"
     source.write_text(
         r"""
@@ -37,7 +45,7 @@ int main() {}
     )
 
 
-def test_wb97x_erf_response_refusal_pins_the_native_route():
+def test_wb97x_erf_response_refusal_pins_the_native_route() -> None:
     if not os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA"):
         pytest.skip("opt-in native range analytic force gate")
     np = pytest.importorskip("numpy")
@@ -61,7 +69,9 @@ def test_wb97x_erf_response_refusal_pins_the_native_route():
     auxiliary_basis = BasisSet(
         "single-s-h",
         (ElementBasis(1, (BasisShell(0, ("1.0",), (("1.0",),)),)),),
-        BasisProvenance("Analytic single-primitive fixture", "1", "CC0-1.0", canonical_hash(raw)),
+        BasisProvenance(
+            "Analytic single-primitive fixture", "1", "CC0-1.0", canonical_hash(raw)
+        ),
         representation="spherical",
     )
     with auxiliary.with_range_coulomb(0.3):
@@ -102,7 +112,9 @@ def test_wb97x_erf_response_refusal_pins_the_native_route():
     with calc.prepare_batch([ordinary], warm_start=False) as batch:
         (good,) = batch.execute(properties=("energy", "forces"), strict=True).items
         assert good.ks_diagnostic.range_exchange_route == "fitted"
-        (refused,) = batch.execute([[pos for _, pos in atoms]], properties=("energy",)).items
+        (refused,) = batch.execute(
+            [[pos for _, pos in atoms]], properties=("energy",)
+        ).items
         assert not refused.succeeded
         assert "prepare the new geometry" in refused.status_detail
         (recovered,) = batch.execute(
