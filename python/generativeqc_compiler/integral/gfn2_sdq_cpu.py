@@ -1,9 +1,15 @@
-"""Host lowering for compiler-owned primitive GFN2 S/D/Q integrals.
+"""Host and CUDA lowering for compiler-owned primitive GFN2 S/D/Q integrals.
 
-The generated artifact owns only primitive Cartesian mathematics. Contracted
-coefficients, shell traversal, screening, Cartesian-to-spherical transforms,
-and matrix packing remain native runtime policy. The compiler owns moment
-origin translation and its weighted automatic pullback as well.
+Both CPU (`generated_gfn2_sdq_native.hpp`) and CUDA (`generated_gfn2_sdq_cuda.cuh`)
+primitive evaluators are generated directly from the backend-neutral Recurrence IR
+in ``gfn2_sdq_recurrence.py`` via ``recurrence_cpp.py``, replacing >100,000 lines
+of unrolled scalar DAG code with compact register/L1-resident 1D Obara--Saika
+tables while preserving the exact public C++/CUDA ABI and bit-identical primitive
+vs shell-block outputs.
+
+Contracted coefficients, shell traversal, screening, Cartesian-to-spherical
+transforms, and matrix packing remain native runtime policy. The compiler owns
+moment origin translation and its weighted automatic pullback as well.
 """
 
 from __future__ import annotations
@@ -11,13 +17,12 @@ from __future__ import annotations
 from functools import cache
 from itertools import product
 
-from .expr import Expr, Graph
 from .gfn2_sdq import (
     GFN2_SDQ_COMPONENTS,
-    Gfn2SdqPrimitiveKernel,
     build_gfn2_origin_shift,
-    build_gfn2_sdq_primitive_kernel,
 )
+from .gfn2_sdq_recurrence import build_gfn2_sdq_recurrence_module
+from .recurrence_cpp import emit_recurrence_module_cpp
 from .scalar_c import ScalarCEmitter
 from .shell_spec import AXES, cartesian_components
 
@@ -55,218 +60,41 @@ def gfn2_sdq_cpu_inventory() -> dict[str, object]:
     }
 
 
-def _variables() -> dict[str, str]:
-    variables = {"alpha": "bra_alpha", "beta": "ket_alpha"}
-    for axis in AXES:
-        variables[f"a_{axis}"] = "0.0"
-    for index, axis in enumerate(AXES):
-        variables[f"b_{axis}"] = f"vector[{index}]"
-    return variables
-
-
-@cache
-def _shell_kernels(
-    bra_angular: int,
-    ket_angular: int,
-) -> tuple[Gfn2SdqPrimitiveKernel, ...]:
-    """Intern Cartesian alternatives together for exact cross-branch CSE."""
-
-    graph = Graph()
-    return tuple(
-        build_gfn2_sdq_primitive_kernel(
-            (bra_angular, ket_angular), (bra_component, ket_component), graph=graph
-        )
-        for bra_component in cartesian_components(bra_angular)
-        for ket_component in cartesian_components(ket_angular)
-    )
-
-
-def _roots(
-    kernel: Gfn2SdqPrimitiveKernel, value_count: int, gradient: bool
-) -> tuple[Expr, ...]:
-    values = tuple(kernel.values[:value_count])
-    if not gradient:
-        return values
-    ket_gradients = tuple(
-        root for axis in kernel.gradients[1] for root in axis[:value_count]
-    )
-    return (*values, *ket_gradients)
-
-
-def _emit_shell_pair(
-    tag: str,
-    bra_angular: int,
-    ket_angular: int,
-    value_count: int,
-    gradient: bool,
-) -> str:
-    ket_components = cartesian_components(ket_angular)
-    ket_count = len(ket_components)
-    kernels = _shell_kernels(bra_angular, ket_angular)
-    graph = kernels[0].graph
-    roots_by_case = tuple(_roots(kernel, value_count, gradient) for kernel in kernels)
-    # Only expressions reachable from every alternative may be hoisted. This
-    # preserves the mathematical DAG and avoids speculative unused arithmetic.
-    # On CUDA it also evaluates the Gaussian prefactor before Cartesian lanes
-    # diverge, instead of repeating exp/pow within each serialized switch arm.
-    common = set.intersection(
-        *(set(graph.topological_order(roots)) for roots in roots_by_case)
-    )
-    shared = ScalarCEmitter(graph, _variables())
-    shared.emit(tuple(Expr(graph, identifier) for identifier in sorted(common)))
-    name = f"evaluate_gfn2_{tag}_{bra_angular}{ket_angular}"
-    lines = [
-        f"inline bool {name}(unsigned bra_component, unsigned ket_component,",
-        "    double bra_alpha, double ket_alpha, const double* vector,",
-        "    Gfn2SdqPrimitive& result) noexcept {",
-        *shared.lines,
-        f"  switch (bra_component * {ket_count}U + ket_component) {{",
-    ]
-    for case, (kernel, roots) in enumerate(zip(kernels, roots_by_case, strict=True)):
-        emitter = shared.fork()
-        emitter.emit(roots)
-        lines.append(f"    case {case}U: {{")
-        lines.extend("    " + line for line in emitter.lines)
-        for index, root in enumerate(kernel.values[:value_count]):
-            lines.append(f"      result.values[{index}] = {emitter.reference(root)};")
-        if gradient:
-            for axis in range(3):
-                for index, root in enumerate(kernel.gradients[1][axis][:value_count]):
-                    lines.append(
-                        f"      result.ket_gradient[{axis}][{index}] = "
-                        f"{emitter.reference(root)};"
-                    )
-        lines += ["      return true;", "    }"]
-    lines += ["  }", "  return false;", "}"]
-    return "\n".join(lines)
-
-
-def _emit_dispatch(tag: str) -> str:
-    lines = [
-        f"inline bool evaluate_gfn2_{tag}_primitive(",
-        "    unsigned bra_angular, unsigned ket_angular, unsigned bra_component,",
-        "    unsigned ket_component, double bra_alpha, double ket_alpha,",
-        "    const double* vector, Gfn2SdqPrimitive& result) noexcept {",
-        "  if (bra_angular > 2U || ket_angular > 2U) return false;",
-        "  constexpr unsigned components[] = {1U, 3U, 6U};",
-        "  if (bra_component >= components[bra_angular] || ket_component >= components[ket_angular]) return false;",
-        "  if (!vector || !std::isfinite(bra_alpha) || !std::isfinite(ket_alpha) || bra_alpha <= 0.0 || ket_alpha <= 0.0) return false;",
-        "  for (unsigned axis = 0; axis < 3U; ++axis) if (!std::isfinite(vector[axis])) return false;",
-        "  switch (bra_angular * 3U + ket_angular) {",
-    ]
-    for bra, ket in product(range(3), repeat=2):
-        lines.append(
-            f"    case {bra * 3 + ket}U: return evaluate_gfn2_{tag}_{bra}{ket}("
-            "bra_component, ket_component, bra_alpha, ket_alpha, vector, result);"
-        )
-    lines += ["  }", "  return false;", "}"]
-    return "\n".join(lines)
-
-
-def _emit_shell_block(
-    tag: str, bra: int, ket: int, value_count: int, gradient: bool
-) -> str:
-    """Lower all Cartesian consumers of one primitive pair with shared CSE.
-
-    CPU shell traversal consumes the entire block sequentially. Retaining one
-    emitter across its outputs avoids repeating the Gaussian prefactor and
-    one-dimensional recurrence terms for every Cartesian pair. Store each
-    completed output promptly to keep unrelated output live ranges short.
-    """
-    kernels = _shell_kernels(bra, ket)
-    emitter = ScalarCEmitter(kernels[0].graph, _variables())
-    lines = [
-        f"inline void evaluate_gfn2_{tag}_block_{bra}{ket}(",
-        "    double bra_alpha, double ket_alpha, const double* vector,",
-        "    Gfn2SdqPrimitive* result) noexcept {",
-    ]
-    for pair, kernel in enumerate(kernels):
-        start = len(emitter.lines)
-        emitter.emit(_roots(kernel, value_count, gradient))
-        lines.extend(emitter.lines[start:])
-        for index, root in enumerate(kernel.values[:value_count]):
-            lines.append(
-                f"  result[{pair}].values[{index}] = {emitter.reference(root)};"
-            )
-        if gradient:
-            for axis in range(3):
-                for index, root in enumerate(kernel.gradients[1][axis][:value_count]):
-                    lines.append(
-                        f"  result[{pair}].ket_gradient[{axis}][{index}] = {emitter.reference(root)};"
-                    )
-    return "\n".join([*lines, "}"])
-
-
-def _emit_block_dispatch(tag: str) -> str:
-    """Keep checked admission; callers supply space for all Cartesian pairs.
-
-    A valid block writes only the value/gradient components selected by its
-    entry point. Unrequested components retain their previous contents.
-    """
-    lines = [
-        f"inline bool evaluate_gfn2_{tag}_shell_block(",
-        "    unsigned bra_angular, unsigned ket_angular, double bra_alpha, double ket_alpha,",
-        "    const double* vector, Gfn2SdqPrimitive* result) noexcept {",
-        "  if (bra_angular > 2U || ket_angular > 2U || !result || !vector) return false;",
-        "  if (!std::isfinite(bra_alpha) || !std::isfinite(ket_alpha) || bra_alpha <= 0.0 || ket_alpha <= 0.0) return false;",
-        "  for (unsigned axis = 0; axis < 3U; ++axis) if (!std::isfinite(vector[axis])) return false;",
-        "  switch (bra_angular * 3U + ket_angular) {",
-    ]
-    for bra, ket in product(range(3), repeat=2):
-        lines.append(
-            f"    case {bra * 3 + ket}U: evaluate_gfn2_{tag}_block_{bra}{ket}(bra_alpha, ket_alpha, vector, result); return true;"
-        )
-    return "\n".join([*lines, "  }", "  return false;", "}"])
-
-
 @cache
 def emit_gfn2_sdq_cuda() -> str:
-    """Emit device primitive DAGs and host selection of the admission width."""
-
+    """Emit device primitive recurrences and host selection of the admission width."""
     from .gfn2_force_schedule import emit_gfn2_force_preflight_schedule
 
-    return (
-        _emit_gfn2_sdq_header(shell_blocks=False)
-        .replace(
-            "// Generated by tools/generate_gfn2_sdq_native.py; do not edit.",
+    module = build_gfn2_sdq_recurrence_module(shell_blocks=False, cuda=True)
+    ir_source = emit_recurrence_module_cpp(module, device_qualifier="__device__ inline")
+    origin_shift = emit_gfn2_origin_shift().replace(
+        "inline void ", "__device__ inline void "
+    )
+    return "\n".join(
+        [
             "// Generated by tools/generate_gfn2_sdq_native.py for CUDA; do not edit.",
-            1,
-        )
-        .replace("inline bool ", "__device__ inline bool ")
-        .replace("inline void ", "__device__ inline void ")
-        .replace("std::isfinite", "isfinite")
-        .replace("#include <cmath>", "#include <cmath>\n#include <cstdint>", 1)
-        .replace(
+            "#pragma once",
+            "#include <cmath>",
+            "#include <cstdint>",
             "namespace generativeqc::xtb::generated {",
-            "namespace generativeqc::xtb::generated {\n"
-            + emit_gfn2_force_preflight_schedule(),
-            1,
-        )
+            emit_gfn2_force_preflight_schedule(),
+            "struct Gfn2SdqPrimitive {",
+            f"  double values[{len(GFN2_SDQ_COMPONENTS)}]{{}};",
+            f"  double ket_gradient[3][{len(GFN2_SDQ_COMPONENTS)}]{{}};",
+            "};",
+            origin_shift,
+            ir_source,
+            "}  // namespace generativeqc::xtb::generated",
+            "",
+        ]
     )
 
 
 @cache
 def emit_gfn2_sdq_cpu() -> str:
-    """Emit cost-bounded s/p/d primitive entry points for each runtime use."""
-    return _emit_gfn2_sdq_header(shell_blocks=True)
-
-
-def _emit_gfn2_sdq_header(*, shell_blocks: bool) -> str:
-    """Share primitive math while keeping CPU block scheduling off CUDA lanes."""
-    helpers = []
-    dispatches = []
-    for tag, value_count, gradient in _MODES:
-        helpers.extend(
-            _emit_shell_pair(tag, bra, ket, value_count, gradient)
-            for bra, ket in product(range(3), repeat=2)
-        )
-        dispatches.append(_emit_dispatch(tag))
-        if shell_blocks:
-            helpers.extend(
-                _emit_shell_block(tag, bra, ket, value_count, gradient)
-                for bra, ket in product(range(3), repeat=2)
-            )
-            dispatches.append(_emit_block_dispatch(tag))
+    """Emit cost-bounded s/p/d primitive and shell-block entry points from Recurrence IR."""
+    module = build_gfn2_sdq_recurrence_module(shell_blocks=True, cuda=False)
+    ir_source = emit_recurrence_module_cpp(module, device_qualifier="inline")
     return "\n".join(
         [
             "// Generated by tools/generate_gfn2_sdq_native.py; do not edit.",
@@ -278,8 +106,7 @@ def _emit_gfn2_sdq_header(*, shell_blocks: bool) -> str:
             f"  double ket_gradient[3][{len(GFN2_SDQ_COMPONENTS)}]{{}};",
             "};",
             emit_gfn2_origin_shift(),
-            *helpers,
-            *dispatches,
+            ir_source,
             "}  // namespace generativeqc::xtb::generated",
             "",
         ]

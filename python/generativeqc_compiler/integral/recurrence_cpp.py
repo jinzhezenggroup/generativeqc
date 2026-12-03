@@ -17,7 +17,10 @@ from .recurrence_ir import (
     BoolVar,
     CallStmt,
     CondBinOp,
+    CondCall,
     CondExpr,
+    CondNot,
+    ElemRef,
     ForLoop,
     IdxArrayLoad,
     IdxBinOp,
@@ -33,10 +36,12 @@ from .recurrence_ir import (
     LocalScalar,
     LocalStruct,
     ParamSpec,
+    PtrIsNull,
     PtrOffsetRef,
     RecurrenceFunc,
     RecurrenceModule,
     RecurrenceStmt,
+    ReturnBool,
     ReturnScalar,
     ReturnStruct,
     SwitchBoysDispatch,
@@ -110,6 +115,13 @@ def _emit_cond(expr: CondExpr, *, signed_vars: frozenset[str] = frozenset()) -> 
         return expr.name
     if isinstance(expr, BoolConst):
         return "true" if expr.value else "false"
+    if isinstance(expr, CondNot):
+        return f"(!{_emit_cond(expr.operand, signed_vars=signed_vars)})"
+    if isinstance(expr, CondCall):
+        args = ", ".join(_emit_arg(a, signed_vars=signed_vars) for a in expr.args)
+        return f"{expr.callee}({args})"
+    if isinstance(expr, PtrIsNull):
+        return f"(!{expr.name})"
     if isinstance(expr, CondBinOp):
         return (
             f"({_emit_cond(expr.left, signed_vars=signed_vars)} "
@@ -157,14 +169,14 @@ def _emit_val(expr: ValExpr, *, signed_vars: frozenset[str] = frozenset()) -> st
 
 
 def _emit_arg(
-    arg: ValExpr | IdxExpr | CondExpr | TableSliceRef | PtrOffsetRef,
+    arg: ValExpr | IdxExpr | CondExpr | TableSliceRef | PtrOffsetRef | ElemRef,
     *,
     signed_vars: frozenset[str] = frozenset(),
 ) -> str:
     if isinstance(arg, ValExpr):
         return _emit_val(arg, signed_vars=signed_vars)
     if isinstance(arg, IdxExpr):
-        return _emit_idx(arg)
+        return _emit_idx(arg, signed_context=_expr_uses_signed(arg, signed_vars))
     if isinstance(arg, CondExpr):
         return _emit_cond(arg, signed_vars=signed_vars)
     if isinstance(arg, TableSliceRef):
@@ -172,6 +184,8 @@ def _emit_arg(
         return f"{arg.table}{suffix}"
     if isinstance(arg, PtrOffsetRef):
         return f"({arg.base} + {_emit_idx(arg.offset)})"
+    if isinstance(arg, ElemRef):
+        return f"{arg.base}[{_emit_idx(arg.index)}]"
     raise TypeError(f"unsupported call argument: {type(arg).__name__}")
 
 
@@ -186,6 +200,12 @@ def _emit_param(param: ParamSpec) -> str:
         return f"bool {pname}"
     if param.kind == "const_pair":
         return f"const PairGeometry& {pname}"
+    if param.kind == "struct_ref":
+        return f"{param.type_name}& {pname}"
+    if param.kind == "const_struct_ref":
+        return f"const {param.type_name}& {pname}"
+    if param.kind == "struct_ptr":
+        return f"{param.type_name}* {pname}"
     if param.kind == "table":
         return f"double {pname}{dims}"
     if param.kind == "const_table":
@@ -258,6 +278,8 @@ def _emit_stmt(
         )
         lines.append(f"{pad}}}")
         return lines
+    if isinstance(stmt, ReturnBool):
+        return [f"{pad}return {_emit_cond(stmt.value, signed_vars=signed_vars)};"]
     if isinstance(stmt, ReturnScalar):
         if return_type == "void":
             return [f"{pad}return;"]
@@ -359,7 +381,8 @@ def _emit_stmt(
 def _emit_func(func: RecurrenceFunc, qualifier: str) -> list[str]:
     params = ", ".join(_emit_param(p) for p in func.params)
     prefix = f"{qualifier} " if qualifier else ""
-    lines = [f"{prefix}{func.return_type} {func.name}({params}) {{"]
+    noexcept_suffix = " noexcept" if func.noexcept else ""
+    lines = [f"{prefix}{func.return_type} {func.name}({params}){noexcept_suffix} {{"]
     for stmt in func.body:
         lines.extend(_emit_stmt(stmt, 2, return_type=func.return_type))
     lines.append("}")
@@ -374,22 +397,30 @@ def emit_recurrence_module_cpp(
 ) -> str:
     """Lower a ``RecurrenceModule`` AST into clean C++ or CUDA source text."""
     pub_qual = device_qualifier if public_qualifier is None else public_qualifier
+    is_cuda = "__device__" in device_qualifier
+    table_qual = "static __device__ constexpr" if is_cuda else "inline constexpr"
     lines: list[str] = ["namespace detail {"]
     for name, value in module.constants:
         lines.append(f"inline constexpr double {name} = {_emit_float(value)};")
     for table in module.int_tables:
         cols = len(table.rows[0])
         lines.append(
-            f"inline constexpr unsigned {table.name}[{len(table.rows)}][{cols}] = {{"
+            f"{table_qual} unsigned {table.name}[{len(table.rows)}][{cols}] = {{"
         )
         for row in table.rows:
+            for v in row:
+                if v < 0:
+                    raise ValueError(
+                        f"StaticIntTable {table.name!r} requires non-negative "
+                        f"unsigned entries, got {v}"
+                    )
             entries = ", ".join(f"{v}U" for v in row)
             lines.append(f"    {{{entries}}},")
         lines.append("};")
     for dtable in module.double_tables:
         entries = ", ".join(_emit_float(v) for v in dtable.values)
         lines.append(
-            f"inline constexpr double {dtable.name}[{len(dtable.values)}] = {{{entries}}};"
+            f"{table_qual} double {dtable.name}[{len(dtable.values)}] = {{{entries}}};"
         )
     for func in module.functions:
         if func.detail:
