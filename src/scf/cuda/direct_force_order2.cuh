@@ -47,8 +47,7 @@ contract_order2_weighted_force_pairs(const DeviceBatch& batch, std::size_t first
       batch.shell_pair_primitive_offsets[first_shell_pair + 1],
       batch.shell_pair_primitive_offsets[second_shell_pair],
       batch.shell_pair_primitive_offsets[second_shell_pair + 1], reverse_first, reverse_second,
-      position, source_active,
-      [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
+      position, source_active, [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
       [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
       [&](double arg, generated_weighted_eri::Geometry& geom) { boys_values<3>(arg, geom.boys); },
       [&](unsigned, const generated_weighted_eri::Geometry& geom) {
@@ -108,8 +107,8 @@ contracted_eri_cartesian_source_order2_generated_gradient(const DeviceBatch& bat
     component_count[center] = (angular + 1U) * (angular + 2U) / 2U;
   }
   unsigned output = 0U;
-  if (!generated_weighted_eri::canonical_component_index(
-          canonical_raw_slot, component_begin, component_count, raw_ao, 9U, output)) {
+  if (!generated_weighted_eri::canonical_component_index(canonical_raw_slot, component_begin,
+                                                         component_count, raw_ao, 9U, output)) {
     return {};
   }
 

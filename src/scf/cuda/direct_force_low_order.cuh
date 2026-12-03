@@ -219,9 +219,9 @@ __device__ inline __noinline__ void contract_two_electron_force_psss_task_scaled
   const bool reverse_second = batch.shell_pair_first[canonical_pair[1]] != slots[2];
   const std::int64_t first_begin =
       ResidentBra ? 0 : batch.shell_pair_primitive_offsets[canonical_pair[0]];
-  const std::int64_t first_end =
-      ResidentBra ? resident_first_pair_count
-                  : batch.shell_pair_primitive_offsets[canonical_pair[0] + 1];
+  const std::int64_t first_end = ResidentBra
+                                     ? resident_first_pair_count
+                                     : batch.shell_pair_primitive_offsets[canonical_pair[0] + 1];
   const bool source_active[1] = {true};
   generated_weighted_eri::IndependentGradient result[1]{};
   generated_weighted_eri::contract_weighted_primitive_pairs(

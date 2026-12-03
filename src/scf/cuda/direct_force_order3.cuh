@@ -121,8 +121,7 @@ __device__ inline __noinline__ void contract_two_electron_force_order3_class_tas
       batch.shell_pair_primitive_offsets[canonical_pair[0] + 1],
       batch.shell_pair_primitive_offsets[canonical_pair[1]],
       batch.shell_pair_primitive_offsets[canonical_pair[1] + 1], reverse_first, reverse_second,
-      position, source_active,
-      [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
+      position, source_active, [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
       [&](long long idx) { return batch.shell_primitive_pairs[idx]; },
       [&](double arg, generated_weighted_eri::Geometry& geom) { boys_values<4>(arg, geom.boys); },
       [&](unsigned, const generated_weighted_eri::Geometry& geom) {

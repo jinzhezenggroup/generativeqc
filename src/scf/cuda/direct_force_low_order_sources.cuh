@@ -236,9 +236,9 @@ __device__ inline __noinline__ bool contract_two_electron_force_low_order_source
         continue;
       }
       unsigned output = 0U;
-      if (!generated_weighted_eri::canonical_component_index(
-              canonical_raw_slot, component_begin, component_count, raw_ao,
-              Roots::component_count, output)) {
+      if (!generated_weighted_eri::canonical_component_index(canonical_raw_slot, component_begin,
+                                                             component_count, raw_ao,
+                                                             Roots::component_count, output)) {
         return true;
       }
 #pragma unroll

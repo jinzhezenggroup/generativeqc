@@ -201,8 +201,8 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_scal
       scatter_direct_force_unique_center_step<source_count>(
           unique_center_atoms[center], contributions, source_stride, forces, recovered);
     }
-    scatter_direct_force_recovered_center<source_count>(
-        unique_center_atoms, unique_center_count, recovered, source_stride, forces);
+    scatter_direct_force_recovered_center<source_count>(unique_center_atoms, unique_center_count,
+                                                        recovered, source_stride, forces);
   }
 }
 
@@ -374,8 +374,8 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rang
                                                 forces, recovered);
   }
 
-  scatter_direct_force_recovered_center<1U>(unique_center_atoms, unique_center_count, recovered,
-                                            0U, forces);
+  scatter_direct_force_recovered_center<1U>(unique_center_atoms, unique_center_count, recovered, 0U,
+                                            forces);
 }
 
 /**
@@ -569,8 +569,8 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rsh_
                                                 source_stride, source_forces, reconstructed);
   }
 
-  scatter_direct_force_recovered_center<3U>(unique_center_atoms, unique_center_count,
-                                            reconstructed, source_stride, source_forces);
+  scatter_direct_force_recovered_center<3U>(unique_center_atoms, unique_center_count, reconstructed,
+                                            source_stride, source_forces);
 }
 
 template <bool Unrestricted, unsigned AngularOrder>
