@@ -389,6 +389,12 @@ def _emit_func(func: RecurrenceFunc, qualifier: str) -> list[str]:
     return lines
 
 
+def _ensure_internal_linkage(qualifier: str) -> str:
+    """Give CUDA functions internal linkage when paired with ``static`` tables."""
+    tokens = qualifier.split()
+    return qualifier if "static" in tokens else f"static {qualifier}"
+
+
 def emit_recurrence_module_cpp(
     module: RecurrenceModule,
     *,
@@ -398,7 +404,19 @@ def emit_recurrence_module_cpp(
     """Lower a ``RecurrenceModule`` AST into clean C++ or CUDA source text."""
     pub_qual = device_qualifier if public_qualifier is None else public_qualifier
     is_cuda = "__device__" in device_qualifier
+    # NVCC whole-program mode (-rdc=false) requires __device__ constexpr tables
+    # in headers to have internal linkage (``static``). Any emitted function in
+    # the module that can read those tables must share internal linkage so
+    # multi-TU inclusion does not violate C++ [basic.def.odr].
+    has_tables = bool(module.int_tables or module.double_tables)
     table_qual = "static __device__ constexpr" if is_cuda else "inline constexpr"
+    detail_qual = (
+        _ensure_internal_linkage(device_qualifier)
+        if is_cuda and has_tables
+        else device_qualifier
+    )
+    if is_cuda and has_tables:
+        pub_qual = _ensure_internal_linkage(pub_qual)
     lines: list[str] = ["namespace detail {"]
     for name, value in module.constants:
         lines.append(f"inline constexpr double {name} = {_emit_float(value)};")
@@ -424,7 +442,7 @@ def emit_recurrence_module_cpp(
         )
     for func in module.functions:
         if func.detail:
-            lines.extend(_emit_func(func, device_qualifier))
+            lines.extend(_emit_func(func, detail_qual))
     lines.append("}  // namespace detail")
     for func in module.functions:
         if not func.detail:
