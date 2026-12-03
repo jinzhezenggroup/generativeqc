@@ -29,7 +29,7 @@ Compilation receipt **BUILD_PASS_SCIENCE_NOT_RUN**. Original legacy audit **FAIL
 
 ### Replacement build acceptance
 
-Acceptance **PASS** from `/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/build-acceptance.json`. The original audit and build receipt are retained.
+Acceptance **PASS** from `/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/build-acceptance.json`. The original audit and build receipt are retained. See the [acceptance receipt](build-7f27810/build-acceptance.json).
 
 - Legacy A, **PASS**, audited `b3lyp_rks` and `wb97mv_rks` with required sm90 cubins (`/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/aot-legacy-acceptance.json`).
 - Native B, **PASS**, verified the linked `libxc_262154_rks` binding and stationary and automatic-XC sm90 ELF entries (`/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/acceptance-B.log`).
@@ -38,7 +38,22 @@ Acceptance **PASS** from `/inspire/hdd/global_user/czxs25220150/projects/Generat
   - Slurm-gated skips `test_native_range_cuda_force_matches_reconverged_energy[wb97x-rks-0-False]`, `test_native_range_cuda_force_matches_reconverged_energy[wb97x-uks-1-False]`, `test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97-0-False]`, `test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:HYB_GGA_XC_LC_QTP-1-False]`, `test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97X_V-0-True]`, `test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:MGGA_XC_B97M_V-1-True]`.
 - accept-capability, **PASS**. Window and log are recorded in the acceptance receipt.
 
+Acceptance item C used the unmodified repository test files. The notebook copies
+matched SHA-256 from `git show 7f27810b9:<path>` for both
+`tests/python/test_wb97x_df_cuda_forces.py` and
+`tests/python/test_libxc_range_cuda.py`. The receipt records the hashes,
+`GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA=1`, the exact pytest flags and node
+selectors, and the notebook collection plugin that marked the six Slurm-only
+cases skipped. The original full transcripts are retained for
+[DF](build-7f27810/accept-df-attempt-1.out) and
+[Direct range](build-7f27810/accept-range-attempt-1.out). No `-k` or `-m` filter was used.
+
 ### Configure comparison with bb066df
+
+The ωB97X and ωB97M-V results come from two differently configured builds.
+The ωB97X build selects WB97X only for static automatic XC and uses automatic
+CUDA parameter sharing. The build revision and explicit stationary profile
+list also differ.
 
 | Item | bb066df | ωB97X build |
 | --- | --- | --- |
@@ -46,7 +61,7 @@ Acceptance **PASS** from `/inspire/hdd/global_user/czxs25220150/projects/Generat
 | `GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT` | Omitted and defaulted to OFF | Explicit ON. Default ON when the effective CUDA backend is enabled, OFF otherwise. |
 | `GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS` | Omitted, no catalog built | Explicit `WB97X`. Empty defaults to the full catalog when enabled. |
 | `GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS` | Effective default OFF | Effective default ON with CUDA and automatic AOT enabled. |
-| AOT audit | Legacy audit PASS for `b3lyp_rks` and `wb97mv_rks` | Legacy audit PASS for `b3lyp_rks` and `wb97mv_rks`. `libxc_262154_rks` is a native-registry profile outside the legacy bundle by design, accepted by B and C in `build-acceptance.json`. |
+| AOT audit | Legacy audit PASS for `b3lyp_rks` and `wb97mv_rks` | Legacy audit PASS for `b3lyp_rks` and `wb97mv_rks`. `libxc_262154_rks` is a native-registry profile outside the legacy bundle by design, accepted by B and C in `build-acceptance.json`. [#3512](https://github.com/jinzhezenggroup/generativeqc/issues/3512) tracks the audit's missing coverage of native-only `libxc_*` profiles. |
 | CMake `-S` | Shared source | `/tmp/gqc-wb97x/R/build-7f27810/source` |
 | CMake `-B` | Shared build | `/tmp/gqc-wb97x/R/build-7f27810/build` |
 | Compiler cache storage | Existing shared sccache | New, initially empty local `/tmp/gqc-wb97x/R/build-7f27810/sccache`, using sccache 0.16.0 and a private local socket |

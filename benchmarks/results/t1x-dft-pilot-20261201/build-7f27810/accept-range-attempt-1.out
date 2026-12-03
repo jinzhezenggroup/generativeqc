@@ -1,0 +1,24 @@
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python -B -u /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/wb97x-accept-runtime.py accept-range /tmp/gqc-wb97x/R/build-7f27810 /tmp/gqc-wb97x/R/scratch/accept-range /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201
+PINNED_RUNTIME /tmp/gqc-wb97x/R/build-7f27810/source/python/generativeqc/__init__.py /tmp/gqc-wb97x/R/build-7f27810/build/libgenerativeqc.so.0.1.0 153fe305acf819ed7fa6ce0a0b844abd66ec7ff2c944bc6e92e3613a6e57fd8b
+PYTEST_ARGS ['-vv', '-rs', '-p', 'no:cacheprovider', '--basetemp', '/tmp/gqc-wb97x/R/scratch/accept-range/pytest', '--junitxml', '/tmp/gqc-wb97x/R/scratch/accept-range/pytest.xml', '/tmp/gqc-wb97x/R/build-7f27810/source/tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy', '/tmp/gqc-wb97x/R/build-7f27810/source/tests/python/test_libxc_range_cuda.py::test_wb97x_rks_spherical_d_direct_force']
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.1.1, pluggy-1.6.0 -- /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
+rootdir: /tmp/gqc-wb97x/R/build-7f27810/source
+configfile: pyproject.toml
+collecting ... collected 7 items
+
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[wb97x-rks-0-False] SKIPPEDicted notebook
+allocation has no Slurm job.)                                            [ 14%]
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[wb97x-uks-1-False] SKIPPEDicted notebook
+allocation has no Slurm job.)                                            [ 28%]
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97-0-False] SKIPPED [ 42%]
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:HYB_GGA_XC_LC_QTP-1-False] SKIPPED [ 57%]
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97X_V-0-True] SKIPPED [ 71%]
+tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:MGGA_XC_B97M_V-1-True] SKIPPEDicted
+notebook allocation has no Slurm job.)                                   [ 85%]
+tests/python/test_libxc_range_cuda.py::test_wb97x_rks_spherical_d_direct_force PASSED [100%]
+
+----- generated xml file: /tmp/gqc-wb97x/R/scratch/accept-range/pytest.xml -----
+=========================== short test summary info ============================
+SKIPPED [6] tests/python/test_libxc_range_cuda.py:105: Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.
+======================== 1 passed, 6 skipped in 10.56s =========================

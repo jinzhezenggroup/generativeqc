@@ -1,0 +1,13 @@
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python -B -u /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/wb97x-accept-runtime.py accept-df /tmp/gqc-wb97x/R/build-7f27810 /tmp/gqc-wb97x/R/scratch/accept-df /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201
+PINNED_RUNTIME /tmp/gqc-wb97x/R/build-7f27810/source/python/generativeqc/__init__.py /tmp/gqc-wb97x/R/build-7f27810/build/libgenerativeqc.so.0.1.0 153fe305acf819ed7fa6ce0a0b844abd66ec7ff2c944bc6e92e3613a6e57fd8b
+PYTEST_ARGS ['-vv', '-rs', '-p', 'no:cacheprovider', '--basetemp', '/tmp/gqc-wb97x/R/scratch/accept-df/pytest', '--junitxml', '/tmp/gqc-wb97x/R/scratch/accept-df/pytest.xml', '/tmp/gqc-wb97x/R/build-7f27810/source/tests/python/test_wb97x_df_cuda_forces.py']
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.1.1, pluggy-1.6.0 -- /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
+rootdir: /tmp/gqc-wb97x/R/build-7f27810/source
+configfile: pyproject.toml
+collecting ... collected 1 item
+
+tests/python/test_wb97x_df_cuda_forces.py::test_fitted_wb97x_spherical_d_force_at_minimum_budget PASSED [100%]
+
+------ generated xml file: /tmp/gqc-wb97x/R/scratch/accept-df/pytest.xml -------
+============================== 1 passed in 4.58s ===============================

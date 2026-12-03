@@ -1,0 +1,191 @@
+{
+  "schema": "Transition1x_wb97x_build_acceptance_v1",
+  "status": "PASS",
+  "source_revision": "7f27810b9c08e23a198e4f23d63168b587846641",
+  "native_source_identity": "153fe305acf819ed7fa6ce0a0b844abd66ec7ff2c944bc6e92e3613a6e57fd8b",
+  "library_sha256": "02fd5e4b73eefa0cb0a12e94a837984bf415c7fbdd1c4ca6d0ae6fc030ade45e",
+  "raw_build_receipt_sha256": "b7ec9930abe30a0dbcc067bc575a2cec72606d0d2836dff79eab916a96fafa6f",
+  "raw_build_aot_audit": "FAILED: aot-audit failed",
+  "node": "qb-prod-gpu114",
+  "A": {
+    "status": "PASS",
+    "exit": 0,
+    "log": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/acceptance-A.log",
+    "profiles": [
+      "b3lyp_rks",
+      "wb97mv_rks"
+    ],
+    "requires_native_cubin": true,
+    "report": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/aot-legacy-acceptance.json"
+  },
+  "B": {
+    "status": "PASS",
+    "exit": 0,
+    "log": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/acceptance-B.log",
+    "profile": "libxc_262154_rks",
+    "automatic_xc_code": "0x4000a",
+    "sm": "sm_90",
+    "method": "CLI checker requires a monolithic CLI. Its registry and link checks were applied to libgenerativeqc.so using generated sources, nm and cuobjdump on a SHA-matched container-local copy.",
+    "legacy_audit_coverage_issue": "https://github.com/jinzhezenggroup/generativeqc/issues/3512"
+  },
+  "C": {
+    "status": "PASS",
+    "steps": {
+      "accept-df": {
+        "status": "PASS",
+        "exit": 0,
+        "log": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/accept-df-attempt-1.out",
+        "junit_xml": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/accept-df-pytest.xml",
+        "cases": [
+          {
+            "name": "test_fitted_wb97x_spherical_d_force_at_minimum_budget",
+            "outcome": "passed",
+            "nodeid": "tests/python/test_wb97x_df_cuda_forces.py::test_fitted_wb97x_spherical_d_force_at_minimum_budget"
+          }
+        ],
+        "archived_full_transcript": {
+          "path": "accept-df-attempt-1.out",
+          "sha256": "6a000b914dc9cc1fc9036fb2cf951593193511042ca0719101847bca0a32c47b"
+        },
+        "pytest_selection": {
+          "selectors_relative_to_source": [
+            "tests/python/test_wb97x_df_cuda_forces.py"
+          ],
+          "flags": [
+            "-vv",
+            "-rs",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            "/tmp/gqc-wb97x/R/scratch/accept-df/pytest",
+            "--junitxml",
+            "/tmp/gqc-wb97x/R/scratch/accept-df/pytest.xml"
+          ],
+          "k_expression": null,
+          "m_expression": null,
+          "pytest_deselected_ids": [],
+          "case_ids_excluded_by_path_selectors": []
+        }
+      },
+      "accept-range": {
+        "status": "PASS",
+        "exit": 0,
+        "log": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/accept-range-attempt-1.out",
+        "junit_xml": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-7f27810/build-receipts/accept-range-pytest.xml",
+        "cases": [
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[wb97x-rks-0-False]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[wb97x-rks-0-False]"
+          },
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[wb97x-uks-1-False]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[wb97x-uks-1-False]"
+          },
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97-0-False]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97-0-False]"
+          },
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:HYB_GGA_XC_LC_QTP-1-False]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:HYB_GGA_XC_LC_QTP-1-False]"
+          },
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97X_V-0-True]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-rks:HYB_GGA_XC_WB97X_V-0-True]"
+          },
+          {
+            "name": "test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:MGGA_XC_B97M_V-1-True]",
+            "outcome": "skipped",
+            "reason": "Pinned test requires SLURM_JOB_ID and CUDA_VISIBLE_DEVICES. This restricted notebook allocation has no Slurm job.",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy[libxc-uks:MGGA_XC_B97M_V-1-True]"
+          },
+          {
+            "name": "test_wb97x_rks_spherical_d_direct_force",
+            "outcome": "passed",
+            "nodeid": "tests/python/test_libxc_range_cuda.py::test_wb97x_rks_spherical_d_direct_force"
+          }
+        ],
+        "archived_full_transcript": {
+          "path": "accept-range-attempt-1.out",
+          "sha256": "ab1e3440721439a34e7956f3172878661fc3c8dd0b29b264e780bb1fee74c568"
+        },
+        "pytest_selection": {
+          "selectors_relative_to_source": [
+            "tests/python/test_libxc_range_cuda.py::test_native_range_cuda_force_matches_reconverged_energy",
+            "tests/python/test_libxc_range_cuda.py::test_wb97x_rks_spherical_d_direct_force"
+          ],
+          "flags": [
+            "-vv",
+            "-rs",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            "/tmp/gqc-wb97x/R/scratch/accept-range/pytest",
+            "--junitxml",
+            "/tmp/gqc-wb97x/R/scratch/accept-range/pytest.xml"
+          ],
+          "k_expression": null,
+          "m_expression": null,
+          "pytest_deselected_ids": [],
+          "case_ids_excluded_by_path_selectors": [
+            "tests/python/test_libxc_range_cuda.py::test_wb97x_short_selector_matches_libxc_registration[rks-unpolarized]",
+            "tests/python/test_libxc_range_cuda.py::test_wb97x_short_selector_matches_libxc_registration[uks-polarized]",
+            "tests/python/test_libxc_range_cuda.py::test_range_package_uses_the_same_point_science_as_host",
+            "tests/python/test_libxc_range_cuda.py::test_default_range_force_package_has_both_spin_bindings",
+            "tests/python/test_libxc_range_cuda.py::test_range_cuda_energy_against_libxc[WB97-HYB_GGA_XC_WB97-463-0]",
+            "tests/python/test_libxc_range_cuda.py::test_range_cuda_energy_against_libxc[LC-QTP-HYB_GGA_XC_LC_QTP-492-1]",
+            "tests/python/test_libxc_range_cuda.py::test_range_cuda_energy_against_libxc[WB97X-V-HYB_GGA_XC_WB97X_V-466-0]",
+            "tests/python/test_libxc_range_cuda.py::test_range_cuda_energy_against_libxc[B97M-V-MGGA_XC_B97M_V-254-1]"
+          ]
+        }
+      },
+      "accept-capability": {
+        "status": "PASS",
+        "exit": 0,
+        "log": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/accept-capability-attempt-1.out",
+        "capabilities": {
+          "df": [
+            "energy",
+            "forces"
+          ],
+          "direct": [
+            "energy",
+            "forces"
+          ]
+        }
+      }
+    },
+    "windows": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/windows.txt",
+    "test_source_verification": {
+      "reference": "git show 7f27810b9c08e23a198e4f23d63168b587846641:<path>",
+      "compared_with": "/tmp/gqc-wb97x/R/build-7f27810/source",
+      "sha256": {
+        "tests/python/test_wb97x_df_cuda_forces.py": "fc72408eea9832238d7e5e2b83c3d327b430264ed451424b4fda4be792b4463b",
+        "tests/python/test_libxc_range_cuda.py": "18dafc5d41bf1dba1492026b63c847fd49f8639958a1d9783629d74099b534f6"
+      },
+      "matches": true
+    },
+    "pytest_opt_in_environment": {
+      "GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA": "1",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
+    },
+    "notebook_collection_plugin": {
+      "name": "NotebookSlurmGate",
+      "marker_added": "pytest.mark.skip",
+      "condition": "SLURM_JOB_ID and CUDA_VISIBLE_DEVICES are not both present",
+      "affected_originalname": "test_native_range_cuda_force_matches_reconverged_energy",
+      "test_files_modified": false
+    }
+  },
+  "derived_receipt": "build-accepted.json"
+}
