@@ -14,6 +14,7 @@
    "set": "tuning",
    "index": 946,
    "natoms": 8,
+   "formula": "C2H3N3",
    "geometry_sha256": "acbb0f74de106a680c010395e62cbc386303dd04491b1ef3d92ddfb4002fb94c"
   },
   {
@@ -21,6 +22,7 @@
    "set": "speed",
    "index": 36160,
    "natoms": 12,
+   "formula": "C4H8",
    "geometry_sha256": "89187685b17bc223e99136a7b86a0f157ee3a4f1b7c709ff2aabd3b57824d27d"
   },
   {
@@ -28,6 +30,7 @@
    "set": "speed",
    "index": 13661,
    "natoms": 9,
+   "formula": "C3H4N2",
    "geometry_sha256": "19feca2ce0dc23c120faff73939ba648af6181bafda0724e1ea3d8150dbd9f1e"
   },
   {
@@ -35,6 +38,7 @@
    "set": "speed",
    "index": 15585,
    "natoms": 9,
+   "formula": "C4H4O",
    "geometry_sha256": "fb87fd2e97144efec42a632b07dbd41948f37a557b85571fc37132bca51b859f"
   },
   {
@@ -42,6 +46,7 @@
    "set": "speed",
    "index": 12819,
    "natoms": 10,
+   "formula": "C3H5NO",
    "geometry_sha256": "7ee02ce1d8aa70e3c5c7dfd04a8d46706b9efdb6d8927d98e2b608b9e90d3870"
   },
   {
@@ -49,6 +54,7 @@
    "set": "speed",
    "index": 17773,
    "natoms": 11,
+   "formula": "C4H6O",
    "geometry_sha256": "fd689a56d31c0fc792009d191c2e494ba599e2ec41412d7f87eedc5f3fbd2846"
   },
   {
@@ -56,6 +62,7 @@
    "set": "speed",
    "index": 13400,
    "natoms": 12,
+   "formula": "C3H7NO",
    "geometry_sha256": "410a43606eade68109b8750001fa0101d8149613aefdbe8b9bc68e7595b2b725"
   },
   {
@@ -63,6 +70,7 @@
    "set": "speed",
    "index": 36298,
    "natoms": 13,
+   "formula": "C4H8O",
    "geometry_sha256": "27d3d9361acbcdaed4d96d06e06673ba2c4df06166eb5400fc18cb2a6b4c3187"
   },
   {
@@ -70,6 +78,7 @@
    "set": "speed",
    "index": 24151,
    "natoms": 15,
+   "formula": "C4H10O",
    "geometry_sha256": "0a944407a7a96e3c951018aa119bccd95be1ffe7733b727912342e2edcb9deeb"
   },
   {
@@ -77,6 +86,7 @@
    "set": "speed",
    "index": 6836,
    "natoms": 10,
+   "formula": "C2H4N2O2",
    "geometry_sha256": "e644f7780dc8dd10421f9b00ecd981d6191051b5576fbb1997f6121f930cb5b7"
   },
   {
@@ -84,6 +94,7 @@
    "set": "speed",
    "index": 14529,
    "natoms": 10,
+   "formula": "C3H4N2O",
    "geometry_sha256": "f99da7901e454103fece8c3930d1a2f5878e656d7d727745cad97ddeb79cf66c"
   },
   {
@@ -91,6 +102,7 @@
    "set": "speed",
    "index": 37370,
    "natoms": 11,
+   "formula": "C3H5NO2",
    "geometry_sha256": "f2079a296220b655b56b9df2fd5a11d72b67c76523c2bef423337034ad2b64eb"
   },
   {
@@ -98,6 +110,7 @@
    "set": "speed",
    "index": 29472,
    "natoms": 11,
+   "formula": "C4H5NO",
    "geometry_sha256": "03c642f9a125b98ec1754f981687eab09bcba9b4df84e3d820e6566de0a1dc8d"
   },
   {
@@ -105,6 +118,7 @@
    "set": "speed",
    "index": 47464,
    "natoms": 12,
+   "formula": "C3H6N2O",
    "geometry_sha256": "0771004b45ca7d0d3056adbb3652d7830b49aecbbbc2af080c7244bb864989f0"
   },
   {
@@ -112,6 +126,7 @@
    "set": "speed",
    "index": 10055,
    "natoms": 12,
+   "formula": "C4H6N2",
    "geometry_sha256": "a82cd81bcfd41a0eea161a5432de7c597dfdb9f5429f8bb459dab250b1d6c0c6"
   },
   {
@@ -119,6 +134,7 @@
    "set": "speed",
    "index": 6482,
    "natoms": 12,
+   "formula": "C4H6O2",
    "geometry_sha256": "951e98b4b57b6043c809b0fa7147564a6bc9e3eb4d15ce0489cd5723e2b44736"
   }
  ]

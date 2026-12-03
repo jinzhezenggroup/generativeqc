@@ -143,7 +143,8 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
 
 ## Data for tables
 
-`analysis.json` holds every value above. It is the output of `analyze_formal.py` on the raw task directory.
+`analysis.json` holds every value above. `analyze_formal.py` reproduces it byte for byte from this directory, and
+also from the raw task directory.
 - Per molecule (`molecules.<id>`):
   - `natoms`, `nao`, `formula`, `work`;
   - warm `times.<arm>.{median,min,max,n}` for the arms `gqc`, `g4p193` and `g4p190`;
@@ -161,16 +162,16 @@ run. Every statistic the protocol fixed is unchanged.
 
 ```bash
 D=benchmarks/results/horm-hessian-formal-20261202
-python $D/analyze_formal.py $D   # times, ratios, cold, process, work counts; no accuracy
+python $D/analyze_formal.py $D --json analysis.json   # from this directory, accuracy included
 python $D/analyze_formal.py <raw task dir> --inputs <raw task dir>/inputs/speed-ts1x.npz,<raw task dir>/inputs/tuning-ts1x.npz \
   --json analysis.json
 ```
 
-The 153 raw Hessians (float64, 1.36 MB) are not in Git, because of the repository's evidence budget.
-- `hessians.json.xz` lists each array's SHA-256, dtype and shape.
-- They are kept in the qz run directory named there and will be deposited with the paper's data archive. Until then
-  they are available from the authors on request.
-- Recomputing the accuracy block needs them.
+All 153 raw Hessians are in `hessians/`, unsymmetrized, as the Job wrote them.
+- There is one file per molecule, 16 in all and 415,672 bytes. Each is an XZ-compressed float64 NPY of shape
+  (k, 3N, 3N).
+- `hessians.json.xz` maps every row to its original file and that file's SHA-256.
+- `pack_hessians.py` wrote both and checked each row against the original array bytes.
 
 ## Files
 
@@ -180,9 +181,11 @@ The 153 raw Hessians (float64, 1.36 MB) are not in Git, because of the repositor
 | `run_task.py`, `gqc_hessian.py`, `g4p_hessian.py`, `stage_remote.py` | Job driver, per-engine drivers, staging; byte-identical to the hashes in `source.json` and the receipt |
 | `prepare.sh` | fetch, archive, stage and submit; local checkout paths replaced by `REPO`/`HERE` |
 | `analyze_formal.py` | the protocol's analysis plus the descriptive fields |
+| `pack_hessians.py` | packs the raw Hessians into `hessians/` |
 | `analysis.json` | its output |
 | `records.json.xz` | every record line of the nine processes; re-serializing reproduces each original `records.jsonl` (sizes and SHA-256 inside) |
 | `task-receipt.json.xz` | Job receipt: stages, build argv, CMake cache, gate, hardware |
 | `source.json`, `staged.json` | source archive, script and input hashes; native source identity |
-| `samples.json` | HORM source, sample ids and geometry hashes (no coordinates) |
-| `hessians.json.xz` | hashes of the raw Hessians kept outside Git |
+| `samples.json` | HORM source, sample ids, formulas and geometry hashes (no coordinates) |
+| `hessians/` | the 153 raw Hessians, one XZ-compressed NPY per molecule |
+| `hessians.json.xz` | row index of `hessians/` with each original file's SHA-256 |
