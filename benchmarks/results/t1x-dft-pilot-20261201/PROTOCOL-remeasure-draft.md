@@ -125,3 +125,12 @@ The first formal run on `9d0b83c` is retained with its original inputs,
 freeze and outputs and will be reported alongside the re-measurement. Both
 builds will be identified in the report, with both levels and both J/K
 treatments shown for each.
+
+## Rule for the pre-submission re-measurement (added 2026-12-03)
+
+The re-measurement on `bb066df` overlapped other work on the platform:
+- the #3503 diagnostics and fix validation;
+- the ωB97X build, smoke and tune runs;
+- a HORM probe Job from another session.
+
+The GPU4PySCF round-to-round control showed in-window contrasts of 1.5–5% at level 3. When the measure block is run again before submission, one rule is fixed in advance: **while the timed Jobs run, no session of this project runs other builds or GPU jobs on the platform, and none does bulk shared-disk I/O.** Every session records its qz activity during that period, and the README lists it as known other activity.
