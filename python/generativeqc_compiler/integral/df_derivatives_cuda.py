@@ -226,6 +226,9 @@ def emit_df_derivatives_cuda(
     auxiliary_h: bool = False,
     scalar_type: str = "double",
     maximum_orbital: int = 3,
+    fitted_geminal: bool = False,
+    cabs_h: bool = False,
+    cabs_i: bool = False,
 ) -> str:
     """Share base axis moments and Boys values across all independent centers.
 
@@ -241,9 +244,20 @@ def emit_df_derivatives_cuda(
     Selecting ``maximum_orbital=4`` with the h variant owns fifteen slots/F14,
     including either raised orbital center without admitting public orbital h.
 
+    The separate molecular CABS h selection admits two combined-basis h slots
+    and a fitting shell through h (F16 for the highest single raise). The
+    opt-in i/i/i molecular domain uses F19. Both keep the same Gaussian
+    recurrence and physical center recovery; conventional DF source inventories
+    keep their original orbital domains.
+
     Positive omega selects the same radial kernel in the metric and the
     three-center response. Zero preserves Coulomb. Long-range production uses
     only the FP64 policy; other emitted candidates need separate qualification.
+
+    Fitted Slater operators (``fitted_geminal=True``) replace the ordinary Boys
+    vector with the analytic moments of the selected geminal in FP64. The shell
+    bounds, value/derivative polynomials and physical translation relation
+    remain shared.
 
     The optional float candidate narrows polynomial inputs, DAG temporaries,
     moment products and derivative sums, not just the output storage. Gaussian
@@ -252,9 +266,27 @@ def emit_df_derivatives_cuda(
     This compiler candidate alone does not admit a production force path; its
     consumer must own qualification and pre-scatter strict recovery.
     """
+    if fitted_geminal and scalar_type != "double":
+        raise ValueError("fitted-geminal nuclear response requires FP64")
     if scalar_type not in ("double", "float"):
         raise ValueError("scalar type must be double or float")
-    if maximum_orbital not in (3, 4) or (maximum_orbital == 4 and not auxiliary_h):
+    if cabs_i:
+        if (
+            maximum_orbital != 6
+            or auxiliary_h
+            or auxiliary_g
+            or cabs_h
+            or scalar_type != "double"
+        ):
+            raise ValueError(
+                "CABS i sources require FP64 and the explicit i/i/i response domain"
+            )
+    elif cabs_h:
+        if maximum_orbital != 5 or not auxiliary_h or scalar_type != "double":
+            raise ValueError(
+                "CABS h sources require FP64 and the h/h/h response domain"
+            )
+    elif maximum_orbital not in (3, 4) or (maximum_orbital == 4 and not auxiliary_h):
         raise ValueError("orbital g requires the auxiliary-through-h response domain")
     prefix = r"""// Generated DF metric/three-center first derivatives.
 #ifndef GENERATIVEQC_GENERATED_DF_DERIVATIVES_CUH
@@ -275,8 +307,10 @@ __device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
 """
     if auxiliary_g and auxiliary_h:
         raise ValueError("select one auxiliary derivative domain")
-    auxiliary_maximum = 5 if auxiliary_h else 4 if auxiliary_g else 3
-    lines = [prefix.replace("__DF_BOYS__", emit_df_boys_cuda())]
+    auxiliary_maximum = 6 if cabs_i else 5 if auxiliary_h else 4 if auxiliary_g else 3
+    lines = [
+        prefix.replace("__DF_BOYS__", "" if fitted_geminal else emit_df_boys_cuda())
+    ]
     for a, b, c in product(
         range(auxiliary_maximum + 2),
         range(maximum_orbital + 2),
@@ -284,12 +318,15 @@ __device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
     ):
         if a == b == maximum_orbital + 1 or (a > maximum_orbital + 1 and b != 0):
             continue
+        if cabs_i and a < b:
+            continue
         graph, roots = axis_polynomial(
             a,
             b,
             c,
             auxiliary_g_derivative=auxiliary_g,
             auxiliary_h_derivative=auxiliary_h,
+            auxiliary_i_derivative=cabs_i,
             maximum_orbital=maximum_orbital,
         )
         emitter = CudaEmitter(graph, {}, scalar_type=scalar_type)
@@ -319,8 +356,7 @@ __device__ __noinline__ Response evaluate(bool metric,double alpha,Vec3 A,Angula
   const double invalid=NAN;
   if (order(a)>3 || order(b)>3 || order(c)>3 || !(alpha>0) || !(gamma>0) ||
       (!metric && !(beta>0))) return {invalid,{invalid,invalid,invalid},{invalid,invalid,invalid},{invalid,invalid,invalid}};
-  Geometry geometry;
-  prepare_geometry(alpha,A,beta,B,gamma,C,order(a)+order(b)+order(c),geometry,nullptr,omega);
+__DF_EVALUATE_GEOMETRY__
   const auto& pa=geometry.pa;const auto& pb=geometry.pb;const auto& dx=geometry.dx;
   __DF_MOMENT_INPUTS__
   const __DF_ARITHMETIC__ sx=geometry.sx,sy=geometry.sy,ip=geometry.ip,iq=geometry.iq;
@@ -368,6 +404,41 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
 #endif
 """,
     ]
+    # The optional fitted Slater source has its own radial moments and namespace.
+    # Both operators share the exact same Gaussian angular polynomials and
+    # center-derivative rules.
+    default_preparation = (
+        "  Geometry geometry;\n"
+        "  prepare_geometry(alpha,A,beta,B,gamma,C,order(a)+order(b)+order(c),geometry,nullptr,omega);"
+    )
+    radial_header = ""
+    radial_parameters = "double omega=0.0"
+    radial_arguments = "omega"
+    if fitted_geminal:
+        radial_header = '#include "integrals/f12_geminal.hpp"\n'
+        parameters = "integrals::GeminalProduct op,const integrals::FittedSlater& fit"
+        radial_parameters, radial_arguments = parameters, "op,fit"
+        # Reserve one radial moment for the single internal center raise.
+        max_order = auxiliary_maximum + 2 * maximum_orbital + 1
+        geometry_source = (
+            emit_df_geometry_cuda(
+                moments=(
+                    f"if (!integrals::fitted_geminal_moments<{max_order}>"
+                    "(total+1,rho*distance,rho,op,fit,fit,g.f)) return false;"
+                )
+            )
+            .replace("void prepare_geometry(", "bool prepare_geometry(")
+            .replace("BoysWork* work=nullptr", parameters)
+            .removesuffix("}")
+            + "  return true;\n}"
+        )
+        default_preparation = (
+            "  Geometry geometry;\n"
+            "  if (!prepare_geometry(alpha,A,beta,B,gamma,C,order(a)+order(b)+order(c),geometry,op,fit))\n"
+            "    return {invalid,{invalid,invalid,invalid},{invalid,invalid,invalid},{invalid,invalid,invalid}};"
+        )
+    else:
+        geometry_source = emit_df_geometry_cuda(range_separated=True)
     # Raw and weighted consumers compile this same definition in separate TUs.
     # Device functions need internal linkage, including their NVCC host stubs.
     source = (
@@ -390,9 +461,11 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
             "__DF_ALPHA__", "primitive_alpha" if scalar_type == "float" else "alpha"
         )
         .replace("__DF_BETA__", "primitive_beta" if scalar_type == "float" else "beta")
-        .replace(
-            "__DF_GEOMETRY_PREPARATION__", emit_df_geometry_cuda(range_separated=True)
-        )
+        .replace("#include <cmath>\n", "#include <cmath>\n" + radial_header, 1)
+        .replace("double omega=0.0", radial_parameters)
+        .replace("gamma,C,c,omega);", "gamma,C,c," + radial_arguments + ");")
+        .replace("__DF_EVALUATE_GEOMETRY__", default_preparation)
+        .replace("__DF_GEOMETRY_PREPARATION__", geometry_source)
         .replace("__device__", "static __device__")
     )
     if auxiliary_g:
@@ -413,27 +486,49 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
                 "order(a)>(metric?4U:3U) || order(b)>3 || order(c)>4",
             )
         )
-    if auxiliary_h:
-        slots = 2 * maximum_orbital + 7
+    if auxiliary_h or cabs_i:
+        slots = 2 * maximum_orbital + auxiliary_maximum + 2
+        extent = auxiliary_maximum + 1
+        shell = "i" if cabs_i else "h"
         source = (
             source.replace(
                 "GENERATIVEQC_GENERATED_DF_DERIVATIVES",
-                "GENERATIVEQC_GENERATED_DF_AUXILIARY_H_DERIVATIVES",
+                f"GENERATIVEQC_GENERATED_DF_AUXILIARY_{shell.upper()}_DERIVATIVES",
             )
-            .replace("generated_df_derivatives", "generated_df_auxiliary_h_derivatives")
-            .replace("a*20U+b*4U+c", f"a*{(maximum_orbital + 2) * 6}U+b*6U+c")
+            .replace(
+                "generated_df_derivatives",
+                f"generated_df_auxiliary_{shell}_derivatives",
+            )
+            .replace(
+                "a*20U+b*4U+c", f"a*{(maximum_orbital + 2) * extent}U+b*{extent}U+c"
+            )
             .replace("f[11]", f"f[{slots}]")
             .replace("base[3][11]", f"base[3][{slots}]")
             .replace("raised[11],lowered[11]", f"raised[{slots}],lowered[{slots}]")
             .replace(
                 "order(a)>3 || order(b)>3 || order(c)>3",
-                f"order(a)>(metric?5U:{maximum_orbital}U) || order(b)>{maximum_orbital} || order(c)>5",
+                f"order(a)>(metric?{auxiliary_maximum}U:{maximum_orbital}U) || "
+                f"order(b)>{maximum_orbital} || order(c)>{auxiliary_maximum}",
             )
+        )
+    if cabs_i:
+        # The two orbital/CABS factors share one electronic coordinate. Reusing
+        # the same polynomial for swapped powers and means bounds generated
+        # source size, including both possible first-derivative raises.
+        selector = f"  switch(a*{(maximum_orbital + 2) * extent}U+b*{extent}U+c) {{"
+        source = source.replace(
+            selector,
+            "  if(a<b) { const auto l=a; a=b; b=l; "
+            "const auto center=pa; pa=pb; pb=center; }\n" + selector,
         )
     if scalar_type == "float":
         source = source.replace(
             "GENERATIVEQC_GENERATED_DF_", "GENERATIVEQC_GENERATED_DF_FP32_"
         ).replace("generated_df_", "generated_df_fp32_")
+    if fitted_geminal:
+        source = source.replace(
+            "GENERATIVEQC_GENERATED_DF_", "GENERATIVEQC_GENERATED_F12_DF_"
+        ).replace("generated_df_", "generated_f12_df_")
     return source
 
 
@@ -443,6 +538,9 @@ def emit_df_derivatives_cpu(
     auxiliary_h: bool = False,
     scalar_type: str = "double",
     maximum_orbital: int = 3,
+    fitted_geminal: bool = False,
+    cabs_h: bool = False,
+    cabs_i: bool = False,
 ) -> str:
     """Lower the same generated DF derivative algebra to ordinary host C++.
 
@@ -456,7 +554,15 @@ def emit_df_derivatives_cpu(
         auxiliary_h=auxiliary_h,
         scalar_type=scalar_type,
         maximum_orbital=maximum_orbital,
+        fitted_geminal=fitted_geminal,
+        cabs_h=cabs_h,
+        cabs_i=cabs_i,
     )
+    if cabs_i:
+        source = source.replace(
+            "GENERATIVEQC_GENERATED_DF_AUXILIARY_I_DERIVATIVES_CUH",
+            "GENERATIVEQC_GENERATED_DF_AUXILIARY_I_DERIVATIVES_CPU_HPP",
+        )
     if auxiliary_h:
         source = source.replace(
             "GENERATIVEQC_GENERATED_DF_AUXILIARY_H_DERIVATIVES_CUH",
@@ -484,4 +590,6 @@ def emit_df_derivatives_cpu(
     source = source.replace("static __device__", "inline")
     source = source.replace("__forceinline__", "inline")
     source = source.replace("__noinline__", "")
+    if fitted_geminal:
+        source = source.replace("_DERIVATIVES_CUH", "_DERIVATIVES_CPU_HPP")
     return source
