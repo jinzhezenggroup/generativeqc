@@ -12,14 +12,10 @@ from itertools import product
 import numpy as np
 import pytest
 from generativeqc_compiler.integral.one_electron_cuda import (
-    _emit_component_index,
-    _emit_pair_geometry,
-    _emit_support_cuda,
     emit_one_electron_values_cuda,
 )
 from generativeqc_compiler.integral.one_electron_derivatives_cuda import (
-    _emit_axis_permutations,
-    _emit_gradient_shell_helper,
+    emit_one_electron_derivatives_cuda,
 )
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 
@@ -38,22 +34,9 @@ def emitted_g_gradient_x(
     composition and device qualification have separate gates.
     """
     directory = tmp_path_factory.mktemp("one-electron-g-gradient")
-    source = "\n".join(
-        [
-            _emit_support_cuda(9),
-            "struct GradientAxis { double first, second; };",
-            _emit_pair_geometry(),
-            _emit_component_index(4),
-            _emit_axis_permutations(4),
-            *(
-                _emit_gradient_shell_helper(attraction, angular)
-                for angular in _GRADIENT_PAIRS
-                for attraction in (False, True)
-            ),
-            "}",
-            "#endif",
-        ]
-    ).replace("#include <cuda_runtime.h>", "")
+    source = emit_one_electron_derivatives_cuda(4).replace(
+        "#include <cuda_runtime.h>", ""
+    )
     source = (
         source.replace("__device__", "")
         .replace("__forceinline__", "inline")
@@ -62,7 +45,7 @@ def emitted_g_gradient_x(
     source += r"""
 extern "C" void evaluate_gradient_x(const double* inputs, double* outputs,
                                     unsigned count) {
-  namespace one = generativeqc::scf::generated_one_electron;
+  namespace one = generativeqc::scf::generated_one_electron_derivatives;
   for (unsigned index = 0; index < count; ++index) {
     const double* row = inputs + 24 * index;
     const auto pair = one::make_pair(row[0], row[1], row[2], row[3], row[4],

@@ -288,3 +288,70 @@ def test_emitted_derivatives_normalized_raw_and_spherical_blocks(
             rtol=6e-12,
             err_msg=fixture.inputs["name"],
         )
+
+
+def test_emitted_cuda_attraction_gradient_large_common_origin_and_linkage(
+    tmp_path: typing.Any,
+    required_native_cxx: typing.Any,
+) -> None:
+    """Verify multi-TU internal linkage and large-origin Boys precision in attraction_gradient."""
+    from generativeqc_compiler.integral.one_electron_derivatives_cuda import (
+        emit_one_electron_derivatives_cuda,
+    )
+
+    header = emit_one_electron_derivatives_cuda(maximum_angular_momentum=1).replace(
+        "#include <cuda_runtime.h>", ""
+    )
+    assert "static __device__ constexpr unsigned kComponentPowers" in header
+    assert "static __device__ __forceinline__ void eval_v_grad_x_pair(" in header
+
+    host_header = (
+        "#define __device__\n#define __forceinline__ inline\n#define __noinline__\n"
+        + header
+    )
+    (tmp_path / "one_electron_derivs.hpp").write_text(host_header)
+    tu1 = tmp_path / "tu1.cpp"
+    tu2 = tmp_path / "tu2.cpp"
+    tu1.write_text(
+        '#include "one_electron_derivs.hpp"\n'
+        "namespace one = generativeqc::scf::generated_one_electron_derivatives;\n"
+        'extern "C" void eval_v_grad_tu1(\n'
+        "    double a, double b, double ax, double bx, double cx, double* out) {\n"
+        "  const auto pair = one::make_pair(a, b, ax, 0.0, 0.0, bx, 0.0, 0.0);\n"
+        "  const auto grad = one::attraction_gradient(pair, 0U, 0U, cx, 0.0, 0.0);\n"
+        "  for (int k = 0; k < 3; ++k) {\n"
+        "    out[k] = grad.first[k];\n"
+        "    out[3 + k] = grad.second[k];\n"
+        "  }\n"
+        "}\n"
+    )
+    tu2.write_text(
+        '#include "one_electron_derivs.hpp"\n'
+        "namespace one = generativeqc::scf::generated_one_electron_derivatives;\n"
+        'extern "C" double eval_st_grad_tu2(double a, double b, double ax, double bx) {\n'
+        "  const auto pair = one::make_pair(a, b, ax, 0.0, 0.0, bx, 0.0, 0.0);\n"
+        "  return one::overlap_kinetic_gradient(pair, 0U, 0U).first[0];\n"
+        "}\n"
+    )
+    libpath = tmp_path / "two_tu_derivs.so"
+    required_native_cxx.build_shared(
+        [tu1, tu2],
+        libpath,
+        compile_args=["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"],
+        compile_timeout=120,
+    )
+    lib = ctypes.CDLL(str(libpath))
+    ptr = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
+    lib.eval_v_grad_tu1.argtypes = [ctypes.c_double] * 5 + [ptr]
+    lib.eval_v_grad_tu1.restype = None
+    lib.eval_st_grad_tu2.argtypes = [ctypes.c_double] * 4
+    lib.eval_st_grad_tu2.restype = ctypes.c_double
+
+    origin_grad = np.zeros(6)
+    shifted_grad = np.zeros(6)
+    shift = float(2**52)
+    lib.eval_v_grad_tu1(0.5, 0.5, 0.0, 1.0, 0.0, origin_grad)
+    lib.eval_v_grad_tu1(0.5, 0.5, shift, shift + 1.0, shift, shifted_grad)
+    assert abs(origin_grad[0]) > 1e-2
+    np.testing.assert_allclose(shifted_grad, origin_grad, atol=1e-14, rtol=1e-13)
+    assert np.isfinite(lib.eval_st_grad_tu2(0.5, 0.5, shift, shift + 1.0))
