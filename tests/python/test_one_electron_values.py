@@ -29,6 +29,37 @@ def test_generated_value_header_helpers_have_internal_linkage() -> None:
     assert "\n__device__ __noinline__ double attraction_" not in source
 
 
+def test_tetrahedral_coulomb_schedule_and_compact_cuda_emission() -> None:
+    """Verify tetrahedral in-place Coulomb pass diagnostics and compact CUDA size."""
+    from generativeqc_compiler.integral.one_electron_cuda_recurrence import (
+        build_one_electron_derivatives_cuda_module,
+        build_one_electron_values_cuda_module,
+    )
+    from generativeqc_compiler.integral.one_electron_derivatives_cuda import (
+        emit_one_electron_derivatives_cuda,
+    )
+    from generativeqc_compiler.integral.recurrence_ir import (
+        CoulombRecurrence3D,
+        prove_inplace_reverse_schedule,
+    )
+
+    val_mod = build_one_electron_values_cuda_module(4)
+    der_mod = build_one_electron_derivatives_cuda_module(4)
+    assert val_mod.pass_diagnostics["coulomb_schedule"]["storage"] == "tetrahedral"
+    assert val_mod.pass_diagnostics["coulomb_schedule"]["table_slots"] == 165
+    assert der_mod.pass_diagnostics["coulomb_schedule"]["storage"] == "tetrahedral"
+    assert der_mod.pass_diagnostics["coulomb_schedule"]["table_slots"] == 220
+
+    assert len(emit_one_electron_values_cuda(4).encode()) < 100 * 1024
+    assert len(emit_one_electron_derivatives_cuda(4).encode()) < 100 * 1024
+
+    with pytest.raises(ValueError, match="storage"):
+        prove_inplace_reverse_schedule(
+            CoulombRecurrence3D(max_boys_order=4, table_size=5),
+            storage="unsupported",
+        )
+
+
 @cache
 def kernel(
     family: typing.Any,

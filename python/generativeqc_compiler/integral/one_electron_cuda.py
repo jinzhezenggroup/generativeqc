@@ -10,15 +10,18 @@ then reuse exact ancestors without evaluating inactive components.
 import re
 import typing
 from functools import cache
-from itertools import permutations, product
+from itertools import product
 
 from .cuda import CudaEmitter
-from .expr import Expr, Graph, Node
+from .expr import Graph, Node
 from .ir_serialization import integral_to_payload
+from .one_electron_cuda_recurrence import build_one_electron_values_cuda_module
 from .one_electron_values import (
     build_one_electron_component_kernel,
     build_one_electron_value_ir,
 )
+from .recurrence_cpp import emit_recurrence_module_cpp
+from .recurrence_ir import tetrahedral_count
 from .shell_spec import cartesian_components
 
 _MAXIMUM_GENERATED_ANGULAR_MOMENTUM = 4
@@ -148,308 +151,61 @@ def _emit_pair_geometry() -> typing.Any:
     return "\n".join(lines + emitter.lines + ["  return pair;", "}"])
 
 
-@cache
-def _canonical_value_component_map(
-    angular: tuple[int, int],
-) -> tuple[tuple[int, int, bool], ...]:
-    """Reach one scalar representative with simultaneous Cartesian permutations.
-
-    Scalars permit all six axis permutations, unlike a fixed-axis derivative.
-    Equal shells additionally permit A/B exchange. Prefer the identity and no
-    exchange on ties so representative entries require no coordinate changes.
-    """
-    components = tuple(cartesian_components(value) for value in angular)
-    mapping = []
-    for first, second in product(*components):
-        alternatives = []
-        for exchanged in (False, True) if angular[0] == angular[1] else (False,):
-            pair = (second, first) if exchanged else (first, second)
-            for permutation, axes in enumerate(permutations("xyz")):
-                transformed = tuple(
-                    "".join(
-                        axis * component.count(source)
-                        for axis, source in zip("xyz", axes, strict=True)
-                    )
-                    for component in pair
-                )
-                index = components[0].index(transformed[0]) * len(components[1])
-                index += components[1].index(transformed[1])
-                alternatives.append((index, permutation, exchanged))
-        canonical = min(alternatives, key=lambda entry: (entry[0], entry[2], entry[1]))
-        mapping.append(canonical)
-    return tuple(mapping)
-
-
-def _emit_value_symmetries() -> str:
-    """Emit shared g maps and sm120-only f maps, preserving rounded geometry.
-
-    Radial quantities are already rounded by ``make_pair``. Copy them unchanged
-    and permute or exchange only the coordinate/exponent ownership, just as the
-    gradient emitter's axis covariance does. This is a mathematical symmetry,
-    not a promise of bitwise floating-point equivalence.
-    """
-    _, fields = _pair_geometry_inventory()
-    axis_fields = sorted(
-        {field[:-2] for field in fields if field.endswith(("_x", "_y", "_z"))}
-    )
-    lines = [
-        "struct CanonicalValueComponent { unsigned index, permutation; bool exchanged; };",
-        "__device__ __forceinline__ PairGeometry permute_value_pair(const PairGeometry& pair, unsigned permutation) {",
-        "  PairGeometry result = pair;",
-        "  switch (permutation) {",
-    ]
-    for permutation, axes in enumerate(permutations("xyz")):
-        if not permutation:
-            continue
-        lines.append(f"    case {permutation}U:")
-        for field in axis_fields:
-            for axis, source in zip("xyz", axes, strict=True):
-                if axis != source:
-                    lines.append(
-                        f"      result.{field}_{axis} = pair.{field}_{source};"
-                    )
-        lines.append("      break;")
-    lines += ["  }", "  return result;", "}"]
-    lines += [
-        "__device__ __forceinline__ PairGeometry exchange_value_pair(const PairGeometry& pair) {",
-        "  PairGeometry result = pair;",
-        "  result.alpha = pair.beta; result.beta = pair.alpha;",
-    ]
-    for first, second in (("a", "b"), ("pa", "pb")):
-        for axis in "xyz":
-            lines += [
-                f"  result.{first}_{axis} = pair.{second}_{axis};",
-                f"  result.{second}_{axis} = pair.{first}_{axis};",
-            ]
-    lines += ["  return result;", "}"]
-    lines += [
-        "struct ValueCenter { double x, y, z; };",
-        "__device__ __forceinline__ ValueCenter permute_value_center(double c_x, double c_y, double c_z, unsigned permutation) {",
-        "  switch (permutation) {",
-    ]
-    for permutation, axes in enumerate(permutations("xyz")):
-        if permutation:
-            values = ", ".join("c_" + axis for axis in axes)
-            lines.append(f"    case {permutation}U: return {{{values}}};")
-    lines += ["  }", "  return {c_x, c_y, c_z};", "}"]
-    for angular in product(range(5), repeat=2):
-        if max(angular) < 3 or angular[0] > angular[1]:
-            continue
-        sm120_only = max(angular) == 3
-        if sm120_only:
-            lines.append("#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200")
-        lines += [
-            f"__device__ __forceinline__ CanonicalValueComponent canonical_value_{angular[0]}{angular[1]}(unsigned component) {{",
-            "  switch (component) {",
-        ]
-        for index, (canonical, permutation, exchanged) in enumerate(
-            _canonical_value_component_map(angular)
-        ):
-            if index != canonical:
-                lines.append(
-                    f"    case {index}U: return {{{canonical}U, {permutation}U, {str(exchanged).lower()}}};"
-                )
-        lines += ["  }", "  return {component, 0U, false};", "}"]
-        if sm120_only:
-            lines.append("#endif")
-    return "\n".join(lines)
-
-
-def _emit_shared_shell_helper(attraction: bool, angular: tuple[int, int]) -> str:
-    """Lower scalar f/g orbits without speculative work between representatives.
-
-    Joint coordinate/power permutations select one canonical representative;
-    reversing unequal shells additionally transposes the component pair. Keep
-    representatives in a separate noinline body rather than recursive dispatch.
-    Existing Graph value numbering hoists only ancestors needed by every
-    representative. Invalid indices refuse before any transform or arithmetic,
-    and standalone <=f artifacts keep their established scalar lowering.
-    """
-    name = "attraction" if attraction else "overlap_kinetic"
-    result_type, invalid = ("double", "NAN") if attraction else ("ST", "ST{NAN, NAN}")
-    arguments = "const PairGeometry& pair, unsigned component"
-    if attraction:
-        arguments += ", double c_x, double c_y, double c_z"
-    count_first, count_second = (len(cartesian_components(value)) for value in angular)
-    if angular[0] > angular[1]:
-        external = ", c_x, c_y, c_z" if attraction else ""
-        return "\n".join(
-            [
-                f"static __device__ __forceinline__ {result_type} {name}_{angular[0]}{angular[1]}({arguments}) {{",
-                f"  if (component >= {count_first * count_second}U) return {invalid};",
-                f"  const unsigned transposed = (component % {count_second}U) * {count_first}U + component / {count_second}U;",
-                f"  return {name}_{angular[1]}{angular[0]}(exchange_value_pair(pair), transposed{external});",
-                "}",
-            ]
-        )
-    mapping = _canonical_value_component_map(angular)
-    target = Graph()
-    roots_by_case = {}
-    boys_count = sum(angular) + 1
-    for index, components in enumerate(
-        product(*(cartesian_components(value) for value in angular))
-    ):
-        if mapping[index][0] != index:
-            continue
-        # Keep each scientific DAG's original operand ordering. Global source
-        # IDs can reorder n-ary sums/products even before scalar emission.
-        graph = Graph()
-        if attraction:
-            kernel = build_one_electron_component_kernel(
-                build_one_electron_value_ir("nuclear_attraction", angular),
-                components,
-                graph=graph,
-            )
-            _, roots = _geometry_boundary(
-                kernel, (kernel.boys_argument, kernel.value), target=target
-            )
-        else:
-            overlap = build_one_electron_component_kernel(
-                build_one_electron_value_ir("overlap", angular), components, graph=graph
-            )
-            kernel = build_one_electron_component_kernel(
-                build_one_electron_value_ir("kinetic", angular), components, graph=graph
-            )
-            _, roots = _geometry_boundary(
-                kernel, (overlap.value, kernel.value), target=target
-            )
-        roots_by_case[index] = roots
-    lines = [
-        f"static __device__ __noinline__ {result_type} {name}_{angular[0]}{angular[1]}_canonical({arguments}) {{",
-        f"  if (component >= {count_first * count_second}U) return {invalid};",
-    ]
-    common = set.intersection(
-        *(set(target.topological_order(roots)) for roots in roots_by_case.values())
-    )
-    shared = CudaEmitter(target, {})
-    if attraction:
-        # This order/argument is identical for all Cartesian components. Boys
-        # inputs must be initialized before any hoisted node that reads them.
-        argument = roots_by_case[0][0]
-        shared.emit((argument,))
-        lines.extend(shared.lines)
-        shared.lines.clear()
-        lines += [
-            f"  double boys[{boys_count}];",
-            f"  boys_values<{boys_count - 1}>({shared.reference(argument)}, boys);",
-        ]
-    shared.emit(tuple(Expr(target, identifier) for identifier in sorted(common)))
-    lines.extend(shared.lines)
-
-    lines.append("  switch (component) {")
-    for index, roots in roots_by_case.items():
-        emitter = shared.fork()
-        emitter.emit(roots)
-        result = (
-            emitter.reference(roots[1])
-            if attraction
-            else "{" + ", ".join(emitter.reference(root) for root in roots) + "}"
-        )
-        lines.append(f"    case {index}U: {{")
-        lines.extend(emitter.lines)
-        lines.extend([f"      return {result};", "    }"])
-    lines.append("  }")
-    lines.extend([f"  return {invalid};", "}"])
-    lines += [
-        f"static __device__ __forceinline__ {result_type} {name}_{angular[0]}{angular[1]}({arguments}) {{",
-        f"  if (component >= {count_first * count_second}U) return {invalid};",
-        f"  const auto canonical = canonical_value_{angular[0]}{angular[1]}(component);",
-        "  auto rotated = permute_value_pair(pair, canonical.permutation);",
-        "  if (canonical.exchanged) rotated = exchange_value_pair(rotated);",
-    ]
-    external = ""
-    if attraction:
-        lines.append(
-            "  const auto center = permute_value_center(c_x, c_y, c_z, canonical.permutation);"
-        )
-        external = ", center.x, center.y, center.z"
-    lines += [
-        f"  return {name}_{angular[0]}{angular[1]}_canonical(rotated, canonical.index{external});",
-        "}",
-    ]
-    return "\n".join(lines)
-
-
 def _emit_operator_helpers(
     attraction: typing.Any, maximum_angular_momentum: int = 3
 ) -> typing.Any:
+    """Emit compact per-shell-pair S/T or V entrypoints backed by Recurrence IR.
+
+    Each ``overlap_kinetic_{a}{b}`` / ``attraction_{a}{b}`` helper has internal
+    linkage (``static __device__ __noinline__``) so multiple CUDA translation
+    units can include the header without ODR collisions, while sizing the Boys
+    order and tetrahedral Coulomb buffer exactly to ``a + b``.
+    """
     maximum = _validate_maximum_angular_momentum(maximum_angular_momentum)
     counts, offsets, limits, total_components = _component_layout(maximum)
     shell_count = maximum + 1
     name = "attraction" if attraction else "overlap_kinetic"
     return_type = "double" if attraction else "ST"
+    invalid = "NAN" if attraction else "ST{NAN, NAN}"
     arguments = "const PairGeometry& pair, unsigned component"
     if attraction:
         arguments += ", double c_x, double c_y, double c_z"
-    lines = []
-    for angular in product(range(maximum + 1), repeat=2):
-        if 4 in angular:
-            lines.append(
-                _emit_shared_shell_helper(bool(attraction), (angular[0], angular[1]))
-            )
-            continue
-        # Sharing f representatives reduces sm120 code, but increases sm80/90
-        # stack and object size. Unknown targets and standalone <=f owners keep
-        # the original lowering rather than inheriting an unqualified schedule.
-        share_f = maximum == 4 and max(angular) == 3
-        if share_f:
-            lines += [
-                "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200",
-                _emit_shared_shell_helper(bool(attraction), (angular[0], angular[1])),
-                "#else",
-            ]
-        suffix = f"{angular[0]}{angular[1]}"
+    lines: list[str] = []
+    for a, b in product(range(maximum + 1), repeat=2):
+        suffix = f"{a}{b}"
+        count_a, count_b = counts[a], counts[b]
+        off_a, off_b = offsets[a], offsets[b]
         lines += [
             f"static __device__ __noinline__ {return_type} {name}_{suffix}({arguments}) {{",
-            "  switch (component) {",
+            f"  if (component >= {count_a * count_b}U) return {invalid};",
+            f"  const unsigned c_a = {off_a}U + component / {count_b}U;",
+            f"  const unsigned c_b = {off_b}U + component % {count_b}U;",
+            "  const double pa[3]{pair.pa_x, pair.pa_y, pair.pa_z};",
+            "  const double pb[3]{pair.pb_x, pair.pb_y, pair.pb_z};",
         ]
-        for index, components in enumerate(
-            product(*(cartesian_components(l) for l in angular))
-        ):
-            graph = Graph()
-            if attraction:
-                kernel = build_one_electron_component_kernel(
-                    build_one_electron_value_ir("nuclear_attraction", angular),
-                    components,
-                    graph=graph,
-                )
-                target, roots = _geometry_boundary(
-                    kernel, (kernel.boys_argument, kernel.value)
-                )
-            else:
-                s = build_one_electron_component_kernel(
-                    build_one_electron_value_ir("overlap", angular),
-                    components,
-                    graph=graph,
-                )
-                kernel = build_one_electron_component_kernel(
-                    build_one_electron_value_ir("kinetic", angular),
-                    components,
-                    graph=graph,
-                )
-                target, roots = _geometry_boundary(kernel, (s.value, kernel.value))
-            emitter = CudaEmitter(target, {})
-            lines.append(f"    case {index}U: {{")
-            if attraction:
-                emitter.emit((roots[0],))
-                lines += emitter.lines
-                emitter.lines.clear()
-                lines += [
-                    f"      double boys[{kernel.boys_count}];",
-                    f"      boys_values<{kernel.boys_count - 1}>({emitter.reference(roots[0])}, boys);",
-                ]
-                emitter.emit((roots[1],))
-                result = emitter.reference(roots[1])
-            else:
-                emitter.emit(roots)
-                result = (
-                    "{" + ", ".join(emitter.reference(root) for root in roots) + "}"
-                )
-            lines += emitter.lines + [f"      return {result};", "    }"]
-        invalid = "NAN" if attraction else "ST{NAN, NAN}"
-        lines += ["  }", f"  return {invalid};", "}"]
-        if share_f:
-            lines.append("#endif")
+        if attraction:
+            order = a + b
+            tet_slots = tetrahedral_count(order)
+            lines += [
+                "  const double pc_x = pair.a_x + pair.pa_x - c_x;",
+                "  const double pc_y = pair.a_y + pair.pa_y - c_y;",
+                "  const double pc_z = pair.a_z + pair.pa_z - c_z;",
+                "  const double arg = pair.p * (pc_x * pc_x + pc_y * pc_y + pc_z * pc_z);",
+                f"  double boys[{order + 1}];",
+                f"  boys_values<{order}>(arg, boys);",
+                f"  double r0[{tet_slots}];",
+                "  const double v_scale = -detail::kTwoPi * pair.inverse_p * pair.decay;",
+                "  return detail::eval_v_pair(c_a, c_b, pair.p, 0.5 * pair.inverse_p,",
+                "      v_scale, pc_x, pc_y, pc_z, pa, pb, boys, r0);",
+            ]
+        else:
+            lines += [
+                "  double st[2];",
+                "  detail::eval_st_pair(c_a, c_b, pair.alpha, pair.beta,",
+                "      0.5 * pair.inverse_p, pair.overlap_scale, pa, pb, st);",
+                "  return ST{st[0], st[1]};",
+            ]
+        lines.append("}")
     lines += [
         f"__device__ __forceinline__ {return_type} {name}(",
         "    const PairGeometry& pair, unsigned first, unsigned second"
@@ -585,19 +341,23 @@ def emit_one_electron_values_cuda(
     *,
     owner: str | None = None,
 ) -> typing.Any:
-    """Emit S/T and unit-charge V, optionally in a consumer-owned namespace.
+    """Emit S/T and unit-charge V from Recurrence IR in an optional consumer namespace.
 
     The caller chooses its supported shell bound and applies nuclear charges.
     Distinct owners can link different bounds without sharing inline definitions.
     """
     maximum = _validate_maximum_angular_momentum(maximum_angular_momentum)
     namespace, _ = _emission_symbols(owner)
+    module = build_one_electron_values_cuda_module(maximum)
+    ir_body = emit_recurrence_module_cpp(
+        module, device_qualifier="__device__ __forceinline__"
+    )
     return "\n".join(
         [
             _emit_support_cuda(2 * maximum, owner=owner),
             _emit_pair_geometry(),
             _emit_component_index(maximum),
-            *([_emit_value_symmetries()] if maximum == 4 else []),
+            ir_body,
             _emit_operator_helpers(False, maximum),
             _emit_operator_helpers(True, maximum),
             f"}}  // namespace {namespace}",

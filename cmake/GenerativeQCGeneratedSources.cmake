@@ -1180,7 +1180,11 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_ONE_ELECTRON_FAMILY_METADATA_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda_recurrence.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_families_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_cpp.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_ir.py"
     ARGS
       --output "${GENERATIVEQC_ONE_ELECTRON_HEADER}"
       --max-angular-momentum 4
@@ -1200,9 +1204,14 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_FAMILY_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda_recurrence.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_derivatives_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_families_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/cooperative_schedule.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_derivative_policy_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_cpp.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_ir.py"
     ARGS --derivatives --max-angular-momentum 4
       --family-output "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_FAMILY_HEADER}"
       --output "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_HEADER}")
@@ -1218,7 +1227,12 @@ macro(generativeqc_register_cuda_generated_sources target)
     ADD_TO_TARGET
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_one_electron_kernels.py"
     OUTPUTS "${GENERATIVEQC_COSX_ONE_ELECTRON_HEADER}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda_recurrence.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_cpp.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_ir.py"
     ARGS --owner cosx --max-angular-momentum 3
       --output "${GENERATIVEQC_COSX_ONE_ELECTRON_HEADER}")
   generativeqc_register_generated_sources(
@@ -1226,7 +1240,13 @@ macro(generativeqc_register_cuda_generated_sources target)
     ADD_TO_TARGET
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_one_electron_kernels.py"
     OUTPUTS "${GENERATIVEQC_COSX_ONE_ELECTRON_DERIVATIVE_HEADER}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_cuda_recurrence.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_derivatives_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_cpp.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/recurrence_ir.py"
     ARGS --owner cosx --derivatives --max-angular-momentum 3
       --output "${GENERATIVEQC_COSX_ONE_ELECTRON_DERIVATIVE_HEADER}")
 

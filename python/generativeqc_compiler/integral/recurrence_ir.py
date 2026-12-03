@@ -618,8 +618,65 @@ class CoulombRecurrence3D:
     )
 
 
+def tetrahedral_count(max_order: int) -> int:
+    """Number of 3D non-negative integer triples (t, u, v) with t + u + v <= max_order."""
+    if isinstance(max_order, bool) or not isinstance(max_order, int) or max_order < 0:
+        raise ValueError(f"max_order must be a non-negative int, got {max_order!r}")
+    return (max_order + 1) * (max_order + 2) * (max_order + 3) // 6
+
+
+def tetrahedral_index_tables(
+    max_order: int,
+) -> tuple[StaticIntTable, StaticIntTable]:
+    """Static lookup tables for division-free tetrahedral indexing of (t, u, v)."""
+    if isinstance(max_order, bool) or not isinstance(max_order, int) or max_order < 0:
+        raise ValueError(f"max_order must be a non-negative int, got {max_order!r}")
+    tet_base = tuple(((s * (s + 1) * (s + 2)) // 6,) for s in range(max_order + 1))
+    tri_base = tuple(((w * (w + 1)) // 2,) for w in range(max_order + 1))
+    return (
+        StaticIntTable("kTetBase", tet_base),
+        StaticIntTable("kTriBase", tri_base),
+    )
+
+
+def tetrahedral_index_expr(
+    t: IdxExpr,
+    u: IdxExpr,
+    v: IdxExpr,
+    *,
+    tet_table: str = "kTetBase",
+    tri_table: str = "kTriBase",
+) -> IdxExpr:
+    """Bijective 1D index for (t, u, v) with t + u + v <= max_order."""
+    if isinstance(t, IdxConst) and isinstance(u, IdxConst) and isinstance(v, IdxConst):
+        s = t.value + u.value + v.value
+        w = u.value + v.value
+        return IdxConst((s * (s + 1) * (s + 2)) // 6 + (w * (w + 1)) // 2 + v.value)
+    if isinstance(u, IdxConst) and u.value == 0:
+        w_expr: IdxExpr = v
+    elif isinstance(v, IdxConst) and v.value == 0:
+        w_expr = u
+    else:
+        w_expr = u + v
+    if isinstance(t, IdxConst) and t.value == 0:
+        s_expr = w_expr
+    elif isinstance(w_expr, IdxConst) and w_expr.value == 0:
+        s_expr = t
+    else:
+        s_expr = t + w_expr
+    tet_off: IdxExpr = IdxArrayLoad(tet_table, (s_expr, IdxConst(0)))
+    tri_off: IdxExpr = IdxArrayLoad(tri_table, (w_expr, IdxConst(0)))
+    if isinstance(v, IdxConst) and v.value == 0:
+        return tet_off + tri_off
+    return tet_off + tri_off + v
+
+
 def prove_inplace_reverse_schedule(
     spec: CoulombRecurrence3D,
+    *,
+    storage: str = "cube",
+    external_boys: bool = False,
+    name: str = "fill_coulomb_r0",
 ) -> tuple[RecurrenceFunc, dict[str, Any]]:
     """Verify strictly negative dependency offsets and lower R[0][t][u][v] in-place.
 
@@ -629,7 +686,15 @@ def prove_inplace_reverse_schedule(
     descending (``v_lim..2``, then ``v=1``), and finally writing ``R[0][0][0]``
     is therefore provably free of write-after-read hazards and eliminates the
     second 3D buffer entirely.
+
+    Two storage layouts are supported over the exact same proved schedule:
+    - ``"cube"``: 3D ``r0[M+1][M+1][M+1]`` table (fast fixed-stride CPU indexing).
+    - ``"tetrahedral"``: 1D ``r0[N_tet]`` flat pointer indexed by the bijective
+      graded tetrahedral map ``kTetBase[t+u+v] + kTriBase[u+v] + v`` (~4.4x
+      smaller scratch footprint for GPU register/local-memory pressure).
     """
+    if storage not in ("cube", "tetrahedral"):
+        raise ValueError(f"storage must be 'cube' or 'tetrahedral', got {storage!r}")
     expected_stencil = {
         (-1, 0, 0),
         (-2, 0, 0),
@@ -675,18 +740,31 @@ def prove_inplace_reverse_schedule(
     rem_u = IdxVar("rem_u")
     rem_v = IdxVar("rem_v")
 
+    def r_idx(ti: IdxExpr, ui: IdxExpr, vi: IdxExpr) -> tuple[IdxExpr, ...]:
+        if storage == "cube":
+            return (ti, ui, vi)
+        return (tetrahedral_index_expr(ti, ui, vi),)
+
+    prelude: list[RecurrenceStmt] = []
+    if not external_boys:
+        prelude = [
+            LocalArray("boys", (n_slots,)),
+            LocalScalar(
+                "arg", p * (pc_x * pc_x + pc_y * pc_y + pc_z * pc_z), const=True
+            ),
+            CallStmt(
+                "boys_values_order", (max_order, ValVar("arg"), TableSliceRef("boys"))
+            ),
+        ]
+
     body: list[RecurrenceStmt] = [
-        LocalArray("boys", (n_slots,)),
-        LocalScalar("arg", p * (pc_x * pc_x + pc_y * pc_y + pc_z * pc_z), const=True),
-        CallStmt(
-            "boys_values_order", (max_order, ValVar("arg"), TableSliceRef("boys"))
-        ),
+        *prelude,
         IfStmt(
             max_order.eq(0),
             (
                 TableStore(
                     "r0",
-                    (IdxConst(0), IdxConst(0), IdxConst(0)),
+                    r_idx(IdxConst(0), IdxConst(0), IdxConst(0)),
                     TableLoad("boys", (IdxConst(0),)),
                 ),
                 ReturnScalar(ValConst(0.0)),  # void return sentinel handled by emitter
@@ -709,7 +787,7 @@ def prove_inplace_reverse_schedule(
         ),
         TableStore(
             "r0",
-            (IdxConst(0), IdxConst(0), IdxConst(0)),
+            r_idx(IdxConst(0), IdxConst(0), IdxConst(0)),
             TableLoad("scales", (max_order,)) * TableLoad("boys", (max_order,)),
         ),
         # Descending n loop overwriting R[n+1] -> R[n] in place.
@@ -741,10 +819,10 @@ def prove_inplace_reverse_schedule(
                                     (
                                         TableStore(
                                             "r0",
-                                            (t, u, v),
-                                            pc_x * TableLoad("r0", (t - 1, u, v))
+                                            r_idx(t, u, v),
+                                            pc_x * TableLoad("r0", r_idx(t - 1, u, v))
                                             + ValVar("tm1")
-                                            * TableLoad("r0", (t - 2, u, v)),
+                                            * TableLoad("r0", r_idx(t - 2, u, v)),
                                         ),
                                     ),
                                 ),
@@ -771,8 +849,9 @@ def prove_inplace_reverse_schedule(
                                     (
                                         TableStore(
                                             "r0",
-                                            (IdxConst(1), u, v),
-                                            pc_x * TableLoad("r0", (IdxConst(0), u, v)),
+                                            r_idx(IdxConst(1), u, v),
+                                            pc_x
+                                            * TableLoad("r0", r_idx(IdxConst(0), u, v)),
                                         ),
                                     ),
                                 ),
@@ -796,10 +875,10 @@ def prove_inplace_reverse_schedule(
                             (
                                 TableStore(
                                     "r0",
-                                    (IdxConst(0), u, v),
-                                    pc_y * TableLoad("r0", (IdxConst(0), u - 1, v))
+                                    r_idx(IdxConst(0), u, v),
+                                    pc_y * TableLoad("r0", r_idx(IdxConst(0), u - 1, v))
                                     + ValVar("um1")
-                                    * TableLoad("r0", (IdxConst(0), u - 2, v)),
+                                    * TableLoad("r0", r_idx(IdxConst(0), u - 2, v)),
                                 ),
                             ),
                         ),
@@ -818,9 +897,11 @@ def prove_inplace_reverse_schedule(
                             (
                                 TableStore(
                                     "r0",
-                                    (IdxConst(0), IdxConst(1), v),
+                                    r_idx(IdxConst(0), IdxConst(1), v),
                                     pc_y
-                                    * TableLoad("r0", (IdxConst(0), IdxConst(0), v)),
+                                    * TableLoad(
+                                        "r0", r_idx(IdxConst(0), IdxConst(0), v)
+                                    ),
                                 ),
                             ),
                         ),
@@ -835,10 +916,11 @@ def prove_inplace_reverse_schedule(
                     (
                         TableStore(
                             "r0",
-                            (IdxConst(0), IdxConst(0), v),
-                            pc_z * TableLoad("r0", (IdxConst(0), IdxConst(0), v - 1))
+                            r_idx(IdxConst(0), IdxConst(0), v),
+                            pc_z
+                            * TableLoad("r0", r_idx(IdxConst(0), IdxConst(0), v - 1))
                             + ValIdx(v - 1)
-                            * TableLoad("r0", (IdxConst(0), IdxConst(0), v - 2)),
+                            * TableLoad("r0", r_idx(IdxConst(0), IdxConst(0), v - 2)),
                         ),
                     ),
                     descending=True,
@@ -849,16 +931,18 @@ def prove_inplace_reverse_schedule(
                     (
                         TableStore(
                             "r0",
-                            (IdxConst(0), IdxConst(0), IdxConst(1)),
+                            r_idx(IdxConst(0), IdxConst(0), IdxConst(1)),
                             pc_z
-                            * TableLoad("r0", (IdxConst(0), IdxConst(0), IdxConst(0))),
+                            * TableLoad(
+                                "r0", r_idx(IdxConst(0), IdxConst(0), IdxConst(0))
+                            ),
                         ),
                     ),
                 ),
                 # Overwrite (0, 0, 0) last after all higher indices consumed R[n+1][0][0][0]
                 TableStore(
                     "r0",
-                    (IdxConst(0), IdxConst(0), IdxConst(0)),
+                    r_idx(IdxConst(0), IdxConst(0), IdxConst(0)),
                     TableLoad("scales", (n,)) * TableLoad("boys", (n,)),
                 ),
             ),
@@ -867,8 +951,14 @@ def prove_inplace_reverse_schedule(
         ),
     ]
 
+    r0_param = (
+        ParamSpec("r0", "table", (n_slots, n_slots, n_slots))
+        if storage == "cube"
+        else ParamSpec("r0", "double_ptr")
+    )
+    boys_params = (ParamSpec("boys", "const_double_ptr"),) if external_boys else ()
     func = RecurrenceFunc(
-        name="fill_coulomb_r0",
+        name=name,
         return_type="void",
         params=(
             ParamSpec("max_t", "unsigned"),
@@ -879,15 +969,19 @@ def prove_inplace_reverse_schedule(
             ParamSpec("pc_x", "double"),
             ParamSpec("pc_y", "double"),
             ParamSpec("pc_z", "double"),
-            ParamSpec("r0", "table", (n_slots, n_slots, n_slots)),
+            *boys_params,
+            r0_param,
         ),
         body=tuple(body),
         detail=True,
     )
-    diagnostics = {
+    diagnostics: dict[str, Any] = {
         "inplace_proven": True,
         "buffer_count": 1,
-        "table_slots": n_slots,
+        "storage": storage,
+        "table_slots": (
+            n_slots if storage == "cube" else tetrahedral_count(spec.max_boys_order)
+        ),
         "dependency_offsets": [list(o) for o in spec.dependency_offsets],
     }
     return func, diagnostics
