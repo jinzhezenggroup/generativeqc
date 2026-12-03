@@ -283,17 +283,56 @@ def _build_eval_st(max_angular: int) -> RecurrenceFunc:
     )
 
 
+def _shift_idx(base: IdxExpr, delta: int) -> IdxExpr:
+    """Shift an index expression by an integer constant without nested +/-1."""
+    if delta == 0:
+        return base
+    if delta > 0:
+        return base + delta
+    return base - (-delta)
+
+
 def _kinetic_1d_stmts(
-    out_var: str, a_expr: IdxExpr, b_expr: IdxExpr
+    out_var: str,
+    a_base: IdxExpr,
+    b_expr: IdxExpr,
+    *,
+    a_shift: int = 0,
 ) -> tuple[RecurrenceStmt, ...]:
-    """Emit statements computing symmetric 1D kinetic T_1d(a_expr, b_expr) into out_var."""
-    return (
+    """Emit statements computing symmetric 1D kinetic T_1d(a_base + a_shift, b_expr).
+
+    Folding ``a_shift`` directly into ``a_plus``/``a_minus`` and the positivity
+    guard avoids nested unsigned expressions like ``(ax0 - 1U) + 1U`` that can
+    trigger spurious GCC ``-Warray-bounds`` diagnostics under constant folding.
+    """
+    a_expr = _shift_idx(a_base, a_shift)
+    a_plus = _shift_idx(a_base, a_shift + 1)
+    a_minus = _shift_idx(a_base, a_shift - 1)
+    a_pos_body: tuple[RecurrenceStmt, ...] = (
+        AccumScalar(
+            out_var,
+            -(ValVar("beta") * ValIdx(a_expr) * TableLoad("s", (a_minus, b_expr + 1))),
+        ),
+        IfStmt(
+            b_expr.gt(0),
+            (
+                AccumScalar(
+                    out_var,
+                    ValConst(0.5)
+                    * ValIdx(a_expr)
+                    * ValIdx(b_expr)
+                    * TableLoad("s", (a_minus, b_expr - 1)),
+                ),
+            ),
+        ),
+    )
+    stmts: list[RecurrenceStmt] = [
         LocalScalar(
             out_var,
             ValConst(2.0)
             * ValVar("alpha")
             * ValVar("beta")
-            * TableLoad("s", (a_expr + 1, b_expr + 1)),
+            * TableLoad("s", (a_plus, b_expr + 1)),
         ),
         IfStmt(
             b_expr.gt(0),
@@ -303,42 +342,18 @@ def _kinetic_1d_stmts(
                     -(
                         ValVar("alpha")
                         * ValIdx(b_expr)
-                        * TableLoad("s", (a_expr + 1, b_expr - 1))
+                        * TableLoad("s", (a_plus, b_expr - 1))
                     ),
                 ),
             ),
         ),
-        IfStmt(
-            a_expr.gt(0),
-            (
-                AccumScalar(
-                    out_var,
-                    -(
-                        ValVar("beta")
-                        * ValIdx(a_expr)
-                        * TableLoad("s", (a_expr - 1, b_expr + 1))
-                    ),
-                ),
-            ),
-        ),
-        IfStmt(
-            a_expr.gt(0),
-            (
-                IfStmt(
-                    b_expr.gt(0),
-                    (
-                        AccumScalar(
-                            out_var,
-                            ValConst(0.5)
-                            * ValIdx(a_expr)
-                            * ValIdx(b_expr)
-                            * TableLoad("s", (a_expr - 1, b_expr - 1)),
-                        ),
-                    ),
-                ),
-            ),
-        ),
-    )
+    ]
+    if a_shift > 0:
+        # Unsigned a_base + a_shift is always strictly positive when a_shift > 0.
+        stmts.extend(a_pos_body)
+    else:
+        stmts.append(IfStmt(a_base.gt(-a_shift), a_pos_body))
+    return tuple(stmts)
 
 
 def _build_eval_st_grad_x(max_angular: int) -> RecurrenceFunc:
@@ -376,12 +391,12 @@ def _build_eval_st_grad_x(max_angular: int) -> RecurrenceFunc:
             ax0.gt(0),
             (AccumScalar("dsx", -(ValIdx(ax0) * TableLoad("s", (ax0 - 1, bx0)))),),
         ),
-        *_kinetic_1d_stmts("tx_plus", ax0 + 1, bx0),
+        *_kinetic_1d_stmts("tx_plus", ax0, bx0, a_shift=1),
         LocalScalar("dtx", two_alpha * ValVar("tx_plus")),
         IfStmt(
             ax0.gt(0),
             (
-                *_kinetic_1d_stmts("tx_minus", ax0 - 1, bx0),
+                *_kinetic_1d_stmts("tx_minus", ax0, bx0, a_shift=-1),
                 AccumScalar("dtx", -(ValIdx(ax0) * ValVar("tx_minus"))),
             ),
         ),
