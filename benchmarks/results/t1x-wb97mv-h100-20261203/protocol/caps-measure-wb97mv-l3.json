@@ -1,0 +1,28 @@
+{
+  "caps": {
+    "df": {
+      "energy_abs": 4e-08,
+      "force_component_abs": 5e-05
+    },
+    "direct": {
+      "energy_abs": 2e-09,
+      "force_component_abs": 4e-05
+    }
+  },
+  "provenance": {
+    "tune_root": "${R}/runs/retune-wb97mv-bb066df/tune-l3",
+    "method": "wb97mv",
+    "level": 3,
+    "maxima": {
+      "df": {
+        "energy_abs": 1.7028412457875675e-08,
+        "force_component_abs": 2.315790326434808e-05
+      },
+      "direct": {
+        "energy_abs": 9.623022378946189e-10,
+        "force_component_abs": 1.5358141835619676e-05
+      }
+    },
+    "rule": "For each J/K treatment, double each tune maximum absolute energy (Eh) and force-component (Eh/Bohr) engine difference, then round up to one significant digit."
+  }
+}
