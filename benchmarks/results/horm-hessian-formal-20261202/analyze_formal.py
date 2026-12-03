@@ -7,8 +7,9 @@ this published directory (records.json.xz, task-receipt.json.xz). The accuracy b
 which are not in the published directory (hessians.json.xz lists their SHA-256); without them it is skipped.
 Warm = median over processes of each molecule's warm call (946: second call); range beside it.
 Cold = the first call (946) of each process. Failed calls are counted and listed.
-The descriptive fields (natoms, nao, formula, process and construction seconds, SCF convergence, call counts)
-were added after the run; they do not change any statistic above.
+The descriptive fields (natoms, nao, formula, work counts, process and construction seconds, SCF convergence, call
+counts, runtime flags, raw checks over every GenerativeQC call and the cold 946 Hessian checks) and the missing-call
+and unconverged-SCF failure rules were added after the run; they do not change any statistic above.
 """
 import hashlib
 import json
@@ -43,28 +44,54 @@ def rows(arm, rep):
     return None if rs is None else [r for r in rs if r.get("event") == EVENT[arm]]
 
 
+EXPECTED = ("946,946,36160,13661,15585,12819,17773,13400,36298,24151,6836,14529,37370,29472,47464,10055,6482"
+            .split(","))  # PROTOCOL.md: the ordered calls of every process
+WORK = ("completed_directions", "induced_fock_actions", "exact_primitive_components",
+        "one_electron_primitive_components", "grid_right_directions", "grid_mixed_contractions", "response_iterations",
+        "cpks_physical_checks", "cpks_cached_actions", "cpks_proposal_iterations", "cpks_strict_iterations")
+FLAGS = ("derivative_authority", "runtime_compilation", "numerical_host_fallbacks", "displaced_scf_evaluations",
+         "posthoc_symmetrization", "intermediate_panel_downloads", "execution_residency", "response_algorithm")
+
 data, failures, cold, H, ids = {}, [], {}, {}, []
 natoms, nao, converged, calls, construct = {}, {}, {}, [0, 0], []
+ngrids, work, flags, every_call, H0 = {}, {}, {}, {"asym_max": 0.0, "translation_max": 0.0, "calls": 0}, {}
 for arm in ARMS:
     for rep in REPS:
         rs = rows(arm, rep)
         if rs is None:
             failures.append(f"{arm}-r{rep}: no records")
             continue
+        seen = {(r["call_index"], r["id"]) for r in rs}
+        failures += [f"{arm}-r{rep} {sid} call{k}: no record" for k, sid in enumerate(EXPECTED) if (k, sid) not in seen]
         construct += [r["seconds"] for r in stage_records(arm, rep) if r.get("event") == "construct"]
         for r in rs:
             calls[1] += 1
-            if r.get("status") != "ok":
-                failures.append(f"{arm}-r{rep} {r['id']} call{r['call_index']}: {r.get('error', '')[:160]}")
+            if r.get("status") != "ok" or r.get("converged") is False:  # an unconverged SCF counts as failed
+                why = r.get("error", "") if r.get("status") != "ok" else "SCF not converged"
+                failures.append(f"{arm}-r{rep} {r['id']} call{r['call_index']}: {why[:160]}")
                 continue
             calls[0] += 1
             natoms.setdefault(r["id"], set()).add(r["natoms"])
             if "nao" in r:
                 nao.setdefault(r["id"], set()).add(r["nao"])
+            if "ngrids" in r:
+                ngrids.setdefault(r["id"], set()).add(r["ngrids"])
             if "converged" in r:
                 converged.setdefault(arm, []).append(bool(r["converged"]))
+            if arm == "gqc":  # the driver's raw checks cover every call, the cold one included
+                every_call["asym_max"] = max(every_call["asym_max"], r["asym_max"])
+                every_call["translation_max"] = max(every_call["translation_max"], r["translation_max"])
+                every_call["calls"] += 1
+                dg = r.get("diagnostics", {})
+                if r["call_index"] > 0:
+                    for key in WORK:
+                        work.setdefault(r["id"], {}).setdefault(key, set()).add(dg.get(key))
+                for key in FLAGS:
+                    flags.setdefault(key, set()).add(json.dumps(dg.get(key)))
             if r["call_index"] == 0:
                 cold.setdefault(arm, []).append(r["seconds"])
+                if RAW:
+                    H0[(arm, rep)] = ROOT / "stages" / f"{arm}-r{rep}" / f"H-{r['id']}-call0.npy"
                 continue  # the first 946 call is the cold sample, never warm
             data.setdefault(arm, {}).setdefault(r["id"], []).append(r["seconds"])
             if r["id"] not in ids:
@@ -114,6 +141,8 @@ for sid in ids:
     out["molecules"][sid] = {"times": m, "ratio": ratio, "accuracy": acc}
     one = lambda s: next(iter(s)) if s and len(s) == 1 else sorted(s) if s else None
     out["molecules"][sid].update(natoms=one(natoms.get(sid)), nao=one(nao.get(sid)), formula=formula.get(sid))
+    out["molecules"][sid]["work"] = {"g4p_ngrids": one(ngrids.get(sid)),
+                                     "gqc": {k: one(v) for k, v in work.get(sid, {}).items()}}
     fmt = lambda x: f"{x['median']:6.2f} ({x['min']:.2f}-{x['max']:.2f})" if x["median"] else "   n/a"
     f = lambda v, s=".1e": format(v, s) if isinstance(v, float) else "n/a"
     print(f"{sid:>6} {fmt(m['gqc']):>22} {fmt(m['g4p193']):>20} {fmt(m['g4p190']):>20} "
@@ -141,9 +170,31 @@ out["process_seconds"] = {a: [stage_s.get(f"{a}-r{rep}") for rep in REPS] for a 
 out["construct_seconds_gqc"] = construct
 out["scf_converged"] = {a: [sum(v), len(v)] for a, v in converged.items()}
 out["calls"] = {"ok": calls[0], "total": calls[1]}
+out["gqc_every_call"] = every_call
+out["gqc_flags"] = {k: sorted(json.loads(x) for x in v) if len(v) > 1 else json.loads(next(iter(v)))
+                    for k, v in flags.items()}
+if RAW and H0:  # cold 946 Hessians: raw checks, repeat against the warm call, and difference to GPU4PySCF
+    c = {}
+    for (arm, rep), p in sorted(H0.items()):
+        if arm != "gqc":
+            continue
+        h, w = np.load(p), np.load(H[("gqc", rep, "946")])
+        n = h.shape[0] // 3
+        c["asym"] = max(c.get("asym", 0.0), float(np.abs(h - h.T).max()))
+        c["transl"] = max(c.get("transl", 0.0), float(np.abs(h.reshape(n, 3, n, 3).sum(axis=2)).max()))
+        c["cold_vs_warm"] = max(c.get("cold_vs_warm", 0.0), float(np.abs(h - w).max()))
+        for g in ("g4p193", "g4p190"):
+            refs = [np.load(q) for (a2, _), q in H0.items() if a2 == g]
+            refs += [np.load(H[k]) for k in H if k[0] == g and k[2] == "946"]
+            c[f"dH_{g}"] = max([c.get(f"dH_{g}", 0.0)] + [float(np.abs(h - r).max()) for r in refs])
+    out["gqc_cold_946"] = c
 print("process seconds:", {a: [round(x, 1) for x in v if x] for a, v in out["process_seconds"].items()})
-if arg("--json"):
-    Path(arg("--json")).write_text(json.dumps(out, indent=1) + "\n")
+print("GQC raw checks over every call:", every_call, "cold 946:", out.get("gqc_cold_946", "needs the arrays"))
+if arg("--json"):  # one line per molecule and per top-level field, to stay within the evidence budget
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    mols = ",\n".join(f" {c(k)}:{c(v)}" for k, v in out["molecules"].items())
+    rest = "".join(f',\n{c(k)}:{c(v)}' for k, v in out.items() if k != "molecules")
+    Path(arg("--json")).write_text('{"molecules":{\n' + mols + "\n}" + rest + "\n}\n")
 if arg("--hessian-manifest") and RAW:
     man = []
     for p in sorted((ROOT / "stages").glob("*/H-*.npy")):

@@ -48,7 +48,11 @@ with 8 OpenMP/OpenBLAS threads.
 - GPU4PySCF used matched derivative settings: primary-grid CPHF, grid response, `conv_tol_cpscf` 1e-10.
 - Time is one public call (SCF + full analytic Hessian), in seconds.
   - Warm values are the median of the three processes, with their range in parentheses. For 946 the warm call is the second.
-  - GPU4PySCF's call also includes the host copy and the `.npy` save, 2–7 ms (<0.05%).
+  - GenerativeQC times `Calculator.hessian(atoms, ...)`, which builds the molecule internally.
+  - GPU4PySCF's interval starts before `gto.M` and `rks.RKS(...)`, the per-geometry molecule and method construction.
+    It covers `mf.kernel()` and `mf.Hessian().kernel()` with device synchronization. It ends after the host copy and
+    the `.npy` save; that end part adds 2–7 ms (<0.05%). Molecule and method construction were not timed separately.
+    No gradient is computed (`--no-grad`).
 - Ratio = GenerativeQC / GPU4PySCF.
 - The max |ΔH| column covers all process pairs against both versions.
 
@@ -77,8 +81,24 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
 **Accuracy (Eh/bohr²).**
 - GenerativeQC differs from both GPU4PySCF versions by at most 1.65e-7–1.94e-6 per molecule.
 - The two GPU4PySCF versions agree to 1.7e-11.
-- Raw GenerativeQC Hessians, not symmetrized: asymmetry ≤ 3.7e-13, translation residual ≤ 4.4e-13, process-to-process
-  difference ≤ 3.0e-13.
+- Raw GenerativeQC Hessians, not symmetrized, over all 51 calls including the cold ones:
+  - asymmetry ≤ 3.7e-13;
+  - translation residual ≤ 4.4e-13;
+  - process-to-process difference ≤ 3.0e-13.
+- The cold 946 Hessians differ from the warm 946 call of the same process by ≤ 1.9e-13, and from GPU4PySCF by 1.94e-6.
+
+**Work counts** (`analysis.json`, `molecules.<id>.work`).
+- GPU4PySCF used 99,584–168,704 grid points.
+- GenerativeQC completed 3N response directions with 6N induced Fock actions and zero GMRES/CPKS iterations. The
+  primitive-integral and grid-contraction counts are listed per molecule.
+- Every GenerativeQC call reports:
+  - compiler-AD derivatives;
+  - device-resident execution;
+  - no runtime compilation;
+  - no host numerical fallback;
+  - no displaced SCF evaluations;
+  - no post-hoc symmetrization.
+- GenerativeQC's grid point count and the SCF iteration counts of either engine are not recorded.
 
 **Cold calls and whole processes.**
 - First call of each process (946):
@@ -107,7 +127,7 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
 
 `analysis.json` holds every value above. It is the output of `analyze_formal.py` on the raw task directory.
 - Per molecule (`molecules.<id>`):
-  - `natoms`, `nao`, `formula`;
+  - `natoms`, `nao`, `formula`, `work`;
   - warm `times.<arm>.{median,min,max,n}` for the arms `gqc`, `g4p193` and `g4p190`;
   - `ratio.<version>`;
   - `accuracy.{dH_g4p193,dH_g4p190,asym,transl,gqc_rep,g4p193_rep,g4p190_rep,g4p193_vs_190}`.
@@ -115,13 +135,17 @@ All 153 calls succeeded, with no retries. All 102 GPU4PySCF SCFs report `converg
   - `cold.<arm>` (946 first calls, r1–r3);
   - `process_seconds.<arm>` (r1–r3);
   - `construct_seconds_gqc`;
-  - `scf_converged`, `calls`, `failures`, `ratio_range_*`.
+  - `scf_converged`, `calls`, `failures`, `ratio_range_*`;
+  - `gqc_every_call` (raw checks over all 51 calls), `gqc_cold_946`, `gqc_flags`.
 
-The descriptive fields were added after the run. Every statistic the protocol fixed is unchanged.
+The descriptive fields, and the rules that count missing calls and unconverged SCFs as failures, were added after the
+run. Every statistic the protocol fixed is unchanged.
 
 ```bash
-python analyze_formal.py benchmarks/results/horm-hessian-formal-20261202   # times, ratios, cold, process; no accuracy
-python analyze_formal.py <raw task dir> --inputs inputs/speed-ts1x.npz,inputs/tuning-ts1x.npz --json analysis.json
+D=benchmarks/results/horm-hessian-formal-20261202
+python $D/analyze_formal.py $D   # times, ratios, cold, process, work counts; no accuracy
+python $D/analyze_formal.py <raw task dir> --inputs <raw task dir>/inputs/speed-ts1x.npz,<raw task dir>/inputs/tuning-ts1x.npz \
+  --json analysis.json
 ```
 
 The 153 raw Hessians (float64, 1.36 MB) are not in Git, because of the repository's evidence budget.
