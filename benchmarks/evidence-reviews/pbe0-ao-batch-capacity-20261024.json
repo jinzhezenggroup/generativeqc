@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "pbe0-ao-batch-capacity-20261024",
-  "owner": "GGA live-panel XC capacity and complete cold DFT qualification",
-  "reason": "Lossless bundle retains all 156 source-qualified E/F calls, 14 numerically checked but provenance-quarantined calls, both zero-sample failed/interrupted attempts, separate historical/current/confirmation cohorts, source/binary bindings and full validation provenance. Both current PBE0 cohorts remain below their predeclared gain floor; no samples or negative outcomes are discarded. Raw source tarballs, profiles and large build logs remain ignored with exact digests. No external archive or budget increase. The exact large bundle is now recovered from existing merged Git history via historical.manifest.json; no below-threshold file needs a large-evidence row.",
-  "review_document": "benchmarks/results/pbe0-ao-batch-capacity-20261024/README.md",
-  "files": []
-}
