@@ -158,36 +158,106 @@ def _build_fill_overlap_1d() -> RecurrenceFunc:
 
 
 def _build_fill_deriv_1d() -> RecurrenceFunc:
-    """1D ket-center derivative table ds[a][k] = 2*beta*s[a][k+1] - k*s[a][k-1]."""
+    """1D ket-center derivative table differentiated directly from Obara--Saika.
+
+    Computes ``g[a][b] = d(s[a][b]) / dB`` from the 1D overlap recurrence using
+    ``d(PA)/dB = +beta/p`` and ``d(PB)/dB = -alpha/p``, then adds the Gaussian
+    prefactor derivative ``pref_deriv * s[a][b]`` where
+    ``pref_deriv = -2 * (alpha * (beta / p)) * (B - A)``.  This avoids both
+    overflowing ``2 * ket_alpha`` and catastrophic ``beta/p - 1`` cancellation
+    when ``bra_alpha << ket_alpha``.
+    """
     max_a = IdxVar("max_a")
     max_k = IdxVar("max_k")
     a = IdxVar("a")
-    k = IdxVar("k")
-    two_beta = ValVar("two_beta")
+    b = IdxVar("b")
+    pa = ValVar("pa")
+    pb = ValVar("pb")
+    inv_2p = ValVar("inv_2p")
+    alpha_over_p = ValVar("alpha_over_p")
+    beta_over_p = ValVar("beta_over_p")
+    pref_deriv = ValVar("pref_deriv")
 
     body: tuple[RecurrenceStmt, ...] = (
-        LocalScalar("two_beta", ValConst(2.0) * ValVar("ket_alpha"), const=True),
+        TableStore("ds", (IdxConst(0), IdxConst(0)), ValConst(0.0)),
+        ForLoop(
+            "b",
+            IdxConst(0),
+            max_k,
+            (
+                LocalScalar(
+                    "val",
+                    -(alpha_over_p * TableLoad("s", (IdxConst(0), b)))
+                    + pb * TableLoad("ds", (IdxConst(0), b)),
+                ),
+                IfStmt(
+                    b.gt(0),
+                    (
+                        AccumScalar(
+                            "val",
+                            ValIdx(b) * inv_2p * TableLoad("ds", (IdxConst(0), b - 1)),
+                        ),
+                    ),
+                ),
+                TableStore("ds", (IdxConst(0), b + 1), ValVar("val")),
+            ),
+            inclusive=False,
+        ),
         ForLoop(
             "a",
             IdxConst(0),
             max_a,
             (
                 ForLoop(
-                    "k",
+                    "b",
                     IdxConst(0),
                     max_k,
                     (
-                        LocalScalar("val", two_beta * TableLoad("s", (a, k + 1))),
+                        LocalScalar(
+                            "val",
+                            beta_over_p * TableLoad("s", (a, b))
+                            + pa * TableLoad("ds", (a, b)),
+                        ),
                         IfStmt(
-                            k.gt(0),
+                            a.gt(0),
                             (
                                 AccumScalar(
                                     "val",
-                                    -(ValIdx(k) * TableLoad("s", (a, k - 1))),
+                                    ValIdx(a) * inv_2p * TableLoad("ds", (a - 1, b)),
                                 ),
                             ),
                         ),
-                        TableStore("ds", (a, k), ValVar("val")),
+                        IfStmt(
+                            b.gt(0),
+                            (
+                                AccumScalar(
+                                    "val",
+                                    ValIdx(b) * inv_2p * TableLoad("ds", (a, b - 1)),
+                                ),
+                            ),
+                        ),
+                        TableStore("ds", (a + 1, b), ValVar("val")),
+                    ),
+                ),
+            ),
+            inclusive=False,
+        ),
+        ForLoop(
+            "a",
+            IdxConst(0),
+            max_a,
+            (
+                ForLoop(
+                    "b",
+                    IdxConst(0),
+                    max_k,
+                    (
+                        TableStore(
+                            "ds",
+                            (a, b),
+                            TableLoad("ds", (a, b))
+                            + pref_deriv * TableLoad("s", (a, b)),
+                        ),
                     ),
                 ),
             ),
@@ -199,7 +269,12 @@ def _build_fill_deriv_1d() -> RecurrenceFunc:
         params=(
             ParamSpec("max_a", "unsigned"),
             ParamSpec("max_k", "unsigned"),
-            ParamSpec("ket_alpha", "double"),
+            ParamSpec("pa", "double"),
+            ParamSpec("pb", "double"),
+            ParamSpec("inv_2p", "double"),
+            ParamSpec("alpha_over_p", "double"),
+            ParamSpec("beta_over_p", "double"),
+            ParamSpec("pref_deriv", "double"),
             ParamSpec("s", "const_table", (3, 6)),
             ParamSpec("ds", "table", (3, 5)),
         ),
@@ -374,6 +449,9 @@ def _prefactor_stmts(math_prefix: str) -> tuple[RecurrenceStmt, ...]:
         LocalScalar("p", bra_alpha + ket_alpha, const=True),
         LocalScalar("inv_p", ValConst(1.0) / ValVar("p"), const=True),
         LocalScalar("inv_2p", ValConst(0.5) * ValVar("inv_p"), const=True),
+        LocalScalar("alpha_over_p", bra_alpha * ValVar("inv_p"), const=True),
+        LocalScalar("beta_over_p", ket_alpha * ValVar("inv_p"), const=True),
+        LocalScalar("reduced", bra_alpha * ValVar("beta_over_p"), const=True),
         LocalScalar("r2", v0 * v0 + v1 * v1 + v2 * v2, const=True),
         LocalScalar(
             "prefactor",
@@ -383,7 +461,7 @@ def _prefactor_stmts(math_prefix: str) -> tuple[RecurrenceStmt, ...]:
             )
             * ValCall(
                 f"{math_prefix}exp",
-                (-(bra_alpha * ket_alpha * ValVar("inv_p") * ValVar("r2")),),
+                (-(ValVar("reduced") * ValVar("r2")),),
             ),
             const=True,
         ),
@@ -401,7 +479,6 @@ def _build_primitive_entry(
     ket_alpha = ValVar("ket_alpha")
     isfinite_fn = f"{math_prefix}isfinite"
     extra = 2 if include_dq else 0
-    grad_extra = 1 if gradient else 0
 
     axis = IdxVar("axis")
     bra_idx = IdxVar("bra_idx")
@@ -411,17 +488,15 @@ def _build_primitive_entry(
 
     table_loop_body: list[RecurrenceStmt] = [
         LocalScalar("b_coord", TableLoad("vector", (axis,)), const=True),
-        LocalScalar("pa", ket_alpha * ValVar("inv_p") * ValVar("b_coord"), const=True),
-        LocalScalar(
-            "pb", -(bra_alpha * ValVar("inv_p") * ValVar("b_coord")), const=True
-        ),
+        LocalScalar("pa", ValVar("beta_over_p") * ValVar("b_coord"), const=True),
+        LocalScalar("pb", -(ValVar("alpha_over_p") * ValVar("b_coord")), const=True),
         LocalIdx("a_p", a_ax),
         LocalIdx("b_p", b_ax),
         CallStmt(
             "detail::fill_sdq_overlap_1d",
             (
                 IdxVar("a_p"),
-                IdxVar("b_p") + (extra + grad_extra),
+                IdxVar("b_p") + extra,
                 ValVar("pa"),
                 ValVar("pb"),
                 ValVar("inv_2p"),
@@ -436,7 +511,12 @@ def _build_primitive_entry(
                 (
                     IdxVar("a_p"),
                     IdxVar("b_p") + extra,
-                    ket_alpha,
+                    ValVar("pa"),
+                    ValVar("pb"),
+                    ValVar("inv_2p"),
+                    ValVar("alpha_over_p"),
+                    ValVar("beta_over_p"),
+                    -(ValConst(2.0) * ValVar("reduced")) * ValVar("b_coord"),
                     TableSliceRef("s", (axis,)),
                     TableSliceRef("ds", (axis,)),
                 ),
@@ -538,10 +618,7 @@ def _build_shell_block_func(
     gradient: bool,
     math_prefix: str,
 ) -> RecurrenceFunc:
-    bra_alpha = ValVar("bra_alpha")
-    ket_alpha = ValVar("ket_alpha")
     extra = 2 if include_dq else 0
-    grad_extra = 1 if gradient else 0
     offsets = (0, 1, 4)
     counts = (1, 3, 6)
     bra_off = offsets[bra]
@@ -557,15 +634,13 @@ def _build_shell_block_func(
 
     axis_body: list[RecurrenceStmt] = [
         LocalScalar("b_coord", TableLoad("vector", (axis,)), const=True),
-        LocalScalar("pa", ket_alpha * ValVar("inv_p") * ValVar("b_coord"), const=True),
-        LocalScalar(
-            "pb", -(bra_alpha * ValVar("inv_p") * ValVar("b_coord")), const=True
-        ),
+        LocalScalar("pa", ValVar("beta_over_p") * ValVar("b_coord"), const=True),
+        LocalScalar("pb", -(ValVar("alpha_over_p") * ValVar("b_coord")), const=True),
         CallStmt(
             "detail::fill_sdq_overlap_1d",
             (
                 IdxConst(bra),
-                IdxConst(ket + extra + grad_extra),
+                IdxConst(ket + extra),
                 ValVar("pa"),
                 ValVar("pb"),
                 ValVar("inv_2p"),
@@ -580,7 +655,12 @@ def _build_shell_block_func(
                 (
                     IdxConst(bra),
                     IdxConst(ket + extra),
-                    ket_alpha,
+                    ValVar("pa"),
+                    ValVar("pb"),
+                    ValVar("inv_2p"),
+                    ValVar("alpha_over_p"),
+                    ValVar("beta_over_p"),
+                    -(ValConst(2.0) * ValVar("reduced")) * ValVar("b_coord"),
                     TableSliceRef("s", (axis,)),
                     TableSliceRef("ds", (axis,)),
                 ),

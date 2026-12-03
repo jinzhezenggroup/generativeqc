@@ -408,6 +408,12 @@ def emit_recurrence_module_cpp(
             f"{table_qual} unsigned {table.name}[{len(table.rows)}][{cols}] = {{"
         )
         for row in table.rows:
+            for v in row:
+                if v < 0:
+                    raise ValueError(
+                        f"StaticIntTable {table.name!r} requires non-negative "
+                        f"unsigned entries, got {v}"
+                    )
             entries = ", ".join(f"{v}U" for v in row)
             lines.append(f"    {{{entries}}},")
         lines.append("};")

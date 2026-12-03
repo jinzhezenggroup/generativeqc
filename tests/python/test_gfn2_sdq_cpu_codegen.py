@@ -209,3 +209,93 @@ extern "C" bool evaluate(unsigned la, unsigned lb, unsigned ia, unsigned ib,
                             rtol=2e-7,
                             atol=2e-8,
                         )
+
+
+def test_generated_sdq_extreme_exponent_gradients_avoid_overflow_and_cancellation(
+    tmp_path: Path, native_cxx: NativeCxx
+) -> None:
+    """Verify extreme exponent pairs avoid 2*ket_alpha overflow and beta/p - 1 cancellation."""
+    (tmp_path / "sdq.hpp").write_text(emit_gfn2_sdq_cpu())
+    source = tmp_path / "extreme.cpp"
+    source.write_text(r"""
+#include <cmath>
+#include "sdq.hpp"
+extern "C" bool eval_extreme(unsigned la, unsigned lb, unsigned ia, unsigned ib,
+    double alpha, double beta, const double* vector, double* out_val, double* out_grad) {
+  using namespace generativeqc::xtb::generated;
+  Gfn2SdqPrimitive prim{};
+  if (!evaluate_gfn2_sdq_primitive(la, lb, ia, ib, alpha, beta, vector, prim)) return false;
+  Gfn2SdqPrimitive block[36];
+  if (!evaluate_gfn2_sdq_shell_block(la, lb, alpha, beta, vector, block)) return false;
+  const unsigned counts[] = {1, 3, 6};
+  const auto& sel = block[ia * counts[lb] + ib];
+  if (prim.values[0] != sel.values[0]) return false;
+  for (int a = 0; a < 3; ++a) {
+    if (std::isnan(prim.ket_gradient[a][0]) != std::isnan(sel.ket_gradient[a][0])) return false;
+    if (!std::isnan(prim.ket_gradient[a][0]) && prim.ket_gradient[a][0] != sel.ket_gradient[a][0])
+      return false;
+    out_grad[a] = prim.ket_gradient[a][0];
+  }
+  *out_val = prim.values[0];
+  return true;
+}
+""")
+    binary = tmp_path / "extreme.so"
+    native_cxx.build_shared([source], binary, compile_args=("-std=c++20", "-O2"))
+    eval_extreme = ctypes.CDLL(str(binary)).eval_extreme
+    array = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
+    eval_extreme.argtypes = [
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_double,
+        ctypes.c_double,
+        array,
+        ctypes.POINTER(ctypes.c_double),
+        array,
+    ]
+    eval_extreme.restype = ctypes.c_bool
+
+    zero = np.zeros(3, dtype=np.float64)
+    val = ctypes.c_double()
+    grad = np.empty(3, dtype=np.float64)
+
+    # 1. Near-DBL_MAX ket exponent on coincident s-s must return finite zero gradient.
+    assert eval_extreme(
+        0, 0, 0, 0, 0.5, float.fromhex("0x1p+1023"), zero, ctypes.byref(val), grad
+    )
+    assert np.isfinite(val.value)
+    assert np.all(grad == 0.0)
+
+    # 2. Extreme exponent ratio on coincident s-px (and equal-exponent control):
+    #    exact d/dB_x S(s, px) at R=0 is -(alpha / (alpha + beta)) * (pi / (alpha + beta))^(3/2).
+    for bra_alpha, ket_alpha in ((2.0**-95, 2.0**-40), (2.0**-40, 2.0**-40)):
+        assert eval_extreme(
+            0, 1, 0, 0, bra_alpha, ket_alpha, zero, ctypes.byref(val), grad
+        )
+        p = bra_alpha + ket_alpha
+        expected_dx = -(bra_alpha / p) * (np.pi / p) ** 1.5
+        np.testing.assert_allclose(grad[0], expected_dx, rtol=1e-12, atol=0.0)
+        assert grad[1] == 0.0 and grad[2] == 0.0
+
+
+def test_static_int_table_rejects_negative_entries() -> None:
+    """StaticIntTable emits unsigned C++ arrays and must fail closed on negatives."""
+    import pytest
+    from generativeqc_compiler.integral.recurrence_cpp import emit_recurrence_module_cpp
+    from generativeqc_compiler.integral.recurrence_ir import (
+        RecurrenceModule,
+        StaticIntTable,
+    )
+
+    module = RecurrenceModule(
+        name="bad_table",
+        max_angular=2,
+        constants=(),
+        int_tables=(StaticIntTable("kBad", ((0, -1),)),),
+        double_tables=(),
+        functions=(),
+    )
+    with pytest.raises(ValueError, match="non-negative"):
+        emit_recurrence_module_cpp(module)
