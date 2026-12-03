@@ -181,6 +181,28 @@ class BoolConst(CondExpr):
 
 
 @dataclass(frozen=True)
+class CondNot(CondExpr):
+    """Logical negation of a boolean condition."""
+
+    operand: CondExpr
+
+
+@dataclass(frozen=True)
+class CondCall(CondExpr):
+    """Boolean-returning pure predicate call (e.g. ``std::isfinite(x)``)."""
+
+    callee: str
+    args: tuple[ValExpr | IdxExpr, ...]
+
+
+@dataclass(frozen=True)
+class PtrIsNull(CondExpr):
+    """Pointer null check (``!ptr``)."""
+
+    name: str
+
+
+@dataclass(frozen=True)
 class ValCmp(CondExpr):
     """FP64 comparison condition (e.g. ``v != 0.0``)."""
 
@@ -312,6 +334,14 @@ class PtrOffsetRef:
     offset: IdxExpr
 
 
+@dataclass(frozen=True)
+class ElemRef:
+    """Reference to an element ``base[index]`` passed by reference into a helper call."""
+
+    base: str
+    index: IdxExpr
+
+
 # ---------------------------------------------------------------------------
 # Structured statements, functions, and module IR
 # ---------------------------------------------------------------------------
@@ -434,7 +464,16 @@ class CallStmt(RecurrenceStmt):
     """Call a void helper function."""
 
     callee: str
-    args: tuple[ValExpr | IdxExpr | CondExpr | TableSliceRef | PtrOffsetRef, ...]
+    args: tuple[
+        ValExpr | IdxExpr | CondExpr | TableSliceRef | PtrOffsetRef | ElemRef, ...
+    ]
+
+
+@dataclass(frozen=True)
+class ReturnBool(RecurrenceStmt):
+    """Return a boolean condition or literal."""
+
+    value: CondExpr
 
 
 @dataclass(frozen=True)
@@ -467,9 +506,10 @@ class ParamSpec:
     """Typed parameter of a Recurrence IR function."""
 
     name: str
-    kind: str  # "unsigned", "double", "bool", "const_pair", "table", "const_table", "double_ptr", "const_double_ptr", "double_ref"
+    kind: str  # "unsigned", "double", "bool", "const_pair", "table", "const_table", "double_ptr", "const_double_ptr", "double_ref", "struct_ref", "const_struct_ref", "struct_ptr"
     shape: tuple[int, ...] = ()
     unused: bool = False
+    type_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -497,6 +537,7 @@ class RecurrenceFunc:
     params: tuple[ParamSpec, ...]
     body: tuple[RecurrenceStmt, ...]
     detail: bool = True
+    noexcept: bool = False
 
 
 def _serialize_ir(obj: Any) -> Any:
