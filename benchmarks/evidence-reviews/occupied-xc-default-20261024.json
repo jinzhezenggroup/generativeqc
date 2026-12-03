@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "occupied-xc-default-20261024",
-  "owner": "CUDA KS / occupied-XC maintainers (#2703)",
-  "review_document": "benchmarks/results/occupied-xc-default-20261024/README.md",
-  "reason": "Lossless complete observables, all noisy and failed-control cohorts, independent qualification inputs, frozen source/binary bindings and exact protocols are needed to recheck the guarded occupied-XC default. A 730016-byte XZ bundle avoids copying full source tarballs, binaries and Nsight databases into Git; those stay in the existing ignored qualification archive. No acceptance samples or numerical gates are removed. Exact large capsules now use authenticated local Git snapshot recovery through the default CPU reader; historical bytes, all failures and numeric outputs are preserved. No network, external publication or limit increase.",
-  "files": []
-}
