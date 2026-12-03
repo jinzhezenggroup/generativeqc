@@ -1,0 +1,111 @@
+"""Exercise the WB97X radial decision and its prepared CUDA replay."""
+
+import os
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+
+def test_wb97x_fitted_lr_response_policy(tmp_path, required_native_cxx):
+    source = tmp_path / "wb97x_lr_response.cpp"
+    source.write_text(
+        r"""
+#include "methods/dft_method_preparation.hpp"
+
+using generativeqc::methods::detail::Wb97xLrResponseAction;
+using generativeqc::methods::detail::wb97x_lr_response_action;
+
+static_assert(wb97x_lr_response_action(true, true, true) ==
+              Wb97xLrResponseAction::KeepFitted);
+static_assert(wb97x_lr_response_action(true, true, false) ==
+              Wb97xLrResponseAction::PrepareExact);
+static_assert(wb97x_lr_response_action(true, false, false) ==
+              Wb97xLrResponseAction::KeepFitted);
+static_assert(wb97x_lr_response_action(false, true, false) ==
+              Wb97xLrResponseAction::RequireFreshPreparation);
+static_assert(wb97x_lr_response_action(false, true, true) ==
+              Wb97xLrResponseAction::KeepFitted);
+int main() {}
+"""
+    )
+    root = Path(__file__).resolve().parents[2]
+    required_native_cxx.build_executable(
+        [source],
+        tmp_path / "wb97x_lr_response",
+        compile_args=("-std=c++20", f"-I{root / 'src'}", f"-I{root / 'include'}"),
+    )
+
+
+def test_wb97x_erf_response_refusal_pins_the_native_route():
+    if not os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA"):
+        pytest.skip("opt-in native range analytic force gate")
+    np = pytest.importorskip("numpy")
+    gto = pytest.importorskip("pyscf.gto")
+    from generativeqc import (
+        BasisProvenance,
+        BasisSet,
+        BasisShell,
+        Calculator,
+        ElementBasis,
+        GridSpec,
+        KsOptions,
+    )
+    from generativeqc._ks_snapshot import NativeKsSnapshot
+    from generativeqc.profiles import canonical_hash
+
+    atoms = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.45)))
+    ordinary = (atoms[0], ("H", (0.0, 0.0, 1.65)))
+    raw = {"H": [[0, [1.0, 1.0]]]}
+    auxiliary = gto.M(atom=atoms, basis=raw, unit="Bohr", verbose=0)
+    auxiliary_basis = BasisSet(
+        "single-s-h",
+        (ElementBasis(1, (BasisShell(0, ("1.0",), (("1.0",),)),)),),
+        BasisProvenance("Analytic single-primitive fixture", "1", "CC0-1.0", canonical_hash(raw)),
+        representation="spherical",
+    )
+    with auxiliary.with_range_coulomb(0.3):
+        lr_eigenvalues = np.linalg.eigvalsh(auxiliary.intor("int2c2e"))
+    full_eigenvalues = np.linalg.eigvalsh(auxiliary.intor("int2c2e"))
+    # Place this small fixture at the cutoff without changing the admission
+    # rule. The match is independent of rounding to either side of the cutoff.
+    cutoff = float(lr_eigenvalues[0] / lr_eigenvalues[-1])
+    assert full_eigenvalues[0] / full_eigenvalues[-1] > cutoff
+    calc = Calculator(
+        method="wb97x-rks",
+        basis="sto-3g",
+        auxiliary_basis=auxiliary_basis,
+        basis_representation="spherical",
+        device="cuda",
+        density_fitting="cuda",
+        density_fitting_relative_threshold=cutoff,
+        precision="fp64",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec.treutler(2)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    energy = calc.singlepoint(atoms, properties=("energy",))
+    with calc.prepare_batch([atoms], warm_start=False) as batch:
+        (forces,) = batch.execute(properties=("energy", "forces"), strict=True).items
+        with closing(NativeKsSnapshot(batch, 0)) as snapshot:
+            assert not snapshot.range_density_fitted
+        (moved,) = batch.execute(
+            [[pos for _, pos in ordinary]], properties=("energy",), strict=True
+        ).items
+    assert forces.converged and np.isfinite(forces.forces).all()
+    assert energy.energy == pytest.approx(forces.energy, abs=1e-10)
+    assert {
+        value.ks_diagnostic.range_exchange_route for value in (energy, forces, moved)
+    } == {"exact"}
+
+    with calc.prepare_batch([ordinary], warm_start=False) as batch:
+        (good,) = batch.execute(properties=("energy", "forces"), strict=True).items
+        assert good.ks_diagnostic.range_exchange_route == "fitted"
+        (refused,) = batch.execute([[pos for _, pos in atoms]], properties=("energy",)).items
+        assert not refused.succeeded
+        assert "prepare the new geometry" in refused.status_detail
+        (recovered,) = batch.execute(
+            [[pos for _, pos in ordinary]], properties=("energy", "forces"), strict=True
+        ).items
+        assert recovered.ks_diagnostic.range_exchange_route == "fitted"

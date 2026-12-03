@@ -96,6 +96,19 @@ bool cuda_ks_r2scan_rvv10_model_matches(const NativeKsExecutionPlan& plan,
                                         const scf::ScfOptions& options) noexcept;
 /** The unscaled PBE graph with a nonzero LR-minus-SR correction. */
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept;
+/** Matched electronic recipe, independent of the selected radial providers. */
+bool ks_is_wb97x_rks(const NativeKsExecutionPlan& plan) noexcept;
+
+/** A response refusal can change the radial operator only at initial preparation. */
+enum class Wb97xLrResponseAction { KeepFitted, PrepareExact, RequireFreshPreparation };
+constexpr Wb97xLrResponseAction wb97x_lr_response_action(bool initial_geometry,
+                                                        bool primary_admitted,
+                                                        bool lr_admitted) noexcept {
+  if (lr_admitted) return Wb97xLrResponseAction::KeepFitted;
+  if (!initial_geometry) return Wb97xLrResponseAction::RequireFreshPreparation;
+  return primary_admitted ? Wb97xLrResponseAction::PrepareExact
+                          : Wb97xLrResponseAction::KeepFitted;
+}
 /** Initial WB97M-V LR transaction; geometry replay freezes the admitted branch. */
 enum class KsRangeExchangePolicy : unsigned { Exact = 0, Fitted = 1, Automatic = 2 };
 /** Resolve the explicit selector against the model's established SCF default. */

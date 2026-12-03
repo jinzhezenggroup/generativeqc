@@ -59,6 +59,8 @@ struct IncrementalXcDiagnostic {
   std::size_t peak_replacement_overlap_bytes{};
 };
 
+enum class RangeExchangeRoute : std::uint32_t { Absent, Fitted, Exact };
+
 /** Method-owned diagnostics for one solve; history is reset for every replay.
  * Electron counts use Tr(D_s S), independently of quadrature electron counts.
  */
@@ -74,6 +76,7 @@ struct ScfDiagnostic {
   IncrementalXcDiagnostic incremental_xc;
   CudaXcAoSelectionWork cuda_ao_selection;
   scf::CoulombExchangeWork coulomb_exchange_work{};
+  RangeExchangeRoute range_exchange_route{RangeExchangeRoute::Absent};
   /** Private run-local VV10 work receipt: available, provisional Focks, target
    * Focks, exact-key probes, hits, executed pair sweeps. Zero availability means
    * these counters were not measured, rather than evidence of zero work. */

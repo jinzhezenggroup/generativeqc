@@ -2048,6 +2048,16 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
                 ctypes.POINTER(KsCoulombExchangeWorkDescriptor),
             ]
             work_query.restype = ctypes.c_int
+    for kind, prefix in (
+        ("calculation", [ctypes.c_void_p]),
+        ("batch", [ctypes.c_void_p, ctypes.c_uint32]),
+    ):
+        route_query = getattr(
+            library, f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1", None
+        )
+        if route_query is not None:
+            route_query.argtypes = [*prefix, ctypes.POINTER(ctypes.c_uint32)]
+            route_query.restype = ctypes.c_int
     for name in (
         "generativeqc_internal_batch_get_nonlocal_work_v1",
         "generativeqc_internal_batch_get_nonlocal_history_scopes_v1",
