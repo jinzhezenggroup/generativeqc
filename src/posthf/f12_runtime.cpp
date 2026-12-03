@@ -45,8 +45,7 @@ void dispatch_cpu_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
     const tensor::CpuLinalgPlan default_plan{};
     const tensor::CpuLinalgPlan& plan =
         g_active_linalg_plan != nullptr ? *g_active_linalg_plan : default_plan;
-    tensor::cpu_gemm(trans_a ? 'T' : 'N', trans_b ? 'T' : 'N', m, n, k, a, b, c, alpha, beta,
-                     plan);
+    tensor::cpu_gemm(trans_a ? 'T' : 'N', trans_b ? 'T' : 'N', m, n, k, a, b, c, alpha, beta, plan);
     return;
   }
   // Exact row-major fallback for non-packed leading dimensions.
@@ -178,15 +177,17 @@ CabsSinglesResult solve_cabs_singles_cpu(std::size_t n_occ, std::size_t n_ri,
     require_finite_outputs(vjp_out.bar_fock_sym, ri_sq, "cabs_singles_fock_vjp.bar_fock_sym");
     result.bar_fock.assign(vjp_out.bar_fock, vjp_out.bar_fock + ri_sq);
     result.bar_fock_sym.assign(vjp_out.bar_fock_sym, vjp_out.bar_fock_sym + ri_sq);
-    result.contraction_work += aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
+    result.contraction_work +=
+        aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
   }
   return result;
 }
 
-CoulombFitResponseResult evaluate_coulomb_fit_response_cpu(
-    std::size_t n_aux, std::size_t n_pairs, std::span<const double> fit_bar,
-    std::span<const double> metric_whitener, std::span<const double> three_center,
-    const tensor::CpuLinalgPlan& plan) {
+CoulombFitResponseResult evaluate_coulomb_fit_response_cpu(std::size_t n_aux, std::size_t n_pairs,
+                                                           std::span<const double> fit_bar,
+                                                           std::span<const double> metric_whitener,
+                                                           std::span<const double> three_center,
+                                                           const tensor::CpuLinalgPlan& plan) {
   if (n_aux == 0 || n_pairs == 0) {
     throw std::invalid_argument("evaluate_coulomb_fit_response_cpu requires positive dimensions");
   }
@@ -208,8 +209,8 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cpu(
   inputs.fit_bar = fit_bar.data();
   inputs.metric_whitener = metric_whitener.data();
   inputs.three_center = three_center.data();
-  const auto out = aot::run_coulomb_fit_response_cpu(
-      n_aux, n_pairs, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
+  const auto out = aot::run_coulomb_fit_response_cpu(n_aux, n_pairs, inputs, arena.data(),
+                                                     arena.size(), &dispatch_cpu_gemm);
   require_finite_outputs(out.fit, aux_pairs, "coulomb_fit_response.fit");
   require_finite_outputs(out.metric_bar, aux_sq, "coulomb_fit_response.metric_bar");
   require_finite_outputs(out.three_center_bar, aux_pairs, "coulomb_fit_response.three_center_bar");
@@ -222,11 +223,13 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cpu(
   return result;
 }
 
-CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cpu(
-    std::size_t n_obs, std::size_t n_aux, std::size_t n_left, std::size_t n_right,
-    std::span<const double> fit_left, std::span<const double> geminal_coulomb,
-    std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
-    const tensor::CpuLinalgPlan& plan) {
+CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cpu(std::size_t n_obs, std::size_t n_aux,
+                                                std::size_t n_left, std::size_t n_right,
+                                                std::span<const double> fit_left,
+                                                std::span<const double> geminal_coulomb,
+                                                std::span<const double> geminal_obs,
+                                                std::span<const double> raw_coulomb_right,
+                                                const tensor::CpuLinalgPlan& plan) {
   if (n_obs == 0 || n_aux == 0 || n_left == 0 || n_right == 0) {
     throw std::invalid_argument("evaluate_ccsd_f12_v_tile_cpu requires positive dimensions");
   }
@@ -253,8 +256,8 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cpu(
   inputs.geminal_coulomb = geminal_coulomb.data();
   inputs.geminal_obs = geminal_obs.data();
   inputs.raw_coulomb_right = raw_coulomb_right.data();
-  const auto out = aot::run_cc_f12_v_tile_cpu(
-      n_obs, n_aux, n_left, n_right, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
+  const auto out = aot::run_cc_f12_v_tile_cpu(n_obs, n_aux, n_left, n_right, inputs, arena.data(),
+                                              arena.size(), &dispatch_cpu_gemm);
   require_finite_outputs(out.v, lr_size, "cc_f12_v_tile.v");
 
   CcsdF12VTileResult result;
@@ -263,11 +266,13 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cpu(
   return result;
 }
 
-CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cpu(
-    std::size_t n_obs, std::size_t n_aux, std::size_t n_left, std::size_t n_right,
-    std::span<const double> bar_v, std::span<const double> fit_left,
-    std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
-    const tensor::CpuLinalgPlan& plan) {
+CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cpu(std::size_t n_obs, std::size_t n_aux,
+                                                   std::size_t n_left, std::size_t n_right,
+                                                   std::span<const double> bar_v,
+                                                   std::span<const double> fit_left,
+                                                   std::span<const double> geminal_obs,
+                                                   std::span<const double> raw_coulomb_right,
+                                                   const tensor::CpuLinalgPlan& plan) {
   if (n_obs == 0 || n_aux == 0 || n_left == 0 || n_right == 0) {
     throw std::invalid_argument("pullback_ccsd_f12_v_tile_cpu requires positive dimensions");
   }
@@ -295,8 +300,8 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cpu(
   inputs.fit_left = fit_left.data();
   inputs.geminal_obs = geminal_obs.data();
   inputs.raw_coulomb_right = raw_coulomb_right.data();
-  const auto out = aot::run_cc_f12_v_tile_vjp_cpu(
-      n_obs, n_aux, n_left, n_right, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
+  const auto out = aot::run_cc_f12_v_tile_vjp_cpu(n_obs, n_aux, n_left, n_right, inputs,
+                                                  arena.data(), arena.size(), &dispatch_cpu_gemm);
   require_finite_outputs(out.bar_fit_left, fit_left_size, "cc_f12_v_tile_vjp.bar_fit_left");
   require_finite_outputs(out.bar_geminal_coulomb, lr_size, "cc_f12_v_tile_vjp.bar_geminal_coulomb");
   require_finite_outputs(out.bar_geminal_obs, obs_sq, "cc_f12_v_tile_vjp.bar_geminal_obs");
@@ -309,8 +314,7 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cpu(
   result.bar_geminal_obs.assign(out.bar_geminal_obs, out.bar_geminal_obs + obs_sq);
   result.bar_raw_coulomb_right.assign(out.bar_raw_coulomb_right,
                                       out.bar_raw_coulomb_right + raw_right_size);
-  result.contraction_work =
-      aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
+  result.contraction_work = aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
   return result;
 }
 
@@ -365,8 +369,8 @@ TPlusResult evaluate_tplus_cpu(std::span<const double> mp2, std::span<const doub
   inputs.f12_increment = active_f12.data();
   inputs.mp2 = active_mp2.data();
   inputs.triples = active_triples.data();
-  const auto out = aot::run_tplus_cpu(n_active, inputs, arena.data(), arena.size(),
-                                      &dispatch_cpu_gemm);
+  const auto out =
+      aot::run_tplus_cpu(n_active, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
   require_finite_outputs(out.energy, 1, "tplus.energy");
   require_finite_outputs(out.mp2_cotangent, n_active, "tplus.mp2_cotangent");
   require_finite_outputs(out.f12_cotangent, n_active, "tplus.f12_cotangent");
@@ -407,8 +411,8 @@ FocalCombineResult combine_focal_components_cpu(std::span<const double> weights,
   inputs.component_energies = component_energies.data();
   inputs.component_forces = component_forces.data();
   inputs.weights = weights.data();
-  const auto out = aot::run_f12_focal_combine_cpu(
-      n_components, n_coords, inputs, arena.data(), arena.size(), &dispatch_cpu_gemm);
+  const auto out = aot::run_f12_focal_combine_cpu(n_components, n_coords, inputs, arena.data(),
+                                                  arena.size(), &dispatch_cpu_gemm);
   require_finite_outputs(out.total_energy, 1, "f12_focal_combine.total_energy");
   require_finite_outputs(out.total_force, n_coords, "f12_focal_combine.total_force");
 

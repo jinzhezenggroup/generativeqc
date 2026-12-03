@@ -1,5 +1,3 @@
-#include "posthf/f12_molecular.hpp"
-
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
@@ -13,6 +11,7 @@
 
 #include "f12/generated_f12_cabs_singles_cuda.cuh"
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
+#include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -81,8 +80,8 @@ DeviceBuffer<double> upload_vec(const std::vector<double>& host, cudaStream_t st
 std::vector<double> download_vec(const double* dev_ptr, std::size_t count, cudaStream_t stream) {
   std::vector<double> host(count, 0.0);
   if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev_ptr, count * sizeof(double),
-                               cudaMemcpyDeviceToHost, stream),
+    check_cuda(cudaMemcpyAsync(host.data(), dev_ptr, count * sizeof(double), cudaMemcpyDeviceToHost,
+                               stream),
                "cudaMemcpyAsync D2H");
   }
   return host;
@@ -121,9 +120,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   fock_in.fit = d_fit_occ.data();
   fock_in.hcore = d_hcore.data();
   fock_in.raw_coulomb_all = d_raw_all.data();
-  const auto fock_out = cabs_aot::run_extended_df_fock_cuda(
-      n_occ, n_ext, n_aux, fock_in, d_fock_arena.data(), d_fock_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto fock_out =
+      cabs_aot::run_extended_df_fock_cuda(n_occ, n_ext, n_aux, fock_in, d_fock_arena.data(),
+                                          d_fock_arena.size(), handle, stream, d_nonfinite.data());
 
   DeviceBuffer<double> d_fock_ri(n_ri * n_ri);
   DeviceBuffer<double> d_exchange_ri(n_ri * n_ri);
@@ -205,9 +204,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     din.raw_f12_squared_i = d_raw_f12_sq_by_occ[i].data();
     din.select_i = d_select[i].data();
 
-    const auto dout = pair_aot::run_mp2_f12_diag_cuda(
-        n_occ, n_vir, n_cabs, n_aux, din, d_pair_arena.data(), d_pair_arena.size(), handle, stream,
-        d_nonfinite.data());
+    const auto dout =
+        pair_aot::run_mp2_f12_diag_cuda(n_occ, n_vir, n_cabs, n_aux, din, d_pair_arena.data(),
+                                        d_pair_arena.size(), handle, stream, d_nonfinite.data());
     const auto pe = download_vec(dout.pair_energy, 1, stream);
     const auto g_host = download_vec(dout.g, vir_sq, stream);
     const auto inv_gap_host = download_vec(dout.inverse_gap, vir_sq, stream);
@@ -241,9 +240,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
       oin.select_i = d_select[i].data();
       oin.select_j = d_select[j].data();
 
-      const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(
-          n_occ, n_vir, n_cabs, n_aux, oin, d_pair_arena.data(), d_pair_arena.size(), handle,
-          stream, d_nonfinite.data());
+      const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(n_occ, n_vir, n_cabs, n_aux, oin,
+                                                           d_pair_arena.data(), d_pair_arena.size(),
+                                                           handle, stream, d_nonfinite.data());
       const auto ope = download_vec(oout.pair_energy, 1, stream);
       const auto og_host = download_vec(oout.g, vir_sq, stream);
       const auto oinv_gap_host = download_vec(oout.inverse_gap, vir_sq, stream);
@@ -276,9 +275,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.cabs_singles_energy = cabs.energy;
   result.mp2_ordinary_energy = mp2_energy;
   result.f12_correction_energy = f12_energy;
-  result.total_energy =
-      result.hf_energy + result.cabs_singles_energy + result.mp2_ordinary_energy +
-      result.f12_correction_energy;
+  result.total_energy = result.hf_energy + result.cabs_singles_energy + result.mp2_ordinary_energy +
+                        result.f12_correction_energy;
   result.n_occ = n_occ;
   result.n_vir = n_vir;
   result.n_cabs = n_cabs;
@@ -296,14 +294,15 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda_device(
   runtime::CudaDeviceScope device_scope(device_id, cuda_throw);
 
   cudaStream_t stream = nullptr;
-  check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
+  check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+             "cudaStreamCreateWithFlags");
   try {
     tensor::CudaContractionContext blas_ctx;
     if (!blas_ctx.prepare(stream) || blas_ctx.handle() == nullptr) {
       throw std::runtime_error("failed to prepare CUDA contraction context for DF-MP2-F12");
     }
-    const auto result = compute_molecular_df_mp2_f12_cuda(
-        obs_system, cabs_system, df_aux_system, blas_ctx.handle(), stream, options);
+    const auto result = compute_molecular_df_mp2_f12_cuda(obs_system, cabs_system, df_aux_system,
+                                                          blas_ctx.handle(), stream, options);
     blas_ctx.reset();
     cudaStreamDestroy(stream);
     return result;

@@ -1,5 +1,3 @@
-#include "posthf/f12_runtime.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -8,6 +6,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "posthf/f12_runtime.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cublas_v2.h>
@@ -52,14 +52,12 @@ std::vector<double> deterministic_vector(std::size_t n, double scale, std::size_
 std::vector<double> make_test_fock(std::size_t n_occ, std::size_t n_ri) {
   std::vector<double> fock(n_ri * n_ri, 0.0);
   for (std::size_t i = 0; i < n_ri; ++i) {
-    const double diag =
-        (i < n_occ) ? (-1.25 - 0.35 * static_cast<double>(i))
-                    : (0.65 + 0.42 * static_cast<double>(i - n_occ));
+    const double diag = (i < n_occ) ? (-1.25 - 0.35 * static_cast<double>(i))
+                                    : (0.65 + 0.42 * static_cast<double>(i - n_occ));
     fock[i * n_ri + i] = diag;
     for (std::size_t j = i + 1; j < n_ri; ++j) {
-      const double coupling =
-          0.045 * std::sin(0.53 * static_cast<double>((i + 1) * (j + 2))) +
-          0.015 * std::cos(0.29 * static_cast<double>(i + 3 * j));
+      const double coupling = 0.045 * std::sin(0.53 * static_cast<double>((i + 1) * (j + 2))) +
+                              0.015 * std::cos(0.29 * static_cast<double>(i + 3 * j));
       fock[i * n_ri + j] = coupling;
       fock[j * n_ri + i] = coupling;
     }
@@ -87,8 +85,7 @@ void test_cabs_singles_cpu(const std::vector<double>& fock, std::size_t n_occ, s
   for (double r : res.residual) {
     max_residual = std::max(max_residual, std::abs(r));
   }
-  require(max_residual < 1e-13,
-          "CABS singles residual too large: " + std::to_string(max_residual));
+  require(max_residual < 1e-13, "CABS singles residual too large: " + std::to_string(max_residual));
 
   // Verify stationary Fock reverse-mode adjoint against central finite differences
   // along a symmetric perturbation direction.
@@ -107,7 +104,8 @@ void test_cabs_singles_cpu(const std::vector<double>& fock, std::size_t n_occ, s
     f_plus[k] += kStep * dir[k];
     f_minus[k] -= kStep * dir[k];
   }
-  const double e_plus = generativeqc::f12::solve_cabs_singles_cpu(n_occ, n_ri, f_plus, false).energy;
+  const double e_plus =
+      generativeqc::f12::solve_cabs_singles_cpu(n_occ, n_ri, f_plus, false).energy;
   const double e_minus =
       generativeqc::f12::solve_cabs_singles_cpu(n_occ, n_ri, f_minus, false).energy;
   const double fd = (e_plus - e_minus) / (2.0 * kStep);
@@ -163,8 +161,8 @@ void test_coulomb_fit_response_cpu(std::size_t n_aux, std::size_t n_pairs,
                                    const std::vector<double>& metric,
                                    const std::vector<double>& whitener,
                                    const std::vector<double>& three_center) {
-  const auto res = generativeqc::f12::evaluate_coulomb_fit_response_cpu(
-      n_aux, n_pairs, fit_bar, whitener, three_center);
+  const auto res = generativeqc::f12::evaluate_coulomb_fit_response_cpu(n_aux, n_pairs, fit_bar,
+                                                                        whitener, three_center);
   require(res.contraction_work > 0, "coulomb_fit_response contraction_work must be positive");
 
   // metric_bar is the symmetric full-Frobenius cotangent with respect to the
@@ -193,10 +191,10 @@ void test_coulomb_fit_response_cpu(std::size_t n_aux, std::size_t n_pairs,
   }
   const auto w_plus = metric_inverse_sqrt(j_plus, n_aux);
   const auto w_minus = metric_inverse_sqrt(j_minus, n_aux);
-  const auto p_plus = generativeqc::f12::evaluate_coulomb_fit_response_cpu(
-      n_aux, n_pairs, fit_bar, w_plus, t_plus);
-  const auto p_minus = generativeqc::f12::evaluate_coulomb_fit_response_cpu(
-      n_aux, n_pairs, fit_bar, w_minus, t_minus);
+  const auto p_plus =
+      generativeqc::f12::evaluate_coulomb_fit_response_cpu(n_aux, n_pairs, fit_bar, w_plus, t_plus);
+  const auto p_minus = generativeqc::f12::evaluate_coulomb_fit_response_cpu(n_aux, n_pairs, fit_bar,
+                                                                            w_minus, t_minus);
   const double fd =
       (dot_product(fit_bar, p_plus.fit) - dot_product(fit_bar, p_minus.fit)) / (2.0 * kStep);
   const double analytic =
@@ -239,12 +237,10 @@ void test_ccsd_v_tile_cpu(std::size_t n_obs, std::size_t n_aux, std::size_t n_le
       n_obs, n_aux, n_left, n_right, shift(fit_left, d_fl, -kStep),
       shift(geminal_coulomb, d_gc, -kStep), shift(geminal_obs, d_go, -kStep),
       shift(raw_coulomb_right, d_rr, -kStep));
-  const double fd =
-      (dot_product(bar_v, p_plus.v) - dot_product(bar_v, p_minus.v)) / (2.0 * kStep);
-  const double analytic = dot_product(vjp.bar_fit_left, d_fl) +
-                          dot_product(vjp.bar_geminal_coulomb, d_gc) +
-                          dot_product(vjp.bar_geminal_obs, d_go) +
-                          dot_product(vjp.bar_raw_coulomb_right, d_rr);
+  const double fd = (dot_product(bar_v, p_plus.v) - dot_product(bar_v, p_minus.v)) / (2.0 * kStep);
+  const double analytic =
+      dot_product(vjp.bar_fit_left, d_fl) + dot_product(vjp.bar_geminal_coulomb, d_gc) +
+      dot_product(vjp.bar_geminal_obs, d_go) + dot_product(vjp.bar_raw_coulomb_right, d_rr);
   require(std::abs(analytic - fd) < 1e-9,
           "CCSD-F12 V tile VJP FD mismatch: analytic=" + std::to_string(analytic) +
               " fd=" + std::to_string(fd));
@@ -292,8 +288,7 @@ void test_tplus_cpu() {
       "active zero MP2 channel");
 }
 
-void test_focal_combine_cpu(const std::vector<double>& weights,
-                            const std::vector<double>& energies,
+void test_focal_combine_cpu(const std::vector<double>& weights, const std::vector<double>& energies,
                             const std::vector<double>& forces, std::size_t n_coords) {
   const auto res =
       generativeqc::f12::combine_focal_components_cpu(weights, energies, forces, n_coords);
@@ -366,7 +361,8 @@ int main() {
         const auto gpu_cabs =
             generativeqc::f12::solve_cabs_singles_cuda(kOcc, kRi, fock, handle, stream, true);
         worst_parity = std::max(worst_parity, std::abs(cpu_cabs.energy - gpu_cabs.energy));
-        worst_parity = std::max(worst_parity, max_abs_diff(cpu_cabs.amplitudes, gpu_cabs.amplitudes));
+        worst_parity =
+            std::max(worst_parity, max_abs_diff(cpu_cabs.amplitudes, gpu_cabs.amplitudes));
         worst_parity = std::max(worst_parity, max_abs_diff(cpu_cabs.residual, gpu_cabs.residual));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_cabs.bar_fock_sym, gpu_cabs.bar_fock_sym));
@@ -398,24 +394,23 @@ int main() {
             worst_parity, max_abs_diff(cpu_vjp.bar_geminal_coulomb, gpu_vjp.bar_geminal_coulomb));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_vjp.bar_geminal_obs, gpu_vjp.bar_geminal_obs));
-        worst_parity = std::max(
-            worst_parity,
-            max_abs_diff(cpu_vjp.bar_raw_coulomb_right, gpu_vjp.bar_raw_coulomb_right));
+        worst_parity = std::max(worst_parity, max_abs_diff(cpu_vjp.bar_raw_coulomb_right,
+                                                           gpu_vjp.bar_raw_coulomb_right));
 
         const std::vector<double> t_mp2{-0.215, 0.0, -0.064};
         const std::vector<double> t_f12{-0.052, -0.019, -0.013};
         const std::vector<double> t_tri{-0.011, -0.004, -0.003};
         const std::vector<std::uint8_t> t_inactive{0, 1, 0};
         const auto cpu_tp = generativeqc::f12::evaluate_tplus_cpu(t_mp2, t_f12, t_tri, t_inactive);
-        const auto gpu_tp = generativeqc::f12::evaluate_tplus_cuda(
-            t_mp2, t_f12, t_tri, handle, stream, t_inactive);
+        const auto gpu_tp =
+            generativeqc::f12::evaluate_tplus_cuda(t_mp2, t_f12, t_tri, handle, stream, t_inactive);
         worst_parity = std::max(worst_parity, std::abs(cpu_tp.energy - gpu_tp.energy));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_tp.mp2_cotangent, gpu_tp.mp2_cotangent));
         worst_parity =
             std::max(worst_parity, max_abs_diff(cpu_tp.f12_cotangent, gpu_tp.f12_cotangent));
-        worst_parity =
-            std::max(worst_parity, max_abs_diff(cpu_tp.triples_cotangent, gpu_tp.triples_cotangent));
+        worst_parity = std::max(worst_parity,
+                                max_abs_diff(cpu_tp.triples_cotangent, gpu_tp.triples_cotangent));
 
         // Verify extreme scale invariance on GPU as well.
         for (double scale : {1e-180, 1e180}) {

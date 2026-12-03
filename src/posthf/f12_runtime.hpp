@@ -79,9 +79,10 @@ struct FocalCombineResult {
  * finite Fock entries. Throws `std::invalid_argument` on invalid shapes or
  * non-finite inputs, and `std::runtime_error` on non-finite results.
  */
-[[nodiscard]] CabsSinglesResult solve_cabs_singles_cpu(
-    std::size_t n_occ, std::size_t n_ri, std::span<const double> fock,
-    bool compute_fock_vjp = true, const tensor::CpuLinalgPlan& plan = {});
+[[nodiscard]] CabsSinglesResult solve_cabs_singles_cpu(std::size_t n_occ, std::size_t n_ri,
+                                                       std::span<const double> fock,
+                                                       bool compute_fock_vjp = true,
+                                                       const tensor::CpuLinalgPlan& plan = {});
 
 /** Evaluate Dunlap's robust DF Coulomb response on CPU via build-time AOT kernels. */
 [[nodiscard]] CoulombFitResponseResult evaluate_coulomb_fit_response_cpu(
@@ -111,9 +112,10 @@ struct FocalCombineResult {
  * `mp2[c] == 0.0` are rejected as singular without introducing fixed thresholds,
  * preserving full floating-point scale invariance across extreme exponents.
  */
-[[nodiscard]] TPlusResult evaluate_tplus_cpu(
-    std::span<const double> mp2, std::span<const double> f12_increment,
-    std::span<const double> triples, std::span<const std::uint8_t> inactive = {});
+[[nodiscard]] TPlusResult evaluate_tplus_cpu(std::span<const double> mp2,
+                                             std::span<const double> f12_increment,
+                                             std::span<const double> triples,
+                                             std::span<const std::uint8_t> inactive = {});
 
 /** Combine focal-point component energies and forces linearly on CPU. */
 [[nodiscard]] FocalCombineResult combine_focal_components_cpu(
@@ -131,9 +133,9 @@ struct FocalCombineResult {
  * `device_nonfinite_flag` auditing.
  */
 [[nodiscard]] CabsSinglesResult solve_cabs_singles_cuda(
-    std::size_t n_occ, std::size_t n_ri, std::span<const double> fock,
-    cublasHandle_t handle, cudaStream_t stream = nullptr,
-    bool compute_fock_vjp = true, const tensor::CpuLinalgPlan& eigen_plan = {});
+    std::size_t n_occ, std::size_t n_ri, std::span<const double> fock, cublasHandle_t handle,
+    cudaStream_t stream = nullptr, bool compute_fock_vjp = true,
+    const tensor::CpuLinalgPlan& eigen_plan = {});
 
 /** Evaluate Dunlap's robust DF Coulomb response on CUDA via AOT kernels. */
 [[nodiscard]] CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(
@@ -156,16 +158,17 @@ struct FocalCombineResult {
     cublasHandle_t handle, cudaStream_t stream = nullptr);
 
 /** Evaluate the scaled bilinear (T+) correction and cotangents on CUDA. */
-[[nodiscard]] TPlusResult evaluate_tplus_cuda(
-    std::span<const double> mp2, std::span<const double> f12_increment,
-    std::span<const double> triples, cublasHandle_t handle,
-    cudaStream_t stream = nullptr, std::span<const std::uint8_t> inactive = {});
+[[nodiscard]] TPlusResult evaluate_tplus_cuda(std::span<const double> mp2,
+                                              std::span<const double> f12_increment,
+                                              std::span<const double> triples,
+                                              cublasHandle_t handle, cudaStream_t stream = nullptr,
+                                              std::span<const std::uint8_t> inactive = {});
 
 /** Combine focal-point component energies and forces linearly on CUDA. */
 [[nodiscard]] FocalCombineResult combine_focal_components_cuda(
     std::span<const double> weights, std::span<const double> component_energies,
-    std::span<const double> component_forces, std::size_t n_coords,
-    cublasHandle_t handle, cudaStream_t stream = nullptr);
+    std::span<const double> component_forces, std::size_t n_coords, cublasHandle_t handle,
+    cudaStream_t stream = nullptr);
 
 #endif  // GENERATIVEQC_HAS_CUDA
 

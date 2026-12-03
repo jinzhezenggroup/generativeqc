@@ -44,8 +44,7 @@ void dispatch_mol_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
     const tensor::CpuLinalgPlan default_plan{};
     const tensor::CpuLinalgPlan& plan =
         g_mol_linalg_plan != nullptr ? *g_mol_linalg_plan : default_plan;
-    tensor::cpu_gemm(trans_a ? 'T' : 'N', trans_b ? 'T' : 'N', m, n, k, a, b, c, alpha, beta,
-                     plan);
+    tensor::cpu_gemm(trans_a ? 'T' : 'N', trans_b ? 'T' : 'N', m, n, k, a, b, c, alpha, beta, plan);
     return;
   }
   for (std::size_t i = 0; i < m; ++i) {
@@ -154,8 +153,8 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
   const std::size_t nbf = one_e.nbf;
   const std::size_t naux = df.naux;
-  const auto metric_factor = integrals::factor_density_fitting_metric(
-      df.metric, naux, options.metric_relative_threshold);
+  const auto metric_factor =
+      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
 
   // Build canonical orthogonalizer X = U_S * s^{-1/2} for OBS.
   const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, options.linalg_plan);
@@ -167,7 +166,8 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   }
   const std::size_t n_mo = kept.size();
   if (n_mo <= n_occ) {
-    throw std::invalid_argument("OBS has insufficient linearly independent orbitals for virtual space");
+    throw std::invalid_argument(
+        "OBS has insufficient linearly independent orbitals for virtual space");
   }
   std::vector<double> ortho(nbf * n_mo, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -337,8 +337,7 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
       diff_sq += d * d;
     }
     const double density_rms = std::sqrt(diff_sq / static_cast<double>(nbf_sq));
-    const double delta_e =
-        std::isfinite(prev_energy) ? std::abs(total_energy - prev_energy) : 1.0;
+    const double delta_e = std::isfinite(prev_energy) ? std::abs(total_energy - prev_energy) : 1.0;
     prev_energy = total_energy;
     iter_done = iter;
 
@@ -401,7 +400,8 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
   validate_matching_atoms(obs_system, cabs_system, "CABS");
   validate_matching_atoms(obs_system, df_aux_system, "DF auxiliary");
   if (obs_system.basis_representation != cabs_system.basis_representation) {
-    throw std::invalid_argument("OBS and CABS systems must share Cartesian/spherical representation");
+    throw std::invalid_argument(
+        "OBS and CABS systems must share Cartesian/spherical representation");
   }
   if (!std::isfinite(options.slater_beta) || options.slater_beta <= 0.0) {
     throw std::invalid_argument("slater_beta must be finite and positive");
@@ -436,8 +436,7 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
   }
   for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
     for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
-      s_xx[mu * n_cabs_ao + nu] =
-          ri_one_e.overlap[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
+      s_xx[mu * n_cabs_ao + nu] = ri_one_e.overlap[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
     }
   }
 
@@ -456,8 +455,8 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
     }
   }
 
-  const auto cabs_eig = tensor::cpu_symmetric_eigen(std::move(s_perp), n_cabs_ao,
-                                                    options.linalg_plan);
+  const auto cabs_eig =
+      tensor::cpu_symmetric_eigen(std::move(s_perp), n_cabs_ao, options.linalg_plan);
   std::vector<std::size_t> kept_cabs;
   for (std::size_t k = 0; k < n_cabs_ao; ++k) {
     if (cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
@@ -475,7 +474,8 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
   for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
     for (std::size_t col = 0; col < n_cabs; ++col) {
       const std::size_t k = kept_cabs[col];
-      v_cabs[mu * n_cabs + col] = cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(cabs_eig.values[k]);
+      v_cabs[mu * n_cabs + col] =
+          cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(cabs_eig.values[k]);
     }
   }
   std::vector<double> mv(n_mo_obs * n_cabs, 0.0);
@@ -546,7 +546,8 @@ PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_s
 
   // Extract raw_coulomb_occ [n_aux, n_occ, n_ri] and solve fit_occ = J^{-1} * raw_coulomb_occ.
   std::vector<double> raw_coulomb_occ(n_aux * n_occ * n_ri, 0.0);
-  std::vector<std::vector<double>> raw_coulomb_by_occ(n_occ, std::vector<double>(n_aux * n_ri, 0.0));
+  std::vector<std::vector<double>> raw_coulomb_by_occ(n_occ,
+                                                      std::vector<double>(n_aux * n_ri, 0.0));
   for (std::size_t p = 0; p < n_aux; ++p) {
     for (std::size_t i = 0; i < n_occ; ++i) {
       const double* src = raw_coulomb_all.data() + (p * n_ri + i) * n_ri;
@@ -678,9 +679,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
     din.raw_f12_squared_i = state.raw_f12_squared_by_occ[i].data();
     din.select_i = select_i.data();
 
-    const auto dout = pair_aot::run_mp2_f12_diag_cpu(n_occ, n_vir, n_cabs, n_aux, din,
-                                                     pair_arena.data(), pair_arena.size(),
-                                                     &dispatch_mol_gemm);
+    const auto dout = pair_aot::run_mp2_f12_diag_cpu(
+        n_occ, n_vir, n_cabs, n_aux, din, pair_arena.data(), pair_arena.size(), &dispatch_mol_gemm);
     f12_energy += dout.pair_energy[0];
     total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
@@ -714,9 +714,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
       oin.select_i = select_i.data();
       oin.select_j = select_j.data();
 
-      const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(n_occ, n_vir, n_cabs, n_aux, oin,
-                                                          pair_arena.data(), pair_arena.size(),
-                                                          &dispatch_mol_gemm);
+      const auto oout =
+          pair_aot::run_mp2_f12_offdiag_cpu(n_occ, n_vir, n_cabs, n_aux, oin, pair_arena.data(),
+                                            pair_arena.size(), &dispatch_mol_gemm);
       f12_energy += oout.pair_energy[0];
       total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
@@ -738,9 +738,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   result.cabs_singles_energy = cabs.energy;
   result.mp2_ordinary_energy = mp2_energy;
   result.f12_correction_energy = f12_energy;
-  result.total_energy =
-      result.hf_energy + result.cabs_singles_energy + result.mp2_ordinary_energy +
-      result.f12_correction_energy;
+  result.total_energy = result.hf_energy + result.cabs_singles_energy + result.mp2_ordinary_energy +
+                        result.f12_correction_energy;
   result.n_occ = n_occ;
   result.n_vir = n_vir;
   result.n_cabs = n_cabs;

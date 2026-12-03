@@ -109,10 +109,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_f12_tplus_v1(
  * @execution Synchronous host BLAS AOT execution.
  * @units Energies are Hartree, forces are Hartree/Bohr, weights are dimensionless.
  */
-GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_combine_v1(
-    size_t component_count, size_t coord_count, const double* weights,
-    const double* component_energies, const double* component_forces, double* total_energy,
-    double* total_force);
+GENERATIVEQC_API generativeqc_status
+generativeqc_f12_focal_combine_v1(size_t component_count, size_t coord_count, const double* weights,
+                                  const double* component_energies, const double* component_forces,
+                                  double* total_energy, double* total_force);
 
 #ifdef __cplusplus
 }

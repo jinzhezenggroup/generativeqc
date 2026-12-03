@@ -1870,9 +1870,8 @@ DensityFittingIntegralData build_f12_density_fitting_integrals(
     Vec3 position;
     for (std::size_t axis = 0; axis < 3; ++axis) {
       const double coordinate = orbital_system.atoms[atom].position[axis];
-      position[axis] = include_derivatives
-                           ? Jet::variable(coordinate, jet_ncoord, atom * 3 + axis)
-                           : Jet(coordinate, 0);
+      position[axis] = include_derivatives ? Jet::variable(coordinate, jet_ncoord, atom * 3 + axis)
+                                           : Jet(coordinate, 0);
     }
     atom_coordinates.push_back(std::move(position));
   }
@@ -1892,12 +1891,12 @@ DensityFittingIntegralData build_f12_density_fitting_integrals(
         for (const core::Primitive& second_primitive : second_auxiliary.shell->primitives) {
           const double weight =
               component_factor * first_primitive.coefficient * second_primitive.coefficient;
-          value = value + weight * primitive_f12_eri_cartesian(
-                                       first_primitive.exponent, first_center,
-                                       first_auxiliary.angular, 0.0, first_center, zero_angular,
-                                       second_primitive.exponent, second_center,
-                                       second_auxiliary.angular, 0.0, second_center, zero_angular,
-                                       op, left, right);
+          value =
+              value + weight * primitive_f12_eri_cartesian(
+                                   first_primitive.exponent, first_center, first_auxiliary.angular,
+                                   0.0, first_center, zero_angular, second_primitive.exponent,
+                                   second_center, second_auxiliary.angular, 0.0, second_center,
+                                   zero_angular, op, left, right);
         }
       }
       metric[matrix_index(p, q, cartesian.naux)] = value;
@@ -1926,8 +1925,7 @@ DensityFittingIntegralData build_f12_density_fitting_integrals(
           for (const core::Primitive& second_primitive : second_ao.shell->primitives) {
             for (const core::Primitive& auxiliary_primitive : auxiliary_ao.shell->primitives) {
               const double weight = component_factor * first_primitive.coefficient *
-                                    second_primitive.coefficient *
-                                    auxiliary_primitive.coefficient;
+                                    second_primitive.coefficient * auxiliary_primitive.coefficient;
               value = value + weight * primitive_f12_eri_cartesian(
                                            first_primitive.exponent, first_center, first_ao.angular,
                                            second_primitive.exponent, second_center,

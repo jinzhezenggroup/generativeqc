@@ -1,5 +1,3 @@
-#include "posthf/f12_runtime.hpp"
-
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
@@ -16,6 +14,7 @@
 #include "f12/generated_f12_coulomb_fit_cuda.cuh"
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
+#include "posthf/f12_runtime.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -191,9 +190,9 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   solve_in.fock = d_fock.data();
   solve_in.u_ext = d_u_ext.data();
   solve_in.u_occ = d_u_occ.data();
-  const auto solve_out = aot::run_cabs_singles_solve_cuda(
-      n_occ, n_ext, kUnusedAux, solve_in, d_arena.data(), d_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto solve_out =
+      aot::run_cabs_singles_solve_cuda(n_occ, n_ext, kUnusedAux, solve_in, d_arena.data(),
+                                       d_arena.size(), handle, stream, d_nonfinite.data());
 
   // Copy amplitudes into a dedicated device buffer before reusing d_arena for eval/VJP.
   DeviceBuffer<double> d_amplitudes(occ_ext);
@@ -209,9 +208,9 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   aot::cabs_singles_eval_Inputs eval_in{};
   eval_in.amplitudes = d_amplitudes.data();
   eval_in.fock = d_fock.data();
-  const auto eval_out = aot::run_cabs_singles_eval_cuda(
-      n_occ, n_ext, kUnusedAux, eval_in, d_arena.data(), d_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto eval_out =
+      aot::run_cabs_singles_eval_cuda(n_occ, n_ext, kUnusedAux, eval_in, d_arena.data(),
+                                      d_arena.size(), handle, stream, d_nonfinite.data());
   result.residual = download_vector(eval_out.residual, occ_ext, stream);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
 
@@ -221,12 +220,13 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
     aot::cabs_singles_fock_vjp_Inputs vjp_in{};
     vjp_in.amplitudes = d_amplitudes.data();
     vjp_in.bar_energy = d_bar_energy.data();
-    const auto vjp_out = aot::run_cabs_singles_fock_vjp_cuda(
-        n_occ, n_ext, kUnusedAux, vjp_in, d_arena.data(), d_arena.size(), handle, stream,
-        d_nonfinite.data());
+    const auto vjp_out =
+        aot::run_cabs_singles_fock_vjp_cuda(n_occ, n_ext, kUnusedAux, vjp_in, d_arena.data(),
+                                            d_arena.size(), handle, stream, d_nonfinite.data());
     result.bar_fock = download_vector(vjp_out.bar_fock, ri_sq, stream);
     result.bar_fock_sym = download_vector(vjp_out.bar_fock_sym, ri_sq, stream);
-    result.contraction_work += aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
+    result.contraction_work +=
+        aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
   }
 
   audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
@@ -234,10 +234,12 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   return result;
 }
 
-CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(
-    std::size_t n_aux, std::size_t n_pairs, std::span<const double> fit_bar,
-    std::span<const double> metric_whitener, std::span<const double> three_center,
-    cublasHandle_t handle, cudaStream_t stream) {
+CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(std::size_t n_aux, std::size_t n_pairs,
+                                                            std::span<const double> fit_bar,
+                                                            std::span<const double> metric_whitener,
+                                                            std::span<const double> three_center,
+                                                            cublasHandle_t handle,
+                                                            cudaStream_t stream) {
   require_handle(handle, "evaluate_coulomb_fit_response_cuda");
   if (n_aux == 0 || n_pairs == 0) {
     throw std::invalid_argument("evaluate_coulomb_fit_response_cuda requires positive dimensions");
@@ -276,11 +278,13 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(
   return result;
 }
 
-CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(
-    std::size_t n_obs, std::size_t n_aux, std::size_t n_left, std::size_t n_right,
-    std::span<const double> fit_left, std::span<const double> geminal_coulomb,
-    std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
-    cublasHandle_t handle, cudaStream_t stream) {
+CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size_t n_aux,
+                                                 std::size_t n_left, std::size_t n_right,
+                                                 std::span<const double> fit_left,
+                                                 std::span<const double> geminal_coulomb,
+                                                 std::span<const double> geminal_obs,
+                                                 std::span<const double> raw_coulomb_right,
+                                                 cublasHandle_t handle, cudaStream_t stream) {
   require_handle(handle, "evaluate_ccsd_f12_v_tile_cuda");
   if (n_obs == 0 || n_aux == 0 || n_left == 0 || n_right == 0) {
     throw std::invalid_argument("evaluate_ccsd_f12_v_tile_cuda requires positive dimensions");
@@ -313,9 +317,9 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(
   inputs.geminal_coulomb = d_geminal_coulomb.data();
   inputs.geminal_obs = d_geminal_obs.data();
   inputs.raw_coulomb_right = d_raw_right.data();
-  const auto out = aot::run_cc_f12_v_tile_cuda(
-      n_obs, n_aux, n_left, n_right, inputs, d_arena.data(), d_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto out =
+      aot::run_cc_f12_v_tile_cuda(n_obs, n_aux, n_left, n_right, inputs, d_arena.data(),
+                                  d_arena.size(), handle, stream, d_nonfinite.data());
 
   CcsdF12VTileResult result;
   result.v = download_vector(out.v, lr_size, stream);
@@ -324,11 +328,13 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(
   return result;
 }
 
-CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(
-    std::size_t n_obs, std::size_t n_aux, std::size_t n_left, std::size_t n_right,
-    std::span<const double> bar_v, std::span<const double> fit_left,
-    std::span<const double> geminal_obs, std::span<const double> raw_coulomb_right,
-    cublasHandle_t handle, cudaStream_t stream) {
+CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size_t n_aux,
+                                                    std::size_t n_left, std::size_t n_right,
+                                                    std::span<const double> bar_v,
+                                                    std::span<const double> fit_left,
+                                                    std::span<const double> geminal_obs,
+                                                    std::span<const double> raw_coulomb_right,
+                                                    cublasHandle_t handle, cudaStream_t stream) {
   require_handle(handle, "pullback_ccsd_f12_v_tile_cuda");
   if (n_obs == 0 || n_aux == 0 || n_left == 0 || n_right == 0) {
     throw std::invalid_argument("pullback_ccsd_f12_v_tile_cuda requires positive dimensions");
@@ -363,17 +369,16 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(
   inputs.fit_left = d_fit_left.data();
   inputs.geminal_obs = d_geminal_obs.data();
   inputs.raw_coulomb_right = d_raw_right.data();
-  const auto out = aot::run_cc_f12_v_tile_vjp_cuda(
-      n_obs, n_aux, n_left, n_right, inputs, d_arena.data(), d_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto out =
+      aot::run_cc_f12_v_tile_vjp_cuda(n_obs, n_aux, n_left, n_right, inputs, d_arena.data(),
+                                      d_arena.size(), handle, stream, d_nonfinite.data());
 
   CcsdF12VTileVjpResult result;
   result.bar_fit_left = download_vector(out.bar_fit_left, fit_left_size, stream);
   result.bar_geminal_coulomb = download_vector(out.bar_geminal_coulomb, lr_size, stream);
   result.bar_geminal_obs = download_vector(out.bar_geminal_obs, obs_sq, stream);
   result.bar_raw_coulomb_right = download_vector(out.bar_raw_coulomb_right, raw_right_size, stream);
-  result.contraction_work =
-      aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
+  result.contraction_work = aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
   audit_device_nonfinite(d_nonfinite, stream, "pullback_ccsd_f12_v_tile_cuda");
   return result;
 }
@@ -487,9 +492,9 @@ FocalCombineResult combine_focal_components_cuda(std::span<const double> weights
   inputs.component_energies = d_energies.data();
   inputs.component_forces = d_forces.data();
   inputs.weights = d_weights.data();
-  const auto out = aot::run_f12_focal_combine_cuda(
-      n_components, n_coords, inputs, d_arena.data(), d_arena.size(), handle, stream,
-      d_nonfinite.data());
+  const auto out =
+      aot::run_f12_focal_combine_cuda(n_components, n_coords, inputs, d_arena.data(),
+                                      d_arena.size(), handle, stream, d_nonfinite.data());
 
   const auto energy_vec = download_vector(out.total_energy, 1, stream);
   FocalCombineResult result;

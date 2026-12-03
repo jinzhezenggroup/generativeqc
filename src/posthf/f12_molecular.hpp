@@ -105,8 +105,7 @@ struct PreparedMolecularF12State {
  * bounded RAII CudaContractionContext (no caller-supplied cuBLAS handle needed). */
 [[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda_device(
     const core::System& obs_system, const core::System& cabs_system,
-    const core::System& df_aux_system, int device_id,
-    const MolecularDfMp2F12Options& options = {});
+    const core::System& df_aux_system, int device_id, const MolecularDfMp2F12Options& options = {});
 #endif
 
 }  // namespace generativeqc::f12

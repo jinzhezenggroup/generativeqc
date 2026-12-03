@@ -1,5 +1,3 @@
-#include "generativeqc/f12.h"
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +6,7 @@
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
+#include "generativeqc/f12.h"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 
@@ -133,10 +132,11 @@ generativeqc_status generativeqc_f12_tplus_v1(size_t channel_count, const double
   }
 }
 
-generativeqc_status generativeqc_f12_focal_combine_v1(
-    size_t component_count, size_t coord_count, const double* weights,
-    const double* component_energies, const double* component_forces, double* total_energy,
-    double* total_force) {
+generativeqc_status generativeqc_f12_focal_combine_v1(size_t component_count, size_t coord_count,
+                                                      const double* weights,
+                                                      const double* component_energies,
+                                                      const double* component_forces,
+                                                      double* total_energy, double* total_force) {
   if (component_count == 0 || coord_count == 0 || weights == nullptr ||
       component_energies == nullptr || component_forces == nullptr || total_energy == nullptr ||
       total_force == nullptr) {

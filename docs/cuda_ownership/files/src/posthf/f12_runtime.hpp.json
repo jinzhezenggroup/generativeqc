@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_runtime.hpp",
+  "reason": "Declares host and CUDA runtime wrappers around build-time compiler-generated F12 AOT contraction kernels using caller-owned cuBLAS handles.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
