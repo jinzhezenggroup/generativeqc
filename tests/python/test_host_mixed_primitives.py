@@ -364,3 +364,23 @@ def test_python_free_native_execution(native: Any) -> None:
         text=True,
         timeout=30,
     )
+
+
+def test_one_electron_mixed_ir_is_compact_and_deterministic() -> None:
+    """Verify Recurrence IR lowers one_electron_mixed.cpp compactly with in-place Coulomb."""
+    from generativeqc_compiler.integral.one_electron_mixed import (
+        emit_one_electron_mixed_cpu,
+    )
+    from generativeqc_compiler.integral.one_electron_mixed_recurrence import (
+        build_one_electron_mixed_recurrence_module,
+    )
+
+    m1 = build_one_electron_mixed_recurrence_module(max_angular=3)
+    m2 = build_one_electron_mixed_recurrence_module(max_angular=3)
+    assert m1.identity == m2.identity
+    assert m1.pass_diagnostics["coulomb_schedule"]["inplace_proven"] is True
+    assert m1.pass_diagnostics["coulomb_schedule"]["buffer_count"] == 1
+    source = emit_one_electron_mixed_cpu()
+    assert source == emit_one_electron_mixed_cpu()
+    # Previously ~300,000 lines (13.42 MB) of symbolically unrolled functions.
+    assert len(source.splitlines()) < 1000
