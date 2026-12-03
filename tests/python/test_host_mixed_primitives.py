@@ -364,3 +364,104 @@ def test_python_free_native_execution(native: Any) -> None:
         text=True,
         timeout=30,
     )
+
+
+def test_one_electron_mixed_ir_is_compact_and_deterministic() -> None:
+    """Verify Recurrence IR lowers one_electron_mixed.cpp compactly with in-place Coulomb."""
+    from generativeqc_compiler.integral.one_electron_mixed import (
+        emit_one_electron_mixed_cpu,
+    )
+    from generativeqc_compiler.integral.one_electron_mixed_recurrence import (
+        build_one_electron_mixed_recurrence_module,
+    )
+
+    m1 = build_one_electron_mixed_recurrence_module(max_angular=3)
+    m2 = build_one_electron_mixed_recurrence_module(max_angular=3)
+    assert m1.identity == m2.identity
+    assert m1.pass_diagnostics["coulomb_schedule"]["inplace_proven"] is True
+    assert m1.pass_diagnostics["coulomb_schedule"]["buffer_count"] == 1
+    source = emit_one_electron_mixed_cpu()
+    assert source == emit_one_electron_mixed_cpu()
+    # Previously ~300,000 lines (13.42 MB) of symbolically unrolled functions.
+    assert len(source.splitlines()) < 1000
+
+
+def test_extreme_exponents_and_distant_nucleus_precision(native: Any) -> None:
+    """Guard against beta*beta underflow, alpha*beta overflow, and distant-C cancellation."""
+    powers = np.zeros(6, dtype=np.uint32)
+    zeros = np.zeros((3, 3), dtype=np.float64)
+
+    # 1. alpha = beta = 1e-170: -2*beta*beta would underflow if multiplied before s_p2.
+    exp_small = np.array([1e-170, 1e-170], dtype=np.float64)
+    out_st = np.zeros(8, dtype=np.float64)
+    assert native[0].host_mixed_st(
+        _pointer(exp_small),
+        _pointer(zeros),
+        _pointer(powers),
+        _pointer(zeros),
+        _pointer(zeros),
+        _pointer(out_st),
+    )
+    expected_s_small = (np.pi / (2.0 * 1e-170)) ** 1.5
+    expected_t_small = 1.5 * 1e-170 * expected_s_small
+    np.testing.assert_allclose(out_st[0], expected_s_small, rtol=1e-13, atol=0.0)
+    np.testing.assert_allclose(out_st[4], expected_t_small, rtol=1e-13, atol=0.0)
+
+    # 2. alpha = beta = 1e160: alpha*beta would overflow if multiplied before dividing by p.
+    exp_large = np.array([1e160, 1e160], dtype=np.float64)
+    out_st_large = np.zeros(8, dtype=np.float64)
+    out_v_large = np.zeros(4, dtype=np.float64)
+    assert native[0].host_mixed_st(
+        _pointer(exp_large),
+        _pointer(zeros),
+        _pointer(powers),
+        _pointer(zeros),
+        _pointer(zeros),
+        _pointer(out_st_large),
+    )
+    assert native[0].host_mixed_v(
+        _pointer(exp_large),
+        _pointer(zeros),
+        _pointer(powers),
+        _pointer(zeros),
+        _pointer(zeros),
+        _pointer(out_v_large),
+    )
+    expected_s_large = (np.pi / (2.0 * 1e160)) ** 1.5
+    expected_t_large = 1.5 * 1e160 * expected_s_large
+    expected_v_large = -2.0 * np.pi / (2.0 * 1e160)
+    np.testing.assert_allclose(out_st_large[0], expected_s_large, rtol=1e-13, atol=0.0)
+    np.testing.assert_allclose(out_st_large[4], expected_t_large, rtol=1e-13, atol=0.0)
+    np.testing.assert_allclose(out_v_large[0], expected_v_large, rtol=1e-13, atol=0.0)
+
+    # 3. Distant nuclear center C = 2^54 must not cancel the direct A - B pair separation.
+    exp_unit = np.array([1.0, 1.0], dtype=np.float64)
+    far_c = float(2**54)
+    centers_coinc = np.array(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [far_c, 0.0, 0.0]], dtype=np.float64
+    )
+    centers_sep = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [far_c, 0.0, 0.0]], dtype=np.float64
+    )
+    out_v_coinc = np.zeros(4, dtype=np.float64)
+    out_v_sep = np.zeros(4, dtype=np.float64)
+    assert native[0].host_mixed_v(
+        _pointer(exp_unit),
+        _pointer(centers_coinc),
+        _pointer(powers),
+        _pointer(zeros),
+        _pointer(zeros),
+        _pointer(out_v_coinc),
+    )
+    assert native[0].host_mixed_v(
+        _pointer(exp_unit),
+        _pointer(centers_sep),
+        _pointer(powers),
+        _pointer(zeros),
+        _pointer(zeros),
+        _pointer(out_v_sep),
+    )
+    assert out_v_coinc[0] < 0.0
+    np.testing.assert_allclose(
+        out_v_sep[0] / out_v_coinc[0], np.exp(-0.5), rtol=1e-13, atol=0.0
+    )
