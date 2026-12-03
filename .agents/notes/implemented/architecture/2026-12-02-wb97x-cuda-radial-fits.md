@@ -32,3 +32,6 @@ selects a different erf metric rank. Its energy differs from the
 relative-cutoff reference by about `4.10e-9 Eh`. Timing fixtures can share
 the same retained subspace when there are no eigenvalues between the two
 cutoffs.
+
+[The WB97X LR metric-response fallback decision](2026-12-03-wb97x-lr-metric-response-fallback.md)
+adds an exact LR route on initial preparation when only erf response is refused.

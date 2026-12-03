@@ -400,6 +400,12 @@ const char* ks_semilocal_family_name(const NativeKsExecutionPlan& plan) noexcept
                                      : dft::semilocal_family_name(plan.semilocal_family);
 }
 
+bool ks_is_wb97x_rks(const NativeKsExecutionPlan& plan) noexcept {
+  return plan.spin_channels == 1 &&
+         dft::generated::is_wb97x_point(dft::generated::host_range_point(plan.functional)) &&
+         !plan.d4_correction && !plan.dispersion.kind && !plan.dispersion.composite_profile;
+}
+
 KsRangeExchangePolicy ks_range_exchange_policy(bool fitted_primary,
                                                KsRangeExchangePolicy default_policy) {
   const char* value = std::getenv("GENERATIVEQC_DF_RANGE_EXCHANGE");
@@ -855,15 +861,15 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   const bool range_pbe =
       backend == GENERATIVEQC_BACKEND_CUDA && ks_is_range_pbe(execution_plan, options);
   const bool cuda_wb97x_rks =
-      backend == GENERATIVEQC_BACKEND_CUDA && execution_plan.spin_channels == 1 &&
-      dft::generated::is_wb97x_point(dft::generated::host_range_point(execution_plan.functional));
+      backend == GENERATIVEQC_BACKEND_CUDA && ks_is_wb97x_rks(execution_plan);
   if (cuda_wb97x_rks && mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
     if (mode != GENERATIVEQC_DENSITY_FITTING_CUDA)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "CUDA WB97X RKS requires explicit CUDA density fitting");
-    // The public fitted recipe owns both radial fits. Keep the selected
-    // Hamiltonian fixed across energy, force and displaced-geometry requests.
+    // The public fitted recipe first prepares both fits. An initial erf
+    // response refusal may select the exact LR operator for every property.
     execution_plan.density_fitted_range_exchange = true;
+    execution_plan.automatic_density_fitted_range_exchange = true;
   } else if (wb97mv || range_pbe) {
     if (wb97mv && (!execution_plan.range_exchange || !execution_plan.nonlocal_correlation))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,

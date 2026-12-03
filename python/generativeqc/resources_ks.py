@@ -2670,7 +2670,9 @@ def ks_resource_request(
                 if range_pbe:
                     controls["pbe_range_exchange"] = modes[0]
                 if wb97x_rks:
-                    controls["wb97x_range_exchange"] = modes[0]
+                    controls["wb97x_range_exchange"] = "df" if wb97x_df else "direct"
+                    if modes[0] == "auto":
+                        controls["wb97x_lr_metric_response_fallback"] = "exact"
             elif _fitted is not None:
                 fock = [
                     _native_fitted_fock_inventory(

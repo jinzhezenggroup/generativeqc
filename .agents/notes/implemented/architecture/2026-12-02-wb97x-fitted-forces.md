@@ -21,3 +21,6 @@ The opt-in CUDA regression uses spherical water/6-31G(d) with the complete
 def2-universal-JKFIT auxiliary. It checks native minimum-capacity replay and
 geometry replacement with the CUDA allocation ledger, without Python force
 orchestration.
+
+[The WB97X LR metric-response fallback decision](2026-12-03-wb97x-lr-metric-response-fallback.md)
+adds an exact LR route on initial preparation when only erf response is refused.
