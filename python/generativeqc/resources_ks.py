@@ -1771,10 +1771,10 @@ def ks_resource_request(
     if (
         libxc_recipe
         and _fitted is not None
-        and not (wb97x_df and _fitted[0] is not None and not include_forces)
+        and not (wb97x_df and _fitted[0] is not None)
     ):
         raise NotImplementedError(
-            "CUDA Libxc recipe fitting requires WB97X RKS energy with an explicit auxiliary"
+            "CUDA Libxc recipe fitting requires WB97X RKS with an explicit auxiliary"
         )
     if backend == "cuda" and model.has_nonlocal_correlation and not cuda_nonlocal:
         raise NotImplementedError(
@@ -1897,6 +1897,7 @@ def ks_resource_request(
             energy_tolerance=energy_tolerance,
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
+            fitted=(_fitted[1], _fitted[2]) if wb97x_df else None,
         )
         if libxc_recipe and include_forces and not automatic_cuda_force_model:
             raise NotImplementedError(
@@ -2753,7 +2754,8 @@ def ks_resource_request(
                     _native_cuda_stationary_inventory(
                         library, item, descriptor, require_representation=True
                     )
-                    if wb97x_rks and item["orbital"]["maximum_angular"] == 2
+                    if wb97x_df
+                    or (wb97x_rks and item["orbital"]["maximum_angular"] == 2)
                     else _native_cuda_stationary_inventory(library, item, descriptor)
                     for item in items
                 ]

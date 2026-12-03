@@ -417,15 +417,19 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
                                                                                               : 1U;
   const auto* catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
-  // The canonical WB97X RKS graph can use the existing spherical d-shell
-  // geometry, one-electron and split Direct SR/LR derivative providers.
-  const bool spherical_wb97x_rks =
-      dft::generated::is_wb97x_point(catalog_recipe) && execution_plan.spin_channels == 1 &&
-      representation == core::kSphericalBasis && !execution_plan.d4_correction &&
-      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile;
+  // WB97X RKS shares the spherical d-shell geometry across radial providers.
+  const bool wb97x_rks = dft::generated::is_wb97x_point(catalog_recipe) &&
+                         execution_plan.spin_channels == 1 && !execution_plan.d4_correction &&
+                         !execution_plan.dispersion.kind &&
+                         !execution_plan.dispersion.composite_profile;
+  const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
+  const bool fitted_wb97x_rks = execution_plan.density_fitted_range_exchange &&
+                                options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+                                (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
   const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
   if ((execution_plan.automatic_program || catalog_recipe) &&
-      (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+      (!all_electron ||
+       (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_wb97x_rks) ||
        maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
@@ -752,7 +756,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           : 0U,
                       options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE ||
                               (execution_plan_.automatic_program &&
-                               backend == GENERATIVEQC_BACKEND_CUDA)
+                               backend == GENERATIVEQC_BACKEND_CUDA &&
+                               !execution_plan_.density_fitted_range_exchange)
                           ? 0U
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
@@ -2891,6 +2896,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
   const dft::CudaStationaryBinding* admitted_cuda_stationary_binding(
       bool qualify_through_d = false) const noexcept {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
+    if (execution_plan_.density_fitted_range_exchange &&
+        dft::generated::is_wb97x_point(
+            dft::generated::host_range_point(execution_plan_.functional)) &&
+        (!range_correction_ || !fock_.density_fitting_response_valid() ||
+         !range_correction_->density_fitting_response_valid()))
+      return {};
     const bool all_electron = system_.ecp_terms.empty() &&
                               std::none_of(system_.atoms.begin(), system_.atoms.end(),
                                            [](const auto& atom) { return atom.ecp_core != 0; });
