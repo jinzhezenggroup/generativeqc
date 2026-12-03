@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,10 +16,72 @@
 #include "f12/generated_f12_tplus_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
-#include "scf/orbital_stability.hpp"
 
 namespace generativeqc::f12 {
 namespace {
+
+std::vector<double> symmetric_overlap_inv_sqrt_local(std::span<const double> overlap,
+                                                     std::size_t nbf, double eigenvalue_threshold,
+                                                     const tensor::CpuLinalgPlan& plan) {
+  if (nbf == 0 || overlap.size() != nbf * nbf) {
+    throw std::invalid_argument("symmetric_overlap_inv_sqrt requires square nbf x nbf overlap");
+  }
+  std::vector<double> sym(nbf * nbf, 0.0);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      sym[i * nbf + j] = 0.5 * (overlap[i * nbf + j] + overlap[j * nbf + i]);
+    }
+  }
+  const auto eig = tensor::cpu_symmetric_eigen(std::move(sym), nbf, plan);
+  std::vector<double> scaled(nbf * nbf, 0.0);
+  for (std::size_t k = 0; k < nbf; ++k) {
+    if (eig.values[k] <= eigenvalue_threshold) {
+      continue;
+    }
+    const double weight = 1.0 / std::sqrt(eig.values[k]);
+    for (std::size_t i = 0; i < nbf; ++i) {
+      scaled[i * nbf + k] = eig.vectors[i * nbf + k] * weight;
+    }
+  }
+  std::vector<double> inv_sqrt(nbf * nbf, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled.data(), eig.vectors.data(), inv_sqrt.data(), 1.0,
+                   0.0, plan);
+  return inv_sqrt;
+}
+
+double orthonormal_commutator_norm_local(std::span<const double> fock,
+                                         std::span<const double> density,
+                                         std::span<const double> overlap,
+                                         std::span<const double> sym_inv_sqrt, std::size_t nbf,
+                                         const tensor::CpuLinalgPlan& plan) {
+  if (nbf == 0 || fock.size() != nbf * nbf || density.size() != nbf * nbf ||
+      overlap.size() != nbf * nbf || sym_inv_sqrt.size() != nbf * nbf) {
+    throw std::invalid_argument("orthonormal_commutator_norm matrix size mismatch");
+  }
+  std::vector<double> fd(nbf * nbf, 0.0);
+  std::vector<double> fds(nbf * nbf, 0.0);
+  std::vector<double> comm(nbf * nbf, 0.0);
+  std::vector<double> tmp(nbf * nbf, 0.0);
+  std::vector<double> ortho_comm(nbf * nbf, 0.0);
+
+  tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fock.data(), density.data(), fd.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0, plan);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      comm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
+    }
+  }
+  tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, comm.data(), sym_inv_sqrt.data(), tmp.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), tmp.data(), ortho_comm.data(), 1.0,
+                   0.0, plan);
+
+  double max_val = 0.0;
+  for (double v : ortho_comm) {
+    max_val = std::max(max_val, std::abs(v));
+  }
+  return max_val;
+}
 
 thread_local const tensor::CpuLinalgPlan* g_corr_linalg_plan = nullptr;
 
@@ -282,7 +345,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold, plan);
 
   // Build S^{-1/2} for commutator check and canonical orthogonalizer X for SCF.
-  const auto sym_inv_sqrt = scf::symmetric_overlap_inv_sqrt(overlap, nbf, 1.0e-10, plan);
+  const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
   const auto s_eig = tensor::cpu_symmetric_eigen(overlap, nbf, plan);
   std::vector<std::size_t> kept;
   for (std::size_t k = 0; k < nbf; ++k) {
@@ -368,7 +431,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
     }
     const double energy = nuclear_repulsion + elec;
     const double comm =
-        scf::orthonormal_physical_commutator_norm(fock, d_hf, overlap, sym_inv_sqrt, nbf, plan);
+        orthonormal_commutator_norm_local(fock, d_hf, overlap, sym_inv_sqrt, nbf, plan);
     const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
     prev_e = energy;
 
