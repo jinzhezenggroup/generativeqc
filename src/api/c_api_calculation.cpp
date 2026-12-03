@@ -663,6 +663,20 @@ generativeqc_status generativeqc_calculation_get_ks_coulomb_exchange_work_v1(
   return generativeqc::api::copy_ks_coulomb_exchange_work(calculation->ks_diagnostic, out);
 }
 
+/** Selected radial operator of the completed KS state. */
+extern "C" GENERATIVEQC_API generativeqc_status
+generativeqc_internal_calculation_get_ks_range_exchange_route_v1(
+    const generativeqc_calculation* calculation, uint32_t* out) {
+  if (!calculation || !out) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  const auto& diagnostic = calculation->ks_diagnostic;
+  if (!diagnostic ||
+      diagnostic->range_exchange_route == generativeqc::dft::RangeExchangeRoute::Absent)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  *out = static_cast<uint32_t>(diagnostic->range_exchange_route);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 generativeqc_status generativeqc_calculation_get_ks_transport_diagnostic(
     const generativeqc_calculation* calculation, generativeqc_ks_transport_diagnostic* out) {
   if (!calculation) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

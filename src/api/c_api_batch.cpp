@@ -827,6 +827,21 @@ generativeqc_status generativeqc_batch_get_ks_coulomb_exchange_work_v1(
   return generativeqc::api::copy_ks_coulomb_exchange_work(batch->ks_diagnostics[index], out);
 }
 
+/** Selected radial operator of the completed KS state. */
+extern "C" GENERATIVEQC_API generativeqc_status
+generativeqc_internal_batch_get_ks_range_exchange_route_v1(const generativeqc_batch* batch,
+                                                           uint32_t index, uint32_t* out) {
+  if (!batch || !out || index >= batch->ks_diagnostics.size())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  const auto& diagnostic = batch->ks_diagnostics[index];
+  if (!diagnostic ||
+      diagnostic->range_exchange_route == generativeqc::dft::RangeExchangeRoute::Absent)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  *out = static_cast<uint32_t>(diagnostic->range_exchange_route);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 /** Copy the optional VV10 work receipt without another device read or fence. */
 extern "C" GENERATIVEQC_API generativeqc_status generativeqc_internal_batch_get_nonlocal_work_v1(
     const generativeqc_batch* batch, uint32_t index, uint64_t* values, size_t count) {

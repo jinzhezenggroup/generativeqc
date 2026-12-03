@@ -94,6 +94,7 @@ class KsDiagnostic:
     physical_residual_max: float
     history: tuple[KsIteration, ...]
     coulomb_exchange_work: dict[str, typing.Any] | None = None
+    range_exchange_route: str | None = None
     nonlocal_work: dict[str, int] | None = None
     nonlocal_history_scopes: tuple[str, ...] | None = None
 
@@ -178,6 +179,24 @@ def _coulomb_exchange_work(
         if record.complete
         else None,
     }
+
+
+def _range_exchange_route(
+    library: typing.Any, handle: typing.Any, index: int | None
+) -> str | None:
+    kind = "calculation" if index is None else "batch"
+    query = getattr(
+        library, f"generativeqc_internal_{kind}_get_ks_range_exchange_route_v1", None
+    )
+    if query is None:
+        return None
+    prefix = (handle,) if index is None else (handle, index)
+    route = ctypes.c_uint32()
+    status = query(*prefix, ctypes.byref(route))
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        return None
+    _native.check(library, status)
+    return {1: "fitted", 2: "exact"}[route.value]
 
 
 def read_ks_diagnostic(
@@ -273,6 +292,7 @@ def read_ks_diagnostic(
         physical_residual_max=summary.physical_residual_max,
         history=tuple(rows),
         coulomb_exchange_work=_coulomb_exchange_work(library, handle, index),
+        range_exchange_route=_range_exchange_route(library, handle, index),
         nonlocal_work=_nonlocal_work(library, handle, index),
         nonlocal_history_scopes=_nonlocal_history_scopes(
             library, handle, index, len(history)

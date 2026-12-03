@@ -902,10 +902,10 @@ generativeqc_status generativeqc_resource_ks_cuda_radial_fock_v1(const std::uint
     const auto auxiliary = basis(5);
     const bool fitted = shape[11] != 0;
     // Model defaults match preparation: no LR (0), WB97M-V (1), range-PBE (2),
-    // and the explicit Direct or complete RI-J/K WB97X recipe (3).
+    // and WB97X with an initial LR metric-response fallback (3).
     auto policy = KsRangeExchangePolicy::Exact;
     if (shape[12] == 3) {
-      if (fitted) policy = KsRangeExchangePolicy::Fitted;
+      if (fitted) policy = KsRangeExchangePolicy::Automatic;
     } else if (shape[12]) {
       policy = ks_range_exchange_policy(
           fitted, shape[12] == 1 ? KsRangeExchangePolicy::Automatic : KsRangeExchangePolicy::Exact);
@@ -954,6 +954,8 @@ generativeqc_status generativeqc_resource_ks_cuda_radial_fock_v1(const std::uint
       envelope = combine(exact(), std::array<std::uint64_t, 3>{});
     } else {
       const auto bytes = static_cast<std::size_t>(shape[9]);
+      // WB97X must prepare both fits before it can observe a response refusal.
+      if (shape[12] == 3 && bytes == 1) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
       if (policy != KsRangeExchangePolicy::Fitted) envelope = combine(full_df(bytes), exact());
       // A one-byte explicit cap cannot be split but may take auto's retry.
       if (policy == KsRangeExchangePolicy::Fitted ||

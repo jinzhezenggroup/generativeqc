@@ -418,13 +418,9 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
                                                                                               : 1U;
   const auto* catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
   // WB97X RKS shares the spherical d-shell geometry across radial providers.
-  const bool wb97x_rks = dft::generated::is_wb97x_point(catalog_recipe) &&
-                         execution_plan.spin_channels == 1 && !execution_plan.d4_correction &&
-                         !execution_plan.dispersion.kind &&
-                         !execution_plan.dispersion.composite_profile;
+  const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
   const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
-  const bool fitted_wb97x_rks = execution_plan.density_fitted_range_exchange &&
-                                options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+  const bool fitted_wb97x_rks = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
                                 (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
   const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
   if ((execution_plan.automatic_program || catalog_recipe) &&
@@ -757,7 +753,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                       options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE ||
                               (execution_plan_.automatic_program &&
                                backend == GENERATIVEQC_BACKEND_CUDA &&
-                               !execution_plan_.density_fitted_range_exchange)
+                               !execution_plan_.density_fitted_range_exchange &&
+                               !ks_is_wb97x_rks(execution_plan_))
                           ? 0U
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
@@ -2905,15 +2902,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
 #endif
   }
 
-  const dft::CudaStationaryBinding* admitted_cuda_stationary_binding(
-      bool qualify_through_d = false) const noexcept {
+  const dft::CudaStationaryBinding* cuda_stationary_shape_binding() const noexcept {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
-    if (execution_plan_.density_fitted_range_exchange &&
-        dft::generated::is_wb97x_point(
-            dft::generated::host_range_point(execution_plan_.functional)) &&
-        (!range_correction_ || !fock_.density_fitting_response_valid() ||
-         !range_correction_->density_fitting_response_valid()))
-      return {};
     const bool all_electron = system_.ecp_terms.empty() &&
                               std::none_of(system_.atoms.begin(), system_.atoms.end(),
                                            [](const auto& atom) { return atom.ecp_core != 0; });
@@ -2923,6 +2913,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
     return native_cuda_stationary_binding(execution_plan_, options_, grid_.spec(), all_electron,
                                           maximum_angular, basis_.nao, basis_.natom, false,
                                           system_.basis_representation);
+  }
+
+  const dft::CudaStationaryBinding* admitted_cuda_stationary_binding() const noexcept {
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
+    if (ks_is_wb97x_rks(execution_plan_) &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+        (!fock_.density_fitting_response_valid() || !range_correction_ ||
+         (execution_plan_.density_fitted_range_exchange &&
+          !range_correction_->density_fitting_response_valid())))
+      return {};
+    return cuda_stationary_shape_binding();
   }
 
   /** Both capacity planning and execution consume the same budget/model gate.
@@ -3509,6 +3510,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_));
       }
     };
+    if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
+      prepare();
+      if (!range_correction_)
+        throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                          "WB97X fitted LR preparation did not construct a correction");
+      const bool stationary_lr_refused =
+          !range_correction_->density_fitting_response_valid() && cuda_stationary_shape_binding();
+      // A precision replay can create a fresh owner with an already pinned route.
+      const auto action = wb97x_lr_response_action(
+          initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
+          fock_.density_fitting_response_valid(), !stationary_lr_refused);
+      if (action == Wb97xLrResponseAction::RequireFreshPreparation)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "WB97X fitted LR response refused on replay; prepare the new geometry");
+      if (action == Wb97xLrResponseAction::PrepareExact) throw AutomaticLrFitRefused{};
+      execution_plan_.automatic_density_fitted_range_exchange = false;
+      return;
+    }
     if (!execution_plan_.automatic_density_fitted_range_exchange) {
       prepare();
       return;
@@ -3999,6 +4018,10 @@ class KsPreparedBatch final : public PreparedBatch,
       auto& observed = target_coulomb_exchange_work[i];
       observed.add(native.dft_diagnostic.coulomb_exchange_work);
       native.dft_diagnostic.coulomb_exchange_work = observed;
+      if (execution_plan_.range_exchange)
+        native.dft_diagnostic.range_exchange_route = items_[i].density_fitted_range_exchange
+                                                         ? dft::RangeExchangeRoute::Fitted
+                                                         : dft::RangeExchangeRoute::Exact;
       if (preliminary_requested[i] && !native.preliminary_guess.requested_kind)
         native.preliminary_guess = preliminary_diagnostics[i];
       result.calculation = adapt_result(std::move(native), backend_);
@@ -4638,7 +4661,9 @@ class KsPreparedBatch final : public PreparedBatch,
     } catch (const AutomaticLrFitRefused&) {
       // The partially built fitted owner has unwound before the exact retry.
     } catch (const std::bad_alloc&) {
-      if (!initial_geometry || !execution_plan.automatic_density_fitted_range_exchange) throw;
+      if (!initial_geometry || !execution_plan.automatic_density_fitted_range_exchange ||
+          ks_is_wb97x_rks(execution_plan))
+        throw;
 #if GENERATIVEQC_HAS_CUDA
       if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
         const auto pending = cudaGetLastError();
@@ -4763,10 +4788,15 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
                                                           device.retained_response_bytes);
     return runtime::size_add(host, ecp_host_bytes);
   };
-  const auto bytes = ks_fitted_provider_budget(options, plan, false);
-  const auto policy = ks_range_exchange_policy(
-      true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv ? KsRangeExchangePolicy::Automatic
-                                                                  : KsRangeExchangePolicy::Exact);
+  const bool wb97x = ks_is_wb97x_rks(plan);
+  const auto bytes = wb97x ? options.density_fitting_memory_budget_bytes
+                           : ks_fitted_provider_budget(options, plan, false);
+  if (wb97x && bytes == 1) throw std::bad_alloc();
+  const auto policy =
+      wb97x ? KsRangeExchangePolicy::Automatic
+            : ks_range_exchange_policy(true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv
+                                                 ? KsRangeExchangePolicy::Automatic
+                                                 : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
   if (policy != KsRangeExchangePolicy::Fitted)
     host_bytes = runtime::size_add(full_df_host(bytes), exact_host());
@@ -5026,9 +5056,9 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
            std::any_of(system.atoms.begin(), system.atoms.end(),
                        [](const auto& atom) { return atom.ecp_core != 0; });
   };
-  const bool wb97x_df =
-      execution_plan.density_fitted_range_exchange &&
-      dft::generated::is_wb97x_point(dft::generated::host_range_point(execution_plan.functional));
+  const bool wb97x_df = context.requested_backend == GENERATIVEQC_BACKEND_CUDA &&
+                        options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+                        ks_is_wb97x_rks(execution_plan);
   if (wb97x_df) {
     if (grid.partition_iterations != 3)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
