@@ -2146,7 +2146,7 @@ class PreparedBatch:
             ):
                 raise NotImplementedError(
                     "automatic CUDA forces require a packaged native stationary "
-                    "profile and an admitted all-electron s/p FP64 context for every item"
+                    "profile and an admitted all-electron FP64 basis/context for every item"
                 )
         # A force-only metadata mismatch may be resolved by the prepared owner.
         # Both CPU and CUDA report unqualified force items per slot without
