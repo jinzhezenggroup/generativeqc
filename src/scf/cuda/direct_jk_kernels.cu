@@ -92,10 +92,10 @@ __global__ void independent_jk_finite_kernel(const Scalar* values, std::size_t c
 
 /** Map screened flat work to a row without traversing rejected quartets.
  * Inclusive prefixes may contain empty rows, so search for the first > work. */
-__device__ [[maybe_unused]] void canonical_pair_indices(std::size_t work, std::size_t first_count,
-                                                        std::size_t second_count, bool same_bucket,
-                                                        CanonicalPairRows rows, std::size_t& first,
-                                                        std::size_t& second) {
+__device__ void canonical_pair_indices(std::size_t work, std::size_t first_count,
+                                       std::size_t second_count, bool same_bucket,
+                                       CanonicalPairRows rows, std::size_t& first,
+                                       std::size_t& second) {
   if (rows.prefix) {
     std::size_t begin = 0, end = first_count;
     while (begin < end) {

@@ -90,9 +90,8 @@ __host__ __device__ bool cooperative_pair_derivative_available(const DeviceBatch
 }
 #endif
 
-__device__
-    [[maybe_unused]] bool materialized_pair_derivative_task(const DeviceBatch& batch,
-                                                            const ActiveShellQuartetTile& task) {
+__device__ inline bool materialized_pair_derivative_task(const DeviceBatch& batch,
+                                                         const ActiveShellQuartetTile& task) {
   return batch.shell_angular[batch.shell_pair_first[task.first_pair]] == 2U &&
          batch.shell_angular[batch.shell_pair_second[task.first_pair]] == 2U &&
          batch.shell_angular[batch.shell_pair_first[task.second_pair]] == 2U &&
