@@ -12,7 +12,7 @@
 #include "molecule/basis.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "scf/mean_field.hpp"
-#include "scf/orbital_stability.hpp"
+#include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 #if GENERATIVEQC_HAS_CUDA

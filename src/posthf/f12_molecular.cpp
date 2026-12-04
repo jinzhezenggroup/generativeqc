@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -116,7 +117,7 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   scf_opts.metric_relative_threshold = options.metric_relative_threshold;
   scf_opts.scf_energy_tolerance = options.scf_energy_tolerance;
   scf_opts.scf_orthonormal_commutator_tolerance =
-      std::min(1.0e-9, std::max(1.0e-12, options.scf_density_tolerance));
+      std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;
@@ -1497,7 +1498,8 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
                                                   std::size_t n_occ,
                                                   std::span<const double> obs_orbital_energies) {
-  if (n_ri == 0 || fock_ri.size() != n_ri * n_ri || obs_orbital_energies.size() > n_ri ||
+  if (n_ri == 0 || n_ri > std::numeric_limits<std::size_t>::max() / n_ri ||
+      fock_ri.size() != n_ri * n_ri || obs_orbital_energies.size() > n_ri ||
       n_occ > obs_orbital_energies.size()) {
     throw std::invalid_argument("extended DF Fock validation received inconsistent dimensions");
   }
@@ -1530,7 +1532,7 @@ void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std
   }
   for (std::size_t p = 0; p < n_ri; ++p) {
     for (std::size_t q = p + 1; q < n_ri; ++q) {
-      const double sym = 0.5 * (fock_ri[p * n_ri + q] + fock_ri[q * n_ri + p]);
+      const double sym = std::midpoint(fock_ri[p * n_ri + q], fock_ri[q * n_ri + p]);
       fock_ri[p * n_ri + q] = sym;
       fock_ri[q * n_ri + p] = sym;
     }

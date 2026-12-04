@@ -1,4 +1,4 @@
-#include "scf/orbital_stability.hpp"
+#include "solver/orbital_stability.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1583,13 +1583,14 @@ DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbi
     std::vector<double> c_conv, eps_conv;
     double e_conv = 0.0, comm_conv = 0.0;
     bool ok = converge_from(seed_c, /*damped_polish=*/false, c_conv, eps_conv, e_conv, comm_conv);
-    // If unconstrained DIIS failed or jumped back onto a higher-energy saddle after a downhill
-    // step, retry from the exact same downhill determinant with damped Fock mixing warmup (#3528).
-    if (have_best && (!ok || e_conv >= best_energy - 1.0e-12)) {
+    // If unconstrained DIIS failed (including on the initial solve) or jumped back onto a
+    // higher-energy saddle after a downhill step, retry from the same determinant with damped
+    // Fock mixing warmup (#3528).
+    if (!ok || (have_best && e_conv >= best_energy - 1.0e-12)) {
       std::vector<double> c_damp, eps_damp;
       double e_damp = 0.0, comm_damp = 0.0;
       if (converge_from(seed_c, /*damped_polish=*/true, c_damp, eps_damp, e_damp, comm_damp) &&
-          e_damp < best_energy) {
+          (!have_best || e_damp < best_energy)) {
         ok = true;
         c_conv = std::move(c_damp);
         eps_conv = std::move(eps_damp);

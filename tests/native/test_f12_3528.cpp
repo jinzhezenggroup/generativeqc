@@ -13,7 +13,7 @@
 #include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_focal.hpp"
 #include "posthf/f12_molecular.hpp"
-#include "scf/orbital_stability.hpp"
+#include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace {
@@ -235,8 +235,12 @@ void test_rhf_internal_and_external_hessian_fd() {
   for (std::size_t k = 0; k < dim; ++k) {
     const double fd_int = (ga_sym_p[k] - ga_sym_m[k]) / (2.0 * h);
     const double fd_ext = (ga_ext_p[k] - ga_ext_m[k]) / (2.0 * h);
-    max_int_err = std::max(max_int_err, std::abs(h_int[k] - fd_int));
-    max_ext_err = std::max(max_ext_err, std::abs(h_ext[k] - fd_ext));
+    const double err_int = std::abs(h_int[k] - fd_int);
+    const double err_ext = std::abs(h_ext[k] - fd_ext);
+    require(std::isfinite(err_int) && std::isfinite(err_ext),
+            "RHF stability Hessian FD error is non-finite");
+    max_int_err = std::max(max_int_err, err_int);
+    max_ext_err = std::max(max_ext_err, err_ext);
   }
   require(max_int_err < 1.0e-8,
           "RHF internal stability Hessian FD mismatch: " + std::to_string(max_int_err));
@@ -570,10 +574,12 @@ void test_cross_basis_warm_start_and_focal_diagnostics() {
   for (std::size_t i = 0; i < n_dst; ++i) {
     trace_ds += ds[i * n_dst + i];
     for (std::size_t j = 0; j < n_dst; ++j) {
-      max_idem_err =
-          std::max(max_idem_err, std::abs(dsd[i * n_dst + j] - proj.density[i * n_dst + j]));
-      max_sym_err = std::max(max_sym_err,
-                             std::abs(proj.density[i * n_dst + j] - proj.density[j * n_dst + i]));
+      const double idem_err = std::abs(dsd[i * n_dst + j] - proj.density[i * n_dst + j]);
+      const double sym_err = std::abs(proj.density[i * n_dst + j] - proj.density[j * n_dst + i]);
+      require(std::isfinite(idem_err) && std::isfinite(sym_err),
+              "D_proj idempotency/symmetry error is non-finite");
+      max_idem_err = std::max(max_idem_err, idem_err);
+      max_sym_err = std::max(max_sym_err, sym_err);
     }
   }
   require_near(trace_ds, static_cast<double>(dz_res.n_occ), 1.0e-12, "tr(D_proj S_dst)");

@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "core/types.hpp"
-#include "scf/orbital_stability.hpp"
+#include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 #if GENERATIVEQC_HAS_CUDA

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "integrals/s_integrals.hpp"
+#include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
 
 namespace generativeqc::f12 {
@@ -153,7 +154,7 @@ CrossBasisProjectionResult project_occupied_subspace_density_cpu(
     throw std::invalid_argument("cross-basis occupied projection requires n_occ > 0");
   }
   validate_same_ordered_geometry(obs_src, obs_dst, "cross_basis_projection");
-  const std::size_t n_src_ao = integrals::build_integrals(obs_src, false, false).nbf;
+  const std::size_t n_src_ao = molecule::ao_count(obs_src);
   const auto dst_one_e = integrals::build_integrals(obs_dst, false, false);
   const std::size_t n_dst_ao = dst_one_e.nbf;
   if (n_src_ao == 0 || n_dst_ao == 0 || c_mo_src.size() % n_src_ao != 0) {

@@ -11,7 +11,7 @@ Tracking issue `#3532` (child `#3528`) addresses four numerical robustness gaps 
 
 ## Decisions & Invariants
 
-- **Internal `RHF->RHF` stability without UHF switching (`src/scf/orbital_stability.{hpp,cpp}`)**:
+- **Internal `RHF->RHF` stability without UHF switching (`src/solver/orbital_stability.{hpp,cpp}`)**:
   - Implemented `apply_df_rhf_stability_hessian` (singlet `A+B`, Coulomb `+4`, exchange `-1`) and read-only `apply_df_rhf_external_stability_hessian` (triplet `RHF->UHF`, Coulomb `0`, exchange `-1`).
   - `run_df_rhf_with_stability_cpu` searches multi-angle orthogonal rotations `{±0.05, ±0.15, ±0.35, ±0.7, ±1.1}` and applies a damped Fock mixing warmup when unconstrained DIIS snaps back onto an unstable saddle, up to 6 restarts, while keeping the reference strictly closed-shell RHF.
   - `f12_molecular.cpp` delegates closed-shell DF-RHF to `run_df_rhf_with_stability_cpu` rather than maintaining a duplicate SCF loop.
