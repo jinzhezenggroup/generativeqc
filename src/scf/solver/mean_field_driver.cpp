@@ -39,6 +39,22 @@ using reference::residual_rms;
 using reference::split_spin_matrices;
 using reference::uhf_electronic_energy;
 
+// Mirror scf/fock_symmetry.hpp locally so scf/solver/ preserves its downward
+// dependency direction (check_scf_structure.py forbids scf/solver -> scf/fock_symmetry.hpp).
+void preserve_fock_symmetry(Matrix& matrix, std::size_t nbf) {
+  if (!nbf || matrix.size() / nbf != nbf || matrix.size() % nbf ||
+      !std::all_of(matrix.begin(), matrix.end(), [](double value) { return std::isfinite(value); }))
+    throw std::invalid_argument("DF Fock requires a finite square AO matrix");
+  for (std::size_t row = 0; row < nbf; ++row)
+    for (std::size_t column = row + 1; column < nbf; ++column) {
+      auto& upper = matrix[row * nbf + column];
+      auto& lower = matrix[column * nbf + row];
+      if (std::abs(upper - lower) > 1e-12 * std::max({1.0, std::abs(upper), std::abs(lower)}))
+        throw std::invalid_argument("DF Fock source violates AO symmetry before DIIS");
+      upper = lower = 0.5 * upper + 0.5 * lower;
+    }
+}
+
 template <class... Vectors>
 void sample_scf_buffers(const PreparedFockPlan& plan, const Diis& diis,
                         const Vectors&... vectors) noexcept {
@@ -337,7 +353,11 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
                   2.0, plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
     density = *initial_density;
   }
-  Diis diis(options.diis_history);
+  const bool cuda_df =
+      plan.strategy().backend == FockBackend::Cuda &&
+      (plan.strategy().spec.coulomb.approximation == FockApproximation::DensityFitted ||
+       plan.strategy().spec.exchange.approximation == FockApproximation::DensityFitted);
+  Diis diis(options.diis_history, cuda_df);
   const auto generation = new_scf_generation(options);
   unsigned proposal_failures = 0;
 
@@ -364,6 +384,7 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
         ++result.fock_builds;
         Matrix fock =
             assemble_fock(plan.strategy(), ints.hcore, incremental_jk.build(current_density)).alpha;
+        if (cuda_df) preserve_fock_symmetry(fock, n);
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         const double energy =
             electronic_energy(current_density, ints.hcore, fock) + ints.nuclear_repulsion;
@@ -452,7 +473,11 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
                   1.0, plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
     std::tie(alpha_density, beta_density) = split_spin_matrices(*initial_density, n * n);
   }
-  Diis diis(options.diis_history);
+  const bool cuda_df =
+      plan.strategy().backend == FockBackend::Cuda &&
+      (plan.strategy().spec.coulomb.approximation == FockApproximation::DensityFitted ||
+       plan.strategy().spec.exchange.approximation == FockApproximation::DensityFitted);
+  Diis diis(options.diis_history, cuda_df);
   const auto generation = new_scf_generation(options);
   unsigned proposal_failures = 0;
 
@@ -486,6 +511,10 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         auto alpha_fock = std::move(fock.alpha);
         auto beta_fock = std::move(fock.beta);
+        if (cuda_df) {
+          preserve_fock_symmetry(alpha_fock, n);
+          preserve_fock_symmetry(beta_fock, n);
+        }
         ++result.fock_builds;
         const double energy =
             uhf_electronic_energy(state.alpha, state.beta, ints.hcore, alpha_fock, beta_fock) +
