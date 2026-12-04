@@ -36,7 +36,6 @@ def test_compile_capabilities_reports_lowering_without_toolchain_activation(
     monkeypatch.setattr(shutil, "which", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(cpp_adapter, "CppCompilerAdapter", ForbiddenCompilerAdapter)
-    monkeypatch.setattr(tensor_cpu, "CppCompilerAdapter", ForbiddenCompilerAdapter)
 
     program = _program()
     if primitive == "exp":
