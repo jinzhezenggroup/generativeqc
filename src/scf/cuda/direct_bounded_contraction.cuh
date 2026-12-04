@@ -19,6 +19,19 @@
 
 namespace generativeqc::scf::cuda_execution {
 
+/** Single-order noinline wrapper for bounded Fock fallback lets ptxas allocate
+ * per-order register/stack frames and cuts bounded-Fock compile RSS ~3x. */
+template <bool Unrestricted, unsigned Order>
+__device__ inline __noinline__ void contract_bounded_direct_fock_subtile_order(
+    DeviceBatch batch, const std::uint32_t* queue_count, const ActiveShellQuartetTile* task,
+    double screening_tolerance, const double* schwarz_bounds, const double* density,
+    const std::uint8_t* active, double* fock, std::size_t subtile, unsigned lane, bool coulomb_only,
+    bool exchange_only, generativeqc::integrals::CoulombRange range, double omega) {
+  contract_fock_direct_quartet_subtile<Unrestricted, Order>(
+      batch, queue_count, task, screening_tolerance, schwarz_bounds, density, active, fock, nullptr,
+      subtile, lane, coulomb_only, exchange_only, range, omega);
+}
+
 /** Runtime angular dispatch used only by the generic large-topology path. */
 template <bool Unrestricted>
 __device__ inline __noinline__ void contract_bounded_direct_fock_subtile(
@@ -30,9 +43,9 @@ __device__ inline __noinline__ void contract_bounded_direct_fock_subtile(
     double omega = 0.0) {
 #define GENERATIVEQC_BOUNDED_FOCK_CASE(order)                                                 \
   case order:                                                                                 \
-    contract_fock_direct_quartet_subtile<Unrestricted, order>(                                \
+    contract_bounded_direct_fock_subtile_order<Unrestricted, order>(                          \
         batch, queue_count, task, screening_tolerance, schwarz_bounds, density, active, fock, \
-        nullptr, subtile, lane, coulomb_only, exchange_only, range, omega);                   \
+        subtile, lane, coulomb_only, exchange_only, range, omega);                            \
     break
   switch (angular_order) {
     GENERATIVEQC_BOUNDED_FOCK_CASE(0);

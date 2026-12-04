@@ -1,8 +1,51 @@
+// Allow NVCC separable-compilation builds to partition the 268-kernel direct
+// J/K suite into balanced kernel-family TUs (limiting peak ptxas RSS and
+// exposing build parallelism) while keeping single-TU compilation intact for
+// Apple/CuMetal and non-device-linked builds.
+#if !defined(GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64) &&  \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED) && \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64) &&     \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH) &&      \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED) &&    \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES) &&        \
+    !defined(GENERATIVEQC_DIRECT_JK_PART_CORE)
+#define GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64 1
+#define GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED 1
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64 1
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH 1
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED 1
+#define GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES 1
+#define GENERATIVEQC_DIRECT_JK_PART_CORE 1
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64
+#define GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED
+#define GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED
+#define GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES
+#define GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_JK_PART_CORE
+#define GENERATIVEQC_DIRECT_JK_PART_CORE 0
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
+#endif
 #include <string_view>
 #include <type_traits>
 
@@ -37,6 +80,7 @@ generativeqc::integrals::CoulombRange integral_range(DirectCoulombRange range) {
   return generativeqc::integrals::CoulombRange::Full;
 }
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 template <typename Scalar>
 __global__ void independent_jk_finite_kernel(const Scalar* values, std::size_t count,
                                              int* failure) {
@@ -44,6 +88,7 @@ __global__ void independent_jk_finite_kernel(const Scalar* values, std::size_t c
        i += static_cast<std::size_t>(blockDim.x) * gridDim.x)
     if (!isfinite(values[i])) atomicExch(failure, 1);
 }
+#endif
 
 /** Map screened flat work to a row without traversing rejected quartets.
  * Inclusive prefixes may contain empty rows, so search for the first > work. */
@@ -70,6 +115,7 @@ __device__ void canonical_pair_indices(std::size_t work, std::size_t first_count
   }
 }
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 /** Build conservative shell keys from the incumbent component predicate,
  * rather than from a second Schwarz implementation or a density bound. */
 __global__ void materialized_pair_keys_kernel(DeviceBatch batch, const double* bounds, int count,
@@ -91,7 +137,9 @@ __global__ void materialized_pair_keys_kernel(DeviceBatch batch, const double* b
     keys[ordinal] = maximum;
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64 || GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED
 template <bool Unrestricted, unsigned AngularOrder, bool MixedJ = false, bool SourceOnly = false>
 __global__ void materialized_canonical_jk_kernel(
     DeviceBatch batch, CanonicalPairRows rows, std::size_t first_begin, std::size_t first_count,
@@ -159,7 +207,9 @@ __global__ void materialized_canonical_jk_kernel(
           coulomb_correction, exchange_correction);
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 __global__ void canonical_pair_keys_kernel(DeviceBatch batch, const std::int32_t* pairs,
                                            const double* bounds, int count, double* keys,
                                            std::int32_t* order) {
@@ -210,7 +260,10 @@ __global__ void canonical_pair_rows_kernel(const double* keys, std::size_t first
     counts[row] = begin;
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64 || GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH || \
+    GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED || GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES
 /** Select compiler-owned public or Cartesian sources without new recurrence algebra. */
 template <unsigned AngularOrder, bool Cartesian, typename Scalar>
 __device__ Scalar canonical_quartet(DeviceBatch batch, std::int32_t system, std::int32_t first,
@@ -234,7 +287,10 @@ __device__ Scalar canonical_quartet(DeviceBatch batch, std::int32_t system, std:
                                   omega);
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64 || GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH || \
+    GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED
 /** Keep low-order value specializations while sharing high-order preparation.
  * Only Cartesian strict-FP64 consumers enter this path. Separate radial moments
  * remain compiler-owned; no full-minus-long integral subtraction is introduced.
@@ -447,7 +503,9 @@ __global__ void canonical_jk_kernel(
     }
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 /** Cache replay retains the original distinct-orbit scatter, including every
  * repeated-index case. Only the immutable scalar source is replaced; signed
  * density products and FP64 accumulation use the existing compiler owner. */
@@ -690,7 +748,9 @@ __global__ void independent_jk_kernel(DeviceBatch batch, std::size_t system_begi
     if (want_k && unrestricted) kb_out[item] = sums[2][0];
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES
 /** Differentiate the same screened discrete energy at fixed spin densities.
  *
  * Traverse each ordered AO quartet once, then differentiate only the unique
@@ -982,11 +1042,13 @@ __global__ void canonical_rsh_derivative_kernel(
     }
   }
 }
+#endif
 
 }  // namespace
 
 namespace cuda_execution {
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 cudaError_t canonical_pair_workspace(int pairs, int segments, int largest_bucket,
                                      std::size_t& bytes) {
   std::size_t sort_bytes = 0, scan_bytes = 0;
@@ -1052,7 +1114,9 @@ cudaError_t prepare_materialized_pair_order(cudaStream_t stream, DeviceBatch bat
       workspace, workspace_bytes, input_keys, sorted_keys, input_order, sorted_order, pair_count,
       segment_count, segment_offsets, segment_offsets + 1, 0, 64, stream);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64
 void launch_materialized_canonical_jk_kernel(
     cudaStream_t stream, DeviceBatch batch, unsigned angular_order, CanonicalPairRows rows,
     std::size_t first_begin, std::size_t first_count, std::size_t second_begin,
@@ -1121,7 +1185,9 @@ void launch_materialized_canonical_jk_kernel(
   }
 #undef GENERATIVEQC_MATERIALIZED_CANONICAL_ORDER
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 void launch_canonical_pair_inverse(cudaStream_t stream, DeviceBatch batch,
                                    const std::int32_t* pairs, const std::int32_t* order,
                                    std::size_t pair_count, std::int32_t* inverse) {
@@ -1132,7 +1198,9 @@ void launch_canonical_pair_inverse(cudaStream_t stream, DeviceBatch batch,
   canonical_pair_inverse_kernel<<<blocks, threads, 0, stream>>>(batch, pairs, order, pair_count,
                                                                 inverse);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED
 /** Whole-shell FP32 recurrence; optional K shares J's source, with FP64 scatter. */
 void launch_materialized_canonical_mixed_j_kernel(
     cudaStream_t stream, DeviceBatch batch, unsigned angular_order, CanonicalPairRows rows,
@@ -1177,7 +1245,9 @@ void launch_materialized_canonical_mixed_j_kernel(
   }
 #undef GENERATIVEQC_MATERIALIZED_MIXED_ORDER
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 void launch_independent_jk_finite_kernel(cudaStream_t stream, const double* values,
                                          std::size_t count, int* failure) {
   const unsigned blocks = static_cast<unsigned>(std::min<std::size_t>((count + 127) / 128, 65535));
@@ -1257,7 +1327,10 @@ void launch_independent_jk_kernel(dim3 grid, dim3 block, std::size_t shared_byte
         batch, system_begin, want_j, want_k, unrestricted, integral_range(exchange_range),
         exchange_omega, screening, bounds, density, beta, j_out, ka_out, kb_out, nullptr);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64 || GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH || \
+    GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED
 template <bool Cartesian, bool PairedRanges = false, bool MixedJ = false>
 void launch_canonical_jk_source(
     cudaStream_t stream, DeviceBatch batch, std::int32_t system, unsigned angular_order,
@@ -1312,7 +1385,9 @@ void launch_canonical_jk_source(
   }
 #undef GENERATIVEQC_CANONICAL_JK_ORDER
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED
 /** Mixed full-range recurrences can supply restricted J/K, never an FP64 cache.
  * Density transforms, products, orbit scatter and final projection stay FP64.
  */
@@ -1339,7 +1414,9 @@ void launch_canonical_mixed_j_kernel(
         coulomb_correction, exchange_correction, std::numeric_limits<std::size_t>::max(),
         mixed_coulomb_work_count);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH
 void launch_canonical_rsh_values_kernel(
     cudaStream_t stream, DeviceBatch batch, std::int32_t system, unsigned angular_order,
     const std::int32_t* pairs, CanonicalPairRows rows, std::size_t first_begin,
@@ -1393,7 +1470,19 @@ void launch_canonical_composite_source(cudaStream_t stream, DeviceBatch batch, s
   }
 #undef GENERATIVEQC_COMPOSITE_SOURCE_ORDER
 }
+#elif GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64
+void launch_canonical_composite_source(cudaStream_t stream, DeviceBatch batch, std::int32_t system,
+                                       unsigned angular_order, const std::int32_t* pairs,
+                                       CanonicalPairRows rows, std::size_t first_begin,
+                                       std::size_t first_count, std::size_t second_begin,
+                                       std::size_t second_count, bool same_bucket,
+                                       DirectCoulombRange range, double omega, double screening,
+                                       const double* bounds, std::uint64_t* work_census,
+                                       double* source_values, std::size_t work_limit,
+                                       std::size_t work_begin, double source_full_range_scale);
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64
 /** Zero coefficients retain single-range preparation without paired recurrence work.
  * A null destination retains Cartesian Fock work for a nonzero coefficient.
  */
@@ -1427,7 +1516,9 @@ void launch_canonical_jk_kernel(cudaStream_t stream, DeviceBatch batch, bool car
         screening, bounds, density, coulomb, exchange, work_census, nullptr, source_values,
         coulomb_correction, exchange_correction, work_limit, nullptr, work_begin);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 void launch_resident_canonical_jk_kernel(
     cudaStream_t stream, DeviceBatch batch, std::int32_t system, const std::int32_t* pairs,
     CanonicalPairRows rows, std::size_t first_begin, std::size_t first_count,
@@ -1479,7 +1570,9 @@ void launch_coulomb_pair_action(cudaStream_t stream, const double* rows, std::si
   apply_coulomb_pair_rows<<<(pairs + warps - 1) / warps, threads, 0, stream>>>(
       rows, stride, nao, pairs, packed_density, coulomb);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED
 void launch_canonical_mixed_resident_values_kernel(
     cudaStream_t stream, DeviceBatch batch, bool cartesian, std::int32_t system,
     unsigned angular_order, const std::int32_t* pairs, CanonicalPairRows rows,
@@ -1497,7 +1590,9 @@ void launch_canonical_mixed_resident_values_kernel(
         second_count, same_bucket, false, true, false, range, omega, screening, bounds, nullptr,
         nullptr, nullptr, nullptr, nullptr, values, nullptr, nullptr, work_limit);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 void launch_mixed_resident_canonical_jk_kernel(
     cudaStream_t stream, DeviceBatch batch, std::int32_t system, const std::int32_t* pairs,
     CanonicalPairRows rows, std::size_t first_begin, std::size_t first_count,
@@ -1531,7 +1626,9 @@ void launch_jk_compensation_fold(cudaStream_t stream, double* sum, const double*
   const auto blocks = static_cast<unsigned>(std::min<std::size_t>((elements + 255U) / 256U, 4096U));
   jk_compensation_fold<<<blocks, 256, 0, stream>>>(sum, correction, elements);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES
 template <bool Cartesian>
 void launch_canonical_rsh_derivative_source(
     cudaStream_t stream, DeviceBatch batch, std::int32_t system, unsigned angular_order,
@@ -1628,7 +1725,9 @@ void launch_independent_rsh_derivative_kernel(
       batch, system_begin, system_count, source_stride, cj, short_ck, long_ck, unrestricted, omega,
       screening, bounds, density, beta, out);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_JK_PART_CORE
 void launch_bounded_shell_fock_source(
     bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
     double screening, const double* shell_pair_bounds,
@@ -1742,6 +1841,7 @@ void launch_bounded_shell_rsh_derivatives(
       system_density_bounds, class_state, schwarz_bounds, density, active, source_forces, cursor,
       omega, coulomb_coefficient, short_exchange_coefficient, long_exchange_coefficient);
 }
+#endif
 
 }  // namespace cuda_execution
 
