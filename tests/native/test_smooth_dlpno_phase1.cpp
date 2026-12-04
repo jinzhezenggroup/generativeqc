@@ -27,6 +27,7 @@ using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
 using generativeqc::core::System;
 using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::localize_pipek_mezey_mulliken;
 using generativeqc::local_cc::quintic_smoothstep;
 using generativeqc::local_cc::quintic_smoothstep_deriv;
 using generativeqc::local_cc::SmoothPnoCcsdOptions;
@@ -283,6 +284,14 @@ FdComponents richardson_fd_force(const System& obs, const System& aux, std::size
   };
 }
 
+void update_max_finite_diff(double& acc, double a, double b, const char* context) {
+  require(std::isfinite(a) && std::isfinite(b),
+          std::string("Non-finite force value encountered in ") + context);
+  const double d = std::abs(a - b);
+  require(std::isfinite(d), std::string("Non-finite force difference encountered in ") + context);
+  acc = std::max(acc, d);
+}
+
 double max_force_fd_error(const std::string& label, const System& obs, const System& aux,
                           const SmoothPnoCcsdOptions& opts, const std::vector<std::size_t>& coords,
                           double h_coarse = 4.0e-4) {
@@ -294,9 +303,9 @@ double max_force_fd_error(const std::string& label, const System& obs, const Sys
   double max_tot = 0.0;
   for (std::size_t c : coords) {
     const auto fd = richardson_fd_force(obs, aux, c, h_coarse, opts);
-    max_hf = std::max(max_hf, std::abs(res.hf_forces[c] - fd.hf));
-    max_corr = std::max(max_corr, std::abs(res.corr_forces[c] - fd.corr));
-    max_tot = std::max(max_tot, std::abs(res.total_forces[c] - fd.total));
+    update_max_finite_diff(max_hf, res.hf_forces[c], fd.hf, "max_force_fd_error(hf)");
+    update_max_finite_diff(max_corr, res.corr_forces[c], fd.corr, "max_force_fd_error(corr)");
+    update_max_finite_diff(max_tot, res.total_forces[c], fd.total, "max_force_fd_error(total)");
   }
   std::cout << "[INFO] " << label << " E_tot=" << std::defaultfloat << std::setprecision(12)
             << res.total_energy << " E_corr=" << res.corr_energy << " iters=("
@@ -356,7 +365,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
             "FullCanonical energy must be invariant to Pipek-Mezey localization");
     double max_fdiff = 0.0;
     for (std::size_t c = 0; c < 9; ++c) {
-      max_fdiff = std::max(max_fdiff, std::abs(r_can.total_forces[c] - r_loc.total_forces[c]));
+      update_max_finite_diff(max_fdiff, r_can.total_forces[c], r_loc.total_forces[c],
+                             "PM invariance");
     }
     std::cout << "[INFO] H2O FullCanonical canonical-vs-PM force diff=" << max_fdiff << "\n";
     require(max_fdiff < 1.0e-9, "FullCanonical forces must be invariant to PM localization");
@@ -394,10 +404,10 @@ void test_h2o_canonical_and_smooth_pno_forces() {
     double max_hf = 0.0, max_corr = 0.0, max_tot = 0.0, max_abl_err = 0.0;
     for (std::size_t c : all_coords) {
       const auto fd = richardson_fd_force(obs, aux, c, 4.0e-4, probe_opts);
-      max_hf = std::max(max_hf, std::abs(res_exact.hf_forces[c] - fd.hf));
-      max_corr = std::max(max_corr, std::abs(res_exact.corr_forces[c] - fd.corr));
-      max_tot = std::max(max_tot, std::abs(res_exact.total_forces[c] - fd.total));
-      max_abl_err = std::max(max_abl_err, std::abs(res_abl.total_forces[c] - fd.total));
+      update_max_finite_diff(max_hf, res_exact.hf_forces[c], fd.hf, "SmoothQuintic(hf)");
+      update_max_finite_diff(max_corr, res_exact.corr_forces[c], fd.corr, "SmoothQuintic(corr)");
+      update_max_finite_diff(max_tot, res_exact.total_forces[c], fd.total, "SmoothQuintic(total)");
+      update_max_finite_diff(max_abl_err, res_abl.total_forces[c], fd.total, "SmoothQuintic(abl)");
     }
     std::cout << "[INFO] H2O-small SmoothQuintic (interior band, PM+CPL+Frechet) E_tot="
               << std::setprecision(12) << res_exact.total_energy
@@ -439,8 +449,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
             "All-on SmoothQuintic must match FullCanonical energy");
     double max_on_fdiff = 0.0;
     for (std::size_t c = 0; c < 9; ++c) {
-      max_on_fdiff =
-          std::max(max_on_fdiff, std::abs(r_on.total_forces[c] - r_full.total_forces[c]));
+      update_max_finite_diff(max_on_fdiff, r_on.total_forces[c], r_full.total_forces[c],
+                             "all-on endpoint");
     }
     require(max_on_fdiff < 1.0e-9, "All-on SmoothQuintic must match FullCanonical forces");
   }
@@ -479,8 +489,10 @@ void test_separated_fragments_size_consistency() {
   double max_fa_corr_diff = 0.0;
   double max_fa_tot_diff = 0.0;
   for (std::size_t c = 0; c < 9; ++c) {
-    max_fa_corr_diff = std::max(max_fa_corr_diff, std::abs(rab.corr_forces[c] - ra.corr_forces[c]));
-    max_fa_tot_diff = std::max(max_fa_tot_diff, std::abs(rab.total_forces[c] - ra.total_forces[c]));
+    update_max_finite_diff(max_fa_corr_diff, rab.corr_forces[c], ra.corr_forces[c],
+                           "size-consistency(corr)");
+    update_max_finite_diff(max_fa_tot_diff, rab.total_forces[c], ra.total_forces[c],
+                           "size-consistency(total)");
   }
   double interfrag_z = 0.0;
   double interfrag_corr_z = 0.0;
@@ -568,7 +580,8 @@ void test_water_dimer_cc_pvdz_crossing() {
             "Water dimer cold-start vs reverse-scan energy mismatch");
     double max_f = 0.0;
     for (std::size_t c = 0; c < 18; ++c) {
-      max_f = std::max(max_f, std::abs(r_cold.total_forces[c] - r_rev.total_forces[c]));
+      update_max_finite_diff(max_f, r_cold.total_forces[c], r_rev.total_forces[c],
+                             "water-dimer reverse-scan");
     }
     require(max_f < 1.0e-9, "Water dimer cold-start vs reverse-scan force mismatch");
   }
@@ -635,7 +648,8 @@ void test_water_dimer_cc_pvdz_crossing() {
       const auto rp = compute_smooth_pno_ccsd_cpu(op, ap, eopts);
       double max_fjump = 0.0;
       for (std::size_t c = 0; c < 9; ++c) {
-        max_fjump = std::max(max_fjump, std::abs(rp.total_forces[c] - rm.total_forces[c]));
+        update_max_finite_diff(max_fjump, rp.total_forces[c], rm.total_forces[c],
+                               "band-edge continuity");
       }
       const double ejump = std::abs(rp.total_energy - rm.total_energy);
       std::cout << "[INFO] Band-edge one-sided continuity (" << edge_label
@@ -655,9 +669,9 @@ void test_water_dimer_cc_pvdz_crossing() {
   for (std::size_t c : fd_coords) {
     if (full_18) {
       const auto fd = richardson_fd_force(obs_c, aux_c, c, 4.0e-4, opts);
-      max_hf = std::max(max_hf, std::abs(r_cold.hf_forces[c] - fd.hf));
-      max_corr = std::max(max_corr, std::abs(r_cold.corr_forces[c] - fd.corr));
-      max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - fd.total));
+      update_max_finite_diff(max_hf, r_cold.hf_forces[c], fd.hf, "water-dimer(hf)");
+      update_max_finite_diff(max_corr, r_cold.corr_forces[c], fd.corr, "water-dimer(corr)");
+      update_max_finite_diff(max_tot, r_cold.total_forces[c], fd.total, "water-dimer(total)");
     } else {
       constexpr double h = 2.0e-4;
       System op = obs_c, ap = aux_c, om = obs_c, am = aux_c;
@@ -670,9 +684,9 @@ void test_water_dimer_cc_pvdz_crossing() {
       const double f_hf = -(rp.hf_energy - rm.hf_energy) / (2.0 * h);
       const double f_corr = -(rp.corr_energy - rm.corr_energy) / (2.0 * h);
       const double f_tot = -(rp.total_energy - rm.total_energy) / (2.0 * h);
-      max_hf = std::max(max_hf, std::abs(r_cold.hf_forces[c] - f_hf));
-      max_corr = std::max(max_corr, std::abs(r_cold.corr_forces[c] - f_corr));
-      max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - f_tot));
+      update_max_finite_diff(max_hf, r_cold.hf_forces[c], f_hf, "water-dimer(hf)");
+      update_max_finite_diff(max_corr, r_cold.corr_forces[c], f_corr, "water-dimer(corr)");
+      update_max_finite_diff(max_tot, r_cold.total_forces[c], f_tot, "water-dimer(total)");
     }
   }
   std::cout << "[INFO] Water dimer cc-pVDZ SmoothQuintic ("
@@ -683,6 +697,68 @@ void test_water_dimer_cc_pvdz_crossing() {
   std::cout << "[PASS] Water dimer cc-pVDZ PNO crossing & analytic forces (max_err="
             << std::scientific << std::setprecision(3) << max_tot << " Eh/bohr)"
             << std::defaultfloat << "\n";
+}
+
+void test_review_edge_cases() {
+  // 1. Pipek-Mezey must escape a 45-degree stationary minimum on two orthonormal AOs.
+  {
+    System two_ao{};
+    two_ao.atoms = {Atom{1, {0.0, 0.0, 0.0}}, Atom{1, {0.0, 0.0, 5.0}}};
+    add_shell(two_ao, 0, 0, {{1.0, 1.0}});
+    add_shell(two_ao, 1, 0, {{1.0, 1.0}});
+    const std::vector<double> c_occ = {1.0, 0.0, 0.0, 1.0};
+    const std::vector<double> overlap = {1.0, 0.0, 0.0, 1.0};
+    const double inv_sqrt2 = 1.0 / std::sqrt(2.0);
+    const std::vector<double> rot45 = {inv_sqrt2, -inv_sqrt2, inv_sqrt2, inv_sqrt2};
+    const auto pm = localize_pipek_mezey_mulliken(two_ao, c_occ, overlap, 2, 1.0e-12, 100, rot45);
+    require(std::abs(pm.initial_objective - 1.0) < 1.0e-12,
+            "Expected 45-degree initial PM objective of 1.0");
+    require(std::abs(pm.objective - 2.0) < 1.0e-12,
+            "Pipek-Mezey failed to escape 45-degree stationary minimum to objective 2.0");
+  }
+
+  // 2. Truncated DF metric spectral pullback: verify analytic HF + correlated forces match FD
+  //    when auxiliary metric modes are discarded by metric_relative_threshold.
+  {
+    const auto [obs, aux] = build_system_pair(make_h2o_asymmetric_atoms(), false);
+    SmoothPnoCcsdOptions opts{};
+    opts.mode = SmoothPnoMode::SmoothQuintic;
+    opts.n_lo = 1.0e-5;
+    opts.n_hi = 2.0e-3;
+    opts.metric_relative_threshold = 0.05;
+    const double err =
+        max_force_fd_error("H2O-small truncated-DF-metric SmoothQuintic", obs, aux, opts, {0, 4});
+    require(err < 1.0e-7, "Truncated DF metric SmoothQuintic FD force error >= 1e-7");
+  }
+
+  // 3. Narrow custom PNO window (span << 1e-11): verify divided difference across edges matches FD.
+  {
+    const auto [obs, aux] = build_system_pair(make_h2o_asymmetric_atoms(), false);
+    SmoothPnoCcsdOptions probe{};
+    probe.mode = SmoothPnoMode::SmoothQuintic;
+    probe.n_lo = 1.0e-5;
+    probe.n_hi = 2.0e-3;
+    const auto p = compute_smooth_pno_ccsd_cpu(obs, aux, probe);
+    double n_mid = 0.0;
+    for (const auto& pd : p.pair_diagnostics) {
+      for (double n : pd.occupations) {
+        if (n > 1.0e-6 && n < 1.0e-3) {
+          n_mid = n;
+          break;
+        }
+      }
+      if (n_mid > 0.0) break;
+    }
+    require(n_mid > 0.0, "Failed to find interior occupation for narrow-window test");
+    SmoothPnoCcsdOptions narrow{};
+    narrow.mode = SmoothPnoMode::SmoothQuintic;
+    narrow.n_lo = n_mid * 0.5;
+    narrow.n_hi = narrow.n_lo + 1.0e-13;
+    const double err =
+        max_force_fd_error("H2O-small narrow-window SmoothQuintic", obs, aux, narrow, {0});
+    require(err < 1.0e-7, "Narrow-window SmoothQuintic FD force error >= 1e-7");
+  }
+  std::cout << "[PASS] Review edge cases (PM saddle escape, truncated DF metric, narrow window)\n";
 }
 
 #if GENERATIVEQC_HAS_CUDA
@@ -719,11 +795,13 @@ void test_cuda_aot_parity() {
 }  // namespace
 
 int main() {
+  std::cout << std::unitbuf;
   try {
     test_smoothstep_properties();
     test_h2o_canonical_and_smooth_pno_forces();
     test_separated_fragments_size_consistency();
     test_water_dimer_cc_pvdz_crossing();
+    test_review_edge_cases();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_aot_parity();
 #endif

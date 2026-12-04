@@ -15,6 +15,7 @@
 #include "f12/generated_smooth_pno_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "response/solve.hpp"
 
 namespace generativeqc::local_cc {
 namespace {
@@ -272,6 +273,11 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   if (n_mo <= n_occ) {
     throw std::invalid_argument("OBS has insufficient linearly independent orbitals");
   }
+  if (include_derivatives && n_mo < nbf) {
+    throw std::invalid_argument(
+        "SmoothPnoCcsd analytic forces require a full-rank OBS (reduced-rank overlap "
+        "orthogonalizer derivatives are not supported)");
+  }
   std::vector<double> ortho(nbf * n_mo, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     for (std::size_t col = 0; col < n_mo; ++col) {
@@ -489,6 +495,49 @@ std::vector<double> apply_rhf_fock_response_mo(const SmoothDfRhfRef& ref,
   return g_mo;
 }
 
+// Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k in kept}
+// (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv (dE = Tr(bar_j_inv * d(J^+))), returns
+// symmetric bar_J (dE = Tr(bar_J * dJ)) including all retained-discarded subspace couplings.
+std::vector<double> pullback_truncated_metric_inverse(const SmoothDfRhfRef& ref,
+                                                      const std::vector<double>& bar_j_inv,
+                                                      const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = ref.naux;
+  std::vector<double> bar_sym(naux * naux, 0.0);
+  for (std::size_t p = 0; p < naux; ++p) {
+    for (std::size_t q = 0; q < naux; ++q) {
+      bar_sym[p * naux + q] = 0.5 * (bar_j_inv[p * naux + q] + bar_j_inv[q * naux + p]);
+    }
+  }
+  std::vector<double> tmp(naux * naux, 0.0), g_eig(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_sym.data(), ref.j_eig.vectors.data(), tmp.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp.data(), g_eig.data(),
+                   1.0, 0.0, plan);
+  std::vector<bool> is_kept(naux, false);
+  for (std::size_t k : ref.j_kept) is_kept[k] = true;
+  for (std::size_t p = 0; p < naux; ++p) {
+    for (std::size_t q = 0; q < naux; ++q) {
+      const double lp = ref.j_eig.values[p];
+      const double lq = ref.j_eig.values[q];
+      double mult = 0.0;
+      if (is_kept[p] && is_kept[q]) {
+        mult = -1.0 / (lp * lq);
+      } else if (is_kept[p] && !is_kept[q]) {
+        mult = 1.0 / (lp * (lp - lq));
+      } else if (!is_kept[p] && is_kept[q]) {
+        mult = 1.0 / (lq * (lq - lp));
+      }
+      g_eig[p * naux + q] *= mult;
+    }
+  }
+  std::vector<double> bar_j(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), g_eig.data(), tmp.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), ref.j_eig.vectors.data(), bar_j.data(),
+                   1.0, 0.0, plan);
+  return bar_j;
+}
+
 std::vector<double> compute_df_rhf_forces(const SmoothDfRhfRef& ref,
                                           const tensor::CpuLinalgPlan& plan) {
   const std::size_t nbf = ref.nbf;
@@ -543,12 +592,30 @@ std::vector<double> compute_df_rhf_forces(const SmoothDfRhfRef& ref,
     }
   }
   std::vector<double> w_metric(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, f_oo.data(), f_oo.data(), w_metric.data(),
-                   1.0, 0.0, plan);
-  for (std::size_t a = 0; a < naux; ++a) {
-    for (std::size_t b = 0; b < naux; ++b) {
-      w_metric[a * naux + b] -= 2.0 * c_d[a] * c_d[b];
+  if (ref.j_kept.size() == naux) {
+    tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, f_oo.data(), f_oo.data(), w_metric.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        w_metric[a * naux + b] -= 2.0 * c_d[a] * c_d[b];
+      }
     }
+  } else {
+    // Truncated DF metric spectral inverse: include exact retained-discarded subspace pullback.
+    std::vector<double> t_oo(naux * n_occ * n_occ, 0.0);
+    for (std::size_t a = 0; a < naux; ++a) {
+      tensor::cpu_gemm('T', 'N', n_occ, n_occ, nbf, c_o.data(), t_occ.data() + a * nbf * n_occ,
+                       t_oo.data() + a * n_occ * n_occ, 1.0, 0.0, plan);
+    }
+    std::vector<double> bar_j_inv(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, t_oo.data(), t_oo.data(),
+                     bar_j_inv.data(), -1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        bar_j_inv[a * naux + b] += 2.0 * t_d[a] * t_d[b];
+      }
+    }
+    w_metric = pullback_truncated_metric_inverse(ref, bar_j_inv, plan);
   }
 
   std::vector<double> forces(ncoord, 0.0);
@@ -631,12 +698,30 @@ void accumulate_rhf_skeleton_fock_gradient(const SmoothDfRhfRef& ref,
     }
   }
   std::vector<double> w_metric(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, pf_occ.data(), f_occ.data(), w_metric.data(),
-                   1.0, 0.0, plan);
-  for (std::size_t a = 0; a < naux; ++a) {
-    for (std::size_t b = 0; b < naux; ++b) {
-      w_metric[a * naux + b] -= 2.0 * c_p[a] * c_d[b];
+  if (ref.j_kept.size() == naux) {
+    tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, pf_occ.data(), f_occ.data(),
+                     w_metric.data(), 1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        w_metric[a * naux + b] -= 2.0 * c_p[a] * c_d[b];
+      }
     }
+  } else {
+    // Truncated DF metric spectral inverse: include exact retained-discarded subspace pullback.
+    std::vector<double> pt_occ(naux * nbf * n_occ, 0.0);
+    for (std::size_t a = 0; a < naux; ++a) {
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, p_ao.data(), t_occ.data() + a * nbf * n_occ,
+                       pt_occ.data() + a * nbf * n_occ, 1.0, 0.0, plan);
+    }
+    std::vector<double> bar_j_inv(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, pt_occ.data(), t_occ.data(),
+                     bar_j_inv.data(), -1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        bar_j_inv[a * naux + b] += 2.0 * t_p[a] * t_d[b];
+      }
+    }
+    w_metric = pullback_truncated_metric_inverse(ref, bar_j_inv, plan);
   }
 
   for (std::size_t coord = 0; coord < ncoord; ++coord) {
@@ -1145,108 +1230,180 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
           const double br = bar_r2[ijab];
           bar_g_vovo[(a * n_occ + i) * ov + (b * n_occ + j)] += br;
           bh[ijab] = br + bar_r2[jiba];
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            for (std::size_t l = 0; l < n_occ; ++l) {
-              bar_w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] +=
-                  br * t2[(k * n_occ + l) * vv + a * n_vir + b];
-              out.bar_t2[(k * n_occ + l) * vv + a * n_vir + b] +=
-                  c.w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] * br;
-            }
-          }
         }
       }
     }
   }
+  // Vectorized O^4 V^2 pullbacks: bar_w_oooo = t2 @ bar_r2^T, bar_t2 += w_oooo @ bar_r2.
+  tensor::cpu_gemm('N', 'T', oo, oo, vv, t2.data(), bar_r2.data(), bar_w_oooo.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('N', 'N', oo, vv, oo, c.w_oooo.data(), bar_r2.data(), out.bar_t2.data(), 1.0,
+                   1.0, plan);
 
   // 4-virtual DF ladder exact reverse-mode VJP via closed-shell BLAS DGEMM (ZERO O(V^4) ERI!).
   // Primal: L = sum_{P, ij, a, b, c, d} bar_r2[ij, a, b] * bp[a, c] * t2[ij, c, d] * bp[b, d].
   (void)ladder_aux_tile;
   std::vector<double> bar_bt_vv(n_aux * vv, 0.0);
   {
-    std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
-    std::vector<double> br_b_ija(n_vir * oo * n_vir, 0.0);
-    for (std::size_t ij = 0; ij < oo; ++ij) {
-      const double* tij = t2.data() + ij * vv;
-      const double* brij = bar_r2.data() + ij * vv;
-      for (std::size_t ch = 0; ch < n_vir; ++ch) {
-        std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo + ij) * n_vir);
-      }
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          br_b_ija[(b * oo + ij) * n_vir + a] = brij[a * n_vir + b];
-        }
-      }
-    }
-    std::vector<double> bar_x_ija_d(oo * vv, 0.0);
-    std::vector<double> bar_x_a_ijd(n_vir * oo * n_vir, 0.0);
-    std::vector<double> tmp_c_ijd(n_vir * oo * n_vir, 0.0);
-    std::vector<double> x_a_ijd(n_vir * oo * n_vir, 0.0);
-    std::vector<double> x_ija_d(oo * vv, 0.0);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* bp = c.bt_vv.data() + p * vv;
-      double* bar_bp = bar_bt_vv.data() + p * vv;
-      // 1. bar_x[ij, a, d] = sum_b bar_r2[ij, a, b] * bp[b, d].
-      tensor::cpu_gemm('N', 'N', oo * n_vir, n_vir, n_vir, bar_r2.data(), bp, bar_x_ija_d.data(),
-                       1.0, 0.0, plan);
-      for (std::size_t ij = 0; ij < oo; ++ij) {
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          std::copy_n(bar_x_ija_d.data() + (ij * n_vir + a) * n_vir, n_vir,
-                      bar_x_a_ijd.data() + (a * oo + ij) * n_vir);
-        }
-      }
-      // 2. bar_bp[a, c] += sum_{ij, d} bar_x[a, ij, d] * t2[c, ij, d].
-      tensor::cpu_gemm('N', 'T', n_vir, n_vir, oo * n_vir, bar_x_a_ijd.data(), t2_c_ijd.data(),
-                       bar_bp, 1.0, 1.0, plan);
-      // 3. bar_t2[c, ij, d] += sum_a bp[a, c] * bar_x[a, ij, d].
-      tensor::cpu_gemm('T', 'N', n_vir, oo * n_vir, n_vir, bp, bar_x_a_ijd.data(), tmp_c_ijd.data(),
-                       1.0, 0.0, plan);
-      for (std::size_t ij = 0; ij < oo; ++ij) {
-        double* btij = out.bar_t2.data() + ij * vv;
-        for (std::size_t ch = 0; ch < n_vir; ++ch) {
-          const double* src = tmp_c_ijd.data() + (ch * oo + ij) * n_vir;
-          for (std::size_t d = 0; d < n_vir; ++d) {
-            btij[ch * n_vir + d] += src[d];
+    // Closed-shell pair symmetry t2[i,j,a,b] == t2[j,i,b,a] and bar_r2[i,j,a,b] == bar_r2[j,i,b,a]
+    // makes the second B^P factor pullback identically equal to the first (summed over all i, j),
+    // eliminating 2 of the 5 O(N_aux O^2 V^3) ladder GEMMs with zero approximation.
+    bool pair_symmetric = true;
+    for (std::size_t i = 0; i < n_occ && pair_symmetric; ++i) {
+      for (std::size_t j = i; j < n_occ && pair_symmetric; ++j) {
+        for (std::size_t a = 0; a < n_vir && pair_symmetric; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
+            const std::size_t jiba = (j * n_occ + i) * vv + b * n_vir + a;
+            if (std::abs(t2[ijab] - t2[jiba]) > 1.0e-13 * (1.0 + std::abs(t2[ijab])) ||
+                std::abs(bar_r2[ijab] - bar_r2[jiba]) > 1.0e-13 * (1.0 + std::abs(bar_r2[ijab]))) {
+              pair_symmetric = false;
+              break;
+            }
           }
         }
       }
-      // 4. x[a, ij, d] = sum_c bp[a, c] * t2[c, ij, d]; bar_bp[b, d] += sum_{ij, a} bar_r2[b, ij,
-      // a] * x[ij, a, d].
-      tensor::cpu_gemm('N', 'N', n_vir, oo * n_vir, n_vir, bp, t2_c_ijd.data(), x_a_ijd.data(), 1.0,
-                       0.0, plan);
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t ij = 0; ij < oo; ++ij) {
-          std::copy_n(x_a_ijd.data() + (a * oo + ij) * n_vir, n_vir,
-                      x_ija_d.data() + (ij * n_vir + a) * n_vir);
+    }
+    if (pair_symmetric) {
+      // Closed-shell pair symmetry t2[i,j,a,b] == t2[j,i,b,a] and bar_r2[i,j,a,b] ==
+      // bar_r2[j,i,b,a] makes the second B^P factor pullback identically equal to the first
+      // (summed over all i, j), eliminating 2 of the 5 O(N_aux O^2 V^3) ladder GEMMs, while
+      // bar_t2 only needs the upper-triangular oo_tri pairs i <= j.
+      const std::size_t oo_tri = n_occ * (n_occ + 1) / 2;
+      std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
+      for (std::size_t ij = 0; ij < oo; ++ij) {
+        const double* tij = t2.data() + ij * vv;
+        for (std::size_t ch = 0; ch < n_vir; ++ch) {
+          std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo + ij) * n_vir);
         }
       }
-      tensor::cpu_gemm('N', 'N', n_vir, n_vir, oo * n_vir, br_b_ija.data(), x_ija_d.data(), bar_bp,
-                       1.0, 1.0, plan);
+      std::vector<double> bar_x_ija_d(oo * vv, 0.0);
+      std::vector<double> bar_x_a_ijd(n_vir * oo * n_vir, 0.0);
+      std::vector<double> bar_x_a_trid(n_vir * oo_tri * n_vir, 0.0);
+      std::vector<double> tmp_c_trid(n_vir * oo_tri * n_vir, 0.0);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        const double* bp = c.bt_vv.data() + p * vv;
+        double* bar_bp = bar_bt_vv.data() + p * vv;
+        // 1. bar_x[ij, a, d] = sum_b bar_r2[ij, a, b] * bp[b, d].
+        tensor::cpu_gemm('N', 'N', oo * n_vir, n_vir, n_vir, bar_r2.data(), bp, bar_x_ija_d.data(),
+                         1.0, 0.0, plan);
+        std::size_t tri = 0;
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t j = 0; j < n_occ; ++j) {
+            const std::size_t ij = i * n_occ + j;
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              const double* src = bar_x_ija_d.data() + (ij * n_vir + a) * n_vir;
+              std::copy_n(src, n_vir, bar_x_a_ijd.data() + (a * oo + ij) * n_vir);
+              if (i <= j) {
+                std::copy_n(src, n_vir, bar_x_a_trid.data() + (a * oo_tri + tri) * n_vir);
+              }
+            }
+            if (i <= j) ++tri;
+          }
+        }
+        // 2. bar_bp[a, c] += 2 * sum_{ij, d} bar_x[a, ij, d] * t2[c, ij, d].
+        tensor::cpu_gemm('N', 'T', n_vir, n_vir, oo * n_vir, bar_x_a_ijd.data(), t2_c_ijd.data(),
+                         bar_bp, 2.0, 1.0, plan);
+        // 3. bar_t2[c, tri, d] += sum_a bp[a, c] * bar_x[a, tri, d] (scatter to (i,j) and (j,i)).
+        tensor::cpu_gemm('T', 'N', n_vir, oo_tri * n_vir, n_vir, bp, bar_x_a_trid.data(),
+                         tmp_c_trid.data(), 1.0, 0.0, plan);
+        tri = 0;
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t j = i; j < n_occ; ++j, ++tri) {
+            double* bt_ij = out.bar_t2.data() + (i * n_occ + j) * vv;
+            if (i == j) {
+              for (std::size_t ch = 0; ch < n_vir; ++ch) {
+                const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
+                for (std::size_t d = 0; d < n_vir; ++d) bt_ij[ch * n_vir + d] += src[d];
+              }
+            } else {
+              double* bt_ji = out.bar_t2.data() + (j * n_occ + i) * vv;
+              for (std::size_t ch = 0; ch < n_vir; ++ch) {
+                const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
+                for (std::size_t d = 0; d < n_vir; ++d) {
+                  bt_ij[ch * n_vir + d] += src[d];
+                  bt_ji[d * n_vir + ch] += src[d];
+                }
+              }
+            }
+          }
+        }
+      }
+      work_acc += n_aux * (2 * oo + oo_tri) * n_vir * n_vir * n_vir;
+    } else {
+      std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
+      std::vector<double> br_b_ija(n_vir * oo * n_vir, 0.0);
+      for (std::size_t ij = 0; ij < oo; ++ij) {
+        const double* tij = t2.data() + ij * vv;
+        for (std::size_t ch = 0; ch < n_vir; ++ch) {
+          std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo + ij) * n_vir);
+        }
+        const double* brij = bar_r2.data() + ij * vv;
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            br_b_ija[(b * oo + ij) * n_vir + a] = brij[a * n_vir + b];
+          }
+        }
+      }
+      std::vector<double> bar_x_ija_d(oo * vv, 0.0);
+      std::vector<double> bar_x_a_ijd(n_vir * oo * n_vir, 0.0);
+      std::vector<double> tmp_c_ijd(n_vir * oo * n_vir, 0.0);
+      std::vector<double> x_a_ijd(n_vir * oo * n_vir, 0.0);
+      std::vector<double> x_ija_d(oo * vv, 0.0);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        const double* bp = c.bt_vv.data() + p * vv;
+        double* bar_bp = bar_bt_vv.data() + p * vv;
+        tensor::cpu_gemm('N', 'N', oo * n_vir, n_vir, n_vir, bar_r2.data(), bp, bar_x_ija_d.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            std::copy_n(bar_x_ija_d.data() + (ij * n_vir + a) * n_vir, n_vir,
+                        bar_x_a_ijd.data() + (a * oo + ij) * n_vir);
+          }
+        }
+        tensor::cpu_gemm('N', 'T', n_vir, n_vir, oo * n_vir, bar_x_a_ijd.data(), t2_c_ijd.data(),
+                         bar_bp, 1.0, 1.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, oo * n_vir, n_vir, bp, bar_x_a_ijd.data(),
+                         tmp_c_ijd.data(), 1.0, 0.0, plan);
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+          double* btij = out.bar_t2.data() + ij * vv;
+          for (std::size_t ch = 0; ch < n_vir; ++ch) {
+            const double* src = tmp_c_ijd.data() + (ch * oo + ij) * n_vir;
+            for (std::size_t d = 0; d < n_vir; ++d) {
+              btij[ch * n_vir + d] += src[d];
+            }
+          }
+        }
+        tensor::cpu_gemm('N', 'N', n_vir, oo * n_vir, n_vir, bp, t2_c_ijd.data(), x_a_ijd.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t ij = 0; ij < oo; ++ij) {
+            std::copy_n(x_a_ijd.data() + (a * oo + ij) * n_vir, n_vir,
+                        x_ija_d.data() + (ij * n_vir + a) * n_vir);
+          }
+        }
+        tensor::cpu_gemm('N', 'N', n_vir, n_vir, oo * n_vir, br_b_ija.data(), x_ija_d.data(),
+                         bar_bp, 1.0, 1.0, plan);
+      }
+      work_acc += 5 * n_aux * oo * n_vir * n_vir * n_vir;
     }
-    work_acc += 5 * n_aux * oo * n_vir * n_vir * n_vir;
   }
 
-  // Step 9 pullback: R2_half.
+  // Step 9 pullback: R2_half (vectorized via BLAS DGEMM).
   std::vector<double> bar_f_vv(vv, 0.0);
   std::vector<double> bar_f_oo(oo, 0.0);
   std::vector<double> bar_w1(ov * ov, 0.0);
   std::vector<double> bar_w2(ov * ov, 0.0);
-  for (std::size_t i = 0; i < n_occ; ++i) {
-    for (std::size_t j = 0; j < n_occ; ++j) {
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          const double hbar = bh[(i * n_occ + j) * vv + a * n_vir + b];
-          for (std::size_t ch = 0; ch < n_vir; ++ch) {
-            bar_f_vv[a * n_vir + ch] += hbar * t2[(i * n_occ + j) * vv + ch * n_vir + b];
-            out.bar_t2[(i * n_occ + j) * vv + ch * n_vir + b] += c.f_vv[a * n_vir + ch] * hbar;
-          }
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            bar_f_oo[k * n_occ + i] -= hbar * t2[(k * n_occ + j) * vv + a * n_vir + b];
-            out.bar_t2[(k * n_occ + j) * vv + a * n_vir + b] -= c.f_oo[k * n_occ + i] * hbar;
-          }
-        }
-      }
-    }
+  for (std::size_t ij = 0; ij < oo; ++ij) {
+    tensor::cpu_gemm('N', 'T', n_vir, n_vir, n_vir, bh.data() + ij * vv, t2.data() + ij * vv,
+                     bar_f_vv.data(), 1.0, 1.0, plan);
+    tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_vir, c.f_vv.data(), bh.data() + ij * vv,
+                     out.bar_t2.data() + ij * vv, 1.0, 1.0, plan);
   }
+  tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_occ * vv, t2.data(), bh.data(), bar_f_oo.data(), -1.0,
+                   1.0, plan);
+  tensor::cpu_gemm('N', 'N', n_occ, n_occ * vv, n_occ, c.f_oo.data(), bh.data(), out.bar_t2.data(),
+                   -1.0, 1.0, plan);
   // Vectorized O^3 V^3 ring VJP via ov x ov BLAS DGEMM (exact transpose of primal ring1/ring2).
   {
     std::vector<double> u2_iakc(ov * ov, 0.0), t2_iakc(ov * ov, 0.0), t2_jakc(ov * ov, 0.0);
@@ -1762,12 +1919,15 @@ std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_
   for (std::size_t a = 0; a < n_vir; ++a) {
     f_vals[a] = quintic_smoothstep(d_eig.values[a], n_lo, n_hi);
   }
+  // Scale the divided-difference / derivative-limit switch to the PNO window width so narrow
+  // custom windows (e.g. span << 1e-11) still evaluate the exact divided difference across edges.
+  const double close_tol = 1.0e-8 * (n_hi - n_lo);
   for (std::size_t a = 0; a < n_vir; ++a) {
     for (std::size_t b = 0; b < n_vir; ++b) {
       const double na = d_eig.values[a];
       const double nb = d_eig.values[b];
       const double diff = na - nb;
-      const double mult = (std::abs(diff) > 1.0e-11)
+      const double mult = (std::abs(diff) > close_tol)
                               ? ((f_vals[a] - f_vals[b]) / diff)
                               : quintic_smoothstep_deriv(0.5 * (na + nb), n_lo, n_hi);
       g_eig[a * n_vir + b] *= mult;
@@ -2081,9 +2241,28 @@ PipekMezeyResult localize_pipek_mezey_mulliken(
   };
   const double initial_obj = eval_objective();
 
+  auto has_ascending_saddle = [&]() {
+    for (std::size_t p = 1; p < n_occ; ++p) {
+      for (std::size_t q = 0; q < p; ++q) {
+        double a_val = 0.0, c_val = 0.0;
+        for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+          const double* qa = q_ops.data() + atom * oo;
+          const double d = 0.5 * (qa[p * n_occ + p] - qa[q * n_occ + q]);
+          const double e = qa[p * n_occ + q];
+          a_val += d * d;
+          c_val += e * e;
+        }
+        if (c_val > a_val + tolerance) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   std::size_t sweeps = 0;
   for (; sweeps < max_sweeps; ++sweeps) {
-    if (pm_gradient_max(q_ops, n_atoms, n_occ) <= tolerance) {
+    if (pm_gradient_max(q_ops, n_atoms, n_occ) <= tolerance && !has_ascending_saddle()) {
       break;
     }
     for (std::size_t p = 1; p < n_occ; ++p) {
@@ -2134,9 +2313,11 @@ PipekMezeyResult localize_pipek_mezey_mulliken(
   }
 
   const double grad_max = pm_gradient_max(q_ops, n_atoms, n_occ);
-  if (grad_max > tolerance * 100.0) {
-    throw std::runtime_error("Pipek-Mezey localization did not converge: max_grad=" +
-                             std::to_string(grad_max));
+  if (grad_max > tolerance * 100.0 || has_ascending_saddle()) {
+    throw std::runtime_error(
+        "Pipek-Mezey localization did not converge to a local maximum: "
+        "max_grad=" +
+        std::to_string(grad_max));
   }
 
   std::vector<double> l_occ(n_ao * n_occ, 0.0);
@@ -2171,26 +2352,30 @@ PipekMezeyResult localize_pipek_mezey_mulliken(
 
   std::vector<std::size_t> order(n_occ);
   std::iota(order.begin(), order.end(), 0);
-  auto dom_atom = [&](std::size_t i) {
+  // Precompute deterministic sort keys (dominant atom + fixed-bucket populations) so the
+  // std::sort comparator is guaranteed to be a strict weak ordering.
+  std::vector<std::size_t> dom_atoms(n_occ, 0);
+  std::vector<std::vector<long long>> pop_buckets(n_occ, std::vector<long long>(n_atoms, 0));
+  for (std::size_t i = 0; i < n_occ; ++i) {
     std::size_t best = 0;
     double best_q = q_ops[0 * oo + i * n_occ + i];
-    for (std::size_t a = 1; a < n_atoms; ++a) {
+    for (std::size_t a = 0; a < n_atoms; ++a) {
       const double qv = q_ops[a * oo + i * n_occ + i];
       if (qv > best_q) {
         best_q = qv;
         best = a;
       }
+      const double clamped = std::isfinite(qv) ? std::clamp(qv, -1.0e6, 1.0e6) : 0.0;
+      pop_buckets[i][a] = std::llround(clamped * 1.0e10);
     }
-    return best;
-  };
+    dom_atoms[i] = best;
+  }
   std::sort(order.begin(), order.end(), [&](std::size_t lhs, std::size_t rhs) {
-    const std::size_t da = dom_atom(lhs);
-    const std::size_t db = dom_atom(rhs);
-    if (da != db) return da < db;
+    if (dom_atoms[lhs] != dom_atoms[rhs]) return dom_atoms[lhs] < dom_atoms[rhs];
     for (std::size_t a = 0; a < n_atoms; ++a) {
-      const double ql = q_ops[a * oo + lhs * n_occ + lhs];
-      const double qr = q_ops[a * oo + rhs * n_occ + rhs];
-      if (std::abs(ql - qr) > 1.0e-11) return ql > qr;
+      if (pop_buckets[lhs][a] != pop_buckets[rhs][a]) {
+        return pop_buckets[lhs][a] > pop_buckets[rhs][a];
+      }
     }
     return lhs < rhs;
   });
@@ -2705,37 +2890,66 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
   }
 
   // 6b. Solve linear weighted Lambda adjoint system:
-  //       dE_c/dT + (dF/dT)^T Lambda = 0
-  //     using preconditioned Pulay DIIS over the exact VJP of F_1 and F_2!
+  //       (dF/dT)^T Lambda = -dE_c/dT
+  //     via right-preconditioned GMRES using the PNO-eigenbasis preconditioner and exact
+  //     unpreconditioned residual verification.
+  // Closed-shell pair symmetry projector S[i,j,a,b] = 0.5 * (X[i,j,a,b] + X[j,i,b,a]).
+  // Because T2(R) is pair-symmetric at every geometry, only the symmetric projection of
+  // dL/dT2 couples to dT2/dR; keeping Lambda_2 and its Jacobian-transpose action in this
+  // invariant subspace restores the exact diagonal (eps_a + eps_b - eps_i - eps_j) spectrum
+  // for preconditioned GMRES and guarantees the exact oo_tri pair-symmetric ladder VJP.
+  auto symmetrize_pair = [&](std::vector<double>& v) {
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = i; j < n_occ; ++j) {
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
+            const std::size_t jiba = (j * n_occ + i) * vv + b * n_vir + a;
+            const double s = 0.5 * (v[ijab] + v[jiba]);
+            v[ijab] = s;
+            v[jiba] = s;
+          }
+        }
+      }
+    }
+  };
+
+  const std::size_t amp_dim = ov + oo * vv;
+  symmetrize_pair(de_dt2);
+  std::vector<double> rhs_lam(amp_dim, 0.0);
+  for (std::size_t k = 0; k < ov; ++k) rhs_lam[k] = -de_dt1[k];
+  for (std::size_t k = 0; k < oo * vv; ++k) rhs_lam[ov + k] = -de_dt2[k];
+
   std::vector<double> lam1(ov, 0.0), lam2(oo * vv, 0.0);
   precondition_step(de_dt1, de_dt2, lam1, lam2);
+  symmetrize_pair(lam2);
+  std::vector<double> lam_guess(amp_dim, 0.0);
+  std::copy(lam1.begin(), lam1.end(), lam_guess.begin());
+  std::copy(lam2.begin(), lam2.end(), lam_guess.begin() + static_cast<std::ptrdiff_t>(ov));
 
-  std::vector<std::vector<double>> l_diis_vecs, l_diis_errs;
-  double lam_res_norm = 0.0;
-  std::size_t lam_iters = 0;
-  bool lam_converged = false;
-
-  for (std::size_t iter = 1; iter <= options.lambda_max_iterations; ++iter) {
-    std::vector<double> bar_r1_ccsd = lam1;
+  auto apply_lambda_jac_t = [&](std::span<const double> x, std::span<double> y) {
+    std::vector<double> x1(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(ov));
+    std::vector<double> x2(x.begin() + static_cast<std::ptrdiff_t>(ov), x.end());
+    symmetrize_pair(x2);
+    std::vector<double> bar_r1_ccsd = x1;
     std::vector<double> bar_t1_direct(ov, 0.0);
     if (use_singles_filter) {
       std::vector<double> w_lam(n_vir, 0.0);
       for (std::size_t i = 0; i < n_occ; ++i) {
         const std::size_t ii = i * n_occ + i;
-        tensor::cpu_gemv('N', n_vir, n_vir, filters[ii].data(), lam1.data() + i * n_vir,
-                         w_lam.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemv('N', n_vir, n_vir, filters[ii].data(), x1.data() + i * n_vir, w_lam.data(),
+                         1.0, 0.0, plan);
         for (std::size_t a = 0; a < n_vir; ++a) {
           bar_r1_ccsd[i * n_vir + a] = w_lam[a];
-          bar_t1_direct[i * n_vir + a] = options.kappa * (lam1[i * n_vir + a] - w_lam[a]);
+          bar_t1_direct[i * n_vir + a] = options.kappa * (x1[i * n_vir + a] - w_lam[a]);
         }
       }
     }
-
     std::vector<double> bar_r2_ccsd(oo * vv, 0.0);
     std::vector<double> bar_t2_direct(oo * vv, 0.0);
     for (std::size_t ij = 0; ij < oo; ++ij) {
       pno_aot::smooth_pno_weighted_residual_vjp_Inputs vin{};
-      vin.bar_residual = lam2.data() + ij * vv;
+      vin.bar_residual = x2.data() + ij * vv;
       vin.filter = filters[ij].data();
       vin.kappa = &options.kappa;
       vin.r_ccsd = final_cache.r2.data() + ij * vv;
@@ -2747,51 +2961,51 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
       std::copy_n(vout.bar_r_ccsd, vv, bar_r2_ccsd.data() + ij * vv);
       std::copy_n(vout.bar_t, vv, bar_t2_direct.data() + ij * vv);
     }
-
     const auto rvjp = vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, options.ladder_aux_tile, t2,
                                                    b_loc, final_cache, bar_r1_ccsd, bar_r2_ccsd,
                                                    false, plan, total_work);
+    std::vector<double> y2(oo * vv, 0.0);
+    for (std::size_t k = 0; k < ov; ++k) y[k] = bar_t1_direct[k] + rvjp.bar_t1[k];
+    for (std::size_t k = 0; k < oo * vv; ++k) y2[k] = bar_t2_direct[k] + rvjp.bar_t2[k];
+    symmetrize_pair(y2);
+    std::copy_n(y2.data(), oo * vv, y.data() + ov);
+  };
 
-    std::vector<double> l_res1(ov, 0.0), l_res2(oo * vv, 0.0);
-    double rsq = 0.0;
-    for (std::size_t k = 0; k < ov; ++k) {
-      l_res1[k] = de_dt1[k] + bar_t1_direct[k] + rvjp.bar_t1[k];
-      rsq += l_res1[k] * l_res1[k];
-    }
-    for (std::size_t k = 0; k < oo * vv; ++k) {
-      l_res2[k] = de_dt2[k] + bar_t2_direct[k] + rvjp.bar_t2[k];
-      rsq += l_res2[k] * l_res2[k];
-    }
-    lam_res_norm = std::sqrt(rsq / static_cast<double>(ov + oo * vv));
-    lam_iters = iter;
-    if (lam_res_norm < options.lambda_tolerance) {
-      lam_converged = true;
-      break;
-    }
+  auto apply_lambda_precond = [&](std::span<const double> x, std::span<double> y) {
+    std::vector<double> x1(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(ov));
+    std::vector<double> x2(x.begin() + static_cast<std::ptrdiff_t>(ov), x.end());
+    std::vector<double> p1, p2;
+    precondition_step(x1, x2, p1, p2);
+    symmetrize_pair(p2);
+    // precondition_step computes -M^{-1} x; negate to apply +M^{-1} x.
+    for (std::size_t k = 0; k < ov; ++k) y[k] = -p1[k];
+    for (std::size_t k = 0; k < oo * vv; ++k) y[ov + k] = -p2[k];
+  };
 
-    std::vector<double> dl1, dl2;
-    precondition_step(l_res1, l_res2, dl1, dl2);
-    for (std::size_t k = 0; k < ov; ++k) lam1[k] += dl1[k];
-    for (std::size_t k = 0; k < oo * vv; ++k) lam2[k] += dl2[k];
-
-    std::vector<double> state_v(ov + oo * vv, 0.0), err_v(ov + oo * vv, 0.0);
-    std::copy(lam1.begin(), lam1.end(), state_v.begin());
-    std::copy(lam2.begin(), lam2.end(), state_v.begin() + static_cast<std::ptrdiff_t>(ov));
-    std::copy(dl1.begin(), dl1.end(), err_v.begin());
-    std::copy(dl2.begin(), dl2.end(), err_v.begin() + static_cast<std::ptrdiff_t>(ov));
-    if (l_diis_vecs.size() == kMaxDiis) {
-      l_diis_vecs.erase(l_diis_vecs.begin());
-      l_diis_errs.erase(l_diis_errs.begin());
-    }
-    l_diis_vecs.push_back(std::move(state_v));
-    l_diis_errs.push_back(std::move(err_v));
-
-    extrapolate_pulay_diis(l_diis_vecs, l_diis_errs, lam1, lam2, ov, oo * vv);
+  const response::LinearResponseProblem lambda_problem(amp_dim, apply_lambda_jac_t);
+  response::GmresOptions gmres_opts{};
+  const double rms_to_l2 = std::sqrt(static_cast<double>(amp_dim));
+  gmres_opts.absolute_tolerance = 0.5 * options.lambda_tolerance * rms_to_l2;
+  gmres_opts.relative_tolerance = 1.0e-13;
+  gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(amp_dim, 1), 24);
+  gmres_opts.max_iterations = std::max<std::size_t>(options.lambda_max_iterations, 64);
+  gmres_opts.true_residual_every = gmres_opts.restart;
+  gmres_opts.max_workspace_bytes =
+      std::max<std::size_t>(64ULL << 20, (gmres_opts.restart + 10) * amp_dim * sizeof(double) * 4);
+  const auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+  const auto lambda_res = response::solve_response(lambda_plan, lambda_problem, rhs_lam, lam_guess,
+                                                   {}, apply_lambda_precond);
+  const double lam_res_norm = lambda_res.residual_norm / rms_to_l2;
+  if (!(lambda_res.converged() || lambda_res.status == response::GmresStatus::zero_rhs) ||
+      !std::isfinite(lam_res_norm) || lam_res_norm >= options.lambda_tolerance) {
+    throw std::runtime_error(
+        std::string("Smooth PNO DF-CCSD Lambda solver failed to converge: status=") +
+        response::gmres_status_name(lambda_res.status) +
+        " rms_res=" + std::to_string(lam_res_norm));
   }
-  if (!lam_converged) {
-    throw std::runtime_error("Smooth PNO DF-CCSD Lambda solver failed to converge");
-  }
-  res.lambda_iterations = lam_iters;
+  std::copy_n(lambda_res.solution.data(), ov, lam1.data());
+  std::copy_n(lambda_res.solution.data() + ov, oo * vv, lam2.data());
+  res.lambda_iterations = lambda_res.iterations;
   res.lambda_residual_norm = lam_res_norm;
 
   // 6c. Final parameter pullback at converged (Lambda_1, Lambda_2):
@@ -3198,10 +3412,13 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
     }
     std::vector<double> p_cg = z_pre;
     std::vector<double> sym_p(n_mo * n_mo, 0.0), ap(ov, 0.0);
+    double rhs_norm_sq = 0.0;
+    for (double v : r) rhs_norm_sq += v * v;
+    const double rhs_norm = std::sqrt(rhs_norm_sq);
+    const double cphf_tol = 1.0e-13 * std::max(1.0, rhs_norm);
+    double cphf_res_norm = rhs_norm;
     for (std::size_t iter = 0; iter < std::max<std::size_t>(ov * 4, 96); ++iter) {
-      double rn = 0.0;
-      for (double v : r) rn += v * v;
-      if (std::sqrt(rn) < 1.0e-13) break;
+      if (cphf_res_norm < cphf_tol) break;
       std::fill(sym_p.begin(), sym_p.end(), 0.0);
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t i = 0; i < n_occ; ++i) {
@@ -3219,18 +3436,27 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
           pap += p_cg[a * n_occ + i] * val;
         }
       }
-      if (std::abs(pap) < 1.0e-30) break;
+      if (!std::isfinite(pap) || std::abs(pap) < 1.0e-30) break;
       const double alpha = rz / pap;
       double rz_next = 0.0;
+      double rn = 0.0;
       for (std::size_t k = 0; k < ov; ++k) {
         z_vo[k] += alpha * p_cg[k];
         r[k] -= alpha * ap[k];
+        rn += r[k] * r[k];
         z_pre[k] = diag_inv[k] * r[k];
         rz_next += r[k] * z_pre[k];
       }
+      cphf_res_norm = std::sqrt(rn);
+      if (cphf_res_norm < cphf_tol) break;
+      if (!std::isfinite(rz) || std::abs(rz) < 1.0e-30) break;
       const double beta = rz_next / rz;
       for (std::size_t k = 0; k < ov; ++k) p_cg[k] = z_pre[k] + beta * p_cg[k];
       rz = rz_next;
+    }
+    if (!std::isfinite(cphf_res_norm) || cphf_res_norm >= cphf_tol) {
+      throw std::runtime_error("SmoothPnoCcsd CPHF Z-vector solve did not converge: residual=" +
+                               std::to_string(cphf_res_norm) + " tol=" + std::to_string(cphf_tol));
     }
 
     for (std::size_t a = 0; a < n_vir; ++a) {
