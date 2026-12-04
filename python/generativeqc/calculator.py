@@ -409,20 +409,20 @@ class Calculator(
             direct = auxiliary_basis is None and (
                 density_fitting is False or str(density_fitting).lower() == "none"
             )
-            explicit_cpu_df = (
-                device == "cpu"
-                and str(density_fitting).lower() == "cpu"
+            explicit_df = (
+                device in ("cpu", "cuda")
+                and str(density_fitting).lower() == device
                 and auxiliary_basis is not None
             )
             if (
                 str(precision).lower() != "fp64"
-                or not (direct or explicit_cpu_df)
+                or not (direct or explicit_df)
                 or initial_guess not in (None, "auto")
                 or resource_budget is not None
                 or cpu_packed_eri_maximum_bytes
             ):
                 raise NotImplementedError(
-                    "compiled user XC requires Direct FP64 or explicit CPU FP64 DF-J "
+                    "compiled user XC requires Direct FP64 or explicit CPU/CUDA FP64 DF-J "
                     "without preliminary SCF or explicit resource budgets"
                 )
             self._automatic_initial_guess = False

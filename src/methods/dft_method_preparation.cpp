@@ -439,13 +439,15 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
   const auto mode = checked_density_fitting_mode(descriptor);
   // The compiled point producer owns XC only. Reuse the fitted Coulomb
-  // owner for the explicitly bound CPU RKS/J slice; never substitute Direct.
+  // owner for explicitly bound CPU/CUDA DF-J (RKS and UKS); never substitute
+  // Direct or automatic fitting.
   const bool user_direct =
       mode == GENERATIVEQC_DENSITY_FITTING_NONE && !descriptor.density_fitting_auxiliary_basis;
-  const bool user_fitted = mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
-                           backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-                           descriptor.method == GENERATIVEQC_METHOD_LDA_RKS &&
-                           descriptor.density_fitting_auxiliary_basis;
+  const bool user_fitted =
+      descriptor.density_fitting_auxiliary_basis &&
+      ((mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+        backend == GENERATIVEQC_BACKEND_CPU_REFERENCE) ||
+       (mode == GENERATIVEQC_DENSITY_FITTING_CUDA && backend == GENERATIVEQC_BACKEND_CUDA));
   if (user_point && ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
                       (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
                      !descriptor.ks_options ||
@@ -455,8 +457,8 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                      checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
                      descriptor.initial_guess))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "user XC requires Direct FP64 KS or CPU FP64 RKS/DF-J with explicit "
-                      "auxiliary basis, without preliminary SCF");
+                      "user XC requires Direct FP64 KS or explicit CPU/CUDA FP64 DF-J with "
+                      "explicit auxiliary basis, without preliminary SCF");
   const generativeqc_ks_options* ks_input = nullptr;
   bool cosx_v1 = false;
   SemilocalAdmission semilocal;

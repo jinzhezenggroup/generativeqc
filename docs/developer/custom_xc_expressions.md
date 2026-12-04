@@ -252,13 +252,13 @@ partition weights, overlap/Pulay, one-electron, Coulomb and nuclear terms.
 Prepared batch replay uses the same point program after geometry changes.
 
 The CPU molecular domain is POSIX, binary64, all-electron, and subject to
-native grid, basis, convergence and stationary work bounds. RKS and UKS admit
-Direct Coulomb. For first-order energy and forces, RKS also admits explicit
-`density_fitting="cpu"` with an explicit `auxiliary_basis`; both orbital and
-auxiliary bases must be Cartesian and all-electron. The prepared native fitted
-Coulomb owner supplies the physical J and its analytic metric and three-center
-derivative. The compiled XC expression is unchanged: a fit does not select a
-named functional or revert to Direct. Automatic fitting, fitted UKS, fitted
+native grid, basis, convergence and stationary work bounds. Both RKS and UKS
+admit Direct Coulomb and, for first-order energy and forces, explicit
+`density_fitting="cpu"` with an explicit all-electron `auxiliary_basis`
+(Cartesian or spherical orbital and auxiliary bases). The prepared native
+fitted Coulomb owner supplies the physical J and its analytic metric and
+three-center derivative. The compiled XC expression is unchanged: a fit does
+not select a named functional or revert to Direct. Automatic fitting, fitted
 second-order response, mixed precision, preliminary SCF, and extra
 exchange/dispersion are not supported by this API.
 Nonfinite features/outputs and negative rho/tau fail without clipping or
@@ -315,14 +315,20 @@ calculator = Calculator(method=method, basis="sto-3g", device="cuda")
 ```
 
 CUDA accepts an architecture-matched `sm_120` module and uses the same
-Direct, strict-FP64, all-electron contract. For explicitly compiled user
-formulas the original features, including an empty UKS spin, enter the evaluator
-without Libxc work-density projection. Analytic forces admit s/p orbital bases
-and Cartesian d shells, with a three-iteration grid partition and a packaged
-staged stationary consumer
-for the requested ingredient layout and spin. With a reduced build inventory,
-an energy-only CUDA calculation can work even when no force consumer is linked;
-an explicit force request then raises rather than running on CPU.
+strict-FP64, all-electron contract for both RKS and UKS. It admits Direct
+Coulomb and explicit `density_fitting="cuda"` with an explicit all-electron
+`auxiliary_basis` (Cartesian or spherical orbital and auxiliary bases). For
+explicitly compiled user formulas the original features, including an empty UKS
+spin, enter the evaluator without Libxc work-density projection. Analytic
+forces require a three-iteration grid partition and a packaged staged
+stationary consumer for the requested ingredient layout and spin: Direct forces
+admit Cartesian and spherical orbital bases through d plus spherical f shells
+(Cartesian f Direct forces fail closed), and CUDA DF-J forces admit Cartesian
+and spherical orbital bases through f when the prepared DF metric passes
+fixed-cutoff response validation (threshold-boundary metrics fail closed). With a
+reduced build inventory, an energy-only CUDA calculation can work even when no
+force consumer is linked; an explicit force request then raises rather than
+running on CPU.
 
 For standalone build qualification, enable automatic CUDA XC AOT and include
 `LDA_C_VWN;GGA_X_PBE;MGGA_X_R2SCAN` in

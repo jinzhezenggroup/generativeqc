@@ -426,6 +426,63 @@ int main() {
     different_model.d4_correction = true;
     if (choose(different_model, strict_fp64)) return 35;
   }
+
+  // Compiled user expressions admit Direct Cartesian through d, Direct
+  // spherical through f, and CUDA DF-J Cartesian/spherical through f for both
+  // spins, while keeping ECP, non-FP64, Cartesian Direct f, and named
+  // automatic programs fail-closed.
+  for (const unsigned spin : {1U, 2U}) {
+    NativeKsExecutionPlan user_plan;
+    user_plan.spin_channels = spin;
+    user_plan.functional = 0x58435531U;
+    user_plan.domain = 6U;
+    user_plan.automatic_program = true;
+    user_plan.user_point = true;
+    auto user_binding = std::make_shared<dft::CudaStationaryBinding>();
+    user_binding->profile = "user-expression";
+    user_binding->spin_blocks = spin;
+    user_binding->model = {user_plan.functional, user_plan.domain, spin, 3, 1.0, 1.0, 0.0};
+    user_plan.user_stationary = user_binding;
+
+    scf::ScfOptions user_options;
+    user_options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    user_options.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+    user_options.resolved_fock_build.emplace();
+    auto& user_fock = *user_options.resolved_fock_build;
+    user_fock.backend = scf::FockBackend::Cuda;
+    user_fock.schedule = scf::FockSchedule::CudaIndependent;
+    user_fock.spec.derivative_order = 0;
+    user_fock.spec.spin = spin == 1 ? scf::FockSpin::Restricted : scf::FockSpin::Unrestricted;
+    user_fock.spec.coulomb.present = true;
+    user_fock.spec.coulomb.coefficient = 1.0;
+    user_fock.spec.coulomb.approximation = scf::FockApproximation::Exact;
+    user_fock.spec.exchange.present = false;
+    dft::GridSpec user_grid;
+
+    const auto select_user = [&](bool all_electron, std::size_t angular,
+                                 core::BasisRepresentation rep) {
+      return native_cuda_stationary_binding(user_plan, user_options, user_grid, all_electron,
+                                            angular, 24, 2, false, rep);
+    };
+    if (select_user(true, 2, core::kCartesianBasis) != user_binding.get()) return 40;
+    if (select_user(true, 3, core::kCartesianBasis)) return 41;
+    if (select_user(true, 2, core::kSphericalBasis) != user_binding.get()) return 42;
+    if (select_user(true, 3, core::kSphericalBasis) != user_binding.get()) return 43;
+    if (select_user(true, 4, core::kSphericalBasis)) return 44;
+    if (select_user(false, 1, core::kSphericalBasis)) return 45;
+
+    user_options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
+    user_fock.spec.coulomb.approximation = scf::FockApproximation::DensityFitted;
+    if (select_user(true, 3, core::kCartesianBasis) != user_binding.get()) return 46;
+    if (select_user(true, 3, core::kSphericalBasis) != user_binding.get()) return 47;
+    if (select_user(true, 4, core::kSphericalBasis)) return 48;
+    if (select_user(false, 1, core::kCartesianBasis)) return 49;
+    user_grid.partition_iterations = 2;
+    if (select_user(true, 1, core::kSphericalBasis)) return 50;
+    user_grid.partition_iterations = 3;
+    user_options.precision_mode = GENERATIVEQC_PRECISION_AUTO;
+    if (select_user(true, 1, core::kSphericalBasis)) return 51;
+  }
 }
 """
     )

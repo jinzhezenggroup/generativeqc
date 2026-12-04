@@ -194,9 +194,10 @@ int main(int argc,char** argv) {
    state.model.range_correction=correction;
  }
  if(mode.rfind("user-",0)==0) {
-   f.backend=scf::FockBackend::Cpu;
+   const bool cuda_user = mode.rfind("user-cuda-",0)==0;
+   f.backend = cuda_user ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
    f.spec.exchange.present=false;
-   state.model.device=-1;
+   state.model.device = cuda_user ? 0 : -1;
    state.model.user_expression_identity.assign(64,'a');
    if(mode!="user-builtin") {
      state.model.functional=user_expression::kFunctionalCode;
@@ -204,8 +205,9 @@ int main(int argc,char** argv) {
    }
    if(mode=="user-missing")state.model.user_expression_identity.clear();
    else if(mode=="user-nonhex")state.model.user_expression_identity.back()='g';
-   else if(mode=="user-exchange")f.spec.exchange.present=true;
-   else if(mode=="user-fitted")f.spec.coulomb.approximation=scf::FockApproximation::DensityFitted;
+   else if(mode=="user-exchange"||mode=="user-cuda-exchange")f.spec.exchange.present=true;
+   else if(mode=="user-fitted"||mode=="user-cuda-fitted")
+     f.spec.coulomb.approximation=scf::FockApproximation::DensityFitted;
  }
  if(valid_model(state)!=expected) {std::cerr<<mode<<" functional="<<functional<<" spins="<<spins;return 1;}
 }
@@ -361,7 +363,10 @@ def test_final_identity_binds_complete_rsh_correction(
         ("user-missing", False),
         ("user-nonhex", False),
         ("user-exchange", False),
-        ("user-fitted", False),
+        ("user-fitted", True),
+        ("user-cuda-exact", True),
+        ("user-cuda-fitted", True),
+        ("user-cuda-exchange", False),
         ("user-builtin", False),
     ],
 )
@@ -369,8 +374,6 @@ def test_final_identity_keeps_user_expression_separate_from_builtin_models(
     model_probe: Path, mode: str, spins: int, accepted: bool
 ) -> None:
     """Exercise the compiled gate for both the custom and built-in records."""
-    if mode == "user-fitted":
-        accepted = spins == 1
     result = subprocess.run(
         [str(model_probe), mode, "0", str(spins), str(int(accepted))],
         check=False,
