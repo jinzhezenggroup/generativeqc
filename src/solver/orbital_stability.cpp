@@ -17,6 +17,78 @@
 namespace generativeqc::scf {
 namespace {
 
+struct CompensatedDouble {
+  double hi{0.0};
+  double lo{0.0};
+};
+
+inline void dd_add(CompensatedDouble& acc, double b) noexcept {
+  const double s = acc.hi + b;
+  const double v = s - acc.hi;
+  const double e = (acc.hi - (s - v)) + (b - v);
+  const double t = acc.lo + e;
+  const double hi = s + t;
+  acc.lo = (s - hi) + t;
+  acc.hi = hi;
+}
+
+inline void dd_fma(CompensatedDouble& acc, double a, double b) noexcept {
+  const double p = a * b;
+  const double err = std::fma(a, b, -p);
+  dd_add(acc, p);
+  dd_add(acc, err);
+}
+
+// Under the scalar Jacobi eigensolver fallback, the default 1e-14 * matrix_scale
+// stopping criterion leaves an O(1e-10) orthonormal commutator floor on moderately
+// conditioned overlap matrices (e.g., HBr ECP10MDF). Use the public scalar cap
+// overload to converge Jacobi off-diagonals close to FP64 machine epsilon without
+// altering OpenBLAS/LAPACK dispatch.
+tensor::CpuSymmetricEigenResult symmetric_eigen_precise(std::vector<double> matrix, std::size_t n,
+                                                        const tensor::CpuLinalgPlan& plan) {
+  if (tensor::resolve_cpu_linalg_provider(plan, true) == tensor::CpuLinalgProvider::scalar) {
+    double scale = 0.0;
+    for (double v : matrix) scale = std::max(scale, std::abs(v));
+    if (scale > 0.0 && std::isfinite(scale)) {
+      tensor::CpuLinalgPlan scalar_plan = plan;
+      scalar_plan.provider = tensor::CpuLinalgProvider::scalar;
+      const double cap = std::max(4.0 * std::numeric_limits<double>::epsilon() * scale, 1.0e-300);
+      return tensor::cpu_symmetric_eigen(std::move(matrix), n, scalar_plan, cap);
+    }
+  }
+  return tensor::cpu_symmetric_eigen(std::move(matrix), n, plan);
+}
+
+// Compute B_ao[p, mn] = sum_q W[p, q] * three_center[mn, q]. When inverse-Cholesky
+// whitening is active (cond(J) ~ 1e10, ||W|| ~ 1e5), W is lower triangular and
+// compensated accumulation suppresses O(||W|| * eps) rounding noise in E_HF.
+void whiten_ao_three_center(const integrals::DensityFittingMetricFactor& metric_factor,
+                            const std::vector<double>& three_center, std::size_t nbf_sq,
+                            std::vector<double>& b_ao, const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = metric_factor.dimension;
+  b_ao.assign(naux * nbf_sq, 0.0);
+  if (!metric_factor.used_inverse_cholesky) {
+    tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
+                     three_center.data(), b_ao.data(), 1.0, 0.0, plan);
+    return;
+  }
+  const double* w = metric_factor.inverse_square_root.data();
+  for (std::size_t p = 0; p < naux; ++p) {
+    const double* wp = w + p * naux;
+    double* dst = b_ao.data() + p * nbf_sq;
+    for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
+      const double* tc = three_center.data() + mn * naux;
+      CompensatedDouble acc{};
+      for (std::size_t q = 0; q <= p; ++q) {
+        if (wp[q] != 0.0) {
+          dd_fma(acc, wp[q], tc[q]);
+        }
+      }
+      dst[mn] = acc.hi + acc.lo;
+    }
+  }
+}
+
 double vec_dot(std::span<const double> a, std::span<const double> b) {
   double acc = 0.0;
   for (std::size_t i = 0; i < a.size(); ++i) {
@@ -164,7 +236,7 @@ std::vector<double> symmetric_overlap_inv_sqrt(std::span<const double> overlap, 
       sym[i * nbf + j] = 0.5 * (overlap[i * nbf + j] + overlap[j * nbf + i]);
     }
   }
-  const auto eig = tensor::cpu_symmetric_eigen(std::move(sym), nbf, plan);
+  const auto eig = symmetric_eigen_precise(std::move(sym), nbf, plan);
   std::vector<double> inv_sqrt(nbf * nbf, 0.0);
   for (std::size_t k = 0; k < nbf; ++k) {
     if (eig.values[k] <= eigenvalue_threshold) {
@@ -905,14 +977,22 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
   const std::size_t nbf = one_e.nbf;
   const std::size_t naux = df.naux;
   const std::size_t nbf_sq = nbf * nbf;
+  // Use the #3529 RI inverse-Cholesky whitener in the full-rank regime (<= 1e-10) so DF-UHF
+  // SCF matches the ill-conditioned F12 RI panels while preserving explicit truncation (> 1e-10).
   const auto metric_factor =
-      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
+      (options.metric_relative_threshold <= 1.0e-10)
+          ? integrals::factor_density_fitting_metric_ri_whitener(
+                df.metric, naux, options.metric_relative_threshold,
+                /*retry_relative_threshold=*/1.0e-12, /*residual_tolerance=*/2.0e-7,
+                /*retain_eigenpairs=*/false, options.linalg_plan)
+          : integrals::factor_density_fitting_metric(df.metric, naux,
+                                                     options.metric_relative_threshold);
 
   // Symmetric overlap orthogonalizer S^{-1/2} for physical commutator checks,
   // and canonical orthogonalizer X for SCF diagonalization.
   const auto sym_inv_sqrt =
       symmetric_overlap_inv_sqrt(one_e.overlap, nbf, 1.0e-10, options.linalg_plan);
-  const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, options.linalg_plan);
+  const auto s_eig = symmetric_eigen_precise(one_e.overlap, nbf, options.linalg_plan);
   std::vector<std::size_t> kept;
   for (std::size_t k = 0; k < nbf; ++k) {
     if (s_eig.values[k] > 1.0e-10) {
@@ -932,9 +1012,8 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
   }
 
   // Whitened AO three-center B[P, mu, nu].
-  std::vector<double> b_ao(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
-                   df.three_center.data(), b_ao.data(), 1.0, 0.0, options.linalg_plan);
+  std::vector<double> b_ao;
+  whiten_ao_three_center(metric_factor, df.three_center, nbf_sq, b_ao, options.linalg_plan);
 
   auto diagonalize_fock = [&](const std::vector<double>& fock, std::vector<double>& c_mo,
                               std::vector<double>& eps) {
@@ -951,7 +1030,7 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
         f_ortho[j * n_mo + i] = sym;
       }
     }
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(f_ortho), n_mo, options.linalg_plan);
+    const auto eig = symmetric_eigen_precise(std::move(f_ortho), n_mo, options.linalg_plan);
     eps = eig.values;
     c_mo.assign(nbf * n_mo, 0.0);
     tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c_mo.data(), 1.0,
@@ -1344,12 +1423,21 @@ DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbi
   const std::size_t nbf = one_e.nbf;
   const std::size_t naux = df.naux;
   const std::size_t nbf_sq = nbf * nbf;
+  // Use the #3529 RI inverse-Cholesky whitener in the full-rank regime (<= 1e-10) so DF-RHF
+  // SCF stays stationary with the ill-conditioned F12 RI panels while preserving explicit
+  // spectral truncation (> 1e-10).
   const auto metric_factor =
-      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
+      (options.metric_relative_threshold <= 1.0e-10)
+          ? integrals::factor_density_fitting_metric_ri_whitener(
+                df.metric, naux, options.metric_relative_threshold,
+                /*retry_relative_threshold=*/1.0e-12, /*residual_tolerance=*/2.0e-7,
+                /*retain_eigenpairs=*/false, options.linalg_plan)
+          : integrals::factor_density_fitting_metric(df.metric, naux,
+                                                     options.metric_relative_threshold);
 
   const auto sym_inv_sqrt =
       symmetric_overlap_inv_sqrt(one_e.overlap, nbf, 1.0e-10, options.linalg_plan);
-  const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, options.linalg_plan);
+  const auto s_eig = symmetric_eigen_precise(one_e.overlap, nbf, options.linalg_plan);
   std::vector<std::size_t> kept;
   for (std::size_t k = 0; k < nbf; ++k) {
     if (s_eig.values[k] > 1.0e-10) {
@@ -1368,9 +1456,8 @@ DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbi
     }
   }
 
-  std::vector<double> b_ao(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
-                   df.three_center.data(), b_ao.data(), 1.0, 0.0, options.linalg_plan);
+  std::vector<double> b_ao;
+  whiten_ao_three_center(metric_factor, df.three_center, nbf_sq, b_ao, options.linalg_plan);
 
   auto diagonalize_fock = [&](const std::vector<double>& fock, std::vector<double>& c_mo,
                               std::vector<double>& eps) {
@@ -1386,7 +1473,7 @@ DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbi
         f_ortho[j * n_mo + i] = sym;
       }
     }
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(f_ortho), n_mo, options.linalg_plan);
+    const auto eig = symmetric_eigen_precise(std::move(f_ortho), n_mo, options.linalg_plan);
     eps = eig.values;
     c_mo.assign(nbf * n_mo, 0.0);
     tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c_mo.data(), 1.0,

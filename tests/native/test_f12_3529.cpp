@@ -15,6 +15,7 @@
 #include "integrals/ecp_f12_catalog.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "scf/cuda/df_spin_domain.hpp"
@@ -412,6 +413,47 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
   require(max_j_fd < 1.0e-9, "full-rank J^{-1} response FD error: " + std::to_string(max_j_fd));
   require(std::isfinite(bar_j[0]), "ill-conditioned J^{-1} response must be finite");
 
+  // Verify shared density_fitting_ri_whitener_response against 4-point Richardson FD for both
+  // symmetric J^{-1/2} (retained eigenpairs) and non-symmetric inverse Cholesky W = L^{-1}.
+  const std::vector<double> bar_w_nonsym{0.4, -0.35, 0.25, 0.6, 0.85, -0.15, -0.2, 0.5, 0.95};
+  for (const bool force_chol : {false, true}) {
+    const double rel_thresh = force_chol ? 0.1 : 1.0e-10;
+    const auto f_w = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        m_well, 3, rel_thresh, 1.0e-12, 2.0e-7, /*retain_eigenpairs=*/!force_chol);
+    require(f_w.used_inverse_cholesky == force_chol,
+            "unexpected whitener branch in density_fitting_ri_whitener_response FD check");
+    const auto bar_j_w =
+        generativeqc::integrals::density_fitting_ri_whitener_response(f_w, bar_w_nonsym);
+    auto eval_tr_w = [&](const std::vector<double>& m) {
+      const auto f = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+          m, 3, rel_thresh, 1.0e-12, 2.0e-7, false);
+      double tr = 0.0;
+      for (int k = 0; k < 9; ++k) tr += bar_w_nonsym[k] * f.inverse_square_root[k];
+      return tr;
+    };
+    double max_w_fd = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      for (int j = i; j < 3; ++j) {
+        constexpr double h = 1.0e-4;
+        auto eval_s = [&](double d) {
+          auto m = m_well;
+          m[i * 3 + j] += d;
+          if (i != j) m[j * 3 + i] += d;
+          return eval_tr_w(m);
+        };
+        const double d1 = (eval_s(h) - eval_s(-h)) / (2.0 * h);
+        const double d2 = (eval_s(2.0 * h) - eval_s(-2.0 * h)) / (4.0 * h);
+        const double fd = (4.0 * d1 - d2) / 3.0;
+        const double an = (i == j) ? bar_j_w[i * 3 + i] : 2.0 * bar_j_w[i * 3 + j];
+        require(std::isfinite(fd) && std::isfinite(an), "whitener response FD must be finite");
+        max_w_fd = std::max(max_w_fd, std::abs(an - fd));
+      }
+    }
+    require(max_w_fd < 1.0e-9, std::string("density_fitting_ri_whitener_response FD error (") +
+                                   (force_chol ? "cholesky" : "symmetric") +
+                                   "): " + std::to_string(max_w_fd));
+  }
+
   // Unified fail-closed floor: min_ev <= retry_relative_threshold * max_ev is rejected even
   // when relative_threshold is 0.0, while an explicit lower retry floor admits the mode.
   const std::vector<double> m_zero_thresh{1.0, 0.0, 0.0, std::ldexp(1.0, -46)};
@@ -658,6 +700,257 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
               << " inv_chol_res=" << fac_chk.whitening_residual
               << " PySCF_err=" << std::abs(res0.delta_cv_energy - (c.ref_cv - c.ref_val))
               << " Richardson_FD_err=" << max_fd_err << "\n";
+
+#if GENERATIVEQC_HAS_CUDA
+    if (c.name == "AlH3") {
+      int dev_count = 0;
+      if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0) {
+        auto cuda_opts = opts;
+        cuda_opts.compute_forces = true;
+        const auto cuda_res =
+            generativeqc::f12::compute_delta_cv_df_mp2_cuda_device(obs, aux, 0, cuda_opts);
+        require_near(cuda_res.hf_energy, res0.hf_energy, 1.0e-10, "AlH3 CUDA vs CPU ΔCV E_HF");
+        require_near(cuda_res.delta_cv_energy, res0.delta_cv_energy, 1.0e-10,
+                     "AlH3 CUDA vs CPU ΔCV energy");
+        require(cuda_res.delta_cv_forces.size() == res0.delta_cv_forces.size(),
+                "AlH3 CUDA ΔCV forces length mismatch");
+        double max_cuda_f = 0.0;
+        for (std::size_t k = 0; k < res0.delta_cv_forces.size(); ++k) {
+          require(
+              std::isfinite(cuda_res.delta_cv_forces[k]) && std::isfinite(res0.delta_cv_forces[k]),
+              "AlH3 CUDA vs CPU ΔCV force contains non-finite value");
+          const double diff = std::abs(cuda_res.delta_cv_forces[k] - res0.delta_cv_forces[k]);
+          require(std::isfinite(diff), "AlH3 CUDA vs CPU ΔCV force diff is non-finite");
+          max_cuda_f = std::max(max_cuda_f, diff);
+        }
+        require(max_cuda_f <= 1.0e-8,
+                "AlH3 CUDA vs CPU ΔCV force parity: " + std::to_string(max_cuda_f));
+        std::cout << "[PASS] #3529 item 3 CUDA ΔCV: AlH3 inv-Cholesky parity |dE|="
+                  << std::abs(cuda_res.delta_cv_energy - res0.delta_cv_energy)
+                  << " max|dF|=" << max_cuda_f << "\n";
+      }
+    }
+#endif
+  }
+
+  // 3. End-to-end F12 molecular panels (f12_molecular.cpp & f12_molecular_uhf.cpp) on
+  //    ill-conditioned C_s-distorted AlH3 (lifting exact D_3h 2p/e' degeneracy for canonical
+  //    F12 CPHF forces) and open-shell doublet AlH2, verifying inverse-Cholesky RI whitening
+  //    retry and Richardson FD forces across MP2-F12 and CCSD-F12b (RHF and UHF).
+  auto add_cabs_shells = [](std::vector<generativeqc::core::Shell>& out, uint32_t a, int z) {
+    if (z == 13) {
+      out.push_back({a, 0, {{2.5, 1.0}}});
+      out.push_back({a, 1, {{1.8, 1.0}}});
+      out.push_back({a, 2, {{0.85, 1.0}}});
+    } else if (z == 1) {
+      out.push_back({a, 0, {{1.6, 1.0}}});
+      out.push_back({a, 1, {{0.9, 1.0}}});
+    }
+  };
+  {
+    const std::vector<generativeqc::core::Atom> alh3_asym_atoms{
+        {13, {0.0, 0.0, 0.0}, 0},
+        {1, {0.0, 0.0, 2.98}, 0},
+        {1, {2.62, 0.18, -1.45}, 0},
+        {1, {-2.50, -0.11, -1.53}, 0},
+    };
+    std::vector<generativeqc::core::Shell> obs_s, cabs_s, aux_s;
+    for (std::size_t a = 0; a < alh3_asym_atoms.size(); ++a) {
+      add_obs_shells(obs_s, static_cast<uint32_t>(a), alh3_asym_atoms[a].atomic_number);
+      add_cabs_shells(cabs_s, static_cast<uint32_t>(a), alh3_asym_atoms[a].atomic_number);
+      add_aux_shells(aux_s, static_cast<uint32_t>(a), alh3_asym_atoms[a].atomic_number, 0.006);
+    }
+    const auto obs =
+        make_normalized_system(alh3_asym_atoms, obs_s, 0, 1, generativeqc::core::kSphericalBasis);
+    const auto cabs =
+        make_normalized_system(alh3_asym_atoms, cabs_s, 0, 1, generativeqc::core::kSphericalBasis);
+    const auto aux =
+        make_normalized_system(alh3_asym_atoms, aux_s, 0, 1, generativeqc::core::kSphericalBasis);
+    const auto df_f12_chk =
+        generativeqc::integrals::build_density_fitting_integrals(obs, aux, false, 0.0);
+    const auto fac_f12_chk = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        df_f12_chk.metric, df_f12_chk.naux, 1.0e-10, 1.0e-12, 2.0e-7);
+    require(fac_f12_chk.used_inverse_cholesky,
+            "C_s AlH3 auxiliary metric must exercise inverse-Cholesky retry");
+
+    // Closed-shell RHF DF-MP2-F12 + DF-CCSD-F12b analytic forces vs 4-point Richardson FD.
+    generativeqc::f12::MolecularDfCcsdF12Options cc_opts{};
+    cc_opts.mp2_f12.slater_beta = 1.0;
+    cc_opts.mp2_f12.compute_forces = true;
+    cc_opts.mp2_f12.scf_energy_tolerance = 1.0e-13;
+    cc_opts.mp2_f12.scf_density_tolerance = 1.0e-11;
+    cc_opts.amplitude_tolerance = 1.0e-12;
+    cc_opts.energy_tolerance = 1.0e-13;
+    const auto cc_rhf =
+        generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, cc_opts);
+    require(cc_rhf.total_forces.size() == 3 * obs.atoms.size(), "AlH3 CCSD-F12b force length");
+
+    // Verify UHF F12 molecular invariance on closed-shell AlH3 under inverse-Cholesky whitening.
+    auto cc_uhf_opts = cc_opts;
+    cc_uhf_opts.mp2_f12.unrestricted = true;
+    const auto cc_uhf =
+        generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, cc_uhf_opts);
+    require_near(cc_uhf.total_energy, cc_rhf.total_energy, 1.0e-9,
+                 "AlH3 RHF vs UHF CCSD-F12b energy invariance");
+    auto max_vec_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+      require(a.size() == b.size(), "force vector size mismatch");
+      double m = 0.0;
+      for (std::size_t k = 0; k < a.size(); ++k) {
+        require(std::isfinite(a[k]) && std::isfinite(b[k]),
+                "force vector contains non-finite value");
+        const double diff = std::abs(a[k] - b[k]);
+        require(std::isfinite(diff), "force vector diff is non-finite");
+        m = std::max(m, diff);
+      }
+      return m;
+    };
+    double max_rhf_uhf_f = max_vec_diff(cc_rhf.total_forces, cc_uhf.total_forces);
+    // Two-step Richardson FD on coord 5 (H_z) for AlH3 CCSD-F12b (exercises HF, CABS, MP2, F12,
+    // and CCSD-F12b whitener & inverse pullbacks under inverse Cholesky). Use h = 1e-3 bohr so
+    // O(h^4) truncation stays ~1e-12 while avoiding 1/(2h) roundoff amplification on E_HF ~ -230
+    // Eh.
+    auto cc_fd_opts = cc_opts;
+    cc_fd_opts.mp2_f12.compute_forces = false;
+    constexpr double kH = 1.0e-3;
+    const std::size_t coord = 5;
+    auto eval_cc = [&](double d) {
+      auto o = obs, cb = cabs, ax = aux;
+      o.atoms[coord / 3].position[coord % 3] += d;
+      cb.atoms[coord / 3].position[coord % 3] += d;
+      ax.atoms[coord / 3].position[coord % 3] += d;
+      return generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(o, cb, ax, cc_fd_opts);
+    };
+    const auto cp1 = eval_cc(kH), cm1 = eval_cc(-kH);
+    const auto cp2 = eval_cc(2.0 * kH), cm2 = eval_cc(-2.0 * kH);
+    auto richardson = [&](double ep1, double em1, double ep2, double em2) {
+      const double f1 = -(ep1 - em1) / (2.0 * kH);
+      const double f2 = -(ep2 - em2) / (4.0 * kH);
+      return (4.0 * f1 - f2) / 3.0;
+    };
+    const double err_hf =
+        std::abs(cc_rhf.hf_forces[coord] -
+                 richardson(cp1.hf_energy, cm1.hf_energy, cp2.hf_energy, cm2.hf_energy));
+    const double err_cabs = std::abs(cc_rhf.cabs_singles_forces[coord] -
+                                     richardson(cp1.cabs_singles_energy, cm1.cabs_singles_energy,
+                                                cp2.cabs_singles_energy, cm2.cabs_singles_energy));
+    const double err_mp2 = std::abs(cc_rhf.mp2_ordinary_forces[coord] -
+                                    richardson(cp1.mp2_ordinary_energy, cm1.mp2_ordinary_energy,
+                                               cp2.mp2_ordinary_energy, cm2.mp2_ordinary_energy));
+    const double err_f12 =
+        std::abs(cc_rhf.mp2_f12_correction_forces[coord] -
+                 richardson(cp1.mp2_f12_correction_energy, cm1.mp2_f12_correction_energy,
+                            cp2.mp2_f12_correction_energy, cm2.mp2_f12_correction_energy));
+    const double err_dcc =
+        std::abs(cc_rhf.delta_ccsd_f12b_forces[coord] -
+                 richardson(cp1.delta_ccsd_f12b_energy, cm1.delta_ccsd_f12b_energy,
+                            cp2.delta_ccsd_f12b_energy, cm2.delta_ccsd_f12b_energy));
+    const double err_tot =
+        std::abs(cc_rhf.total_forces[coord] - richardson(cp1.total_energy, cm1.total_energy,
+                                                         cp2.total_energy, cm2.total_energy));
+    for (double e : {err_hf, err_cabs, err_mp2, err_f12, err_dcc, err_tot}) {
+      require(std::isfinite(e), "AlH3 F12 molecular Richardson FD error is non-finite");
+    }
+    const double max_mp2_f12_fd = std::max({err_hf, err_cabs, err_mp2, err_f12});
+    const double max_f12_fd = std::max({max_mp2_f12_fd, err_dcc, err_tot});
+    require_near(max_rhf_uhf_f, 0.0, 1.0e-8, "AlH3 RHF vs UHF CCSD-F12b force invariance");
+    require_near(max_mp2_f12_fd, 0.0, 1.0e-8, "AlH3 F12 molecular MP2-F12 Richardson FD error");
+    require_near(max_f12_fd, 0.0, 2.5e-8, "AlH3 F12 molecular CCSD-F12b Richardson FD error");
+    std::cout << "[PASS] #3529 item 3 F12 molecular: AlH3 inv-Cholesky CCSD-F12b FD max_err="
+              << max_f12_fd << " (RHF-UHF max|dF|=" << max_rhf_uhf_f << ")\n";
+
+    // Fail-closed rank-deficient RI metric guard in f12_molecular.cpp (duplicate shell ->
+    // min_ev=0).
+    auto rank_def_aux_s = aux_s;
+    rank_def_aux_s.push_back(aux_s.front());
+    const auto rank_def_aux = make_normalized_system(alh3_asym_atoms, rank_def_aux_s, 0, 1,
+                                                     generativeqc::core::kSphericalBasis);
+    for (const bool unr : {false, true}) {
+      generativeqc::f12::MolecularDfMp2F12Options bad_opts{};
+      bad_opts.slater_beta = 1.0;
+      bad_opts.unrestricted = unr;
+      bool threw = false;
+      try {
+        (void)generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, rank_def_aux,
+                                                                  bad_opts);
+      } catch (const std::runtime_error&) {
+        threw = true;
+      }
+      require(threw, std::string("rank-deficient RI metric must fail closed in F12 molecular (") +
+                         (unr ? "UHF" : "RHF") + ")");
+    }
+  }
+
+  // Open-shell doublet AlH2 radical (M=2) through UHF F12 molecular panel under inverse Cholesky.
+  {
+    const std::vector<generativeqc::core::Atom> alh2_atoms{
+        {13, {0.0, 0.0, 0.0}, 0},
+        {1, {0.15, 2.38, 1.82}, 0},
+        {1, {-0.08, -2.31, 1.89}, 0},
+    };
+    std::vector<generativeqc::core::Shell> obs_s, cabs_s, aux_s;
+    for (std::size_t a = 0; a < alh2_atoms.size(); ++a) {
+      add_obs_shells(obs_s, static_cast<uint32_t>(a), alh2_atoms[a].atomic_number);
+      add_cabs_shells(cabs_s, static_cast<uint32_t>(a), alh2_atoms[a].atomic_number);
+      add_aux_shells(aux_s, static_cast<uint32_t>(a), alh2_atoms[a].atomic_number, 0.006);
+    }
+    const auto obs =
+        make_normalized_system(alh2_atoms, obs_s, 0, 2, generativeqc::core::kSphericalBasis);
+    const auto cabs =
+        make_normalized_system(alh2_atoms, cabs_s, 0, 2, generativeqc::core::kSphericalBasis);
+    const auto aux =
+        make_normalized_system(alh2_atoms, aux_s, 0, 2, generativeqc::core::kSphericalBasis);
+    const auto df_chk =
+        generativeqc::integrals::build_density_fitting_integrals(obs, aux, false, 0.0);
+    const auto fac_chk = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        df_chk.metric, df_chk.naux, 1.0e-10, 1.0e-12, 2.0e-7);
+    require(fac_chk.used_inverse_cholesky, "AlH2 auxiliary metric must trigger inverse-Cholesky");
+
+    generativeqc::f12::MolecularDfMp2F12Options u_opts{};
+    u_opts.slater_beta = 1.0;
+    u_opts.compute_forces = true;
+    u_opts.scf_energy_tolerance = 1.0e-13;
+    u_opts.scf_density_tolerance = 1.0e-11;
+    const auto u_res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, u_opts);
+    u_opts.compute_forces = false;
+    constexpr double kH = 1.0e-3;
+    const std::size_t coord = 5;  // H1_z
+    auto eval_u = [&](double d) {
+      auto o = obs, cb = cabs, ax = aux;
+      o.atoms[coord / 3].position[coord % 3] += d;
+      cb.atoms[coord / 3].position[coord % 3] += d;
+      ax.atoms[coord / 3].position[coord % 3] += d;
+      return generativeqc::f12::compute_molecular_df_mp2_f12_cpu(o, cb, ax, u_opts);
+    };
+    const auto up1 = eval_u(kH), um1 = eval_u(-kH);
+    const auto up2 = eval_u(2.0 * kH), um2 = eval_u(-2.0 * kH);
+    auto u_rich = [&](double ep1, double em1, double ep2, double em2) {
+      const double f1 = -(ep1 - em1) / (2.0 * kH);
+      const double f2 = -(ep2 - em2) / (4.0 * kH);
+      return (4.0 * f1 - f2) / 3.0;
+    };
+    const double u_hf_err = std::abs(u_res.hf_forces[coord] - u_rich(up1.hf_energy, um1.hf_energy,
+                                                                     up2.hf_energy, um2.hf_energy));
+    const double u_cabs_err = std::abs(u_res.cabs_singles_forces[coord] -
+                                       u_rich(up1.cabs_singles_energy, um1.cabs_singles_energy,
+                                              up2.cabs_singles_energy, um2.cabs_singles_energy));
+    const double u_mp2_err = std::abs(u_res.mp2_ordinary_forces[coord] -
+                                      u_rich(up1.mp2_ordinary_energy, um1.mp2_ordinary_energy,
+                                             up2.mp2_ordinary_energy, um2.mp2_ordinary_energy));
+    const double u_f12_err = std::abs(u_res.f12_correction_forces[coord] -
+                                      u_rich(up1.f12_correction_energy, um1.f12_correction_energy,
+                                             up2.f12_correction_energy, um2.f12_correction_energy));
+    const double err =
+        std::abs(u_res.total_forces[coord] -
+                 u_rich(up1.total_energy, um1.total_energy, up2.total_energy, um2.total_energy));
+    std::cout << "[INFO] AlH2(M=2) UHF MP2-F12 FD errs: hf=" << u_hf_err << " cabs=" << u_cabs_err
+              << " mp2=" << u_mp2_err << " f12=" << u_f12_err << " tot=" << err << "\n";
+    for (double e : {u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}) {
+      require(std::isfinite(e), "AlH2 UHF MP2-F12 Richardson FD error is non-finite");
+    }
+    require_near(std::max({u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}), 0.0, 2.5e-8,
+                 "AlH2 UHF MP2-F12 inv-Cholesky Richardson FD error");
+    std::cout << "[PASS] #3529 item 3 UHF F12 molecular: AlH2(M=2) inv-Cholesky MP2-F12 FD err="
+              << err << "\n";
   }
 }
 
