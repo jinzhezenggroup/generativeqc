@@ -1,0 +1,7 @@
+{
+  "path": "src/scf/cuda/direct_rys_values.hpp",
+  "role": "runtime",
+  "subsystem": "runtime",
+  "reason": "Host launch descriptor and dispatch ABI for the Rys-quadrature direct J/K/RSH value engine, borrowing stream, topology, and output device pointers without allocation or numerical definitions.",
+  "regions": []
+}

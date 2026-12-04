@@ -2899,12 +2899,18 @@ struct CudaKsPlan::Impl : KsStateStorage {
                         std::any_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                                     [](const auto& atom) { return atom.atomic_number > 18; });
     // Qualified Standard owners anchor VV10 on a native cold guess directly, as
-    // for transported densities. GENERATIVEQC_VV10_COLD_SEED_STAGE=1 restores the
-    // semilocal/RSH-only provisional seed solve; other owners always keep it.
+    // for transported densities. Explicit strict FP64 Direct WB97M-V owners on
+    // custom/unpruned grids (e.g. OMol25 48x16x32) likewise avoid the wasted
+    // semilocal cold-seed solve + DIIS reset unless GENERATIVEQC_VV10_COLD_SEED_STAGE=1.
     const auto* cold_seed_stage_selection = std::getenv("GENERATIVEQC_VV10_COLD_SEED_STAGE");
+    const bool strict_direct_vv10_skip_seed =
+        nonlocal_outer_active && standard_nonlocal_model && !fitted_coulomb && !fitted_exchange &&
+        !precision_schedule.any_lower_precision() && !budget_fock &&
+        options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) == GENERATIVEQC_PRECISION_FP64;
     const bool cold_seed_stage =
         (cold_seed_stage_selection && std::string_view(cold_seed_stage_selection) == "1") ||
-        !skip_nonlocal_cold_seed_stage(nonlocal_proposal_model, standard_stopping);
+        (!skip_nonlocal_cold_seed_stage(nonlocal_proposal_model, standard_stopping) &&
+         !strict_direct_vv10_skip_seed);
     nonlocal_seed_stage =
         nonlocal_initialization && (!outer_requested || (native_cold_seed && cold_seed_stage));
     nonlocal_inner_residual_tolerance =

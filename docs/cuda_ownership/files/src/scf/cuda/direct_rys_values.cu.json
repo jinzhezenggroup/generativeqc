@@ -1,0 +1,7 @@
+{
+  "path": "src/scf/cuda/direct_rys_values.cu",
+  "role": "scientific",
+  "subsystem": "direct_integrals",
+  "reason": "Strict-FP64 Rys-quadrature direct ERI value kernels covering all 55 symmetry-canonical s/p/d/f shell-quartet classes for Full J, Full K, and Long/Short-Range K with Schwarz/density screening and symmetric RHF scatter.",
+  "regions": []
+}

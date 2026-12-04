@@ -114,6 +114,7 @@ def test_production_archive_dependency_is_built_once_and_consumed_by_final_gate(
         '#include "weighted_eri.cuh"\nint prerequisite(){return FIXTURE_VALUE;}\n'
     )
     (tmp_path / "angular.cpp").write_text("int angular(){return 0;}\n")
+    (tmp_path / "rys.cpp").write_text("int rys(){return 0;}\n")
     (tmp_path / "integration.cpp").write_text(
         "int prerequisite(); int integration(){return prerequisite();}\n"
     )
@@ -148,7 +149,7 @@ def test_production_archive_dependency_is_built_once_and_consumed_by_final_gate(
         generativeqc_configure_cuda_backend(generativeqc)
         # Preserve production target/dependency declarations. Only replace
         # numerical compilation with small host fixtures on non-CUDA runners.
-        foreach(owner generativeqc generativeqc_direct_native generativeqc_direct_angular_force)
+        foreach(owner generativeqc generativeqc_direct_native generativeqc_direct_angular_force generativeqc_direct_rys)
           get_target_property(sources ${{owner}} SOURCES)
           foreach(source IN LISTS sources)
             if(NOT source STREQUAL "integration.cpp" AND NOT source MATCHES "^\\$<")
@@ -158,6 +159,7 @@ def test_production_archive_dependency_is_built_once_and_consumed_by_final_gate(
         endforeach()
         target_sources(generativeqc_direct_native PRIVATE prerequisite.cpp)
         target_sources(generativeqc_direct_angular_force PRIVATE angular.cpp)
+        target_sources(generativeqc_direct_rys PRIVATE rys.cpp)
         add_executable(generativeqc_cuda_runtime_tests main.cpp)
         target_link_libraries(generativeqc_cuda_runtime_tests PRIVATE generativeqc)
     """

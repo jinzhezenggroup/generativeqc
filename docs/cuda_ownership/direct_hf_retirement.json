@@ -105,6 +105,30 @@
       "files": [
         "src/scf/cuda/direct_reference_force.cu"
       ]
+    },
+    {
+      "id": "direct-rys-through-f-engine",
+      "status": "performance-exception",
+      "capability": "Whole-program strict-FP64 Rys-quadrature Direct J/K value and derivative kernels covering all 55 canonical s/p/d/f shell-quartet classes (L_total <= 12, nroots <= 7) over the existing GeneratedShellPairStream cache.",
+      "current_selector": "Selected for strict-FP64 through-f Direct J/K value builds (when no canonical census, mixed-precision, fixed-mask, resident, or compensation contract applies) and for L_max == 3 strict-FP64 Direct energy derivatives, with GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES=1 and GENERATIVEQC_DISABLE_DIRECT_RYS_DERIVATIVES=1 diagnostic opt-outs.",
+      "generated_alternative": "Generated shell-class IntegralIR kernels cover low-order s/p/d domains; compiler-emitted through-f Rys quadrature with subwarp/warp/CTA register-bounded specialization and single-pass fused Full J + Full K + Range K accumulation is not yet emitted from IntegralIR.",
+      "schedule_requirements": "Compile without RDC device-link overhead, bound register pressure to <= 128 registers/thread across all 55 quartet classes via __noinline__ Stieltjes/Chebyshev Rys root tables, and preserve zero extra VRAM overhead and exact parity against GPU4PySCF/reference.",
+      "resource_profile": "Zero extra device memory beyond the existing GeneratedShellPairStream and Fock output planes; measured 5.90x cold / 4.03x warm speedup vs GPU4PySCF on 12-atom and 1.96x-2.52x speedup on 24-atom strict-FP64 WB97M-V/def2-TZVPD on RTX 5090 (sm_120).",
+      "evidence": [
+        ".agents/notes/implemented/performance/2026-12-04-direct-rys-through-f-omol25.md",
+        "docs/maintainer/cuda_ownership.md",
+        "tools/generate_direct_rys_tables.py"
+      ],
+      "required_compiler_capabilities": [
+        "#832 live-range/register-bounded through-f Rys codegen profitability",
+        "#833 subwarp/warp/CTA cooperative Rys schedule vocabulary"
+      ],
+      "retirement_condition": "Retire handwritten through-f Rys kernels only after compiler-generated IntegralIR lowering matches strict-FP64 numerical parity (<= 1e-10 Eh/Bohr) and RTX 5090 complete-endpoint throughput on 12/24-atom WB97M-V/def2-TZVPD without extra VRAM.",
+      "files": [
+        "src/scf/cuda/direct_rys_derivatives.cu",
+        "src/scf/cuda/direct_rys_tables.cuh",
+        "src/scf/cuda/direct_rys_values.cu"
+      ]
     }
   ]
 }

@@ -418,6 +418,7 @@ namespace detail { constexpr unsigned kDirectQuartetShellClassCount=1; }
 enum class DirectCoulombRange { Full, Short, Long };
 struct Batch {
   int total_atoms=1, batch_size=1, nbf=2, direct_nbf=2;
+  unsigned direct_maximum_shell_angular=2U;
   const double* direct_force_seed=nullptr;
   bool direct_force_fp32=false;
   unsigned long long* direct_force_precision_work=nullptr;
@@ -429,6 +430,7 @@ struct Shared {
   Batch batch; cudaStream_t stream=1; unsigned worker_blocks=1;
   double screening=0, *shell_bounds=nullptr, *schwarz=nullptr;
   std::uint8_t* active=nullptr;
+  std::uint64_t class_mask=0ULL;
   const GeneratedShellPairStream* topology=&borrowed_topology;
 };
 struct GeneratedExchangePlan {
@@ -442,7 +444,24 @@ struct GeneratedExchangePlan {
   int bounded_block_domain=0;
   int force_resident_bra=41;
   DirectSpdForceSchedule spd_force_schedule{DirectSpdForceSchedule::Incumbent};
+  const GeneratedShellPairStream* topology=&borrowed_topology;
 };
+enum class DirectRysForceMode : std::uint32_t {
+  FullCombined = 0, FullSeparate = 1, LongRangeOnly = 2, FusedRsh = 3
+};
+struct DirectRysForceLaunch {
+  cudaStream_t stream{}; unsigned worker_blocks{}; Batch batch{};
+  const GeneratedShellPairStream* topology{}; double screening_tolerance{};
+  const double* schwarz_bounds{}; bool unrestricted{};
+  const double* spin_density{}; const std::uint8_t* active{};
+  double* force_out{}; DirectRysForceMode mode{DirectRysForceMode::FullCombined};
+  double coulomb_coefficient{}, exchange_coefficient{}, long_exchange_coefficient{}, omega{};
+  std::uint64_t skip_class_mask{}, present_class_mask{};
+};
+bool direct_rys_derivatives_enabled() noexcept { return true; }
+cudaError_t launch_direct_rys_derivatives(const DirectRysForceLaunch&) {
+  throw std::runtime_error("unexpected direct Rys launch in L_max<=2 host lifetime fixture");
+}
 // PRODUCTION_DENSITY_COEFFICIENT
 int prepare_generated_exchange_density(GeneratedExchangePlan& plan,bool unrestricted,
                                        const double* alpha,const double* beta) {

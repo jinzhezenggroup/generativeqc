@@ -85,6 +85,18 @@ def plan_composite_stationary_cuda_resources(
 
     def admit(points: int) -> CompositeStationaryCudaResources:
         grid = grid_plan(points)
+        # Guard against negative/zero remaining budgets (for example large
+        # through-f AO dimensions such as 96-atom def2-TZVPD under a 1 GiB
+        # cap) before dividing into per-owner uint64 allowances.
+        remaining_bytes = (
+            max_device_bytes
+            - grid.peak_bytes
+            - 48 * points
+            - nonlocal_bytes
+            - native_bytes
+        )
+        if remaining_bytes < 2:
+            raise ValueError("composite stationary numeric capacity budget exceeded")
         sources = plan_stationary_cuda_resources(
             atoms=na,
             aos=n,
@@ -94,14 +106,7 @@ def plan_composite_stationary_cuda_resources(
             spins=spins,
             sources=source_count,
             target=target,
-            budget_bytes=(
-                max_device_bytes
-                - grid.peak_bytes
-                - 48 * points
-                - nonlocal_bytes
-                - native_bytes
-            )
-            // 2,
+            budget_bytes=remaining_bytes // 2,
             cooperative_becke=True,
             phased_becke=phased_becke,
             becke_primitive=becke_primitive,

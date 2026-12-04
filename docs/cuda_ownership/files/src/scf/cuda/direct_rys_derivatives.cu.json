@@ -1,0 +1,7 @@
+{
+  "path": "src/scf/cuda/direct_rys_derivatives.cu",
+  "role": "scientific",
+  "subsystem": "direct_integrals",
+  "reason": "Strict-FP64 Rys-quadrature direct nuclear energy-derivative kernels covering all 55 symmetry-canonical s/p/d/f shell-quartet classes across FullCombined, FullSeparate, LongRangeOnly, and FusedRsh modes.",
+  "regions": []
+}
