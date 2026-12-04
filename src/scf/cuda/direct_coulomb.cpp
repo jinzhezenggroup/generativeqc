@@ -22,6 +22,8 @@
 #include "scf/cuda/direct_fock_lowering.hpp"
 #include "scf/cuda/direct_jk_kernels.hpp"
 #include "scf/cuda/direct_pair_cache.hpp"
+#include "scf/cuda/direct_rys_derivatives.hpp"
+#include "scf/cuda/direct_rys_values.hpp"
 #include "scf/cuda/direct_schwarz_kernels.hpp"
 #include "scf/cuda/metadata_upload.hpp"
 #include "scf/cuda/queue_plan.hpp"
@@ -700,6 +702,73 @@ cudaError_t enqueue_generated_coulomb_direct(GeneratedCoulombPlan& p, const doub
 cudaError_t project_generated_coulomb(GeneratedCoulombPlan& p, double* coulomb,
                                       const MatrixLibraryResources* matrices = nullptr);
 
+bool direct_rys_values_enabled() noexcept {
+  const auto* disabled = std::getenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES");
+  return !disabled || std::string_view(disabled) != "1";
+}
+
+bool direct_rys_derivatives_enabled() noexcept {
+  const auto* disabled = std::getenv("GENERATIVEQC_DISABLE_DIRECT_RYS_DERIVATIVES");
+  return !disabled || std::string_view(disabled) != "1";
+}
+
+cudaError_t project_generated_exchange_plane(GeneratedExchangePlan& p, bool unrestricted,
+                                             const double* direct_plane, double* alpha_exchange,
+                                             double* beta_exchange,
+                                             const MatrixLibraryResources* matrices = nullptr) {
+  auto& shared = *p.shared;
+  const auto b = shared.batch;
+  const std::size_t batch = static_cast<std::size_t>(b.batch_size);
+  const std::size_t public_matrix = product(static_cast<std::size_t>(b.nbf), b.nbf);
+  const std::size_t direct_matrix = product(static_cast<std::size_t>(b.direct_nbf), b.direct_nbf);
+  const std::size_t public_rectangular = product(static_cast<std::size_t>(b.nbf), b.direct_nbf);
+  const std::size_t spin_count = unrestricted ? 2U : 1U;
+  const std::size_t matrix = product(batch, public_matrix);
+  const std::size_t cartesian = product(batch, direct_matrix);
+  const std::size_t rectangular = product(batch, public_rectangular);
+
+  if (matrices) {
+    const auto capacity = product(spin_count, cartesian);
+    auto status = launch_structured_basis(
+        *matrices, tensor::StructuredOperation::FockLeft, b.batch_size, spin_count, b.nbf,
+        b.direct_nbf, b.ao_to_direct_transform, direct_plane, nullptr, shared.active,
+        p.fock_temporary, p.direct_spin, capacity, shared.projection_spans);
+    if (status == GENERATIVEQC_STATUS_SUCCESS)
+      status = launch_structured_basis(
+          *matrices, tensor::StructuredOperation::FockRight, b.batch_size, spin_count, b.nbf,
+          b.direct_nbf, b.ao_to_direct_transform, p.fock_temporary, shared.zero, shared.active,
+          p.public_exchange, p.direct_spin, capacity, shared.projection_spans);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return cudaErrorUnknown;
+  } else {
+    launch_transform_direct_fock_left_kernel(
+        blocks(product(spin_count, rectangular)), 128, 0, shared.stream, b.batch_size,
+        static_cast<std::int32_t>(spin_count), b.nbf, b.direct_nbf, b.ao_to_direct_transform,
+        direct_plane, shared.active, p.fock_temporary, shared.projection_spans);
+    launch_transform_direct_fock_right_kernel(
+        blocks(product(spin_count, matrix)), 128, 0, shared.stream, b.batch_size,
+        static_cast<std::int32_t>(spin_count), b.nbf, b.direct_nbf, b.ao_to_direct_transform,
+        p.fock_temporary, shared.zero, shared.active, p.public_exchange, shared.projection_spans);
+  }
+  auto error = cudaGetLastError();
+  if (error != cudaSuccess) return error;
+
+  for (std::size_t system = 0; system < batch; ++system) {
+    error =
+        cudaMemcpyAsync(alpha_exchange + system * public_matrix,
+                        p.public_exchange + (system * spin_count) * public_matrix,
+                        public_matrix * sizeof(double), cudaMemcpyDeviceToDevice, shared.stream);
+    if (error != cudaSuccess) return error;
+    if (unrestricted) {
+      error =
+          cudaMemcpyAsync(beta_exchange + system * public_matrix,
+                          p.public_exchange + (system * spin_count + 1U) * public_matrix,
+                          public_matrix * sizeof(double), cudaMemcpyDeviceToDevice, shared.stream);
+      if (error != cudaSuccess) return error;
+    }
+  }
+  return cudaGetLastError();
+}
+
 cudaError_t enqueue_generated_exchange_prepared(GeneratedExchangePlan& p, bool unrestricted,
                                                 double* alpha_exchange, double* beta_exchange,
                                                 DirectCoulombRange range, double omega,
@@ -711,13 +780,9 @@ cudaError_t enqueue_generated_exchange_prepared(GeneratedExchangePlan& p, bool u
   const double screening = proposal_screening >= 0.0 ? proposal_screening : shared.screening;
   const auto b = shared.batch;
   const std::size_t batch = static_cast<std::size_t>(b.batch_size);
-  const std::size_t public_matrix = product(static_cast<std::size_t>(b.nbf), b.nbf);
   const std::size_t direct_matrix = product(static_cast<std::size_t>(b.direct_nbf), b.direct_nbf);
-  const std::size_t public_rectangular = product(static_cast<std::size_t>(b.nbf), b.direct_nbf);
   const std::size_t spin_count = unrestricted ? 2U : 1U;
-  const std::size_t matrix = product(batch, public_matrix);
   const std::size_t cartesian = product(batch, direct_matrix);
-  const std::size_t rectangular = product(batch, public_rectangular);
 
   error = cudaMemsetAsync(p.direct_exchange, 0,
                           product(product(spin_count, cartesian), sizeof(double)), shared.stream);
@@ -752,71 +817,72 @@ cudaError_t enqueue_generated_exchange_prepared(GeneratedExchangePlan& p, bool u
       if (error != cudaSuccess) return error;
     }
     if (p.bounded_value_capability) {
+      if (direct_rys_values_enabled() && b.direct_maximum_shell_angular <= 3U) {
+        DirectRysValueLaunch req{};
+        req.stream = shared.stream;
+        req.worker_blocks = shared.worker_blocks;
+        req.batch = b;
+        req.topology = p.topology;
+        req.screening_tolerance = screening;
+        req.schwarz_bounds = shared.schwarz;
+        req.unrestricted = unrestricted;
+        req.spin_density = p.direct_spin;
+        req.active = shared.active;
+        req.full_k_out = p.direct_exchange;
+        req.range_op = DirectCoulombRange::Full;
+        req.skip_class_mask = shared.value_class_mask;
+        req.present_class_mask = shared.class_mask;
+        req.class_heads = p.heads;
+        error = launch_direct_rys_values(req);
+        if (error != cudaSuccess) return error;
+      } else {
+        error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
+        if (error != cudaSuccess) return error;
+        launch_bounded_shell_fock_source(
+            unrestricted, shared.worker_blocks, shared.stream, b, screening, shared.shell_bounds,
+            p.shell_pair_density_bounds, p.bounded_pair_order, p.shell_pair_block_bounds,
+            p.system_density_bounds, shared.value_class_mask, p.bounded_value_overflow,
+            shared.schwarz, p.direct_spin, shared.active, p.direct_exchange, p.force_cursor, false,
+            true);
+        error = cudaGetLastError();
+        if (error != cudaSuccess) return error;
+      }
+    }
+  } else {
+    if (direct_rys_values_enabled() && b.direct_maximum_shell_angular <= 3U) {
+      DirectRysValueLaunch req{};
+      req.stream = shared.stream;
+      req.worker_blocks = shared.worker_blocks;
+      req.batch = b;
+      req.topology = p.topology;
+      req.screening_tolerance = screening;
+      req.schwarz_bounds = shared.schwarz;
+      req.unrestricted = unrestricted;
+      req.spin_density = p.direct_spin;
+      req.active = shared.active;
+      req.range_k_out = p.direct_exchange;
+      req.range_op = range;
+      req.omega = omega;
+      req.skip_class_mask = 0ULL;
+      req.present_class_mask = shared.class_mask;
+      req.class_heads = p.heads;
+      error = launch_direct_rys_values(req);
+      if (error != cudaSuccess) return error;
+    } else {
       error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
       if (error != cudaSuccess) return error;
-      launch_bounded_shell_fock_source(
+      launch_bounded_shell_range_exchange_source(
           unrestricted, shared.worker_blocks, shared.stream, b, screening, shared.shell_bounds,
           p.shell_pair_density_bounds, p.bounded_pair_order, p.shell_pair_block_bounds,
-          p.system_density_bounds, shared.value_class_mask, p.bounded_value_overflow,
-          shared.schwarz, p.direct_spin, shared.active, p.direct_exchange, p.force_cursor, false,
-          true);
+          p.system_density_bounds, p.bounded_value_overflow, shared.schwarz, p.direct_spin,
+          shared.active, p.direct_exchange, p.force_cursor, range, omega);
       error = cudaGetLastError();
       if (error != cudaSuccess) return error;
     }
-  } else {
-    error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
-    if (error != cudaSuccess) return error;
-    launch_bounded_shell_range_exchange_source(
-        unrestricted, shared.worker_blocks, shared.stream, b, screening, shared.shell_bounds,
-        p.shell_pair_density_bounds, p.bounded_pair_order, p.shell_pair_block_bounds,
-        p.system_density_bounds, p.bounded_value_overflow, shared.schwarz, p.direct_spin,
-        shared.active, p.direct_exchange, p.force_cursor, range, omega);
-    error = cudaGetLastError();
-    if (error != cudaSuccess) return error;
   }
 
-  if (matrices) {
-    const auto capacity = product(spin_count, cartesian);
-    // The spin density is dead after K and rebuilt before every later value
-    // or derivative submission; screening reductions remain in separate planes.
-    auto status = launch_structured_basis(
-        *matrices, tensor::StructuredOperation::FockLeft, b.batch_size, spin_count, b.nbf,
-        b.direct_nbf, b.ao_to_direct_transform, p.direct_exchange, nullptr, shared.active,
-        p.fock_temporary, p.direct_spin, capacity, shared.projection_spans);
-    if (status == GENERATIVEQC_STATUS_SUCCESS)
-      status = launch_structured_basis(
-          *matrices, tensor::StructuredOperation::FockRight, b.batch_size, spin_count, b.nbf,
-          b.direct_nbf, b.ao_to_direct_transform, p.fock_temporary, shared.zero, shared.active,
-          p.public_exchange, p.direct_spin, capacity, shared.projection_spans);
-    if (status != GENERATIVEQC_STATUS_SUCCESS) return cudaErrorUnknown;
-  } else {
-    launch_transform_direct_fock_left_kernel(
-        blocks(product(spin_count, rectangular)), 128, 0, shared.stream, b.batch_size,
-        static_cast<std::int32_t>(spin_count), b.nbf, b.direct_nbf, b.ao_to_direct_transform,
-        p.direct_exchange, shared.active, p.fock_temporary, shared.projection_spans);
-    launch_transform_direct_fock_right_kernel(
-        blocks(product(spin_count, matrix)), 128, 0, shared.stream, b.batch_size,
-        static_cast<std::int32_t>(spin_count), b.nbf, b.direct_nbf, b.ao_to_direct_transform,
-        p.fock_temporary, shared.zero, shared.active, p.public_exchange, shared.projection_spans);
-  }
-  error = cudaGetLastError();
-  if (error != cudaSuccess) return error;
-
-  for (std::size_t system = 0; system < batch; ++system) {
-    error =
-        cudaMemcpyAsync(alpha_exchange + system * public_matrix,
-                        p.public_exchange + (system * spin_count) * public_matrix,
-                        public_matrix * sizeof(double), cudaMemcpyDeviceToDevice, shared.stream);
-    if (error != cudaSuccess) return error;
-    if (unrestricted) {
-      error =
-          cudaMemcpyAsync(beta_exchange + system * public_matrix,
-                          p.public_exchange + (system * spin_count + 1U) * public_matrix,
-                          public_matrix * sizeof(double), cudaMemcpyDeviceToDevice, shared.stream);
-      if (error != cudaSuccess) return error;
-    }
-  }
-  return cudaGetLastError();
+  return project_generated_exchange_plane(p, unrestricted, p.direct_exchange, alpha_exchange,
+                                          beta_exchange, matrices);
 }
 
 cudaError_t enqueue_generated_coulomb_prepared(GeneratedExchangePlan& p, bool unrestricted,
@@ -827,17 +893,38 @@ cudaError_t enqueue_generated_coulomb_prepared(GeneratedExchangePlan& p, bool un
   auto error = enqueue_generated_coulomb_direct(shared, alpha, beta, matrices);
   if (error != cudaSuccess) return error;
   if (p.bounded_value_capability) {
-    error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
-    if (error != cudaSuccess) return error;
-    auto batch = shared.batch;
-    batch.reference_fock_correction = generated_coulomb_output(shared).correction;
-    launch_bounded_shell_fock_source(
-        false, shared.worker_blocks, shared.stream, batch, shared.screening, shared.shell_bounds,
-        p.shell_pair_density_bounds, p.bounded_pair_order, p.shell_pair_block_bounds,
-        p.system_density_bounds, shared.value_class_mask, p.bounded_value_overflow, shared.schwarz,
-        shared.density, shared.active, shared.coulomb, p.force_cursor, true, false);
-    error = cudaGetLastError();
-    if (error != cudaSuccess) return error;
+    if (direct_rys_values_enabled() && shared.batch.direct_maximum_shell_angular <= 3U) {
+      DirectRysValueLaunch req{};
+      req.stream = shared.stream;
+      req.worker_blocks = shared.worker_blocks;
+      req.batch = shared.batch;
+      req.topology = shared.topology;
+      req.screening_tolerance = shared.screening;
+      req.schwarz_bounds = shared.schwarz;
+      req.unrestricted = false;
+      req.total_density = shared.density;
+      req.active = shared.active;
+      req.coulomb_out = shared.coulomb;
+      req.range_op = DirectCoulombRange::Full;
+      req.skip_class_mask = shared.value_class_mask;
+      req.present_class_mask = shared.class_mask;
+      req.class_heads = shared.heads;
+      error = launch_direct_rys_values(req);
+      if (error != cudaSuccess) return error;
+    } else {
+      error = cudaMemsetAsync(p.force_cursor, 0, sizeof(unsigned long long), shared.stream);
+      if (error != cudaSuccess) return error;
+      auto batch = shared.batch;
+      batch.reference_fock_correction = generated_coulomb_output(shared).correction;
+      launch_bounded_shell_fock_source(
+          false, shared.worker_blocks, shared.stream, batch, shared.screening, shared.shell_bounds,
+          p.shell_pair_density_bounds, p.bounded_pair_order, p.shell_pair_block_bounds,
+          p.system_density_bounds, shared.value_class_mask, p.bounded_value_overflow,
+          shared.schwarz, shared.density, shared.active, shared.coulomb, p.force_cursor, true,
+          false);
+      error = cudaGetLastError();
+      if (error != cudaSuccess) return error;
+    }
   }
   return project_generated_coulomb(shared, coulomb, matrices);
 }
@@ -933,7 +1020,28 @@ static cudaError_t enqueue_generated_full_range_energy_derivatives(
   error = cudaMemsetAsync(p.force_cursor, 0, 4 * sizeof(unsigned long long), shared.stream);
   if (error != cudaSuccess) return error;
   if (coulomb_coefficient != 0.0 || exchange_coefficient != 0.0) {
-    if (p.angular_force_opt_in) {
+    if (direct_rys_derivatives_enabled() && !bilinear && !b.direct_force_fp32 &&
+        !p.angular_force_opt_in && b.direct_maximum_shell_angular == 3U) {
+      DirectRysForceLaunch req{};
+      req.stream = shared.stream;
+      req.worker_blocks = shared.worker_blocks;
+      req.batch = b;
+      req.topology = p.topology;
+      req.screening_tolerance = shared.screening;
+      req.schwarz_bounds = shared.schwarz;
+      req.unrestricted = unrestricted;
+      req.spin_density = p.direct_spin;
+      req.active = shared.active;
+      req.force_out = p.force;
+      req.mode =
+          split_traversal ? DirectRysForceMode::FullSeparate : DirectRysForceMode::FullCombined;
+      req.coulomb_coefficient = coulomb_coefficient;
+      req.exchange_coefficient = exchange_coefficient;
+      req.skip_class_mask = 0ULL;
+      req.present_class_mask = shared.class_mask;
+      error = launch_direct_rys_derivatives(req);
+      if (error != cudaSuccess) return error;
+    } else if (p.angular_force_opt_in) {
       error = launch_bounded_shell_angular_energy_derivative(
           unrestricted, shared.worker_blocks, shared.stream, b, shared.screening,
           shared.shell_bounds, p.shell_pair_density_bounds, p.bounded_pair_order,
@@ -1074,6 +1182,26 @@ static cudaError_t enqueue_generated_long_range_force(GeneratedExchangePlan& p, 
                                                       double omega, double coefficient,
                                                       double* output) {
   auto& shared = *p.shared;
+  if (direct_rys_derivatives_enabled() && !p.angular_force_opt_in &&
+      shared.batch.direct_maximum_shell_angular == 3U) {
+    DirectRysForceLaunch req{};
+    req.stream = shared.stream;
+    req.worker_blocks = shared.worker_blocks;
+    req.batch = shared.batch;
+    req.topology = p.topology;
+    req.screening_tolerance = shared.screening;
+    req.schwarz_bounds = shared.schwarz;
+    req.unrestricted = unrestricted;
+    req.spin_density = p.direct_spin;
+    req.active = shared.active;
+    req.force_out = output;
+    req.mode = DirectRysForceMode::LongRangeOnly;
+    req.long_exchange_coefficient = coefficient;
+    req.omega = omega;
+    req.skip_class_mask = 0ULL;
+    req.present_class_mask = shared.class_mask;
+    return launch_direct_rys_derivatives(req);
+  }
   if (p.angular_force_opt_in)
     return launch_bounded_shell_angular_energy_derivative(
         unrestricted, shared.worker_blocks, shared.stream, shared.batch, shared.screening,
@@ -1129,6 +1257,30 @@ cudaError_t consume_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
     error = stack_growth.begin();
     if (error != cudaSuccess) return error;
     error = enqueue_generated_long_range_force(p, unrestricted, omega, long_ck, p.force + 2 * nc);
+  } else if (direct_rys_derivatives_enabled() && !p.angular_force_opt_in &&
+             shared.batch.direct_maximum_shell_angular == 3U) {
+    // Single-pass fused RSH force over all present s/p/d/f classes: publishes
+    // [cj * J_full, short_ck * K_sr, long_ck * K_lr] sharing geometry, density
+    // tiles, and exact Gauss-Hermite LR==Full shortcuts.
+    DirectRysForceLaunch req{};
+    req.stream = shared.stream;
+    req.worker_blocks = shared.worker_blocks;
+    req.batch = shared.batch;
+    req.topology = p.topology;
+    req.screening_tolerance = shared.screening;
+    req.schwarz_bounds = shared.schwarz;
+    req.unrestricted = unrestricted;
+    req.spin_density = p.direct_spin;
+    req.active = shared.active;
+    req.force_out = p.force;
+    req.mode = DirectRysForceMode::FusedRsh;
+    req.coulomb_coefficient = cj;
+    req.exchange_coefficient = short_ck;
+    req.long_exchange_coefficient = long_ck;
+    req.omega = omega;
+    req.skip_class_mask = 0ULL;
+    req.present_class_mask = shared.class_mask;
+    error = launch_direct_rys_derivatives(req);
   } else {
     // General RSH retains its qualified fused source traversal and three slots.
     launch_bounded_shell_rsh_derivatives(
@@ -1447,8 +1599,119 @@ cudaError_t enqueue_generated_rsh_values(GeneratedExchangePlan& p, bool unrestri
                     : (full_beta_exchange != nullptr || range_beta_exchange != nullptr)) ||
       range == DirectCoulombRange::Full || !std::isfinite(omega) || omega <= 0.0)
     return cudaErrorNotSupported;
+  auto& shared = *p.shared;
+  const auto b = shared.batch;
   auto error = prepare_generated_exchange_density(p, unrestricted, alpha, beta);
   if (error != cudaSuccess) return error;
+
+  if (direct_rys_values_enabled() && b.direct_maximum_shell_angular <= 3U) {
+    const std::size_t batch = static_cast<std::size_t>(b.batch_size);
+    const std::size_t direct_matrix = product(static_cast<std::size_t>(b.direct_nbf), b.direct_nbf);
+    const std::size_t cartesian = product(batch, direct_matrix);
+    // Clear Coulomb (2 planes for compensation fold) and both Cartesian K planes.
+    // For RHF (spin_count==1), p.direct_exchange holds 2*cartesian doubles:
+    // [0..cartesian) = Full K, [cartesian..2*cartesian) = Range K (zero extra VRAM).
+    error =
+        cudaMemsetAsync(shared.coulomb, 0, product(cartesian, 2U * sizeof(double)), shared.stream);
+    if (error != cudaSuccess) return error;
+    error = cudaMemsetAsync(p.direct_exchange, 0, product(cartesian, 2U * sizeof(double)),
+                            shared.stream);
+    if (error != cudaSuccess) return error;
+
+    if (!unrestricted) {
+      // Single-pass fused Full J + Full K + Range K over all present s/p/d/f classes
+      // using 8-thread subwarps (16 < N <= 81), 32-thread warps (81 < N <= 360),
+      // ket-chunked small kernels (N <= 16), and half-scatter + post-symmetrization.
+      DirectRysValueLaunch req{};
+      req.stream = shared.stream;
+      req.worker_blocks = shared.worker_blocks;
+      req.batch = b;
+      req.topology = p.topology;
+      req.screening_tolerance = shared.screening;
+      req.schwarz_bounds = shared.schwarz;
+      req.unrestricted = false;
+      req.total_density = p.direct_spin;
+      req.spin_density = p.direct_spin;
+      req.active = shared.active;
+      req.coulomb_out = shared.coulomb;
+      req.full_k_out = p.direct_exchange;
+      req.range_k_out = p.direct_exchange + cartesian;
+      req.range_op = range;
+      req.omega = omega;
+      req.skip_class_mask = 0ULL;
+      req.present_class_mask = shared.class_mask;
+      req.class_heads = p.heads;
+      error = launch_direct_rys_values(req);
+      if (error != cudaSuccess) return error;
+      error = project_generated_coulomb(shared, coulomb);
+      if (error != cudaSuccess) return error;
+      error = project_generated_exchange_plane(p, false, p.direct_exchange, full_alpha_exchange,
+                                               nullptr);
+      if (error != cudaSuccess) return error;
+      return project_generated_exchange_plane(p, false, p.direct_exchange + cartesian,
+                                              range_alpha_exchange, nullptr);
+    }
+
+    // UHF: sum Cartesian alpha+beta into shared.density, run fused Full J + Full K,
+    // project both, then run specialized Range-Only Rys into p.direct_exchange.
+    for (std::size_t s = 0; s < batch; ++s) {
+      const double* da = p.direct_spin + (2U * s) * direct_matrix;
+      const double* db = p.direct_spin + (2U * s + 1U) * direct_matrix;
+      cuda_df::launch_sum_spin_density_kernel(blocks(direct_matrix), 128, 0, shared.stream,
+                                              direct_matrix, da, db,
+                                              shared.density + s * direct_matrix);
+    }
+    error = cudaGetLastError();
+    if (error != cudaSuccess) return error;
+    DirectRysValueLaunch full_req{};
+    full_req.stream = shared.stream;
+    full_req.worker_blocks = shared.worker_blocks;
+    full_req.batch = b;
+    full_req.topology = p.topology;
+    full_req.screening_tolerance = shared.screening;
+    full_req.schwarz_bounds = shared.schwarz;
+    full_req.unrestricted = true;
+    full_req.total_density = shared.density;
+    full_req.spin_density = p.direct_spin;
+    full_req.active = shared.active;
+    full_req.coulomb_out = shared.coulomb;
+    full_req.full_k_out = p.direct_exchange;
+    full_req.range_op = DirectCoulombRange::Full;
+    full_req.skip_class_mask = 0ULL;
+    full_req.present_class_mask = shared.class_mask;
+    full_req.class_heads = p.heads;
+    error = launch_direct_rys_values(full_req);
+    if (error != cudaSuccess) return error;
+    error = project_generated_coulomb(shared, coulomb);
+    if (error != cudaSuccess) return error;
+    error = project_generated_exchange_plane(p, true, p.direct_exchange, full_alpha_exchange,
+                                             full_beta_exchange);
+    if (error != cudaSuccess) return error;
+    error = cudaMemsetAsync(p.direct_exchange, 0, product(cartesian, 2U * sizeof(double)),
+                            shared.stream);
+    if (error != cudaSuccess) return error;
+    DirectRysValueLaunch range_req{};
+    range_req.stream = shared.stream;
+    range_req.worker_blocks = shared.worker_blocks;
+    range_req.batch = b;
+    range_req.topology = p.topology;
+    range_req.screening_tolerance = shared.screening;
+    range_req.schwarz_bounds = shared.schwarz;
+    range_req.unrestricted = true;
+    range_req.spin_density = p.direct_spin;
+    range_req.active = shared.active;
+    range_req.range_k_out = p.direct_exchange;
+    range_req.range_op = range;
+    range_req.omega = omega;
+    range_req.skip_class_mask = 0ULL;
+    range_req.present_class_mask = shared.class_mask;
+    range_req.class_heads = p.heads;
+    error = launch_direct_rys_values(range_req);
+    if (error != cudaSuccess) return error;
+    return project_generated_exchange_plane(p, true, p.direct_exchange, range_alpha_exchange,
+                                            range_beta_exchange);
+  }
+
   error = enqueue_generated_coulomb_prepared(p, unrestricted, alpha, beta, coulomb);
   if (error != cudaSuccess) return error;
   error = enqueue_generated_exchange_prepared(p, unrestricted, full_alpha_exchange,
