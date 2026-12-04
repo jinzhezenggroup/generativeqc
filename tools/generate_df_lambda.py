@@ -20,7 +20,9 @@ from generativeqc_compiler.cc.df_lambda_reduction import (
     build_df_lambda_reduction_programs,
 )
 from generativeqc_compiler.cc.df_mixed_precision import (
+    DF_LAMBDA_WARMUP_QUALIFICATION,
     lambda_auxiliary_warmup_program,
+    resolve_warmup_precision_schedule,
 )
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.tensor.iteration_reuse import (
@@ -361,6 +363,10 @@ def header() -> str:
 
 
 def cuda_header() -> str:
+    mixed = mixed_auxiliary_program()
+    mixed_schedule = resolve_warmup_precision_schedule(
+        mixed, expected_qualification=DF_LAMBDA_WARMUP_QUALIFICATION
+    )
     return "\n".join(
         [
             "// Generated DF Lambda declarations; do not edit.",
@@ -382,25 +388,29 @@ def cuda_header() -> str:
             "      *bar_df_Wvovo{}, *bar_df_Xv{}, *bar_df_D05_vv_ladder{}, *bar_df_singles_residual{};",
             "};",
             "struct MixedAuxiliaryOutputs { const float "
-            + ", ".join("*" + name for name in mixed_auxiliary_program().outputs)
+            + ", ".join("*" + name for name in mixed.outputs)
             + "; };",
             "struct MixedAuxiliaryCudaState {",
             "  std::size_t o{},v{},q{}; cudaStream_t stream{}; int* error{};",
             *(
                 "  const float* " + node.attrs["name"] + "{};"
-                for node in mixed_auxiliary_program().live_nodes
+                for node in mixed.live_nodes
                 if node.op == "input"
             ),
             "  float* response_arena{}; generativeqc::tensor::PreparedContractions contractions;",
             "};",
             _required_function(
-                mixed_auxiliary_program(),
+                mixed,
                 "mixed_auxiliary_arena_elements",
                 batch_dim=True,
             ),
-            f'inline constexpr const char* mixed_auxiliary_program_hash="{mixed_auxiliary_program().logical_hash}";',
+            f'inline constexpr const char* mixed_auxiliary_program_hash="{mixed.logical_hash}";',
+            f'inline constexpr const char* mixed_auxiliary_source_equation_hash="{mixed.provenance["fp64_source_equation"]}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_schedule_identity="{mixed_schedule.identity}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_request_identity="{mixed_schedule.request_identity}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_qualification="{DF_LAMBDA_WARMUP_QUALIFICATION}";',
             "inline std::size_t mixed_contraction_host_bytes(std::size_t variants){ return "
-            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed_auxiliary_program().live_nodes)},variants); }}",
+            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
             "void prepare_mixed_contractions(MixedAuxiliaryCudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands);",
             "MixedAuxiliaryOutputs run_mixed_auxiliary_cuda(MixedAuxiliaryCudaState&);",
             mixed_auxiliary_accumulation()[0] + ";",

@@ -17,7 +17,11 @@ from generativeqc_compiler.cc.df_hoist import (
     build_df_auxiliary_reduction_programs,
 )
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
-from generativeqc_compiler.cc.df_mixed_precision import auxiliary_warmup_program
+from generativeqc_compiler.cc.df_mixed_precision import (
+    DF_CC_WARMUP_QUALIFICATION,
+    auxiliary_warmup_program,
+    resolve_warmup_precision_schedule,
+)
 from generativeqc_compiler.cc.native_support import with_jacobi_update
 from generativeqc_compiler.tensor import Program
 from generativeqc_compiler.tensor.native_dynamic import (
@@ -250,6 +254,10 @@ def cpu_header() -> str:
 
 def cuda_header() -> str:
     """Owner-provided state; all operations share one sticky arithmetic flag."""
+    mixed = mixed_auxiliary_program()
+    mixed_schedule = resolve_warmup_precision_schedule(
+        mixed, expected_qualification=DF_CC_WARMUP_QUALIFICATION
+    )
     return "\n".join(
         [
             "// Generated DF auxiliary-reduction CUDA declarations; do not edit.",
@@ -274,13 +282,17 @@ def cuda_header() -> str:
             "  float* auxiliary_arena{}; generativeqc::tensor::PreparedContractions contractions;",
             "};",
             _required_function(
-                mixed_auxiliary_program(),
+                mixed,
                 "mixed_auxiliary_arena_elements",
                 batch_dim=True,
             ),
-            f'inline constexpr const char* mixed_auxiliary_equation_hash="{mixed_auxiliary_program().logical_hash}";',
+            f'inline constexpr const char* mixed_auxiliary_equation_hash="{mixed.logical_hash}";',
+            f'inline constexpr const char* mixed_auxiliary_source_equation_hash="{mixed.provenance["fp64_source_equation"]}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_schedule_identity="{mixed_schedule.identity}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_request_identity="{mixed_schedule.request_identity}";',
+            f'inline constexpr const char* mixed_auxiliary_precision_qualification="{DF_CC_WARMUP_QUALIFICATION}";',
             "inline std::size_t mixed_contraction_host_bytes(std::size_t variants){ return "
-            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed_auxiliary_program().live_nodes)},variants); }}",
+            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
             "void prepare_mixed_contractions(MixedAuxiliaryCudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands);",
             "MixedAuxiliaryOutputs run_mixed_auxiliary_cuda(MixedAuxiliaryCudaState&);",
             mixed_auxiliary_accumulation()[0] + ";",

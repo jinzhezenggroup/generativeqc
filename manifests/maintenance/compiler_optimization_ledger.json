@@ -287,8 +287,7 @@
           "methods": [
             "HF",
             "DFT",
-            "MP2",
-            "CCSD(T)"
+            "MP2"
           ],
           "backends": [
             "cpu",
@@ -301,6 +300,37 @@
             "#174"
           ],
           "note": "The shared owner can represent this optimization family for these cells. This baseline does not claim method-consumer wiring, production selection, or benchmark qualification."
+        },
+        {
+          "methods": [
+            "CCSD(T)"
+          ],
+          "backends": [
+            "cpu"
+          ],
+          "status": "represented",
+          "refs": [
+            "#528",
+            "#375",
+            "#174"
+          ],
+          "note": "Dynamic CPU TensorIR lowering remains strictly float64 and rejects non-float64 schedules fail-closed; CPU precision placement is represented by tensor.precision without a production CPU consumer."
+        },
+        {
+          "methods": [
+            "CCSD(T)"
+          ],
+          "backends": [
+            "cuda"
+          ],
+          "status": "production",
+          "refs": [
+            "#528",
+            "#375",
+            "#174",
+            "#3472"
+          ],
+          "note": "tensor.precision.lower_precision and describe_precision govern production DF-CCSD and DF-Lambda CUDA FP32 auxiliary warmup (enabled by default in rccsd_method.cpp and df_ccsdt_force.cu when cc::default_df_ccsd_mixed_precision(nocc, nvir) holds, with permanent FP64 switch, fresh DIIS/GMRES, and independent FP64 replay). tensor.native_dynamic enforces fail-closed PrecisionSchedule contracts across arena_plan, emit_cuda_program, and emit_ordered_batch_accumulation, and generate_df_ccsd_hoisted.py, generate_df_lambda.py, and generate_df_occupied_triples.py all publish compiler PrecisionSchedule identities. The occupied-triples W FP32 schedule remains opt-in rather than default-on. This row records production-connected precision placement, not benchmark qualification."
         }
       ]
     },
