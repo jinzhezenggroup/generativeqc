@@ -42,7 +42,13 @@ namespace generativeqc::scf {
 
 namespace {
 using namespace cuda_execution;
+
+// Diagnostic opt-out for the strict FP64 through-f Rys quadrature value engine.
+bool direct_rys_values_enabled_env() noexcept {
+  const char* disabled = std::getenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES");
+  return !disabled || std::strcmp(disabled, "1") != 0;
 }
+}  // namespace
 
 DirectJkHostCache::~DirectJkHostCache() {
   if (consumer_stream) (void)cudaStreamSynchronize(consumer_stream);
@@ -2024,251 +2030,275 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
           direct_exchange_range(spec.exchange), spec.exchange.present ? spec.exchange.omega : 0.0,
           proposal_screening, matrix_resources));
     if (dispatch.canonical_coulomb || dispatch.canonical_exchange) {
-      const bool canonical_strict_j = dispatch.canonical_coulomb && !mixed_j;
-      const auto dimension = static_cast<std::size_t>(plan->canonical_batch.nbf);
-      const auto matrix = direct_jk_product(dimension, dimension);
-      const auto spin_count = unrestricted ? 2U : 1U;
-      const auto scratch_bytes =
-          direct_jk_product(matrix * plan->diagnostic.batch_size * spin_count, sizeof(double));
-      auto* exchange_correction = correction ? correction + correction_elements / 2 : nullptr;
-      direct_jk_canonical_density(plan, unrestricted, density, beta, 0,
-                                  plan->diagnostic.batch_size);
-      // Rebuild bounds from this call's Cartesian density, not a previous J/K
-      // traversal. Borrow the geometry owner's charged scratch on its stream;
-      // missing optional storage retains the original geometry-only schedule.
-      const bool mixed_shell_screening =
-          mixed_j && !fixed && !correction && plan->materialized_pair_order && generated_coulomb;
-      if (mixed_shell_screening) {
-        constexpr unsigned threads = 128;
-        launch_reduce_shell_pair_density_bounds_kernel(
-            unrestricted, static_cast<unsigned>(plan->materialized_batch.total_shell_pairs),
-            threads, 3U * threads * sizeof(double), plan->stream, plan->materialized_batch,
-            plan->canonical_density, plan->canonical_active,
-            generated_coulomb->shell_pair_density_bounds);
-        direct_jk_check(cudaGetLastError());
-      }
-      if (dispatch.canonical_coulomb)
-        direct_jk_check(cudaMemsetAsync(plan->canonical_coulomb, 0, scratch_bytes, plan->stream));
-      if (dispatch.canonical_exchange)
-        direct_jk_check(cudaMemsetAsync(plan->canonical_exchange, 0, scratch_bytes, plan->stream));
-      std::size_t value_offset = 0;
-      for (std::size_t item = 0; item < plan->diagnostic.batch_size; ++item) {
-        const auto& offsets = plan->canonical_pair_offsets[item];
-        for (unsigned first = 0; first < 7U; ++first)
-          for (unsigned second = 0; second <= first; ++second) {
-            if ((dispatch.canonical_coulomb && mixed_j) ||
-                (dispatch.canonical_exchange && mixed_exchange)) {
-              if (plan->materialized_pair_order && !correction && !fixed &&
-                  (!mixed_exchange || !spec.coulomb.present ||
-                   spec.exchange.op == FockOperator::FullRange)) {
-                const auto& shells = plan->materialized_pair_offsets[item];
-                const auto pairs = plan->materialized_pair_offsets.back()[7];
-                launch_materialized_canonical_mixed_j_kernel(
-                    plan->stream, plan->materialized_batch, first + second,
-                    {plan->materialized_pair_order,
-                     plan->materialized_row_prefix + second * pairs + shells[first]},
-                    shells[first], shells[first + 1] - shells[first], shells[second],
-                    shells[second + 1] - shells[second], unrestricted, plan->screening_tolerance,
-                    plan->materialized_bounds, plan->canonical_density, plan->canonical_active,
-                    dispatch.canonical_coulomb ? plan->canonical_coulomb : nullptr,
-                    census ? census : plan->canonical_work_count, mixed_coulomb_work_count,
-                    mixed_exchange ? plan->canonical_exchange : nullptr,
-                    mixed_exchange ? direct_exchange_range(spec.exchange)
-                                   : DirectCoulombRange::Full,
-                    mixed_exchange ? spec.exchange.omega : 0.0,
-                    mixed_shell_screening ? generated_coulomb->shell_bounds : nullptr,
-                    mixed_shell_screening ? generated_coulomb->shell_pair_density_bounds : nullptr);
-              } else
+      // Production strict-FP64 through-f (L_max <= 3) J/K values dispatch to
+      // the shell-pair Rys quadrature engine when no canonical census,
+      // fixed-mask, resident, compensation, or mixed-precision contract applies.
+      const bool rys_direct_values =
+          !mixed_j && !mixed_exchange && !fixed && !correction && !resident && !mixed_resident &&
+          !census && !plan->canonical_work_count && plan->generated_exchange &&
+          plan->generated_exchange->shared && plan->generated_exchange->bounded_value_capability &&
+          plan->generated_exchange->shared->batch.direct_maximum_shell_angular <= 3U &&
+          direct_rys_values_enabled_env();
+      if (rys_direct_values) {
+        if (dispatch.canonical_coulomb)
+          direct_jk_check(enqueue_generated_coulomb(*plan->generated_exchange, unrestricted,
+                                                    density, beta, coulomb, matrix_resources));
+        if (dispatch.canonical_exchange)
+          direct_jk_check(enqueue_generated_exchange(
+              *plan->generated_exchange, unrestricted, density, beta, alpha_exchange, beta_exchange,
+              direct_exchange_range(spec.exchange),
+              spec.exchange.present ? spec.exchange.omega : 0.0, proposal_screening,
+              matrix_resources));
+      } else {
+        const bool canonical_strict_j = dispatch.canonical_coulomb && !mixed_j;
+        const auto dimension = static_cast<std::size_t>(plan->canonical_batch.nbf);
+        const auto matrix = direct_jk_product(dimension, dimension);
+        const auto spin_count = unrestricted ? 2U : 1U;
+        const auto scratch_bytes =
+            direct_jk_product(matrix * plan->diagnostic.batch_size * spin_count, sizeof(double));
+        auto* exchange_correction = correction ? correction + correction_elements / 2 : nullptr;
+        direct_jk_canonical_density(plan, unrestricted, density, beta, 0,
+                                    plan->diagnostic.batch_size);
+        // Rebuild bounds from this call's Cartesian density, not a previous J/K
+        // traversal. Borrow the geometry owner's charged scratch on its stream;
+        // missing optional storage retains the original geometry-only schedule.
+        const bool mixed_shell_screening =
+            mixed_j && !fixed && !correction && plan->materialized_pair_order && generated_coulomb;
+        if (mixed_shell_screening) {
+          constexpr unsigned threads = 128;
+          launch_reduce_shell_pair_density_bounds_kernel(
+              unrestricted, static_cast<unsigned>(plan->materialized_batch.total_shell_pairs),
+              threads, 3U * threads * sizeof(double), plan->stream, plan->materialized_batch,
+              plan->canonical_density, plan->canonical_active,
+              generated_coulomb->shell_pair_density_bounds);
+          direct_jk_check(cudaGetLastError());
+        }
+        if (dispatch.canonical_coulomb)
+          direct_jk_check(cudaMemsetAsync(plan->canonical_coulomb, 0, scratch_bytes, plan->stream));
+        if (dispatch.canonical_exchange)
+          direct_jk_check(
+              cudaMemsetAsync(plan->canonical_exchange, 0, scratch_bytes, plan->stream));
+        std::size_t value_offset = 0;
+        for (std::size_t item = 0; item < plan->diagnostic.batch_size; ++item) {
+          const auto& offsets = plan->canonical_pair_offsets[item];
+          for (unsigned first = 0; first < 7U; ++first)
+            for (unsigned second = 0; second <= first; ++second) {
+              if ((dispatch.canonical_coulomb && mixed_j) ||
+                  (dispatch.canonical_exchange && mixed_exchange)) {
+                if (plan->materialized_pair_order && !correction && !fixed &&
+                    (!mixed_exchange || !spec.coulomb.present ||
+                     spec.exchange.op == FockOperator::FullRange)) {
+                  const auto& shells = plan->materialized_pair_offsets[item];
+                  const auto pairs = plan->materialized_pair_offsets.back()[7];
+                  launch_materialized_canonical_mixed_j_kernel(
+                      plan->stream, plan->materialized_batch, first + second,
+                      {plan->materialized_pair_order,
+                       plan->materialized_row_prefix + second * pairs + shells[first]},
+                      shells[first], shells[first + 1] - shells[first], shells[second],
+                      shells[second + 1] - shells[second], unrestricted, plan->screening_tolerance,
+                      plan->materialized_bounds, plan->canonical_density, plan->canonical_active,
+                      dispatch.canonical_coulomb ? plan->canonical_coulomb : nullptr,
+                      census ? census : plan->canonical_work_count, mixed_coulomb_work_count,
+                      mixed_exchange ? plan->canonical_exchange : nullptr,
+                      mixed_exchange ? direct_exchange_range(spec.exchange)
+                                     : DirectCoulombRange::Full,
+                      mixed_exchange ? spec.exchange.omega : 0.0,
+                      mixed_shell_screening ? generated_coulomb->shell_bounds : nullptr,
+                      mixed_shell_screening ? generated_coulomb->shell_pair_density_bounds
+                                            : nullptr);
+                } else
+                  launch_canonical_mixed_j_kernel(
+                      plan->stream, plan->canonical_batch, plan->canonical_cartesian,
+                      static_cast<std::int32_t>(item), first + second, plan->canonical_pairs,
+                      direct_jk_pair_rows(plan, second, offsets[first]), offsets[first],
+                      offsets[first + 1U] - offsets[first], offsets[second],
+                      offsets[second + 1U] - offsets[second], first == second, unrestricted,
+                      plan->screening_tolerance, plan->canonical_bounds, plan->canonical_density,
+                      dispatch.canonical_coulomb ? plan->canonical_coulomb : nullptr,
+                      census ? census : plan->canonical_work_count, mixed_coulomb_work_count,
+                      correction, mixed_exchange ? plan->canonical_exchange : nullptr,
+                      mixed_exchange ? exchange_correction : nullptr,
+                      direct_exchange_range(spec.exchange),
+                      spec.exchange.present ? spec.exchange.omega : 0.0);
+                direct_jk_check(cudaGetLastError());
+              }
+              if (mixed_exchange || (!canonical_strict_j && !dispatch.canonical_exchange)) continue;
+              const auto bucket = first * (first + 1U) / 2U + second;
+              const auto cached_offset = !resident || plan->resident_bucket_offsets.empty()
+                                             ? value_offset
+                                             : plan->resident_bucket_offsets[item][bucket];
+              const bool gpu_bucket =
+                  resident && cached_offset != std::numeric_limits<std::size_t>::max();
+              const bool host_bucket =
+                  resident && plan->host_cache &&
+                  plan->host_cache->offsets[bucket] != std::numeric_limits<std::size_t>::max();
+              const bool disk_bucket =
+                  resident && plan->host_cache && plan->host_cache->disk &&
+                  plan->host_cache->disk_offsets[bucket] != std::numeric_limits<std::size_t>::max();
+              std::unique_ptr<runtime::cuda_trace::TraceRegion> bucket_profile;
+              if (source_profile) {
+                const auto label = std::string(long_range_action ? "lr_" : "full_") +
+                                   (gpu_bucket    ? "gpu_replay/"
+                                    : host_bucket ? "host_replay/"
+                                    : disk_bucket ? "disk_replay/"
+                                                  : "direct_recompute/") +
+                                   std::to_string(bucket);
+                bucket_profile =
+                    std::make_unique<runtime::cuda_trace::TraceRegion>(label.c_str(), plan->stream);
+                const auto values = direct_jk_resident_bucket_count(plan, item, first, second);
+                runtime::cuda_trace::trace_counter(gpu_bucket    ? "gpu_cached_values"
+                                                   : host_bucket ? "host_cached_values"
+                                                   : disk_bucket ? "disk_cached_values"
+                                                                 : "direct_candidate_upper_bound",
+                                                   values);
+                if (host_bucket || disk_bucket)
+                  runtime::cuda_trace::trace_counter("host_h2d_bytes", values * sizeof(double));
+                if (disk_bucket)
+                  runtime::cuda_trace::trace_counter("disk_read_bytes", values * sizeof(double));
+              }
+              if (mixed_resident && cached_offset != std::numeric_limits<std::size_t>::max())
+                launch_mixed_resident_canonical_jk_kernel(
+                    plan->stream, plan->canonical_batch, static_cast<std::int32_t>(item),
+                    plan->canonical_pairs, direct_jk_pair_rows(plan, second, offsets[first]),
+                    offsets[first], offsets[first + 1U] - offsets[first], offsets[second],
+                    offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
+                    dispatch.canonical_exchange, plan->resident_mixed_values + cached_offset,
+                    plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
+                    census ? census : plan->canonical_work_count, correction, exchange_correction,
+                    fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
+                    direct_jk_resident_bucket_count(plan, item, first, second));
+              else if (mixed_resident)
                 launch_canonical_mixed_j_kernel(
                     plan->stream, plan->canonical_batch, plan->canonical_cartesian,
                     static_cast<std::int32_t>(item), first + second, plan->canonical_pairs,
                     direct_jk_pair_rows(plan, second, offsets[first]), offsets[first],
                     offsets[first + 1U] - offsets[first], offsets[second],
-                    offsets[second + 1U] - offsets[second], first == second, unrestricted,
-                    plan->screening_tolerance, plan->canonical_bounds, plan->canonical_density,
-                    dispatch.canonical_coulomb ? plan->canonical_coulomb : nullptr,
-                    census ? census : plan->canonical_work_count, mixed_coulomb_work_count,
-                    correction, mixed_exchange ? plan->canonical_exchange : nullptr,
-                    mixed_exchange ? exchange_correction : nullptr,
-                    direct_exchange_range(spec.exchange),
+                    offsets[second + 1U] - offsets[second], first == second, false,
+                    fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
+                    plan->canonical_density, canonical_strict_j ? plan->canonical_coulomb : nullptr,
+                    census ? census : plan->canonical_work_count, nullptr, correction,
+                    dispatch.canonical_exchange ? plan->canonical_exchange : nullptr,
+                    exchange_correction, direct_exchange_range(spec.exchange),
                     spec.exchange.present ? spec.exchange.omega : 0.0);
-              direct_jk_check(cudaGetLastError());
-            }
-            if (mixed_exchange || (!canonical_strict_j && !dispatch.canonical_exchange)) continue;
-            const auto bucket = first * (first + 1U) / 2U + second;
-            const auto cached_offset = !resident || plan->resident_bucket_offsets.empty()
-                                           ? value_offset
-                                           : plan->resident_bucket_offsets[item][bucket];
-            const bool gpu_bucket =
-                resident && cached_offset != std::numeric_limits<std::size_t>::max();
-            const bool host_bucket =
-                resident && plan->host_cache &&
-                plan->host_cache->offsets[bucket] != std::numeric_limits<std::size_t>::max();
-            const bool disk_bucket =
-                resident && plan->host_cache && plan->host_cache->disk &&
-                plan->host_cache->disk_offsets[bucket] != std::numeric_limits<std::size_t>::max();
-            std::unique_ptr<runtime::cuda_trace::TraceRegion> bucket_profile;
-            if (source_profile) {
-              const auto label = std::string(long_range_action ? "lr_" : "full_") +
-                                 (gpu_bucket    ? "gpu_replay/"
-                                  : host_bucket ? "host_replay/"
-                                  : disk_bucket ? "disk_replay/"
-                                                : "direct_recompute/") +
-                                 std::to_string(bucket);
-              bucket_profile =
-                  std::make_unique<runtime::cuda_trace::TraceRegion>(label.c_str(), plan->stream);
-              const auto values = direct_jk_resident_bucket_count(plan, item, first, second);
-              runtime::cuda_trace::trace_counter(gpu_bucket    ? "gpu_cached_values"
-                                                 : host_bucket ? "host_cached_values"
-                                                 : disk_bucket ? "disk_cached_values"
-                                                               : "direct_candidate_upper_bound",
-                                                 values);
-              if (host_bucket || disk_bucket)
-                runtime::cuda_trace::trace_counter("host_h2d_bytes", values * sizeof(double));
-              if (disk_bucket)
-                runtime::cuda_trace::trace_counter("disk_read_bytes", values * sizeof(double));
-            }
-            if (mixed_resident && cached_offset != std::numeric_limits<std::size_t>::max())
-              launch_mixed_resident_canonical_jk_kernel(
-                  plan->stream, plan->canonical_batch, static_cast<std::int32_t>(item),
-                  plan->canonical_pairs, direct_jk_pair_rows(plan, second, offsets[first]),
-                  offsets[first], offsets[first + 1U] - offsets[first], offsets[second],
-                  offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
-                  dispatch.canonical_exchange, plan->resident_mixed_values + cached_offset,
-                  plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
-                  census ? census : plan->canonical_work_count, correction, exchange_correction,
-                  fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
-                  direct_jk_resident_bucket_count(plan, item, first, second));
-            else if (mixed_resident)
-              launch_canonical_mixed_j_kernel(
-                  plan->stream, plan->canonical_batch, plan->canonical_cartesian,
-                  static_cast<std::int32_t>(item), first + second, plan->canonical_pairs,
-                  direct_jk_pair_rows(plan, second, offsets[first]), offsets[first],
-                  offsets[first + 1U] - offsets[first], offsets[second],
-                  offsets[second + 1U] - offsets[second], first == second, false,
-                  fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
-                  plan->canonical_density, canonical_strict_j ? plan->canonical_coulomb : nullptr,
-                  census ? census : plan->canonical_work_count, nullptr, correction,
-                  dispatch.canonical_exchange ? plan->canonical_exchange : nullptr,
-                  exchange_correction, direct_exchange_range(spec.exchange),
-                  spec.exchange.present ? spec.exchange.omega : 0.0);
-            else if (resident && cached_offset != std::numeric_limits<std::size_t>::max())
-              launch_resident_canonical_jk_kernel(
-                  plan->stream, plan->canonical_batch, static_cast<std::int32_t>(item),
-                  plan->canonical_pairs, direct_jk_pair_rows(plan, second, offsets[first]),
-                  offsets[first], offsets[first + 1U] - offsets[first], offsets[second],
-                  offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
-                  dispatch.canonical_exchange, unrestricted, plan->resident_values + cached_offset,
-                  plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
-                  census ? census : plan->canonical_work_count, correction, exchange_correction,
-                  fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
-                  direct_jk_resident_bucket_count(plan, item, first, second));
-            else if (host_bucket || disk_bucket) {
-              auto& host = *plan->host_cache;
-              const auto count = direct_jk_resident_bucket_count(plan, item, first, second);
-              // Never overwrite pinned memory until its H2D finishes, nor a
-              // device tile until its previous scatter completes. Separate
-              // events allow CPU staging and next-tile H2D to overlap compute.
-              for (std::size_t begin = 0; begin < count;) {
-                const auto tile = std::min(host.tile_elements, count - begin);
-                const auto slot = host.next_slot++ % 2;
-                if (host.used[slot]) {
-                  direct_jk_check(cudaEventSynchronize(host.ready[slot]));
-                  direct_jk_check(cudaStreamWaitEvent(host.copy_stream, host.consumed[slot], 0));
-                }
-                if (disk_bucket) {
-                  if (!host.disk->read((host.disk_offsets[bucket] + begin) * sizeof(double),
-                                       host.pinned[slot], tile * sizeof(double)))
-                    throw DirectJkFailure{
-                        GENERATIVEQC_STATUS_INTERNAL_ERROR,
-                        "temporary ERI read failed; partial action was not published"};
-                } else {
-                  std::memcpy(host.pinned[slot], host.values.get() + host.offsets[bucket] + begin,
-                              tile * sizeof(double));
-                }
-                direct_jk_check(cudaMemcpyAsync(host.device[slot], host.pinned[slot],
-                                                tile * sizeof(double), cudaMemcpyHostToDevice,
-                                                host.copy_stream));
-                direct_jk_check(cudaEventRecord(host.ready[slot], host.copy_stream));
-                direct_jk_check(cudaStreamWaitEvent(plan->stream, host.ready[slot], 0));
+              else if (resident && cached_offset != std::numeric_limits<std::size_t>::max())
                 launch_resident_canonical_jk_kernel(
                     plan->stream, plan->canonical_batch, static_cast<std::int32_t>(item),
                     plan->canonical_pairs, direct_jk_pair_rows(plan, second, offsets[first]),
                     offsets[first], offsets[first + 1U] - offsets[first], offsets[second],
                     offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
-                    dispatch.canonical_exchange, unrestricted, host.device[slot],
-                    plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
+                    dispatch.canonical_exchange, unrestricted,
+                    plan->resident_values + cached_offset, plan->canonical_density,
+                    plan->canonical_coulomb, plan->canonical_exchange,
                     census ? census : plan->canonical_work_count, correction, exchange_correction,
                     fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
-                    tile, begin);
-                direct_jk_check(cudaGetLastError());
-                direct_jk_check(cudaEventRecord(host.consumed[slot], plan->stream));
-                host.used[slot] = true;
-                begin += tile;
-              }
-            } else if (plan->materialized_pair_order &&
-                       ((fixed && allow_materialized_fixed &&
-                         (!census || fixed_threshold == plan->screening_tolerance)) ||
-                        (!fixed && !correction && first + second >= 3 && first + second <= 9)) &&
-                       (!canonical_strict_j || !dispatch.canonical_exchange ||
-                        spec.exchange.op == FockOperator::FullRange)) {
-              // The prepared shell rows only prune candidates. Each AO still
-              // applies the canonical geometry-only predicate, preserving a
-              // linear signed-density operator at a fixed threshold. Every
-              // writer shares the caller's compensation planes and final fold.
-              // Admission rejects masks tighter than rows pruned at setup.
-              // A stricter consumer still owes the immutable source-row census;
-              // the AO path counts those rows before applying its tighter gate.
-              const auto& shells = plan->materialized_pair_offsets[item];
-              const auto pairs = plan->materialized_pair_offsets.back()[7];
-              launch_materialized_canonical_jk_kernel(
-                  plan->stream, plan->materialized_batch, first + second,
-                  {plan->materialized_pair_order,
-                   plan->materialized_row_prefix + second * pairs + shells[first]},
-                  shells[first], shells[first + 1] - shells[first], shells[second],
-                  shells[second + 1] - shells[second], unrestricted,
-                  dispatch.canonical_exchange ? direct_exchange_range(spec.exchange)
-                                              : DirectCoulombRange::Full,
-                  dispatch.canonical_exchange ? spec.exchange.omega : 0.0,
-                  fixed ? fixed_threshold : plan->screening_tolerance, plan->materialized_bounds,
-                  plan->canonical_density, plan->canonical_active,
-                  canonical_strict_j ? plan->canonical_coulomb : nullptr,
-                  dispatch.canonical_exchange ? plan->canonical_exchange : nullptr,
-                  census ? census : plan->canonical_work_count, correction, exchange_correction);
-              ++plan->diagnostic.materialized_value_launches;
-            } else
-              launch_canonical_jk_kernel(
-                  plan->stream, plan->canonical_batch, plan->canonical_cartesian,
-                  static_cast<std::int32_t>(item), first + second, plan->canonical_pairs,
-                  direct_jk_pair_rows(plan, second, offsets[first]), offsets[first],
-                  offsets[first + 1U] - offsets[first], offsets[second],
-                  offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
-                  dispatch.canonical_exchange, unrestricted, direct_exchange_range(spec.exchange),
-                  dispatch.canonical_exchange ? spec.exchange.omega : 0.0,
-                  fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
-                  plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
-                  census ? census : plan->canonical_work_count, nullptr, correction,
-                  exchange_correction);
-            direct_jk_check(cudaGetLastError());
-            if (resident && plan->resident_bucket_offsets.empty())
-              value_offset += direct_jk_resident_bucket_count(plan, item, first, second);
-          }
-      }
-      if (correction) {
-        const auto canonical_elements = correction_elements / 2;
+                    direct_jk_resident_bucket_count(plan, item, first, second));
+              else if (host_bucket || disk_bucket) {
+                auto& host = *plan->host_cache;
+                const auto count = direct_jk_resident_bucket_count(plan, item, first, second);
+                // Never overwrite pinned memory until its H2D finishes, nor a
+                // device tile until its previous scatter completes. Separate
+                // events allow CPU staging and next-tile H2D to overlap compute.
+                for (std::size_t begin = 0; begin < count;) {
+                  const auto tile = std::min(host.tile_elements, count - begin);
+                  const auto slot = host.next_slot++ % 2;
+                  if (host.used[slot]) {
+                    direct_jk_check(cudaEventSynchronize(host.ready[slot]));
+                    direct_jk_check(cudaStreamWaitEvent(host.copy_stream, host.consumed[slot], 0));
+                  }
+                  if (disk_bucket) {
+                    if (!host.disk->read((host.disk_offsets[bucket] + begin) * sizeof(double),
+                                         host.pinned[slot], tile * sizeof(double)))
+                      throw DirectJkFailure{
+                          GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                          "temporary ERI read failed; partial action was not published"};
+                  } else {
+                    std::memcpy(host.pinned[slot], host.values.get() + host.offsets[bucket] + begin,
+                                tile * sizeof(double));
+                  }
+                  direct_jk_check(cudaMemcpyAsync(host.device[slot], host.pinned[slot],
+                                                  tile * sizeof(double), cudaMemcpyHostToDevice,
+                                                  host.copy_stream));
+                  direct_jk_check(cudaEventRecord(host.ready[slot], host.copy_stream));
+                  direct_jk_check(cudaStreamWaitEvent(plan->stream, host.ready[slot], 0));
+                  launch_resident_canonical_jk_kernel(
+                      plan->stream, plan->canonical_batch, static_cast<std::int32_t>(item),
+                      plan->canonical_pairs, direct_jk_pair_rows(plan, second, offsets[first]),
+                      offsets[first], offsets[first + 1U] - offsets[first], offsets[second],
+                      offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
+                      dispatch.canonical_exchange, unrestricted, host.device[slot],
+                      plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
+                      census ? census : plan->canonical_work_count, correction, exchange_correction,
+                      fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
+                      tile, begin);
+                  direct_jk_check(cudaGetLastError());
+                  direct_jk_check(cudaEventRecord(host.consumed[slot], plan->stream));
+                  host.used[slot] = true;
+                  begin += tile;
+                }
+              } else if (plan->materialized_pair_order &&
+                         ((fixed && allow_materialized_fixed &&
+                           (!census || fixed_threshold == plan->screening_tolerance)) ||
+                          (!fixed && !correction && first + second >= 3 && first + second <= 9)) &&
+                         (!canonical_strict_j || !dispatch.canonical_exchange ||
+                          spec.exchange.op == FockOperator::FullRange)) {
+                // The prepared shell rows only prune candidates. Each AO still
+                // applies the canonical geometry-only predicate, preserving a
+                // linear signed-density operator at a fixed threshold. Every
+                // writer shares the caller's compensation planes and final fold.
+                // Admission rejects masks tighter than rows pruned at setup.
+                // A stricter consumer still owes the immutable source-row census;
+                // the AO path counts those rows before applying its tighter gate.
+                const auto& shells = plan->materialized_pair_offsets[item];
+                const auto pairs = plan->materialized_pair_offsets.back()[7];
+                launch_materialized_canonical_jk_kernel(
+                    plan->stream, plan->materialized_batch, first + second,
+                    {plan->materialized_pair_order,
+                     plan->materialized_row_prefix + second * pairs + shells[first]},
+                    shells[first], shells[first + 1] - shells[first], shells[second],
+                    shells[second + 1] - shells[second], unrestricted,
+                    dispatch.canonical_exchange ? direct_exchange_range(spec.exchange)
+                                                : DirectCoulombRange::Full,
+                    dispatch.canonical_exchange ? spec.exchange.omega : 0.0,
+                    fixed ? fixed_threshold : plan->screening_tolerance, plan->materialized_bounds,
+                    plan->canonical_density, plan->canonical_active,
+                    canonical_strict_j ? plan->canonical_coulomb : nullptr,
+                    dispatch.canonical_exchange ? plan->canonical_exchange : nullptr,
+                    census ? census : plan->canonical_work_count, correction, exchange_correction);
+                ++plan->diagnostic.materialized_value_launches;
+              } else
+                launch_canonical_jk_kernel(
+                    plan->stream, plan->canonical_batch, plan->canonical_cartesian,
+                    static_cast<std::int32_t>(item), first + second, plan->canonical_pairs,
+                    direct_jk_pair_rows(plan, second, offsets[first]), offsets[first],
+                    offsets[first + 1U] - offsets[first], offsets[second],
+                    offsets[second + 1U] - offsets[second], first == second, canonical_strict_j,
+                    dispatch.canonical_exchange, unrestricted, direct_exchange_range(spec.exchange),
+                    dispatch.canonical_exchange ? spec.exchange.omega : 0.0,
+                    fixed ? fixed_threshold : plan->screening_tolerance, plan->canonical_bounds,
+                    plan->canonical_density, plan->canonical_coulomb, plan->canonical_exchange,
+                    census ? census : plan->canonical_work_count, nullptr, correction,
+                    exchange_correction);
+              direct_jk_check(cudaGetLastError());
+              if (resident && plan->resident_bucket_offsets.empty())
+                value_offset += direct_jk_resident_bucket_count(plan, item, first, second);
+            }
+        }
+        if (correction) {
+          const auto canonical_elements = correction_elements / 2;
+          if (dispatch.canonical_coulomb)
+            launch_jk_compensation_fold(plan->stream, plan->canonical_coulomb, correction,
+                                        canonical_elements);
+          if (dispatch.canonical_exchange)
+            launch_jk_compensation_fold(plan->stream, plan->canonical_exchange, exchange_correction,
+                                        canonical_elements);
+          direct_jk_check(cudaGetLastError());
+        }
         if (dispatch.canonical_coulomb)
-          launch_jk_compensation_fold(plan->stream, plan->canonical_coulomb, correction,
-                                      canonical_elements);
+          direct_jk_canonical_output(plan, unrestricted, plan->canonical_coulomb, coulomb, nullptr);
         if (dispatch.canonical_exchange)
-          launch_jk_compensation_fold(plan->stream, plan->canonical_exchange, exchange_correction,
-                                      canonical_elements);
-        direct_jk_check(cudaGetLastError());
+          direct_jk_canonical_output(plan, unrestricted, plan->canonical_exchange, alpha_exchange,
+                                     unrestricted ? beta_exchange : nullptr);
       }
-      if (dispatch.canonical_coulomb)
-        direct_jk_canonical_output(plan, unrestricted, plan->canonical_coulomb, coulomb, nullptr);
-      if (dispatch.canonical_exchange)
-        direct_jk_canonical_output(plan, unrestricted, plan->canonical_exchange, alpha_exchange,
-                                   unrestricted ? beta_exchange : nullptr);
     }
     if (dispatch.generic_coulomb || dispatch.generic_exchange) {
       launch_independent_jk_kernel(
@@ -2304,7 +2334,16 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
   const bool shared_canonical = plan && plan->canonical_cartesian && plan->canonical_pairs &&
                                 plan->canonical_range_exchange &&
                                 !direct_jk_generated_full_range_value_available(*plan);
-  if (plan == nullptr || (!shared_canonical && !direct_jk_bounded_value_enabled(*plan))) {
+  // Production through-f RSH SCF builds (no canonical census observer active)
+  // fuse Full J + Full K + Range K in a single Rys pass over the shell-pair
+  // stream while preserving the canonical census and opt-in test contracts.
+  const bool rys_generated =
+      plan && !shared_canonical && !plan->canonical_work_count && plan->generated_exchange &&
+      plan->generated_exchange->shared && plan->generated_exchange->bounded_value_capability &&
+      plan->generated_exchange->shared->batch.direct_maximum_shell_angular <= 3U &&
+      direct_rys_values_enabled_env();
+  if (plan == nullptr ||
+      (!shared_canonical && !rys_generated && !direct_jk_bounded_value_enabled(*plan))) {
     detail = "prepared Direct joint range values are unavailable or not opted in";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }

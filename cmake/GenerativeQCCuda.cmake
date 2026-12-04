@@ -165,6 +165,29 @@ macro(generativeqc_configure_cuda_backend target)
     target_compile_options(generativeqc_direct_angular_force PRIVATE --Ofast-compile=max)
   endif()
   target_sources(${target} PRIVATE $<TARGET_OBJECTS:generativeqc_direct_angular_force>)
+  # Whole-program Rys-quadrature direct value & derivative engines covering all
+  # 55 s/p/d/f quartet classes (nroots 1..7) without RDC device-link overhead.
+  add_library(generativeqc_direct_rys OBJECT
+    src/scf/cuda/direct_rys_values.cu
+    src/scf/cuda/direct_rys_derivatives.cu)
+  target_include_directories(generativeqc_direct_rys PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_compile_definitions(generativeqc_direct_rys PRIVATE
+    GENERATIVEQC_BUILDING_LIBRARY=1 GENERATIVEQC_HAS_CUDA=1)
+  if(NOT GENERATIVEQC_PYTHON_WHEEL)
+    target_link_libraries(generativeqc_direct_rys PRIVATE CUDA::cudart)
+  endif()
+  set_target_properties(generativeqc_direct_rys PROPERTIES
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_ARCHITECTURES "${_generativeqc_cuda_compile_architectures}")
+  generativeqc_set_cuda_compile_pool(
+    generativeqc_direct_rys "${_generativeqc_cuda_compile_pool}")
+  if(GENERATIVEQC_CUDA_FAST_COMPILE)
+    target_compile_options(generativeqc_direct_rys PRIVATE --Ofast-compile=max)
+  endif()
+  target_sources(${target} PRIVATE $<TARGET_OBJECTS:generativeqc_direct_rys>)
   # The CuMetal toolkit shim on Apple hosts does not provide NVIDIA's device
   # linker. Keep independently compiled launch owners for that backend and for
   # other CUDA compilers; callers can also select this path explicitly.

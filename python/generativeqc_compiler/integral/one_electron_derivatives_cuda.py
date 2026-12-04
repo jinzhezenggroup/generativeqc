@@ -260,6 +260,15 @@ def emit_one_electron_derivatives_cuda(
     ir_body = emit_recurrence_module_cpp(
         module, device_qualifier="static __device__ __forceinline__"
     )
+    # NVCC 12.9 cicc on sm_120 (Blackwell) miscompiles local-memory aliasing
+    # when both fill_hermite_row and fill_coulomb_r0_tet force-inline into
+    # eval_v_grad_x_pair (reproducible at -O2/-O3 even with -Xptxas=-O0, while
+    # -O0 and -arch=sm_89 match reference). Keeping fill_coulomb_r0_tet
+    # __noinline__ prevents the miscompilation and shrinks sm_120 PTX by ~3x.
+    ir_body = ir_body.replace(
+        "static __device__ __forceinline__ void fill_coulomb_r0_tet(",
+        "static __device__ __noinline__ void fill_coulomb_r0_tet(",
+    )
     return "\n".join(
         [
             prefix,

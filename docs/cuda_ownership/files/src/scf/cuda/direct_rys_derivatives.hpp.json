@@ -1,0 +1,7 @@
+{
+  "path": "src/scf/cuda/direct_rys_derivatives.hpp",
+  "role": "runtime",
+  "subsystem": "runtime",
+  "reason": "Host launch descriptor and channel-mode ABI for the Rys-quadrature direct nuclear force engine, borrowing stream, topology, and caller-owned force arrays without allocation or numerical definitions.",
+  "regions": []
+}
