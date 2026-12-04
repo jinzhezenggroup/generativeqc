@@ -136,11 +136,13 @@ macro(generativeqc_configure_cuda_backend target)
   # linking even when the caller enables whole-library separable compilation.
   set(_generativeqc_direct_angular_force_sources
     src/scf/cuda/direct_angular_force.cu)
-  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE)
+  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
     # Partition the four disjoint (Unrestricted, DirectForceOutputMode)
     # whole-program instantiations into separate CUDA_SEPARABLE_COMPILATION=OFF
     # TUs while retaining src/scf/cuda/direct_angular_force.cu as the
-    # Combined+Restricted owner.
+    # Combined+Restricted owner. Guard with NOT CMAKE_SCRIPT_MODE_FILE because
+    # set_source_files_properties() and file(GENERATE ...) are not scriptable
+    # under cmake -P graph inspection tests.
     set_source_files_properties(src/scf/cuda/direct_angular_force.cu PROPERTIES
       COMPILE_DEFINITIONS "GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R=1")
     foreach(_af_spec IN ITEMS
