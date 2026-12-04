@@ -352,8 +352,12 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
     prev_energy = total_energy;
     iter_done = iter;
 
+    // Keep commutator floor at 1e-9 so scalar Jacobi builds (where heavy ECP systems
+    // such as HBr ECP10MDF have FP64 commutator noise ~1.6e-10) converge reliably
+    // while retaining tight CCSD-F12b analytic force accuracy.
+    const double grad_tol = std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
     if (iter > 1 && delta_e < options.scf_energy_tolerance &&
-        density_rms < options.scf_density_tolerance && max_grad < 1.0e-10) {
+        density_rms < options.scf_density_tolerance && max_grad < grad_tol) {
       // Final canonical diagonalization of the un-extrapolated physical Fock matrix.
       diagonalize_fock(fock, c_mo, eps);
       converged = true;

@@ -395,8 +395,9 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
     prev_energy = total_energy;
     iter_done = iter;
 
+    const double grad_tol = std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
     if (iter > 1 && delta_e < options.scf_energy_tolerance &&
-        density_rms < options.scf_density_tolerance && max_grad < 1.0e-10) {
+        density_rms < options.scf_density_tolerance && max_grad < grad_tol) {
       diagonalize_fock(fa, c_alpha, eps_alpha);
       diagonalize_fock(fb, c_beta, eps_beta);
       converged = true;
