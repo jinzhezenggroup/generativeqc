@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_spatial.hpp",
+  "reason": "Declares moving-domain smooth spatial DLPNO MP2/CCSD orchestration and borrowed-handle CUDA AOT parity verifier.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

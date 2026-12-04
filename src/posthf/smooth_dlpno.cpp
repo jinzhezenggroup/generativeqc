@@ -15,25 +15,19 @@
 #include "f12/generated_smooth_pno_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "posthf/smooth_dlpno_internal.hpp"
 
 namespace generativeqc::local_cc {
-namespace {
+namespace detail {
 
 thread_local const tensor::CpuLinalgPlan* g_smooth_plan = nullptr;
 
-class ScopedSmoothPlan {
- public:
-  explicit ScopedSmoothPlan(const tensor::CpuLinalgPlan& plan) noexcept
-      : previous_(g_smooth_plan) {
-    g_smooth_plan = &plan;
-  }
-  ~ScopedSmoothPlan() noexcept { g_smooth_plan = previous_; }
-  ScopedSmoothPlan(const ScopedSmoothPlan&) = delete;
-  ScopedSmoothPlan& operator=(const ScopedSmoothPlan&) = delete;
+ScopedSmoothPlan::ScopedSmoothPlan(const tensor::CpuLinalgPlan& plan) noexcept
+    : previous_(g_smooth_plan) {
+  g_smooth_plan = &plan;
+}
 
- private:
-  const tensor::CpuLinalgPlan* previous_;
-};
+ScopedSmoothPlan::~ScopedSmoothPlan() noexcept { g_smooth_plan = previous_; }
 
 void dispatch_smooth_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
                           double alpha, const double* a, std::size_t lda, const double* b,
@@ -182,25 +176,6 @@ double pm_gradient_max(const std::vector<double>& q_ops, std::size_t n_atoms, st
 }
 
 // Closed-shell DF-RHF reference with cached symmetric metric eigendecomposition for Daleckii-Krein.
-struct SmoothDfRhfRef {
-  double total_energy{0.0};
-  std::size_t nbf{0};
-  std::size_t n_mo{0};
-  std::size_t n_occ{0};
-  std::size_t n_vir{0};
-  std::size_t naux{0};
-  std::size_t iterations{0};
-  std::vector<double> c_mo;      // [nbf, n_mo]
-  std::vector<double> eps;       // [n_mo]
-  std::vector<double> b_can;     // [naux, n_mo, n_mo]
-  std::vector<double> j_inv;     // [naux, naux]
-  std::vector<double> w_metric;  // symmetric J^{-1/2} [naux, naux]
-  tensor::CpuSymmetricEigenResult j_eig;
-  std::vector<std::size_t> j_kept;
-  integrals::IntegralData one_e;
-  integrals::DensityFittingIntegralData df;
-};
-
 SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System& aux_system,
                               bool include_derivatives, const SmoothPnoCcsdOptions& opts) {
   if (obs_system.multiplicity != 1) {
@@ -262,7 +237,7 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   }
 
   // Canonical OBS orthogonalizer X = U_S s^{-1/2}.
-  const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, plan);
+  auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, plan);
   std::vector<std::size_t> kept_mo;
   for (std::size_t k = 0; k < nbf; ++k) {
     if (s_eig.values[k] > 1.0e-10) {
@@ -466,6 +441,7 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   ref.w_metric = std::move(w_metric);
   ref.j_eig = std::move(j_eig);
   ref.j_kept = std::move(j_kept);
+  ref.s_eig = std::move(s_eig);
   ref.one_e = std::move(one_e);
   ref.df = std::move(df);
   return ref;
@@ -657,34 +633,6 @@ void accumulate_rhf_skeleton_fock_gradient(const SmoothDfRhfRef& ref,
     grad[coord] += g;
   }
 }
-
-// Cached intermediates of one T1-dressed DF-RCCSD residual evaluation for exact reverse-mode AD.
-struct CcsdResidualCache {
-  std::vector<double> h_eff;   // [n_mo, n_mo]
-  std::vector<double> l_bra;   // [n_mo, n_mo]
-  std::vector<double> l_ket;   // [n_mo, n_mo]
-  std::vector<double> b_t;     // [naux, n_mo, n_mo]
-  std::vector<double> f_t;     // [n_mo, n_mo]
-  std::vector<double> bt_oo;   // [naux, oo]
-  std::vector<double> bt_ov;   // [naux, ov]
-  std::vector<double> bt_vo;   // [naux, ov]
-  std::vector<double> bt_vv;   // [naux, vv]
-  std::vector<double> g_ovov;  // [ov, ov]
-  std::vector<double> g_vovo;  // [ov, ov]
-  std::vector<double> g_voov;  // [ov, ov]
-  std::vector<double> g_vvoo;  // [vv, oo]
-  std::vector<double> g_oooo;  // [oo, oo]
-  std::vector<double> g_ooov;  // [oo, ov]
-  std::vector<double> g_vvov;  // [vv, ov]
-  std::vector<double> u2;      // [oo, vv]
-  std::vector<double> f_vv;    // [vv]
-  std::vector<double> f_oo;    // [oo]
-  std::vector<double> w_oooo;  // [oo, oo]
-  std::vector<double> w1;      // [ov, ov]  indexed [k, b, c, j]
-  std::vector<double> w2;      // [ov, ov]  indexed [k, b, c, j]
-  std::vector<double> r1;      // [ov]
-  std::vector<double> r2;      // [oo, vv]
-};
 
 // Evaluate exact closed-shell T1-dressed DF-RCCSD residuals R1, R2 in arbitrary (canonical or
 // localized) occupied basis with ZERO O(V^4) ERI tensor allocation (streaming 4-virtual ladder
@@ -1105,15 +1053,7 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(std::size_t n_occ, std::size_t n
   return c;
 }
 
-struct CcsdResidualVjpResult {
-  std::vector<double> bar_t1;     // [ov]
-  std::vector<double> bar_t2;     // [oo, vv]
-  std::vector<double> bar_b_loc;  // [naux, n_mo, n_mo] when need_integral_vjp
-  std::vector<double> bar_f_loc;  // [n_mo, n_mo] when need_integral_vjp
-};
-
-// Exact reverse-mode AD of eval_t1_dressed_ccsd_residual using build-time AOT
-// ucc_df_ladder_tau_vjp and ucc_df_ladder_factor_vjp (ZERO O(V^4) ERI tensor!).
+// Exact reverse-mode AD of eval_t1_dressed_ccsd_residual using closed-shell BLAS DGEMM.
 CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
     std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
     const std::vector<double>& t2, const std::vector<double>& b_loc,
@@ -1975,7 +1915,276 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
   return std::sqrt(cpl_res_sq);
 }
 
-}  // namespace
+std::vector<double> assemble_rhf_cphf_and_df_gradient(
+    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can,
+    std::vector<double> bar_c_obs, const std::vector<double>& bar_eps,
+    std::vector<double> bar_s_ao, const std::vector<double>& bar_j_ao_extra,
+    const std::vector<double>& bar_3c_ao_extra, const tensor::CpuLinalgPlan& plan) {
+  const std::size_t nbf = ref.nbf;
+  const std::size_t nbf_sq = nbf * nbf;
+  const std::size_t n_mo = ref.n_mo;
+  const std::size_t n_occ = ref.n_occ;
+  const std::size_t n_vir = ref.n_vir;
+  const std::size_t naux = ref.naux;
+  const std::size_t ov = n_occ * n_vir;
+  const std::size_t ncoord = ref.one_e.overlap_derivative.size() / nbf_sq;
+
+  std::vector<double> grad_corr(ncoord, 0.0);
+
+  // 1. Direct extra AO metric & 3-center adjoints (e.g. from smooth local fitting domains).
+  if (!bar_j_ao_extra.empty()) {
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* dj = ref.df.metric_derivative.data() + coord * naux * naux;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < naux * naux; ++k) acc += bar_j_ao_extra[k] * dj[k];
+      grad_corr[coord] += acc;
+    }
+  }
+  if (!bar_3c_ao_extra.empty()) {
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nbf_sq * naux; ++k) acc += bar_3c_ao_extra[k] * d3c[k];
+      grad_corr[coord] += acc;
+    }
+  }
+
+  // 2. Pull back bar_b_can [naux, n_mo, n_mo] through B_can[P] = sum_Q W[P, Q] C^T (..|Q) C.
+  if (!bar_b_can.empty()) {
+    std::vector<double> raw_mo(naux * n_mo * n_mo, 0.0);
+    std::vector<double> ao_slice(nbf_sq, 0.0), half(nbf * n_mo, 0.0);
+    for (std::size_t q = 0; q < naux; ++q) {
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + q];
+        }
+      }
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, ao_slice.data(), ref.c_mo.data(), half.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_mo.data(), half.data(),
+                       raw_mo.data() + q * n_mo * n_mo, 1.0, 0.0, plan);
+    }
+
+    std::vector<double> bar_w(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, n_mo * n_mo, bar_b_can.data(), raw_mo.data(),
+                     bar_w.data(), 1.0, 0.0, plan);
+
+    std::vector<double> bar_w_sym(naux * naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        bar_w_sym[p * naux + q] = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
+      }
+    }
+    std::vector<double> tmp_j(naux * naux, 0.0), g_j(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_w_sym.data(), ref.j_eig.vectors.data(),
+                     tmp_j.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp_j.data(), g_j.data(),
+                     1.0, 0.0, plan);
+    std::vector<bool> is_kept(naux, false);
+    for (std::size_t k : ref.j_kept) is_kept[k] = true;
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        const double lp = ref.j_eig.values[p];
+        const double lq = ref.j_eig.values[q];
+        double mult = 0.0;
+        if (is_kept[p] && is_kept[q]) {
+          const double sp = std::sqrt(lp);
+          const double sq = std::sqrt(lq);
+          mult = -1.0 / (sp * sq * (sp + sq));
+        } else if (is_kept[p] && !is_kept[q]) {
+          mult = (1.0 / std::sqrt(lp)) / (lp - lq);
+        } else if (!is_kept[p] && is_kept[q]) {
+          mult = (1.0 / std::sqrt(lq)) / (lq - lp);
+        }
+        g_j[p * naux + q] *= mult;
+      }
+    }
+    std::vector<double> bar_j(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), g_j.data(), tmp_j.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp_j.data(), ref.j_eig.vectors.data(),
+                     bar_j.data(), 1.0, 0.0, plan);
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* dj = ref.df.metric_derivative.data() + coord * naux * naux;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < naux * naux; ++k) acc += bar_j[k] * dj[k];
+      grad_corr[coord] += acc;
+    }
+
+    std::vector<double> bar_raw_mo(naux * n_mo * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, n_mo * n_mo, naux, ref.w_metric.data(), bar_b_can.data(),
+                     bar_raw_mo.data(), 1.0, 0.0, plan);
+
+    std::vector<double> bar_3c_ao(nbf_sq * naux, 0.0);
+    std::vector<double> ao_c(nbf * n_mo, 0.0), brm_s(n_mo * n_mo, 0.0), tmp_ao(nbf * n_mo, 0.0);
+    std::vector<double> bar_ao_slice(nbf_sq, 0.0);
+    for (std::size_t q = 0; q < naux; ++q) {
+      const double* brm = bar_raw_mo.data() + q * n_mo * n_mo;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + q];
+        }
+      }
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        for (std::size_t s = 0; s < n_mo; ++s) {
+          brm_s[r * n_mo + s] = brm[r * n_mo + s] + brm[s * n_mo + r];
+        }
+      }
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, ao_slice.data(), ref.c_mo.data(), ao_c.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ao_c.data(), brm_s.data(), bar_c_obs.data(), 1.0,
+                       1.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), brm, tmp_ao.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_ao.data(), ref.c_mo.data(),
+                       bar_ao_slice.data(), 1.0, 0.0, plan);
+      for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
+        bar_3c_ao[mn * naux + q] = bar_ao_slice[mn];
+      }
+    }
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nbf_sq * naux; ++k) acc += bar_3c_ao[k] * d3c[k];
+      grad_corr[coord] += acc;
+    }
+  }
+
+  // 3. Closed-shell RHF CPHF Z-vector pullback from bar_c_obs + diagonal bar_eps.
+  std::vector<double> l_mat(n_mo * n_mo, 0.0);
+  tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_mo.data(), bar_c_obs.data(), l_mat.data(), 1.0,
+                   0.0, plan);
+
+  std::vector<double> p_mo(n_mo * n_mo, 0.0);
+  for (std::size_t p = 0; p < n_mo; ++p) {
+    p_mo[p * n_mo + p] = bar_eps[p];
+  }
+  auto fill_canon = [&](std::size_t begin, std::size_t end) {
+    for (std::size_t p = begin; p < end; ++p) {
+      for (std::size_t q = p + 1; q < end; ++q) {
+        const double anti = l_mat[p * n_mo + q] - l_mat[q * n_mo + p];
+        if (std::abs(anti) > 1.0e-13) {
+          const double denom = ref.eps[q] - ref.eps[p];
+          if (std::abs(denom) <= 1.0e-10) {
+            throw std::runtime_error(
+                "near-degenerate canonical orbitals with nonzero non-invariant SmoothPno gradient");
+          }
+          const double val = 0.5 * anti / denom;
+          p_mo[p * n_mo + q] = val;
+          p_mo[q * n_mo + p] = val;
+        }
+      }
+    }
+  };
+  fill_canon(0, n_occ);
+  fill_canon(n_occ, n_mo);
+
+  const auto g_p_rot = apply_rhf_fock_response_mo(ref, p_mo, plan);
+  std::vector<double> rhs_vo(ov, 0.0);
+  for (std::size_t a = 0; a < n_vir; ++a) {
+    const std::size_t pa = n_occ + a;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      rhs_vo[a * n_occ + i] =
+          (l_mat[pa * n_mo + i] - l_mat[i * n_mo + pa]) + 2.0 * g_p_rot[pa * n_mo + i];
+    }
+  }
+
+  std::vector<double> z_vo(ov, 0.0);
+  std::vector<double> r = rhs_vo;
+  std::vector<double> diag_inv(ov, 0.0), z_pre(ov, 0.0);
+  double rz = 0.0;
+  for (std::size_t a = 0; a < n_vir; ++a) {
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      const std::size_t idx = a * n_occ + i;
+      diag_inv[idx] = 1.0 / (ref.eps[n_occ + a] - ref.eps[i]);
+      z_pre[idx] = diag_inv[idx] * r[idx];
+      rz += r[idx] * z_pre[idx];
+    }
+  }
+  std::vector<double> p_cg = z_pre;
+  std::vector<double> sym_p(n_mo * n_mo, 0.0), ap(ov, 0.0);
+  for (std::size_t iter = 0; iter < std::max<std::size_t>(ov * 4, 96); ++iter) {
+    double rn = 0.0;
+    for (double v : r) rn += v * v;
+    if (std::sqrt(rn) < 1.0e-13) break;
+    std::fill(sym_p.begin(), sym_p.end(), 0.0);
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        sym_p[(n_occ + a) * n_mo + i] = p_cg[a * n_occ + i];
+        sym_p[i * n_mo + (n_occ + a)] = p_cg[a * n_occ + i];
+      }
+    }
+    const auto g_sp = apply_rhf_fock_response_mo(ref, sym_p, plan);
+    double pap = 0.0;
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      const std::size_t pa = n_occ + a;
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        const double val = (ref.eps[pa] - ref.eps[i]) * p_cg[a * n_occ + i] + g_sp[pa * n_mo + i];
+        ap[a * n_occ + i] = val;
+        pap += p_cg[a * n_occ + i] * val;
+      }
+    }
+    if (std::abs(pap) < 1.0e-30) break;
+    const double alpha = rz / pap;
+    double rz_next = 0.0;
+    for (std::size_t k = 0; k < ov; ++k) {
+      z_vo[k] += alpha * p_cg[k];
+      r[k] -= alpha * ap[k];
+      z_pre[k] = diag_inv[k] * r[k];
+      rz_next += r[k] * z_pre[k];
+    }
+    const double beta = rz_next / rz;
+    for (std::size_t k = 0; k < ov; ++k) p_cg[k] = z_pre[k] + beta * p_cg[k];
+    rz = rz_next;
+  }
+
+  for (std::size_t a = 0; a < n_vir; ++a) {
+    const std::size_t pa = n_occ + a;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      const double val = -0.5 * z_vo[a * n_occ + i];
+      p_mo[pa * n_mo + i] = val;
+      p_mo[i * n_mo + pa] = val;
+    }
+  }
+
+  const auto g_p_tot = apply_rhf_fock_response_mo(ref, p_mo, plan);
+  std::vector<double> bar_s_mo(n_mo * n_mo, 0.0);
+  for (std::size_t p = 0; p < n_mo; ++p) {
+    for (std::size_t q = 0; q < n_mo; ++q) {
+      double val = -0.25 * (l_mat[p * n_mo + q] + l_mat[q * n_mo + p]) -
+                   0.5 * (ref.eps[p] + ref.eps[q]) * p_mo[p * n_mo + q];
+      if (p < n_occ && q < n_occ) {
+        val -= g_p_tot[p * n_mo + q];
+      } else if ((p < n_occ && q >= n_occ) || (p >= n_occ && q < n_occ)) {
+        val -= 0.5 * g_p_tot[p * n_mo + q];
+      }
+      bar_s_mo[p * n_mo + q] = val;
+    }
+  }
+
+  std::vector<double> tmp_obs(nbf * n_mo, 0.0), p_ao(nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), p_mo.data(), tmp_obs.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_obs.data(), ref.c_mo.data(), p_ao.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), bar_s_mo.data(), tmp_obs.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_obs.data(), ref.c_mo.data(), bar_s_ao.data(), 1.0,
+                   1.0, plan);
+
+  for (std::size_t coord = 0; coord < ncoord; ++coord) {
+    const double* ds = ref.one_e.overlap_derivative.data() + coord * nbf_sq;
+    double acc = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) acc += bar_s_ao[k] * ds[k];
+    grad_corr[coord] += acc;
+  }
+  accumulate_rhf_skeleton_fock_gradient(ref, p_ao, plan, grad_corr);
+  return grad_corr;
+}
+
+}  // namespace detail
+
+using namespace detail;
 
 std::pair<double, double> resolve_smooth_pno_window(SmoothPnoPreset preset, double custom_n_lo,
                                                     double custom_n_hi) {
@@ -3019,7 +3228,6 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
 
   // 6g. Pull back bar_u through exact Pipek-Mezey CPL into bar_c_obs and bar_s_ao!
   const std::size_t ncoord = obs_system.atoms.size() * 3;
-  std::vector<double> grad_corr(ncoord, 0.0);
   std::vector<double> bar_c_obs(nbf * n_mo, 0.0);
   std::vector<double> bar_s_ao(nbf * nbf, 0.0);
   if (do_localize) {
@@ -3027,250 +3235,9 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
         pullback_cpl_pipek_mezey(pm, ref.one_e.overlap, bar_u, plan, bar_c_obs, n_mo, bar_s_ao);
   }
 
-  // 6h. Pull back bar_b_can [naux, n_mo, n_mo] through B_can[P] = sum_Q W[P, Q] C^T (..|Q) C:
-  //     -> bar_W (Daleckii-Krein -> dJ/dR), bar_3c_ao (-> d(mu nu|Q)/dR), and bar_c_obs!
-  {
-    const std::size_t nbf_sq = nbf * nbf;
-    // Build raw MO 3-center tensor R_mo[Q, p, q] = (C^T (..|Q) C)[p, q] = sum_P J^{1/2}_{Q P} B_can[P, p, q]
-    // Or directly from df.three_center:
-    std::vector<double> raw_mo(naux * n_mo * n_mo, 0.0);
-    std::vector<double> ao_slice(nbf_sq, 0.0), half(nbf * n_mo, 0.0);
-    for (std::size_t q = 0; q < naux; ++q) {
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        for (std::size_t nu = 0; nu < nbf; ++nu) {
-          ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + q];
-        }
-      }
-      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, ao_slice.data(), ref.c_mo.data(), half.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_mo.data(), half.data(),
-                       raw_mo.data() + q * n_mo * n_mo, 1.0, 0.0, plan);
-    }
-
-    // bar_W[P, Q] = sum_{pq} bar_b_can[P, p, q] * raw_mo[Q, p, q].
-    std::vector<double> bar_w(naux * naux, 0.0);
-    tensor::cpu_gemm('N', 'T', naux, naux, n_mo * n_mo, bar_b_can.data(), raw_mo.data(),
-                     bar_w.data(), 1.0, 0.0, plan);
-
-    // Exact cancellation-free Daleckii-Krein derivative of W = J^{-1/2}:
-    //   bar_J = U_J * ( (U_J^T sym(bar_W) U_J) .* (-1 / (sqrt(lp) sqrt(lq) (sqrt(lp) + sqrt(lq)))) ) * U_J^T.
-    std::vector<double> bar_w_sym(naux * naux, 0.0);
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        bar_w_sym[p * naux + q] = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
-      }
-    }
-    std::vector<double> tmp_j(naux * naux, 0.0), g_j(naux * naux, 0.0);
-    tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_w_sym.data(), ref.j_eig.vectors.data(),
-                     tmp_j.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp_j.data(), g_j.data(),
-                     1.0, 0.0, plan);
-    std::vector<bool> is_kept(naux, false);
-    for (std::size_t k : ref.j_kept) is_kept[k] = true;
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        const double lp = ref.j_eig.values[p];
-        const double lq = ref.j_eig.values[q];
-        double mult = 0.0;
-        if (is_kept[p] && is_kept[q]) {
-          const double sp = std::sqrt(lp);
-          const double sq = std::sqrt(lq);
-          mult = -1.0 / (sp * sq * (sp + sq));
-        } else if (is_kept[p] && !is_kept[q]) {
-          mult = (1.0 / std::sqrt(lp)) / (lp - lq);
-        } else if (!is_kept[p] && is_kept[q]) {
-          mult = (1.0 / std::sqrt(lq)) / (lq - lp);
-        }
-        g_j[p * naux + q] *= mult;
-      }
-    }
-    std::vector<double> bar_j(naux * naux, 0.0);
-    tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), g_j.data(), tmp_j.data(),
-                     1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp_j.data(), ref.j_eig.vectors.data(),
-                     bar_j.data(), 1.0, 0.0, plan);
-    for (std::size_t coord = 0; coord < ncoord; ++coord) {
-      const double* dj = ref.df.metric_derivative.data() + coord * naux * naux;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < naux * naux; ++k) acc += bar_j[k] * dj[k];
-      grad_corr[coord] += acc;
-    }
-
-    // bar_raw_mo[Q, p, q] = sum_P W[P, Q] * bar_b_can[P, p, q] (W is symmetric).
-    std::vector<double> bar_raw_mo(naux * n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', naux, n_mo * n_mo, naux, ref.w_metric.data(), bar_b_can.data(),
-                     bar_raw_mo.data(), 1.0, 0.0, plan);
-
-    std::vector<double> bar_3c_ao(nbf_sq * naux, 0.0);
-    std::vector<double> ao_c(nbf * n_mo, 0.0), brm_s(n_mo * n_mo, 0.0), tmp_ao(nbf * n_mo, 0.0);
-    std::vector<double> bar_ao_slice(nbf_sq, 0.0);
-    for (std::size_t q = 0; q < naux; ++q) {
-      const double* brm = bar_raw_mo.data() + q * n_mo * n_mo;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        for (std::size_t nu = 0; nu < nbf; ++nu) {
-          ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + q];
-        }
-      }
-      for (std::size_t r = 0; r < n_mo; ++r) {
-        for (std::size_t s = 0; s < n_mo; ++s) {
-          brm_s[r * n_mo + s] = brm[r * n_mo + s] + brm[s * n_mo + r];
-        }
-      }
-      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, ao_slice.data(), ref.c_mo.data(), ao_c.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ao_c.data(), brm_s.data(), bar_c_obs.data(), 1.0,
-                       1.0, plan);
-      tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), brm, tmp_ao.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_ao.data(), ref.c_mo.data(),
-                       bar_ao_slice.data(), 1.0, 0.0, plan);
-      for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
-        bar_3c_ao[mn * naux + q] = bar_ao_slice[mn];
-      }
-    }
-    for (std::size_t coord = 0; coord < ncoord; ++coord) {
-      const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nbf_sq * naux; ++k) acc += bar_3c_ao[k] * d3c[k];
-      grad_corr[coord] += acc;
-    }
-  }
-
-  // 6i. Closed-shell RHF CPHF Z-vector pullback from bar_c_obs + diagonal bar_eps!
-  {
-    std::vector<double> l_mat(n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_mo.data(), bar_c_obs.data(), l_mat.data(),
-                     1.0, 0.0, plan);
-
-    // P_mo includes diagonal bar_eps (from delta eps_p = delta F_pp - eps_p delta S_pp)
-    // plus any non-invariant canonical occ-occ / vir-vir rotations.
-    std::vector<double> p_mo(n_mo * n_mo, 0.0);
-    for (std::size_t p = 0; p < n_mo; ++p) {
-      p_mo[p * n_mo + p] = bar_eps[p];
-    }
-    auto fill_canon = [&](std::size_t begin, std::size_t end) {
-      for (std::size_t p = begin; p < end; ++p) {
-        for (std::size_t q = p + 1; q < end; ++q) {
-          const double anti = l_mat[p * n_mo + q] - l_mat[q * n_mo + p];
-          if (std::abs(anti) > 1.0e-13) {
-            const double denom = ref.eps[q] - ref.eps[p];
-            if (std::abs(denom) <= 1.0e-10) {
-              throw std::runtime_error(
-                  "near-degenerate canonical orbitals with nonzero non-invariant SmoothPno gradient");
-            }
-            const double val = 0.5 * anti / denom;
-            p_mo[p * n_mo + q] = val;
-            p_mo[q * n_mo + p] = val;
-          }
-        }
-      }
-    };
-    fill_canon(0, n_occ);
-    fill_canon(n_occ, n_mo);
-
-    // CPHF RHS: Y[a, i] = (L[a, i] - L[i, a]) + 2 * G_RHF(P_mo)[a, i].
-    const auto g_p_rot = apply_rhf_fock_response_mo(ref, p_mo, plan);
-    std::vector<double> rhs_vo(ov, 0.0);
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      const std::size_t pa = n_occ + a;
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        rhs_vo[a * n_occ + i] =
-            (l_mat[pa * n_mo + i] - l_mat[i * n_mo + pa]) + 2.0 * g_p_rot[pa * n_mo + i];
-      }
-    }
-
-    // Solve A Z = rhs_vo via preconditioned CG.
-    std::vector<double> z_vo(ov, 0.0);
-    std::vector<double> r = rhs_vo;
-    std::vector<double> diag_inv(ov, 0.0), z_pre(ov, 0.0);
-    double rz = 0.0;
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        const std::size_t idx = a * n_occ + i;
-        diag_inv[idx] = 1.0 / (ref.eps[n_occ + a] - ref.eps[i]);
-        z_pre[idx] = diag_inv[idx] * r[idx];
-        rz += r[idx] * z_pre[idx];
-      }
-    }
-    std::vector<double> p_cg = z_pre;
-    std::vector<double> sym_p(n_mo * n_mo, 0.0), ap(ov, 0.0);
-    for (std::size_t iter = 0; iter < std::max<std::size_t>(ov * 4, 96); ++iter) {
-      double rn = 0.0;
-      for (double v : r) rn += v * v;
-      if (std::sqrt(rn) < 1.0e-13) break;
-      std::fill(sym_p.begin(), sym_p.end(), 0.0);
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t i = 0; i < n_occ; ++i) {
-          sym_p[(n_occ + a) * n_mo + i] = p_cg[a * n_occ + i];
-          sym_p[i * n_mo + (n_occ + a)] = p_cg[a * n_occ + i];
-        }
-      }
-      const auto g_sp = apply_rhf_fock_response_mo(ref, sym_p, plan);
-      double pap = 0.0;
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        const std::size_t pa = n_occ + a;
-        for (std::size_t i = 0; i < n_occ; ++i) {
-          const double val = (ref.eps[pa] - ref.eps[i]) * p_cg[a * n_occ + i] + g_sp[pa * n_mo + i];
-          ap[a * n_occ + i] = val;
-          pap += p_cg[a * n_occ + i] * val;
-        }
-      }
-      if (std::abs(pap) < 1.0e-30) break;
-      const double alpha = rz / pap;
-      double rz_next = 0.0;
-      for (std::size_t k = 0; k < ov; ++k) {
-        z_vo[k] += alpha * p_cg[k];
-        r[k] -= alpha * ap[k];
-        z_pre[k] = diag_inv[k] * r[k];
-        rz_next += r[k] * z_pre[k];
-      }
-      const double beta = rz_next / rz;
-      for (std::size_t k = 0; k < ov; ++k) p_cg[k] = z_pre[k] + beta * p_cg[k];
-      rz = rz_next;
-    }
-
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      const std::size_t pa = n_occ + a;
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        const double val = -0.5 * z_vo[a * n_occ + i];
-        p_mo[pa * n_mo + i] = val;
-        p_mo[i * n_mo + pa] = val;
-      }
-    }
-
-    const auto g_p_tot = apply_rhf_fock_response_mo(ref, p_mo, plan);
-    std::vector<double> bar_s_mo(n_mo * n_mo, 0.0);
-    for (std::size_t p = 0; p < n_mo; ++p) {
-      for (std::size_t q = 0; q < n_mo; ++q) {
-        double val = -0.25 * (l_mat[p * n_mo + q] + l_mat[q * n_mo + p]) -
-                     0.5 * (ref.eps[p] + ref.eps[q]) * p_mo[p * n_mo + q];
-        if (p < n_occ && q < n_occ) {
-          val -= g_p_tot[p * n_mo + q];
-        } else if ((p < n_occ && q >= n_occ) || (p >= n_occ && q < n_occ)) {
-          val -= 0.5 * g_p_tot[p * n_mo + q];
-        }
-        bar_s_mo[p * n_mo + q] = val;
-      }
-    }
-
-    std::vector<double> tmp_obs(nbf * n_mo, 0.0), p_ao(nbf * nbf, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), p_mo.data(), tmp_obs.data(), 1.0,
-                     0.0, plan);
-    tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_obs.data(), ref.c_mo.data(), p_ao.data(), 1.0,
-                     0.0, plan);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ref.c_mo.data(), bar_s_mo.data(), tmp_obs.data(),
-                     1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp_obs.data(), ref.c_mo.data(), bar_s_ao.data(),
-                     1.0, 1.0, plan);
-
-    for (std::size_t coord = 0; coord < ncoord; ++coord) {
-      const double* ds = ref.one_e.overlap_derivative.data() + coord * nbf * nbf;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nbf * nbf; ++k) acc += bar_s_ao[k] * ds[k];
-      grad_corr[coord] += acc;
-    }
-    accumulate_rhf_skeleton_fock_gradient(ref, p_ao, plan, grad_corr);
-  }
+  // 6h-6i. Pull back canonical DF/MO/AO adjoints through Daleckii-Krein and RHF CPHF Z-vector!
+  const std::vector<double> grad_corr = assemble_rhf_cphf_and_df_gradient(
+      ref, bar_b_can, std::move(bar_c_obs), bar_eps, std::move(bar_s_ao), {}, {}, plan);
 
   res.hf_forces = compute_df_rhf_forces(ref, plan);
   res.corr_forces.assign(ncoord, 0.0);
