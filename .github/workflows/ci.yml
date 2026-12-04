@@ -2489,6 +2489,7 @@ jobs:
             --version "$CLI_VERSION" \
             --commit "$GITHUB_SHA" \
             --source-date-epoch "$(git log -1 --format=%ct "$GITHUB_SHA")" \
+            --strip \
             "${args[@]}"
           (cd dist && sha256sum --check SHA256SUMS)
           test "$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
@@ -2509,16 +2510,17 @@ jobs:
           tar -xzf "$archive" -C "$stage"
           packaged=("$stage"/*/bin/generativeqc)
           [[ "${#packaged[@]}" -eq 1 && -f "${packaged[0]}" ]]
-          cmp "$cli" "${packaged[0]}"
           cp "$cli" "$stage/generativeqc-stripped"
           strip --strip-unneeded "$stage/generativeqc-stripped"
+          cmp "$stage/generativeqc-stripped" "${packaged[0]}"
+          "${packaged[0]}" --version
           {
             echo "### Native CUDA CLI sizes (${GITHUB_SHA:0:12})"
             echo ""
             echo '| Artifact | Size (bytes) |'
             echo '|---|---:|'
             echo "| Unstripped executable | $(stat -c '%s' "$cli") |"
-            echo "| Stripped executable (estimate) | $(stat -c '%s' "$stage/generativeqc-stripped") |"
+            echo "| Stripped executable (packaged) | $(stat -c '%s' "${packaged[0]}") |"
             echo "| tar.gz distribution | $(stat -c '%s' "$archive") |"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload latest native CUDA CLI to GitHub Actions Artifacts
