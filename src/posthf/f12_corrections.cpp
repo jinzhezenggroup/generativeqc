@@ -1462,7 +1462,8 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
           const double eb = ref.eps_alpha[oa + b];
           const double anti =
               g_aa[(i * va + a) * av_a + (j * va + b)] - g_aa[(i * va + b) * av_a + (j * va + a)];
-          const double t = anti / (ei + ej - ea - eb);
+          // Same-spin pairs with i == j or a == b have an identically zero antisymmetric numerator.
+          const double t = (i == j || a == b) ? 0.0 : anti / (ei + ej - ea - eb);
           t_aa[(i * va + a) * av_a + (j * va + b)] = t;
           e_mp2 += 0.25 * t * anti;
         }
@@ -1479,7 +1480,8 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
           const double eb = ref.eps_beta[ob + b];
           const double anti =
               g_bb[(i * vb + a) * av_b + (j * vb + b)] - g_bb[(i * vb + b) * av_b + (j * vb + a)];
-          const double t = anti / (ei + ej - ea - eb);
+          // Same-spin pairs with i == j or a == b have an identically zero antisymmetric numerator.
+          const double t = (i == j || a == b) ? 0.0 : anti / (ei + ej - ea - eb);
           t_bb[(i * vb + a) * av_b + (j * vb + b)] = t;
           e_mp2 += 0.25 * t * anti;
         }
@@ -1652,8 +1654,7 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
       const std::size_t pa = oa + a;
       rhs_z[i * va + a] =
           -2.0 * (m_a[pa * n_mo + i] - m_a[i * n_mo + pa]) - 2.0 * ga_unrel[pa * n_mo + i];
-      diag_precond[i * va + a] =
-          1.0 / std::max(std::abs(ref.eps_alpha[pa] - ref.eps_alpha[i]), 1.0e-2);
+      diag_precond[i * va + a] = std::max(std::abs(ref.eps_alpha[pa] - ref.eps_alpha[i]), 1.0e-2);
     }
   for (std::size_t i = 0; i < ob; ++i)
     for (std::size_t a = 0; a < vb; ++a) {
@@ -1661,7 +1662,7 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
       rhs_z[ov_a + i * vb + a] =
           -2.0 * (m_b[pa * n_mo + i] - m_b[i * n_mo + pa]) - 2.0 * gb_unrel[pa * n_mo + i];
       diag_precond[ov_a + i * vb + a] =
-          1.0 / std::max(std::abs(ref.eps_beta[pa] - ref.eps_beta[i]), 1.0e-2);
+          std::max(std::abs(ref.eps_beta[pa] - ref.eps_beta[i]), 1.0e-2);
     }
 
   if (ov_tot > 0) {

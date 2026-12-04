@@ -76,9 +76,19 @@ void validate_same_ordered_geometry(const core::System& ref, const core::System&
   }
 }
 
+void validate_same_electronic_state(const core::System& ref, const core::System& candidate,
+                                    const char* label) {
+  if (candidate.charge != ref.charge || candidate.multiplicity != ref.multiplicity) {
+    throw std::invalid_argument(std::string("focal slot electronic state (charge/multiplicity) "
+                                            "mismatch for ") +
+                                label);
+  }
+}
+
 void validate_f12_slot_geometry(const core::System& ref, const F12BasisSlot& slot,
                                 const char* label) {
   validate_same_ordered_geometry(ref, slot.obs_system, label);
+  validate_same_electronic_state(ref, slot.obs_system, label);
   validate_same_ordered_geometry(ref, slot.cabs_system, label);
   validate_same_ordered_geometry(ref, slot.df_aux_system, label);
   if (slot.df_jk_aux_system.has_value()) {
@@ -100,11 +110,13 @@ void validate_focal_request_geometry(const F12FocalRequest& request) {
   }
   if (request.delta_cv_slot.has_value()) {
     validate_same_ordered_geometry(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
+    validate_same_electronic_state(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
     validate_same_ordered_geometry(ref, request.delta_cv_slot->df_aux_system,
                                    "delta_cv_slot.df_aux");
   }
   if (request.delta_sr_slot.has_value()) {
     validate_same_ordered_geometry(ref, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
+    validate_same_electronic_state(ref, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
     validate_same_ordered_geometry(ref, request.delta_sr_slot->df_aux_system,
                                    "delta_sr_slot.df_aux");
   }

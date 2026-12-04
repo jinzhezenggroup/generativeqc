@@ -188,6 +188,11 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   if (n_mo <= n_occ_alpha) {
     throw std::invalid_argument("OBS has insufficient linearly independent orbitals for UHF");
   }
+  if (include_derivatives && n_mo < nbf) {
+    throw std::runtime_error(
+        "DF-UHF analytic forces with discarded OBS overlap modes are unsupported "
+        "(retained-subspace rotation contribution would be omitted)");
+  }
   std::vector<double> ortho(nbf * n_mo, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     for (std::size_t col = 0; col < n_mo; ++col) {
@@ -395,7 +400,9 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
     prev_energy = total_energy;
     iter_done = iter;
 
-    const double grad_tol = std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
+    const double grad_tol = include_derivatives
+                                ? std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance))
+                                : 1.0e-8;
     if (iter > 1 && delta_e < options.scf_energy_tolerance &&
         density_rms < options.scf_density_tolerance && max_grad < grad_tol) {
       diagonalize_fock(fa, c_alpha, eps_alpha);
@@ -486,6 +493,7 @@ namespace detail {
 
 struct FullMolecularUhfF12Bundle {
   PreparedMolecularUhfF12State state;
+  bool has_derivatives{false};
   bool separate_jk{false};
   std::size_t n_obs_ao{0};
   std::size_t n_cabs_ao{0};
@@ -600,8 +608,13 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
   if (!std::isfinite(options.slater_beta) || options.slater_beta <= 0.0) {
     throw std::invalid_argument("slater_beta must be finite and positive");
   }
+  if (!std::isfinite(options.cabs_eigenvalue_threshold) ||
+      options.cabs_eigenvalue_threshold < 0.0) {
+    throw std::invalid_argument("cabs_eigenvalue_threshold must be finite and non-negative");
+  }
 
   FullMolecularUhfF12Bundle bundle;
+  bundle.has_derivatives = include_derivatives;
   bundle.separate_jk = separate_jk;
   bundle.ncoord = obs_system.atoms.size() * 3;
   bundle.metric_relative_threshold = options.metric_relative_threshold;
@@ -1798,7 +1811,7 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
       rhs_vo[a * n_occ_a + i] =
           (la[pa * n_mo_obs + i] - la[i * n_mo_obs + pa]) + 2.0 * ga_rot[pa * n_mo_obs + i];
       const double gap = bundle.uhf.eps_alpha[pa] - bundle.uhf.eps_alpha[i];
-      diag_precond[a * n_occ_a + i] = 1.0 / std::max(std::abs(gap), 1.0e-2);
+      diag_precond[a * n_occ_a + i] = std::max(std::abs(gap), 1.0e-2);
     }
   }
   for (std::size_t a = 0; a < n_vir_b; ++a) {
@@ -1807,7 +1820,7 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
       rhs_vo[ov_a + a * n_occ_b + i] =
           (lb[pa * n_mo_obs + i] - lb[i * n_mo_obs + pa]) + 2.0 * gb_rot[pa * n_mo_obs + i];
       const double gap = bundle.uhf.eps_beta[pa] - bundle.uhf.eps_beta[i];
-      diag_precond[ov_a + a * n_occ_b + i] = 1.0 / std::max(std::abs(gap), 1.0e-2);
+      diag_precond[ov_a + a * n_occ_b + i] = std::max(std::abs(gap), 1.0e-2);
     }
   }
 
@@ -1977,11 +1990,20 @@ const std::vector<double>& MolecularUhfF12ForceSession::fit_coul_obs_beta() cons
   return impl_->fit_coul_obs_beta;
 }
 std::vector<double> MolecularUhfF12ForceSession::hf_forces() const {
+  if (!impl_->has_derivatives) {
+    throw std::logic_error(
+        "MolecularUhfF12ForceSession::hf_forces requires prepare(..., with_derivatives=true)");
+  }
   return compute_df_uhf_forces(impl_->uhf, impl_->obs_system, impl_->jk_aux_system,
                                impl_->linalg_plan);
 }
 std::vector<double> MolecularUhfF12ForceSession::pullback_forces(
     const MolecularF12UhfRiCotangents& cot, std::size_t& work_acc) const {
+  if (!impl_->has_derivatives) {
+    throw std::logic_error(
+        "MolecularUhfF12ForceSession::pullback_forces requires prepare(..., "
+        "with_derivatives=true)");
+  }
   return pullback_uhf_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc);
 }
 

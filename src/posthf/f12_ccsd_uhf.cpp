@@ -1354,10 +1354,7 @@ void eval_uccsd_residuals(const UccsdIntegrals& g, const UccsdIntermediates& c,
                  t1a[m * va + e] * g.govov_aa[((m * va + a) * oa + i) * va + e];
       for (std::size_t m = 0; m < ob; ++m)
         for (std::size_t e = 0; e < vb; ++e)
-          acc += t2ab[((i * ob + m) * va + a) * vb + e] * c.Fov_b[m * vb + e] -
-                 t1b[m * vb + e] * g.govov_ba[((m * va + a) * ob + i) * va + e] * 0.0;
-      // Wait: check -t1[n,f] govov[n,a,i,f] for n=beta, f=beta -> <n_b a_a || i_a f_b> = -<i_a n_b
-      // | a_a f_b> = -goovv_ab[i,n,a,f]!
+          acc += t2ab[((i * ob + m) * va + a) * vb + e] * c.Fov_b[m * vb + e];
       for (std::size_t n = 0; n < ob; ++n)
         for (std::size_t f = 0; f < vb; ++f)
           acc += t1b[n * vb + f] * g.goovv_ab[((i * ob + n) * va + a) * vb + f];
@@ -3159,14 +3156,10 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
   //       -govvv_ab[i,c,b,e]? CHECK CAREFULLY! Let's write tiny spin-safe accessors matching
   //       uccsd_triples.py _resolve() 100%!
   auto eval_mixed_aab = [&]() {
-    if (oa < 2 || ob < 1 || va < 2 || vb < 1) return;
-    std::vector<double> W(va * va * vb, 0.0);
-    std::vector<double> V(va * va * vb, 0.0);
-    std::vector<double> bar_W, bar_V;
-    if (do_rev) {
-      bar_W.assign(va * va * vb, 0.0);
-      bar_V.assign(va * va * vb, 0.0);
-    }
+    std::vector<double> W;
+    std::vector<double> V;
+    std::vector<double> bar_W;
+    std::vector<double> bar_V;
     // Helper: evaluate W and V (and optionally accumulate adjoints) for one fixed triple (i<j
     // alpha, k beta). Spins of (i,j,k) are (0,0,1), spins of (a,b,c) are (0,0,1). (0=alpha,
     // 1=beta). Uses exact spin-orbital resolution from `uccsd_triples.py`:
@@ -3428,6 +3421,10 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
                 for (std::size_t c = 0; c < v2; ++c) {
                   const std::size_t abc = (a * v1 + b) * v2 + c;
                   const double denom = eo_sum - ev0[a] - ev1[b] - ev2[c];
+                  if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+                    throw std::invalid_argument(
+                        "singular or non-finite mixed-spin triples energy denominator");
+                  }
                   const double wv = W[abc];
                   const double vv_val = V[abc];
                   const double contrib = 0.5 * wv * (wv + vv_val) / denom;
@@ -4769,7 +4766,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   double t1_diag = 0.0, d1_diag = 0.0, max_t1 = 0.0, max_t2 = 0.0;
   compute_uhf_amplitude_diagnostics(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, plan, t1_diag,
                                     d1_diag, max_t1, max_t2);
-  telemetry[10] = compute_forces ? 1.0 : 0.0;
+  telemetry[10] = (compute_forces && options.triples_model != F12TriplesModel::None) ? 1.0 : 0.0;
   telemetry[11] = 1.0;  // UHF spin-blocked path
   telemetry[12] = t1_diag;
   telemetry[13] = d1_diag;
@@ -4898,28 +4895,28 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       std::size_t off = 0;
       for (std::size_t i = 0; i < oa; ++i)
         for (std::size_t a = 0; a < va; ++a)
-          diag_precond[off++] = 1.0 / std::max(std::abs(eps_va[a] - eps_oa[i]), 1.0e-2);
+          diag_precond[off++] = std::max(std::abs(eps_va[a] - eps_oa[i]), 1.0e-2);
       for (std::size_t i = 0; i < ob; ++i)
         for (std::size_t a = 0; a < vb; ++a)
-          diag_precond[off++] = 1.0 / std::max(std::abs(eps_vb[a] - eps_ob[i]), 1.0e-2);
+          diag_precond[off++] = std::max(std::abs(eps_vb[a] - eps_ob[i]), 1.0e-2);
       for (std::size_t i = 0; i < oa; ++i)
         for (std::size_t j = i + 1; j < oa; ++j)
           for (std::size_t a = 0; a < va; ++a)
             for (std::size_t b = a + 1; b < va; ++b)
               diag_precond[off++] =
-                  1.0 / std::max(std::abs(eps_va[a] + eps_va[b] - eps_oa[i] - eps_oa[j]), 1.0e-2);
+                  std::max(std::abs(eps_va[a] + eps_va[b] - eps_oa[i] - eps_oa[j]), 1.0e-2);
       for (std::size_t i = 0; i < oa; ++i)
         for (std::size_t j = 0; j < ob; ++j)
           for (std::size_t a = 0; a < va; ++a)
             for (std::size_t b = 0; b < vb; ++b)
               diag_precond[off++] =
-                  1.0 / std::max(std::abs(eps_va[a] + eps_vb[b] - eps_oa[i] - eps_ob[j]), 1.0e-2);
+                  std::max(std::abs(eps_va[a] + eps_vb[b] - eps_oa[i] - eps_ob[j]), 1.0e-2);
       for (std::size_t i = 0; i < ob; ++i)
         for (std::size_t j = i + 1; j < ob; ++j)
           for (std::size_t a = 0; a < vb; ++a)
             for (std::size_t b = a + 1; b < vb; ++b)
               diag_precond[off++] =
-                  1.0 / std::max(std::abs(eps_vb[a] + eps_vb[b] - eps_ob[i] - eps_ob[j]), 1.0e-2);
+                  std::max(std::abs(eps_vb[a] + eps_vb[b] - eps_ob[i] - eps_ob[j]), 1.0e-2);
     }
 
     const response::LinearResponseProblem lambda_problem(

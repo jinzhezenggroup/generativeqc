@@ -241,10 +241,10 @@ void test_rhf_ccsdf12b_and_focal_forces() {
   opts.v_tile_size = 2;
   opts.triples_model = generativeqc::f12::F12TriplesModel::ConventionalT;
   verify_ccsd_forces_vs_fd("RHF H2O DF-CCSD-F12b(T)", obs, cabs, aux, opts, {2, 4, 5}, 5.0e-4,
-                           2.0e-8);
+                           1.0e-8);
   opts.triples_model = generativeqc::f12::F12TriplesModel::TPlus;
   verify_ccsd_forces_vs_fd("RHF H2O DF-CCSD-F12b(T+)", obs, cabs, aux, opts, {2, 4, 5}, 5.0e-4,
-                           2.0e-8);
+                           1.0e-8);
 
   // 2. Full RHF componentwise focal assembly WITH analytic ΔCCSD-F12b + (T+) forces vs FD!
   auto focal_req = make_full_focal_request(obs, obs_hi, cabs, aux, false,
@@ -262,7 +262,7 @@ void test_rhf_ccsdf12b_and_focal_forces() {
   std::cout << "[PASS] RHF H2O full CBS+ΔCCSD-F12b+(T+)+ΔCV+ΔSR focal analytic vs FD max_err="
             << max_focal_err << " Eh/bohr (min_sigma=" << focal_fd.min_observed_singular_value
             << ")\n";
-  require(max_focal_err < 2.0e-8 && focal_fd.min_observed_singular_value > 0.999,
+  require(max_focal_err < 1.0e-8 && focal_fd.min_observed_singular_value > 0.999,
           "RHF full focal analytic vs Richardson FD exceeded tolerance");
 
   // 3. Guard: Köhn (T)-F12 remains explicitly energy-only in focal assembly too.
@@ -382,7 +382,7 @@ void test_uhf_h2o_cation_pyscf_oracle_and_full_focal_forces() {
       const double fd = -(-ev(+2 * h) + 8 * ev(+h) - 8 * ev(-h) + ev(-2 * h)) / (12 * h);
       max_cv_err = std::max(max_cv_err, std::abs(cv_res.delta_cv_forces[c] - fd));
     }
-    require(max_cv_err < 2.0e-8, "UHF H2O+ ΔCV analytic vs FD force error exceeded tolerance");
+    require(max_cv_err < 1.0e-8, "UHF H2O+ ΔCV analytic vs FD force error exceeded tolerance");
 
     for (bool use_dlu : {false, true}) {
       generativeqc::f12::F12CorrectionOptions sr_opts{};
@@ -412,7 +412,7 @@ void test_uhf_h2o_cation_pyscf_oracle_and_full_focal_forces() {
       std::cout << "[PASS] UHF H2O+ ΔSR (" << (use_dlu ? "DLU-X2C" : "Full-X2C")
                 << ") FD err: dHF=" << max_sr_hf << " dTOT=" << max_sr_tot
                 << " (ΔCV err=" << max_cv_err << ") Eh/bohr\n";
-      require(max_sr_hf < 2.0e-8 && max_sr_tot < 2.0e-8,
+      require(max_sr_hf < 1.0e-8 && max_sr_tot < 1.0e-8,
               "UHF H2O+ ΔSR analytic vs FD force error exceeded tolerance");
     }
   }
@@ -436,7 +436,7 @@ void test_uhf_h2o_cation_pyscf_oracle_and_full_focal_forces() {
   std::cout << "[PASS] UHF H2O+ full CBS+ΔCCSD-F12b+(T+)+ΔCV+ΔSR focal analytic vs FD max_err="
             << max_focal_err
             << " Eh/bohr (alpha+beta min_sigma=" << focal_fd.min_observed_singular_value << ")\n";
-  require(max_focal_err < 2.0e-8 && focal_fd.min_observed_singular_value > 0.999,
+  require(max_focal_err < 1.0e-8 && focal_fd.min_observed_singular_value > 0.999,
           "UHF full focal analytic vs Richardson FD exceeded tolerance");
 }
 
@@ -451,10 +451,10 @@ void test_uhf_oh_doublet_and_heavy_ecp_uhf_forces() {
     opts.v_tile_size = 2;
     opts.triples_model = generativeqc::f12::F12TriplesModel::ConventionalT;
     verify_ccsd_forces_vs_fd("UHF OH doublet DF-UCCSD-F12b(T)", obs, cabs, aux, opts, {2, 5},
-                             5.0e-4, 2.0e-8);
+                             5.0e-4, 1.0e-8);
     opts.triples_model = generativeqc::f12::F12TriplesModel::TPlus;
     verify_ccsd_forces_vs_fd("UHF OH doublet DF-UCCSD-F12b(T+)", obs, cabs, aux, opts, {2, 5},
-                             5.0e-4, 2.0e-8);
+                             5.0e-4, 1.0e-8);
 
     opts.mp2_f12.compute_forces = true;
     const auto res = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, opts);
@@ -542,9 +542,92 @@ void test_uhf_oh_doublet_and_heavy_ecp_uhf_forces() {
 
     std::cout << "[PASS] Heavy-ECP UHF HBr+ (ECP10MDF) FD err: MP2-F12=" << err_mp2_f12
               << " ΔSR(DLU-X2C+ECP)=" << err_sr << " Eh/bohr\n";
-    require(err_mp2_f12 < 5.0e-8 && err_sr < 5.0e-8,
+    require(err_mp2_f12 < 1.0e-8 && err_sr < 1.0e-8,
             "Heavy-ECP UHF HBr+ analytic vs FD force error exceeded tolerance");
   }
+}
+
+void test_pr3542_contract_guards() {
+  generativeqc::core::System obs, obs_hi, cabs, aux;
+  build_h2o_systems(obs, obs_hi, cabs, aux);
+
+  // 1. enable_f12=false with TPlus must reduce identically to ConventionalT (energy & forces).
+  generativeqc::f12::MolecularDfCcsdF12Options conv_opts{};
+  conv_opts.enable_f12 = false;
+  conv_opts.mp2_f12.compute_forces = true;
+  conv_opts.triples_model = generativeqc::f12::F12TriplesModel::ConventionalT;
+  auto tplus_nof12_opts = conv_opts;
+  tplus_nof12_opts.triples_model = generativeqc::f12::F12TriplesModel::TPlus;
+  const auto r_conv =
+      generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, conv_opts);
+  const auto r_tplus =
+      generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, tplus_nof12_opts);
+  require(std::abs(r_tplus.triples_energy - r_conv.triples_energy) < 1.0e-13,
+          "enable_f12=false TPlus energy must equal ConventionalT");
+  require(r_tplus.triples_forces.size() == r_conv.triples_forces.size(),
+          "enable_f12=false TPlus force size mismatch");
+  for (std::size_t k = 0; k < r_conv.triples_forces.size(); ++k) {
+    require(std::abs(r_tplus.triples_forces[k] - r_conv.triples_forces[k]) < 1.0e-12,
+            "enable_f12=false TPlus force must equal ConventionalT");
+  }
+
+  // 2. compute_forces=true with triples_model=None must leave triples_telemetry[10] == 0.
+  auto notrip_opts = conv_opts;
+  notrip_opts.triples_model = generativeqc::f12::F12TriplesModel::None;
+  const auto r_notrip =
+      generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, notrip_opts);
+  require(r_notrip.triples_telemetry[10] == 0.0,
+          "triples_telemetry[10] must be 0 when triples_model == None");
+
+  // 3. Energy-only RHF and UHF force sessions must reject hf_forces() and pullback_forces().
+  {
+    const auto rhf_sess =
+        generativeqc::f12::MolecularF12ForceSession::prepare(obs, cabs, aux, false);
+    bool threw = false;
+    try {
+      (void)rhf_sess.hf_forces();
+    } catch (const std::logic_error&) {
+      threw = true;
+    }
+    require(threw, "energy-only MolecularF12ForceSession::hf_forces must throw");
+
+    generativeqc::core::System obs_u, obs_hi_u, cabs_u, aux_u;
+    build_h2o_systems(obs_u, obs_hi_u, cabs_u, aux_u, 1, 2);
+    const auto uhf_sess =
+        generativeqc::f12::MolecularUhfF12ForceSession::prepare(obs_u, cabs_u, aux_u, false);
+    threw = false;
+    try {
+      (void)uhf_sess.hf_forces();
+    } catch (const std::logic_error&) {
+      threw = true;
+    }
+    require(threw, "energy-only MolecularUhfF12ForceSession::hf_forces must throw");
+
+    // 4. Focal slot electronic-state mismatch (singlet primary vs doublet high-cardinal) must fail.
+    auto bad_req = make_full_focal_request(obs, obs_hi, cabs, aux, false,
+                                           generativeqc::f12::F12TriplesModel::None);
+    bad_req.high_cardinal_slot->obs_system = obs_hi_u;
+    bool state_threw = false;
+    try {
+      (void)generativeqc::f12::execute_f12_focal_cpu(bad_req);
+    } catch (const std::invalid_argument&) {
+      state_threw = true;
+    }
+    require(state_threw, "focal slot charge/multiplicity mismatch must be rejected");
+
+    // 5. Negative cabs_eigenvalue_threshold must be rejected on UHF path.
+    generativeqc::f12::MolecularDfMp2F12Options bad_cabs_opts{};
+    bad_cabs_opts.cabs_eigenvalue_threshold = -1.0e-6;
+    bool cabs_threw = false;
+    try {
+      (void)generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs_u, cabs_u, aux_u,
+                                                                bad_cabs_opts);
+    } catch (const std::invalid_argument&) {
+      cabs_threw = true;
+    }
+    require(cabs_threw, "negative cabs_eigenvalue_threshold must be rejected on UHF");
+  }
+  std::cout << "[PASS] #3530 PR review contract guards verified\n";
 }
 
 }  // namespace
@@ -554,6 +637,7 @@ int main() {
   test_closed_shell_uhf_vs_rhf_invariance();
   test_uhf_h2o_cation_pyscf_oracle_and_full_focal_forces();
   test_uhf_oh_doublet_and_heavy_ecp_uhf_forces();
+  test_pr3542_contract_guards();
   std::cout << "All #3530 CCSD-F12b & open-shell UHF force tests passed!\n";
   return 0;
 }

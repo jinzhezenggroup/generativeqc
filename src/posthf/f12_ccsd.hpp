@@ -100,12 +100,15 @@ struct MolecularDfCcsdF12Result {
 };
 
 /** Execute native closed-shell RHF or open-shell UHF DF-CCSD-F12b (and optional (T)/(T+)/
- * energy-only Köhn (T)-F12) with optional analytic nuclear forces on CPU (#3201, #3530).
+ * energy-only RHF Köhn (T)-F12) with optional analytic nuclear forces on CPU (#3201, #3530).
  *
  * Automatically dispatches to open-shell UHF when `obs_system.multiplicity != 1` or
- * `options.mp2_f12.unrestricted == true`. When `options.enable_f12 == false`, reduces exactly
- * to conventional DF-RCCSD / DF-UCCSD (and conventional `(T)` when requested). Never allocates
- * a dense O(V^4) ERI tensor in primal, Lambda, or nuclear-gradient pullback stages.
+ * `options.mp2_f12.unrestricted == true`. `F12TriplesModel::KohnTf12EnergyOnly` is available
+ * only for energy-only RHF calculations (rejected when `options.mp2_f12.unrestricted == true`,
+ * `obs_system.multiplicity != 1`, or `options.compute_forces == true`). When
+ * `options.enable_f12 == false`, reduces exactly to conventional DF-RCCSD / DF-UCCSD (and
+ * conventional `(T)` when `(T)` or `(T+)` is requested). Never allocates a dense O(V^4) ERI
+ * tensor in primal, Lambda, or nuclear-gradient pullback stages.
  */
 [[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     const core::System& obs_system, const core::System& cabs_system,

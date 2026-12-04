@@ -1638,13 +1638,18 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const double e_mp2_ref = options.enable_f12 ? (mp2_energy + mp2_f12_energy) : mp2_energy;
 
   // 6. Optional perturbative triples: ConventionalT, TPlus, or energy-only Köhn (T)-F12 (#3202).
+  // When F12 is disabled, TPlus reduces identically to ConventionalT (no MP2-F12 scaling).
+  const F12TriplesModel effective_triples_model =
+      (!options.enable_f12 && options.triples_model == F12TriplesModel::TPlus)
+          ? F12TriplesModel::ConventionalT
+          : options.triples_model;
   double e_t_conv = 0.0;
   double e_triples = 0.0;
   std::vector<double> grad_t1_t;
   std::vector<double> grad_t2_t;
   std::optional<MolecularF12RiCotangents> triples_cot;
   std::vector<double> b_oo, b_vv, v_vvvo_raw, v_ooov_raw, v_vvvo;
-  if (options.triples_model != F12TriplesModel::None) {
+  if (effective_triples_model != F12TriplesModel::None) {
     b_oo.assign(n_aux * oo, 0.0);
     b_vv.assign(n_aux * vv, 0.0);
     for (std::size_t p = 0; p < n_aux; ++p) {
@@ -1677,7 +1682,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
     }
 
-    if (options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+    if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
       std::vector<double> f_virt_cabs(n_occ * vv * n_cabs, 0.0);
       std::vector<double> c_tilde(oo * n_cabs * n_vir, 0.0);
       if (options.enable_f12 && n_cabs > 0) {
@@ -1784,6 +1789,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               for (std::size_t b = 0; b < n_vir; ++b) {
                 for (std::size_t cc = 0; cc < n_vir; ++cc) {
                   const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
+                  if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+                    throw std::invalid_argument(
+                        "singular or non-finite virtual triples energy denominator in "
+                        "ConventionalT");
+                  }
                   const std::size_t abc = (a * n_vir + b) * n_vir + cc;
                   const std::size_t bca = (b * n_vir + cc) * n_vir + a;
                   const std::size_t cab = (cc * n_vir + a) * n_vir + b;
@@ -1802,7 +1812,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
 
       TPlusResult tplus_res{};
-      if (options.triples_model == F12TriplesModel::TPlus) {
+      if (effective_triples_model == F12TriplesModel::TPlus) {
         tplus_res = compute_tplus_correction_cpu(e_mp2_occ, e_f12_occ, e_t_occ);
         e_triples = tplus_res.energy;
         total_work += tplus_res.contraction_work;
@@ -1826,7 +1836,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           for (std::size_t j = 0; j < n_occ; ++j) {
             for (std::size_t k = 0; k < n_occ; ++k) {
               const double w_ijk =
-                  (options.triples_model == F12TriplesModel::TPlus)
+                  (effective_triples_model == F12TriplesModel::TPlus)
                       ? ((tplus_res.triples_cotangent[i] + tplus_res.triples_cotangent[j] +
                           tplus_res.triples_cotangent[k]) /
                          3.0)
@@ -1839,6 +1849,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                 for (std::size_t b = 0; b < n_vir; ++b) {
                   for (std::size_t cc = 0; cc < n_vir; ++cc) {
                     const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
+                    if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+                      throw std::invalid_argument(
+                          "singular or non-finite virtual triples energy denominator in "
+                          "ConventionalT");
+                    }
                     const std::size_t abc = (a * n_vir + b) * n_vir + cc;
                     const std::size_t bca = (b * n_vir + cc) * n_vir + a;
                     const std::size_t cab = (cc * n_vir + a) * n_vir + b;
@@ -1965,7 +1980,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
 
         // For (T+), add orbital-weighted MP2 and F12 pair cotangents via existing AOT pair VJPs!
-        if (options.triples_model == F12TriplesModel::TPlus) {
+        if (effective_triples_model == F12TriplesModel::TPlus) {
           for (std::size_t i = 0; i < n_occ; ++i) {
             std::fill(select_i.begin(), select_i.end(), 0.0);
             select_i[i] = 1.0;
@@ -2161,7 +2176,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.max_abs_t1 = max_t1;
   res.max_abs_t2 = max_t2;
   res.triples_telemetry.fill(0.0);
-  res.triples_telemetry[10] = compute_forces ? 1.0 : 0.0;
+  res.triples_telemetry[10] =
+      (compute_forces && effective_triples_model != F12TriplesModel::None) ? 1.0 : 0.0;
   res.triples_telemetry[12] = t1_diag;
   res.triples_telemetry[13] = d1_diag;
   res.triples_telemetry[14] = max_t1;
@@ -2175,7 +2191,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     std::vector<double> diag_precond(amp_dim, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_vir; ++a) {
-        diag_precond[i * n_vir + a] = 1.0 / std::max(std::abs(eps_vir[a] - eps_occ[i]), 1.0e-2);
+        diag_precond[i * n_vir + a] = std::max(std::abs(eps_vir[a] - eps_occ[i]), 1.0e-2);
       }
     }
     for (std::size_t i = 0; i < n_occ; ++i) {
@@ -2184,7 +2200,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           for (std::size_t b = 0; b < n_vir; ++b) {
             const double gap = eps_vir[a] + eps_vir[b] - eps_occ[i] - eps_occ[j];
             diag_precond[ov + (i * n_occ + j) * vv + a * n_vir + b] =
-                1.0 / std::max(std::abs(gap), 1.0e-2);
+                std::max(std::abs(gap), 1.0e-2);
           }
         }
       }
@@ -2441,8 +2457,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
 
     // 8b. Solve (T)/(T+) Lambda-equations if triples requested: A^T lambda_t = -grad_t_t.
-    if (options.triples_model == F12TriplesModel::ConventionalT ||
-        options.triples_model == F12TriplesModel::TPlus) {
+    if (effective_triples_model == F12TriplesModel::ConventionalT ||
+        effective_triples_model == F12TriplesModel::TPlus) {
       std::vector<double> rhs_t(amp_dim, 0.0);
       for (std::size_t k = 0; k < ov; ++k) rhs_t[k] = -grad_t1_t[k];
       for (std::size_t k = 0; k < oo * vv; ++k) rhs_t[ov + k] = -grad_t2_t[k];

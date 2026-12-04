@@ -352,10 +352,11 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
     prev_energy = total_energy;
     iter_done = iter;
 
-    // Keep commutator floor at 1e-9 so scalar Jacobi builds (where heavy ECP systems
-    // such as HBr ECP10MDF have FP64 commutator noise ~1.6e-10) converge reliably
-    // while retaining tight CCSD-F12b analytic force accuracy.
-    const double grad_tol = std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
+    // Keep energy-only acceptance at the historical 1e-8 gate; tighten to a scalar-safe
+    // 1e-9 floor only when nuclear derivatives are requested for CCSD-F12b force accuracy.
+    const double grad_tol = include_derivatives
+                                ? std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance))
+                                : 1.0e-8;
     if (iter > 1 && delta_e < options.scf_energy_tolerance &&
         density_rms < options.scf_density_tolerance && max_grad < grad_tol) {
       // Final canonical diagonalization of the un-extrapolated physical Fock matrix.
@@ -446,6 +447,7 @@ namespace detail {
 // for weighted derivative pullback (without retaining coordinate-major DF derivative tensors).
 struct FullMolecularF12Bundle {
   PreparedMolecularF12State state;
+  bool has_derivatives{false};
   bool separate_jk{false};
   std::size_t n_obs_ao{0};
   std::size_t n_cabs_ao{0};
@@ -565,6 +567,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   }
 
   FullMolecularF12Bundle bundle;
+  bundle.has_derivatives = include_derivatives;
   bundle.separate_jk = separate_jk;
   bundle.ncoord = obs_system.atoms.size() * 3;
   bundle.metric_relative_threshold = options.metric_relative_threshold;
@@ -1842,11 +1845,19 @@ const std::vector<double>& MolecularF12ForceSession::fit_coul_obs() const {
   return impl_->fit_coul_obs;
 }
 std::vector<double> MolecularF12ForceSession::hf_forces() const {
+  if (!impl_->has_derivatives) {
+    throw std::logic_error(
+        "MolecularF12ForceSession::hf_forces requires prepare(..., with_derivatives=true)");
+  }
   return compute_df_rhf_forces(impl_->rhf, impl_->obs_system, impl_->jk_aux_system,
                                impl_->linalg_plan);
 }
 std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12RiCotangents& cot,
                                                               std::size_t& work_acc) const {
+  if (!impl_->has_derivatives) {
+    throw std::logic_error(
+        "MolecularF12ForceSession::pullback_forces requires prepare(..., with_derivatives=true)");
+  }
   return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc);
 }
 
