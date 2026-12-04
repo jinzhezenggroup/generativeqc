@@ -75,7 +75,29 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
     m_mat[a * m + a] += gamma * (1.0 - out.w_act[a] * out.w_act[a]);
   }
 
-  // Exact symmetric SPD inversion M_act^{-1} = V diag(1/lambda) V^T.
+  // Exact symmetric SPD solve M_act Z = W_act via lower Cholesky (L L^T = M_act).
+  // Cholesky preserves full machine precision on regularized local metrics
+  // M = W J W + gamma(I - W^2) under both OpenBLAS and scalar fallback, avoiding
+  // Jacobi relative off-diagonal floor corruption of O(gamma) eigenvalues.
+  // Fall back to spectral pseudoinverse only if M_act is not numerically SPD.
+  std::vector<double> chol = m_mat;
+  if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+    out.z_act.assign(m * m, 0.0);
+    for (std::size_t a = 0; a < m; ++a) {
+      out.z_act[a * m + a] = out.w_act[a];
+    }
+    tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+    tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+    out.k_fit_act.assign(m * m, 0.0);
+    for (std::size_t a = 0; a < m; ++a) {
+      for (std::size_t b = 0; b < m; ++b) {
+        out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+      }
+    }
+    return out;
+  }
+
+  // Fallback symmetric spectral inversion M_act^{-1} = V diag(1/lambda) V^T.
   const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
   std::vector<double> m_inv(m * m, 0.0);
   std::vector<double> v_scaled(m * m, 0.0);
