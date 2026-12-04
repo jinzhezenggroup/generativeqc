@@ -132,7 +132,9 @@ function(generativeqc_add_posthf_cc_sources target)
     src/hf/df_reference.cpp
     src/posthf/bridge.cpp
     src/posthf/cuda_derivative.cpp
+    src/posthf/f12_ccsd.cpp
     src/posthf/f12_corrections.cpp
+    src/posthf/f12_focal.cpp
     src/posthf/f12_molecular.cpp
     src/posthf/f12_runtime.cpp
     src/posthf/mp2_derivative_cuda.cpp

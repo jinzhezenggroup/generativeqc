@@ -140,6 +140,12 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3205_3202_tests
                        tests/native/test_f12_3205_3202.cpp)
     set_tests_properties(generativeqc_f12_3205_3202_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3199_3200_forces_tests
+                       tests/native/test_f12_3199_3200_forces.cpp)
+    set_tests_properties(generativeqc_f12_3199_3200_forces_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3201_3206_tests
+                       tests/native/test_f12_3201_3206.cpp)
+    set_tests_properties(generativeqc_f12_3201_3206_tests PROPERTIES TIMEOUT 240)
     generativeqc_native_test(generativeqc_f12_3529_tests
                        tests/native/test_f12_3529.cpp
                        LIBRARIES CUDA::cudart)
@@ -157,6 +163,12 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3205_3202_tests
                        tests/native/test_f12_3205_3202.cpp)
     set_tests_properties(generativeqc_f12_3205_3202_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3199_3200_forces_tests
+                       tests/native/test_f12_3199_3200_forces.cpp)
+    set_tests_properties(generativeqc_f12_3199_3200_forces_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3201_3206_tests
+                       tests/native/test_f12_3201_3206.cpp)
+    set_tests_properties(generativeqc_f12_3201_3206_tests PROPERTIES TIMEOUT 240)
     generativeqc_native_test(generativeqc_f12_3529_tests
                        tests/native/test_f12_3529.cpp)
     set_tests_properties(generativeqc_f12_3529_tests PROPERTIES TIMEOUT 240)

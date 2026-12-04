@@ -7,6 +7,7 @@
 
 #include "core/types.hpp"
 #include "integrals/x2c_1e.hpp"
+#include "posthf/f12_runtime.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::f12 {
@@ -111,15 +112,6 @@ struct DeltaSrResult {
 [[nodiscard]] DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
                                                         const core::System& df_aux_system,
                                                         const F12CorrectionOptions& options = {});
-
-/** Result of Kállay et al. occupied-orbital-scaled (T+) evaluation (#3202). */
-struct TPlusResult {
-  double energy{0.0};
-  std::vector<double> mp2_cotangent;
-  std::vector<double> f12_cotangent;
-  std::vector<double> triples_cotangent;
-  std::size_t contraction_work{0};
-};
 
 /** Evaluate #3202 Kállay (T+) energy and exact cotangents using build-time AOT kernels.
  *

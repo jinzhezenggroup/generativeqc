@@ -509,6 +509,106 @@ void test_3202_tplus_and_kohn_tf12() {
           "nonzero geminal coupling must produce nonzero virtual and CABS (T)-F12 increments");
   require(res_full.contraction_work > 0, "Köhn (T)-F12 must report AOT contraction work");
 
+  // Independent direct-formula component reference (no AOT kernels) for both F12 increments.
+  {
+    constexpr std::array<std::array<std::size_t, 3>, 6> kPerms{{
+        {0, 1, 2},
+        {0, 2, 1},
+        {1, 0, 2},
+        {1, 2, 0},
+        {2, 0, 1},
+        {2, 1, 0},
+    }};
+    double ref_conv = 0.0;
+    double ref_tot_vir = 0.0;
+    double ref_cabs = 0.0;
+    const std::size_t vv = kNv * kNv;
+    const std::size_t vvv = vv * kNv;
+    for (std::size_t i = 0; i < kNo; ++i) {
+      for (std::size_t j = 0; j < kNo; ++j) {
+        for (std::size_t k = 0; k < kNo; ++k) {
+          const std::array<std::size_t, 3> occ{i, j, k};
+          std::vector<double> w0(vvv, 0.0), dw(vvv, 0.0), v0(vvv, 0.0), vt(vvv, 0.0);
+          for (const auto& perm : kPerms) {
+            const std::size_t pi = occ[perm[0]], pj = occ[perm[1]], pk = occ[perm[2]];
+            for (std::size_t ap = 0; ap < kNv; ++ap) {
+              for (std::size_t bp = 0; bp < kNv; ++bp) {
+                for (std::size_t cp = 0; cp < kNv; ++cp) {
+                  double val0 = 0.0;
+                  for (std::size_t d = 0; d < kNv; ++d) {
+                    val0 += v_vvvo[((bp * kNv + d) * kNv + ap) * kNo + pi] *
+                            t2[((pj * kNo + pk) * kNv + d) * kNv + cp];
+                  }
+                  for (std::size_t l = 0; l < kNo; ++l) {
+                    val0 -= v_ooov[((l * kNo + pj) * kNo + pk) * kNv + cp] *
+                            t2[((pi * kNo + l) * kNv + ap) * kNv + bp];
+                  }
+                  double val_f12 = 0.0;
+                  for (std::size_t x = 0; x < kNx; ++x) {
+                    val_f12 += f_vc[((pi * kNv + ap) * kNv + bp) * kNx + x] *
+                               c_til[((pj * kNo + pk) * kNx + x) * kNv + cp];
+                  }
+                  std::array<std::size_t, 3> dst{};
+                  dst[perm[0]] = ap;
+                  dst[perm[1]] = bp;
+                  dst[perm[2]] = cp;
+                  const std::size_t idx = (dst[0] * kNv + dst[1]) * kNv + dst[2];
+                  w0[idx] += val0;
+                  dw[idx] += val_f12;
+                }
+              }
+            }
+          }
+          const double e_ijk = eps_o[i] + eps_o[j] + eps_o[k];
+          for (std::size_t a = 0; a < kNv; ++a) {
+            for (std::size_t b = 0; b < kNv; ++b) {
+              for (std::size_t c = 0; c < kNv; ++c) {
+                const std::size_t idx = (a * kNv + b) * kNv + c;
+                const double disc =
+                    v_ovov[(i * kNv + a) * (kNo * kNv) + (j * kNv + b)] * t1[k * kNv + c] +
+                    v_ovov[(i * kNv + a) * (kNo * kNv) + (k * kNv + c)] * t1[j * kNv + b] +
+                    v_ovov[(j * kNv + b) * (kNo * kNv) + (k * kNv + c)] * t1[i * kNv + a];
+                v0[idx] = w0[idx] + disc;
+                vt[idx] = w0[idx] + dw[idx] + disc;
+              }
+            }
+          }
+          for (std::size_t a = 0; a < kNv; ++a) {
+            for (std::size_t b = 0; b < kNv; ++b) {
+              for (std::size_t c = 0; c < kNv; ++c) {
+                const double denom = e_ijk - eps_v[a] - eps_v[b] - eps_v[c];
+                const std::size_t abc = (a * kNv + b) * kNv + c;
+                const std::size_t bca = (b * kNv + c) * kNv + a;
+                const std::size_t cab = (c * kNv + a) * kNv + b;
+                const std::size_t cba = (c * kNv + b) * kNv + a;
+                ref_conv +=
+                    (1.0 / 3.0) * (4.0 * w0[abc] + w0[bca] + w0[cab]) * (v0[abc] - v0[cba]) / denom;
+                const double wt_abc = w0[abc] + dw[abc];
+                const double wt_bca = w0[bca] + dw[bca];
+                const double wt_cab = w0[cab] + dw[cab];
+                ref_tot_vir +=
+                    (1.0 / 3.0) * (4.0 * wt_abc + wt_bca + wt_cab) * (vt[abc] - vt[cba]) / denom;
+              }
+              for (std::size_t x = 0; x < kNx; ++x) {
+                const std::size_t off = ((i * kNo + j) * kNo + k) * vv * kNx;
+                const double w_abx = w_cabs[off + (a * kNv + b) * kNx + x];
+                const double w_bax = w_cabs[off + (b * kNv + a) * kNx + x];
+                const double v_abx = v_cabs[off + (a * kNv + b) * kNx + x];
+                const double d_cabs = e_ijk - eps_v[a] - eps_v[b] - eps_x[x];
+                ref_cabs += (2.0 * w_abx - w_bax) * v_abx / d_cabs;
+              }
+            }
+          }
+        }
+      }
+    }
+    const double ref_vir_inc = ref_tot_vir - ref_conv;
+    require(std::abs(res_full.f12_virtual_coupling_energy - ref_vir_inc) < 1.0e-13,
+            "Köhn (T)-F12 virtual coupling increment must match independent reference");
+    require(std::abs(res_full.f12_cabs_triples_energy - ref_cabs) < 1.0e-13,
+            "Köhn (T)-F12 CABS triples increment must match independent reference");
+  }
+
   // Guard checks: reject singular virtual and CABS triples denominators before dividing.
   {
     const std::vector<double> deg_o{0.5};
@@ -666,6 +766,29 @@ void test_3202_tplus_and_kohn_tf12() {
             << " dE_vir=" << res_full.f12_virtual_coupling_energy
             << " dE_cabs=" << res_full.f12_cabs_triples_energy
             << " work=" << res_full.contraction_work << "\n";
+
+  // Verify X2C-1e uncontracted working shells preserve radial normalization for steep l=4
+  // primitives and reject negative/NaN eigenvalue_threshold.
+  {
+    const auto g_sys =
+        make_system({{6, {0.0, 0.0, 0.0}, 0}}, {{0, 0, {{10.0, 1.0}}}, {0, 4, {{100.0, 1.0}}}},
+                    generativeqc::core::kSphericalBasis);
+    generativeqc::integrals::X2c1eOptions xopts{};
+    xopts.dlu = true;
+    xopts.uncontract = true;
+    const auto g_state = generativeqc::integrals::build_x2c_1e_state(g_sys, false, xopts);
+    require(g_state.nbf == 10 && std::all_of(g_state.hcore_x2c.begin(), g_state.hcore_x2c.end(),
+                                             [](double v) { return std::isfinite(v); }),
+            "Uncontracted X2C-1e must handle steep l=4 primitives with radial normalization");
+    xopts.eigenvalue_threshold = -1.0;
+    bool threw_neg_thresh = false;
+    try {
+      (void)generativeqc::integrals::build_x2c_1e_state(g_sys, false, xopts);
+    } catch (const std::invalid_argument&) {
+      threw_neg_thresh = true;
+    }
+    require(threw_neg_thresh, "X2C-1e must reject negative eigenvalue_threshold");
+  }
 }
 
 }  // namespace
