@@ -9,6 +9,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#include "runtime/web_threads.hpp"
+#endif
+
 namespace generativeqc::integrals::detail {
 
 /** Deterministic fixed-stride interleaved partition of [0, total) across nthreads workers (#3531).
@@ -56,6 +60,18 @@ void run_ecp_workers(unsigned nthreads, Fn&& fn) {
     fn(0U, cancelled);
     return;
   }
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  std::atomic<bool> cancelled{false};
+  const unsigned active = runtime::web_threads::worker_count(nthreads);
+  runtime::web_threads::run_parallel(active, [&](unsigned tid, unsigned) {
+    try {
+      fn(tid, cancelled);
+    } catch (...) {
+      cancelled.store(true, std::memory_order_release);
+      throw;
+    }
+  });
+#else
   std::atomic<bool> cancelled{false};
   std::mutex exc_mutex;
   std::exception_ptr first_exception;
@@ -82,6 +98,7 @@ void run_ecp_workers(unsigned nthreads, Fn&& fn) {
   if (first_exception) {
     std::rethrow_exception(first_exception);
   }
+#endif
 }
 
 }  // namespace generativeqc::integrals::detail

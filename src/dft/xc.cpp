@@ -21,6 +21,7 @@
 #include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
 #ifdef __EMSCRIPTEN__
+#include "runtime/web_threads.hpp"
 #include "tensor/cpu/lp64_provider.hpp"
 #endif
 
@@ -652,6 +653,122 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
     allow_panel = false;
   runtime::df_progress::Scope trace("cpu_rks_semilocal_xc");
   std::size_t field_points = 0;
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const std::size_t tile_count = (result.points + tile_points - 1) / tile_points;
+  const std::size_t tile_ao_bytes =
+      host_xc_ao_tile_elements(n, std::min(tile_points, result.points), need_first ? 1U : 0U) *
+      sizeof(double);
+  const std::size_t per_thread_bytes =
+      tile_ao_bytes + (allow_panel ? panel_bytes : 0) + n * n * sizeof(double);
+  const unsigned mem_cap =
+      per_thread_bytes > 0
+          ? static_cast<unsigned>(std::max<std::size_t>(1, (24U << 20) / per_thread_bytes))
+          : 8U;
+  const unsigned nthreads = runtime::web_threads::worker_count(tile_count, mem_cap);
+  if (nthreads > 1U) {
+    struct LocalAccum {
+      double energy{};
+      double electrons{};
+      std::size_t field_points{};
+      std::vector<double> potential;
+    };
+    std::vector<LocalAccum> locals(nthreads);
+    for (auto& local : locals) local.potential.assign(n * n, 0.0);
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
+      std::vector<double> local_ao;
+      std::vector<double> local_panel;
+      if (allow_panel && panel_bytes) local_panel.resize(panel_bytes / sizeof(double));
+      auto& acc = locals[tid];
+      for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+        const std::size_t begin = tile_idx * tile_points;
+        const std::size_t count = std::min(tile_points, result.points - begin);
+        local_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
+                       local_ao.data(), local_ao.size());
+        if (projection_norm && !local_panel.empty())
+          gemm('N', count, n, n, local_ao.data(), density.data(), local_panel.data(), 0.0);
+        for (std::size_t point = 0; point < count; ++point) {
+          const double* phi = local_ao.data() + point * n;
+          std::array<const double*, 3> jets{};
+          if (need_first)
+            for (unsigned k = 0; k < 3; ++k)
+              jets[k] = local_ao.data() + ((k + 1) * count + point) * n;
+          std::array<double, 5> total{};
+          if (projection_norm && !local_panel.empty() &&
+              gga_projected_features(phi, jets, local_panel.data() + point * n, n, *projection_norm,
+                                     total))
+            ++acc.field_points;
+          else
+            total = rks_features(phi, jets, n, density, factor, ingredient_mask);
+          double energy{};
+          double rho_coefficient{};
+          double kinetic_coefficient{};
+          double gradient_coefficient[3]{};
+          if (restricted) {
+            const double gradient[3]{need_first ? total[1] : 0.0, need_first ? total[2] : 0.0,
+                                     need_first ? total[3] : 0.0};
+            const auto xc = restricted(total[0], gradient, need_tau ? total[4] : 0.0);
+            energy = xc.energy;
+            rho_coefficient = xc.rho;
+            kinetic_coefficient = need_tau ? xc.kinetic : 0.0;
+            if (need_first)
+              for (unsigned axis = 0; axis < 3; ++axis)
+                gradient_coefficient[axis] = xc.gradient[axis];
+          } else {
+            const double rho[2]{0.5 * total[0], 0.5 * total[0]};
+            double gradient[2][3]{};
+            if (need_first)
+              for (unsigned axis = 0; axis < 3; ++axis)
+                gradient[0][axis] = gradient[1][axis] = 0.5 * total[axis + 1];
+            const double tau[2]{need_tau ? 0.5 * total[4] : 0.0, need_tau ? 0.5 * total[4] : 0.0};
+            const auto xc = evaluate(rho, gradient, tau);
+            energy = xc.energy;
+            rho_coefficient = 0.5 * (xc.rho[0] + xc.rho[1]);
+            kinetic_coefficient = need_tau ? 0.5 * (xc.kinetic[0] + xc.kinetic[1]) : 0.0;
+            if (need_first)
+              for (unsigned axis = 0; axis < 3; ++axis)
+                gradient_coefficient[axis] = 0.5 * (xc.gradient[0][axis] + xc.gradient[1][axis]);
+          }
+          const double weight = grid.weights()[begin + point];
+          acc.energy += weight * energy;
+          acc.electrons += weight * total[0];
+          if (!local_panel.empty()) {
+            write_gga_weighted_jet(local_panel.data() + point * n, phi, jets, n, weight,
+                                   rho_coefficient, gradient_coefficient);
+            continue;
+          }
+          for (std::size_t mu = 0; mu < n; ++mu)
+            for (std::size_t nu = 0; nu < n; ++nu) {
+              double value = rho_coefficient * phi[mu] * phi[nu];
+              if (need_first)
+                for (unsigned k = 0; k < 3; ++k) {
+                  value +=
+                      gradient_coefficient[k] * (jets[k][mu] * phi[nu] + phi[mu] * jets[k][nu]);
+                  if (need_tau) value += kinetic_coefficient * jets[k][mu] * jets[k][nu];
+                }
+              acc.potential[mu * n + nu] += weight * value;
+            }
+        }
+        if (!local_panel.empty())
+          gemm('T', n, n, count, local_ao.data(), local_panel.data(), acc.potential.data(), 1.0);
+      }
+    });
+    for (unsigned tid = 0; tid < nthreads; ++tid) {
+      result.energy += locals[tid].energy;
+      result.electrons += locals[tid].electrons;
+      field_points += locals[tid].field_points;
+      for (std::size_t idx = 0; idx < n * n; ++idx)
+        result.potential[idx] += locals[tid].potential[idx];
+    }
+    if (!panel.empty()) finish_gga_potential(result.potential, n);
+    trace.number("grid_points", result.points);
+    trace.number("potential_panel_points", panel.empty() ? 0 : result.points);
+    trace.number("field_panel_points", field_points);
+    if (!std::isfinite(result.energy))
+      throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
+    return result;
+  }
+#endif
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
     ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
@@ -772,6 +889,82 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   if (!weighted.empty())
     for (unsigned spin = 0; spin < 2; ++spin)
       projection_norm[spin] = gga_projection_norm(*densities[spin], n);
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const std::size_t uks_tile_count = (result.points + tile_points - 1) / tile_points;
+  const std::size_t uks_ao_bytes =
+      host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
+  const std::size_t uks_thread_bytes = uks_ao_bytes + 2 * n * n * sizeof(double);
+  const unsigned uks_cap =
+      uks_thread_bytes > 0
+          ? static_cast<unsigned>(std::max<std::size_t>(1, (24U << 20) / uks_thread_bytes))
+          : 8U;
+  const unsigned uks_threads =
+      weighted.empty() ? runtime::web_threads::worker_count(uks_tile_count, uks_cap) : 1U;
+  if (uks_threads > 1U) {
+    struct LocalUks {
+      double energy{};
+      std::array<double, 2> electrons{};
+      std::array<std::vector<double>, 2> potential;
+    };
+    std::vector<LocalUks> locals(uks_threads);
+    for (auto& local : locals)
+      for (auto& pot : local.potential) pot.assign(n * n, 0.0);
+    runtime::web_threads::run_parallel(uks_threads, [&](unsigned tid, unsigned total_workers) {
+      std::vector<double> local_ao;
+      auto& acc = locals[tid];
+      for (std::size_t tile_idx = tid; tile_idx < uks_tile_count; tile_idx += total_workers) {
+        const std::size_t begin = tile_idx * tile_points;
+        const std::size_t count = std::min(tile_points, result.points - begin);
+        local_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
+                       local_ao.data(), local_ao.size());
+        for (std::size_t point = 0; point < count; ++point) {
+          const double* phi = local_ao.data() + point * n;
+          std::array<const double*, 3> jets{};
+          if (need_first)
+            for (unsigned k = 0; k < 3; ++k)
+              jets[k] = local_ao.data() + ((k + 1) * count + point) * n;
+          double rho[2]{}, gradient[2][3]{}, tau[2]{};
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            const auto features =
+                rks_features(phi, jets, n, *densities[spin], nullptr, ingredient_mask);
+            rho[spin] = features[0];
+            if (need_first)
+              for (unsigned k = 0; k < 3; ++k) gradient[spin][k] = features[k + 1];
+            if (need_tau) tau[spin] = features[4];
+          }
+          const auto xc = evaluate(rho, gradient, tau);
+          const double weight = grid.weights()[begin + point];
+          acc.energy += weight * xc.energy;
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            acc.electrons[spin] += weight * rho[spin];
+            for (std::size_t mu = 0; mu < n; ++mu)
+              for (std::size_t nu = 0; nu < n; ++nu) {
+                double value = xc.rho[spin] * phi[mu] * phi[nu];
+                if (need_first)
+                  for (unsigned k = 0; k < 3; ++k) {
+                    value += xc.gradient[spin][k] * (jets[k][mu] * phi[nu] + phi[mu] * jets[k][nu]);
+                    if (need_tau) value += xc.kinetic[spin] * jets[k][mu] * jets[k][nu];
+                  }
+                acc.potential[spin][mu * n + nu] += weight * value;
+              }
+          }
+        }
+      }
+    });
+    for (unsigned tid = 0; tid < uks_threads; ++tid) {
+      result.energy += locals[tid].energy;
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        result.electrons[spin] += locals[tid].electrons[spin];
+        for (std::size_t idx = 0; idx < n * n; ++idx)
+          result.potential[spin][idx] += locals[tid].potential[spin][idx];
+      }
+    }
+    if (!std::isfinite(result.energy))
+      throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
+    return result;
+  }
+#endif
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
     ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));

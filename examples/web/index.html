@@ -15,7 +15,7 @@
   <main>
     <div class="intro">
       <div><p class="eyebrow">ON-DEVICE MOLECULAR WORKBENCH</p><h1 data-i18n="title">浏览器量化工作台</h1><p class="subtitle" data-i18n="subtitle">编辑分子、计算能量和优化结构。计算在你的设备上完成，分子不上传。</p></div>
-      <span class="tag">CPU / WASM32 SIMD / FP64</span>
+      <span class="tag" id="engine-tag">CPU / WASM32 SIMD / FP64</span>
     </div>
     <div class="workspace">
       <section class="panel setup" aria-labelledby="setup-title">
@@ -83,7 +83,7 @@
         </div>
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
-        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
+        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图">WebGL2</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
         <div class="editor-bar" aria-label="分子编辑器">
           <label>工具 <select id="edit-mode"><option value="move">移动原子</option><option value="rotate">仅旋转</option><option value="add">加原子</option><option value="replace">换元素</option><option value="delete">删原子</option><option value="measure">测几何（距/角/二面角）</option></select></label>
           <label>元素 <select id="element" aria-label="编辑元素"></select></label>

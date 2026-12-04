@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {existsSync} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {execute, readCatalog, sampleOrbital} from "./engine.mjs";
 import {formatXYZ, parseXYZ} from "./molecule.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
+import {extractIsosurface} from "./marching-cubes.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {chooseMethod, groupMethods} from "./methods.mjs";
 import {smilesToGeometry} from "./smiles.mjs";
 import {extraBases, packBasis, parseBasis} from "./basis.mjs";
 
 const site = resolve(process.argv[2] ?? "build-web/examples/web/site");
-const {default: load} = await import(pathToFileURL(resolve(site, "generativeqc_web.mjs")));
+const glueName = existsSync(resolve(site, "generativeqc_web.mjs")) ? "generativeqc_web.mjs" : "generativeqc_web_mt.mjs";
+const {default: load} = await import(pathToFileURL(resolve(site, glueName)));
 const wasm = await load();
 const geometry = parseXYZ("3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0");
 assert.deepEqual(parseXYZ(formatXYZ(geometry.numbers, geometry.coordinates)), geometry);
@@ -332,7 +335,15 @@ assert.throws(() => sampleOrbital(wasm, dihydrogen, 0, 0, probeGrid), /No orbita
 const field = exampleOrbital();
 const pointCloud = surfacePoints(field, field.maximum * .4);
 assert.ok(pointCloud.length > 0 && pointCloud.includes(1) && pointCloud.includes(-1));
+const mesh = extractIsosurface(field, field.maximum * .4);
+assert.ok(mesh.positive.vertexCount > 0 && mesh.positive.vertexCount % 3 === 0);
+assert.ok(mesh.negative.vertexCount > 0 && mesh.negative.vertexCount % 3 === 0);
+for (let i = 0; i < mesh.positive.vertexCount; ++i) {
+  const nx = mesh.positive.normals[3 * i], ny = mesh.positive.normals[3 * i + 1], nz = mesh.positive.normals[3 * i + 2];
+  assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-5, "isosurface vertex normal must be unit length");
+}
 const fixture = "field\ncomment\n1 0 0 0\n2 1 0 0\n2 0 1 0\n2 0 0 1\n1 0 0 0 0\n0 0 0 0 1 1 1 1";
 assert.equal(surfacePoints(parseCube(fixture), .5).length, 4 * 4);
 assert.throws(() => parseCube(fixture.slice(0, -2)));
-console.log("WASM molecular methods, forces, optimization, canonical orbitals and Cube tests passed");
+console.log(`WASM molecular methods, forces, optimization, canonical orbitals, Cube and Marching-Tetrahedra tests passed (${wasm._gqc_web_thread_count?.() ?? 1}T)`);
+if ((wasm._gqc_web_thread_count?.() ?? 1) > 1) process.exit(0);

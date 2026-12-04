@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {execute, sampleOrbital} from "./engine.mjs";
 
 const site = process.argv[2] ?? "build-web/examples/web/site";
-const {default: createModule} = await import(pathToFileURL(resolve(site, "generativeqc_web.mjs")));
+const glueName = existsSync(resolve(site, "generativeqc_web.mjs")) ? "generativeqc_web.mjs" : "generativeqc_web_mt.mjs";
+const {default: createModule} = await import(pathToFileURL(resolve(site, glueName)));
 const wasm = await createModule();
 const hydrogen = {numbers: [1, 1], coordinates: [0, 0, 0, .74, 0, 0],
   method: "rhf", basis: "sto-3g", charge: 0, multiplicity: 1};
@@ -65,7 +67,7 @@ assert.equal(checkModes({...hydrogen, numbers: [2], coordinates: [0, 0, 0]}, [],
 const pbe = execute(wasm, {...water, method: "pbe-rks", grid: 3, vibrationTemperature: 298.15});
 assert.ok(!pbe.vibrationError, pbe.vibrationError);
 assert.equal(pbe.vibrations.modes.length, 3);
-console.log("WASM vibrational frequencies, rigid modes, thermochemistry and orbital ownership passed");
+console.log(`WASM vibrational frequencies, rigid modes, thermochemistry and orbital ownership passed (${wasm._gqc_web_thread_count?.() ?? 1}T)`);
 
 if (process.env.GQC_WEB_URL) {
   const {chromium} = await import(process.env.PLAYWRIGHT_MODULE
@@ -114,3 +116,4 @@ if (process.env.GQC_WEB_URL) {
     console.log("Browser vibration controls, animation, and return to optimized geometry passed");
   } finally { await browser.close(); }
 }
+if ((wasm._gqc_web_thread_count?.() ?? 1) > 1) process.exit(0);

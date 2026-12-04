@@ -20,17 +20,17 @@ async function checkStartupRecovery() {
     assert.match(await page.locator("#job-status").textContent(), /页面脚本加载失败/);
     assert.equal(await page.locator("#run").isDisabled(), true);
     await page.unroute("**/orbitals.mjs");
-    await page.route("**/generativeqc_web.wasm", route => route.fulfill({status: 503}));
+    await page.route("**/generativeqc_web*.wasm", route => route.fulfill({status: 503}));
     // Page bootstrap failures reload the page; Worker failures retry in place.
     await page.locator("#retry-wasm").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("HTTP 503"));
     assert.match(await page.locator("#job-status").textContent(), /WASM 下载失败/);
     await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
-    await page.unroute("**/generativeqc_web.wasm");
+    await page.unroute("**/generativeqc_web*.wasm");
     await page.clock.install();
     let release;
     const stalled = new Promise(resolve => { release = resolve; });
-    await page.route("**/generativeqc_web.wasm", async route => {
+    await page.route("**/generativeqc_web*.wasm", async route => {
       await stalled;
       await route.abort().catch(() => {}); // The Worker may already have terminated.
     });
@@ -44,7 +44,7 @@ async function checkStartupRecovery() {
       assert.equal(await page.locator("#wasm-progress").isHidden(), true);
     } finally {
       release();
-      await page.unroute("**/generativeqc_web.wasm");
+      await page.unroute("**/generativeqc_web*.wasm");
     }
     await page.locator("#retry-wasm").click();
     await page.waitForSelector('#engine[data-state="ready"]');
@@ -372,6 +372,19 @@ try {
   const originalIsovalue = await page.locator("#iso-label").textContent();
   await page.locator("#isovalue").fill("40");
   await page.waitForFunction(previous => document.querySelector("#iso-label").textContent !== previous, originalIsovalue);
+  // Verify renderer toggle (WebGL2 <-> 2D) if WebGL2 is enabled in this browser.
+  if (await page.locator("#render-mode").isEnabled()) {
+    assert.equal(await page.locator("#render-mode").textContent(), "WebGL2");
+    await page.locator("#render-mode").click();
+    assert.equal(await page.locator("#render-mode").textContent(), "2D");
+    await page.locator("#render-mode").click();
+    assert.equal(await page.locator("#render-mode").textContent(), "WebGL2");
+  }
+  // When served with COOP/COEP headers and a packaged threaded variant, verify pthreads activation.
+  const isolated = await page.evaluate(() => self.crossOriginIsolated);
+  if (isolated && packaged) {
+    assert.match(await page.locator("#engine-tag").textContent(), /线程/);
+  }
   // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
   await page.locator('[data-preset="water"]').click();
   await page.locator("#method").selectOption("pbe");
