@@ -1,5 +1,8 @@
 #include "integrals/ecp_f12_catalog.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -129,6 +132,76 @@ std::size_t attach_small_core_mdf_ecp(core::System& orbital_system) {
     orbital_system.electron_count = ionic_sum - orbital_system.charge;
   }
   return pending.size();
+}
+
+bool is_qualified_small_core_mdf_ecp_system(const core::System& system) noexcept {
+  if (system.basis_representation != core::kSphericalBasis || system.ecp_terms.empty()) {
+    return false;
+  }
+  for (const auto& term : system.ecp_terms) {
+    if (term.atom_index >= system.atoms.size() || system.atoms[term.atom_index].ecp_core == 0 ||
+        !std::isfinite(term.exponent) || term.exponent <= 0.0 || !std::isfinite(term.coefficient)) {
+      return false;
+    }
+  }
+  bool has_ecp_atom = false;
+  for (std::size_t atom_index = 0; atom_index < system.atoms.size(); ++atom_index) {
+    const auto& atom = system.atoms[atom_index];
+    if (atom.ecp_core == 0) {
+      continue;
+    }
+    const RawEcpEntry* table = nullptr;
+    std::size_t table_size = 0;
+    if (atom.atomic_number == 35 && atom.ecp_core == 10) {
+      table = kBrEcp10Mdf;
+      table_size = std::size(kBrEcp10Mdf);
+    } else if (atom.atomic_number == 53 && atom.ecp_core == 28) {
+      table = kIEcp28Mdf;
+      table_size = std::size(kIEcp28Mdf);
+    } else {
+      return false;
+    }
+    has_ecp_atom = true;
+    // Stack-only match tracker keeps this predicate allocation-free and noexcept.
+    bool matched[16] = {};
+    if (table_size > std::size(matched)) {
+      return false;
+    }
+    for (const auto& term : system.ecp_terms) {
+      if (term.atom_index != atom_index) {
+        continue;
+      }
+      // BSE/NWChem records include a zero-coefficient local g channel (-1).
+      if (term.channel == -1 && term.coefficient == 0.0) {
+        continue;
+      }
+      bool found = false;
+      for (std::size_t k = 0; k < table_size; ++k) {
+        if (matched[k]) {
+          continue;
+        }
+        const auto& expected = table[k];
+        if (term.channel == expected.channel && term.power == expected.power &&
+            std::abs(term.exponent - expected.exponent) <=
+                1.0e-12 * std::max(1.0, std::abs(expected.exponent)) &&
+            std::abs(term.coefficient - expected.coefficient) <=
+                1.0e-12 * std::max(1.0, std::abs(expected.coefficient))) {
+          matched[k] = true;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return false;
+      }
+    }
+    for (std::size_t k = 0; k < table_size; ++k) {
+      if (!matched[k]) {
+        return false;
+      }
+    }
+  }
+  return has_ecp_atom;
 }
 
 void validate_f12_ecp_assignment(const core::System& obs_system, const core::System& cabs_system,

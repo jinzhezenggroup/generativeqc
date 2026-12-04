@@ -23,6 +23,14 @@ namespace generativeqc::integrals {
  */
 std::size_t attach_small_core_mdf_ecp(core::System& orbital_system);
 
+/** Return true iff `system` uses a real-spherical basis, carries at least one
+ * ECP atom, and every ECP atom matches the canonical small-core Stuttgart-Cologne
+ * scalar potential (Br Z=35 ECP10MDF or I Z=53 ECP28MDF) with exact channel,
+ * power, exponent, and coefficient parameters (zero-coefficient local channel
+ * terms are permitted for BSE/NWChem records) (#3529).
+ */
+[[nodiscard]] bool is_qualified_small_core_mdf_ecp_system(const core::System& system) noexcept;
+
 /** Validate #3204 ECP assignment invariants across OBS, CABS/OptRI, and DF
  * auxiliary systems:
  * - CABS and DF auxiliary basis records must carry zero `ecp_terms`.

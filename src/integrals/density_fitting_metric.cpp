@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -156,8 +157,33 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
 
 namespace {
 
+struct DoubleDouble {
+  double hi{0.0};
+  double lo{0.0};
+};
+
+inline void dd_add(DoubleDouble& acc, double b) noexcept {
+  const double s = acc.hi + b;
+  const double v = s - acc.hi;
+  const double e = (acc.hi - (s - v)) + (b - v);
+  const double t = acc.lo + e;
+  const double hi = s + t;
+  acc.lo = (s - hi) + t;
+  acc.hi = hi;
+}
+
+inline void dd_fma(DoubleDouble& acc, double a, double b) noexcept {
+  const double p = a * b;
+  const double err = std::fma(a, b, -p);
+  dd_add(acc, p);
+  dd_add(acc, err);
+}
+
+// Evaluate ||W J W^T - I||_max using fast GEMM first, falling back to
+// compensated double-double evaluation only when FP64 intermediate cancellation
+// in (W J) exceeds `residual_tolerance` on high-condition metrics (cond ~ 1e10).
 double compute_whitening_residual(const std::vector<double>& w, const std::vector<double>& sym,
-                                  std::size_t n) {
+                                  std::size_t n, double residual_tolerance) {
   std::vector<double> tmp(n * n, 0.0);
   std::vector<double> gram(n * n, 0.0);
   const tensor::CpuLinalgPlan plan{};
@@ -172,7 +198,48 @@ double compute_whitening_residual(const std::vector<double>& w, const std::vecto
       max_err = std::max(max_err, std::abs(v - target));
     }
   }
-  return max_err;
+  if (max_err <= residual_tolerance) {
+    return max_err;
+  }
+
+  // Re-evaluate (W J) W^T with compensated double-double accumulation so GEMM
+  // cancellation noise (~eps * cond(J)) does not reject an accurate FP64 W while
+  // genuinely inaccurate whiteners still fail closed.
+  std::vector<double> tmp_hi(n * n, 0.0);
+  std::vector<double> tmp_lo(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double* wi = w.data() + i * n;
+    for (std::size_t k = 0; k < n; ++k) {
+      DoubleDouble acc{};
+      for (std::size_t m = 0; m < n; ++m) {
+        if (wi[m] != 0.0) {
+          dd_fma(acc, wi[m], sym[m * n + k]);
+        }
+      }
+      tmp_hi[i * n + k] = acc.hi;
+      tmp_lo[i * n + k] = acc.lo;
+    }
+  }
+  double exact_max_err = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const double* ti_hi = tmp_hi.data() + i * n;
+    const double* ti_lo = tmp_lo.data() + i * n;
+    for (std::size_t j = 0; j <= i; ++j) {
+      const double* wj = w.data() + j * n;
+      DoubleDouble acc{};
+      for (std::size_t k = 0; k < n; ++k) {
+        if (wj[k] != 0.0) {
+          dd_fma(acc, ti_hi[k], wj[k]);
+          dd_fma(acc, ti_lo[k], wj[k]);
+        }
+      }
+      const double v = acc.hi + acc.lo;
+      if (!std::isfinite(v)) return std::numeric_limits<double>::infinity();
+      const double target = (i == j) ? 1.0 : 0.0;
+      exact_max_err = std::max(exact_max_err, std::abs(v - target));
+    }
+  }
+  return exact_max_err;
 }
 
 bool compute_inverse_cholesky_whitener(const std::vector<double>& sym, std::size_t n,
@@ -180,10 +247,11 @@ bool compute_inverse_cholesky_whitener(const std::vector<double>& sym, std::size
   std::vector<double> lower(n * n, 0.0);
   for (std::size_t i = 0; i < n; ++i) {
     for (std::size_t j = 0; j <= i; ++j) {
-      double sum = sym[i * n + j];
+      DoubleDouble acc{sym[i * n + j], 0.0};
       for (std::size_t k = 0; k < j; ++k) {
-        sum -= lower[i * n + k] * lower[j * n + k];
+        dd_fma(acc, -lower[i * n + k], lower[j * n + k]);
       }
+      const double sum = acc.hi + acc.lo;
       if (i == j) {
         if (!std::isfinite(sum) || sum <= 0.0) return false;
         lower[i * n + i] = std::sqrt(sum);
@@ -201,11 +269,11 @@ bool compute_inverse_cholesky_whitener(const std::vector<double>& sym, std::size
     if (!std::isfinite(diag) || diag <= 0.0) return false;
     w_out[j * n + j] = 1.0 / diag;
     for (std::size_t i = j + 1; i < n; ++i) {
-      double sum = 0.0;
+      DoubleDouble acc{};
       for (std::size_t k = j; k < i; ++k) {
-        sum -= lower[i * n + k] * w_out[k * n + j];
+        dd_fma(acc, -lower[i * n + k], w_out[k * n + j]);
       }
-      const double v = sum / lower[i * n + i];
+      const double v = (acc.hi + acc.lo) / lower[i * n + i];
       if (!std::isfinite(v)) return false;
       w_out[i * n + j] = v;
     }
@@ -217,7 +285,7 @@ bool compute_inverse_cholesky_whitener(const std::vector<double>& sym, std::size
 
 DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     const std::vector<double>& metric, std::size_t dimension, double relative_threshold,
-    double retry_relative_threshold, double residual_tolerance) {
+    double retry_relative_threshold, double residual_tolerance, bool retain_eigenpairs) {
   std::size_t metric_elements = 0;
   if (dimension == 0 || !checked_multiply(dimension, dimension, metric_elements) ||
       metric.size() != metric_elements) {
@@ -268,7 +336,8 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     const tensor::CpuLinalgPlan plan{};
     tensor::cpu_gemm('N', 'T', dimension, dimension, dimension, scaled_vectors.data(),
                      eigen.vectors.data(), w_sym.data(), 1.0, 0.0, plan);
-    const double sym_residual = compute_whitening_residual(w_sym, symmetric, dimension);
+    const double sym_residual =
+        compute_whitening_residual(w_sym, symmetric, dimension, residual_tolerance);
     if (sym_residual <= residual_tolerance) {
       DensityFittingMetricFactor result;
       result.dimension = dimension;
@@ -279,6 +348,10 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
       result.inverse_square_root = std::move(w_sym);
       result.used_inverse_cholesky = false;
       result.whitening_residual = sym_residual;
+      if (retain_eigenpairs) {
+        result.eigenvalues = eigen.values;
+        result.eigenvectors = eigen.vectors;
+      }
       return result;
     }
   }
@@ -288,9 +361,7 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
   // remain strictly SPD with lambda_min/lambda_max ~ 1e-11..1e-10 where symmetric J^{-1/2}
   // fails the 1e-10 cutoff or loses FP64 accuracy (~1e-6). Inverse Cholesky preserves
   // W J W^T = I to ~1e-9 while keeping all downstream DF-MP2/F12 energies and gradients exact.
-  const double effective_retry_rel = relative_threshold > 0.0
-                                         ? std::min(relative_threshold, retry_relative_threshold)
-                                         : retry_relative_threshold;
+  const double effective_retry_rel = std::min(relative_threshold, retry_relative_threshold);
   const double retry_cutoff = std::max(1.0e-15, effective_retry_rel * largest);
   if (!(smallest > retry_cutoff)) {
     throw std::runtime_error(
@@ -301,7 +372,8 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     throw std::runtime_error(
         "RI Coulomb metric Cholesky factorization failed on ill-conditioned retry");
   }
-  const double chol_residual = compute_whitening_residual(w_chol, symmetric, dimension);
+  const double chol_residual =
+      compute_whitening_residual(w_chol, symmetric, dimension, residual_tolerance);
   if (!(chol_residual <= residual_tolerance)) {
     throw std::runtime_error(
         "RI Coulomb metric inverse-Cholesky retry exceeded whitening residual tolerance");
@@ -331,7 +403,7 @@ std::vector<double> density_fitting_full_rank_inverse_response(
   std::vector<double> sym_bar(elements, 0.0);
   for (std::size_t i = 0; i < n; ++i) {
     for (std::size_t j = 0; j < n; ++j) {
-      sym_bar[i * n + j] = 0.5 * (bar_j_inv[i * n + j] + bar_j_inv[j * n + i]);
+      sym_bar[i * n + j] = std::midpoint(bar_j_inv[i * n + j], bar_j_inv[j * n + i]);
     }
   }
   const tensor::CpuLinalgPlan plan{};

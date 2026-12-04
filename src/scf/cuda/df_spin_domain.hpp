@@ -4,34 +4,18 @@
 #include <stdexcept>
 
 #include "core/types.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "scf/fock_build.hpp"
 
 namespace generativeqc::scf::cuda_execution {
 
-/** Return true when `orbital` carries a complete, qualified small-core Br/I
+/** Return true when `orbital` carries a complete, canonical small-core Br/I
  * scalar MDF ECP (Br Z=35 ECP10MDF or I Z=53 ECP28MDF) in a real-spherical basis.
- * Incomplete ECP metadata (nonzero ecp_core with empty ecp_terms), non-Br/I ECP
- * cores, or Cartesian bases return false so admission remains fail-closed.
+ * Incomplete ECP metadata, non-canonical potentials, non-Br/I ECP cores, or
+ * Cartesian bases return false so admission remains fail-closed.
  */
 inline bool is_qualified_small_core_halide_ecp(const core::System& orbital) noexcept {
-  if (orbital.basis_representation != core::kSphericalBasis || orbital.ecp_terms.empty()) {
-    return false;
-  }
-  bool has_ecp_atom = false;
-  for (const auto& atom : orbital.atoms) {
-    if (atom.ecp_core == 0) continue;
-    const bool valid_br = (atom.atomic_number == 35 && atom.ecp_core == 10);
-    const bool valid_i = (atom.atomic_number == 53 && atom.ecp_core == 28);
-    if (!valid_br && !valid_i) return false;
-    has_ecp_atom = true;
-  }
-  if (!has_ecp_atom) return false;
-  for (const auto& term : orbital.ecp_terms) {
-    if (term.atom_index >= orbital.atoms.size() || orbital.atoms[term.atom_index].ecp_core == 0) {
-      return false;
-    }
-  }
-  return true;
+  return integrals::is_qualified_small_core_mdf_ecp_system(orbital);
 }
 
 /** Qualified CUDA DF spin-domain admission (#3203, #3529):

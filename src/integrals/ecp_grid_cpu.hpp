@@ -9,6 +9,7 @@
 
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 
@@ -36,8 +37,13 @@ struct SecondJet {
 
 /** Common normalized public-AO view for the raw and directional CPU consumers. */
 inline std::vector<AO> orbitals(const core::System& system) {
+  const unsigned max_orbital_angular = integrals::is_qualified_small_core_mdf_ecp_system(system)
+                                           ? std::min(4U, generated::ecp_max_orbital_angular)
+                                           : std::min(3U, generated::ecp_max_orbital_angular);
   std::vector<AO> result;
   for (const auto& shell : system.shells) {
+    if (shell.angular_momentum > max_orbital_angular)
+      throw std::invalid_argument("ECP AO expansion exceeds validated domain");
     if (shell.primitives.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
       throw std::overflow_error("ECP primitive count exceeds the generated index type");
     const auto& position = system.atoms[shell.atom_index].position;

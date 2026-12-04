@@ -105,6 +105,31 @@ void test_item1_br_i_ecp_spherical_g_and_uhf_admission() {
     }
   }
 
+  // Non-canonical synthetic Br/I ECP potential (matching core count but arbitrary parameters)
+  // must remain fail-closed for spherical g shells.
+  for (const auto [z, core] : std::vector<std::pair<int, int>>{{35, 10}, {53, 28}}) {
+    generativeqc::core::System synth;
+    synth.atoms = {{z, {0.0, 0.0, 0.0}, core}};
+    synth.shells = {{0, 4, {{1.1, 1.0}}}};
+    synth.ecp_terms = {{0U, -1, 2, 1.0, -2.0}};
+    synth.multiplicity = 1;
+    synth.basis_representation = generativeqc::core::kSphericalBasis;
+    bool threw_spin = false;
+    try {
+      require_cuda_df_spin_domain(synth, FockSpin::Unrestricted);
+    } catch (const std::invalid_argument&) {
+      threw_spin = true;
+    }
+    require(threw_spin, "synthetic non-canonical Br/I ECP spherical g must remain fail-closed");
+    bool threw_ecp = false;
+    try {
+      (void)generativeqc::integrals::ecp_integrals(synth, 16, 8, false);
+    } catch (const std::invalid_argument&) {
+      threw_ecp = true;
+    }
+    require(threw_ecp, "synthetic non-canonical Br/I ECP g must fail native ECP quadrature");
+  }
+
   // Unsupported ECPs (Na Z=11 ecp_core=10, large-core I Z=53 ecp_core=46) remain rejected for g.
   for (const auto [z, core] : std::vector<std::pair<int, int>>{{11, 10}, {53, 46}}) {
     generativeqc::core::System sys;
@@ -250,13 +275,42 @@ void test_item2_huckel_zero_primitive_pruning() {
   require(h_seg.density.size() == h_pad.density.size(), "Huckel density size mismatch");
   double max_diff = 0.0;
   for (std::size_t i = 0; i < h_seg.density.size(); ++i) {
-    max_diff = std::max(max_diff, std::abs(h_seg.density[i] - h_pad.density[i]));
+    require(std::isfinite(h_seg.density[i]) && std::isfinite(h_pad.density[i]),
+            "Huckel density contains non-finite value");
+    const double err = std::abs(h_seg.density[i] - h_pad.density[i]);
+    require(std::isfinite(err), "Huckel density diff is non-finite");
+    max_diff = std::max(max_diff, err);
   }
   require(max_diff <= 1.0e-13, "Zero-padded Huckel density mismatch: " + std::to_string(max_diff));
   const double ms_seg = std::chrono::duration<double, std::milli>(t1 - t0).count();
   const double ms_pad = std::chrono::duration<double, std::milli>(t2 - t1).count();
-  require(ms_pad < 2000.0,
-          "Zero-padded Huckel should stay fast (<2s), took " + std::to_string(ms_pad) + " ms");
+
+  // Deterministic pruning verification: a Cl2 system where atom 0 uses segmented shells
+  // and atom 1 uses 15-zero-padded shells must prune to identical atomic problems and
+  // perform exactly 1 unique atomic RHF solve (rather than 2).
+  const std::vector<generativeqc::core::Atom> cl2_atoms{{17, {0.0, 0.0, 0.0}, 0},
+                                                        {17, {0.0, 0.0, 3.8}, 0}};
+  std::vector<generativeqc::core::Shell> cl2_shells;
+  for (const auto& shell : seg_shells) {
+    if (shell.atom_index != 0) continue;
+    cl2_shells.push_back(shell);
+    auto padded = shell;
+    padded.atom_index = 1;
+    for (int k = 0; k < 15; ++k) {
+      padded.primitives.push_back({0.11 * std::pow(1.65, k), 0.0});
+    }
+    cl2_shells.push_back(std::move(padded));
+  }
+  const auto sys_cl2_mix =
+      make_normalized_system(cl2_atoms, cl2_shells, 0, 1, generativeqc::core::kSphericalBasis);
+  const auto one_cl2_mix = generativeqc::integrals::build_integrals(sys_cl2_mix, false, false);
+  generativeqc::scf::initial_guess::PreliminaryDiagnostic diag_mix{};
+  const auto h_mix =
+      generativeqc::scf::initial_guess::huckel_density(sys_cl2_mix, one_cl2_mix, policy, diag_mix);
+  require(h_mix.atomic_solves == 1,
+          "Zero-padded Cl atom must prune identically to segmented Cl atom (expected 1 atomic "
+          "solve, got " +
+              std::to_string(h_mix.atomic_solves) + ")");
 
   // Preserve NaN coefficients so downstream validation still rejects malformed shells.
   auto bad_nan = sys_seg;
@@ -341,12 +395,30 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
       const double d2 = (eval_s(2.0 * h) - eval_s(-2.0 * h)) / (4.0 * h);
       const double fd = (4.0 * d1 - d2) / 3.0;
       const double an = (i == j) ? bar_j_well[i * 3 + i] : 2.0 * bar_j_well[i * 3 + j];
-      max_j_fd = std::max(max_j_fd, std::abs(an - fd));
+      require(std::isfinite(fd) && std::isfinite(an), "full-rank J^{-1} response must be finite");
+      const double err = std::abs(an - fd);
+      require(std::isfinite(err), "full-rank J^{-1} response FD diff is non-finite");
+      max_j_fd = std::max(max_j_fd, err);
     }
   }
   std::cout << "[INFO] full-rank J^{-1} response FD max_err=" << max_j_fd << "\n";
   require(max_j_fd < 1.0e-9, "full-rank J^{-1} response FD error: " + std::to_string(max_j_fd));
   require(std::isfinite(bar_j[0]), "ill-conditioned J^{-1} response must be finite");
+
+  // Zero primary threshold uses min(0.0, retry_relative_threshold) = 0.0 with 1e-15 floor.
+  const std::vector<double> m_zero_thresh{1.0, 0.0, 0.0, std::ldexp(1.0, -46)};
+  const auto f_zero = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_zero_thresh, 2, 0.0, 1.0e-12, 2.0e-7);
+  require(f_zero.used_inverse_cholesky && f_zero.whitening_residual <= 2.0e-7,
+          "zero primary threshold retry must respect 1e-15 floor");
+
+  // Overflow-safe symmetrization in full-rank inverse response for extreme finite cotangents.
+  const auto f_scalar = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      std::vector<double>{4.0}, 1, 1.0e-10, 1.0e-12, 2.0e-7);
+  const auto bar_extreme = generativeqc::integrals::density_fitting_full_rank_inverse_response(
+      f_scalar, std::vector<double>{std::numeric_limits<double>::max()});
+  require(bar_extreme.size() == 1 && std::isfinite(bar_extreme[0]),
+          "extreme finite cotangent pullback must not overflow during symmetrization");
 
   // Truly rank-deficient metric must fail closed.
   const auto m_rank_def = build_sym(1.0e-14, 1.0e-4, 1.0);
@@ -529,7 +601,12 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
       const double f1 = -(rp1.delta_cv_energy - rm1.delta_cv_energy) / (2.0 * kH);
       const double f2 = -(rp2.delta_cv_energy - rm2.delta_cv_energy) / (4.0 * kH);
       const double fd = (4.0 * f1 - f2) / 3.0;
-      max_fd_err = std::max(max_fd_err, std::abs(res0.delta_cv_forces[coord] - fd));
+      const double an = res0.delta_cv_forces[coord];
+      require(std::isfinite(fd) && std::isfinite(an),
+              c.name + " ΔCV Richardson FD or analytic force is non-finite");
+      const double err = std::abs(an - fd);
+      require(std::isfinite(err), c.name + " ΔCV force diff is non-finite");
+      max_fd_err = std::max(max_fd_err, err);
     }
     require(max_fd_err <= 1.0e-8,
             c.name + " ΔCV two-step Richardson FD error: " + std::to_string(max_fd_err));

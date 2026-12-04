@@ -24,9 +24,113 @@ from .elements import checked_integer
 
 _SMALL_CORE_HALIDE_ECP_ELECTRONS = {35: 10, 53: 28}
 
+# Canonical Stuttgart-Cologne small-core scalar MDF ECP parameters
+# (Peterson et al., J. Chem. Phys. 119, 11113 (2003)), matching
+# src/integrals/ecp_f12_catalog.cpp and BSE/PySCF cc-pVnZ-PP records (#3529).
+_CANONICAL_SMALL_CORE_MDF_TERMS: dict[
+    int, tuple[tuple[int, int, float, float], ...]
+] = {
+    # Br (Z=35) ECP10MDF
+    35: (
+        (0, 2, 70.024257, 49.962834),
+        (0, 2, 31.178412, 370.014205),
+        (0, 2, 7.156593, 10.241439),
+        (1, 2, 46.773471, 99.112244),
+        (1, 2, 46.184120, 198.253046),
+        (1, 2, 21.713858, 28.261740),
+        (1, 2, 20.941792, 56.623366),
+        (2, 2, 50.698839, -18.605853),
+        (2, 2, 50.644764, -27.923280),
+        (2, 2, 15.447509, -0.379693),
+        (2, 2, 15.500259, -0.780583),
+        (2, 2, 2.800391, 0.035968),
+        (2, 2, 1.077480, 0.094397),
+        (3, 2, 14.465606, -1.091269),
+        (3, 2, 21.234065, -2.887691),
+    ),
+    # I (Z=53) ECP28MDF
+    53: (
+        (0, 2, 40.033376, 49.989649),
+        (0, 2, 17.300576, 281.006556),
+        (0, 2, 8.851720, 61.416739),
+        (1, 2, 15.720141, 67.416239),
+        (1, 2, 15.208222, 134.807696),
+        (1, 2, 8.294186, 14.566548),
+        (1, 2, 7.753949, 28.968422),
+        (2, 2, 13.817751, 35.538756),
+        (2, 2, 13.587805, 53.339759),
+        (2, 2, 6.947630, 9.716466),
+        (2, 2, 6.960099, 14.977500),
+        (3, 2, 18.522950, -20.176618),
+        (3, 2, 18.251035, -26.088077),
+        (3, 2, 7.557901, -0.220434),
+        (3, 2, 7.597404, -0.221646),
+    ),
+}
+
+_ALLOWED_ECP_FIELDS = {
+    "ecp_type",
+    "angular_momentum",
+    "r_exponents",
+    "gaussian_exponents",
+    "coefficients",
+}
+
+
+def _matches_canonical_small_core_mdf(atomic_number: int, ecp_data: str | None) -> bool:
+    """Verify exact canonical ECP10MDF (Br) / ECP28MDF (I) scientific identity."""
+    expected = _CANONICAL_SMALL_CORE_MDF_TERMS.get(atomic_number)
+    if expected is None or not ecp_data:
+        return False
+    try:
+        potentials = json.loads(ecp_data)
+        validate_ecp_data(potentials)
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    channels = [p["angular_momentum"][0] for p in potentials]
+    if len(set(channels)) != len(channels):
+        return False
+    local = max(channels)
+    if local != 4:
+        return False
+    matched = [False] * len(expected)
+    for potential in potentials:
+        if set(potential) - _ALLOWED_ECP_FIELDS or len(potential["coefficients"]) != 1:
+            return False
+        channel = potential["angular_momentum"][0]
+        for power, exponent_raw, coefficient_raw in zip(
+            potential["r_exponents"],
+            potential["gaussian_exponents"],
+            potential["coefficients"][0],
+            strict=True,
+        ):
+            exponent = float(exponent_raw)
+            coefficient = float(coefficient_raw)
+            if channel == local:
+                if coefficient != 0.0:
+                    return False
+                continue
+            found = False
+            for idx, (exp_ch, exp_pow, exp_alpha, exp_coeff) in enumerate(expected):
+                if matched[idx]:
+                    continue
+                if (
+                    channel == exp_ch
+                    and power == exp_pow
+                    and abs(exponent - exp_alpha) <= 1.0e-12 * max(1.0, abs(exp_alpha))
+                    and abs(coefficient - exp_coeff)
+                    <= 1.0e-12 * max(1.0, abs(exp_coeff))
+                ):
+                    matched[idx] = True
+                    found = True
+                    break
+            if not found:
+                return False
+    return all(matched)
+
 
 def _small_core_halide_ecp_spherical_g(basis: typing.Any, atoms: typing.Any) -> bool:
-    """Return True when every ECP atom is small-core Br/I in a spherical basis (#3529)."""
+    """Return True when every ECP atom matches canonical Br ECP10MDF / I ECP28MDF in a spherical basis (#3529)."""
     if not isinstance(basis, BasisSet) or basis.representation != "spherical":
         return False
     has_ecp = False
@@ -36,6 +140,8 @@ def _small_core_halide_ecp_spherical_g(basis: typing.Any, atoms: typing.Any) -> 
         if not core:
             continue
         if _SMALL_CORE_HALIDE_ECP_ELECTRONS.get(atom.atomic_number) != core:
+            return False
+        if not _matches_canonical_small_core_mdf(atom.atomic_number, element.ecp_data):
             return False
         has_ecp = True
     return has_ecp
@@ -204,6 +310,7 @@ def ecp_integrals(
     SCF/force quadrature or promote any electronic/second-order capability.
     """
     from . import _native
+    from .basis_capabilities import resolved_basis_metadata
     from .calculator import Atom, Calculator
     from .profiles import canonical_hash
 
@@ -225,6 +332,14 @@ def ecp_integrals(
     if type(derivatives) is not bool:
         raise TypeError("derivatives must be boolean")
     resolve_ecp(basis, atoms)
+    qualified_halide_g = _small_core_halide_ecp_spherical_g(basis, atoms)
+    shells = basis.shells_for(
+        atoms,
+        backend=device,
+        operator="nuclear_attraction",
+        derivative_order=1 if derivatives else 0,
+        consumer="full_df" if device == "cuda" and qualified_halide_g else None,
+    )
     calculator = Calculator(basis=basis, device=device)
     context = ctypes.c_void_p()
     _native.check(
@@ -240,7 +355,7 @@ def ecp_integrals(
             (s.angular_momentum + 1) * (s.angular_momentum + 2) // 2
             if basis.representation == "cartesian"
             else 2 * s.angular_momentum + 1
-            for s in basis.shells_for(atoms, backend=device)
+            for s in shells
         )
         ncoord = 3 * len(atoms) if derivatives else 0
         output = np.empty((2, 1 + ncoord, n, n), dtype=np.float64)
@@ -270,9 +385,15 @@ def ecp_integrals(
             device,
             canonical_hash(
                 {
-                    "basis": calculator.basis_metadata(
-                        atoms, charge=charge, multiplicity=multiplicity
-                    )["orbital"]["mathematical_identity"],
+                    "basis": resolved_basis_metadata(
+                        basis,
+                        shells,
+                        atoms,
+                        representation=basis.representation,
+                        charge=charge,
+                        multiplicity=multiplicity,
+                        role="orbital",
+                    )["mathematical_identity"],
                     "geometry": [(a.atomic_number, a.position) for a in atoms],
                 }
             ),

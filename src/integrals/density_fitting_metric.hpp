@@ -6,7 +6,14 @@
 #include "tensor/symmetric_matrix_function.hpp"
 
 namespace generativeqc::integrals {
-/** Conditioning diagnostics and whitening factor W of (P|Q) (W J W^T = I). */
+/** Conditioning diagnostics and whitening factor W of (P|Q).
+ *
+ * For full-rank whitening (`effective_rank == dimension`, as returned by
+ * `factor_density_fitting_metric_ri_whitener`), `W J W^T = I`.
+ * For truncated whitening (`effective_rank < dimension`, as allowed by
+ * `factor_density_fitting_metric`), `W J W^T` is the identity only on the
+ * retained eigenspace (an orthogonal projector in the original auxiliary space).
+ */
 struct DensityFittingMetricFactor {
   std::size_t dimension{};
   std::size_t effective_rank{};
@@ -25,6 +32,11 @@ struct DensityFittingMetricFactor {
   bool used_inverse_cholesky{false};
   /** Max-abs residual ||W J W^T - I||_max when verified on full-rank RI metrics. */
   double whitening_residual{0.0};
+  /** Optional symmetric eigenpairs retained only when `retain_eigenpairs` is
+   * requested and symmetric whitening (`!used_inverse_cholesky`) succeeded, so
+   * derivative pullbacks reuse the exact same eigensystem without a second solve. */
+  std::vector<double> eigenvalues;
+  std::vector<double> eigenvectors;
 };
 
 /** Factor a Coulomb metric using its fixed relative spectral cutoff.
@@ -46,7 +58,8 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
  */
 DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     const std::vector<double>& metric, std::size_t dimension, double relative_threshold = 1.0e-10,
-    double retry_relative_threshold = 1.0e-12, double residual_tolerance = 2.0e-7);
+    double retry_relative_threshold = 1.0e-12, double residual_tolerance = 2.0e-7,
+    bool retain_eigenpairs = false);
 
 /** Exact full-rank metric derivative pullback for J^{-1} = W^T W:
  * given cotangent `bar_j_inv` w.r.t. J^{-1}, returns `bar_j = -J^{-1} sym(bar_j_inv) J^{-1}`.

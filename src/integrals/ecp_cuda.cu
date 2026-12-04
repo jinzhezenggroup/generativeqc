@@ -7,6 +7,7 @@
 #include "api/error.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp_cuda.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_cuda.cuh"
@@ -193,9 +194,14 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
          const double* beta_density = nullptr, std::span<double> gradient = {}) {
   const auto n = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, n, derivatives);
+  const unsigned max_orbital_angular = is_qualified_small_core_mdf_ecp_system(system)
+                                           ? std::min(4U, generated::ecp_max_orbital_angular)
+                                           : std::min(3U, generated::ecp_max_orbital_angular);
   std::vector<AO> aos;
   std::vector<Primitive> primitives;
   for (const auto& shell : system.shells) {
+    if (shell.angular_momentum > max_orbital_angular)
+      throw std::invalid_argument("ECP AO expansion exceeds validated domain");
     const auto& atom = system.atoms[shell.atom_index];
     const auto offset = primitives.size();
     if (shell.primitives.size() > index_limit || offset > index_limit - shell.primitives.size())
@@ -332,8 +338,13 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
   using runtime::size_mul;
   const auto aos = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, aos, derivatives);
+  const unsigned max_orbital_angular = is_qualified_small_core_mdf_ecp_system(system)
+                                           ? std::min(4U, generated::ecp_max_orbital_angular)
+                                           : std::min(3U, generated::ecp_max_orbital_angular);
   std::size_t primitives{};
   for (const auto& shell : system.shells) {
+    if (shell.angular_momentum > max_orbital_angular)
+      throw std::invalid_argument("ECP AO expansion exceeds validated domain");
     primitives = size_add(primitives, shell.primitives.size());
     if (primitives > index_limit)
       throw std::overflow_error("ECP primitive offsets exceed the generated index type");

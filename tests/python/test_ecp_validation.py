@@ -149,8 +149,40 @@ def test_mixed_all_electron_atom_obeys_the_same_orbital_boundary() -> None:
                 resolve_ecp(basis, atoms)
 
 
+def _canonical_small_core_mdf_ecp_data(atomic_number: int) -> str:
+    """Return canonical Stuttgart-Cologne ECP10MDF (Br) / ECP28MDF (I) JSON."""
+    from generativeqc.ecp import _CANONICAL_SMALL_CORE_MDF_TERMS
+
+    by_channel: dict[int, list[tuple[int, float, float]]] = {}
+    for channel, power, exponent, coeff in _CANONICAL_SMALL_CORE_MDF_TERMS[
+        atomic_number
+    ]:
+        by_channel.setdefault(channel, []).append((power, exponent, coeff))
+    records = [
+        {
+            "ecp_type": "scalar_ecp",
+            "angular_momentum": [4],
+            "r_exponents": [2],
+            "gaussian_exponents": ["1.0"],
+            "coefficients": [["0.0"]],
+        }
+    ]
+    for channel in sorted(by_channel):
+        entries = by_channel[channel]
+        records.append(
+            {
+                "ecp_type": "scalar_ecp",
+                "angular_momentum": [channel],
+                "r_exponents": [p for p, _, _ in entries],
+                "gaussian_exponents": [str(e) for _, e, _ in entries],
+                "coefficients": [[str(c) for _, _, c in entries]],
+            }
+        )
+    return json.dumps(records)
+
+
 def test_small_core_br_i_ecp_admits_spherical_g_and_rejects_cartesian() -> None:
-    """Small-core Br (ECP10MDF) and I (ECP28MDF) admit spherical g shells (#3529)."""
+    """Canonical Br (ECP10MDF) and I (ECP28MDF) admit spherical g; synthetic potentials stay capped at f (#3529)."""
     for z_heavy, ncore in ((35, 10), (53, 28)):
         heavy = ElementBasis(
             z_heavy,
@@ -159,25 +191,49 @@ def test_small_core_br_i_ecp_admits_spherical_g_and_rejects_cartesian() -> None:
                 BasisShell(4, ("1.4",), (("1",),)),
             ),
             ecp_core_electrons=ncore,
-            ecp_data=json.dumps(
-                [potential(angular_momentum=[4]), potential(angular_momentum=[3])]
-            ),
+            ecp_data=_canonical_small_core_mdf_ecp_data(z_heavy),
         )
         hydrogen = ElementBasis(1, (BasisShell(0, ("0.7",), (("1",),)),))
         atoms = (Atom(z_heavy, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 2.7)))
         spherical = BasisSet(
             f"small-core-Z{z_heavy}-spherical-g",
             (heavy, hydrogen),
-            BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+            BasisProvenance("canonical MDF test", "1", "CC0", "0" * 64),
             "spherical",
         )
         cores, terms = resolve_ecp(spherical, atoms)
         assert cores == (ncore, 0)
-        assert len(terms) == 2
+        assert len(terms) == 16
+
+        # CUDA ECP sizing contract agrees with resolve_ecp for canonical spherical g.
+        cuda_shells = spherical.shells_for(
+            atoms,
+            backend="cuda",
+            operator="nuclear_attraction",
+            derivative_order=1,
+            consumer="full_df",
+        )
+        assert any(s.angular_momentum == 4 for s in cuda_shells)
 
         cartesian = replace(spherical, representation="cartesian")
         with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
             resolve_ecp(cartesian, atoms)
+
+        # Synthetic Br/I potential with matching core count but non-canonical parameters stays capped at f.
+        synthetic_heavy = replace(
+            heavy,
+            ecp_data=json.dumps(
+                [potential(angular_momentum=[4]), potential(angular_momentum=[3])]
+            ),
+        )
+        synthetic_spherical = BasisSet(
+            f"synthetic-Z{z_heavy}-spherical-g",
+            (synthetic_heavy, hydrogen),
+            BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+            "spherical",
+        )
+        with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
+            resolve_ecp(synthetic_spherical, atoms)
 
 
 def test_resolve_ecp_raises_not_implemented_for_missing_element_in_mixed_basis() -> (

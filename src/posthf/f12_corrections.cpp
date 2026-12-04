@@ -187,7 +187,7 @@ struct MetricSpectralInfo {
 };
 
 MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std::size_t naux,
-                                         double rel_threshold, const tensor::CpuLinalgPlan& plan) {
+                                         double rel_threshold, bool retain_eigenpairs) {
   if (naux == 0) {
     throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
   }
@@ -195,26 +195,21 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
   // verifies ||W J W^T - I||_max <= 2e-7, and retries full-rank ill-conditioned SPD
   // metrics (e.g., Al aug-cc-pwCVTZ-RIFIT, cond(J) ~ 3e10) via inverse Cholesky W = L^{-1}
   // at cutoff = 1e-12 while remaining fail-closed on truly rank-deficient metrics.
-  const auto factor = integrals::factor_density_fitting_metric_ri_whitener(
+  // When forces are requested and symmetric whitening succeeds, reuse the exact same
+  // eigenpairs returned by the whitener (no duplicate eigensolve; none stored for Cholesky).
+  auto factor = integrals::factor_density_fitting_metric_ri_whitener(
       metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
-      /*residual_tolerance=*/2.0e-7);
+      /*residual_tolerance=*/2.0e-7, retain_eigenpairs);
 
   MetricSpectralInfo info;
   info.naux = naux;
-  info.inv_sqrt = factor.inverse_square_root;
+  info.inv_sqrt = std::move(factor.inverse_square_root);
   info.kept.assign(naux, true);
   info.used_inverse_cholesky = factor.used_inverse_cholesky;
   info.whitening_residual = factor.whitening_residual;
-  if (!info.used_inverse_cholesky) {
-    std::vector<double> sym(naux * naux, 0.0);
-    for (std::size_t i = 0; i < naux; ++i) {
-      for (std::size_t j = 0; j < naux; ++j) {
-        sym[i * naux + j] = 0.5 * (metric[i * naux + j] + metric[j * naux + i]);
-      }
-    }
-    auto eig = tensor::cpu_symmetric_eigen(std::move(sym), naux, plan);
-    info.values = std::move(eig.values);
-    info.vectors = std::move(eig.vectors);
+  if (!info.used_inverse_cholesky && retain_eigenpairs) {
+    info.values = std::move(factor.eigenvalues);
+    info.vectors = std::move(factor.eigenvectors);
   }
   return info;
 }
@@ -377,7 +372,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   ref.nbf = nbf;
   ref.n_occ = n_occ;
   ref.naux = naux;
-  ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold, plan);
+  ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
+                                     options.compute_forces);
 
   // Build S^{-1/2} for commutator check and canonical orthogonalizer X for SCF.
   const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
