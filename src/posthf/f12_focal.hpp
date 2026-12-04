@@ -63,6 +63,8 @@ struct F12FocalRequest {
   std::optional<F12AdditiveSlot> delta_sr_slot;
   /** Request analytic Cartesian nuclear forces alongside energies. */
   bool compute_forces{false};
+  /** Force open-shell UHF across all slots (auto-enabled when primary multiplicity != 1). */
+  bool unrestricted{false};
   /** Shared numerical/linalg options. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-6};
@@ -89,9 +91,11 @@ struct F12FocalComponentRecord {
 struct F12FocalSlotContinuityState {
   std::string slot_name;
   std::size_t n_occ{0};
+  std::size_t n_occ_beta{0};
   std::size_t n_cabs{0};
   std::size_t n_obs_ao{0};
   std::vector<double> mo_coefficients_obs;
+  std::vector<double> mo_coefficients_obs_beta;
 };
 
 /** Zero-iteration reference and correlated diagnostics aggregated by the focal driver (#3528). */
@@ -167,7 +171,7 @@ struct CrossBasisProjectionResult {
   double projection_residual{0.0};
 };
 
-/** Complete result of a native componentwise F12 focal-point transaction (#3206). */
+/** Complete result of a native componentwise F12 focal-point transaction (#3206, #3530). */
 struct F12FocalResult {
   double total_energy{0.0};
   std::vector<double> total_forces;
@@ -177,13 +181,16 @@ struct F12FocalResult {
   double triples_energy{0.0};
   double delta_cv_energy{0.0};
   double delta_sr_energy{0.0};
+  bool is_unrestricted{false};
   std::vector<F12FocalComponentRecord> components;
   std::size_t contraction_work{0};
   /** Reference primary-slot state for same-root displacement validation (#3206). */
   std::size_t primary_n_occ{0};
+  std::size_t primary_n_occ_beta{0};
   std::size_t primary_n_cabs{0};
   std::size_t primary_n_obs_ao{0};
   std::vector<double> primary_mo_coefficients_obs;
+  std::vector<double> primary_mo_coefficients_obs_beta;
   /** Continuity state for every F12 slot contributing to this focal result (#3206). */
   std::vector<F12FocalSlotContinuityState> slot_continuity_states;
   /** Zero-iteration reference/CCSD diagnostics and size-intensive sanity gate report (#3528). */

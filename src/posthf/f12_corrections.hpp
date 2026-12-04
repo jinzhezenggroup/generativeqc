@@ -28,6 +28,8 @@ struct F12CorrectionOptions {
   std::size_t scf_max_iterations{128};
   /** Whether to compute exact analytic Cartesian nuclear forces (-dE/dR). */
   bool compute_forces{true};
+  /** Use open-shell DF-UHF / DF-UMP2 (auto-enabled when obs_system.multiplicity != 1). */
+  bool unrestricted{false};
   /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[nbf, nbf]` (trace = `n_occ`)
    * for cross-basis occupied-subspace continuation (#3528). */
   std::vector<double> initial_density{};
@@ -71,7 +73,10 @@ struct DeltaCvResult {
   double mp2_valence_energy{0.0};
   double mp2_cv_energy{0.0};
   double delta_cv_energy{0.0};
+  bool is_unrestricted{false};
   std::size_t n_occ{0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
   std::size_t n_frozen_valence{0};
   std::size_t n_frozen_cv{0};
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔCV [3 * n_atoms]. */
@@ -94,6 +99,7 @@ struct DeltaSrResult {
   double mp2_x2c_energy{0.0};
   double delta_sr_mp2_corr_energy{0.0};
   double delta_sr_total_energy{0.0};
+  bool is_unrestricted{false};
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at DF-HF [3 * n_atoms]. */
   std::vector<double> delta_sr_hf_forces;
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at total DF-MP2 [3 * n_atoms]. */
