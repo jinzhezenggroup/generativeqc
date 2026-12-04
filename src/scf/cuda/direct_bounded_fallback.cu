@@ -28,9 +28,49 @@
 #include "scf/cuda/direct_task_encoding.cuh"
 #include "scf/cuda/packed_basis.hpp"
 
+// Allow NVCC separable-compilation builds to partition the force, range-force,
+// per-operator angular-force, and Fock bounded-fallback kernel families into
+// separate TUs while preserving single-TU compilation for Apple/CuMetal and
+// non-device-linked builds.
+#if !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE) &&                      \
+    !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE) &&                \
+    !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES) && \
+    !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL) &&         \
+    !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG) &&         \
+    !defined(GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK)
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE 1
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE 1
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES 1
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL 1
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG 1
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK 1
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK
+#define GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK 0
+#endif
+
 namespace generativeqc::scf::cuda_execution {
 
 namespace {
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE ||                      \
+    GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES || \
+    GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL ||         \
+    GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG
 /** Qualification needs a resident cache and the retained derivative algebra.
  * Optional reachable/convolution schedules keep their existing force owner. */
 __host__ __device__ bool materialized_pair_derivative_available(const DeviceBatch& batch) {
@@ -48,9 +88,11 @@ __host__ __device__ bool cooperative_pair_derivative_available(const DeviceBatch
          (batch.direct_coulomb_reachable & 2U) == 0U &&
          (batch.direct_hermite_convolution & 2U) == 0U;
 }
+#endif
 
-__device__ bool materialized_pair_derivative_task(const DeviceBatch& batch,
-                                                  const ActiveShellQuartetTile& task) {
+__device__
+    [[maybe_unused]] bool materialized_pair_derivative_task(const DeviceBatch& batch,
+                                                            const ActiveShellQuartetTile& task) {
   return batch.shell_angular[batch.shell_pair_first[task.first_pair]] == 2U &&
          batch.shell_angular[batch.shell_pair_second[task.first_pair]] == 2U &&
          batch.shell_angular[batch.shell_pair_first[task.second_pair]] == 2U &&
@@ -130,6 +172,21 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
   const auto radial_operator = FixedRadialOperator < 0
                                    ? runtime_radial_operator
                                    : static_cast<DirectRangeOperator>(FixedRadialOperator);
+  // Prune unreachable radial operators at compile time when FixedRadialOperator
+  // is known, preventing fixed-operator force kernels from instantiating
+  // unrelated Full/LR/SR/RSH/AOT contraction trees.
+  constexpr bool allow_full =
+      FixedRadialOperator < 0 || FixedRadialOperator == static_cast<int>(DirectRangeOperator::Full);
+  constexpr bool allow_full_sources =
+      FixedRadialOperator < 0 ||
+      FixedRadialOperator == static_cast<int>(DirectRangeOperator::FullSources);
+  constexpr bool allow_long =
+      FixedRadialOperator < 0 || FixedRadialOperator == static_cast<int>(DirectRangeOperator::Long);
+  constexpr bool allow_short = FixedRadialOperator < 0 ||
+                               FixedRadialOperator == static_cast<int>(DirectRangeOperator::Short);
+  constexpr bool allow_rsh_sources =
+      FixedRadialOperator < 0 ||
+      FixedRadialOperator == static_cast<int>(DirectRangeOperator::RshSources);
   __shared__ ActiveShellQuartetTile queue[detail::kBoundedDirectQueueCapacity];
   __shared__ std::uint32_t queue_count;
   __shared__ unsigned long long block_quartet;
@@ -303,7 +360,7 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
           __syncthreads();
         }
       }
-      if constexpr (PairDerivatives) {
+      if constexpr (PairDerivatives && (allow_full_sources || allow_full)) {
         // A complete CTA shares recurrence publication for the admitted shell.
         // The warp fallback skips precisely these dddd tasks. Retire readers
         // before queue mutation, including empty and screened component domains.
@@ -313,16 +370,22 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
               materialized_pair_workspace);
           for (std::uint32_t slot = 0; slot < queue_count; ++slot) {
             if (materialized_pair_derivative_task(batch, queue[slot])) {
-              if (radial_operator == DirectRangeOperator::FullSources)
-                contract_materialized_direct_pair_force<Unrestricted,
-                                                        DirectForceOutputMode::Separate>(
-                    batch, queue[slot], screening_tolerance, schwarz_bounds, density, active,
-                    output, coulomb_coefficient, exchange_coefficient, workspace);
-              else
+              if constexpr (allow_full_sources) {
+                if (radial_operator == DirectRangeOperator::FullSources) {
+                  contract_materialized_direct_pair_force<Unrestricted,
+                                                          DirectForceOutputMode::Separate>(
+                      batch, queue[slot], screening_tolerance, schwarz_bounds, density, active,
+                      output, coulomb_coefficient, exchange_coefficient, workspace);
+                  __syncthreads();
+                  continue;
+                }
+              }
+              if constexpr (allow_full) {
                 contract_materialized_direct_pair_force<Unrestricted,
                                                         DirectForceOutputMode::Combined>(
                     batch, queue[slot], screening_tolerance, schwarz_bounds, density, active,
                     output, coulomb_coefficient, exchange_coefficient, workspace);
+              }
             }
             __syncthreads();
           }
@@ -341,89 +404,123 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
                   : batch.shell_angular[first_shell] + batch.shell_angular[second_shell] +
                         batch.shell_angular[third_shell] + batch.shell_angular[fourth_shell];
           if constexpr (Force) {
-            if constexpr (FixedAngularOrder != -4) {
-              if ((radial_operator == DirectRangeOperator::FullSources ||
-                   radial_operator == DirectRangeOperator::Full) &&
-                  angular_order == 5U) {
+            if constexpr (FixedAngularOrder != -4 && (allow_full_sources || allow_full)) {
+              if constexpr (FixedAngularOrder < 0 || FixedAngularOrder == 5) {
+                if ((radial_operator == DirectRangeOperator::FullSources ||
+                     radial_operator == DirectRangeOperator::Full) &&
+                    angular_order == 5U) {
+                  const unsigned shell_class = direct_quartet_shell_class_device(
+                      batch.shell_angular[first_shell], batch.shell_angular[second_shell],
+                      batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
+                  if (weighted_order5_source_class(shell_class)) {
+                    if constexpr (allow_full_sources) {
+                      if (radial_operator == DirectRangeOperator::FullSources) {
+                        contract_two_electron_force_order5_sources<Unrestricted>(
+                            shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
+                            active, output, coulomb_coefficient, exchange_coefficient);
+                        continue;
+                      }
+                    }
+                    if constexpr (allow_full) {
+                      contract_two_electron_force_order5_sources<Unrestricted,
+                                                                 DirectForceOutputMode::Combined>(
+                          shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
+                          active, output, coulomb_coefficient, exchange_coefficient);
+                    }
+                  }
+                  // f-containing order-five classes still belong to the warp fallback.
+                  continue;
+                }
+              }
+              if constexpr (FixedAngularOrder < 0 || FixedAngularOrder == 4) {
+                if ((radial_operator == DirectRangeOperator::FullSources ||
+                     radial_operator == DirectRangeOperator::Full) &&
+                    angular_order == 4U) {
+                  const unsigned shell_class = direct_quartet_shell_class_device(
+                      batch.shell_angular[first_shell], batch.shell_angular[second_shell],
+                      batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
+                  if (weighted_order4_source_class(shell_class)) {
+                    if constexpr (allow_full_sources) {
+                      if (radial_operator == DirectRangeOperator::FullSources) {
+                        contract_two_electron_force_order4_sources<Unrestricted>(
+                            shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
+                            active, output, coulomb_coefficient, exchange_coefficient);
+                        continue;
+                      }
+                    }
+                    if constexpr (allow_full) {
+                      contract_two_electron_force_order4_sources<Unrestricted,
+                                                                 DirectForceOutputMode::Combined>(
+                          shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
+                          active, output, coulomb_coefficient, exchange_coefficient);
+                    }
+                  }
+                  // Uncovered order-four classes are consumed by the warp fallback.
+                  continue;
+                }
+              }
+            }
+            if constexpr (allow_long && (FixedAngularOrder < 0 || FixedAngularOrder == 4 ||
+                                         FixedAngularOrder == 5)) {
+              if (radial_operator == DirectRangeOperator::Long && batch.direct_force_lr_weighted &&
+                  (angular_order == 4U || angular_order == 5U)) {
                 const unsigned shell_class = direct_quartet_shell_class_device(
                     batch.shell_angular[first_shell], batch.shell_angular[second_shell],
                     batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
-                if (weighted_order5_source_class(shell_class)) {
-                  if (radial_operator == DirectRangeOperator::FullSources)
-                    contract_two_electron_force_order5_sources<Unrestricted>(
+                if constexpr (FixedAngularOrder < 0 || FixedAngularOrder == 4) {
+                  if (weighted_order4_source_class(shell_class)) {
+                    contract_two_electron_force_order4_sources<
+                        Unrestricted, DirectForceOutputMode::Separate, true>(
                         shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
-                        active, output, coulomb_coefficient, exchange_coefficient);
-                  else
-                    contract_two_electron_force_order5_sources<Unrestricted,
-                                                               DirectForceOutputMode::Combined>(
-                        shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
-                        active, output, coulomb_coefficient, exchange_coefficient);
+                        active, output, 0.0, exchange_coefficient, omega);
+                    continue;
+                  }
                 }
-                // f-containing order-five classes still belong to the warp fallback.
+                if constexpr (FixedAngularOrder < 0 || FixedAngularOrder == 5) {
+                  if (weighted_order5_source_class(shell_class)) {
+                    contract_two_electron_force_order5_sources<
+                        Unrestricted, DirectForceOutputMode::Separate, true>(
+                        shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
+                        active, output, 0.0, exchange_coefficient, omega);
+                  }
+                }
                 continue;
               }
-              if ((radial_operator == DirectRangeOperator::FullSources ||
-                   radial_operator == DirectRangeOperator::Full) &&
-                  angular_order == 4U) {
+            }
+            if constexpr (allow_long && (FixedAngularOrder < 0 || FixedAngularOrder <= 3)) {
+              if (radial_operator == DirectRangeOperator::Long && angular_order <= 3U) {
                 const unsigned shell_class = direct_quartet_shell_class_device(
                     batch.shell_angular[first_shell], batch.shell_angular[second_shell],
                     batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
-                if (weighted_order4_source_class(shell_class)) {
-                  if (radial_operator == DirectRangeOperator::FullSources)
-                    contract_two_electron_force_order4_sources<Unrestricted>(
-                        shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
-                        active, output, coulomb_coefficient, exchange_coefficient);
-                  else
-                    contract_two_electron_force_order4_sources<Unrestricted,
-                                                               DirectForceOutputMode::Combined>(
-                        shell_class, batch, task, screening_tolerance, schwarz_bounds, density,
-                        active, output, coulomb_coefficient, exchange_coefficient);
-                }
-                // Uncovered order-four classes are consumed by the warp fallback.
+                contract_two_electron_force_low_order_sources<Unrestricted, true>(
+                    shell_class, batch, task, screening_tolerance, schwarz_bounds, density, active,
+                    output, 0.0, exchange_coefficient, omega);
                 continue;
               }
             }
-            if (radial_operator == DirectRangeOperator::Long && batch.direct_force_lr_weighted &&
-                (angular_order == 4U || angular_order == 5U)) {
-              const unsigned shell_class = direct_quartet_shell_class_device(
-                  batch.shell_angular[first_shell], batch.shell_angular[second_shell],
-                  batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
-              if (weighted_order4_source_class(shell_class))
-                contract_two_electron_force_order4_sources<Unrestricted,
-                                                           DirectForceOutputMode::Separate, true>(
-                    shell_class, batch, task, screening_tolerance, schwarz_bounds, density, active,
-                    output, 0.0, exchange_coefficient, omega);
-              else if (weighted_order5_source_class(shell_class))
-                contract_two_electron_force_order5_sources<Unrestricted,
-                                                           DirectForceOutputMode::Separate, true>(
-                    shell_class, batch, task, screening_tolerance, schwarz_bounds, density, active,
-                    output, 0.0, exchange_coefficient, omega);
-              continue;
-            }
-            if (radial_operator == DirectRangeOperator::Long && angular_order <= 3U) {
-              const unsigned shell_class = direct_quartet_shell_class_device(
-                  batch.shell_angular[first_shell], batch.shell_angular[second_shell],
-                  batch.shell_angular[third_shell], batch.shell_angular[fourth_shell]);
-              contract_two_electron_force_low_order_sources<Unrestricted, true>(
-                  shell_class, batch, task, screening_tolerance, schwarz_bounds, density, active,
-                  output, 0.0, exchange_coefficient, omega);
-              continue;
-            }
-            if (radial_operator != DirectRangeOperator::Full &&
-                radial_operator != DirectRangeOperator::FullSources) {
-              continue;
-            }
-            if (angular_order <= 3U) {
-              if (radial_operator == DirectRangeOperator::FullSources)
-                contract_direct_force_precontracted_task<Unrestricted,
-                                                         DirectForceOutputMode::Separate>(
-                    batch, task, screening_tolerance, schwarz_bounds, density, active, output, 0U,
-                    coulomb_coefficient, exchange_coefficient);
-              else
-                contract_direct_force_precontracted_task<Unrestricted,
-                                                         DirectForceOutputMode::Combined>(
-                    batch, task, screening_tolerance, schwarz_bounds, density, active, output, 0U,
-                    coulomb_coefficient, exchange_coefficient);
+            if constexpr ((allow_full || allow_full_sources) &&
+                          (FixedAngularOrder < 0 || FixedAngularOrder <= 3)) {
+              if (radial_operator != DirectRangeOperator::Full &&
+                  radial_operator != DirectRangeOperator::FullSources) {
+                continue;
+              }
+              if (angular_order <= 3U) {
+                if constexpr (allow_full_sources) {
+                  if (radial_operator == DirectRangeOperator::FullSources) {
+                    contract_direct_force_precontracted_task<Unrestricted,
+                                                             DirectForceOutputMode::Separate>(
+                        batch, task, screening_tolerance, schwarz_bounds, density, active, output,
+                        0U, coulomb_coefficient, exchange_coefficient);
+                    continue;
+                  }
+                }
+                if constexpr (allow_full) {
+                  contract_direct_force_precontracted_task<Unrestricted,
+                                                           DirectForceOutputMode::Combined>(
+                      batch, task, screening_tolerance, schwarz_bounds, density, active, output, 0U,
+                      coulomb_coefficient, exchange_coefficient);
+                }
+              }
             }
           } else {
             // The scalar low-order Fock shortcuts are full-range identities.
@@ -521,6 +618,16 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
                       subtile, lane);
                 } else if constexpr (FixedAngularOrder >= 4 &&
                                      FixedRadialOperator ==
+                                         static_cast<int>(DirectRangeOperator::Full)) {
+                  // Match FullSources/Long fixed-order specialization so Full angular
+                  // force passes do not instantiate the 13-order multi-operator fallback.
+                  contract_two_electron_force_quartet_subtile_scaled<Unrestricted,
+                                                                     FixedAngularOrder, false>(
+                      batch, &queue_count, queue + slot, screening_tolerance, schwarz_bounds,
+                      density, active, output, 0U, coulomb_coefficient, exchange_coefficient,
+                      subtile, lane);
+                } else if constexpr (FixedAngularOrder >= 4 &&
+                                     FixedRadialOperator ==
                                          static_cast<int>(DirectRangeOperator::Long)) {
                   contract_two_electron_force_quartet_subtile_range_scaled<Unrestricted,
                                                                            FixedAngularOrder>(
@@ -529,46 +636,66 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
                       generativeqc::integrals::CoulombRange::Long, omega, subtile, lane);
                 } else {
                   if (radial_operator == DirectRangeOperator::Full) {
-                    contract_bounded_direct_force_subtile_scaled<Unrestricted>(
-                        batch, angular_order, &queue_count, queue + slot, screening_tolerance,
-                        schwarz_bounds, density, active, output, coulomb_coefficient,
-                        exchange_coefficient, subtile, lane);
+                    if constexpr (allow_full) {
+                      contract_bounded_direct_force_subtile_scaled<Unrestricted>(
+                          batch, angular_order, &queue_count, queue + slot, screening_tolerance,
+                          schwarz_bounds, density, active, output, coulomb_coefficient,
+                          exchange_coefficient, subtile, lane);
+                    }
                   } else if (radial_operator == DirectRangeOperator::FullSources) {
-                    contract_bounded_direct_force_subtile_scaled<Unrestricted, true>(
-                        batch, angular_order, &queue_count, queue + slot, screening_tolerance,
-                        schwarz_bounds, density, active, output, coulomb_coefficient,
-                        exchange_coefficient, subtile, lane);
+                    if constexpr (allow_full_sources) {
+                      contract_bounded_direct_force_subtile_scaled<Unrestricted, true>(
+                          batch, angular_order, &queue_count, queue + slot, screening_tolerance,
+                          schwarz_bounds, density, active, output, coulomb_coefficient,
+                          exchange_coefficient, subtile, lane);
+                    }
                   } else if (radial_operator == DirectRangeOperator::RshSources) {
-                    contract_bounded_direct_rsh_force_subtile<Unrestricted>(
-                        batch, angular_order, &queue_count, queue + slot, screening_tolerance,
-                        schwarz_bounds, density, active, output, coulomb_coefficient,
-                        exchange_coefficient, secondary_exchange_coefficient, omega, subtile, lane);
-                  } else if (contract_packaged_derivative_shell_aot<Unrestricted>(
-                                 shell_class, radial_operator, omega, batch, &queue_count,
-                                 queue + slot, screening_tolerance, schwarz_bounds, density, active,
-                                 output, exchange_coefficient, subtile, lane)) {
-                    // Exact shell-class package consumed this SR/LR subtile.
-                  } else if (omega == 0.3 && radial_operator == DirectRangeOperator::Long) {
-                    contract_bounded_direct_force_subtile_range_aot_scaled<
-                        Unrestricted, generativeqc::integrals::CoulombRange::Long, 300,
-                        MaximumAngularOrder>(batch, angular_order, &queue_count, queue + slot,
-                                             screening_tolerance, schwarz_bounds, density, active,
-                                             output, exchange_coefficient, subtile, lane);
-                  } else if (omega == 0.3 && radial_operator == DirectRangeOperator::Short) {
-                    contract_bounded_direct_force_subtile_range_aot_scaled<
-                        Unrestricted, generativeqc::integrals::CoulombRange::Short, 300,
-                        MaximumAngularOrder>(batch, angular_order, &queue_count, queue + slot,
-                                             screening_tolerance, schwarz_bounds, density, active,
-                                             output, exchange_coefficient, subtile, lane);
-                  } else {
-                    const auto range = radial_operator == DirectRangeOperator::Long
-                                           ? generativeqc::integrals::CoulombRange::Long
-                                           : generativeqc::integrals::CoulombRange::Short;
-                    contract_bounded_direct_force_subtile_range_scaled<Unrestricted,
-                                                                       MaximumAngularOrder>(
-                        batch, angular_order, &queue_count, queue + slot, screening_tolerance,
-                        schwarz_bounds, density, active, output, exchange_coefficient, range, omega,
-                        subtile, lane);
+                    if constexpr (allow_rsh_sources) {
+                      contract_bounded_direct_rsh_force_subtile<Unrestricted>(
+                          batch, angular_order, &queue_count, queue + slot, screening_tolerance,
+                          schwarz_bounds, density, active, output, coulomb_coefficient,
+                          exchange_coefficient, secondary_exchange_coefficient, omega, subtile,
+                          lane);
+                    }
+                  } else if constexpr (allow_long || allow_short) {
+                    if (contract_packaged_derivative_shell_aot<Unrestricted>(
+                            shell_class, radial_operator, omega, batch, &queue_count, queue + slot,
+                            screening_tolerance, schwarz_bounds, density, active, output,
+                            exchange_coefficient, subtile, lane)) {
+                      // Exact shell-class package consumed this SR/LR subtile.
+                    } else if (allow_long && omega == 0.3 &&
+                               radial_operator == DirectRangeOperator::Long) {
+                      if constexpr (allow_long) {
+                        contract_bounded_direct_force_subtile_range_aot_scaled<
+                            Unrestricted, generativeqc::integrals::CoulombRange::Long, 300,
+                            MaximumAngularOrder>(batch, angular_order, &queue_count, queue + slot,
+                                                 screening_tolerance, schwarz_bounds, density,
+                                                 active, output, exchange_coefficient, subtile,
+                                                 lane);
+                      }
+                    } else if (allow_short && omega == 0.3 &&
+                               radial_operator == DirectRangeOperator::Short) {
+                      if constexpr (allow_short) {
+                        contract_bounded_direct_force_subtile_range_aot_scaled<
+                            Unrestricted, generativeqc::integrals::CoulombRange::Short, 300,
+                            MaximumAngularOrder>(batch, angular_order, &queue_count, queue + slot,
+                                                 screening_tolerance, schwarz_bounds, density,
+                                                 active, output, exchange_coefficient, subtile,
+                                                 lane);
+                      }
+                    } else {
+                      const auto range = !allow_short ? generativeqc::integrals::CoulombRange::Long
+                                         : !allow_long
+                                             ? generativeqc::integrals::CoulombRange::Short
+                                             : (radial_operator == DirectRangeOperator::Long
+                                                    ? generativeqc::integrals::CoulombRange::Long
+                                                    : generativeqc::integrals::CoulombRange::Short);
+                      contract_bounded_direct_force_subtile_range_scaled<Unrestricted,
+                                                                         MaximumAngularOrder>(
+                          batch, angular_order, &queue_count, queue + slot, screening_tolerance,
+                          schwarz_bounds, density, active, output, exchange_coefficient, range,
+                          omega, subtile, lane);
+                    }
                   }
                 }
               } else if (radial_operator == DirectRangeOperator::Full) {
@@ -595,6 +722,9 @@ __global__ __launch_bounds__(kBoundedDirectThreads, 1) void bounded_direct_shell
   }
 }
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES || \
+    GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL ||         \
+    GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG
 /**
  * Diagnostic angular partition of the retained molecular force consumer.
  *
@@ -682,6 +812,57 @@ cudaError_t launch_angular_force_passes(
   return cudaSuccess;
 }
 
+cudaError_t launch_bounded_direct_angular_force_full_sources(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident);
+
+cudaError_t launch_bounded_direct_angular_force_full(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident);
+
+cudaError_t launch_bounded_direct_angular_force_long(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident);
+
+#define GENERATIVEQC_ANGULAR_FORCE(U, R)                                                           \
+  launch_angular_force_passes<U, R>(                                                               \
+      worker_blocks, kBoundedDirectThreads, stream, batch, screening_tolerance, shell_pair_bounds, \
+      shell_pair_density_bounds, pair_order, block_bounds, system_bounds, class_state, schwarz,    \
+      density, active, output, cursor, coulomb_coefficient, exchange_coefficient, omega, domain,   \
+      resident)
+
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES
+cudaError_t launch_bounded_direct_angular_force_full_sources(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident) {
+  return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::FullSources)
+                      : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::FullSources);
+}
+
 cudaError_t launch_bounded_direct_angular_force_kernel(
     bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
     double screening_tolerance, const double* shell_pair_bounds,
@@ -694,23 +875,79 @@ cudaError_t launch_bounded_direct_angular_force_kernel(
   if (range != DirectRangeOperator::FullSources && range != DirectRangeOperator::Full &&
       range != DirectRangeOperator::Long)
     return cudaErrorInvalidValue;
-#define GENERATIVEQC_ANGULAR_FORCE(U, R)                                                           \
+#if defined(GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES) && \
+    !GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL
+  if (range == DirectRangeOperator::Long)
+    return launch_bounded_direct_angular_force_long(
+        unrestricted, worker_blocks, stream, batch, screening_tolerance, shell_pair_bounds,
+        shell_pair_density_bounds, pair_order, block_bounds, system_bounds, class_state, schwarz,
+        density, active, output, cursor, omega, coulomb_coefficient, exchange_coefficient, domain,
+        resident);
+  if (range == DirectRangeOperator::Full)
+    return launch_bounded_direct_angular_force_full(
+        unrestricted, worker_blocks, stream, batch, screening_tolerance, shell_pair_bounds,
+        shell_pair_density_bounds, pair_order, block_bounds, system_bounds, class_state, schwarz,
+        density, active, output, cursor, omega, coulomb_coefficient, exchange_coefficient, domain,
+        resident);
+  return launch_bounded_direct_angular_force_full_sources(
+      unrestricted, worker_blocks, stream, batch, screening_tolerance, shell_pair_bounds,
+      shell_pair_density_bounds, pair_order, block_bounds, system_bounds, class_state, schwarz,
+      density, active, output, cursor, omega, coulomb_coefficient, exchange_coefficient, domain,
+      resident);
+#else
+#define GENERATIVEQC_ANGULAR_FORCE_DIRECT(U, R)                                                    \
   launch_angular_force_passes<U, R>(                                                               \
       worker_blocks, kBoundedDirectThreads, stream, batch, screening_tolerance, shell_pair_bounds, \
       shell_pair_density_bounds, pair_order, block_bounds, system_bounds, class_state, schwarz,    \
       density, active, output, cursor, coulomb_coefficient, exchange_coefficient, omega, domain,   \
       resident)
   if (range == DirectRangeOperator::Long)
-    return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::Long)
-                        : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::Long);
+    return unrestricted ? GENERATIVEQC_ANGULAR_FORCE_DIRECT(true, DirectRangeOperator::Long)
+                        : GENERATIVEQC_ANGULAR_FORCE_DIRECT(false, DirectRangeOperator::Long);
   if (range == DirectRangeOperator::Full)
-    return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::Full)
-                        : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::Full);
-  return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::FullSources)
-                      : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::FullSources);
-#undef GENERATIVEQC_ANGULAR_FORCE
+    return unrestricted ? GENERATIVEQC_ANGULAR_FORCE_DIRECT(true, DirectRangeOperator::Full)
+                        : GENERATIVEQC_ANGULAR_FORCE_DIRECT(false, DirectRangeOperator::Full);
+  return unrestricted ? GENERATIVEQC_ANGULAR_FORCE_DIRECT(true, DirectRangeOperator::FullSources)
+                      : GENERATIVEQC_ANGULAR_FORCE_DIRECT(false, DirectRangeOperator::FullSources);
+#undef GENERATIVEQC_ANGULAR_FORCE_DIRECT
+#endif
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL
+cudaError_t launch_bounded_direct_angular_force_full(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident) {
+  return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::Full)
+                      : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::Full);
+}
+#endif
+
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG
+cudaError_t launch_bounded_direct_angular_force_long(
+    bool unrestricted, unsigned worker_blocks, cudaStream_t stream, DeviceBatch batch,
+    double screening_tolerance, const double* shell_pair_bounds,
+    const ShellPairDensityBounds* shell_pair_density_bounds, const std::uint32_t* pair_order,
+    const double* block_bounds, const double* system_bounds, const std::uint32_t* class_state,
+    const double* schwarz, const double* density, const std::uint8_t* active, double* output,
+    unsigned long long* cursor, double omega, double coulomb_coefficient,
+    double exchange_coefficient, detail::BoundedDirectBlockDomain domain,
+    DirectForceResidentBraSchedule resident) {
+  return unrestricted ? GENERATIVEQC_ANGULAR_FORCE(true, DirectRangeOperator::Long)
+                      : GENERATIVEQC_ANGULAR_FORCE(false, DirectRangeOperator::Long);
+}
+#endif
+
+#undef GENERATIVEQC_ANGULAR_FORCE
+#endif
+
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE
 cudaError_t launch_bounded_direct_shell_quartet_kernel_scaled(
     bool unrestricted, DirectScreeningPurpose purpose, dim3 grid, dim3 block,
     std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch, double screening_tolerance,
@@ -901,7 +1138,9 @@ cudaError_t launch_bounded_direct_shell_quartet_kernel_scaled(
       return diagnostic.finish(select.template operator()<false, DirectScreeningPurpose::Force>());
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE
 void launch_bounded_direct_range_exchange_force_kernel(
     bool unrestricted, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, double screening_tolerance, const double* shell_pair_bounds,
@@ -961,7 +1200,9 @@ void launch_bounded_direct_range_exchange_force_kernel(
             block_domain);
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK
 void launch_bounded_direct_range_exchange_fock_kernel(
     bool unrestricted, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, double screening_tolerance, const double* shell_pair_bounds,
@@ -987,7 +1228,9 @@ void launch_bounded_direct_range_exchange_fock_kernel(
             nullptr, 0.0, -0.5, radial_operator, omega, 0.0, false, true);
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE
 void launch_bounded_direct_rsh_force_kernel(
     bool unrestricted, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, double screening_tolerance, const double* shell_pair_bounds,
@@ -998,7 +1241,8 @@ void launch_bounded_direct_rsh_force_kernel(
     unsigned long long* global_cursor, double omega, double coulomb_coefficient,
     double short_exchange_coefficient, double long_exchange_coefficient) {
   if (unrestricted) {
-    bounded_direct_shell_quartet_kernel<true, DirectScreeningPurpose::Force, true>
+    bounded_direct_shell_quartet_kernel<true, DirectScreeningPurpose::Force, true, -1,
+                                        static_cast<int>(DirectRangeOperator::RshSources)>
         <<<grid, block, shared_bytes, stream>>>(
             batch, screening_tolerance, shell_pair_bounds, shell_pair_density_bounds,
             shell_pair_order, shell_pair_block_bounds, system_density_bounds, nullptr, 0U,
@@ -1006,7 +1250,8 @@ void launch_bounded_direct_rsh_force_kernel(
             global_cursor, nullptr, coulomb_coefficient, short_exchange_coefficient,
             DirectRangeOperator::RshSources, omega, long_exchange_coefficient, false, false);
   } else {
-    bounded_direct_shell_quartet_kernel<false, DirectScreeningPurpose::Force, true>
+    bounded_direct_shell_quartet_kernel<false, DirectScreeningPurpose::Force, true, -1,
+                                        static_cast<int>(DirectRangeOperator::RshSources)>
         <<<grid, block, shared_bytes, stream>>>(
             batch, screening_tolerance, shell_pair_bounds, shell_pair_density_bounds,
             shell_pair_order, shell_pair_block_bounds, system_density_bounds, nullptr, 0U,
@@ -1015,7 +1260,9 @@ void launch_bounded_direct_rsh_force_kernel(
             DirectRangeOperator::RshSources, omega, long_exchange_coefficient, false, false);
   }
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE
 void launch_bounded_direct_shell_quartet_kernel(
     bool unrestricted, DirectScreeningPurpose purpose, dim3 grid, dim3 block,
     std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch, double screening_tolerance,
@@ -1032,7 +1279,9 @@ void launch_bounded_direct_shell_quartet_kernel(
       schwarz_bounds, density, active, output, global_cursor, profile, 1.0,
       unrestricted ? -1.0 : -0.5);
 }
+#endif
 
+#if GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK
 void launch_bounded_direct_fock_shell_quartet_kernel(
     bool unrestricted, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, double screening_tolerance, const double* shell_pair_bounds,
@@ -1087,5 +1336,6 @@ void launch_bounded_direct_fock_source_shell_quartet_kernel(
             coulomb_only, exchange_only);
   }
 }
+#endif
 
 }  // namespace generativeqc::scf::cuda_execution
