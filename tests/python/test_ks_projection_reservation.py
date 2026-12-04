@@ -176,6 +176,8 @@ struct NativeKsExecutionPlan {
   unsigned spin_channels=1;
   bool range_exchange=false, cosx_v1=false;
   const void* automatic_program{};
+  const void* user_point{};
+  const void* user_stationary{};
   bool density_fitted_range_exchange=false;
 };
 bool ks_is_wb97x_rks(const NativeKsExecutionPlan&) noexcept { return false; }
