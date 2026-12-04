@@ -190,20 +190,25 @@ integrals::DensityFittingMetricFactor build_metric_spectral(const std::vector<do
   // at cutoff = 1e-12 while remaining fail-closed on truly rank-deficient metrics.
   // When forces are requested and symmetric whitening succeeds, reuse the exact same
   // eigenpairs returned by the whitener (no duplicate eigensolve; none stored for Cholesky).
-  return integrals::factor_density_fitting_metric_ri_whitener(
-      metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
-      /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
+  if (rel_threshold <= 1.0e-10) {
+    return integrals::factor_density_fitting_metric_ri_whitener(
+        metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
+        /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
+  }
+  return integrals::factor_density_fitting_metric(metric, naux, rel_threshold);
 }
 
 // Accumulate exact nuclear derivative of `sum_{P, mu, nu} y_b[P, mu, nu] * dB[P, mu, nu]`
 // where B = W A^T, via the shared full-rank RI whitener pullback (symmetric Daleckii-Krein
-// for W = J^{-1/2} or exact inverse-Cholesky pullback for W = L^{-1}), streaming directly
-// through the weighted DF derivative owner.
+// for W = J^{-1/2} or exact inverse-Cholesky pullback for W = L^{-1}) or cutoff-aware
+// spectral metric response when explicit truncation (> 1e-10) or an unresolved cutoff applies,
+// streaming directly through the weighted DF derivative owner.
 void accumulate_df_b_derivative(const core::System& obs_system, const core::System& df_aux_system,
                                 const std::vector<double>& y_b, const std::vector<double>& raw_a,
+                                const std::vector<double>& metric,
                                 const integrals::DensityFittingMetricFactor& j_spec,
-                                std::size_t nbf, std::vector<double>& grad,
-                                const tensor::CpuLinalgPlan& plan) {
+                                double metric_relative_threshold, std::size_t nbf,
+                                std::vector<double>& grad, const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = j_spec.dimension;
   const std::size_t nbf_sq = nbf * nbf;
 
@@ -217,7 +222,13 @@ void accumulate_df_b_derivative(const core::System& obs_system, const core::Syst
   tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
                    plan);
 
-  const auto bar_j = integrals::density_fitting_ri_whitener_response(j_spec, bar_w, plan);
+  const auto bar_j =
+      (j_spec.effective_rank == naux && j_spec.response_valid &&
+       (j_spec.used_inverse_cholesky || !j_spec.eigenvalues.empty()))
+          ? integrals::density_fitting_ri_whitener_response(j_spec, bar_w, plan)
+          : integrals::density_fitting_metric_response(
+                metric, j_spec.inverse_square_root, bar_w, naux, metric_relative_threshold,
+                tensor::SymmetricMatrixFunction::inverse_sqrt);
 
   // 3. Transpose bar_A from [Q, mu*nu] to public three-center layout [mu*nu, Q] and contract
   //    directly through the weighted DF derivative owner (no coordinate-major dA/dR tensor).
@@ -248,6 +259,7 @@ struct ConvergedDfRhfReference {
   std::vector<double> b_ao;  // [naux, nbf * nbf]
   std::vector<double> b_mo;  // [naux, n_mo * n_mo]
   integrals::DensityFittingMetricFactor j_spec;
+  double metric_relative_threshold{1.0e-10};
   std::vector<double> hf_forces;  // [ncoord], -dE_HF/dR
 };
 
@@ -282,6 +294,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   ref.nbf = nbf;
   ref.n_occ = n_occ;
   ref.naux = naux;
+  ref.metric_relative_threshold = options.metric_relative_threshold;
   ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
                                      options.compute_forces, plan);
 
@@ -542,8 +555,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
         yp[k] = four_q * ref.d_hf[k] - 2.0 * dbd[k];
       }
     }
-    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, ref.j_spec, nbf,
-                               grad, plan);
+    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, df.metric,
+                               ref.j_spec, ref.metric_relative_threshold, nbf, grad, plan);
 
     ref.hf_forces.resize(ncoord);
     for (std::size_t c = 0; c < ncoord; ++c) {
@@ -1060,8 +1073,8 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
       }
     }
   }
-  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, ref.j_spec, nbf,
-                             grad, plan);
+  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, df.metric,
+                             ref.j_spec, ref.metric_relative_threshold, nbf, grad, plan);
 
   res.corr_forces.resize(ncoord);
   for (std::size_t c = 0; c < ncoord; ++c) {
@@ -1087,6 +1100,7 @@ struct ConvergedDfUhfReference {
   std::vector<double> b_mo_alpha;  // [naux, n_mo * n_mo]
   std::vector<double> b_mo_beta;   // [naux, n_mo * n_mo]
   integrals::DensityFittingMetricFactor j_spec;
+  double metric_relative_threshold{1.0e-10};
   std::vector<double> hf_forces;  // [ncoord], -dE_HF/dR
 };
 
@@ -1124,6 +1138,7 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
   ref.n_occ_alpha = n_occ_a;
   ref.n_occ_beta = n_occ_b;
   ref.naux = naux;
+  ref.metric_relative_threshold = options.metric_relative_threshold;
   ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
                                      options.compute_forces, plan);
 
@@ -1408,8 +1423,8 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
         yp[k] = qp * d_tot[k] - dbd_a[k] - dbd_b[k];
       }
     }
-    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, ref.j_spec, nbf,
-                               grad, plan);
+    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, df.metric,
+                               ref.j_spec, ref.metric_relative_threshold, nbf, grad, plan);
 
     ref.hf_forces.resize(ncoord);
     for (std::size_t c = 0; c < ncoord; ++c) ref.hf_forces[c] = -grad[c];
@@ -1866,8 +1881,8 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
       }
     }
   }
-  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, ref.j_spec, nbf,
-                             grad, plan);
+  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, df.metric,
+                             ref.j_spec, ref.metric_relative_threshold, nbf, grad, plan);
 
   res.corr_forces.resize(ncoord);
   for (std::size_t c = 0; c < ncoord; ++c) res.corr_forces[c] = -grad[c];

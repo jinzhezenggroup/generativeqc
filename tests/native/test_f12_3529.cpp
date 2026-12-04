@@ -716,8 +716,12 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
                 "AlH3 CUDA ΔCV forces length mismatch");
         double max_cuda_f = 0.0;
         for (std::size_t k = 0; k < res0.delta_cv_forces.size(); ++k) {
-          max_cuda_f =
-              std::max(max_cuda_f, std::abs(cuda_res.delta_cv_forces[k] - res0.delta_cv_forces[k]));
+          require(
+              std::isfinite(cuda_res.delta_cv_forces[k]) && std::isfinite(res0.delta_cv_forces[k]),
+              "AlH3 CUDA vs CPU ΔCV force contains non-finite value");
+          const double diff = std::abs(cuda_res.delta_cv_forces[k] - res0.delta_cv_forces[k]);
+          require(std::isfinite(diff), "AlH3 CUDA vs CPU ΔCV force diff is non-finite");
+          max_cuda_f = std::max(max_cuda_f, diff);
         }
         require(max_cuda_f <= 1.0e-8,
                 "AlH3 CUDA vs CPU ΔCV force parity: " + std::to_string(max_cuda_f));
@@ -789,8 +793,15 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     require_near(cc_uhf.total_energy, cc_rhf.total_energy, 1.0e-9,
                  "AlH3 RHF vs UHF CCSD-F12b energy invariance");
     auto max_vec_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+      require(a.size() == b.size(), "force vector size mismatch");
       double m = 0.0;
-      for (std::size_t k = 0; k < a.size(); ++k) m = std::max(m, std::abs(a[k] - b[k]));
+      for (std::size_t k = 0; k < a.size(); ++k) {
+        require(std::isfinite(a[k]) && std::isfinite(b[k]),
+                "force vector contains non-finite value");
+        const double diff = std::abs(a[k] - b[k]);
+        require(std::isfinite(diff), "force vector diff is non-finite");
+        m = std::max(m, diff);
+      }
       return m;
     };
     double max_rhf_uhf_f = max_vec_diff(cc_rhf.total_forces, cc_uhf.total_forces);
@@ -836,6 +847,9 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     const double err_tot =
         std::abs(cc_rhf.total_forces[coord] - richardson(cp1.total_energy, cm1.total_energy,
                                                          cp2.total_energy, cm2.total_energy));
+    for (double e : {err_hf, err_cabs, err_mp2, err_f12, err_dcc, err_tot}) {
+      require(std::isfinite(e), "AlH3 F12 molecular Richardson FD error is non-finite");
+    }
     const double max_mp2_f12_fd = std::max({err_hf, err_cabs, err_mp2, err_f12});
     const double max_f12_fd = std::max({max_mp2_f12_fd, err_dcc, err_tot});
     require_near(max_rhf_uhf_f, 0.0, 1.0e-8, "AlH3 RHF vs UHF CCSD-F12b force invariance");
@@ -930,6 +944,9 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
                  u_rich(up1.total_energy, um1.total_energy, up2.total_energy, um2.total_energy));
     std::cout << "[INFO] AlH2(M=2) UHF MP2-F12 FD errs: hf=" << u_hf_err << " cabs=" << u_cabs_err
               << " mp2=" << u_mp2_err << " f12=" << u_f12_err << " tot=" << err << "\n";
+    for (double e : {u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}) {
+      require(std::isfinite(e), "AlH2 UHF MP2-F12 Richardson FD error is non-finite");
+    }
     require_near(std::max({u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}), 0.0, 2.5e-8,
                  "AlH2 UHF MP2-F12 inv-Cholesky Richardson FD error");
     std::cout << "[PASS] #3529 item 3 UHF F12 molecular: AlH2(M=2) inv-Cholesky MP2-F12 FD err="

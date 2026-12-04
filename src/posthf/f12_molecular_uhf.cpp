@@ -237,18 +237,47 @@ void apply_uhf_coulomb_metric_inverse(const integrals::DensityFittingMetricFacto
                                       double alpha, double beta,
                                       const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (cols == 0) return;
-  std::vector<double> whitened(naux * cols, 0.0);
+  if (cols == 0 || naux == 0) return;
   if (cols == 1) {
+    std::vector<double> whitened(naux, 0.0);
     tensor::cpu_gemv('N', naux, naux, factor.inverse_square_root.data(), rhs, whitened.data(), 1.0,
                      0.0, plan);
     tensor::cpu_gemv('T', naux, naux, factor.inverse_square_root.data(), whitened.data(), out,
                      alpha, beta, plan);
-  } else {
+    return;
+  }
+  constexpr std::size_t kScratchBytes = 4ULL * 1024ULL * 1024ULL;
+  const std::size_t max_block_cols =
+      std::max<std::size_t>(1, kScratchBytes / (naux * sizeof(double)));
+  if (cols <= max_block_cols) {
+    std::vector<double> whitened(naux * cols, 0.0);
     tensor::cpu_gemm('N', 'N', naux, cols, naux, factor.inverse_square_root.data(), rhs,
                      whitened.data(), 1.0, 0.0, plan);
     tensor::cpu_gemm('T', 'N', naux, cols, naux, factor.inverse_square_root.data(), whitened.data(),
                      out, alpha, beta, plan);
+    return;
+  }
+  std::vector<double> rhs_blk(naux * max_block_cols, 0.0);
+  std::vector<double> whitened_blk(naux * max_block_cols, 0.0);
+  std::vector<double> out_blk(naux * max_block_cols, 0.0);
+  for (std::size_t c0 = 0; c0 < cols; c0 += max_block_cols) {
+    const std::size_t blk = std::min(max_block_cols, cols - c0);
+    for (std::size_t a = 0; a < naux; ++a) {
+      std::copy_n(rhs + a * cols + c0, blk, rhs_blk.data() + a * blk);
+    }
+    tensor::cpu_gemm('N', 'N', naux, blk, naux, factor.inverse_square_root.data(), rhs_blk.data(),
+                     whitened_blk.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', naux, blk, naux, factor.inverse_square_root.data(),
+                     whitened_blk.data(), out_blk.data(), 1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      double* dst = out + a * cols + c0;
+      const double* src = out_blk.data() + a * blk;
+      if (beta == 0.0) {
+        for (std::size_t j = 0; j < blk; ++j) dst[j] = alpha * src[j];
+      } else {
+        for (std::size_t j = 0; j < blk; ++j) dst[j] = beta * dst[j] + alpha * src[j];
+      }
+    }
   }
 }
 
@@ -257,7 +286,7 @@ std::vector<double> uhf_coulomb_metric_inverse_pullback(
     const std::vector<double>& bar_j_inv, double metric_relative_threshold,
     const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (factor.effective_rank == naux) {
+  if (factor.effective_rank == naux && factor.response_valid) {
     return integrals::density_fitting_full_rank_inverse_response(factor, bar_j_inv, plan);
   }
   std::vector<double> j_inv(naux * naux, 0.0);
@@ -273,7 +302,7 @@ std::vector<double> uhf_coulomb_metric_whitener_pullback(
     const std::vector<double>& bar_w, double metric_relative_threshold,
     const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (factor.effective_rank == naux &&
+  if (factor.effective_rank == naux && factor.response_valid &&
       (factor.used_inverse_cholesky || !factor.eigenvalues.empty())) {
     return integrals::density_fitting_ri_whitener_response(factor, bar_w, plan);
   }
@@ -1180,7 +1209,8 @@ std::vector<double> compute_df_uhf_forces(const DfUhfResult& uhf, const core::Sy
   // Build exchange 3c and metric weights: -0.5 K(D_a) - 0.5 K(D_b).
   // When full-rank, assemble w_metric directly from fitted c_tot and f_oo to avoid cond(J)^2
   // rounding amplification on ill-conditioned RI metrics (#3529).
-  const bool full_rank_metric = (uhf.metric_factor.effective_rank == naux);
+  const bool full_rank_metric =
+      (uhf.metric_factor.effective_rank == naux && uhf.metric_factor.response_valid);
   std::vector<double> w_3c(nbf_sq * naux, 0.0);
   for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
     for (std::size_t a = 0; a < naux; ++a) {
@@ -1345,7 +1375,8 @@ void accumulate_uhf_skeleton_fock_gradient(const DfUhfResult& uhf, const core::S
   apply_uhf_coulomb_metric_inverse(uhf.metric_factor, t_d.data(), 1, c_d.data(), 1.0, 0.0, plan);
   apply_uhf_coulomb_metric_inverse(uhf.metric_factor, t_p.data(), 1, c_p.data(), 1.0, 0.0, plan);
 
-  const bool full_rank_metric = (uhf.metric_factor.effective_rank == naux);
+  const bool full_rank_metric =
+      (uhf.metric_factor.effective_rank == naux && uhf.metric_factor.response_valid);
   std::vector<double> w_3c(nbf_sq * naux, 0.0);
   for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
     for (std::size_t a = 0; a < naux; ++a) {
@@ -1462,8 +1493,7 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
   const std::size_t n_mo_obs = bundle.n_mo_obs;
   const std::size_t ncoord = bundle.ncoord;
 
-  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
-                               bundle.coul_metric_corr().used_inverse_cholesky;
+  const bool use_compensated = bundle.state.used_inverse_cholesky_whitening;
   ScopedUhfLinalgPlan scoped_plan(plan, use_compensated);
   namespace fit_aot = generativeqc::f12::coulomb_fit_aot;
 
@@ -1790,7 +1820,7 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
       for (std::size_t k = 0; k < bar_metric_corr.size(); ++k) bar_metric_corr[k] += dm[k];
     }
     if (hf) {
-      if (metric_corr.effective_rank == n_aux) {
+      if (metric_corr.effective_rank == n_aux && metric_corr.response_valid) {
         std::vector<double> bar_raw_fit(n_aux * obs_mo_sq, 0.0);
         apply_uhf_coulomb_metric_inverse(metric_corr, bar_fit.data(), obs_mo_sq, bar_raw_fit.data(),
                                          1.0, 0.0, plan);
@@ -2278,8 +2308,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
   const std::size_t n_ri = st.n_ri;
   const std::size_t n_aux = st.n_aux;
 
-  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
-                               bundle.coul_metric_corr().used_inverse_cholesky;
+  const bool use_compensated = st.used_inverse_cholesky_whitening;
   ScopedUhfLinalgPlan scoped_plan(options.linalg_plan, use_compensated);
   std::size_t total_work = 0;
 

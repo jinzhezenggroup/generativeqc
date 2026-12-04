@@ -588,19 +588,28 @@ std::vector<double> density_fitting_ri_whitener_response(const DensityFittingMet
       if (!(lp > 0.0)) {
         throw std::invalid_argument("symmetric DF whitener response requires positive eigenvalues");
       }
-      const double fp = 1.0 / std::sqrt(lp);
+      const double sp = std::sqrt(lp);
       for (std::size_t q = 0; q < n; ++q) {
         const double lq = factor.eigenvalues[q];
         if (!(lq > 0.0)) {
           throw std::invalid_argument(
               "symmetric DF whitener response requires positive eigenvalues");
         }
-        const double fq = 1.0 / std::sqrt(lq);
-        const double diff = lp - lq;
-        const double coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
-                                 ? ((fp - fq) / diff)
-                                 : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
-        w_eig[p * n + q] *= coeff;
+        const double sq = std::sqrt(lq);
+        // Cancellation-free & range-safe divided difference:
+        // ((lp^{-1/2} - lq^{-1/2}) / (lp - lq)) * w = -w / (sp * sq * (sp + sq)).
+        // Divide the cotangent sequentially so representable products never underflow
+        // when lp, lq are very large (e.g., J = 1e250, bar_w = 1e100).
+        const double sum_s = sp + sq;
+        double weighted = -w_eig[p * n + q];
+        if (std::isfinite(sum_s)) {
+          weighted = ((weighted / sp) / sq) / sum_s;
+        } else {
+          const double hi = std::max(sp, sq);
+          const double lo = std::min(sp, sq);
+          weighted = (((weighted / hi) / hi) / (1.0 + lo / hi)) / lo;
+        }
+        w_eig[p * n + q] = weighted;
       }
     }
     tensor::cpu_gemm('N', 'N', n, n, n, factor.eigenvectors.data(), w_eig.data(), tmp.data(), 1.0,

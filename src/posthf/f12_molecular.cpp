@@ -191,22 +191,53 @@ integrals::DensityFittingMetricFactor factor_f12_coulomb_metric(const std::vecto
 
 // Apply J^{-1} = W^T W (or truncated J^+ = W^T W) in factored form `out = W^T (W rhs)`
 // so ill-conditioned RI metrics (cond(J) ~ 1e10..4e10) never square cond(W) into J^{-1}.
+// Processes wide column panels in bounded blocks (<= 4 MiB scratch) so large RI panels
+// never allocate an O(naux * n_occ * n_ri) whitened temporary.
 void apply_coulomb_metric_inverse(const integrals::DensityFittingMetricFactor& factor,
                                   const double* rhs, std::size_t cols, double* out, double alpha,
                                   double beta, const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (cols == 0) return;
-  std::vector<double> whitened(naux * cols, 0.0);
+  if (cols == 0 || naux == 0) return;
   if (cols == 1) {
+    std::vector<double> whitened(naux, 0.0);
     tensor::cpu_gemv('N', naux, naux, factor.inverse_square_root.data(), rhs, whitened.data(), 1.0,
                      0.0, plan);
     tensor::cpu_gemv('T', naux, naux, factor.inverse_square_root.data(), whitened.data(), out,
                      alpha, beta, plan);
-  } else {
+    return;
+  }
+  constexpr std::size_t kScratchBytes = 4ULL * 1024ULL * 1024ULL;
+  const std::size_t max_block_cols =
+      std::max<std::size_t>(1, kScratchBytes / (naux * sizeof(double)));
+  if (cols <= max_block_cols) {
+    std::vector<double> whitened(naux * cols, 0.0);
     tensor::cpu_gemm('N', 'N', naux, cols, naux, factor.inverse_square_root.data(), rhs,
                      whitened.data(), 1.0, 0.0, plan);
     tensor::cpu_gemm('T', 'N', naux, cols, naux, factor.inverse_square_root.data(), whitened.data(),
                      out, alpha, beta, plan);
+    return;
+  }
+  std::vector<double> rhs_blk(naux * max_block_cols, 0.0);
+  std::vector<double> whitened_blk(naux * max_block_cols, 0.0);
+  std::vector<double> out_blk(naux * max_block_cols, 0.0);
+  for (std::size_t c0 = 0; c0 < cols; c0 += max_block_cols) {
+    const std::size_t blk = std::min(max_block_cols, cols - c0);
+    for (std::size_t a = 0; a < naux; ++a) {
+      std::copy_n(rhs + a * cols + c0, blk, rhs_blk.data() + a * blk);
+    }
+    tensor::cpu_gemm('N', 'N', naux, blk, naux, factor.inverse_square_root.data(), rhs_blk.data(),
+                     whitened_blk.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', naux, blk, naux, factor.inverse_square_root.data(),
+                     whitened_blk.data(), out_blk.data(), 1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      double* dst = out + a * cols + c0;
+      const double* src = out_blk.data() + a * blk;
+      if (beta == 0.0) {
+        for (std::size_t j = 0; j < blk; ++j) dst[j] = alpha * src[j];
+      } else {
+        for (std::size_t j = 0; j < blk; ++j) dst[j] = beta * dst[j] + alpha * src[j];
+      }
+    }
   }
 }
 
@@ -215,7 +246,7 @@ std::vector<double> coulomb_metric_inverse_pullback(
     const std::vector<double>& bar_j_inv, double metric_relative_threshold,
     const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (factor.effective_rank == naux) {
+  if (factor.effective_rank == naux && factor.response_valid) {
     return integrals::density_fitting_full_rank_inverse_response(factor, bar_j_inv, plan);
   }
   std::vector<double> j_inv(naux * naux, 0.0);
@@ -231,7 +262,7 @@ std::vector<double> coulomb_metric_whitener_pullback(
     const std::vector<double>& bar_w, double metric_relative_threshold,
     const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
-  if (factor.effective_rank == naux &&
+  if (factor.effective_rank == naux && factor.response_valid &&
       (factor.used_inverse_cholesky || !factor.eigenvalues.empty())) {
     return integrals::density_fitting_ri_whitener_response(factor, bar_w, plan);
   }
@@ -1344,7 +1375,7 @@ std::vector<double> compute_df_rhf_forces(const DfRhfResult& rhf, const core::Sy
   // t_d^T / t_oo t_oo^T is never amplified by cond(J)^2 on ill-conditioned Al RI metrics (#3529).
   // For explicitly truncated metrics (effective_rank < naux), use the cutoff-aware spectral VJP.
   std::vector<double> w_metric(naux * naux, 0.0);
-  if (rhf.metric_factor.effective_rank == naux) {
+  if (rhf.metric_factor.effective_rank == naux && rhf.metric_factor.response_valid) {
     tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, f_oo.data(), f_oo.data(), w_metric.data(),
                      1.0, 0.0, plan);
     for (std::size_t a = 0; a < naux; ++a) {
@@ -1482,7 +1513,7 @@ void accumulate_rhf_skeleton_fock_gradient(const DfRhfResult& rhf, const core::S
   // f_p_occ = J^{-1} pt_occ to avoid cond(J)^2 rounding amplification on ill-conditioned RI
   // metrics (#3529). For truncated metrics, use the cutoff-aware spectral VJP.
   std::vector<double> w_metric(naux * naux, 0.0);
-  if (rhf.metric_factor.effective_rank == naux) {
+  if (rhf.metric_factor.effective_rank == naux && rhf.metric_factor.response_valid) {
     std::vector<double> f_p_occ(naux * nbf * n_occ, 0.0);
     apply_coulomb_metric_inverse(rhf.metric_factor, pt_occ.data(), nbf * n_occ, f_p_occ.data(), 1.0,
                                  0.0, plan);
@@ -1542,8 +1573,7 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   const std::size_t n_mo_obs = bundle.n_mo_obs;
   const std::size_t ncoord = bundle.ncoord;
 
-  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
-                               bundle.coul_metric_corr().used_inverse_cholesky;
+  const bool use_compensated = bundle.state.used_inverse_cholesky_whitening;
   ScopedMolLinalgPlan scoped_plan(plan, use_compensated);
   namespace cabs_aot = generativeqc::f12::cabs_generated;
   namespace fit_aot = generativeqc::f12::coulomb_fit_aot;
@@ -1873,7 +1903,7 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
       }
     }
     if (has_bar_fit_obs) {
-      if (metric_corr.effective_rank == n_aux) {
+      if (metric_corr.effective_rank == n_aux && metric_corr.response_valid) {
         std::vector<double> bar_raw_fit(n_aux * obs_mo_sq, 0.0);
         apply_coulomb_metric_inverse(metric_corr, cot.bar_fit_coul_obs.data(), obs_mo_sq,
                                      bar_raw_fit.data(), 1.0, 0.0, plan);
@@ -2659,8 +2689,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   const std::size_t n_aux = state.n_aux;
   const std::size_t n_aux_jk = state.n_aux_jk;
 
-  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
-                               bundle.coul_metric_corr().used_inverse_cholesky;
+  const bool use_compensated = state.used_inverse_cholesky_whitening;
   ScopedMolLinalgPlan scoped_plan(options.linalg_plan, use_compensated);
 
   // 1. Extended DF Fock and exchange in RI space via build-time AOT kernel.
