@@ -393,14 +393,16 @@ void test_oh_doublet_pno_crossing_and_triples() {
 }
 
 void test_heavy_halogen_ecp_closed_and_open_shell() {
-  // 1. Closed-shell HBr (ECP10MDF) and HI (ECP28MDF) with heavy-atom ECP center motion!
+  // 1. Closed-shell bent H2Br+ (ECP10MDF) and H2I+ (ECP28MDF) (non-linear C1 geometry avoids
+  //    exact C_inf_v lone-pair occupied degeneracy) with heavy-atom ECP center motion!
   for (const auto& [label, z_heavy, bond] : std::vector<std::tuple<std::string, int, double>>{
-           {"HBr(ECP10MDF)", 35, 2.68},
-           {"HI(ECP28MDF)", 53, 3.05},
+           {"H2Br+(ECP10MDF)", 35, 2.75},
+           {"H2I+(ECP28MDF)", 53, 3.10},
        }) {
     const std::vector<Atom> atoms = {
         Atom{z_heavy, {0.0, 0.0, 0.0}},
-        Atom{1, {0.05, -0.04, bond}},
+        Atom{1, {0.18, 0.07, bond}},
+        Atom{1, {-0.14, -0.09, bond + 1.45}},
     };
     SmoothUhfDlpnoOptions opts{};
     opts.mode = SmoothPnoMode::SmoothQuintic;
@@ -417,10 +419,9 @@ void test_heavy_halogen_ecp_closed_and_open_shell() {
     // Check heavy-atom ECP center and H coordinates (full 4-coord 4-pt Richardson under FULL_FD).
     const bool full_fd = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_FD") != nullptr;
     const std::vector<std::size_t> h_coords =
-        full_fd ? std::vector<std::size_t>{0, 2, 3, 5}
-                : ((z_heavy == 35) ? std::vector<std::size_t>{2} : std::vector<std::size_t>{2});
-    const auto fd = check_uhf_richardson_fd(atoms, 0, 1, opts, /*attach_ecp=*/true, h_coords,
-                                            5.0e-4, false, false);
+        full_fd ? std::vector<std::size_t>{0, 2, 5, 8} : std::vector<std::size_t>{2};
+    const auto fd = check_uhf_richardson_fd(atoms, /*charge=*/1, /*mult=*/1, opts,
+                                            /*attach_ecp=*/true, h_coords, 5.0e-4, false, false);
     std::cout << "[" << label << "-ECP-FD] HF=" << fd.hf << " MP2=" << fd.mp2
               << " CC_inc=" << fd.cc_inc << " T0=" << fd.triples << " TOT=" << fd.total << "\n";
     require(fd.hf < 1.0e-7 && fd.mp2 < 1.0e-7 && fd.cc_inc < 5.0e-7 && fd.triples < 1.0e-7 &&
