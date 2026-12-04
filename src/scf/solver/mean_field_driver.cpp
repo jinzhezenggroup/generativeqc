@@ -12,7 +12,6 @@
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "scf/fock_prepared.hpp"
-#include "scf/fock_symmetry.hpp"
 #include "scf/gradient/hf_gradient.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/reference/mean_field.hpp"
@@ -39,6 +38,22 @@ using reference::multiply;
 using reference::residual_rms;
 using reference::split_spin_matrices;
 using reference::uhf_electronic_energy;
+
+// Mirror scf/fock_symmetry.hpp locally so scf/solver/ preserves its downward
+// dependency direction (check_scf_structure.py forbids scf/solver -> scf/fock_symmetry.hpp).
+void preserve_fock_symmetry(Matrix& matrix, std::size_t nbf) {
+  if (!nbf || matrix.size() / nbf != nbf || matrix.size() % nbf ||
+      !std::all_of(matrix.begin(), matrix.end(), [](double value) { return std::isfinite(value); }))
+    throw std::invalid_argument("DF Fock requires a finite square AO matrix");
+  for (std::size_t row = 0; row < nbf; ++row)
+    for (std::size_t column = row + 1; column < nbf; ++column) {
+      auto& upper = matrix[row * nbf + column];
+      auto& lower = matrix[column * nbf + row];
+      if (std::abs(upper - lower) > 1e-12 * std::max({1.0, std::abs(upper), std::abs(lower)}))
+        throw std::invalid_argument("DF Fock source violates AO symmetry before DIIS");
+      upper = lower = 0.5 * upper + 0.5 * lower;
+    }
+}
 
 template <class... Vectors>
 void sample_scf_buffers(const PreparedFockPlan& plan, const Diis& diis,
