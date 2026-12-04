@@ -23,6 +23,18 @@ class CudaDenseOperations {
   cublasStatus_t create();
   cublasStatus_t bind(cudaStream_t stream);
   cublasStatus_t close() noexcept;
+  /** Attach a caller-owned prepared cuBLAS handle (e.g. from CudaContractionContext) without
+   * transferring ownership. Caller must call detach_borrowed() before the owner destroys handle. */
+  void attach_borrowed(cublasHandle_t handle) noexcept {
+    handle_ = handle;
+    borrowed_ = true;
+  }
+  void detach_borrowed() noexcept {
+    if (borrowed_) {
+      handle_ = nullptr;
+      borrowed_ = false;
+    }
+  }
   explicit operator bool() const noexcept { return handle_ != nullptr; }
 
   cublasStatus_t copy(int count, const double* source, int source_stride, double* destination,
@@ -57,6 +69,7 @@ class CudaDenseOperations {
 
  private:
   cublasHandle_t handle_{};
+  bool borrowed_{false};
 };
 
 }  // namespace generativeqc::tensor

@@ -19,6 +19,11 @@ cublasStatus_t CudaDenseOperations::bind(cudaStream_t stream) {
 }
 
 cublasStatus_t CudaDenseOperations::close() noexcept {
+  if (borrowed_) {
+    handle_ = nullptr;
+    borrowed_ = false;
+    return CUBLAS_STATUS_SUCCESS;
+  }
   const auto handle = std::exchange(handle_, nullptr);
   return handle ? cublasDestroy(handle) : CUBLAS_STATUS_SUCCESS;
 }

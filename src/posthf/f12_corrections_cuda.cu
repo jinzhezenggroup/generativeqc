@@ -19,6 +19,7 @@
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
+#include "tensor/cuda_dense_operations.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -112,47 +113,57 @@ void copy_d2h_sync(std::span<double> dst, const double* src, cudaStream_t stream
   }
 }
 
-// Row-major DGEMM via column-major cuBLAS: C [m, n] = alpha * op(A) * op(B) + beta * C.
-void gpu_rm_gemm(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m, std::size_t n,
-                 std::size_t k, double alpha, const double* a, const double* b, double beta,
-                 double* c) {
+// Row-major DGEMM via column-major CudaDenseOperations: C [m, n] = alpha * op(A) * op(B) + beta *
+// C.
+void gpu_rm_gemm(const tensor::CudaDenseOperations& ops, bool trans_a, bool trans_b, std::size_t m,
+                 std::size_t n, std::size_t k, double alpha, const double* a, const double* b,
+                 double beta, double* c) {
   if (m == 0 || n == 0 || k == 0) return;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
-  check_cublas_corr(cublasDgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
+  check_cublas_corr(ops.product(trans_b, trans_a, static_cast<int>(n), static_cast<int>(m),
                                 static_cast<int>(k), &alpha, b, ldb, a, lda, &beta, c, ldc),
-                    "cublasDgemm");
+                    "CudaDenseOperations::product");
 }
 
 // Row-major strided batched DGEMM: C[p] = alpha * op(A[p]) * op(B[p]) + beta * C[p].
-void gpu_rm_gemm_batched(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                         std::size_t n, std::size_t k, double alpha, const double* a,
+void gpu_rm_gemm_batched(const tensor::CudaDenseOperations& ops, bool trans_a, bool trans_b,
+                         std::size_t m, std::size_t n, std::size_t k, double alpha, const double* a,
                          long long stride_a, const double* b, long long stride_b, double beta,
                          double* c, long long stride_c, std::size_t batch) {
   if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
-  check_cublas_corr(
-      cublasDgemmStridedBatched(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
-                                static_cast<int>(k), &alpha, b, ldb, stride_b, a, lda, stride_a,
-                                &beta, c, ldc, stride_c, static_cast<int>(batch)),
-      "cublasDgemmStridedBatched");
+  check_cublas_corr(ops.product_strided(trans_b, trans_a, static_cast<int>(n), static_cast<int>(m),
+                                        static_cast<int>(k), &alpha, b, ldb, stride_b, a, lda,
+                                        stride_a, &beta, c, ldc, stride_c, static_cast<int>(batch)),
+                    "CudaDenseOperations::product_strided");
 }
 
 // Row-major DGEMV: y = alpha * op(A) * x + beta * y, where A has row-major shape [rows, cols].
-void gpu_rm_gemv(cublasHandle_t handle, bool trans_a, std::size_t rows, std::size_t cols,
-                 double alpha, const double* a, const double* x, double beta, double* y) {
+void gpu_rm_gemv(const tensor::CudaDenseOperations& ops, bool trans_a, std::size_t rows,
+                 std::size_t cols, double alpha, const double* a, const double* x, double beta,
+                 double* y) {
   if (rows == 0 || cols == 0) return;
-  const cublasOperation_t op = trans_a ? CUBLAS_OP_N : CUBLAS_OP_T;
-  check_cublas_corr(cublasDgemv(handle, op, static_cast<int>(cols), static_cast<int>(rows), &alpha,
-                                a, static_cast<int>(cols), x, 1, &beta, y, 1),
-                    "cublasDgemv");
+  const int out_dim = static_cast<int>(trans_a ? cols : rows);
+  const int in_dim = static_cast<int>(trans_a ? rows : cols);
+  check_cublas_corr(ops.product(!trans_a, false, out_dim, 1, in_dim, &alpha, a,
+                                static_cast<int>(cols), x, in_dim, &beta, y, out_dim),
+                    "CudaDenseOperations::product (gemv)");
+}
+
+// Elementwise diagonal scaling y[i] = diag[i] * x[i] via 1x1 strided batched GEMM (zero custom
+// kernels and zero cublasDdgmm dependency).
+void gpu_diag_scale(const tensor::CudaDenseOperations& ops, std::size_t dim, const double* diag,
+                    const double* x, double* y) {
+  if (dim == 0) return;
+  const double one = 1.0;
+  const double zero = 0.0;
+  check_cublas_corr(ops.product_strided(false, false, 1, 1, 1, &one, diag, 1, 1, x, 1, 1, &zero, y,
+                                        1, 1, static_cast<int>(dim)),
+                    "CudaDenseOperations::product_strided (diag)");
 }
 
 bool solve_diis_system_host(std::vector<double> a, std::vector<double>& b, std::size_t n) {
@@ -315,16 +326,16 @@ void accumulate_df_b_derivative_gpu(const core::System& obs_system,
 }
 
 // Device-resident Paige-Saunders preconditioned MINRES backend for RHF CPHF (#3531).
-// Uses pure cuBLAS (Ddgmm, Dgemv, DgemmStridedBatched, Ddot, Dnrm2, Daxpy, Dscal, Dcopy)
+// Uses CudaDenseOperations provider (product, product_strided, dot, norm, add, scale, copy)
 // so all 9 Krylov vectors + diagonal/preconditioner + DF blocks remain resident on GPU
-// with zero custom scientific __global__ kernels.
+// with zero custom scientific __global__ kernels and zero direct vendor calls.
 class CudaCphfMinresBackend final : public response::ResidentKrylovBackend {
  public:
-  CudaCphfMinresBackend(cublasHandle_t handle, cudaStream_t stream, std::size_t n_occ,
-                        std::size_t n_vir, std::size_t naux, std::span<const double> diag_host,
-                        std::span<const double> b_oo_host, std::span<const double> b_ov_host,
-                        std::span<const double> b_vv_host)
-      : handle_(handle),
+  CudaCphfMinresBackend(const tensor::CudaDenseOperations& ops, cudaStream_t stream,
+                        std::size_t n_occ, std::size_t n_vir, std::size_t naux,
+                        std::span<const double> diag_host, std::span<const double> b_oo_host,
+                        std::span<const double> b_ov_host, std::span<const double> b_vv_host)
+      : ops_(ops),
         stream_(stream),
         n_occ_(n_occ),
         n_vir_(n_vir),
@@ -368,76 +379,64 @@ class CudaCphfMinresBackend final : public response::ResidentKrylovBackend {
                     "cudaMemsetAsync zero");
   }
   void copy(std::size_t dst, std::size_t src) override {
-    check_cublas_corr(
-        cublasDcopy(handle_, static_cast<int>(dim_), slot_ptr(src), 1, slot_ptr(dst), 1),
-        "cublasDcopy");
+    check_cublas_corr(ops_.copy(static_cast<int>(dim_), slot_ptr(src), 1, slot_ptr(dst), 1),
+                      "CudaDenseOperations::copy");
   }
   void scale(std::size_t slot, double alpha) override {
-    check_cublas_corr(cublasDscal(handle_, static_cast<int>(dim_), &alpha, slot_ptr(slot), 1),
-                      "cublasDscal");
+    check_cublas_corr(ops_.scale(static_cast<int>(dim_), &alpha, slot_ptr(slot), 1),
+                      "CudaDenseOperations::scale");
   }
   void axpy(std::size_t dst, double alpha, std::size_t src) override {
-    check_cublas_corr(
-        cublasDaxpy(handle_, static_cast<int>(dim_), &alpha, slot_ptr(src), 1, slot_ptr(dst), 1),
-        "cublasDaxpy");
+    check_cublas_corr(ops_.add(static_cast<int>(dim_), &alpha, slot_ptr(src), 1, slot_ptr(dst), 1),
+                      "CudaDenseOperations::add");
   }
   double dot(std::size_t left, std::size_t right) override {
     double val = 0.0;
-    check_cublas_corr(
-        cublasDdot(handle_, static_cast<int>(dim_), slot_ptr(left), 1, slot_ptr(right), 1, &val),
-        "cublasDdot");
+    check_cublas_corr(ops_.dot(static_cast<int>(dim_), slot_ptr(left), 1, slot_ptr(right), 1, &val),
+                      "CudaDenseOperations::dot");
     return val;
   }
   double norm(std::size_t slot) override {
     double val = 0.0;
-    check_cublas_corr(cublasDnrm2(handle_, static_cast<int>(dim_), slot_ptr(slot), 1, &val),
-                      "cublasDnrm2");
+    check_cublas_corr(ops_.norm(static_cast<int>(dim_), slot_ptr(slot), 1, &val),
+                      "CudaDenseOperations::norm");
     return val;
   }
   bool has_right_preconditioner() const noexcept override { return true; }
   void precondition(std::size_t dst, std::size_t src) override {
-    // Elementwise y[i] = inv_diag[i] * x[i] via cuBLAS Ddgmm (zero custom CUDA kernels).
-    check_cublas_corr(cublasDdgmm(handle_, CUBLAS_SIDE_LEFT, static_cast<int>(dim_), 1,
-                                  slot_ptr(src), static_cast<int>(dim_), d_inv_diag_.data(), 1,
-                                  slot_ptr(dst), static_cast<int>(dim_)),
-                      "cublasDdgmm precond");
+    gpu_diag_scale(ops_, dim_, d_inv_diag_.data(), slot_ptr(src), slot_ptr(dst));
   }
   void apply(std::size_t dst, std::size_t src) override {
     const double* x = slot_ptr(src);
     double* y = slot_ptr(dst);
     // 1. Diagonal orbital-energy gap term: y = gap * x.
-    check_cublas_corr(
-        cublasDdgmm(handle_, CUBLAS_SIDE_LEFT, static_cast<int>(dim_), 1, x, static_cast<int>(dim_),
-                    d_diag_.data(), 1, y, static_cast<int>(dim_)),
-        "cublasDdgmm gap");
+    gpu_diag_scale(ops_, dim_, d_diag_.data(), x, y);
     // 2. Coulomb term: q = B_ov * x [naux], y += 4 * B_ov^T * q.
-    gpu_rm_gemv(handle_, false, naux_, dim_, 1.0, d_b_ov_.data(), x, 0.0, d_q_.data());
-    gpu_rm_gemv(handle_, true, naux_, dim_, 4.0, d_b_ov_.data(), d_q_.data(), 1.0, y);
+    gpu_rm_gemv(ops_, false, naux_, dim_, 1.0, d_b_ov_.data(), x, 0.0, d_q_.data());
+    gpu_rm_gemv(ops_, true, naux_, dim_, 4.0, d_b_ov_.data(), d_q_.data(), 1.0, y);
 
     // 3. Exchange term 1: -sum_p B_oo[p] * x * B_vv[p]^T (batched GEMM + reduction).
     const long long oo_stride = static_cast<long long>(n_occ_ * n_occ_);
     const long long ov_stride = static_cast<long long>(dim_);
     const long long vv_stride = static_cast<long long>(n_vir_ * n_vir_);
-    gpu_rm_gemm_batched(handle_, false, false, n_occ_, n_vir_, n_occ_, 1.0, d_b_oo_.data(),
-                        oo_stride, x, 0, 0.0, d_u_ov_.data(), ov_stride, naux_);
-    gpu_rm_gemm_batched(handle_, false, true, n_occ_, n_vir_, n_vir_, 1.0, d_u_ov_.data(),
-                        ov_stride, d_b_vv_.data(), vv_stride, 0.0, d_v_ov_.data(), ov_stride,
-                        naux_);
-    gpu_rm_gemv(handle_, true, naux_, dim_, -1.0, d_v_ov_.data(), d_ones_.data(), 1.0, y);
+    gpu_rm_gemm_batched(ops_, false, false, n_occ_, n_vir_, n_occ_, 1.0, d_b_oo_.data(), oo_stride,
+                        x, 0, 0.0, d_u_ov_.data(), ov_stride, naux_);
+    gpu_rm_gemm_batched(ops_, false, true, n_occ_, n_vir_, n_vir_, 1.0, d_u_ov_.data(), ov_stride,
+                        d_b_vv_.data(), vv_stride, 0.0, d_v_ov_.data(), ov_stride, naux_);
+    gpu_rm_gemv(ops_, true, naux_, dim_, -1.0, d_v_ov_.data(), d_ones_.data(), 1.0, y);
 
     // 4. Exchange term 2: -sum_p (B_ov[p] * x^T) * B_ov[p] (batched GEMM + reduction).
-    gpu_rm_gemm_batched(handle_, false, true, n_occ_, n_occ_, n_vir_, 1.0, d_b_ov_.data(),
-                        ov_stride, x, 0, 0.0, d_t_oo_.data(), oo_stride, naux_);
-    gpu_rm_gemm_batched(handle_, false, false, n_occ_, n_vir_, n_occ_, 1.0, d_t_oo_.data(),
-                        oo_stride, d_b_ov_.data(), ov_stride, 0.0, d_v_ov_.data(), ov_stride,
-                        naux_);
-    gpu_rm_gemv(handle_, true, naux_, dim_, -1.0, d_v_ov_.data(), d_ones_.data(), 1.0, y);
+    gpu_rm_gemm_batched(ops_, false, true, n_occ_, n_occ_, n_vir_, 1.0, d_b_ov_.data(), ov_stride,
+                        x, 0, 0.0, d_t_oo_.data(), oo_stride, naux_);
+    gpu_rm_gemm_batched(ops_, false, false, n_occ_, n_vir_, n_occ_, 1.0, d_t_oo_.data(), oo_stride,
+                        d_b_ov_.data(), ov_stride, 0.0, d_v_ov_.data(), ov_stride, naux_);
+    gpu_rm_gemv(ops_, true, naux_, dim_, -1.0, d_v_ov_.data(), d_ones_.data(), 1.0, y);
   }
 
  private:
   double* slot_ptr(std::size_t slot) noexcept { return d_slots_.data() + slot * dim_; }
 
-  cublasHandle_t handle_;
+  const tensor::CudaDenseOperations& ops_;
   cudaStream_t stream_;
   std::size_t n_occ_{0};
   std::size_t n_vir_{0};
@@ -473,7 +472,7 @@ struct GpuDfRhfState {
 // Solve closed-shell DF-RHF on GPU with optional warm-start AO density (NR -> SR warm-start)
 // using device-resident B_ao [naux, nbf*nbf] and batched cuBLAS J/K builds (#3531).
 GpuDfRhfState solve_closed_shell_df_rhf_cuda(
-    cublasHandle_t handle, cudaStream_t stream, const core::System& obs_system,
+    const tensor::CudaDenseOperations& handle, cudaStream_t stream, const core::System& obs_system,
     const core::System& df_aux_system, const integrals::DensityFittingIntegralData& df,
     const MetricSpectralGpu& j_spec, const CorrDeviceBuffer<double>& d_b_ao, std::size_t nbf,
     double nuclear_repulsion, const std::vector<double>& nuclear_repulsion_deriv,
@@ -788,7 +787,7 @@ struct GpuDfMp2CorrResult {
 // Evaluate frozen-core DF-MP2 energy + analytic nuclear forces using device-resident cuBLAS
 // pair contractions and device-resident Paige-Saunders preconditioned MINRES CPHF (#3531).
 GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
-    cublasHandle_t handle, cudaStream_t stream, const core::System& obs_system,
+    const tensor::CudaDenseOperations& handle, cudaStream_t stream, const core::System& obs_system,
     const core::System& df_aux_system, const GpuDfRhfState& ref,
     const integrals::DensityFittingIntegralData& df, const MetricSpectralGpu& j_spec,
     const CorrDeviceBuffer<double>& d_b_ao, const std::vector<double>& overlap_deriv,
@@ -1139,6 +1138,8 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
           blas_ctx.handle() == nullptr) {
         throw CudaOomFallback("failed to prepare budgeted 4 MiB cuBLAS context for ΔCV");
       }
+      tensor::CudaDenseOperations ops;
+      ops.attach_borrowed(blas_ctx.handle());
       const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
       const auto df =
           integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
@@ -1147,17 +1148,17 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
       const auto j_spec = build_metric_spectral_gpu(
           df.metric, naux, options.metric_relative_threshold, options.linalg_plan);
 
-      // Build whitened B_ao = J^{-1/2} A^T on GPU in one cuBLAS DGEMM.
+      // Build whitened B_ao = J^{-1/2} A^T on GPU in one CudaDenseOperations product.
       const auto d_jinv = upload_host_vec(j_spec.inv_sqrt, stream);
       const auto d_raw_a = upload_host_vec(df.three_center, stream);
       CorrDeviceBuffer<double> d_b_ao(naux * nbf * nbf);
-      gpu_rm_gemm(blas_ctx.handle(), false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(),
-                  d_raw_a.data(), 0.0, d_b_ao.data());
+      gpu_rm_gemm(ops, false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,
+                  d_b_ao.data());
 
       const auto ref = solve_closed_shell_df_rhf_cuda(
-          blas_ctx.handle(), stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf,
-          one_e.nuclear_repulsion, one_e.nuclear_repulsion_derivative, one_e.overlap,
-          one_e.overlap_derivative, one_e.hcore, one_e.hcore_derivative, options);
+          ops, stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf, one_e.nuclear_repulsion,
+          one_e.nuclear_repulsion_derivative, one_e.overlap, one_e.overlap_derivative, one_e.hcore,
+          one_e.hcore_derivative, options);
 
       DeltaCvResult out;
       out.hf_energy = ref.hf_energy;
@@ -1166,7 +1167,7 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
       out.n_frozen_cv = options.n_frozen_cv;
       if (options.n_frozen_cv == options.n_frozen_valence) {
         const auto val = evaluate_frozen_core_df_mp2_cuda(
-            blas_ctx.handle(), stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
+            ops, stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
             one_e.overlap_derivative, one_e.hcore_derivative, options.n_frozen_valence, false,
             options.linalg_plan);
         out.mp2_valence_energy = val.corr_energy;
@@ -1180,11 +1181,11 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         }
       } else {
         const auto val = evaluate_frozen_core_df_mp2_cuda(
-            blas_ctx.handle(), stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
+            ops, stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
             one_e.overlap_derivative, one_e.hcore_derivative, options.n_frozen_valence,
             options.compute_forces, options.linalg_plan);
         const auto cv = evaluate_frozen_core_df_mp2_cuda(
-            blas_ctx.handle(), stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
+            ops, stream, obs_system, df_aux_system, ref, df, j_spec, d_b_ao,
             one_e.overlap_derivative, one_e.hcore_derivative, options.n_frozen_cv,
             options.compute_forces, options.linalg_plan);
         out.mp2_valence_energy = val.corr_energy;
@@ -1199,6 +1200,7 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
           }
         }
       }
+      ops.detach_borrowed();
       blas_ctx.reset();
       cudaStreamDestroy(stream);
       return out;
@@ -1230,6 +1232,8 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
           blas_ctx.handle() == nullptr) {
         throw CudaOomFallback("failed to prepare budgeted 4 MiB cuBLAS context for ΔSR");
       }
+      tensor::CudaDenseOperations ops;
+      ops.attach_borrowed(blas_ctx.handle());
 
       integrals::X2c1eState owned_x2c;
       const integrals::X2c1eState* x2c_ptr = options.retained_x2c_state;
@@ -1253,37 +1257,37 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
       const auto d_jinv = upload_host_vec(j_spec.inv_sqrt, stream);
       const auto d_raw_a = upload_host_vec(df.three_center, stream);
       CorrDeviceBuffer<double> d_b_ao(naux * nbf * nbf);
-      gpu_rm_gemm(blas_ctx.handle(), false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(),
-                  d_raw_a.data(), 0.0, d_b_ao.data());
+      gpu_rm_gemm(ops, false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,
+                  d_b_ao.data());
 
       // Solve NR DF-RHF on GPU, then warm-start X2C DF-RHF from NR's converged density (#3531).
       const auto ref_nr = solve_closed_shell_df_rhf_cuda(
-          blas_ctx.handle(), stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf,
-          x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-          x2c.overlap_derivative, x2c.hcore_nonrel, x2c.hcore_nonrel_derivative, options);
+          ops, stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf, x2c.nuclear_repulsion,
+          x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_nonrel,
+          x2c.hcore_nonrel_derivative, options);
 
       F12CorrectionOptions x2c_scf_opts = options;
       x2c_scf_opts.initial_density = ref_nr.d_hf;
       GpuDfRhfState ref_x2c;
       try {
         ref_x2c = solve_closed_shell_df_rhf_cuda(
-            blas_ctx.handle(), stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf,
-            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-            x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+            ops, stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf, x2c.nuclear_repulsion,
+            x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+            x2c.hcore_x2c_derivative, x2c_scf_opts);
       } catch (const std::runtime_error&) {
         x2c_scf_opts.initial_density.clear();
         ref_x2c = solve_closed_shell_df_rhf_cuda(
-            blas_ctx.handle(), stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf,
-            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-            x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+            ops, stream, obs_system, df_aux_system, df, j_spec, d_b_ao, nbf, x2c.nuclear_repulsion,
+            x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+            x2c.hcore_x2c_derivative, x2c_scf_opts);
       }
 
       const auto mp2_nr = evaluate_frozen_core_df_mp2_cuda(
-          blas_ctx.handle(), stream, obs_system, df_aux_system, ref_nr, df, j_spec, d_b_ao,
+          ops, stream, obs_system, df_aux_system, ref_nr, df, j_spec, d_b_ao,
           x2c.overlap_derivative, x2c.hcore_nonrel_derivative, options.n_frozen_valence,
           options.compute_forces, options.linalg_plan);
       const auto mp2_x2c = evaluate_frozen_core_df_mp2_cuda(
-          blas_ctx.handle(), stream, obs_system, df_aux_system, ref_x2c, df, j_spec, d_b_ao,
+          ops, stream, obs_system, df_aux_system, ref_x2c, df, j_spec, d_b_ao,
           x2c.overlap_derivative, x2c.hcore_x2c_derivative, options.n_frozen_valence,
           options.compute_forces, options.linalg_plan);
 
@@ -1311,6 +1315,7 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
           out.delta_sr_total_forces[c] = out.total_x2c_forces[c] - out.total_nonrel_forces[c];
         }
       }
+      ops.detach_borrowed();
       blas_ctx.reset();
       cudaStreamDestroy(stream);
       return out;
