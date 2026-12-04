@@ -192,10 +192,10 @@ def test_probe_overlay_preserves_ref_scoping_and_complete_key_precedence(
         "steps.python_probe_contents.outputs.has-entries": has_entries,
     }
     assert _condition(steps["Inspect native Python probe cache"], values) == (
-        event != "merge_group" and can_inspect
+        event in {"schedule", "workflow_dispatch"} and can_inspect
     )
     assert _condition(steps["Save native Python probes"], values) == (
-        event != "merge_group" and can_save
+        event in {"schedule", "workflow_dispatch"} and can_save
     )
 
 

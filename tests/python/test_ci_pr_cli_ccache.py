@@ -470,7 +470,7 @@ def test_fast_cuda_compiler_delta_does_not_weaken_required_build() -> None:
     for step in (prerequisite, build):
         assert 'CCACHE_NORESHARE: "true"' in step
         remote = field(step, "CCACHE_REMOTE_STORAGE")
-        assert "cuda-ccache-handoff" in remote
+        assert "cuda-ccache-handoff" not in remote
         assert "steps.pr_fast_ccache_restore.outputs.cache-hit == 'true'" in remote
         assert "read-only" in remote
         assert "CCACHE_REMOTE_ONLY" not in step

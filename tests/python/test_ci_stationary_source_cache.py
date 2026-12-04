@@ -70,12 +70,19 @@ def test_optional_transport_precedes_unchanged_required_compilation(job: str) ->
         assert "cmake --build --preset cuda-release-cli" in build
 
 
-def test_master_seed_and_release_share_sources_not_compiler_flag_identities() -> None:
-    seed = _step("native-cli-artifact", "Seed fast CUDA CI objects in the shared cache")
-    assert "github.event_name == 'push' && github.ref == 'refs/heads/master'" in seed
-    assert "-DGENERATIVEQC_CUDA_FAST_COMPILE=ON" in seed
-    assert "-DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE=" in seed
-    assert "--target generativeqc_cuda_runtime_tests --parallel 3" in seed
+def test_fast_and_release_cuda_jobs_share_sources_with_disjoint_compiler_caches() -> (
+    None
+):
+    fast_configure = _step("cuda-compile", "Configure production CUDA compile check")
+    cli_build = _step(
+        "native-cli-artifact", "Build monolithic C++ CUDA CLI (release or fast PR)"
+    )
+    assert "-DGENERATIVEQC_CUDA_FAST_COMPILE=ON" in fast_configure
+    assert "-DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE=" in fast_configure
+    assert "-DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE=" in cli_build
+    assert "Seed fast CUDA CI objects in the shared cache" not in _job(
+        "native-cli-artifact"
+    )
 
 
 def test_routine_reports_keep_junit_without_reenabling_coverage() -> None:

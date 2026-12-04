@@ -18,20 +18,27 @@ def _release_job() -> str:
 
 
 @pytest.mark.parametrize(
-    ("event", "ref", "artifact", "expected"),
+    ("event", "ref", "cuda", "artifact", "expected"),
     [
-        ("push", "refs/tags/v0.1.0", "success", True),
-        ("push", "refs/heads/master", "success", False),
-        ("workflow_dispatch", "refs/tags/v0.1.0", "success", False),
-        ("workflow_dispatch", "refs/heads/master", "success", False),
-        ("pull_request", "refs/pull/1/merge", "success", False),
-        ("merge_group", "refs/heads/gh-readonly-queue/master/pr-1", "success", False),
-        ("schedule", "refs/heads/master", "success", False),
-        ("push", "refs/tags/v0.1.0", "failure", False),
+        ("push", "refs/tags/v0.1.0", "success", "success", True),
+        ("push", "refs/heads/master", "success", "success", False),
+        ("workflow_dispatch", "refs/tags/v0.1.0", "success", "success", False),
+        ("workflow_dispatch", "refs/heads/master", "success", "success", False),
+        ("pull_request", "refs/pull/1/merge", "success", "success", False),
+        (
+            "merge_group",
+            "refs/heads/gh-readonly-queue/master/pr-1",
+            "success",
+            "success",
+            False,
+        ),
+        ("schedule", "refs/heads/master", "success", "success", False),
+        ("push", "refs/tags/v0.1.0", "failure", "success", False),
+        ("push", "refs/tags/v0.1.0", "success", "failure", False),
     ],
 )
 def test_release_admission_matrix(
-    event: str, ref: str, artifact: str, expected: bool
+    event: str, ref: str, cuda: str, artifact: str, expected: bool
 ) -> None:
     expression = _release_job().split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
     # Interpret the actual conjunction rather than duplicate its expected shape.
@@ -39,6 +46,7 @@ def test_release_admission_matrix(
     values = {
         "github.event_name == 'push'": event == "push",
         "startsWith(github.ref, 'refs/tags/v')": ref.startswith("refs/tags/v"),
+        "needs.cuda-compile.result == 'success'": cuda == "success",
         "needs.native-cli-artifact.result == 'success'": artifact == "success",
     }
     conditions = [values[atom.strip()] for atom in expression.split("&&")]

@@ -22,6 +22,8 @@ JOB = WORKFLOW.split("\n  master-cache-cleanup:\n", 1)[1].split(
 SCRIPT = textwrap.dedent(JOB.split("        run: |\n", 1)[1].split("\n  #", 1)[0])
 PREFIX = "/repos/owner/repo/actions"
 NAME = "cuda-ccache-master-12.9-sm120-v3"
+FAST_NAME = "cuda-ccache-fast-master-12.9-sm120-v1"
+NAMES = (NAME, FAST_NAME)
 pytestmark = pytest.mark.skipif(
     not all(shutil.which(command) for command in ("bash", "jq")),
     reason="requires the workflow's host shell tools",
@@ -40,12 +42,19 @@ responses = json.loads(os.environ['MOCK_RESPONSES'])
 if method == 'DELETE':
     assert endpoint.startswith('/repos/owner/repo/actions/artifacts/')
     sys.exit(0)
+if endpoint.endswith('/artifacts'):
+    assert '--paginate' in args and '--slurp' in args
+    name_arg = next(v for v in args if v.startswith('name='))
+    name = name_arg.split('=', 1)[1]
+    assert name in ('cuda-ccache-master-12.9-sm120-v3', 'cuda-ccache-fast-master-12.9-sm120-v1')
+    response = responses.get(endpoint + ':' + name)
+    if response is None:
+        sys.exit(23)
+    print(json.dumps(response))
+    sys.exit(0)
 response = responses.get(endpoint)
 if response is None:
     sys.exit(23)
-if endpoint.endswith('/artifacts'):
-    assert '--paginate' in args and '--slurp' in args
-    assert 'name=cuda-ccache-master-12.9-sm120-v3' in args
 print(json.dumps(response))
 """
 
@@ -77,6 +86,7 @@ def _run(
     *,
     pages: list[list[dict]],
     runs: dict[int, dict],
+    fast_pages: list[list[dict]] | None = None,
     failure: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[list]]:
     executable = tmp_path / "gh"
@@ -84,11 +94,17 @@ def _run(
     executable.chmod(0o755)
     responses = {
         f"{PREFIX}/workflows/ci.yml": {"id": 77},
-        f"{PREFIX}/artifacts": [{"artifacts": entries} for entries in pages],
+        f"{PREFIX}/artifacts:{NAME}": [{"artifacts": entries} for entries in pages],
+        f"{PREFIX}/artifacts:{FAST_NAME}": [
+            {"artifacts": entries} for entries in (fast_pages or [[]])
+        ],
         **{f"{PREFIX}/runs/{run_id}": run for run_id, run in runs.items()},
     }
     if failure is not None:
-        responses.pop(f"{PREFIX}/{failure}")
+        if failure == "artifacts":
+            responses.pop(f"{PREFIX}/artifacts:{NAME}")
+        else:
+            responses.pop(f"{PREFIX}/{failure}")
     calls = tmp_path / "calls"
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", SCRIPT],
@@ -116,9 +132,10 @@ def _deleted(calls: list[list]) -> list[int]:
 
 
 def test_cleanup_only_runs_after_successful_master_compile_and_is_non_gating() -> None:
-    assert "needs: native-cli-artifact" in JOB
+    assert "needs: [cuda-compile, native-cli-artifact]" in JOB
     assert (
         "if: github.event_name == 'push' && github.ref == 'refs/heads/master' "
+        "&& needs.cuda-compile.result == 'success' "
         "&& needs.native-cli-artifact.result == 'success'" in JOB
     )
     assert "continue-on-error: true" in JOB
@@ -189,13 +206,33 @@ def test_paginates_and_sorts_artifacts_by_creation_not_run_identity(
     )
     assert result.returncode == 0, result.stderr
     assert _deleted(calls) == [2, 1]
-    # Multiple artifacts from a run require only one provenance lookup.
+    # Multiple artifacts from a run require only one provenance lookup per artifact family.
     assert sum(endpoint == f"{PREFIX}/runs/88" for _, endpoint, _ in calls) == 1
     first_delete = next(
         index for index, call in enumerate(calls) if call[0] == "DELETE"
     )
-    assert all(call[0] == "GET" for call in calls[:first_delete])
-    assert all(call[0] == "DELETE" for call in calls[first_delete:])
+    release_calls = calls[: first_delete + 2]
+    assert all(call[0] == "GET" for call in release_calls[:first_delete])
+    assert all(call[0] == "DELETE" for call in release_calls[first_delete:])
+
+
+def test_trims_both_release_and_fast_snapshot_families_independently(
+    tmp_path: Path,
+) -> None:
+    result, calls = _run(
+        tmp_path,
+        pages=[[_artifact(1, 91), _artifact(2, 92), _artifact(3, 93)]],
+        fast_pages=[
+            [
+                _artifact(11, 91, name=FAST_NAME),
+                _artifact(12, 92, name=FAST_NAME),
+                _artifact(13, 93, name=FAST_NAME),
+            ]
+        ],
+        runs={run_id: _run_metadata() for run_id in (91, 92, 93)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert _deleted(calls) == [1, 11]
 
 
 def test_expired_unrelated_and_unattributed_artifacts_do_not_count(

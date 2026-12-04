@@ -550,7 +550,7 @@ def _job(name: str) -> str:
     return re.split(r"\n  [a-zA-Z0-9_-]+:\n", body, maxsplit=1)[0]
 
 
-def test_guard_precedes_seed_without_changing_dependencies_or_permissions() -> None:
+def test_guard_precedes_cli_build_without_changing_permissions() -> None:
     job = _job("native-cli-artifact")
     steps = job.split("      - name: ")
     index = next(
@@ -558,15 +558,15 @@ def test_guard_precedes_seed_without_changing_dependencies_or_permissions() -> N
         for i, step in enumerate(steps)
         if "run: python3 tools/ci_required_failure_guard.py" in step
     )
-    seed_index = next(
+    build_index = next(
         position
         for position, step in enumerate(steps)
-        if step.startswith("Seed fast CUDA CI objects in the shared cache\n")
+        if step.startswith("Build monolithic C++ CUDA CLI (release or fast PR)\n")
     )
-    assert index < seed_index
+    assert index < build_index
     assert "continue-on-error" not in steps[index]
     assert "GH_TOKEN: ${{ github.token }}" in steps[index]
-    assert "needs: cuda-compile\n" in job
+    assert "needs: merge_queue_liveness\n" in job
     assert "permissions:\n      contents: read\n      actions: read\n" in job
 
 

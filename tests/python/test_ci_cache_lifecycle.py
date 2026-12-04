@@ -183,9 +183,17 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
             "Save complete CPU compiler cache",
         ),
         (
+            "cuda-compile",
+            "cuda_ccache",
+            "cuda_prereq_build",
+            "cuda_preflight",
+            "Preserve partial master fast CUDA compiler work",
+            "Save complete fast CUDA ccache on master",
+        ),
+        (
             "native-cli-artifact",
             "cli_ccache",
-            "fast_cuda_seed",
+            "native_cli_build",
             "cli_smoke",
             "Preserve partial master CUDA compiler work",
             "Save complete shared CUDA ccache on master",
@@ -289,37 +297,56 @@ def test_only_started_master_failures_preserve_distinct_recovery_keys(
     assert "continue-on-error: true" in complete
 
 
-def test_cuda_complete_snapshots_follow_both_variants_and_smoke() -> None:
-    job = _job("native-cli-artifact")
-    sequence = (
-        "Seed fast CUDA CI objects in the shared cache",
+def test_cuda_complete_snapshots_follow_each_disjoint_producer_and_validation() -> None:
+    fast_job = _job("cuda-compile")
+    fast_sequence = (
+        "Compile production CUDA prerequisite archive",
+        "Compile production CUDA and runtime CTest",
+        "Check Fock and proposal preflight without a GPU",
+        "Retire unused fast CUDA objects before publishing the cache",
+        "Save complete fast CUDA ccache on master",
+        "Publish trusted master fast CUDA ccache snapshot",
+    )
+    fast_positions = [fast_job.index("name: " + name) for name in fast_sequence]
+    assert fast_positions == sorted(fast_positions)
+    for name in fast_sequence[-2:]:
+        step = _step("cuda-compile", name)
+        assert (
+            "github.event_name == 'push' && github.ref == 'refs/heads/master'" in step
+        )
+        assert "always()" not in step and "failure()" not in step
+
+    cli_job = _job("native-cli-artifact")
+    cli_sequence = (
         "Build monolithic C++ CUDA CLI (release or fast PR)",
         "Smoke-test release-mode native command",
+        "Retire unused CUDA objects before publishing the cache",
         "Save complete shared CUDA ccache on master",
+        "Decide whether master CLI CUDA snapshot needs refresh",
         "Publish trusted master CUDA ccache snapshot",
     )
-    positions = [job.index("name: " + name) for name in sequence]
-    assert positions == sorted(positions)
-    for name in sequence[-2:]:
+    cli_positions = [cli_job.index("name: " + name) for name in cli_sequence]
+    assert cli_positions == sorted(cli_positions)
+    for name in (
+        "Save complete shared CUDA ccache on master",
+        "Publish trusted master CUDA ccache snapshot",
+    ):
         step = _step("native-cli-artifact", name)
         assert (
             "github.event_name == 'push' && github.ref == 'refs/heads/master'" in step
         )
         assert "always()" not in step and "failure()" not in step
-    producer = _compiler_restore("native-cli-artifact")
-    consumer = _compiler_restore("cuda-compile")
-    key = next(line.strip() for line in producer.splitlines() if "key:" in line)
-    assert key in consumer
-    for restore in (producer, consumer):
-        assert "ccache-linux-cuda-v4-12.9-sm120-" in restore
-        assert "ccache-cuda-v2-12.9-sm120-" in restore
-        assert "ccache-native-cli-v1-cuda12.9-sm120-" in restore
-    assert not _compiler_saves("cuda-compile")
-    assert "env.PUBLISH_CUDA_CACHE_SNAPSHOT == 'true'" in job
+
+    fast_restore = _compiler_restore("cuda-compile")
+    cli_restore = _compiler_restore("native-cli-artifact")
+    assert "ccache-linux-cuda-fast-v1-12.9-sm120-" in fast_restore
+    assert "ccache-linux-cuda-v4-12.9-sm120-" in fast_restore
     assert (
-        "PUBLISH_CUDA_CACHE_SNAPSHOT: ${{ needs.cuda-compile.outputs.publish_cache_snapshot }}"
-        in job
+        "steps.cli_scope.outputs.tier == 'fast' && 'fast' || 'release'" in cli_restore
     )
+    assert "ccache-linux-cuda-v4-12.9-sm120-" in cli_restore
+    assert "steps.cli_snapshot_refresh.outputs.publish == 'true'" in cli_job
+    assert "Seed fast CUDA CI objects in the shared cache" not in cli_job
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])

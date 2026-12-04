@@ -83,6 +83,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,6 +221,7 @@ jobs:
       # All CPU consumers share one bounded master snapshot. ccache keeps
       # compiler, instrumentation, and source identities separate internally.
       CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -378,10 +380,6 @@ jobs:
   cuda-compile:
     name: CUDA 12.9 compile (sm_120)
     needs: merge_queue_liveness
-    outputs:
-      publish_cache_snapshot: ${{ steps.trusted_cuda_ccache.outputs.publish }}
-      fast_cache_artifact_id: ${{ steps.master_fast_ccache_upload.outputs.artifact-id }}
-      fast_cache_run_attempt: ${{ steps.master_fast_ccache_upload.outcome == 'success' && github.run_attempt || '' }}
     if: needs.merge_queue_liveness.outputs.active != 'false'
     runs-on: ubuntu-24.04
     permissions:
@@ -394,9 +392,10 @@ jobs:
     env:
       CUDACXX: /usr/local/cuda-12.9/bin/nvcc
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
-      # Generated AOT objects are much larger than ordinary CPU objects, so
-      # give the CUDA cache enough room while staying within the repo quota.
-      CCACHE_MAXSIZE: 5G
+      # Fast-compile CUDA objects have their own namespace separate from release
+      # CLI objects so neither mode evicts the other under GitHub's 10 GiB cap.
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -451,6 +450,7 @@ jobs:
           sudo apt-get install --yes \
             cuda-nvcc-12-9 \
             cuda-cuobjdump-12-9 \
+            cuda-nvprune-12-9 \
             cuda-cudart-dev-12-9 \
             cuda-cccl-12-9 \
             libcublas-dev-12-9 \
@@ -460,6 +460,7 @@ jobs:
             python3-numpy \
             python3-pytest
           "$CUDACXX" --version
+          /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
@@ -482,7 +483,7 @@ jobs:
           created_at=""
           source_sha=""
           publish=false
-          artifact_name='cuda-ccache-master-12.9-sm120-v3'
+          artifact_name='cuda-ccache-fast-master-12.9-sm120-v1'
 
           # Trust only artifacts produced by successful pushes of this CI workflow
           # on master. A repository-wide artifact-name lookup is insufficient
@@ -566,7 +567,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: cuda-ccache-master-12.9-sm120-v3
+          name: cuda-ccache-fast-master-12.9-sm120-v1
           # Extraction precedes digest validation. Never expose partial files to
           # ccache or overwrite the normal fallback cache on failure/timeout.
           path: ${{ runner.temp }}/trusted-cuda-ccache-${{ github.run_id }}-${{ github.run_attempt }}
@@ -607,11 +608,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-cuda-v4-12.9-sm120-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'tests/native/**', 'manifests/**', 'data/**', 'upstream/**') }}
+          key: ccache-linux-cuda-fast-v1-12.9-sm120-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'tests/native/**', 'manifests/**', 'data/**', 'upstream/**') }}
           restore-keys: |
+            ccache-linux-cuda-fast-v1-12.9-sm120-
             ccache-linux-cuda-v4-12.9-sm120-
-            ccache-cuda-v2-12.9-sm120-
-            ccache-native-cli-v1-cuda12.9-sm120-
       # A PR may otherwise recompile hundreds of generated CUDA objects on
       # every push. Keep a small immutable miss delta per PR; ccache still
       # checks source, flags, toolchain and generated contents at every lookup.
@@ -644,7 +644,7 @@ jobs:
         timeout-minutes: 4
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: cuda-ccache-master-12.9-sm120-v3
+          name: cuda-ccache-fast-master-12.9-sm120-v1
           path: ${{ runner.temp }}/trusted-cuda-ccache-miss-${{ github.run_id }}-${{ github.run_attempt }}
           digest-mismatch: error
           github-token: ${{ github.token }}
@@ -702,6 +702,7 @@ jobs:
           -DGENERATIVEQC_COMPILER_CACHE=ccache
           -DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE="$RUNNER_TEMP/stationary-aot-source-cache"
       - name: Compile production CUDA prerequisite archive
+        id: cuda_prereq_build
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         timeout-minutes: 10
         # Build an existing dependency in the same tree before the final gate.
@@ -711,7 +712,7 @@ jobs:
           cmake --build --preset cuda-release
           --target generativeqc_direct_native --parallel 3
         env:
-          CCACHE_REMOTE_STORAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('file://{0}/cuda-ccache-handoff', runner.temp) || github.event_name == 'pull_request' && steps.pr_fast_ccache.outputs.key != '' && steps.pr_fast_ccache_restore.outcome == 'success' && (steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && format('file://{0}{1}', steps.pr_fast_ccache.outputs.path, steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' && ' read-only' || '') || '' }}
+          CCACHE_REMOTE_STORAGE: ${{ github.event_name == 'pull_request' && steps.pr_fast_ccache.outputs.key != '' && steps.pr_fast_ccache_restore.outcome == 'success' && (steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && format('file://{0}{1}', steps.pr_fast_ccache.outputs.path, steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' && ' read-only' || '') || '' }}
           CCACHE_NORESHARE: "true"
       - name: Compile production CUDA and runtime CTest
         id: cuda_runtime_build
@@ -723,10 +724,8 @@ jobs:
         run: >-
           cmake --build --preset cuda-release
           --target generativeqc_cuda_runtime_tests --parallel 3
-        # File-backed secondary storage records misses, not the restored cache.
-        # Only trusted master pushes hand this delta to the ordered CLI job.
         env:
-          CCACHE_REMOTE_STORAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('file://{0}/cuda-ccache-handoff', runner.temp) || github.event_name == 'pull_request' && steps.pr_fast_ccache.outputs.key != '' && steps.pr_fast_ccache_restore.outcome == 'success' && (steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && format('file://{0}{1}', steps.pr_fast_ccache.outputs.path, steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' && ' read-only' || '') || '' }}
+          CCACHE_REMOTE_STORAGE: ${{ github.event_name == 'pull_request' && steps.pr_fast_ccache.outputs.key != '' && steps.pr_fast_ccache_restore.outcome == 'success' && (steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && format('file://{0}{1}', steps.pr_fast_ccache.outputs.path, steps.pr_fast_ccache_restore.outputs.cache-hit == 'true' && ' read-only' || '') || '' }}
           CCACHE_NORESHARE: "true"
       # Incomplete cold builds still contain validated, source-keyed ccache objects.
       # Persist a bounded PR-private delta after failure so retries make progress;
@@ -776,6 +775,7 @@ jobs:
       # PR/queue consumers never publish compiler snapshots. The master-only
       # miss handoff is not a full cache; CLI still owns final publication.
       - name: Check Fock and proposal preflight without a GPU
+        id: cuda_preflight
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
           CUDA_VISIBLE_DEVICES: ""
@@ -823,37 +823,44 @@ jobs:
             build/ao-radial-compile/**/resources.json
           if-no-files-found: error
           retention-days: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || 14 }}
-      - name: Bound the master fast CUDA cache handoff
-        id: master_fast_ccache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          delta="$RUNNER_TEMP/cuda-ccache-handoff"
-          if [[ -d "$delta" ]]; then
-            # This is secondary storage, never the restored local cache.
-            ccache --trim-dir "$delta" --trim-max-size 2GiB
-            du -sh "$delta"
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Hand fast CUDA cache misses to the master CLI
-        id: master_fast_ccache_upload
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.master_fast_ccache.outputs.available == 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        continue-on-error: true
+      - name: Retire unused fast CUDA objects before publishing the cache
+        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cuda_prereq_build.outcome != '' && steps.cuda_prereq_build.outcome != 'skipped' }}
         timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          ccache --evict-older-than 7d
+          ccache --cleanup
+      - name: Save complete fast CUDA ccache on master
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cuda_ccache.outputs.cache-primary-key != '' && steps.cuda_ccache.outputs.cache-hit != 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR || '~/.cache/ccache' }}
+          key: ${{ steps.cuda_ccache.outputs.cache-primary-key }}
+      - name: Preserve partial master fast CUDA compiler work
+        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cuda_ccache.outputs.cache-primary-key != '' && steps.cuda_ccache.outputs.cache-hit != 'true' && steps.cuda_prereq_build.outcome != '' && steps.cuda_prereq_build.outcome != 'skipped' && steps.cuda_preflight.outcome != 'success' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR || '~/.cache/ccache' }}
+          key: ${{ format('{0}-partial-{1}-{2}', steps.cuda_ccache.outputs.cache-primary-key, github.run_id, github.run_attempt) }}
+      - name: Publish trusted master fast CUDA ccache snapshot
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.trusted_cuda_ccache.outputs.publish == 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: cuda-ccache-handoff-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cuda-ccache-handoff
+          name: cuda-ccache-fast-master-12.9-sm120-v1
+          path: ${{ env.CCACHE_DIR || '~/.cache/ccache' }}
           if-no-files-found: error
+          include-hidden-files: true
           compression-level: 0
           retention-days: 1
 
   master-cache-cleanup:
     name: Trim trusted CUDA cache snapshots
-    needs: native-cli-artifact
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.native-cli-artifact.result == 'success'
+    needs: [cuda-compile, native-cli-artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.cuda-compile.result == 'success' && needs.native-cli-artifact.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -868,48 +875,49 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          artifact_name='cuda-ccache-master-12.9-sm120-v3'
           workflow_payload="$(gh api --method GET \
             "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml")"
           workflow_id="$(jq -er '.id | select(type == "number")' <<<"$workflow_payload")"
-          artifacts_payload="$(gh api --method GET \
-            "/repos/${GITHUB_REPOSITORY}/actions/artifacts" \
-            -f name="$artifact_name" -f per_page=100 --paginate --slurp)"
-          artifacts="$(jq -c --arg name "$artifact_name" \
-            '[.[].artifacts[] | select(.name == $name and .expired == false)]' \
-            <<<"$artifacts_payload")"
-          candidate_run_ids="$(jq -r '[.[].workflow_run.id // empty] | unique[]' <<<"$artifacts")"
-          trusted_artifacts=''
-          # A same-name artifact is not proof of provenance. Match restore's
-          # successful master-push boundary before counting or deleting it.
-          # The current run is still in progress; its new snapshot cannot yet
-          # replace either of the two completed, restorable snapshots.
-          while read -r run_id; do
-            [[ -n "$run_id" ]] || continue
-            [[ "$run_id" =~ ^[0-9]+$ ]]
-            run_payload="$(gh api --method GET \
-              "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
-            if jq -e --argjson workflow_id "$workflow_id" '
-                .workflow_id == $workflow_id
-                and .event == "push"
-                and .head_branch == "master"
-                and .status == "completed"
-                and .conclusion == "success"
-              ' <<<"$run_payload" >/dev/null; then
-              trusted_artifacts+="$(jq -c --argjson run_id "$run_id" \
-                '.[] | select(.workflow_run.id == $run_id) | {id, created_at}' \
-                <<<"$artifacts")"$'\n'
-            fi
-          done <<<"$candidate_run_ids"
-          # Finish all discovery before any mutation. A failed API request,
-          # including a later page, leaves every existing snapshot untouched.
-          delete_ids="$(jq -sr 'sort_by([.created_at, .id]) | reverse | .[2:][] | .id' \
-            <<<"$trusted_artifacts")"
-          while read -r artifact_id; do
-            [[ -n "$artifact_id" ]] || continue
-            gh api --method DELETE \
-              "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
-          done <<<"$delete_ids"
+          for artifact_name in cuda-ccache-master-12.9-sm120-v3 cuda-ccache-fast-master-12.9-sm120-v1; do
+            artifacts_payload="$(gh api --method GET \
+              "/repos/${GITHUB_REPOSITORY}/actions/artifacts" \
+              -f name="$artifact_name" -f per_page=100 --paginate --slurp)"
+            artifacts="$(jq -c --arg name "$artifact_name" \
+              '[.[].artifacts[] | select(.name == $name and .expired == false)]' \
+              <<<"$artifacts_payload")"
+            candidate_run_ids="$(jq -r '[.[].workflow_run.id // empty] | unique[]' <<<"$artifacts")"
+            trusted_artifacts=''
+            # A same-name artifact is not proof of provenance. Match restore's
+            # successful master-push boundary before counting or deleting it.
+            # The current run is still in progress; its new snapshot cannot yet
+            # replace either of the two completed, restorable snapshots.
+            while read -r run_id; do
+              [[ -n "$run_id" ]] || continue
+              [[ "$run_id" =~ ^[0-9]+$ ]]
+              run_payload="$(gh api --method GET \
+                "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+              if jq -e --argjson workflow_id "$workflow_id" '
+                  .workflow_id == $workflow_id
+                  and .event == "push"
+                  and .head_branch == "master"
+                  and .status == "completed"
+                  and .conclusion == "success"
+                ' <<<"$run_payload" >/dev/null; then
+                trusted_artifacts+="$(jq -c --argjson run_id "$run_id" \
+                  '.[] | select(.workflow_run.id == $run_id) | {id, created_at}' \
+                  <<<"$artifacts")"$'\n'
+              fi
+            done <<<"$candidate_run_ids"
+            # Finish all discovery before any mutation. A failed API request,
+            # including a later page, leaves every existing snapshot untouched.
+            delete_ids="$(jq -sr 'sort_by([.created_at, .id]) | reverse | .[2:][] | .id' \
+              <<<"$trusted_artifacts")"
+            while read -r artifact_id; do
+              [[ -n "$artifact_id" ]] || continue
+              gh api --method DELETE \
+                "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
+            done <<<"$delete_ids"
+          done
   # Resource qualification must complete even when production compilation
   # starts cold. All required jobs check out the exact same event commit;
   # generate the native grid through its original CMake dependency graph here.
@@ -976,6 +984,7 @@ jobs:
           sudo apt-get install --yes \
             cuda-nvcc-12-9 \
             cuda-cuobjdump-12-9 \
+            cuda-nvprune-12-9 \
             cuda-cudart-dev-12-9 \
             cuda-cccl-12-9 \
             libcublas-dev-12-9 \
@@ -985,6 +994,7 @@ jobs:
             python3-numpy \
             python3-pytest
           "$CUDACXX" --version
+          /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
@@ -1217,6 +1227,7 @@ jobs:
           sudo apt-get install --yes \
             cuda-nvcc-12-9 \
             cuda-cuobjdump-12-9 \
+            cuda-nvprune-12-9 \
             cuda-cudart-dev-12-9 \
             cuda-cccl-12-9 \
             libcublas-dev-12-9 \
@@ -1226,6 +1237,7 @@ jobs:
             python3-numpy \
             python3-pytest
           "$CUDACXX" --version
+          /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
@@ -1315,6 +1327,7 @@ jobs:
       artifact-id: ${{ steps.package.outputs.artifact-id }}
     env:
       CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
       GENERATIVEQC_ENABLE_CUDA: "OFF"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1618,6 +1631,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}
           CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
           CCACHE_MAXSIZE: 256M
+          CCACHE_COMPRESSIONLEVEL: "6"
           # Capture per-invocation cache decisions only on the measured core-a
           # shard; this diagnostic log lives outside the persisted cache tree.
           CCACHE_STATSLOG: ${{ matrix.shard == 'core-a' && format('{0}/ccache-python-probes.stats', runner.temp) || '' }}
@@ -1647,18 +1661,19 @@ jobs:
             "${coverage_args[@]}" \
             "${diagnostic_args[@]}" \
             "${extra_args[@]}"
-      # Preserve valid probe compilations after test failures without freezing
-      # the immutable complete key or promoting a PR snapshot to master.
-      # A stats-only directory must not freeze an empty immutable snapshot.
+      # Only master scheduled/manual runs save shared Python probe caches so
+      # PRs restore master probes read-only without flooding the 10 GiB repo
+      # cache quota with 8 shards per PR.
       - name: Inspect native Python probe cache
         id: python_probe_contents
         shell: bash
-        if: always() && github.event_name != 'merge_group' && steps.python_probe_ccache.outcome == 'success' && steps.python_probe_ccache.outputs.cache-primary-key != '' && steps.python_probe_ccache.outputs.cache-hit != 'true' && steps.python_tests.outcome != 'skipped' && steps.python_tests.outcome != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.python_probe_ccache.outcome == 'success' && steps.python_probe_ccache.outputs.cache-primary-key != '' && steps.python_probe_ccache.outputs.cache-hit != 'true' && steps.python_tests.outcome != 'skipped' && steps.python_tests.outcome != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         timeout-minutes: 1
         continue-on-error: true
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
           CCACHE_MAXSIZE: 256M
+          CCACHE_COMPRESSIONLEVEL: "6"
         run: |
           ccache --print-stats --format=json | python3 -c '
           import json, sys
@@ -1668,7 +1683,7 @@ jobs:
           print("has-entries=" + str(count > 0).lower())
           ' >> "$GITHUB_OUTPUT"
       - name: Save native Python probes
-        if: always() && github.event_name != 'merge_group' && steps.python_probe_ccache.outcome == 'success' && steps.python_probe_ccache.outputs.cache-primary-key != '' && steps.python_probe_ccache.outputs.cache-hit != 'true' && steps.python_tests.outcome != 'skipped' && steps.python_tests.outcome != '' && steps.python_probe_contents.outcome == 'success' && steps.python_probe_contents.outputs.has-entries == 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.python_probe_ccache.outcome == 'success' && steps.python_probe_ccache.outputs.cache-primary-key != '' && steps.python_probe_ccache.outputs.cache-hit != 'true' && steps.python_tests.outcome != 'skipped' && steps.python_tests.outcome != '' && steps.python_probe_contents.outcome == 'success' && steps.python_probe_contents.outputs.has-entries == 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1763,6 +1778,7 @@ jobs:
       # Non-PR events have no selector step to initialize the setup guard.
       GENERATIVEQC_CODSPEED_RUN: "1"
       CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -2079,28 +2095,24 @@ jobs:
 
   native-cli-artifact:
     name: Native C++ CUDA CLI package (sm_120)
-    # Master/tag/manual builds retain ordered CUDA qualification. Master also
-    # consumes its trusted-cache publication decision. PR/queue builds below
-    # share these package steps without waiting for the independent CUDA check.
-    needs: cuda-compile
+    # Fast and release CUDA caches are disjoint, so master/tag/manual CLI
+    # builds run in parallel with cuda-compile instead of serializing behind it.
+    needs: merge_queue_liveness
     if: >-
-      needs.cuda-compile.result == 'success' &&
+      needs.merge_queue_liveness.outputs.active != 'false' &&
       ((github.event_name == 'push' &&
         (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) ||
        github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    # Master seeds both CUDA flag variants; PRs/merge groups compile only the CLI.
     timeout-minutes: 210
     permissions:
       contents: read
       actions: read
     env:
-      FAST_CUDA_CACHE_ARTIFACT_ID: ${{ needs.cuda-compile.outputs.fast_cache_artifact_id }}
-      FAST_CUDA_CACHE_RUN_ATTEMPT: ${{ needs.cuda-compile.outputs.fast_cache_run_attempt }}
       CUDACXX: /usr/local/cuda-12.9/bin/nvcc
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
-      CCACHE_MAXSIZE: 5G
-      PUBLISH_CUDA_CACHE_SNAPSHOT: ${{ needs.cuda-compile.outputs.publish_cache_snapshot }}
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps: &native_cli_package_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2157,12 +2169,13 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install --yes \
-            cuda-nvcc-12-9 cuda-cuobjdump-12-9 cuda-cudart-dev-12-9 \
+            cuda-nvcc-12-9 cuda-cuobjdump-12-9 cuda-nvprune-12-9 cuda-cudart-dev-12-9 \
             cuda-cccl-12-9 libcublas-dev-12-9 libcusolver-dev-12-9 \
             libcusparse-12-9 libnvjitlink-12-9 \
             libopenblas-dev libarchive-dev libssl-dev nlohmann-json3-dev \
             python3-numpy python3-pytest
           "$CUDACXX" --version
+          /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
         if: steps.cli_scope.outputs.tier != 'skip'
         shell: bash
@@ -2181,11 +2194,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-cuda-v4-12.9-sm120-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'tests/native/**', 'manifests/**', 'data/**', 'upstream/**') }}
+          key: ccache-linux-cuda-${{ steps.cli_scope.outputs.tier == 'fast' && 'fast' || 'release' }}-v1-12.9-sm120-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'tests/native/**', 'manifests/**', 'data/**', 'upstream/**') }}
           restore-keys: |
+            ccache-linux-cuda-${{ steps.cli_scope.outputs.tier == 'fast' && 'fast' || 'release' }}-v1-12.9-sm120-
             ccache-linux-cuda-v4-12.9-sm120-
-            ccache-native-cli-v1-cuda12.9-sm120-
-            ccache-cuda-v2-12.9-sm120-
       # Recover an evicted/missing cache from trusted master. Prefix hits remain
       # usable: an older artifact must never replace a successfully restored cache.
       - name: Locate trusted master CLI ccache snapshot
@@ -2196,7 +2208,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: timeout --kill-after=2s 25s python3 tools/ci_cli_ccache_snapshot.py discover
+        run: >-
+          timeout --kill-after=2s 25s python3 tools/ci_cli_ccache_snapshot.py
+          discover --artifact
+          ${{ steps.cli_scope.outputs.tier == 'fast' && 'cuda-ccache-fast-master-12.9-sm120-v1' || 'cuda-ccache-master-12.9-sm120-v3' }}
       - name: Restore trusted master CLI ccache snapshot
         id: trusted_cli_ccache_download
         if: steps.trusted_cli_ccache.outcome == 'success' && steps.trusted_cli_ccache.outputs.artifact_id != ''
@@ -2245,62 +2260,16 @@ jobs:
         with:
           path: ${{ steps.pr_cli_ccache.outputs.path }}
           key: ${{ steps.pr_cli_ccache.outputs.key }}
-      - name: Restore this run's master fast CUDA cache delta
-        id: master_fast_ccache_download
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cli_scope.outputs.tier != 'skip' && env.FAST_CUDA_CACHE_ARTIFACT_ID != '' && env.FAST_CUDA_CACHE_RUN_ATTEMPT == github.run_attempt
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          # The immutable ID comes only from this run's required CUDA job.
-          # No cross-run lookup or artifact-name fallback is permitted here.
-          artifact-ids: ${{ env.FAST_CUDA_CACHE_ARTIFACT_ID }}
-          path: ${{ runner.temp }}/cuda-ccache-handoff
       - name: Check for an already-failed required CI sibling
         if: steps.cli_scope.outputs.tier != 'skip' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci_required_failure_guard.py
-      # The required cuda-compile job already checks fast CUDA on PRs/merge
-      # groups. Only master seeds both compiler-flag identities here, on the
-      # same runner that saves/publishes the shared cache snapshot.
       - name: Restore stationary AOT semantic sources
         if: steps.cli_scope.outputs.tier != 'skip'
         continue-on-error: true
         timeout-minutes: 2
         uses: ./.github/actions/cache-stationary-sources
-      - name: Seed fast CUDA CI objects in the shared cache
-        id: fast_cuda_seed
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cli_scope.outputs.tier != 'skip'
-        env:
-          # Strict ccache lookup admits only compatible compiler/source inputs.
-          # Remote hits populate the local cache used by release and publication.
-          CCACHE_REMOTE_STORAGE: ${{ steps.master_fast_ccache_download.outcome == 'success' && format('file://{0}/cuda-ccache-handoff read-only', runner.temp) || '' }}
-        shell: bash
-        run: |
-          ccache --zero-stats
-          echo "cache_stats_reset=true" >> "$GITHUB_OUTPUT" || \
-            echo "::warning::Unable to record compiler-cache statistics boundary"
-          cmake --preset cuda-release \
-            -DGENERATIVEQC_CUDA_COMPILE_ARCHITECTURES=120 \
-            -DGENERATIVEQC_AOT_PROFILE=sm_120 \
-            -DGENERATIVEQC_BUILD_TESTS=ON \
-            -DGENERATIVEQC_CUDA_FAST_COMPILE=ON \
-            -DGENERATIVEQC_CUDA_COMPILE_JOBS=3 \
-            -DGENERATIVEQC_COMPILER_CACHE=ccache \
-            -DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE="$RUNNER_TEMP/stationary-aot-source-cache"
-          cmake --build --preset cuda-release \
-            --target generativeqc_cuda_runtime_tests --parallel 3
-      - name: Report fast CUDA seed compiler cache
-        if: always() && steps.cli_scope.outputs.tier != 'skip' && steps.fast_cuda_seed.outputs.cache_stats_reset == 'true'
-        continue-on-error: true
-        timeout-minutes: 1
-        run: >-
-          python3 tools/report_ci_ccache.py
-          --label "CUDA native CLI fast seed (shared library)"
-          --verbose --build-dir build/cuda-release
-      # A Ninja log has no reliable invocation boundary. Only report a fresh
-      # CLI tree; the master fast seed above owns a different build directory.
       - name: Record fresh CLI Ninja timing boundary
         id: cli_ninja_boundary
         if: steps.cli_scope.outputs.tier != 'skip'
@@ -2457,7 +2426,7 @@ jobs:
       # untouched for a week; hits during either seed/build refresh recency.
       # Do not clean consumer caches or delete the just-built compiler outputs.
       - name: Retire unused CUDA objects before publishing the cache
-        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.fast_cuda_seed.outcome != '' && steps.fast_cuda_seed.outcome != 'skipped' }}
+        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.native_cli_build.outcome != '' && steps.native_cli_build.outcome != 'skipped' }}
         timeout-minutes: 2
         continue-on-error: true
         run: |
@@ -2474,17 +2443,25 @@ jobs:
       # ccache retains successful compilations even if a later build/link fails.
       # Recover that master work without freezing the complete snapshot key.
       - name: Preserve partial master CUDA compiler work
-        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cli_ccache.outputs.cache-primary-key != '' && steps.cli_ccache.outputs.cache-hit != 'true' && steps.fast_cuda_seed.outcome != '' && steps.fast_cuda_seed.outcome != 'skipped' && steps.cli_smoke.outcome != 'success' }}
+        if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cli_ccache.outputs.cache-primary-key != '' && steps.cli_ccache.outputs.cache-hit != 'true' && steps.native_cli_build.outcome != '' && steps.native_cli_build.outcome != 'skipped' && steps.cli_smoke.outcome != 'success' }}
         timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           key: ${{ format('{0}-partial-{1}-{2}', steps.cli_ccache.outputs.cache-primary-key, github.run_id, github.run_attempt) }}
-      # An artifact mirrors the single master cache for ephemeral merge-group
+      - name: Decide whether master CLI CUDA snapshot needs refresh
+        id: cli_snapshot_refresh
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: timeout --kill-after=2s 35s python3 tools/ci_cli_ccache_snapshot.py refresh --artifact cuda-ccache-master-12.9-sm120-v3
+      # An artifact mirrors the release master cache for ephemeral merge-group
       # refs. It does not represent an independently built compiler cache.
       - name: Publish trusted master CUDA ccache snapshot
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && env.PUBLISH_CUDA_CACHE_SNAPSHOT == 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cli_snapshot_refresh.outputs.publish == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -2573,16 +2550,17 @@ jobs:
     env:
       CUDACXX: /usr/local/cuda-12.9/bin/nvcc
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
-      CCACHE_MAXSIZE: 5G
-      PUBLISH_CUDA_CACHE_SNAPSHOT: 'false'
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps: *native_cli_package_steps
 
   native-cli-release:
     name: Publish versioned native CLI to GitHub Releases
-    needs: native-cli-artifact
+    needs: [cuda-compile, native-cli-artifact]
     if: >-
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&
+      needs.cuda-compile.result == 'success' &&
       needs.native-cli-artifact.result == 'success'
     runs-on: ubuntu-24.04
     permissions:

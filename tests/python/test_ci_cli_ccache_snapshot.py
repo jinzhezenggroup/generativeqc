@@ -475,11 +475,12 @@ def test_workflow_transport_provenance_bounds_and_failure_isolation() -> None:
             "Restore trusted master CLI ccache snapshot",
             "Activate verified trusted CLI ccache snapshot",
             "Discard incomplete trusted CLI cache download",
-            "Seed fast CUDA CI objects in the shared cache",
             "Build monolithic C++ CUDA CLI (release or fast PR)",
         )
     ]
     assert positions == sorted(positions)
+    assert "discover --artifact" in discover
+    assert snapshot.FAST_ARTIFACT in discover and snapshot.ARTIFACT in discover
 
 
 @pytest.mark.parametrize("primary_hit", ["", "false", "true"])
@@ -491,15 +492,44 @@ def test_master_save_and_publication_stay_independent(
         "github.event_name": "push",
         "github.ref": "refs/heads/master",
         "steps.cli_ccache.outputs.cache-hit": primary_hit,
-        "env.PUBLISH_CUDA_CACHE_SNAPSHOT": publish,
+        "steps.cli_snapshot_refresh.outputs.publish": publish,
     }
     save = step("Save complete shared CUDA ccache on master")
+    refresh_step = step("Decide whether master CLI CUDA snapshot needs refresh")
     publish_step = step("Publish trusted master CUDA ccache snapshot")
     assert condition(field(save, "if"), context) == (primary_hit != "true")
+    assert condition(field(refresh_step, "if"), context) is True
     assert condition(field(publish_step, "if"), context) == (publish == "true")
     assert field(save, "key") == "${{ steps.cli_ccache.outputs.cache-primary-key }}"
     assert field(save, "path") == field(publish_step, "path") == "~/.cache/ccache"
     assert "lookup-only" not in step("Restore shared Linux CUDA ccache")
+
+
+def test_discover_supports_fast_artifact_and_rejects_unknown_artifact(
+    environment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fast_artifact = {**ARTIFACT, "name": snapshot.FAST_ARTIFACT}
+    calls = mock_api(monkeypatch, [RUN], [fast_artifact])
+    snapshot.discover(snapshot.FAST_ARTIFACT)
+    assert "run_id=100\nartifact_id=200\n" in (environment / "outputs").read_text()
+    assert calls[-1][1]["name"] == snapshot.FAST_ARTIFACT
+    with pytest.raises(ValueError, match="unsupported CUDA snapshot artifact"):
+        snapshot.discover("untrusted-artifact-name")
+
+
+def test_should_refresh_respects_master_scope_and_missing_snapshot(
+    environment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/master")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    mock_api(monkeypatch, [RUN], [])
+    snapshot.should_refresh(snapshot.ARTIFACT)
+    assert "publish=true\n" in (environment / "outputs").read_text()
+    (environment / "outputs").unlink()
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    snapshot.should_refresh(snapshot.ARTIFACT)
+    assert "publish=false\n" in (environment / "outputs").read_text()
 
 
 def test_stage_is_a_sibling_of_canonical_cache_not_runner_temp(

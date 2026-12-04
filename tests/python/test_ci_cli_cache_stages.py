@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SEED = "Seed fast CUDA CI objects in the shared cache"
-SEED_REPORT = "Report fast CUDA seed compiler cache"
 CLI = "Build monolithic C++ CUDA CLI (release or fast PR)"
+CLI_DETAILED = "Show detailed CLI compiler cache statistics"
+CLI_SUMMARY = "Summarize compiler cache"
 
 
 def _steps() -> dict[str, str]:
@@ -103,59 +103,47 @@ def _run(
     )
 
 
-def test_stage_reports_precede_next_reset_and_keep_counters_separate(
+def test_cli_stage_resets_before_build_and_reports_summary(
     tmp_path: Path,
 ) -> None:
     steps = _steps()
     names = list(steps)
-    assert names.index(SEED) < names.index(SEED_REPORT) < names.index(CLI)
+    assert "Seed fast CUDA CI objects in the shared cache" not in steps
+    assert names.index(CLI) < names.index(CLI_DETAILED) < names.index(CLI_SUMMARY)
     env = _tools(tmp_path)
-    for name in (SEED, SEED_REPORT, CLI, "Summarize compiler cache"):
+    for name in (CLI, CLI_SUMMARY):
         result = _run(steps[name], tmp_path, env)
         assert result.returncode == 0, result.stdout + result.stderr
     summary = (tmp_path / "summary").read_text()
-    seed, cli = summary.split("### Compiler cache: CUDA native CLI monolithic build")
-    assert "fast seed (shared library)" in seed and "| Cache misses | 7 |" in seed
-    assert "| Cache misses | 3 |" in cli and "| Cache misses | 7 |" not in cli
+    assert "### Compiler cache: CUDA native CLI monolithic build" in summary
+    assert "| Cache misses | 3 |" in summary
     records = [
         json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()
     ]
     resets = [
         i for i, record in enumerate(records) if record == ["ccache", ["--zero-stats"]]
     ]
-    assert len(resets) == 2
-    assert ["ccache", ["--show-stats", "--verbose"]] in records[resets[0] : resets[1]]
-    assert ["ccache", ["--show-stats"]] in records[resets[1] :]
+    assert len(resets) == 1
+    assert ["ccache", ["--show-stats"]] in records[resets[0] :]
 
 
-@pytest.mark.parametrize("name", [SEED, CLI])
 @pytest.mark.parametrize("failure", ["reset", "configure", "build"])
-def test_build_failure_is_not_masked_by_reporting(
-    tmp_path: Path, name: str, failure: str
-) -> None:
+def test_build_failure_is_not_masked_by_reporting(tmp_path: Path, failure: str) -> None:
     steps = _steps()
     env = _tools(tmp_path, failure)
-    result = _run(steps[name], tmp_path, env)
+    result = _run(steps[CLI], tmp_path, env)
     assert result.returncode == 23
     output = tmp_path / "outputs"
     assert output.exists() == (failure != "reset")
-    assert "continue-on-error:" not in steps[name]
+    assert "continue-on-error:" not in steps[CLI]
     if failure != "reset":
-        report = SEED_REPORT if name == SEED else "Summarize compiler cache"
-        diagnostic = _run(steps[report], tmp_path, env)
+        diagnostic = _run(steps[CLI_SUMMARY], tmp_path, env)
         assert diagnostic.returncode == 0
         assert "cache_stats_reset=true" in output.read_text()
         assert result.returncode == 23
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        SEED_REPORT,
-        "Show detailed CLI compiler cache statistics",
-        "Summarize compiler cache",
-    ],
-)
+@pytest.mark.parametrize("name", [CLI_DETAILED, CLI_SUMMARY])
 @pytest.mark.parametrize("tier", ["skip", "fast", "release"])
 @pytest.mark.parametrize("reset", ["", "false", "true"])
 def test_diagnostics_require_their_own_successful_reset(
@@ -165,9 +153,8 @@ def test_diagnostics_require_their_own_successful_reset(
     expression = step.split("        if: ", 1)[1].splitlines()[0]
     expression = expression.replace("always()", "true")
     expression = expression.replace("steps.cli_scope.outputs.tier", '"$TIER"')
-    owner = "fast_cuda_seed" if name == SEED_REPORT else "native_cli_build"
     expression = expression.replace(
-        f"steps.{owner}.outputs.cache_stats_reset", '"$RESET"'
+        "steps.native_cli_build.outputs.cache_stats_reset", '"$RESET"'
     )
     result = subprocess.run(
         ["bash", "-c", f"if [[ {expression} ]]; then printf run; else printf skip; fi"],
@@ -183,7 +170,7 @@ def test_diagnostics_require_their_own_successful_reset(
 
 def test_failed_statistics_are_reported_unavailable_not_as_hits(tmp_path: Path) -> None:
     env = _tools(tmp_path, "report")
-    result = _run(_steps()[SEED_REPORT], tmp_path, env)
+    result = _run(_steps()[CLI_SUMMARY], tmp_path, env)
     assert result.returncode == 0
     assert "statistics unavailable" in result.stdout
     assert "| Cache hits |" not in result.stdout
@@ -193,8 +180,7 @@ def test_failed_statistics_are_reported_unavailable_not_as_hits(tmp_path: Path) 
 def test_unwritable_summary_does_not_hide_log_statistics(tmp_path: Path) -> None:
     env = _tools(tmp_path)
     env["GITHUB_STEP_SUMMARY"] = str(tmp_path)
-    result = _run(_steps()[SEED_REPORT], tmp_path, env)
+    result = _run(_steps()[CLI_SUMMARY], tmp_path, env)
     assert result.returncode == 0
     assert "Unable to append compiler-cache summary" in result.stdout
     assert "| Cache misses | 99 |" in result.stdout
-    assert "Detailed reason: fixture" in result.stdout
