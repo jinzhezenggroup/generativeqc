@@ -19,7 +19,6 @@ from ._model_resolution import (
 from .accuracy import AccuracyAssessment
 from .basis import BasisSet
 from .basis_capabilities import (
-    require_basis,
     resolved_basis_metadata,
 )
 from .elements import checked_integer
@@ -345,7 +344,7 @@ class _CalculatorNativeMixin:
             if self._full_df_basis_consumer("df_three_center")
             else "eri"
         )
-        require_basis(
+        _calc_mod().require_basis(
             selected_basis,
             atoms,
             backend=self._density_fitting_backend() if auxiliary else self._device_name,

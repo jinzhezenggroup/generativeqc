@@ -38,6 +38,7 @@ from .accuracy import ResolvedModel, TargetAccuracy
 from .basis import BasisSet
 from .basis_capabilities import (
     basis_capability,
+    require_basis,  # noqa: F401 - monkeypatch/audit seam on calculator module
 )
 from .initial_guess import InitialGuessSpec
 

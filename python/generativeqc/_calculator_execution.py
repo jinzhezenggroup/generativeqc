@@ -16,7 +16,6 @@ from ._api_types import (
     Atom,
     Result,
 )
-from ._method_native import capabilities as _native_method_capabilities
 from ._result_translation import (
     read_cc_performance_result as _read_cc_performance_result,
 )
@@ -152,7 +151,7 @@ class _CalculatorExecutionMixin:
             raise NotImplementedError(
                 f"method {method!r} is reserved but not implemented"
             )
-        self._capabilities = _native_method_capabilities(
+        self._capabilities = _calc_mod()._native_method_capabilities(
             self._library, self._method_name, self._method
         )
         from ._scf_defaults_native import default_controls
