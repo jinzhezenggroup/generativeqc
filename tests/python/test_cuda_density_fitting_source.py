@@ -61,9 +61,14 @@ def test_cuda_df_scf_has_device_resident_iteration_boundary() -> None:
 def test_cuda_df_metric_diagnostics_are_publicly_wired() -> None:
     """Keep metric/allocation evidence available through every public layer."""
 
-    header = (
-        REPOSITORY_ROOT / "include" / "generativeqc" / "generativeqc.h"
-    ).read_text(encoding="utf-8")
+    header_dir = REPOSITORY_ROOT / "include" / "generativeqc"
+    header = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (
+            header_dir / "generativeqc.h",
+            *sorted((header_dir / "c_api").glob("*.h")),
+        )
+    )
     native = (REPOSITORY_ROOT / "python" / "generativeqc" / "_native.py").read_text(
         encoding="utf-8"
     )
