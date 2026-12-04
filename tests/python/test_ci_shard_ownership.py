@@ -504,6 +504,11 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
         "ecp-forces": (
             "test_mixed_rsh_df_forces.py",
             "test_wb97mv_ecp_hessian.py",
+            "test_wb97mv_uks_hessian.py",
+            "test_analytic_ecp_uks_hessian.py",
+            "test_r1_native_forces.py",
+            "test_stationary_rsh_cpu.py",
+            "test_host_xc_curvature.py",
         ),
         "compiler-heavy": (
             "test_dft_mp_v1_capacity.py",
@@ -512,15 +517,25 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             "test_uccsd_native.py",
             "test_uccsd_triples_fock_response.py",
             "test_direct_lr_weighted_host.py",
+            "test_cli_method_catalog_codegen.py",
+            "test_native_stationary_shared_kernels.py",
+            "test_factorized_second.py",
+            "test_native_stationary_graph_inventory.py",
         ),
         "uccsd-forces": (
             "test_wb97mv_hessian.py",
             "test_global_hybrid_molecular_hessian.py",
+            "test_global_hybrid_uks_hessian.py",
+            "test_global_hybrid_public_hessian.py",
             "test_uccsd_gradient.py",
             "test_uccsd_t_gradient.py",
             "test_uccsd_t_lambda.py",
         ),
-        "posthf": ("test_ccsdt_cbs_native.py",),
+        "posthf": (
+            "test_ccsdt_cbs_native.py",
+            "test_host_gga_ordered.py",
+            "test_range_separated_df.py",
+        ),
         "runtime-heavy": (
             "test_native_stationary_phased_budget.py",
             "test_correlation_convergence.py",
@@ -539,10 +554,8 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             "test_direct_order5_sources.py",
         ),
         "core-b": (
-            "test_native_stationary_shared_kernels.py",
             "test_native_stationary_cuda_binding.py",
             "test_cpu_semilocal_force_contract.py",
-            "test_wb97mv_uks_hessian.py",
             "test_uccsd_response.py",
             "test_df_triples_distinct_moments.py",
             "test_df_lambda_matrix_audit.py",
@@ -585,7 +598,7 @@ def test_post_force_split_hotspots_keep_stable_owners_and_ordinary_slots(
 ) -> None:
     owners = {
         "tests/python/test_bulk_aot_clangxx_closure.py": "runtime-heavy",
-        "tests/python/test_range_separated_df.py": "core-c",
+        "tests/python/test_range_separated_df.py": "posthf",
         "tests/python/test_ccsdt_cbs_native.py": "posthf",
         "tests/python/test_cpu_hf_high_l.py": "runtime-heavy",
         "tests/python/test_cuda_xc_point_contract.py": "runtime-heavy",
@@ -593,7 +606,7 @@ def test_post_force_split_hotspots_keep_stable_owners_and_ordinary_slots(
         "tests/python/test_uccsd_solver.py": "runtime-heavy",
         "tests/python/test_wb97mv_ecp_hessian.py": "ecp-forces",
         "tests/python/test_cc_triples_tiles.py": "core-a",
-        "tests/python/test_native_stationary_shared_kernels.py": "core-b",
+        "tests/python/test_native_stationary_shared_kernels.py": "compiler-heavy",
         "tests/python/test_native_stationary_cuda_binding.py": "core-b",
         "tests/python/test_df_lambda_mixed_precision.py": "core-b",
         "tests/python/test_df_lambda_core_reuse.py": "core-c",
@@ -722,6 +735,8 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
     expected = [
         "tests/python/test_wb97mv_hessian.py",
         "tests/python/test_global_hybrid_molecular_hessian.py",
+        "tests/python/test_global_hybrid_uks_hessian.py",
+        "tests/python/test_global_hybrid_public_hessian.py",
         "tests/python/test_uccsd_gradient.py",
         "tests/python/test_uccsd_t_gradient.py",
         "tests/python/test_uccsd_t_lambda.py",
@@ -1096,7 +1111,7 @@ def test_fresh_frontier_files_keep_distinct_owners_and_ordinary_slots(
     """Inventory insertions cannot collide fresh owners or shift ordinary slots."""
     frontiers = {
         "rks": ("tests/python/test_wb97mv_hessian.py", "uccsd-forces"),
-        "uks": ("tests/python/test_wb97mv_uks_hessian.py", "core-b"),
+        "uks": ("tests/python/test_wb97mv_uks_hessian.py", "ecp-forces"),
         "lambda": ("tests/python/test_uccsd_t_lambda.py", "uccsd-forces"),
         "order5": ("tests/python/test_direct_order5_sources.py", "core-c"),
     }
@@ -2149,15 +2164,14 @@ def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
     event: str, presence: str, offset: int, tmp_path: Path
 ) -> None:
     """Whole transfers keep their slots and priority follows the selected owner."""
-    fresh = [
-        "tests/python/test_global_hybrid_public_hessian.py",
+    force_fresh = [
         "tests/python/test_global_hybrid_uks_hessian.py",
+        "tests/python/test_global_hybrid_public_hessian.py",
     ]
     transferred = {
-        "tests/python/test_global_hybrid_uks_hessian.py": 2,
         "tests/python/test_host_nuclear_integrals.py": 0,
     }
-    measured = sorted(set(fresh) | transferred.keys())
+    measured = sorted(set(force_fresh) | transferred.keys())
     ordinary = [f"tests/python/test_aaa_{i}.py" for i in range(3 + offset)]
     ordinary += [f"tests/python/test_zzz_{i}.py" for i in range(6)]
     tracked = presence in {"tracked", "missing"}
@@ -2179,17 +2193,20 @@ def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
         assert targets == [
             relative
             for index, relative in enumerate(inventory)
-            if transferred.get(relative, index % 3) == bucket
+            if relative not in force_fresh
+            and transferred.get(relative, index % 3) == bucket
         ]
-        assert [
-            a.split("=", 1)[1] for a in extra if a.startswith("--ci-fresh-priority=")
-        ] == [path for path in fresh if path in targets]
-        assert all(
-            path not in arg
-            for arg in extra
-            for path in measured
-            if not arg.startswith("--ci-fresh-priority=")
-        )
+        assert not [a for a in extra if a.startswith("--ci-fresh-priority=")]
+        assert all(path not in arg for arg in extra for path in measured)
+    force_dist, force_targets, force_extra = _selection(
+        event, "uccsd-forces", root=tmp_path
+    )
+    assert force_dist == "worksteal"
+    expected_force = force_fresh if tracked else []
+    assert [p for p in force_targets if p in force_fresh] == expected_force
+    assert [
+        a.split("=", 1)[1] for a in force_extra if a.startswith("--ci-fresh-priority=")
+    ] == expected_force
 
 
 @pytest.mark.parametrize(

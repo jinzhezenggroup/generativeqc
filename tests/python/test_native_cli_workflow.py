@@ -76,7 +76,6 @@ def _evaluate(node: ast.AST) -> str | bool:
     "step_name",
     [
         "Restore shared Linux CUDA ccache",
-        "Seed fast CUDA CI objects in the shared cache",
         "Build monolithic C++ CUDA CLI (release or fast PR)",
         "Verify full automatic CUDA XC catalog is compiled for distribution",
         "Smoke-test release-mode native command",
@@ -101,10 +100,6 @@ def test_native_cli_tier_admits_all_selected_build_stages(
         .replace("||", " or ")
     )
     expected = tier != "skip"
-    if step_name == "Seed fast CUDA CI objects in the shared cache":
-        # Cache production is master-only; consumer build/test stages still run
-        # for every selected fast/release tier on PR and merge-queue events.
-        expected = expected and event == "push" and ref == "refs/heads/master"
     assert _evaluate(ast.parse(expression, mode="eval").body) == expected
 
 
@@ -244,10 +239,15 @@ def test_cli_and_cuda_are_ready_together_after_liveness(event: str) -> None:
         ("workflow_dispatch", "refs/heads/master"),
     ],
 )
-def test_publish_branch_requires_successful_cuda_predecessor(
+def test_publish_branch_starts_in_parallel_after_liveness_and_release_gates_both(
     event: str, ref: str, result: str
 ) -> None:
-    actual = _schedule("native-cli-artifact", event, ref, {"cuda-compile": result})
+    actual = _schedule(
+        "native-cli-artifact",
+        event,
+        ref,
+        {"merge_queue_liveness": result, "cuda-compile": "in_progress"},
+    )
     assert actual == (
         "ready"
         if result == "success"
@@ -255,6 +255,20 @@ def test_publish_branch_requires_successful_cuda_predecessor(
         if result == "in_progress"
         else "skipped"
     )
+    if ref == "refs/tags/v1.0.0":
+        release_actual = _schedule(
+            "native-cli-release",
+            event,
+            ref,
+            {"cuda-compile": result, "native-cli-artifact": "success"},
+        )
+        assert release_actual == (
+            "ready"
+            if result == "success"
+            else "waiting"
+            if result == "in_progress"
+            else "skipped"
+        )
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
@@ -354,31 +368,33 @@ def test_aggregate_runs_and_rejects_failed_or_skipped_selected_job(event: str) -
 
 @pytest.mark.parametrize(("event", "ref", "selected"), EVENTS)
 @pytest.mark.parametrize("publish", ["true", "false", ""])
-def test_master_publication_uses_only_ordered_cuda_output(
+def test_master_publication_uses_master_only_refresh_decision(
     event: str, ref: str, selected: str, publish: str
 ) -> None:
     producer = _job("native-cli-artifact")
-    output = re.search(r"PUBLISH_CUDA_CACHE_SNAPSHOT: (.+)", producer)
-    assert output is not None
-    value = _expression(
-        output[1], {"needs.cuda-compile.outputs.publish_cache_snapshot": publish}
-    )
-    qualification = _job("native-cli-qualification")
-    assert re.search(r"PUBLISH_CUDA_CACHE_SNAPSHOT: ['\"]false['\"]", qualification)
+    refresh_step = producer.split(
+        "      - name: Decide whether master CLI CUDA snapshot needs refresh\n", 1
+    )[1].split("\n      - ", 1)[0]
+    refresh_cond = re.search(r"^        if: (.+)$", refresh_step, re.MULTILINE)
+    assert refresh_cond is not None
     step = producer.split(
         "      - name: Publish trusted master CUDA ccache snapshot\n", 1
     )[1].split("\n      - ", 1)[0]
     condition = re.search(r"^        if: (.+)$", step, re.MULTILINE)
     assert condition is not None
     for name in CLI_JOBS:
+        refresh_enabled = _expression(
+            refresh_cond[1], {"github.event_name": event, "github.ref": ref}
+        )
+        assert refresh_enabled == (event == "push" and ref == "refs/heads/master")
         enabled = _expression(
             condition[1],
             {
                 "github.event_name": event,
                 "github.ref": ref,
-                "env.PUBLISH_CUDA_CACHE_SNAPSHOT": value
-                if name == "native-cli-artifact"
-                else "false",
+                "steps.cli_snapshot_refresh.outputs.publish": publish
+                if name == "native-cli-artifact" and refresh_enabled
+                else "",
             },
         )
         assert enabled == (
