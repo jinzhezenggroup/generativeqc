@@ -466,6 +466,8 @@ def test_package_audit_accepts_semilocal_automatic_libxc_profile(
     profile = f"libxc_{entry.code}_rks"
     shared_group = native_stationary_shared_group(profile)
     provider = f"automatic_{entry.name.lower()}_point_provider"
+    worker_ident = "a" * 64
+    foreign_ident = "b" * 64
 
     root = tmp_path / "semilocal-auto"
     root.mkdir()
@@ -486,7 +488,7 @@ def test_package_audit_accepts_semilocal_automatic_libxc_profile(
         f"namespace generativeqc::dft::cuda_xc_detail::{provider} {{\n"
         "const CudaXcPointProgram program{\n"
         f'    "{entry.name}", "expr", "id", {entry.code}U, 1U, 1U, 1,\n'
-        '    &launch, &launch_batch, {}, "expr", nullptr, &launch_stationary, "e", "e"};\n'
+        f'    &launch, &launch_batch, {{}}, "expr", nullptr, &launch_stationary, "{worker_ident}", "{worker_ident}"}};\n'
         "}\n"
         "namespace generativeqc::dft::generated {\n"
         "const CudaXcPointProgram* automatic_cuda_point_shard_0(std::uint32_t code) noexcept {\n"
@@ -518,13 +520,35 @@ def test_package_audit_accepts_semilocal_automatic_libxc_profile(
     native = root / "libgenerativeqc.so"
     native_cxx.build_shared([source], native)
 
+    # An unrelated functional's executable cubin must NOT satisfy this profile's gate.
     monkeypatch.setattr(
         audit,
         "_inspect_native_cubin_symbols",
         lambda *_args, **_kwargs: (
             (
                 f"STT_FUNC _Z38generativeqc_native_{shared_group}_geometryv\n"
-                "STT_FUNC _ZN12generativeqc3dft14cuda_xc_detail15executable_abcd"
+                f"STT_FUNC _ZN12generativeqc3dft14cuda_xc_detail75executable_{foreign_ident}"
+                "26stationary_evaluate_pointsILi1ENS2_9EvaluatorEEEvv\n"
+            ),
+            False,
+        ),
+    )
+    foreign_only = audit.audit_stationary_aot_directory(
+        root, architecture="sm_90", native_library=native, profiles=(profile,)
+    )
+    assert foreign_only.native_artifacts[0].code_kinds == ()
+    assert foreign_only.native_artifacts[0].driver_ptx_jit_required is True
+    with pytest.raises(ValueError, match=profile):
+        audit.assert_native_cubin_path(foreign_only)
+
+    # Matching the requested functional's worker identity passes the cubin gate.
+    monkeypatch.setattr(
+        audit,
+        "_inspect_native_cubin_symbols",
+        lambda *_args, **_kwargs: (
+            (
+                f"STT_FUNC _Z38generativeqc_native_{shared_group}_geometryv\n"
+                f"STT_FUNC _ZN12generativeqc3dft14cuda_xc_detail75executable_{worker_ident}"
                 "26stationary_evaluate_pointsILi1ENS2_9EvaluatorEEEvv\n"
             ),
             False,

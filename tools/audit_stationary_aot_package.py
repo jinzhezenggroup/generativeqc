@@ -151,8 +151,10 @@ def _inspect_native_registry(directory: Path, profile_names: tuple[str, ...]) ->
     return True
 
 
-def _inspect_automatic_point_sources(directory: Path, functional_code: int) -> bool:
-    """Verify generated automatic XC CUDA shards register stationary point code."""
+def _inspect_automatic_point_sources(
+    directory: Path, functional_code: int
+) -> tuple[str, ...]:
+    """Verify generated automatic XC CUDA shards and return exact point ELF markers."""
 
     shard_dir = directory / "generated/libxc_semilocal_cuda"
     if not shard_dir.is_dir():
@@ -160,7 +162,7 @@ def _inspect_automatic_point_sources(directory: Path, functional_code: int) -> b
             raise FileNotFoundError(
                 f"CMake build tree is missing generated automatic XC CUDA directory: {shard_dir}"
             )
-        return False
+        return ()
 
     case_pattern = re.compile(
         rf"case\s+0x{functional_code:x}U:\s*return\s+&cuda_xc_detail::([a-z0-9_]+)::program;"
@@ -182,7 +184,12 @@ def _inspect_automatic_point_sources(directory: Path, functional_code: int) -> b
                 f"generated automatic XC CUDA shard {shard_path.name} does not bind "
                 f"&launch_stationary for functional 0x{functional_code:x}"
             )
-        return True
+        markers: list[str] = [provider]
+        after_stationary = program_match.group(1).split("&launch_stationary", 1)[1]
+        for ident in dict.fromkeys(re.findall(r'"([0-9a-f]{64})"', after_stationary)):
+            markers.append(f"executable_{ident}")
+            markers.append(f"parameter_family_{ident}")
+        return tuple(markers)
 
     raise ValueError(
         f"generated automatic XC CUDA shards do not register functional 0x{functional_code:x}"
@@ -276,33 +283,54 @@ def _inspect_native_cubin_symbols(
     return elf_symbols, has_ptx
 
 
+def _compiler_point_cubin_markers(
+    profile_name: str,
+    *,
+    functional_code: int,
+    is_range_point: bool,
+) -> tuple[str, ...]:
+    """Derive exact XC point ELF markers from compiler metadata (for installed wheels)."""
+
+    if is_range_point:
+        return (f"range_{functional_code:x}_point_provider",)
+
+    from generativeqc_compiler.xc.automatic_cuda_package import automatic_cuda_package
+    from generativeqc_compiler.xc.automatic_semilocal import automatic_registry_entries
+
+    matches = [
+        entry for entry in automatic_registry_entries() if entry.code == functional_code
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"cannot resolve unique automatic XC registry entry for {profile_name} "
+            f"(functional 0x{functional_code:x})"
+        )
+    entry = matches[0]
+    workers, _ = automatic_cuda_package((entry.name,), (profile_name,))
+    markers: list[str] = [f"automatic_{entry.name.lower()}_point_provider"]
+    for ident, worker in workers.items():
+        if worker.stationary:
+            markers.append(f"executable_{ident}")
+            markers.append(f"parameter_family_{ident}")
+    return tuple(dict.fromkeys(markers))
+
+
 def _native_profile_has_cubin(
     elf_symbols: str,
     *,
     consumer_profile: str,
-    functional_code: int,
-    is_range_point: bool,
+    point_markers: tuple[str, ...],
 ) -> bool:
-    """Require target-architecture cubin ELF for both force consumer and XC point."""
+    """Require target-architecture cubin ELF for both force consumer and requested XC point."""
 
     force_prefix = f"generativeqc_native_{consumer_profile}_"
-    if force_prefix not in elf_symbols:
+    if force_prefix not in elf_symbols or not point_markers:
         return False
 
-    lines = elf_symbols.splitlines()
-    if is_range_point:
-        provider_marker = f"range_{functional_code:x}_point_provider"
-        return any(
-            provider_marker in line and "stationary_evaluate_points" in line
-            for line in lines
-        )
     return any(
         "stationary_evaluate_points" in line
-        and any(
-            marker in line
-            for marker in ("executable_", "parameter_family_", "automatic_")
-        )
-        for line in lines
+        and any(marker in line for marker in point_markers)
+        for line in elf_symbols.splitlines()
     )
 
 
@@ -377,18 +405,23 @@ def _audit_native_only_profiles(
                 f"shards required by {name}"
             )
 
-        _inspect_automatic_point_sources(directory, profile.functional)
+        point_markers = _inspect_automatic_point_sources(directory, profile.functional)
 
         if elf_symbols is None:
             code_kinds: tuple[str, ...] = ()
             driver_ptx_jit_possible = False
             driver_ptx_jit_required = True
         else:
+            if not point_markers:
+                point_markers = _compiler_point_cubin_markers(
+                    name,
+                    functional_code=profile.functional,
+                    is_range_point=is_range_point,
+                )
             has_cubin = _native_profile_has_cubin(
                 elf_symbols,
                 consumer_profile=consumer_profile,
-                functional_code=profile.functional,
-                is_range_point=is_range_point,
+                point_markers=point_markers,
             )
             kinds: list[str] = []
             if has_cubin:
