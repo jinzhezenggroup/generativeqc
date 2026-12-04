@@ -516,16 +516,17 @@ def _assert_cuda_ci_ao_gate(workflow: str) -> None:
         in step
     )
     assert "--basetemp build/ao-radial-compile" in step
-    # The shared cache remains read-only here. Only the separate bounded PR
-    # miss store may be saved; master/queue runs cannot publish it. A complete
-    # shared snapshot still requires the downstream CLI/AO qualification.
+    # Fast and release CUDA caches are disjoint. cuda-compile saves:
+    #   1) a bounded PR-private miss delta (PR-only, never ~/.cache/ccache),
+    #   2) the complete master fast CUDA cache strictly after AO radial & preflight checks,
+    #   3) a distinct master partial-recovery key if an earlier build/check fails.
     saves = [
         item
         for item in cuda.split("      - name: ")
         if "uses: actions/cache/save@" in item
     ]
-    assert len(saves) == 1
-    pr_save = saves[0]
+    assert len(saves) == 3
+    pr_save, master_complete_save, master_partial_save = saves
     assert "path: ${{ steps.pr_fast_ccache.outputs.path }}" in pr_save
     assert "key: ${{ steps.pr_fast_ccache.outputs.key }}" in pr_save
     assert "~/.cache/ccache" not in pr_save
@@ -544,19 +545,47 @@ def _assert_cuda_ci_ao_gate(workflow: str) -> None:
                     and outcome in {"success", "failure"}
                     and available == "true"
                 )
+    assert (
+        "github.event_name == 'push' && github.ref == 'refs/heads/master'"
+        in master_complete_save
+    )
+    assert (
+        "key: ${{ steps.cuda_ccache.outputs.cache-primary-key }}"
+        in master_complete_save
+    )
+    assert (
+        "always()" not in master_complete_save
+        and "failure()" not in master_complete_save
+    )
+    assert "continue-on-error: true" in master_complete_save
+    assert "-partial-" in master_partial_save
     assert cuda.index(
         "      - name: Compile production CUDA and runtime CTest\n"
     ) < cuda.index(marker)
+    fast_save_marker = "      - name: Save complete fast CUDA ccache on master\n"
+    assert cuda.index(marker) < cuda.index(fast_save_marker)
+
+    # Master/tag release publication and snapshot cleanup still gate on both
+    # cuda-compile (including the AO radial compile check) and native-cli-artifact.
+    for gated_job in ("native-cli-release", "master-cache-cleanup"):
+        gated = re.split(
+            r"\n  [A-Za-z0-9_-]+:\n",
+            workflow.split(f"\n  {gated_job}:\n", 1)[1],
+            maxsplit=1,
+        )[0]
+        gated_header = gated.split("\n    steps:\n", 1)[0]
+        assert re.search(
+            r"needs:\s*\[[^\]]*\bcuda-compile\b[^\]]*\bnative-cli-artifact\b[^\]]*\]",
+            gated_header,
+        )
+        assert "needs.cuda-compile.result == 'success'" in gated_header
+        assert "needs.native-cli-artifact.result == 'success'" in gated_header
+
     producer = re.split(
         r"\n  [A-Za-z0-9_-]+:\n",
         workflow.split("\n  native-cli-artifact:\n", 1)[1],
         maxsplit=1,
     )[0]
-    header = producer.split("\n    steps:\n", 1)[0]
-    assert re.search(
-        r"needs:\s*(?:cuda-compile|\[[^\]]*\bcuda-compile\b[^\]]*\])", header
-    )
-    assert "needs.cuda-compile.result == 'success'" in header
     save_marker = "      - name: Save complete shared CUDA ccache on master\n"
     save = producer.split(save_marker, 1)[1].split("      - name: ", 1)[0]
     assert "uses: actions/cache/save@" in save
@@ -610,10 +639,14 @@ def test_cuda_ci_compiles_opted_in_ao_and_retains_ptxas() -> None:
             "Compile opted-in AO radial kernels with release resources\n        continue-on-error: true\n",
         ),
         ('exec ccache "$CUDACXX" "$@"', 'exec "$CUDACXX" "$@"'),
-        ("needs: cuda-compile", "needs: merge_queue_liveness"),
+        ("needs: [cuda-compile, native-cli-artifact]", "needs: native-cli-artifact"),
         (
             "needs.cuda-compile.result == 'success'",
             "needs.cuda-compile.result != 'cancelled'",
+        ),
+        (
+            "Save complete fast CUDA ccache on master\n        if:",
+            "Save complete fast CUDA ccache on master\n        if: always() &&",
         ),
         (
             "Save complete shared CUDA ccache on master\n        if:",

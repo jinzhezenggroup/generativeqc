@@ -20,22 +20,24 @@ from tools.report_cuda_ownership import (
 def test_current_report_is_generated_deterministically_from_source_and_ledger() -> None:
     """Keep the current report reproducible without a merge-conflict-prone snapshot."""
     root = Path(__file__).resolve().parents[2]
-    ledger = load_ledger(root / "docs/cuda_ownership")
+    ledger = load_ledger(root / "manifests/cuda_ownership")
     first = ownership_report(root, ledger)
     second = ownership_report(root, ledger)
     validate_baseline(first)
     assert first == second
     assert first["schema"] == "generativeqc.cuda-ownership-report.v1"
     assert first["files"]
+    assert not (root / "manifests/cuda_ownership_current.json").exists()
     assert not (root / "docs/cuda_ownership_current.json").exists()
     assert not (root / "docs/cuda_ownership.json").exists()
-    assert any((root / "docs/cuda_ownership/files").rglob("*.json"))
+    assert not (root / "docs/cuda_ownership").exists()
+    assert any((root / "manifests/cuda_ownership/files").rglob("*.json"))
 
 
 def test_shared_execution_qualifiers_have_exact_runtime_ownership() -> None:
     """Shared execution annotations must stay explicitly inventoried."""
     root = Path(__file__).resolve().parents[2]
-    ledger = load_ledger(root / "docs/cuda_ownership")
+    ledger = load_ledger(root / "manifests/cuda_ownership")
     path = "src/integrals/execution_qualifiers.hpp"
     record = next(row for row in ledger["files"] if row["path"] == path)
     assert record["role"] == record["subsystem"] == "runtime"
@@ -48,7 +50,7 @@ def test_shared_execution_qualifiers_have_exact_runtime_ownership() -> None:
 def test_weighted_dispatch_declarations_have_explicit_runtime_ownership() -> None:
     """The private launch interface stays inventoried without hiding mathematics."""
     root = Path(__file__).resolve().parents[2]
-    ledger = load_ledger(root / "docs/cuda_ownership")
+    ledger = load_ledger(root / "manifests/cuda_ownership")
     path = "src/scf/shared_rys_weighted_z.hpp"
     record = next(row for row in ledger["files"] if row["path"] == path)
     assert record["role"] == record["subsystem"] == "runtime"
@@ -73,7 +75,7 @@ def test_angular_module_launches_retain_explicit_semantic_ownership(
 ) -> None:
     """Keep native contraction science visible while inventoring host bridges."""
     root = Path(__file__).resolve().parents[2]
-    ledger = load_ledger(root / "docs/cuda_ownership")
+    ledger = load_ledger(root / "manifests/cuda_ownership")
     path = "src/scf/cuda/" + filename
     record = next(row for row in ledger["files"] if row["path"] == path)
     assert record["role"] == role
@@ -342,6 +344,6 @@ def test_generated_pair_roots_do_not_retire_native_scientific_composition(
     root = Path(__file__).resolve().parents[2]
     assert native_anchor in (root / path).read_text()
     record = json.loads(
-        (root / "docs/cuda_ownership/files" / (path + ".json")).read_text()
+        (root / "manifests/cuda_ownership/files" / (path + ".json")).read_text()
     )
     assert record["role"] == "scientific"

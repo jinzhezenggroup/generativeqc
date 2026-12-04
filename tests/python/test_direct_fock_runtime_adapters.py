@@ -28,13 +28,13 @@ def test_fock_adapters_are_runtime_owned() -> None:
     for name in ("direct_fock_order2.cuh", "direct_fock_quartet.cuh"):
         ownership = json.loads(
             (
-                ROOT / "docs/cuda_ownership/files/src/scf/cuda" / f"{name}.json"
+                ROOT / "manifests/cuda_ownership/files/src/scf/cuda" / f"{name}.json"
             ).read_text(encoding="utf-8")
         )
         assert ownership["role"] == "runtime"
 
     retirement = json.loads(
-        (ROOT / "docs/cuda_ownership/direct_hf_retirement.json").read_text(
+        (ROOT / "manifests/cuda_ownership/direct_hf_retirement.json").read_text(
             encoding="utf-8"
         )
     )
