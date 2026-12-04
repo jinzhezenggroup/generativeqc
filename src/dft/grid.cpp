@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -12,6 +13,7 @@
 #include "dft/host_force_resources.hpp"
 #include "generated_atomic_grid.hpp"
 #include "runtime/resource_usage.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -102,24 +104,25 @@ double radial_measure(double radius, double node, double weight) {
   return ::generativeqc::generated::atomic_grid::rational_radial(node, radius, weight)[1];
 }
 
-double owner_partition(const double* point, const core::System& system, std::size_t owner,
-                       const GridSpec& spec) {
+double owner_partition_with_scratch(const double* point, const core::System& system,
+                                    std::size_t owner, const GridSpec& spec,
+                                    std::vector<double>& logs, std::vector<double>& distances,
+                                    const std::vector<double>& pair_separations,
+                                    const std::vector<double>& pair_adjustments) {
   const std::size_t atoms = system.atoms.size();
-  std::vector<double> logs(atoms, 0.0);
+  logs.assign(atoms, 0.0);
+  distances.resize(atoms);
+  for (std::size_t a = 0; a < atoms; ++a)
+    distances[a] = distance(point, system.atoms[a].position.data());
   for (std::size_t a = 0; a < atoms; ++a) {
+    const double da = distances[a];
     for (std::size_t b = 0; b < a; ++b) {
-      const double separation =
-          distance(system.atoms[a].position.data(), system.atoms[b].position.data());
+      const std::size_t idx = a * atoms + b;
+      const double separation = pair_separations[idx];
       double mu = 0.0;
       if (separation > spec.coincident_tolerance) {
-        mu = std::clamp((distance(point, system.atoms[a].position.data()) -
-                         distance(point, system.atoms[b].position.data())) /
-                            separation,
-                        -1.0, 1.0);
-        if (spec.version == 4)
-          mu += grid_radius_adjustment(spec, system.atoms[a].atomic_number,
-                                       system.atoms[b].atomic_number) *
-                (1.0 - mu * mu);
+        mu = std::clamp((da - distances[b]) / separation, -1.0, 1.0);
+        if (spec.version == 4) mu += pair_adjustments[idx] * (1.0 - mu * mu);
       }
       for (unsigned iteration = 0; iteration < spec.partition_iterations; ++iteration)
         mu = 0.5 * mu * (3.0 - mu * mu);
@@ -137,6 +140,24 @@ double owner_partition(const double* point, const core::System& system, std::siz
   if (!(sum > 0.0) || !std::isfinite(sum))
     throw std::runtime_error("invalid Becke partition normalization");
   return logs[owner] / sum;
+}
+
+double owner_partition(const double* point, const core::System& system, std::size_t owner,
+                       const GridSpec& spec) {
+  const std::size_t atoms = system.atoms.size();
+  std::vector<double> logs, distances;
+  std::vector<double> pair_separations(atoms * atoms, 0.0);
+  std::vector<double> pair_adjustments(atoms * atoms, 0.0);
+  for (std::size_t a = 0; a < atoms; ++a)
+    for (std::size_t b = 0; b < a; ++b) {
+      pair_separations[a * atoms + b] =
+          distance(system.atoms[a].position.data(), system.atoms[b].position.data());
+      if (spec.version == 4)
+        pair_adjustments[a * atoms + b] = grid_radius_adjustment(
+            spec, system.atoms[a].atomic_number, system.atoms[b].atomic_number);
+    }
+  return owner_partition_with_scratch(point, system, owner, spec, logs, distances, pair_separations,
+                                      pair_adjustments);
 }
 
 }  // namespace
@@ -281,21 +302,59 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
   if (spec_.version == 4) {
     std::map<unsigned, std::vector<std::array<double, 4>>> rules;
     const auto total = grid_point_count(system_, spec_);
-    points_.reserve(multiply(total, 3));
-    weights_.reserve(total);
-    owners_.reserve(total);
-    for (std::size_t owner = 0; owner < system_.atoms.size(); ++owner) {
+    points_.resize(multiply(total, 3));
+    weights_.resize(total);
+    owners_.resize(total);
+    const std::size_t atoms = system_.atoms.size();
+    std::vector<double> pair_separations(atoms * atoms, 0.0);
+    std::vector<double> pair_adjustments(atoms * atoms, 0.0);
+    for (std::size_t a = 0; a < atoms; ++a)
+      for (std::size_t b = 0; b < a; ++b) {
+        pair_separations[a * atoms + b] =
+            distance(system_.atoms[a].position.data(), system_.atoms[b].position.data());
+        pair_adjustments[a * atoms + b] = grid_radius_adjustment(
+            spec_, system_.atoms[a].atomic_number, system_.atoms[b].atomic_number);
+      }
+    std::size_t cursor = 0;
+    for (std::size_t owner = 0; owner < atoms; ++owner) {
       const auto& atom = system_.atoms[owner];
       if (!rules.contains(atom.atomic_number))
         rules.emplace(atom.atomic_number,
                       treutler_atomic_rule(atom.atomic_number, spec_.radial_points));
       for (const auto& row : rules.at(atom.atomic_number)) {
-        const double point[]{atom.position[0] + row[0], atom.position[1] + row[1],
-                             atom.position[2] + row[2]};
-        points_.insert(points_.end(), point, point + 3);
-        weights_.push_back(row[3] * owner_partition(point, system_, owner, spec_));
-        owners_.push_back(owner);
+        points_[3 * cursor] = atom.position[0] + row[0];
+        points_[3 * cursor + 1] = atom.position[1] + row[1];
+        points_[3 * cursor + 2] = atom.position[2] + row[2];
+        weights_[cursor] = row[3];
+        owners_[cursor] = static_cast<std::uint32_t>(owner);
+        ++cursor;
       }
+    }
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    constexpr std::size_t kGridTile = 256;
+    const std::size_t num_tiles = (total + kGridTile - 1) / kGridTile;
+    const unsigned web_nthreads = runtime::web_threads::worker_count(num_tiles);
+    if (web_nthreads > 1U) {
+      runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+        std::vector<double> logs, distances;
+        for (std::size_t tile = tid; tile < num_tiles; tile += active) {
+          const std::size_t begin = tile * kGridTile;
+          const std::size_t end = std::min(begin + kGridTile, total);
+          for (std::size_t idx = begin; idx < end; ++idx) {
+            weights_[idx] *=
+                owner_partition_with_scratch(points_.data() + 3 * idx, system_, owners_[idx], spec_,
+                                             logs, distances, pair_separations, pair_adjustments);
+          }
+        }
+      });
+      return;
+    }
+#endif
+    std::vector<double> logs, distances;
+    for (std::size_t idx = 0; idx < total; ++idx) {
+      weights_[idx] *=
+          owner_partition_with_scratch(points_.data() + 3 * idx, system_, owners_[idx], spec_, logs,
+                                       distances, pair_separations, pair_adjustments);
     }
     return;
   }
@@ -394,17 +453,49 @@ std::vector<double> MolecularGrid::contract_weight_derivative(
     return result;
   }
 
-  std::vector<double> workspace(partition_derivative_elements(atoms));
-  runtime::sample_cpu_capacity(runtime::vector_capacities(result, workspace));
-  visit_partition_derivative(
-      0, point_count(), workspace,
-      [&](std::size_t point_index, std::span<const double> owner_derivative,
-          std::span<const double> average) {
-        const double scale = weight_sensitivity[point_index] * weights_[point_index];
-        for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
-          result[coordinate] += ::generativeqc::generated::atomic_grid::normalized_log_tangent(
-              scale, owner_derivative[coordinate], average[coordinate])[0];
-      });
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  constexpr std::size_t kBeckeTile = 256;
+  const std::size_t total_points = point_count();
+  const std::size_t num_tiles = (total_points + kBeckeTile - 1) / kBeckeTile;
+  const unsigned web_nthreads = runtime::web_threads::worker_count(num_tiles);
+  if (web_nthreads > 1U) {
+    std::vector<std::vector<double>> partials(web_nthreads, std::vector<double>(ncoord, 0.0));
+    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+      std::vector<double> local_workspace(partition_derivative_elements(atoms));
+      auto& local_result = partials[tid];
+      for (std::size_t tile = tid; tile < num_tiles; tile += active) {
+        const std::size_t begin = tile * kBeckeTile;
+        const std::size_t count = std::min(kBeckeTile, total_points - begin);
+        visit_partition_derivative(
+            begin, count, local_workspace,
+            [&](std::size_t point_index, std::span<const double> owner_derivative,
+                std::span<const double> average) {
+              const double scale = weight_sensitivity[point_index] * weights_[point_index];
+              for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
+                local_result[coordinate] +=
+                    ::generativeqc::generated::atomic_grid::normalized_log_tangent(
+                        scale, owner_derivative[coordinate], average[coordinate])[0];
+            });
+      }
+    });
+    for (const auto& local_result : partials)
+      for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
+        result[coordinate] += local_result[coordinate];
+  } else
+#endif
+  {
+    std::vector<double> workspace(partition_derivative_elements(atoms));
+    runtime::sample_cpu_capacity(runtime::vector_capacities(result, workspace));
+    visit_partition_derivative(
+        0, point_count(), workspace,
+        [&](std::size_t point_index, std::span<const double> owner_derivative,
+            std::span<const double> average) {
+          const double scale = weight_sensitivity[point_index] * weights_[point_index];
+          for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
+            result[coordinate] += ::generativeqc::generated::atomic_grid::normalized_log_tangent(
+                scale, owner_derivative[coordinate], average[coordinate])[0];
+        });
+  }
   if (!std::all_of(result.begin(), result.end(), [](double value) { return std::isfinite(value); }))
     throw std::runtime_error("nonfinite contracted DFT grid weight derivative");
   return result;

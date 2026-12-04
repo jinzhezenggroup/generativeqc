@@ -5,7 +5,7 @@ import {groupMethods, chooseMethod, unavailableReason, methodCategory, matchesMe
 import {makeJobLog} from "./job-log.mjs";
 import {extraBases, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
-import {translations} from "./i18n.mjs";
+import {translations, t} from "./i18n.mjs";
 
 const byId = id => document.getElementById(id);
 const xyz = byId("xyz"), method = byId("method"), basis = byId("basis"), charge = byId("charge");
@@ -53,12 +53,22 @@ let surfaceTimer;
 let elapsedTimer;
 let vibrationFrame, vibrationRequest;
 let currentLang = "zh";
+let lastStatusSpec, lastEngineSpec = {state: "page-loading", key: "enginePageLoading"};
+const tr = (key, vars) => t(currentLang, key, vars);
 
 function readStorage(key) {
   try { return globalThis.localStorage?.getItem(key) ?? null; } catch { return null; }
 }
 function writeStorage(key, value) {
   try { globalThis.localStorage?.setItem(key, value); } catch { /* Private browsing or quota. */ }
+}
+
+function updateEngineBadge() {
+  engine.textContent = tr(lastEngineSpec.key, lastEngineSpec.vars);
+  if (lastEngineSpec.state) engine.dataset.state = lastEngineSpec.state;
+  engineTag.textContent = wasmThreads > 1
+    ? tr("engineTagThreads", {threads: wasmThreads})
+    : tr("engineTagSingle");
 }
 
 function applyLanguage(lang) {
@@ -69,8 +79,51 @@ function applyLanguage(lang) {
     const key = node.dataset.i18n;
     if (dict[key]) node.textContent = dict[key];
   }
-  methodFilter.placeholder = dict.methodFilterPlaceholder;
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+    const key = node.dataset.i18nPlaceholder;
+    if (dict[key]) node.placeholder = dict[key];
+  }
+  for (const node of document.querySelectorAll("[data-i18n-title]")) {
+    const key = node.dataset.i18nTitle;
+    if (dict[key]) node.title = dict[key];
+  }
+  for (const node of document.querySelectorAll("[data-i18n-aria]")) {
+    const key = node.dataset.i18nAria;
+    if (dict[key]) node.setAttribute("aria-label", dict[key]);
+  }
   langToggle.textContent = dict.langButton;
+  updateEngineBadge();
+  if (lastStatusSpec) {
+    status.textContent = tr(lastStatusSpec.key, lastStatusSpec.vars);
+    status.dataset.error = lastStatusSpec.error;
+  }
+  if (model) {
+    const detail = byId("input-detail");
+    detail.textContent = tr("atomCount", {count: model.numbers.length});
+  }
+  if (selection.length && model) {
+    byId("measurement").textContent = formatMeasurement(selection);
+  }
+  lastMenuKey = undefined;
+  if (catalog.size) syncMethod();
+  else {
+    showBasisStatus();
+    buttons();
+  }
+  showResult();
+  if (vibrationFrame) {
+    byId("view-help").textContent = tr("viewHelpVibration");
+    vibrationPlayer.textContent = tr("stopVibration");
+  } else if (model) {
+    const savedSelection = selection.slice();
+    editorMode();
+    if (savedSelection.length) {
+      selection = savedSelection;
+      byId("measurement").textContent = formatMeasurement(selection);
+      draw();
+    }
+  }
+  if (active) updateElapsed();
 }
 
 function persistSession() {
@@ -81,13 +134,21 @@ function persistSession() {
 }
 
 function message(text, error = false) {
+  lastStatusSpec = undefined;
   status.textContent = text; status.dataset.error = error;
+}
+
+function messageKey(key, vars, error = false) {
+  lastStatusSpec = {key, vars, error};
+  status.textContent = tr(key, vars); status.dataset.error = error;
 }
 
 function updateElapsed() {
   if (!active) return;
   const seconds = Math.floor((performance.now() - active.started) / 1000);
-  elapsed.textContent = `已用 ${seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
+  elapsed.textContent = seconds < 60
+    ? tr("elapsedSeconds", {seconds})
+    : tr("elapsedMinutes", {minutes: Math.floor(seconds / 60), seconds: seconds % 60});
 }
 
 function calculationProgress({phase, count}) {
@@ -95,24 +156,24 @@ function calculationProgress({phase, count}) {
   if (phase === "vibrations") active.vibrationStep = count;
   if (phase === "scf" && active.vibrationStep !== undefined) {
     const total = 6 * active.job.numbers.length;
-    const prefix = active.vibrationStep === 0 ? "正在检查中心几何的解析力" :
-      `正在计算振动频率 · 位移 ${active.vibrationStep}/${total}`;
-    message(`${prefix}（SCF 第 ${count} 轮）· ${active.job.method.toUpperCase()}…`);
+    const prefix = active.vibrationStep === 0 ? tr("progVibCenter") :
+      tr("progVibStep", {count: active.vibrationStep, total});
+    message(tr("progVibScf", {prefix, count, method: active.job.method.toUpperCase()}));
     return;
   }
   const stage = {
-    auxiliary: "正在加载辅助基组",
-    geometry: "正在评估试探几何",
-    preparation: "正在准备基组、积分或网格",
-    electronic: "正在计算电子结构，首轮可能较慢",
-    scf: `已完成 SCF 第 ${count} 轮，正在继续电子计算`,
-    forces: "正在计算解析力",
-    results: "正在整理结果",
-    vibrations: count === 0 ? "正在检查中心几何的解析力" :
-      `正在计算振动频率 · 位移 ${count}/${6 * active.job.numbers.length}`,
+    auxiliary: tr("progAuxiliary"),
+    geometry: tr("progGeometry"),
+    preparation: tr("progPreparation"),
+    electronic: tr("progElectronic"),
+    scf: tr("progScf", {count}),
+    forces: tr("progForces"),
+    results: tr("progResults"),
+    vibrations: count === 0 ? tr("progVibCenter") :
+      tr("progVibStep", {count, total: 6 * active.job.numbers.length}),
   }[phase];
   if (!stage) return;
-  const geometry = active.evaluation ? ` · 几何评估 ${active.evaluation}` : "";
+  const geometry = active.evaluation ? tr("progGeometrySuffix", {count: active.evaluation}) : "";
   message(`${stage} · ${active.job.method.toUpperCase()}${geometry}…`);
 }
 
@@ -131,6 +192,7 @@ function buttons() {
     elapsedTimer = setInterval(updateElapsed, 1000);
   } else if (!active && elapsedTimer !== undefined) {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
+    elapsed.textContent = "";
   }
   for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode, methodFilter,
     maxScfIter, maxOptSteps, energyTol, densityTol, byId("sample-cube"),
@@ -143,9 +205,7 @@ function buttons() {
   vibrationCost.hidden = temperature.disabled && !active?.job.vibrationTemperature;
   if (!vibrationCost.hidden) {
     const dftLowGrid = group?.dft && Number(grid.value) < 4;
-    vibrationCost.textContent = dftLowGrid
-      ? "使用解析力做中心差分，每个原子需额外评估 6 次；建议先优化结构，DFT 振动建议将网格提升至 4 以上以降低网格噪声。"
-      : "使用解析力做中心差分，每个原子需额外评估 6 次；建议优化后分析。";
+    vibrationCost.textContent = tr(dftLowGrid ? "vibrationCostLowGrid" : "vibrationCost");
   }
   editMode.disabled = busy || Boolean(vibrationFrame);
   basis.disabled = busy || !ready || method.value === "gfn2-xtb" || Boolean(selected?.basis);
@@ -165,14 +225,14 @@ function syncMethod() {
   const spin = Number(multiplicity.value);
   const mode = !Number.isInteger(spin) || spin < 1 ? "invalid" : spin === 1 ? "restricted" : "unrestricted";
   const filter = methodFilter.value.trim();
-  const menuKey = `${mode}\0${filter.toLowerCase()}`;
+  const menuKey = `${mode}\0${filter.toLowerCase()}\0${currentLang}`;
   if (catalog.size && mode !== "invalid" && menuKey !== lastMenuKey) {
     lastMenuKey = menuKey;
     const categoryOrder = [
-      ["featured", "常用方法"],
-      ["wavefunction", "波函数 / 半经验"],
-      ["dft", "命名 DFT 泛函"],
-      ["libxc", "LibXC 泛函"],
+      ["featured", tr("catFeatured")],
+      ["wavefunction", tr("catWavefunction")],
+      ["dft", tr("catDft")],
+      ["libxc", tr("catLibxc")],
     ];
     const groups = new Map(categoryOrder.map(([key, label]) => {
       const optgroup = document.createElement("optgroup");
@@ -187,7 +247,7 @@ function syncMethod() {
           groups.get(methodCategory(group, entry)).append(new Option(group.label, group.id));
         }
       } else {
-        const reason = unavailableReason(entry);
+        const reason = unavailableReason(entry, currentLang);
         if (!excluded.has(reason)) excluded.set(reason, []);
         excluded.get(reason).push(group.label);
       }
@@ -198,13 +258,13 @@ function syncMethod() {
       if (method.querySelector(`option[value="${CSS.escape(preferredMethod)}"]`)) method.value = preferredMethod;
       else if (method.querySelector('option[value="pbe"]')) method.value = "pbe";
     } else {
-      method.replaceChildren(new Option("无匹配方法", ""));
+      method.replaceChildren(new Option(tr("noMatchingMethod"), ""));
     }
     const unavailableCount = [...excluded.values()].reduce((count, list) => count + list.length, 0);
     byId("unavailable-methods").hidden = !unavailableCount;
-    byId("unavailable-summary").textContent = `为什么有些方法不能运行？（${unavailableCount} 项含别名）`;
+    byId("unavailable-summary").textContent = tr("unavailableSummary", {count: unavailableCount});
     byId("unavailable-list").textContent = [...excluded].map(([reason, names]) =>
-      `${reason}（${names.length}）\n${names.join(" · ")}`).join("\n\n");
+      `${reason} (${names.length})\n${names.join(" · ")}`).join("\n\n");
   }
   const group = catalog.get(method.value);
   const selected = mode === "invalid" ? undefined : chooseMethod(group, spin);
@@ -214,24 +274,26 @@ function syncMethod() {
   const showAux = Boolean(selected?.auxiliary || (canScfDf && useScfDf.checked));
   byId("auxiliary-controls").hidden = !showAux;
   if (showAux) {
-    byId("auxiliary-label").textContent = selected?.auxiliary ? "相关拟合辅助基组" : "SCF 密度拟合辅助基组";
-    byId("auxiliary-detail").textContent = selected?.auxiliary
-      ? "只拟合 CCSD(T) 的相关积分；RHF 参考态不做密度拟合。"
-      : "使用原生 CPU 密度拟合（RI/DF）加速较大体系；若所选泛函不支持 CPU DF，求解器会直接报错提示。";
+    byId("auxiliary-label").textContent = tr(selected?.auxiliary ? "auxLabelCorr" : "auxLabelScf");
+    byId("auxiliary-detail").textContent = tr(selected?.auxiliary ? "auxDetailCorr" : "auxDetailScf");
   }
   const basisChoices = !catalog.size ? [] : method.value === "gfn2-xtb" ? [""] : selected?.basis ? [selected.basis] :
     [...bases, ...extraBases.keys(), ...(customBasis ? ["local-bse"] : [])];
-  if (Array.from(basis.options, option => option.value).join("\0") !== basisChoices.join("\0")) {
-    basis.replaceChildren(...basisChoices.map(name => new Option(name === "local-bse" ? `${customBasis.name}（本地）` :
-      extraBases.get(name) ?? (name || "方法内置"), name)));
-    if (basisChoices.includes(defaultBasis)) basis.value = defaultBasis;
+  const basisLabel = name => name === "local-bse" ? tr("basisLocal", {name: customBasis.name}) :
+    extraBases.get(name) ?? (name || tr("basisBuiltin"));
+  const desiredBasisKey = basisChoices.map(name => `${name}=${basisLabel(name)}`).join("\0");
+  if (Array.from(basis.options, option => `${option.value}=${option.textContent}`).join("\0") !== desiredBasisKey) {
+    const previous = basis.value;
+    basis.replaceChildren(...basisChoices.map(name => new Option(basisLabel(name), name)));
+    if (basisChoices.includes(previous)) basis.value = previous;
+    else if (basisChoices.includes(defaultBasis)) basis.value = defaultBasis;
   }
   const reference = selected?.name.toUpperCase().replace("WB97M", "ωB97M");
-  const explanation = mode === "invalid" ? "自旋多重度必须是大于等于 1 的整数。"
-    : !selected?.forces ? "此自旋实现只支持能量。" : selected.basis ? `方法固定基组：${selected.basis}。`
-      : method.value === "wb97m-v" ? "包含自洽 VV10；默认网格可能很慢，可停止或显式调整网格。" : "";
+  const explanation = mode === "invalid" ? tr("spinInvalid")
+    : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
+      : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
-    ? `原选方法在当前自旋不可用，暂用 ${group.label}。` : "";
+    ? tr("methodSwitched", {label: group.label}) : "";
   byId("method-detail").textContent = mode === "invalid" ? explanation
     : group ? [reference ?? group.label, explanation, switched].filter(Boolean).join(" · ") : "";
   byId("basis-controls").hidden = Boolean(selected?.basis) || method.value === "gfn2-xtb";
@@ -252,10 +314,10 @@ async function showBasisStatus() {
   if (!external) return;
   if (extraBases.has(choice) && !parsedPresets.has(choice) && !loadingPresets.has(choice) && basisError?.choice !== choice) {
     loadingPresets.add(choice);
-    detail.textContent = "正在加载基组数据…";
+    detail.textContent = tr("basisLoading");
     try {
       const response = await fetch(new URL(`./basis-data/${choice}.json`, import.meta.url));
-      if (!response.ok) throw new Error("预置基组加载失败。");
+      if (!response.ok) throw new Error(tr("basisPresetFailed"));
       parsedPresets.set(choice, parseBasis(await response.text()));
     } catch (error) { basisError = {choice, message: error.message}; }
     loadingPresets.delete(choice);
@@ -266,9 +328,17 @@ async function showBasisStatus() {
   const hasError = Boolean(basisError?.choice === choice && !data);
   retryBasis.hidden = !hasError;
   detail.dataset.error = hasError;
-  detail.textContent = data ? `BSE 数据版本 ${data.version} · ${choice === "local-bse" ? `${data.elements.size} 种元素` : "预置 H–Ar；其他元素可导入完整 JSON"} · ` +
-    ((basisRepresentation.value || data.representation) === "spherical" ? "球谐" : (basisRepresentation.value || data.representation) === "cartesian" ? "笛卡尔" : "请选择轨道表示")
-    : hasError ? basisError.message : "正在加载基组数据…";
+  if (data) {
+    const rep = basisRepresentation.value || data.representation;
+    const repLabel = rep === "spherical" ? tr("basisRepSpherical")
+      : rep === "cartesian" ? tr("basisRepCartesian") : tr("basisRepSelect");
+    const coverage = choice === "local-bse"
+      ? tr("basisCoverageLocal", {count: data.elements.size})
+      : tr("basisCoveragePreset");
+    detail.textContent = tr("basisDetail", {version: data.version, coverage, rep: repLabel});
+  } else {
+    detail.textContent = hasError ? basisError.message : tr("basisLoading");
+  }
 }
 
 /** Source both runnable choices and unavailable reasons from this Worker build. */
@@ -291,12 +361,12 @@ function draw() {
   const forceVectors = result?.optimized ? undefined : result?.forces;
   if (vibrationFrame) {
     view.set(vibrationFrame, undefined, undefined, [], null);
-    byId("view-tag").textContent = `振动模式 · ${modePicker.selectedOptions[0].textContent}`;
+    byId("view-tag").textContent = tr("viewTagVibration", {mode: modePicker.selectedOptions[0].textContent});
     return;
   }
   view.set(model, forceVectors, surface, selection, surfaceMesh);
-  byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? "H 2p_z · 解析示例"
-    : view.renderer() === "webgl2" ? "CUBE · 3D 等值面网格" : "CUBE · 等值点预览"))
+  byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? tr("viewTagSampleOrbital")
+    : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints")))
     : forceVectors ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
 }
 
@@ -305,7 +375,7 @@ function stopVibration() {
   if (!vibrationFrame) return;
   cancelAnimationFrame(vibrationRequest);
   vibrationFrame = undefined;
-  vibrationPlayer.textContent = "播放";
+  vibrationPlayer.textContent = tr("playVibration");
   vibrationPlayer.setAttribute("aria-pressed", "false");
   editorMode();
 }
@@ -319,8 +389,8 @@ function playVibration() {
   vibrationFrame = {numbers, coordinates: coordinates.slice()};
   view.holdFit();
   view.setMode("rotate");
-  byId("view-help").textContent = "振动预览 · 拖动旋转 · 停止后可编辑";
-  vibrationPlayer.textContent = "停止动画";
+  byId("view-help").textContent = tr("viewHelpVibration");
+  vibrationPlayer.textContent = tr("stopVibration");
   vibrationPlayer.setAttribute("aria-pressed", "true");
   buttons();
   const start = performance.now();
@@ -352,31 +422,31 @@ function showVibrations() {
   thermoOutput.hidden = !vibrations?.thermo;
   modePicker.replaceChildren();
   hint.dataset.error = Boolean(error);
-  if (!vibrations) { hint.textContent = error ? `振动分析未完成：${error}` : ""; return; }
+  if (!vibrations) { hint.textContent = error ? tr("vibFailed", {error}) : ""; return; }
   const {modes, thermo, temperatureK, asymmetry, stationary, maxForceEhBohr, forceToleranceEhBohr} = vibrations;
   modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
     `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
-  hint.textContent = `${modes.length} 个模式 · ${temperatureK} K · Hessian 差分不对称度 ${asymmetry.toExponential(1)} Eₕ/Bohr²。` +
-    (!stationary ? ` 投影曲率（非平稳几何）：最大力 ${maxForceEhBohr.toExponential(2)} Eₕ/Bohr 超过阈值 ${forceToleranceEhBohr.toExponential(2)}，未给出振动热力学。` :
-      thermo ? "" : " 有虚频、软模或数值超出范围，未给出振动热力学。") +
-    (modes.length ? " 播放速度和振幅仅用于显示。" : "");
+  hint.textContent = tr("vibSummary", {modes: modes.length, temp: temperatureK, asym: asymmetry.toExponential(1)}) +
+    (!stationary ? tr("vibNonStationary", {maxForce: maxForceEhBohr.toExponential(2), tol: forceToleranceEhBohr.toExponential(2)}) :
+      thermo ? "" : tr("vibNoThermo")) +
+    (modes.length ? tr("vibDisplayNote") : "");
   if (thermo) {
     const thermoLines = [
-      "振动贡献",
-      `零点能 ZPE       ${thermo.zpeKJMol.toFixed(5)} kJ/mol`,
-      `内能 U_vib      ${thermo.internalKJMol.toFixed(5)} kJ/mol`,
-      `Helmholtz A_vib ${thermo.helmholtzKJMol.toFixed(5)} kJ/mol`,
-      `熵 S_vib        ${thermo.entropyJMolK.toFixed(5)} J/(mol·K)`,
-      `定容热容 Cv_vib ${thermo.cvJMolK.toFixed(5)} J/(mol·K)`,
+      tr("thermoVibHeader"),
+      `${tr("thermoZpe")} ${thermo.zpeKJMol.toFixed(5)} kJ/mol`,
+      `${tr("thermoUvib")}${thermo.internalKJMol.toFixed(5)} kJ/mol`,
+      `${tr("thermoAvib")}${thermo.helmholtzKJMol.toFixed(5)} kJ/mol`,
+      `${tr("thermoSvib")}${thermo.entropyJMolK.toFixed(5)} J/(mol·K)`,
+      `${tr("thermoCvvib")}${thermo.cvJMolK.toFixed(5)} J/(mol·K)`,
     ];
     if (Number.isFinite(thermo.enthalpyCorrectionKJMol) && Number.isFinite(thermo.gibbsCorrectionKJMol)) {
       const kjPerEh = 2625.4996394798254;
       thermoLines.push(
         "",
-        `理想气体 RRHO 热力学（${temperatureK} K, 1 atm, σ = ${thermo.symmetryNumber}）`,
-        `总熵 S_total    ${thermo.totalEntropyJMolK.toFixed(5)} J/(mol·K)`,
-        `焓修正 H_corr   ${thermo.enthalpyCorrectionKJMol.toFixed(5)} kJ/mol   H = ${(result.energy + thermo.enthalpyCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
-        `自由能 G_corr   ${thermo.gibbsCorrectionKJMol.toFixed(5)} kJ/mol   G = ${(result.energy + thermo.gibbsCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
+        tr("thermoRrhoHeader", {temp: temperatureK, sigma: thermo.symmetryNumber}),
+        `${tr("thermoStotal")}${thermo.totalEntropyJMolK.toFixed(5)} J/(mol·K)`,
+        `${tr("thermoHcorr")}${thermo.enthalpyCorrectionKJMol.toFixed(5)} kJ/mol   H = ${(result.energy + thermo.enthalpyCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
+        `${tr("thermoGcorr")}${thermo.gibbsCorrectionKJMol.toFixed(5)} kJ/mol   G = ${(result.energy + thermo.gibbsCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
       );
     }
     thermoOutput.textContent = thermoLines.join("\n");
@@ -389,17 +459,17 @@ function showOrbitals() {
   const spectrum = result?.orbitals, tables = byId("orbital-tables"), hint = byId("orbital-status");
   tables.replaceChildren(); tables.removeAttribute("aria-busy");
   byId("orbital-results").hidden = !result;
-  hint.textContent = !spectrum ? "本次计算未返回 HF / KS 分子轨道。" : spectrum.canSample
-    ? "点击任一轨道预览三维等值图，无需重跑 SCF。" : "能级已列出；轨道网格目前支持最高 f 壳层。";
+  hint.textContent = !spectrum ? tr("orbitalNone") : spectrum.canSample
+    ? tr("orbitalClickHint") : tr("orbitalNoSample");
   hint.dataset.error = false;
   if (!spectrum) return;
   const evPerHartree = 27.211386245988;
   spectrum.channels.forEach((channel, spin) => {
     const spinLabel = spectrum.channels.length === 1 ? "" : ["α", "β"][spin];
     const table = document.createElement("table");
-    table.createCaption().textContent = spinLabel ? `${spinLabel} 自旋` : "共享空间轨道";
+    table.createCaption().textContent = spinLabel ? tr("orbitalSpinCaption", {spin: spinLabel}) : tr("orbitalSharedCaption");
     const header = table.createTHead().insertRow();
-    for (const name of ["轨道", "占据电子", "能量 / Eₕ", "能量 / eV"]) {
+    for (const name of [tr("orbitalColMo"), tr("orbitalColOcc"), tr("orbitalColEh"), tr("orbitalColEv")]) {
       const cell = document.createElement("th"); cell.textContent = name; cell.scope = "col"; header.append(cell);
     }
     const body = table.createTBody();
@@ -429,7 +499,7 @@ function previewOrbital(button, spin, index, label) {
   pendingOrbital = {id: ++nextId, button, label, spin, index};
   byId("orbital-tables").setAttribute("aria-busy", "true");
   byId("orbital-status").dataset.error = false;
-  byId("orbital-status").textContent = `正在采样 ${label} 的 WASM FP64 网格…`;
+  byId("orbital-status").textContent = tr("orbitalSampling", {label});
   worker.postMessage({type: "orbital", id: pendingOrbital.id, jobId: resultJobId, spin, index});
 }
 
@@ -443,13 +513,13 @@ function showResult() {
   showOrbitals();
   if (!result) {
     const hint = document.createElement("p");
-    hint.className = "placeholder"; hint.textContent = "运行计算后，结果在这里显示。";
+    hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint); draw(); return;
   }
   const data = [
-    ["总能量 · Eₕ", result.energy.toFixed(9)],
-    [result.optimized ? "优化步数" : "迭代次数", result.iterations],
-    [result.optimized ? "最大力 · Eₕ/Bohr" : "收敛残差", result.residual.toExponential(2)],
+    [tr("metricEnergy"), result.energy.toFixed(9)],
+    [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations],
+    [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2)],
   ];
   for (const [label, value] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
@@ -498,7 +568,7 @@ function updateGeometry(clearCube = true) {
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
-    detail.textContent = `${model.numbers.length} 个原子 · 坐标单位 Å`;
+    detail.textContent = tr("atomCount", {count: model.numbers.length});
     detail.dataset.error = "false";
   } catch (error) {
     model = undefined; detail.textContent = error.message; detail.dataset.error = "true";
@@ -552,22 +622,23 @@ function atomPoint(atomIndex) {
 
 function formatMeasurement(picked) {
   const unit = atom => `${elements[model.numbers[atom]]}${atom + 1}`;
-  if (picked.length === 1) return `${unit(picked[0])}：请选择第 2 个原子（测距/键角/二面角）。`;
+  if (picked.length === 1) return tr("measurePickSecond", {atom: unit(picked[0])});
   const vec = (a, b) => [0, 1, 2].map(axis => b[axis] - a[axis]);
   const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
   const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
   const norm = u => Math.hypot(u[0], u[1], u[2]);
+  const sep = currentLang === "en" ? ": " : "：";
   if (picked.length === 2) {
     const [left, right] = picked;
     const dist = norm(vec(atomPoint(left), atomPoint(right)));
-    return `${unit(left)} – ${unit(right)}：${dist.toFixed(4)} Å`;
+    return `${unit(left)} – ${unit(right)}${sep}${dist.toFixed(4)} Å`;
   }
   if (picked.length === 3) {
     const [a, b, c] = picked;
     const u = vec(atomPoint(b), atomPoint(a)), v = vec(atomPoint(b), atomPoint(c));
     const denom = norm(u) * norm(v);
     const angle = denom > 1e-12 ? Math.acos(Math.max(-1, Math.min(1, dot(u, v) / denom))) * 180 / Math.PI : NaN;
-    return `${unit(a)} – ${unit(b)} – ${unit(c)}：${Number.isFinite(angle) ? `${angle.toFixed(2)}°` : "—"}`;
+    return `${unit(a)} – ${unit(b)} – ${unit(c)}${sep}${Number.isFinite(angle) ? `${angle.toFixed(2)}°` : "—"}`;
   }
   const [a, b, c, d] = picked;
   const b1 = vec(atomPoint(a), atomPoint(b));
@@ -576,11 +647,11 @@ function formatMeasurement(picked) {
   const n1 = cross(b1, b2), n2 = cross(b2, b3);
   const b2Norm = norm(b2);
   if (norm(n1) < 1e-12 || norm(n2) < 1e-12 || b2Norm < 1e-12) {
-    return `${unit(a)} – ${unit(b)} – ${unit(c)} – ${unit(d)}：共线（二面角无定义）`;
+    return tr("measureCollinear", {atoms: `${unit(a)} – ${unit(b)} – ${unit(c)} – ${unit(d)}`});
   }
   const m1 = cross(n1, b2.map(v => v / b2Norm));
   const dihedral = Math.atan2(dot(m1, n2), dot(n1, n2)) * 180 / Math.PI;
-  return `${unit(a)} – ${unit(b)} – ${unit(c)} – ${unit(d)}：${dihedral.toFixed(2)}°`;
+  return `${unit(a)} – ${unit(b)} – ${unit(c)} – ${unit(d)}${sep}${dihedral.toFixed(2)}°`;
 }
 
 function editAt({index, point, target, moved, dragged}) {
@@ -609,7 +680,7 @@ function editAt({index, point, target, moved, dragged}) {
 function importSmiles(text) {
   if (active || importing || !text.trim()) return;
   const current = smilesWorker ??= new Worker(new URL("./smiles-worker.mjs", import.meta.url), {type: "module"});
-  importing = true; buttons(); message("正在本机生成三维构象…");
+  importing = true; buttons(); messageKey("smilesRunning");
   current.onmessage = ({data}) => {
     if (current !== smilesWorker) return;
     importing = false;
@@ -620,12 +691,12 @@ function importSmiles(text) {
     charge.value = formalCharge; multiplicity.value = "1";
     commitGeometrySnapshot();
     updateGeometry(); repairSpin(); view.reset(); persistSession();
-    message(relaxed ? "已生成 3D · 显式氢 · MMFF94 预优化" : "已生成 3D · 未完成 MMFF94 预优化，可运行结构优化。");
+    messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
   };
   current.onerror = () => {
     if (current !== smilesWorker) return;
     current.terminate(); smilesWorker = undefined; importing = false; buttons();
-    message("SMILES 构象 Worker 加载失败。", true);
+    messageKey("smilesWorkerFailed", undefined, true);
   };
   current.postMessage(text);
 }
@@ -633,10 +704,11 @@ function importSmiles(text) {
 function initialize(reuseCompiled = false) {
   const canReuse = Boolean(reuseCompiled && cachedWasm?.compiledModule && cachedWasm?.glueUrl);
   ready = false; buttons();
-  engine.textContent = "WASM 初始化中"; engine.dataset.state = "loading";
+  lastEngineSpec = {state: "loading", key: "engineLoading"};
+  updateEngineBadge();
   wasmProgress.hidden = true;
   retryWasm.hidden = true; retryWasm.onclick = () => initialize(false);
-  message(canReuse ? "正在快速重启计算 Worker（复用已编译 WASM）…" : "正在启动计算 Worker…");
+  messageKey(canReuse ? "restartingWorkerReuse" : "startingWorker");
   let current;
   try {
     const workerUrl = new URL(canReuse ? "./worker.mjs?reuse=1" : "./worker.mjs", import.meta.url);
@@ -645,7 +717,7 @@ function initialize(reuseCompiled = false) {
     showStartupFailure(error.message); return;
   }
   worker = current;
-  let timer, stage = "计算 Worker 启动";
+  let timer, stageKey = "stageWorkerStart";
   const failed = reason => {
     if (current !== worker) return;
     clearTimeout(timer);
@@ -656,21 +728,22 @@ function initialize(reuseCompiled = false) {
     if (pendingOrbital) {
       pendingOrbital = undefined; byId("orbital-tables").removeAttribute("aria-busy");
       byId("orbital-status").dataset.error = true;
-      byId("orbital-status").textContent = "轨道采样失败：WASM Worker 已停止。";
+      byId("orbital-status").textContent = tr("orbitalWorkerStopped");
     }
     showStartupFailure(reason);
   };
   // A slow transfer can continue as long as it is making progress.
   const watch = seconds => {
     clearTimeout(timer);
-    timer = setTimeout(() => failed(`${stage}超时。检查网络或浏览器设置后重试。`), seconds * 1000);
+    timer = setTimeout(() => failed(tr("stageTimeout", {stage: tr(stageKey)})), seconds * 1000);
   };
   watch(30);
   current.onmessage = ({data}) => {
     if (current !== worker) return;
     if (!ready && data.type === "startup") {
-      stage = {runtime: "计算脚本加载", download: "WASM 下载", compile: "WASM 编译",
-        instantiate: "WASM 初始化"}[data.stage];
+      stageKey = {runtime: "stageRuntime", download: "stageDownload", compile: "stageCompile",
+        instantiate: "stageInstantiate"}[data.stage] ?? "stageWorkerStart";
+      const stage = tr(stageKey);
       watch(data.stage === "compile" || data.stage === "instantiate" ? 60 : 30);
       const downloading = data.stage === "download";
       wasmProgress.hidden = !downloading;
@@ -681,31 +754,32 @@ function initialize(reuseCompiled = false) {
           // The network stage is not finished until the Worker consumes the stream.
           const percent = Math.min(99, Math.floor(100 * data.bytes / data.total));
           wasmProgress.value = percent;
-          detail = ` · ${received} / ${(data.total / 1048576).toFixed(1)} MiB (${percent}%)`;
+          detail = tr("stageDownloadPercent", {received, total: (data.total / 1048576).toFixed(1), percent});
         } else {
           wasmProgress.removeAttribute("value");
-          if (data.bytes) detail = ` · 已收到 ${received} MiB`;
+          if (data.bytes) detail = tr("stageDownloadReceived", {received});
         }
       }
+      lastEngineSpec = {state: "loading", key: stageKey};
       engine.textContent = stage;
-      message(`正在进行：${stage}${detail}…`);
+      message(tr("stageProgress", {stage, detail}));
       return;
     }
-    if (!ready && data.type === "startup-error") { failed(`${stage}失败：${data.message}`); return; }
+    if (!ready && data.type === "startup-error") { failed(tr("stageFailed", {stage: tr(stageKey), message: data.message})); return; }
     if (data.type === "ready") {
       clearTimeout(timer);
       wasmThreads = Number.isInteger(data.threads) && data.threads > 0 ? data.threads : 1;
-      engineTag.textContent = wasmThreads > 1
-        ? `CPU / WASM32 SIMD · ${wasmThreads} 线程 / FP64`
-        : "CPU / WASM32 SIMD / FP64";
       if (data.compiledModule && data.glueUrl) {
         cachedWasm = {compiledModule: data.compiledModule, glueUrl: data.glueUrl};
       }
       try { loadCatalog(data.catalog); }
-      catch (error) { failed(`计算方法列表加载失败：${error.message}`); return; }
-      ready = true; engine.textContent = wasmThreads > 1 ? `WASM 已就绪 (${wasmThreads}T)` : "WASM 已就绪";
-      engine.dataset.state = "ready";
-      message(canReuse ? "已取消，计算引擎已就绪" : "可计算 · 不发送分子数据");
+      catch (error) { failed(tr("catalogLoadFailed", {message: error.message})); return; }
+      ready = true;
+      lastEngineSpec = wasmThreads > 1
+        ? {state: "ready", key: "engineReadyThreads", vars: {threads: wasmThreads}}
+        : {state: "ready", key: "engineReady"};
+      updateEngineBadge();
+      messageKey(canReuse ? "readyAfterCancel" : "readyDefault");
       buttons(); return;
     }
     if (data.type === "orbital" || data.type === "orbital-error") {
@@ -719,7 +793,7 @@ function initialize(reuseCompiled = false) {
       }
       byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
-      hint.textContent = `正在显示 ${label} · ${data.volume.sizes.join(" × ")} 网格`;
+      hint.textContent = tr("orbitalShowing", {label, grid: data.volume.sizes.join(" × ")});
       selectCube({...data.volume, orbital: {label, spin, index}});
       return;
     }
@@ -731,7 +805,8 @@ function initialize(reuseCompiled = false) {
     if (data.type === "error") {
       recordLog(job, started, "Failed", undefined, data.message);
       const memoryError = /^(?:std::bad_alloc|WASM memory limit reached\.|CPU integral tensor extent overflows size_t|packed (?:spherical ERI capacity exceeded|ERI (?:byte|triangular) count overflow))$/.test(data.message);
-      message(memoryError ? "当前分子和基组超出网页版 WASM 的计算内存或积分索引限制。可先试较小的基组；若要保持原方法和基组，请用桌面版。" : data.message, true);
+      if (memoryError) messageKey("errMemoryLimit", undefined, true);
+      else message(data.message, true);
       return;
     }
     resultJobId = data.id;
@@ -744,11 +819,15 @@ function initialize(reuseCompiled = false) {
       model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
     }
     recordLog(job, started, "Converged", result);
-    showResult(); message(`已收敛 · WASM ${result.wasmSeconds.toFixed(2)} 秒 · 总计 ${((performance.now() - started) / 1000).toFixed(2)} 秒`);
+    showResult();
+    messageKey("convergedStatus", {
+      wasm: result.wasmSeconds.toFixed(2),
+      total: ((performance.now() - started) / 1000).toFixed(2),
+    });
   };
   current.onerror = event => {
     event.preventDefault();
-    failed(event.message || (ready ? "计算 Worker 意外停止。" : `${stage}失败。检查网络或浏览器设置后重试。`));
+    failed(event.message || (ready ? tr("workerStopped") : tr("stageWorkerError", {stage: tr(stageKey)})));
   };
   if (canReuse) {
     current.postMessage({type: "init", compiledModule: cachedWasm.compiledModule, glueUrl: cachedWasm.glueUrl});
@@ -758,7 +837,8 @@ function initialize(reuseCompiled = false) {
 function showStartupFailure(reason) {
   ready = false; buttons();
   wasmProgress.hidden = true;
-  engine.textContent = "WASM 不可用"; engine.dataset.state = "error";
+  lastEngineSpec = {state: "error", key: "engineUnavailable"};
+  updateEngineBadge();
   message(reason, true);
   retryWasm.hidden = false;
 }
@@ -766,19 +846,19 @@ function showStartupFailure(reason) {
 function submit(geometry) {
   if (!model || !ready || active || importing) return;
   if (!charge.checkValidity() || !multiplicity.checkValidity() || !charge.value || !multiplicity.value) {
-    message("请输入有效的整数电荷和自旋多重度。", true); return;
+    messageKey("errChargeSpin", undefined, true); return;
   }
   const group = catalog.get(method.value);
   const selected = chooseMethod(group, Number(multiplicity.value));
   if (!selected?.cpu || (geometry && !selected.forces)) return;
-  if (group.dft && !grid.checkValidity()) { message("DFT 网格级别必须是 0–9 的整数。", true); return; }
+  if (group.dft && !grid.checkValidity()) { messageKey("errGridLevel", undefined, true); return; }
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
     wasmThreads,
     ...(group.dft ? {grid: Number(grid.value)} : {})};
   if (vibrationToggle.checked && !vibrationToggle.disabled) {
     const kelvin = temperature.valueAsNumber;
-    if (!Number.isFinite(kelvin) || kelvin <= 0) { message("请输入大于 0 K 的温度。", true); return; }
+    if (!Number.isFinite(kelvin) || kelvin <= 0) { messageKey("errTemperature", undefined, true); return; }
     job.vibrationTemperature = kelvin;
   }
   if (selected.auxiliary) {
@@ -791,22 +871,22 @@ function submit(geometry) {
   const solverOptions = {};
   if (maxScfIter.value.trim()) {
     const val = Number(maxScfIter.value);
-    if (!Number.isInteger(val) || val < 1 || val > 2000) { message("最大 SCF 迭代必须是 1–2000 的整数。", true); return; }
+    if (!Number.isInteger(val) || val < 1 || val > 2000) { messageKey("errMaxScf", undefined, true); return; }
     solverOptions.maxScfIterations = val;
   }
   if (maxOptSteps.value.trim()) {
     const val = Number(maxOptSteps.value);
-    if (!Number.isInteger(val) || val < 1 || val > 500) { message("优化最大步数必须是 1–500 的整数。", true); return; }
+    if (!Number.isInteger(val) || val < 1 || val > 500) { messageKey("errMaxOpt", undefined, true); return; }
     solverOptions.maxOptSteps = val;
   }
   if (energyTol.value.trim()) {
     const val = Number(energyTol.value);
-    if (!Number.isFinite(val) || val <= 0 || val >= 1) { message("能量收敛阈值必须是 (0, 1) 之间的正数。", true); return; }
+    if (!Number.isFinite(val) || val <= 0 || val >= 1) { messageKey("errEnergyTol", undefined, true); return; }
     solverOptions.energyTolerance = val;
   }
   if (densityTol.value.trim()) {
     const val = Number(densityTol.value);
-    if (!Number.isFinite(val) || val <= 0 || val >= 1) { message("密度收敛阈值必须是 (0, 1) 之间的正数。", true); return; }
+    if (!Number.isFinite(val) || val <= 0 || val >= 1) { messageKey("errDensityTol", undefined, true); return; }
     solverOptions.densityTolerance = val;
   }
   if (Object.keys(solverOptions).length) job.solverOptions = solverOptions;
@@ -823,13 +903,13 @@ function submit(geometry) {
   }
   const electrons = electronCount(job.numbers, job.charge);
   if (electrons < 1 || job.multiplicity > electrons + 1 || (electrons + job.multiplicity) % 2 === 0) {
-    message("电子数和自旋多重度不匹配。", true); return;
+    messageKey("errElectronSpin", undefined, true); return;
   }
   previousResult = result;
   result = null; showResult();
   active = {job, id: ++nextId, started: performance.now()};
   buttons();
-  message(`${geometry ? "正在本机优化结构" : "正在本机计算"} · ${job.method.toUpperCase()}…`);
+  messageKey(geometry ? "runningOptimize" : "runningSinglePoint", {method: job.method.toUpperCase()});
   worker.postMessage({job, id: active.id});
 }
 
@@ -853,7 +933,7 @@ async function open(input) {
       updateGeometry();
     }
     repairSpin(); persistSession();
-    message(`已打开 ${input.name}`);
+    messageKey("openedFile", {name: input.name});
   } catch (error) { message(error.message, true); }
 }
 
@@ -904,28 +984,28 @@ basisFile.addEventListener("change", async () => {
   basisFile.value = "";
   if (!input || active || importing) return;
   try {
-    if (input.size > 64 * 1024 * 1024) throw new Error("基组文件超过 64 MiB 的导入限制。");
+    if (input.size > 64 * 1024 * 1024) throw new Error(tr("errBasisTooLarge"));
     const text = await input.text();
     if (active || importing || basisFile.disabled) return;
     customBasis = parseBasis(text, input.name);
     const existing = basis.querySelector('option[value="local-bse"]');
-    if (existing) existing.textContent = `${customBasis.name}（本地）`;
+    if (existing) existing.textContent = tr("basisLocal", {name: customBasis.name});
     defaultBasis = "local-bse";
     basisRepresentation.value = "";
     syncMethod(); basis.value = defaultBasis;
     result = null; showResult(); syncMethod(); repairSpin();
-    message(`已导入 ${customBasis.name} · 数据仅在本机使用。`);
+    messageKey("importedBasis", {name: customBasis.name});
   } catch (error) { message(error.message, true); }
 });
 byId("smiles-form").addEventListener("submit", event => { event.preventDefault(); importSmiles(smiles.value); });
 byId("stop-smiles").addEventListener("click", () => {
-  smilesWorker?.terminate(); smilesWorker = undefined; importing = false; buttons(); message("已停止构象生成。");
+  smilesWorker?.terminate(); smilesWorker = undefined; importing = false; buttons(); messageKey("smilesStopped");
 });
 element.replaceChildren(...elements.slice(1).map((symbol, index) => new Option(symbol, index + 1)));
 element.value = "6";
 function editorMode() {
-  const instructions = {move: "拖原子移动 · 拖空白旋转 · 滚轮/双指缩放", rotate: "拖动旋转 · 滚轮/双指缩放 · 可拖入文件", add: "点空白放置；从已有原子拖出可预览新键",
-    replace: "点击原子替换元素", delete: "点击原子删除", measure: "依次点选 2/3/4 个原子测距、键角或二面角"};
+  const instructions = {move: tr("helpMove"), rotate: tr("helpRotate"), add: tr("helpAdd"),
+    replace: tr("helpReplace"), delete: tr("helpDelete"), measure: tr("helpMeasure")};
   viewport.dataset.mode = editMode.value;
   byId("view-help").textContent = instructions[editMode.value];
   view.setMode(editMode.value); clearSelection(); draw(); buttons();
@@ -962,7 +1042,7 @@ cancel.addEventListener("click", () => {
     previousResult = undefined;
     showResult();
   }
-  message("已取消，正在重启 Worker…");
+  messageKey("cancellingRestart");
   initialize(true);
 });
 byId("reset-view").addEventListener("click", view.reset);
@@ -979,7 +1059,7 @@ byId("sample-cube").addEventListener("click", () => {
   charge.value = "0"; multiplicity.value = "2";
   commitGeometrySnapshot();
   updateGeometry(); slider.value = "58"; selectCube(volume);
-  message("解析氢原子 2p_z 轨道示例，不是 SCF 计算输出。");
+  messageKey("sampleOrbitalMsg");
 });
 slider.addEventListener("input", () => {
   clearTimeout(surfaceTimer); surfaceTimer = setTimeout(refreshSurface, 80);

@@ -56,33 +56,54 @@ async function compilePackage(manifest) {
   }
 }
 
-const canUseThreads = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer === "function");
+// Emscripten pthreads inside this Dedicated Worker requires nested Workers
+// in addition to cross-origin isolation and SharedArrayBuffer (Safari <15.5
+// and some embedded WebViews expose SAB without nested Worker support).
+const canUseThreads = Boolean(
+  self.crossOriginIsolated &&
+  typeof SharedArrayBuffer === "function" &&
+  typeof Worker === "function"
+);
+
+/** Append an actionable cache hint when WASM/glue imports diverge. */
+function formatStartupError(error) {
+  const message = error?.message || String(error);
+  if (error instanceof WebAssembly.LinkError) {
+    return `${message}（可能是浏览器缓存了旧版脚本，请强制刷新或清除站点缓存后重试。）`;
+  }
+  return message;
+}
 
 /** Stream the binary once and count the decoded bytes passed to the compiler. */
-async function compile() {
+async function compile({allowThreads = canUseThreads, onVariant} = {}) {
   if (typeof WebAssembly === "undefined") throw new Error("此浏览器未启用 WebAssembly。");
   progress("download");
   const manifestResponse = await fetch(new URL("./engine-manifest.json", import.meta.url), {cache: "no-cache"});
   if (manifestResponse.ok) {
     const manifest = await manifestResponse.json();
-    const chosen = canUseThreads && manifest?.threaded ? manifest.threaded : manifest;
-    return compilePackage(chosen);
+    const threaded = Boolean(allowThreads && manifest?.threaded);
+    onVariant?.(threaded);
+    const chosen = threaded ? manifest.threaded : manifest;
+    return {...await compilePackage(chosen), threaded};
   }
   // The unbundled CMake output intentionally has no manifest.
   if (manifestResponse.status !== 404) throw new Error(`WASM 清单 HTTP ${manifestResponse.status}`);
   let wasmFile = "./generativeqc_web.wasm";
   let glueFile = "./generativeqc_web.mjs";
   let sizeFile = "./wasm-size.json";
+  let threaded = false;
   let response;
-  if (canUseThreads) {
+  if (allowThreads) {
     const mtResponse = await fetch(new URL("./generativeqc_web_mt.wasm", import.meta.url), {cache: "no-cache"});
     if (mtResponse.ok) {
       response = mtResponse;
       wasmFile = "./generativeqc_web_mt.wasm";
       glueFile = "./generativeqc_web_mt.mjs";
       sizeFile = "./wasm-size-mt.json";
+      threaded = true;
     }
   }
+  onVariant?.(threaded);
   const glueUrl = new URL(glueFile, import.meta.url).href;
   response ??= await fetch(new URL(wasmFile, import.meta.url), {cache: "no-cache"});
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -131,26 +152,43 @@ async function compile() {
     }));
     try {
       const compiled = await WebAssembly.compileStreaming(new Response(stream, {headers: {"Content-Type": "application/wasm"}}));
-      return {compiled, glueUrl};
+      return {compiled, glueUrl, threaded};
     } finally {
       stopProgress();
     }
   }
   const binary = await response.arrayBuffer();
   progress("compile", binary.byteLength);
-  return {compiled: await WebAssembly.compile(binary), glueUrl};
+  return {compiled: await WebAssembly.compile(binary), glueUrl, threaded};
 }
 
 /** Instantiate Emscripten using either a freshly compiled or cached WebAssembly.Module. */
-async function instantiate(compiled, glueUrl) {
+async function instantiate(compiled, glueUrl, {threaded = false} = {}) {
   progress("runtime");
   const {default: createModule} = await import(glueUrl);
   progress("instantiate");
-  return createModule({instantiateWasm(imports, receiveInstance) {
+  const createPromise = createModule({instantiateWasm(imports, receiveInstance) {
     const instance = new WebAssembly.Instance(compiled, imports);
     receiveInstance(instance, compiled);
     return instance.exports;
   }});
+  if (!threaded) return createPromise;
+  // Emscripten's pthread loader rethrows sub-worker errors from worker.onerror
+  // instead of rejecting createModule(), which would leave startup hanging.
+  // Race against a scoped error listener so MT failures fall back to ST.
+  let onError;
+  try {
+    return await new Promise((resolve, reject) => {
+      onError = event => {
+        event.preventDefault?.();
+        reject(event.error ?? new Error(event.message || "WASM 多线程 Worker 初始化失败。"));
+      };
+      self.addEventListener("error", onError);
+      createPromise.then(resolve, reject);
+    });
+  } finally {
+    if (onError) self.removeEventListener("error", onError);
+  }
 }
 
 function publishReady(instance, compiled, glueUrl) {
@@ -168,12 +206,28 @@ let module;
 const waitForInit = new URL(import.meta.url).searchParams.get("reuse") === "1";
 
 async function bootFresh() {
+  let attemptedThreaded = false;
   try {
-    const {compiled, glueUrl} = await compile();
-    module = await instantiate(compiled, glueUrl);
+    const {compiled, glueUrl, threaded} = await compile({
+      allowThreads: canUseThreads,
+      onVariant: usedThreads => { attemptedThreaded = usedThreads; },
+    });
+    module = await instantiate(compiled, glueUrl, {threaded});
     publishReady(module, compiled, glueUrl);
   } catch (error) {
-    self.postMessage({type: "startup-error", message: error.message});
+    if (attemptedThreaded) {
+      // Fall back cleanly to single-threaded WASM if pthreads startup fails
+      // (e.g., nested module Worker or SharedArrayBuffer memory limits in Safari/iOS).
+      try {
+        const {compiled, glueUrl} = await compile({allowThreads: false});
+        module = await instantiate(compiled, glueUrl, {threaded: false});
+        publishReady(module, compiled, glueUrl);
+        return;
+      } catch (fallbackError) {
+        error = fallbackError;
+      }
+    }
+    self.postMessage({type: "startup-error", message: formatStartupError(error)});
   }
 }
 
@@ -185,16 +239,17 @@ if (!waitForInit) {
 let orbitalSource;
 self.onmessage = async ({data}) => {
   if (data.type === "init") {
-    try {
-      if (data.compiledModule instanceof WebAssembly.Module && typeof data.glueUrl === "string") {
-        module = await instantiate(data.compiledModule, data.glueUrl);
+    if (data.compiledModule instanceof WebAssembly.Module && typeof data.glueUrl === "string") {
+      try {
+        const threaded = /generativeqc_web_mt\.mjs(?:$|[?#])/.test(data.glueUrl);
+        module = await instantiate(data.compiledModule, data.glueUrl, {threaded});
         publishReady(module, data.compiledModule, data.glueUrl);
-      } else {
-        await bootFresh();
+        return;
+      } catch {
+        // Fall back to a fresh startup if reusing a cloned module or pthreads pool fails.
       }
-    } catch (error) {
-      self.postMessage({type: "startup-error", message: error.message});
     }
+    await bootFresh();
     return;
   }
   if (data.type === "orbital") {

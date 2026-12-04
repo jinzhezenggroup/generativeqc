@@ -20,99 +20,99 @@
     <div class="workspace">
       <section class="panel setup" aria-labelledby="setup-title">
         <div class="section"><span>01</span><h2 id="setup-title" data-i18n="setupTitle">分子和方法</h2></div>
-        <div class="presets" aria-label="分子预设">
-          <button type="button" data-preset="water">水 H₂O</button><button type="button" data-preset="methane">甲烷 CH₄</button><button type="button" data-preset="ammonia">氨 NH₃</button><button type="button" data-preset="oh">羟基 OH·</button><button type="button" data-preset="ethanol">乙醇 C₂H₅OH</button><button type="button" data-preset="benzene">苯 C₆H₆</button>
+        <div class="presets" aria-label="分子预设" data-i18n-aria="presetsAria">
+          <button type="button" data-preset="water" data-i18n="presetWater">水 H₂O</button><button type="button" data-preset="methane" data-i18n="presetMethane">甲烷 CH₄</button><button type="button" data-preset="ammonia" data-i18n="presetAmmonia">氨 NH₃</button><button type="button" data-preset="oh" data-i18n="presetOh">羟基 OH·</button><button type="button" data-preset="ethanol" data-i18n="presetEthanol">乙醇 C₂H₅OH</button><button type="button" data-preset="benzene" data-i18n="presetBenzene">苯 C₆H₆</button>
         </div>
         <form id="smiles-form" class="smiles-form">
-          <label for="smiles">SMILES</label><input id="smiles" type="text" spellcheck="false" placeholder="例如 CCO 或 c1ccccc1" required>
+          <label for="smiles">SMILES</label><input id="smiles" type="text" spellcheck="false" placeholder="例如 CCO 或 c1ccccc1" data-i18n-placeholder="smilesPlaceholder" required>
           <button type="submit" id="import-smiles" data-i18n="importSmiles">生成 3D</button><button type="button" id="stop-smiles" data-i18n="stop" hidden>停止</button>
         </form>
-        <div class="label-row"><label for="xyz">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.cube,.cub,.smi,.smiles" hidden></div>
-        <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标"></textarea>
+        <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.cube,.cub,.smi,.smiles" hidden></div>
+        <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
         <p class="input-detail" id="input-detail" aria-live="polite"></p>
-        <input id="method-filter" class="method-filter" type="search" spellcheck="false" placeholder="筛选方法，如 b3lyp / pbe0 / ccsd" aria-label="筛选计算方法">
+        <input id="method-filter" class="method-filter" type="search" spellcheck="false" placeholder="筛选方法，如 b3lyp / pbe0 / ccsd" data-i18n-placeholder="methodFilterPlaceholder" aria-label="筛选计算方法" data-i18n-aria="methodFilterAria">
         <div class="fields">
-          <label>方法<select id="method" disabled><option value="pbe">正在读取 WASM 目录…</option></select></label>
-          <label>基组<select id="basis" disabled></select></label>
-          <label>电荷<input id="charge" type="number" value="0" step="1" required></label>
-          <label>自旋多重度<input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
+          <label><span data-i18n="methodLabel">方法</span><select id="method" disabled><option value="pbe" data-i18n="methodLoading">正在读取 WASM 目录…</option></select></label>
+          <label><span data-i18n="basisLabel">基组</span><select id="basis" disabled></select></label>
+          <label><span data-i18n="chargeLabel">电荷</span><input id="charge" type="number" value="0" step="1" required></label>
+          <label><span data-i18n="multiplicityLabel">自旋多重度</span><input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
         </div>
         <p id="method-detail" class="input-detail" aria-live="polite"></p>
         <div id="basis-controls" class="basis-controls">
           <label class="file-link" for="basis-file" data-i18n="importBasis">导入 BSE 基组 JSON ↗</label><input id="basis-file" type="file" accept=".json,application/json" hidden>
           <button type="button" id="retry-basis" class="quiet" data-i18n="retryBasis" hidden>重试加载基组</button>
-          <label id="basis-representation-control" hidden>轨道表示 <select id="basis-representation"><option value="">跟随源数据</option><option value="spherical">球谐</option><option value="cartesian">笛卡尔</option></select></label>
+          <label id="basis-representation-control" hidden><span data-i18n="basisRepLabel">轨道表示</span> <select id="basis-representation"><option value="" data-i18n="basisRepAuto">跟随源数据</option><option value="spherical" data-i18n="basisRepSpherical">球谐</option><option value="cartesian" data-i18n="basisRepCartesian">笛卡尔</option></select></label>
         </div>
         <p id="basis-detail" class="input-detail" aria-live="polite" hidden></p>
         <label id="scf-df-option" class="force-option scf-df-option" hidden><input id="use-scf-df" type="checkbox"> <span data-i18n="scfDfLabel">启用密度拟合加速 (RI/DF)</span></label>
         <div id="auxiliary-controls" hidden>
-          <label class="field-inline"><span id="auxiliary-label">相关拟合辅助基组</span> <select id="auxiliary-basis">
+          <label class="field-inline"><span id="auxiliary-label" data-i18n="auxLabelCorr">相关拟合辅助基组</span> <select id="auxiliary-basis">
             <option value="def2-svp-rifit">def2-SVP-RIFIT</option>
             <option value="def2-tzvp-rifit">def2-TZVP-RIFIT</option>
             <option value="cc-pvdz-rifit">cc-pVDZ-RIFIT</option>
           </select></label>
-          <p id="auxiliary-detail" class="input-detail">只拟合 CCSD(T) 的相关积分；RHF 参考态不做密度拟合。</p>
+          <p id="auxiliary-detail" class="input-detail" data-i18n="auxDetailCorr">只拟合 CCSD(T) 的相关积分；RHF 参考态不做密度拟合。</p>
         </div>
-        <details id="unavailable-methods" hidden><summary id="unavailable-summary">未支持的方法</summary>
-          <p class="input-detail">这里只列当前自旋不能运行的方法。能量能跑，也不保证每个基组和几何都支持解析力。</p>
+        <details id="unavailable-methods" hidden><summary id="unavailable-summary" data-i18n="unavailableTitle">未支持的方法</summary>
+          <p class="input-detail" data-i18n="unavailableNote">这里只列当前自旋不能运行的方法。能量能跑，也不保证每个基组和几何都支持解析力。</p>
           <pre id="unavailable-list"></pre>
         </details>
-        <details id="dft-options" hidden><summary>DFT 网格</summary>
-          <label class="field-inline">精度级别（0–9） <input id="grid" type="number" min="0" max="9" value="3" step="1" required></label>
-          <p class="input-detail">默认级别 3。低级别适合预览；最终能量和振动频率请检查网格收敛（振动建议 ≥ 4）。</p>
+        <details id="dft-options" hidden><summary data-i18n="dftGridSummary">DFT 网格</summary>
+          <label class="field-inline"><span data-i18n="dftGridLevel">精度级别（0–9）</span> <input id="grid" type="number" min="0" max="9" value="3" step="1" required></label>
+          <p class="input-detail" data-i18n="dftGridNote">默认级别 3。低级别适合预览；最终能量和振动频率请检查网格收敛（振动建议 ≥ 4）。</p>
         </details>
-        <details id="solver-options"><summary>求解器参数（可选）</summary>
+        <details id="solver-options"><summary data-i18n="solverOptionsSummary">求解器参数（可选）</summary>
           <div class="solver-grid">
-            <label>最大 SCF 迭代 <input id="max-scf-iter" type="number" min="1" max="2000" step="1" placeholder="默认"></label>
-            <label>优化最大步数 <input id="max-opt-steps" type="number" min="1" max="500" step="1" placeholder="60"></label>
-            <label>能量收敛阈值 <input id="energy-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-8)"></label>
-            <label>密度收敛阈值 <input id="density-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-6)"></label>
+            <label><span data-i18n="maxScfIterLabel">最大 SCF 迭代</span> <input id="max-scf-iter" type="number" min="1" max="2000" step="1" placeholder="默认" data-i18n-placeholder="placeholderDefault"></label>
+            <label><span data-i18n="maxOptStepsLabel">优化最大步数</span> <input id="max-opt-steps" type="number" min="1" max="500" step="1" placeholder="60"></label>
+            <label><span data-i18n="energyTolLabel">能量收敛阈值</span> <input id="energy-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-8)" data-i18n-placeholder="placeholderEnergyTol"></label>
+            <label><span data-i18n="densityTolLabel">密度收敛阈值</span> <input id="density-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-6)" data-i18n-placeholder="placeholderDensityTol"></label>
           </div>
         </details>
         <label class="force-option"><input id="with-forces" type="checkbox"> <span data-i18n="withForcesLabel">额外计算解析力（单点）</span></label>
         <div class="frequency-options">
           <label><input id="with-vibrations" type="checkbox" disabled> <span data-i18n="withVibrationsLabel">振动分析</span></label>
-          <label for="vibration-temperature">温度 (K)</label><input id="vibration-temperature" type="number" min="0" step="any" value="298.15" disabled>
+          <label for="vibration-temperature" data-i18n="temperatureLabel">温度 (K)</label><input id="vibration-temperature" type="number" min="0" step="any" value="298.15" disabled>
         </div>
-        <p class="input-detail" id="vibration-cost" hidden>使用解析力做中心差分，每个原子需额外评估 6 次；建议优化后分析。</p>
+        <p class="input-detail" id="vibration-cost" hidden data-i18n="vibrationCost">使用解析力做中心差分，每个原子需额外评估 6 次；建议优化后分析。</p>
         <div class="actions"><button type="button" id="run" class="primary" disabled><span data-i18n="runButton">运行单点</span> <span>↗</span></button><button type="button" id="optimize" data-i18n="optimizeButton" disabled>优化结构</button><button type="button" id="cancel" data-i18n="stop" hidden>停止</button><button type="button" id="retry-wasm" data-i18n="retryButton" hidden>重试</button></div>
         <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
-        <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" hidden></progress>
+        <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" data-i18n-aria="wasmProgressAria" hidden></progress>
         <div id="calculation-activity" hidden>
-          <progress aria-label="正在本机计算（总时间未知）"></progress><span id="calculation-elapsed"></span>
+          <progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
         </div>
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
-        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图">WebGL2</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
-        <div class="editor-bar" aria-label="分子编辑器">
-          <label>工具 <select id="edit-mode"><option value="move">移动原子</option><option value="rotate">仅旋转</option><option value="add">加原子</option><option value="replace">换元素</option><option value="delete">删原子</option><option value="measure">测几何（距/角/二面角）</option></select></label>
-          <label>元素 <select id="element" aria-label="编辑元素"></select></label>
+        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
+        <div class="editor-bar" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
+          <label><span data-i18n="toolLabel">工具</span> <select id="edit-mode"><option value="move" data-i18n="toolMove">移动原子</option><option value="rotate" data-i18n="toolRotate">仅旋转</option><option value="add" data-i18n="toolAdd">加原子</option><option value="replace" data-i18n="toolReplace">换元素</option><option value="delete" data-i18n="toolDelete">删原子</option><option value="measure" data-i18n="toolMeasure">测几何（距/角/二面角）</option></select></label>
+          <label><span data-i18n="elementLabel">元素</span> <select id="element" aria-label="编辑元素" data-i18n-aria="elementAria"></select></label>
           <button type="button" id="undo" class="quiet" data-i18n="undo" disabled>撤销</button><button type="button" id="redo" class="quiet" data-i18n="redo" disabled>重做</button><button type="button" id="save-xyz" class="quiet" data-i18n="saveXyz">导出 XYZ</button>
         </div>
-        <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器">
+        <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
           <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
         </div>
         <output id="measurement" class="input-detail" aria-live="polite"></output>
         <div id="surface-controls" class="surface-controls" hidden>
-          <label>等值 <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" data-i18n="downloadCube" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet" data-i18n="clearCube">移除 Cube</button>
+          <label><span data-i18n="isovalueLabel">等值</span> <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" data-i18n="orbitalPhase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" data-i18n="downloadCube" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet" data-i18n="clearCube">移除 Cube</button>
         </div>
         <div class="output" aria-labelledby="result-title">
           <div class="section"><span>03</span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
-          <div id="metrics" class="metrics"><span class="placeholder">运行一次计算后，结果在这里显示。</span></div>
-          <details id="force-results" hidden><summary>查看原子力 · Eₕ / Bohr</summary><pre id="forces"></pre></details>
-          <details id="vibration-results" open hidden><summary>振动频率与热力学</summary>
+          <div id="metrics" class="metrics"><span class="placeholder" data-i18n="resultsPlaceholder">运行一次计算后，结果在这里显示。</span></div>
+          <details id="force-results" hidden><summary data-i18n="forceResultsSummary">查看原子力 · Eₕ / Bohr</summary><pre id="forces"></pre></details>
+          <details id="vibration-results" open hidden><summary data-i18n="vibrationResultsSummary">振动频率与热力学</summary>
             <p id="vibration-status" class="input-detail" aria-live="polite"></p>
             <div id="vibration-controls" class="surface-controls" hidden>
-              <label>振动模式 <select id="vibration-mode"></select></label>
-              <button id="play-vibration" type="button" class="quiet" aria-pressed="false">播放</button>
-              <label>振幅 (Å) <input id="vibration-amplitude" type="range" min="0.05" max="0.5" step="0.01" value="0.20"></label>
+              <label><span data-i18n="vibrationModeLabel">振动模式</span> <select id="vibration-mode"></select></label>
+              <button id="play-vibration" type="button" class="quiet" aria-pressed="false" data-i18n="playVibration">播放</button>
+              <label><span data-i18n="vibrationAmplitudeLabel">振幅 (Å)</span> <input id="vibration-amplitude" type="range" min="0.05" max="0.5" step="0.01" value="0.20"></label>
             </div>
             <pre id="vibration-thermo" hidden></pre>
           </details>
-          <details id="orbital-results" open hidden><summary>分子轨道 · 能级与占据</summary>
+          <details id="orbital-results" open hidden><summary data-i18n="orbitalResultsSummary">分子轨道 · 能级与占据</summary>
             <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
           </details>
-          <details id="log-results" hidden><summary>计算日志</summary><button id="download-log" type="button" class="quiet">下载 .log ⤓</button><pre id="job-log"></pre></details>
+          <details id="log-results" hidden><summary data-i18n="logResultsSummary">计算日志</summary><button id="download-log" type="button" class="quiet" data-i18n="downloadLog">下载 .log ⤓</button><pre id="job-log"></pre></details>
         </div>
       </section>
     </div>

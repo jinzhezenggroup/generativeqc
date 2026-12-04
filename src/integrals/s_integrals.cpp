@@ -1405,11 +1405,88 @@ std::vector<double> contract_weighted_range_density_fitting_derivative(
     return GeneratedAngular{a[0], a[1], a[2]};
   };
   std::vector<double> result(ncoord, 0.0);
-  const auto scatter = [&](std::size_t atom, double weight, GeneratedVec3 value) {
-    result[3 * atom] += weight * value.x;
-    result[3 * atom + 1] += weight * value.y;
-    result[3 * atom + 2] += weight * value.z;
+  const auto scatter_into = [](std::vector<double>& target, std::size_t atom, double weight,
+                               GeneratedVec3 value) {
+    target[3 * atom] += weight * value.x;
+    target[3 * atom + 1] += weight * value.y;
+    target[3 * atom + 2] += weight * value.z;
   };
+  const auto scatter = [&](std::size_t atom, double weight, GeneratedVec3 value) {
+    scatter_into(result, atom, weight, value);
+  };
+
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const unsigned web_nthreads =
+      runtime::web_threads::worker_count(std::max(cartesian_naux, cartesian_nbf));
+  if (web_nthreads > 1U) {
+    std::vector<std::vector<double>> partials(web_nthreads, std::vector<double>(ncoord, 0.0));
+    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+      auto& local = partials[tid];
+      for (std::size_t p = tid; p < cartesian_naux; p += active) {
+        const AoView& first = auxiliary_aos[p];
+        const auto first_center = center(first.shell->atom_index);
+        for (std::size_t q = 0; q < cartesian_naux; ++q) {
+          const double external = cartesian_metric_weights[matrix_index(p, q, cartesian_naux)];
+          if (external == 0.0) continue;
+          const AoView& second = auxiliary_aos[q];
+          const auto second_center = center(second.shell->atom_index);
+          const double component_factor =
+              first.component_normalization * second.component_normalization;
+          for (const auto& first_primitive : first.shell->primitives) {
+            for (const auto& second_primitive : second.shell->primitives) {
+              const double weight = external * component_factor * first_primitive.coefficient *
+                                    second_primitive.coefficient;
+              const auto response = generated_df_cpu::metric_derivative(
+                  first_primitive.exponent, first_center, angular(first.angular),
+                  second_primitive.exponent, second_center, angular(second.angular), omega);
+              scatter_into(local, first.shell->atom_index, weight, response.first);
+              scatter_into(local, second.shell->atom_index, weight, response.third);
+            }
+          }
+        }
+      }
+      for (std::size_t i = tid; i < cartesian_nbf; i += active) {
+        const AoView& first = orbital_aos[i];
+        const auto first_center = center(first.shell->atom_index);
+        for (std::size_t j = 0; j < cartesian_nbf; ++j) {
+          const AoView& second = orbital_aos[j];
+          const auto second_center = center(second.shell->atom_index);
+          for (std::size_t p = 0; p < cartesian_naux; ++p) {
+            const double external = cartesian_three_center_weights[three_center_index(
+                i, j, p, cartesian_nbf, cartesian_naux)];
+            if (external == 0.0) continue;
+            const AoView& auxiliary = auxiliary_aos[p];
+            const auto auxiliary_center = center(auxiliary.shell->atom_index);
+            const double component_factor = first.component_normalization *
+                                            second.component_normalization *
+                                            auxiliary.component_normalization;
+            for (const auto& first_primitive : first.shell->primitives) {
+              for (const auto& second_primitive : second.shell->primitives) {
+                for (const auto& auxiliary_primitive : auxiliary.shell->primitives) {
+                  const double weight = external * component_factor * first_primitive.coefficient *
+                                        second_primitive.coefficient *
+                                        auxiliary_primitive.coefficient;
+                  const auto response = generated_df_cpu::three_center_derivative(
+                      first_primitive.exponent, first_center, angular(first.angular),
+                      second_primitive.exponent, second_center, angular(second.angular),
+                      auxiliary_primitive.exponent, auxiliary_center, angular(auxiliary.angular),
+                      omega);
+                  scatter_into(local, first.shell->atom_index, weight, response.first);
+                  scatter_into(local, second.shell->atom_index, weight, response.second);
+                  scatter_into(local, auxiliary.shell->atom_index, weight, response.third);
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+    for (const auto& local : partials)
+      for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
+        result[coordinate] += local[coordinate];
+    return result;
+  }
+#endif
 
   for (std::size_t p = 0; p < cartesian_naux; ++p) {
     const AoView& first = auxiliary_aos[p];
@@ -3120,57 +3197,74 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
     build_f_value_eri_shell_quartets(system, aos, out.eri);
   }
   if (include_eri && !shared_value_geometry) {
-    for (std::size_t i = 0; i < n; ++i) {
+    const auto compute_quartet = [&](std::size_t i, std::size_t j, std::size_t k, std::size_t l) {
       const AoView& ao_i = aos[i];
+      const AoView& ao_j = aos[j];
+      const AoView& ao_k = aos[k];
+      const AoView& ao_l = aos[l];
+      // The generated shell pass owns these value-only orbits already.
+      // Higher-l values and every derivative retain the exact fallback.
+      if (!include_derivatives && ao_i.eri_component_index < 10 && ao_j.eri_component_index < 10 &&
+          ao_k.eri_component_index < 10 && ao_l.eri_component_index < 10)
+        return;
+      if (!include_derivatives && ao_i.shell->angular_momentum <= 3 &&
+          ao_j.shell->angular_momentum <= 3 && ao_k.shell->angular_momentum <= 3 &&
+          ao_l.shell->angular_momentum <= 3)
+        return;
       const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
-      for (std::size_t j = 0; j <= i; ++j) {
-        const AoView& ao_j = aos[j];
-        const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
-        for (std::size_t k = 0; k < n; ++k) {
-          const AoView& ao_k = aos[k];
-          const Vec3& c = atom_coordinates[ao_k.shell->atom_index];
-          for (std::size_t l = 0; l <= k; ++l) {
-            if (i * (i + 1) / 2 + j < k * (k + 1) / 2 + l) continue;
-            const AoView& ao_l = aos[l];
-            // The generated shell pass owns these value-only orbits already.
-            // Higher-l values and every derivative retain the exact fallback.
-            if (!include_derivatives && ao_i.eri_component_index < 10 &&
-                ao_j.eri_component_index < 10 && ao_k.eri_component_index < 10 &&
-                ao_l.eri_component_index < 10)
-              continue;
-            if (!include_derivatives && ao_i.shell->angular_momentum <= 3 &&
-                ao_j.shell->angular_momentum <= 3 && ao_k.shell->angular_momentum <= 3 &&
-                ao_l.shell->angular_momentum <= 3)
-              continue;
-            const Vec3& d = atom_coordinates[ao_l.shell->atom_index];
-            Jet value(0.0, out.ncoord);
-            const double component_factor =
-                ao_i.component_normalization * ao_j.component_normalization *
-                ao_k.component_normalization * ao_l.component_normalization;
-            for (const core::Primitive& pi : ao_i.shell->primitives) {
-              for (const core::Primitive& pj : ao_j.shell->primitives) {
-                for (const core::Primitive& pk : ao_k.shell->primitives) {
-                  for (const core::Primitive& pl : ao_l.shell->primitives) {
-                    const double weight = component_factor * pi.coefficient * pj.coefficient *
-                                          pk.coefficient * pl.coefficient;
-                    value = value + weight * production_eri_cartesian(pi.exponent, a, ao_i.angular,
-                                                                      pj.exponent, b, ao_j.angular,
-                                                                      pk.exponent, c, ao_k.angular,
-                                                                      pl.exponent, d, ao_l.angular);
-                  }
-                }
-              }
+      const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
+      const Vec3& c = atom_coordinates[ao_k.shell->atom_index];
+      const Vec3& d = atom_coordinates[ao_l.shell->atom_index];
+      Jet value(0.0, out.ncoord);
+      const double component_factor = ao_i.component_normalization * ao_j.component_normalization *
+                                      ao_k.component_normalization * ao_l.component_normalization;
+      for (const core::Primitive& pi : ao_i.shell->primitives) {
+        for (const core::Primitive& pj : ao_j.shell->primitives) {
+          for (const core::Primitive& pk : ao_k.shell->primitives) {
+            for (const core::Primitive& pl : ao_l.shell->primitives) {
+              const double weight = component_factor * pi.coefficient * pj.coefficient *
+                                    pk.coefficient * pl.coefficient;
+              value = value + weight * production_eri_cartesian(pi.exponent, a, ao_i.angular,
+                                                                pj.exponent, b, ao_j.angular,
+                                                                pk.exponent, c, ao_k.angular,
+                                                                pl.exponent, d, ao_l.angular);
             }
-            // Eightfold ERI symmetry also holds for derivatives with respect
-            // to physical atoms. Compute each expensive high-l recurrence once.
-            if (include_derivatives)
-              store_eri_symmetry(eri, n, {i, j, k, l}, value);
-            else
-              store_eri_symmetry(out.eri, n, {i, j, k, l}, value.value);
           }
         }
       }
-    }
+      // Eightfold ERI symmetry also holds for derivatives with respect
+      // to physical atoms. Compute each expensive high-l recurrence once.
+      if (include_derivatives)
+        store_eri_symmetry(eri, n, {i, j, k, l}, value);
+      else
+        store_eri_symmetry(out.eri, n, {i, j, k, l}, value.value);
+    };
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    std::vector<std::array<std::size_t, 2>> ao_pairs;
+    ao_pairs.reserve(n * (n + 1) / 2);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j <= i; ++j) ao_pairs.push_back({i, j});
+    const unsigned web_nthreads = runtime::web_threads::worker_count(ao_pairs.size());
+    if (web_nthreads > 1U) {
+      // Each unique pair-of-pairs (p, q) with q <= p owns a disjoint 8-fold orbit in `eri`.
+      runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+        for (std::size_t p = tid; p < ao_pairs.size(); p += active) {
+          const auto [i, j] = ao_pairs[p];
+          for (std::size_t q = 0; q <= p; ++q) {
+            const auto [k, l] = ao_pairs[q];
+            compute_quartet(i, j, k, l);
+          }
+        }
+      });
+    } else
+#endif
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j)
+          for (std::size_t k = 0; k < n; ++k)
+            for (std::size_t l = 0; l <= k; ++l) {
+              if (i * (i + 1) / 2 + j < k * (k + 1) / 2 + l) continue;
+              compute_quartet(i, j, k, l);
+            }
   }
 
   out.nuclear_repulsion = 0.0;
@@ -3891,7 +3985,7 @@ std::vector<double> contract_weighted_one_electron_derivative(
     throw std::runtime_error("streamed one-electron shell offsets disagree with the system");
 
   Jet contracted(0.0, ncoord);
-  for (std::size_t si = 0; si < system.shells.size(); ++si) {
+  const auto accumulate_shell_row = [&](std::size_t si, Jet& target) {
     const auto& shell_i = system.shells[si];
     const auto& center_i = atoms[shell_i.atom_index];
     for (std::size_t sj = 0; sj < system.shells.size(); ++sj) {
@@ -3916,20 +4010,35 @@ std::vector<double> contract_weighted_one_electron_derivative(
                       pi.exponent, center_i, ei.component, shell_i.atom_index, pj.exponent,
                       center_j, ej.component, shell_j.atom_index);
                   if (overlap_weight != 0.0)
-                    contracted = contracted + overlap_weight * primitive_weight * st.overlap;
+                    target = target + overlap_weight * primitive_weight * st.overlap;
                   if (hcore_weight != 0.0)
-                    contracted =
-                        contracted +
-                        hcore_weight * primitive_weight *
-                            (st.kinetic + production_nuclear_attraction_cartesian(
-                                              pi.exponent, center_i, ei.component,
-                                              shell_i.atom_index, pj.exponent, center_j,
-                                              ej.component, shell_j.atom_index, atoms, system));
+                    target = target + hcore_weight * primitive_weight *
+                                          (st.kinetic + production_nuclear_attraction_cartesian(
+                                                            pi.exponent, center_i, ei.component,
+                                                            shell_i.atom_index, pj.exponent,
+                                                            center_j, ej.component,
+                                                            shell_j.atom_index, atoms, system));
                 }
             }
         }
     }
-  }
+  };
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const unsigned web_nthreads = runtime::web_threads::worker_count(system.shells.size());
+  if (web_nthreads > 1U) {
+    std::vector<Jet> partials(web_nthreads, Jet(0.0, ncoord));
+    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+      auto& local = partials[tid];
+      for (std::size_t si = tid; si < system.shells.size(); si += active) {
+        accumulate_shell_row(si, local);
+      }
+    });
+    for (const auto& local : partials) contracted = contracted + local;
+  } else
+#endif
+    for (std::size_t si = 0; si < system.shells.size(); ++si) {
+      accumulate_shell_row(si, contracted);
+    }
   if (include_nuclear_repulsion)
     for (std::size_t a = 0; a < system.atoms.size(); ++a)
       for (std::size_t b = 0; b < a; ++b)
