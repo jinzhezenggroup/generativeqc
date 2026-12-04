@@ -39,7 +39,13 @@ from .batch_schedule import (
 from .cuda_dtype import program_precision, scalar_type
 from .cuda_gemm import GemmContract, gemm_contract
 from .cuda_layout import LayoutDecision, conversion_bytes, select_layouts
-from .ir import TRANSCENDENTALS, Node
+from .ir import (
+    BINARY_TRANSCENDENTALS,
+    COMPARISONS,
+    LOGICAL_OPS,
+    TRANSCENDENTALS,
+    Node,
+)
 from .optimize import prepare_for_backend
 from .precision import PrecisionSchedule, ValuePrecision, describe_precision
 from .program import Program, _hash
@@ -59,7 +65,13 @@ VALIDATION_CHUNK = 4096
 VALIDATION_BYTES = VALIDATION_CHUNK * (4 * 8 + 1)
 VIEWS = frozenset(("transpose", "reshape", "slice", "broadcast"))
 ELEMENTWISE = (
-    frozenset(("add", "multiply", "divide", "scaled_bilinear")) | TRANSCENDENTALS
+    frozenset(
+        ("add", "multiply", "divide", "scaled_bilinear", "where", "stop_gradient")
+    )
+    | TRANSCENDENTALS
+    | BINARY_TRANSCENDENTALS
+    | COMPARISONS
+    | LOGICAL_OPS
 )
 
 
@@ -110,8 +122,10 @@ def _logical_node_flops(node: Node) -> int:
         for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
             domains.update(zip(labels, child.spec.shape, strict=True))
         return int(len(node.inputs) * prod(domains.values()))
-    if node.op == "runtime_cartesian_scatter_add":
+    if node.op in ("runtime_cartesian_scatter_add", "runtime_indexed_scatter_add"):
         return node.inputs[0].spec.size
+    if node.op == "runtime_indexed_max":
+        return node.inputs[1].spec.size
     if node.op not in VIEWS and node.op not in (
         "input",
         "constant",
@@ -590,7 +604,12 @@ def estimated_cuda_launches(plan: TensorPlan) -> int:
         ):
             continue
         if step.gemm == "none":
-            launches += 1
+            if step.node.op == "runtime_indexed_scatter_add":
+                launches += 3 if step.node.inputs[0].spec.size else 1
+            elif step.node.op == "runtime_indexed_max":
+                launches += 3 if step.node.inputs[1].spec.size else 1
+            else:
+                launches += 1
             continue
         contraction = gemm_contract(step.node)
         if contraction is None:
@@ -808,10 +827,15 @@ def plan_cuda(
         raise TypeError("plan_cuda requires a Program and CudaTargetInfo")
     if type(reassociate_contractions) is not bool:
         raise TypeError("reassociate_contractions must be a Boolean")
+    has_boolean = any(
+        node.spec.dtype == "bool" or node.op == "where" for node in program.live_nodes
+    )
     program = prepare_for_backend(
         program,
         "cuda",
         preserve_reduction_order=not reassociate_contractions,
+        allow_cuda_boolean=has_boolean,
+        allow_cuda_where=has_boolean,
     )
     checked_size(max_bytes, "tensor byte budget")
     checked_size(library_bytes, "library workspace")
@@ -833,7 +857,7 @@ def plan_cuda(
         mixed_accumulation_steps = frozenset(
             i
             for i, (node, _) in enumerate(nodes)
-            if node.spec.dtype != "int64"
+            if node.spec.dtype not in ("int64", "bool")
             and precision_values[program_names[node]].compute_dtype
             != precision_values[program_names[node]].accumulation_dtype
         )
@@ -849,7 +873,11 @@ def plan_cuda(
     if any(n.op in TRANSCENDENTALS for n, _ in nodes) and len(nodes) > INT_MAX // 2:
         raise ValueError("too many steps for transcendental domain diagnostics")
     for node, _ in nodes:
-        scalar = None if node.spec.dtype == "int64" else scalar_type(node.spec.dtype)
+        scalar = (
+            None
+            if node.spec.dtype in ("int64", "bool")
+            else scalar_type(node.spec.dtype)
+        )
         checked_size(node.spec.size * node.spec.itemsize, "tensor bytes")
         for stride in strides(node.spec.shape):
             checked_size(stride, "tensor stride")

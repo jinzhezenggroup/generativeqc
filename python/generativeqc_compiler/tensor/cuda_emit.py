@@ -10,7 +10,7 @@ from __future__ import annotations
 import typing
 from math import prod
 
-from .cuda_dtype import scalar_type
+from .cuda_dtype import scalar_type, storage_ctype
 from .cuda_gemm import gemm_contract
 from .cuda_plan import (
     ALIGNMENT,
@@ -24,7 +24,7 @@ from .cuda_plan import (
 from .cuda_reduction import (
     cooperative_reduction_provider,
 )
-from .ir import TRANSCENDENTALS
+from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
 from .scaled_arithmetic import emit_scaled_bilinear
 
 
@@ -173,7 +173,12 @@ def _concat_value(
     """Read one joined element with at most log2(64) branch comparisons."""
     node = step.node
     if not node.spec.size:
-        return f"return {scalar_type(node.spec.dtype).zero};"
+        zero = (
+            "static_cast<unsigned char>(0)"
+            if node.spec.dtype == "bool"
+            else scalar_type(node.spec.dtype).zero
+        )
+        return f"return {zero};"
     shape, axis = node.spec.shape, node.attrs["axis"]
     inner = prod(shape[axis + 1 :])
     row_width = shape[axis] * inner
@@ -217,14 +222,84 @@ def _value(
     node, a, args = step.node, step.node.attrs, step.inputs
     if node.spec.dtype == "int64":
         raise ValueError("int64 TensorIR controls are read-only CUDA inputs")
+    shape = node.spec.shape
+    c = [_coordinate("z", shape, axis) for axis in range(len(shape))]
+    if node.op == "concat":
+        return _concat_value(plan, step, prefix, read)
+    if node.op in COMPARISONS:
+        op_ty = scalar_type(plan.steps[args[0]].node.spec.dtype).ctype
+        operator = {
+            "equal": "==",
+            "not_equal": "!=",
+            "greater": ">",
+            "greater_equal": ">=",
+            "less": "<",
+            "less_equal": "<=",
+        }[node.op]
+        return (
+            f"const {op_ty} lhs = {read(args[0], 'z', prefix)};\n"
+            f"const {op_ty} rhs = {read(args[1], 'z', prefix)};\n"
+            f"return static_cast<unsigned char>(lhs {operator} rhs);"
+        )
+    if node.op == "logical_not":
+        return (
+            f"return static_cast<unsigned char>(!({read(args[0], 'z', prefix)} != 0));"
+        )
+    if node.op in ("logical_and", "logical_or"):
+        operator = "&&" if node.op == "logical_and" else "||"
+        return (
+            f"const unsigned char lhs = {read(args[0], 'z', prefix)};\n"
+            f"const unsigned char rhs = {read(args[1], 'z', prefix)};\n"
+            f"return static_cast<unsigned char>((lhs != 0) {operator} (rhs != 0));"
+        )
+    if node.op == "where":
+        scalar = scalar_type(node.spec.dtype)
+        # Evaluate both branches eagerly before selection so domain/finiteness
+        # diagnostics on the unselected branch are never bypassed by fusion.
+        return (
+            f"const unsigned char cond = {read(args[0], 'z', prefix)};\n"
+            f"const {scalar.ctype} left = {read(args[1], 'z', prefix)};\n"
+            f"const {scalar.ctype} right = {read(args[2], 'z', prefix)};\n"
+            "return cond ? left : right;"
+        )
+    if node.op == "stop_gradient":
+        return f"return {read(args[0], 'z', prefix)};"
+    if node.op in (
+        "reshape",
+        "transpose",
+        "slice",
+        "broadcast",
+        "gather",
+        "indexed_gather",
+    ):
+        child = args[0]
+        source_shape = plan.steps[child].node.spec.shape
+        if node.op == "reshape":
+            index = "z"
+        elif node.op == "transpose":
+            source = [c[a["axes"].index(axis)] for axis in range(len(source_shape))]
+            index = _flat(source, source_shape)
+        elif node.op == "slice":
+            index = _flat(
+                [
+                    f"({coord} + {_integer(start)})"
+                    for coord, (start, _) in zip(c, a["ranges"], strict=True)
+                ],
+                source_shape,
+            )
+        elif node.op == "broadcast":
+            index = _flat([c[axis] for axis in a["axes"]], source_shape)
+        else:
+            table = dict(plan.index_tables)[i]
+            c[a["axis"]] = f"reinterpret_cast<const I*>(p + {table})[{c[a['axis']]}]"
+            index = _flat(c, source_shape)
+        return f"return {read(child, index, prefix)};"
     scalar = scalar_type(node.spec.dtype)
     precision = _value_precision(plan, i)
     accumulator = scalar_type(precision.accumulation_dtype)
     ty, add, mul = scalar.ctype, scalar.intrinsic("add"), scalar.intrinsic("mul")
     acc_ty = accumulator.ctype
     acc_add = accumulator.intrinsic("add")
-    shape = node.spec.shape
-    c = [_coordinate("z", shape, axis) for axis in range(len(shape))]
     reduction_pragma = (
         ""
         if plan.schedule.reduction_unroll == 1
@@ -237,8 +312,6 @@ def _value(
         # FP32 -> FP64 is exact; FP64 -> FP32 is explicit RN conversion.
         converted = _convert(value, source, scalar)
         return f"return finite({converted}, error, {i});"
-    if node.op == "concat":
-        return _concat_value(plan, step, prefix, read)
     if node.op == "add":
         lines = [f"{ty} value = {scalar.zero};"]
         for child, factor in zip(args, a["coefficients"], strict=True):
@@ -266,6 +339,14 @@ def _value(
             arguments += ", " + scalar.literal(a["exponent"])
         lines.append(f"return finite(::{function}({arguments}), error, {i});")
         return "\n".join(lines)
+    if node.op in BINARY_TRANSCENDENTALS:
+        # atan2(y, x) is finite for all finite inputs; CUDA provides ::atan2/::atan2f.
+        function = node.op + scalar.suffix
+        return (
+            f"const {ty} y = {read(args[0], 'z', prefix)};\n"
+            f"const {ty} x = {read(args[1], 'z', prefix)};\n"
+            f"return finite(::{function}(y, x), error, {i});"
+        )
     if node.op == "einsum":
         term, reduction_size = _einsum_reduction_term(plan, i, prefix, read=read)
         accumulated_term = _convert(term, scalar, accumulator)
@@ -333,26 +414,7 @@ return finite({scaled}, error, {i});"""
         return "\n".join(lines)
     child = args[0]
     source_shape = plan.steps[child].node.spec.shape
-    if node.op == "reshape":
-        index = "z"
-    elif node.op == "transpose":
-        source = [c[a["axes"].index(axis)] for axis in range(len(source_shape))]
-        index = _flat(source, source_shape)
-    elif node.op == "slice":
-        index = _flat(
-            [
-                f"({coord} + {_integer(start)})"
-                for coord, (start, _) in zip(c, a["ranges"], strict=True)
-            ],
-            source_shape,
-        )
-    elif node.op == "broadcast":
-        index = _flat([c[axis] for axis in a["axes"]], source_shape)
-    elif node.op in ("gather", "indexed_gather"):
-        table = dict(plan.index_tables)[i]
-        c[a["axis"]] = f"reinterpret_cast<const I*>(p + {table})[{c[a['axis']]}]"
-        index = _flat(c, source_shape)
-    elif node.op == "scatter_add":
+    if node.op == "scatter_add":
         axis = a["axis"]
         if not source_shape[axis]:
             return f"return finite({scalar.zero}, error, {i});"
@@ -408,6 +470,8 @@ def _arithmetic_error_expression(plan: typing.Any, legacy: typing.Any) -> typing
         s.node.op
         in (
             "runtime_indexed_select",
+            "runtime_indexed_scatter_add",
+            "runtime_indexed_max",
             "runtime_cartesian_select",
             "runtime_cartesian_scatter_add",
         )
@@ -692,7 +756,7 @@ def _shared_streamed_kernel(plan: TensorPlan, group: typing.Any, prefix: str) ->
         if child in shared:
             return f"shared_{child}"
         if reaches_shared[child]:
-            ty = scalar_type(plan.steps[child].node.spec.dtype).ctype
+            ty = storage_ctype(plan.steps[child].node.spec.dtype)
             body = _value(plan, child, namespace, read=local_read)
             return f"([&](I z) -> {ty} {{ {body} }})({index})"
         return _read(child, index, namespace)
@@ -717,7 +781,7 @@ def _shared_streamed_kernel(plan: TensorPlan, group: typing.Any, prefix: str) ->
     ]
     declarations = []
     for index in group.shared_virtual_steps:
-        ty = scalar_type(plan.steps[index].node.spec.dtype).ctype
+        ty = storage_ctype(plan.steps[index].node.spec.dtype)
         body = _value(plan, index, prefix, read=local_read)
         declarations.append(
             f"const {ty} shared_{index} = ([&](I z) -> {ty} {{ {body} }})({indices[index]});"
@@ -771,6 +835,68 @@ def _shared_streamed_kernel(plan: TensorPlan, group: typing.Any, prefix: str) ->
 }}"""
 
 
+def _runtime_indexed_scatter_kernels(
+    plan: typing.Any, i: int, prefix: typing.Any = ""
+) -> str:
+    """Emit atomic scatter kernels for runtime_indexed_scatter_add and runtime_indexed_max."""
+    step = plan.steps[i]
+    node, a, args = step.node, step.node.attrs, step.inputs
+    is_max = node.op == "runtime_indexed_max"
+    source_step = args[1] if is_max else args[0]
+    maps = args[2:] if is_max else args[1:]
+    source_shape = plan.steps[source_step].node.spec.shape
+    source_size = plan.steps[source_step].node.spec.size
+    target_shape = node.spec.shape
+    scalar = scalar_type(node.spec.dtype)
+    ty = scalar.ctype
+    c_src = [_coordinate("z", source_shape, axis) for axis in range(len(source_shape))]
+    domain = c_src[0]
+    error_code = -(2 * len(plan.steps) + i + 1)
+    selected: dict[int, str] = {}
+    body_lines: list[str] = []
+    for ordinal, (axis, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+        variable = f"runtime_index_{ordinal}"
+        body_lines.append(f"const I {variable} = {_read(mapping, domain, prefix)};")
+        body_lines.append(
+            f"if ({variable} < 0 || {variable} >= {_integer(target_shape[axis])}) "
+            f"{{ atomicCAS(error, 0, {error_code}); return; }}"
+        )
+        selected[axis] = variable
+    target_coords: list[str] = []
+    src_axis = 1
+    for axis in range(len(target_shape)):
+        if axis in selected:
+            target_coords.append(selected[axis])
+        else:
+            target_coords.append(c_src[src_axis])
+            src_axis += 1
+    dst_logical = _flat(target_coords, target_shape)
+    dst_phys = _physical_index(step.layout, "dst_logical")
+    atomic_fn = "atomic_max_real" if is_max else "atomic_add_real"
+    body_lines.append(f"const I dst_logical = {dst_logical};")
+    body_lines.append(f"const I dst_phys = {dst_phys};")
+    body_lines.append(f"const {ty} val = {_read(source_step, 'z', prefix)};")
+    body_lines.append(
+        f"{atomic_fn}(reinterpret_cast<{ty}*>(p + {step.offset}) + dst_phys, val);"
+    )
+    scatter_kernel = f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int* error) {{
+    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < {source_size}LL;
+         z += I(blockDim.x) * gridDim.x) {{
+        {" ".join(body_lines)}
+    }}
+}}"""
+    if not is_max:
+        return scatter_kernel
+    init_step = args[0]
+    init_kernel = f"""__global__ void {prefix}init_kernel_{i}(unsigned char* p, int* error) {{
+    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < {node.spec.size}LL;
+         z += I(blockDim.x) * gridDim.x) {{
+        reinterpret_cast<{ty}*>(p + {step.offset})[z] = {_read(init_step, _logical_index(step.layout), prefix)};
+    }}
+}}"""
+    return init_kernel + "\n" + scatter_kernel
+
+
 def _launch(plan: typing.Any, i: typing.Any, prefix: typing.Any = "") -> typing.Any:
     step, threads = plan.steps[i], plan.schedule.threads
     node = step.node
@@ -781,15 +907,41 @@ def _launch(plan: typing.Any, i: typing.Any, prefix: typing.Any = "") -> typing.
             if i != group.steps[0]:
                 return ""
             return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}shared_kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
-    scalar = scalar_type(node.spec.dtype)
-    ty = scalar.ctype
+    ty = storage_ctype(node.spec.dtype)
     pointer = f"reinterpret_cast<{ty}*>(p + {step.offset})"
     if _cooperative_reduce(plan, i):
         return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
     if step.gemm == "none":
+        if node.op == "runtime_indexed_scatter_add":
+            source_size = plan.steps[step.inputs[0]].node.spec.size
+            parts_launch = [
+                f"ctx.section(profile, metrics.kernel_ms, [&] {{ cuda_check(cudaMemsetAsync({pointer}, 0, {node.spec.size * node.spec.itemsize}ULL, ctx.stream)); }});"
+            ]
+            if source_size:
+                parts_launch.append(
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+                )
+                parts_launch.append(
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
+                )
+            return "\n".join(parts_launch)
+        if node.op == "runtime_indexed_max":
+            source_size = plan.steps[step.inputs[1]].node.spec.size
+            parts_launch = [
+                f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}init_kernel_{i}<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+            ]
+            if source_size:
+                parts_launch.append(
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+                )
+                parts_launch.append(
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
+                )
+            return "\n".join(parts_launch)
         width = plan.schedule.elements_per_thread
         work_items = (node.spec.size + width - 1) // width
         return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({work_items}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+    scalar = scalar_type(node.spec.dtype)
     g = gemm_contract(node)
     if g is None:
         raise ValueError("GEMM step requires a valid contraction")
@@ -905,12 +1057,23 @@ def emit_cuda(
     tables = dict(plan.index_tables)
     for i, step in enumerate(plan.steps):
         node = step.node
-        scalar = None if node.spec.dtype == "int64" else scalar_type(node.spec.dtype)
-        ty = "I" if scalar is None else scalar.ctype
+        scalar = (
+            None
+            if node.spec.dtype in ("int64", "bool")
+            else scalar_type(node.spec.dtype)
+        )
+        ty = storage_ctype(node.spec.dtype)
         if embed_static_data and node.op == "constant" and node.spec.size:
-            if scalar is None:
-                raise ValueError("CUDA static constants require a floating scalar")
-            values = ", ".join(scalar.literal(pair) for pair in node.attrs["values"])
+            if node.spec.dtype == "bool":
+                values = ", ".join(str(int(v)) for v in node.attrs["values"])
+            elif scalar is not None:
+                values = ", ".join(
+                    scalar.literal(pair) for pair in node.attrs["values"]
+                )
+            else:
+                raise ValueError(
+                    "CUDA static constants require bool or floating scalar"
+                )
             parts.append(f"static const {ty} {prefix}constant_{i}[] = {{{values}}};")
             initialize.append(
                 f"cuda_check(cudaMemcpyAsync(ctx->arena + {step.offset}, {prefix}constant_{i}, {node.spec.size * node.spec.itemsize}ULL, cudaMemcpyHostToDevice, ctx->stream));"
@@ -932,6 +1095,9 @@ def emit_cuda(
         )
         if not step.virtual and node.op not in ("input", "constant"):
             if step.gemm == "none":
+                if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
+                    parts.append(_runtime_indexed_scatter_kernels(plan, i, prefix))
+                    continue
                 if _cooperative_reduce(plan, i):
                     parts.append(_cooperative_reduce_kernel(plan, i, prefix))
                     continue

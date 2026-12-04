@@ -100,7 +100,16 @@ class _Executor:
             # Reject architecture-independent unsupported IR before touching a
             # driver. Keep the original program for the authoritative plan below
             # so discovery does not change optimization or precision semantics.
-            prepare_for_backend(program, "cuda")
+            has_boolean = any(
+                node.spec.dtype == "bool" or node.op == "where"
+                for node in program.live_nodes
+            )
+            prepare_for_backend(
+                program,
+                "cuda",
+                allow_cuda_boolean=has_boolean,
+                allow_cuda_where=has_boolean,
+            )
             architecture = device_architecture(self.options["device"])
         # An explicit target keeps planning independent of a device. Automatic
         # selection queries only device identity, without creating a context or

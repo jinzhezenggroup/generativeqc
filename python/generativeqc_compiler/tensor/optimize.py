@@ -644,6 +644,8 @@ def prepare_for_backend(
     stop_after: str | None = None,
     allow_cpu_boolean: bool = False,
     allow_cpu_where: bool = False,
+    allow_cuda_boolean: bool = False,
+    allow_cuda_where: bool = False,
 ) -> Program:
     """Prepare one production TensorIR program before backend-specific lowering.
 
@@ -675,6 +677,16 @@ def prepare_for_backend(
         allow_cpu_where and (backend != "cpu" or not allow_cpu_boolean)
     ):
         raise ValueError("where admission requires the materializing CPU Boolean owner")
+    if type(allow_cuda_boolean) is not bool or (
+        allow_cuda_boolean and backend != "cuda"
+    ):
+        raise ValueError("CUDA Boolean admission is limited to the CUDA backend")
+    if type(allow_cuda_where) is not bool or (
+        allow_cuda_where and (backend != "cuda" or not allow_cuda_boolean)
+    ):
+        raise ValueError("CUDA where admission requires the CUDA Boolean owner")
+    allow_boolean = allow_cpu_boolean or allow_cuda_boolean
+    allow_where = allow_cpu_where or allow_cuda_where
     if type(preserve_reduction_order) is not bool:
         raise TypeError("preserve_reduction_order must be a Boolean")
     # Production emitters/planners prepare their input again. Carry an explicit
@@ -697,13 +709,13 @@ def prepare_for_backend(
         disabled_passes=disabled_passes,
         stop_after=stop_after,
     )
-    if not allow_cpu_where and any(node.op == "where" for node in prepared.live_nodes):
+    if not allow_where and any(node.op == "where" for node in prepared.live_nodes):
         raise ValueError(f"{backend} TensorIR lowering does not support where")
     if backend not in ("cpu", "cuda") and any(
         node.op == "concat" for node in prepared.live_nodes
     ):
         raise ValueError(f"{backend} TensorIR lowering does not support concat")
-    if not allow_cpu_boolean and any(
+    if not allow_boolean and any(
         node.spec.dtype == "bool"
         or node.op
         in {"equal", "not_equal", "greater", "greater_equal", "less", "less_equal"}

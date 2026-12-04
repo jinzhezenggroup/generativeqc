@@ -6,7 +6,7 @@ import builtins
 import typing
 from dataclasses import replace
 from fractions import Fraction
-from math import copysign, isfinite
+from math import ceil, copysign, isfinite
 from math import prod as _shape_product
 from string import ascii_letters
 from struct import pack, unpack
@@ -156,6 +156,63 @@ def ones_like(x: object, *, dtype: str | None = None) -> VibeArray:
     value = _array(x)
     target = value.dtype if dtype is None else dtype
     return full_like(value, True if target == "bool" else 1, dtype=target)
+
+
+def arange(
+    start: object,
+    stop: object = None,
+    step: object = 1,
+    *,
+    dtype: str = "float64",
+) -> VibeArray:
+    """Construct a bounded symbolic floating-point range constant."""
+    if dtype not in ("float32", "float64"):
+        raise TypeError("symbolic arange supports float32 or float64")
+    if stop is None:
+        start, stop = 0, start
+    f_start = _generic_scalar(start, "arange start")
+    f_stop = _generic_scalar(stop, "arange stop")
+    f_step = _generic_scalar(step, "arange step")
+    if f_step == 0:
+        raise ValueError("arange step must be nonzero")
+    diff = (f_stop - f_start) / f_step
+    count = builtins.max(0, ceil(diff)) if diff > 0 else 0
+    if count > _MAX_STATIC_GATHER_POSITIONS:
+        raise ValueError("symbolic arange exceeds the static element budget")
+    values = tuple(f_start + index * f_step for index in range(count))
+    spec = TensorSpec(_generic_indices((count,)), dtype=dtype, role="constant")
+    return VibeArray(tensor_ir.constant(values, spec))
+
+
+def eye(
+    n_rows: int,
+    n_cols: int | None = None,
+    *,
+    k: int = 0,
+    dtype: str = "float64",
+) -> VibeArray:
+    """Construct a bounded symbolic 2-D identity-like constant."""
+    if dtype not in ("float32", "float64", "bool"):
+        raise TypeError("symbolic eye supports bool, float32 or float64")
+    if type(n_rows) is not int or n_rows < 0:
+        raise TypeError("eye n_rows must be a nonnegative integer")
+    cols = n_rows if n_cols is None else n_cols
+    if type(cols) is not int or cols < 0:
+        raise TypeError("eye n_cols must be a nonnegative integer")
+    if type(k) is not int:
+        raise TypeError("eye k must be an integer")
+    if n_rows * cols > _MAX_STATIC_GATHER_POSITIONS:
+        raise ValueError("symbolic eye exceeds the static element budget")
+    if dtype == "bool":
+        values: tuple[object, ...] = tuple(
+            (col - row == k) for row in range(n_rows) for col in range(cols)
+        )
+    else:
+        values = tuple(
+            1 if (col - row == k) else 0 for row in range(n_rows) for col in range(cols)
+        )
+    spec = TensorSpec(_generic_indices((n_rows, cols)), dtype=dtype, role="constant")
+    return VibeArray(tensor_ir.constant(values, spec))
 
 
 def _is_generic_array(value: VibeArray) -> bool:
@@ -482,6 +539,38 @@ def less_equal(x1: object, x2: object) -> VibeArray:
     return _comparison("less_equal", x1, x2)
 
 
+def _logical_binary(op: str, x1: object, x2: object) -> VibeArray:
+    if type(x1) is bool:
+        x1 = full((), x1, dtype="bool")
+    if type(x2) is bool:
+        x2 = full((), x2, dtype="bool")
+    left, right = _binary_arrays(x1, x2, op)
+    if left.dtype != "bool" or right.dtype != "bool":
+        raise TypeError(f"{op} requires bool operands")
+    if _is_generic_array(left) and _is_generic_array(right):
+        left, right = broadcast_arrays(left, right)
+    fn = tensor_ir.logical_and if op == "logical_and" else tensor_ir.logical_or
+    return _canonical_generic(VibeArray(fn(left.node, right.node)))
+
+
+def logical_and(x1: object, x2: object) -> VibeArray:
+    """Elementwise Boolean conjunction with broadcasting for generic bool arrays."""
+    return _logical_binary("logical_and", x1, x2)
+
+
+def logical_or(x1: object, x2: object) -> VibeArray:
+    """Elementwise Boolean disjunction with broadcasting for generic bool arrays."""
+    return _logical_binary("logical_or", x1, x2)
+
+
+def logical_not(x: object) -> VibeArray:
+    """Elementwise Boolean negation on a symbolic bool array."""
+    value = _array(x, "logical_not operand")
+    if value.dtype != "bool":
+        raise TypeError("logical_not requires bool data")
+    return _canonical_generic(VibeArray(tensor_ir.logical_not(value.node)))
+
+
 def _generic_scalar(value: object, name: str) -> Fraction:
     if type(value) is float:
         if not isfinite(value):
@@ -625,6 +714,35 @@ def log(x: object) -> VibeArray:
 
 def sqrt(x: object) -> VibeArray:
     return VibeArray(tensor_ir.sqrt(_array(x).node))
+
+
+def sin(x: object) -> VibeArray:
+    """Elementwise sine lowered directly to TensorIR."""
+    return VibeArray(tensor_ir.sin(_array(x).node))
+
+
+def cos(x: object) -> VibeArray:
+    """Elementwise cosine lowered directly to TensorIR."""
+    return VibeArray(tensor_ir.cos(_array(x).node))
+
+
+def tanh(x: object) -> VibeArray:
+    """Elementwise hyperbolic tangent lowered directly to TensorIR."""
+    return VibeArray(tensor_ir.tanh(_array(x).node))
+
+
+def atan2(x1: object, x2: object) -> VibeArray:
+    """Elementwise two-argument arctangent with generic broadcasting and promotion."""
+    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+        operands = _generic_binary(x1, x2)
+        left, right = operands if operands is not None else (x1, x2)
+    elif isinstance(x1, VibeArray):
+        left, right = _generic_array_and_scalar(x1, x2, name="atan2")
+    elif isinstance(x2, VibeArray):
+        right, left = _generic_array_and_scalar(x2, x1, name="atan2")
+    else:
+        raise TypeError("atan2 requires at least one symbolic VibeArray")
+    return _canonical_generic(VibeArray(tensor_ir.atan2(left.node, right.node)))
 
 
 def square(x: object) -> VibeArray:
@@ -990,16 +1108,115 @@ def _take_indices(indices: object, extent: int) -> tuple[int, ...]:
 
 def take(
     x: object,
-    indices: tuple[int, ...],
+    indices: object,
     *,
     axis: int | None = None,
 ) -> VibeArray:
-    """Static gather; omitted axis selects the sole axis of a vector."""
+    """Static gather or runtime int64 indexed gather along one axis."""
     value = _array(x)
     position = _take_axis(axis, value.ndim)
+    if isinstance(indices, VibeArray):
+        if indices.dtype != "int64" or indices.ndim != 1:
+            raise TypeError(
+                "runtime take indices must be a one-dimensional int64 VibeArray"
+            )
+        if not (_is_generic_array(value) and _is_generic_array(indices)):
+            raise TypeError("runtime take requires generic arrays")
+        if value.dtype not in ("float32", "float64"):
+            raise TypeError("runtime take requires float32 or float64 source data")
+        value = _canonical_generic(value)
+        indices = _canonical_generic(indices)
+        selected = VibeArray(
+            tensor_ir.runtime_indexed_select(
+                value.node,
+                ((position, indices.node),),
+                indices.node.spec.indices[0],
+            )
+        )
+        result = moveaxis(selected, 0, position) if position != 0 else selected
+        return _canonical_generic(result)
     positions = _take_indices(indices, value.shape[position])
     result = VibeArray(tensor_ir.gather(value.node, position, positions))
     return _canonical_generic(result)
+
+
+def _prepare_runtime_scatter(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int,
+    name: str,
+) -> tuple[VibeArray, VibeArray, VibeArray, int]:
+    dst = _array(target, f"{name} target")
+    idx = _array(indices, f"{name} indices")
+    src = _array(updates, f"{name} updates")
+    if idx.dtype != "int64" or idx.ndim != 1:
+        raise TypeError(f"{name} indices must be a one-dimensional int64 VibeArray")
+    if not (
+        _is_generic_array(dst) and _is_generic_array(idx) and _is_generic_array(src)
+    ):
+        raise TypeError(f"{name} requires generic arrays")
+    pos = _axis(axis, dst.ndim, name)
+    expected = dst.shape[:pos] + idx.shape + dst.shape[pos + 1 :]
+    if src.shape != expected:
+        raise ValueError(
+            f"{name} updates shape {src.shape} does not match expected {expected}"
+        )
+    dst, src = _promote_generic_arrays(dst, src)
+    dst = _canonical_generic(dst)
+    idx = _canonical_generic(idx)
+    moved = _canonical_generic(moveaxis(src, pos, 0) if pos != 0 else src)
+    return dst, idx, moved, pos
+
+
+def scatter_add(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> VibeArray:
+    """Accumulate updates into target along one axis at runtime int64 positions."""
+    dst, idx, moved, pos = _prepare_runtime_scatter(
+        target, indices, updates, axis=axis, name="scatter_add"
+    )
+    scattered = VibeArray(
+        tensor_ir.runtime_indexed_scatter_add(
+            moved.node,
+            ((pos, idx.node),),
+            dst.node.spec.indices,
+        )
+    )
+    return add(dst, scattered)
+
+
+def scatter_max(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> VibeArray:
+    """Elementwise maximum of updates scattered into target at runtime int64 positions."""
+    dst, idx, moved, pos = _prepare_runtime_scatter(
+        target, indices, updates, axis=axis, name="scatter_max"
+    )
+    return _canonical_generic(
+        VibeArray(
+            tensor_ir.runtime_indexed_max(
+                dst.node,
+                moved.node,
+                ((pos, idx.node),),
+            )
+        )
+    )
+
+
+def stop_gradient(x: object) -> VibeArray:
+    """Return x unchanged while blocking automatic differentiation through it."""
+    value = _array(x, "stop_gradient operand")
+    return _canonical_generic(VibeArray(tensor_ir.stop_gradient(value.node)))
 
 
 def _reduction_axes(
@@ -1662,6 +1879,8 @@ def _expand_index_key(key: object, rank: int) -> tuple[object, ...]:
 
 
 def _getitem_generic(value: VibeArray, key: object) -> VibeArray:
+    if isinstance(key, VibeArray) and key.dtype == "int64" and key.ndim == 1:
+        return take(value, key, axis=0)
     items = _expand_index_key(key, value.ndim)
     node = value.node
     source_axis = 0

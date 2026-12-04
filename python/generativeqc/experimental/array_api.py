@@ -1007,6 +1007,37 @@ def einsum(
     )
 
 
+def scatter_add(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> typing.Any:
+    """GenerativeQC extension: accumulate updates at runtime int64 indices."""
+    return _eager.wrap(
+        _symbolic_backend.scatter_add(target, indices, updates, axis=axis)
+    )
+
+
+def scatter_max(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> typing.Any:
+    """GenerativeQC extension: scatter-max updates at runtime int64 indices."""
+    return _eager.wrap(
+        _symbolic_backend.scatter_max(target, indices, updates, axis=axis)
+    )
+
+
+def stop_gradient(x: object) -> typing.Any:
+    """GenerativeQC extension: forward identity that blocks AD propagation."""
+    return _eager.wrap(_symbolic_backend.stop_gradient(x))
+
+
 def _generic_spec(array: np.ndarray, *, differentiable: builtins.bool) -> TensorSpec:
     return TensorSpec(
         _namespace._generic_indices(tuple(int(extent) for extent in array.shape)),
@@ -1114,10 +1145,12 @@ class CompiledFunction:
             if isinstance(array, VibeArray):
                 raise TypeError("compiled runtime arguments must be concrete arrays")
             assert isinstance(array, np.ndarray)
-            if array.dtype.name not in ("bool", "float32", "float64"):
+            if array.dtype.name not in ("bool", "int64", "float32", "float64"):
                 raise TypeError(
-                    "TensorIR compilation supports bool, float32 or float64 inputs"
+                    "TensorIR compilation supports bool, int64, float32 or float64 inputs"
                 )
+            if array.dtype.name == "int64" and name in self._differentiable:
+                raise TypeError(f"int64 control input {name!r} is non-differentiable")
             if not np.isfinite(array).all():
                 raise ValueError(f"non-finite compiled input: {name}")
             feeds[name] = array
@@ -1734,6 +1767,8 @@ __all__ = [
     "result_type",
     "roll",
     "round",
+    "scatter_add",
+    "scatter_max",
     "searchsorted",
     "sign",
     "signbit",
@@ -1746,6 +1781,7 @@ __all__ = [
     "squeeze",
     "stack",
     "std",
+    "stop_gradient",
     "subtract",
     "sum",
     "take",

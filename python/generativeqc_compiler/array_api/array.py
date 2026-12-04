@@ -99,6 +99,36 @@ class VibeArray:
 
         return namespace.less_equal(self, other)
 
+    def __and__(self, other: object) -> VibeArray:
+        """Build a symbolic Boolean conjunction for bool arrays."""
+        from . import namespace
+
+        return namespace.logical_and(self, other)
+
+    def __rand__(self, other: object) -> VibeArray:
+        """Build a symbolic Boolean conjunction with this array on the right."""
+        from . import namespace
+
+        return namespace.logical_and(other, self)
+
+    def __or__(self, other: object) -> VibeArray:
+        """Build a symbolic Boolean disjunction for bool arrays."""
+        from . import namespace
+
+        return namespace.logical_or(self, other)
+
+    def __ror__(self, other: object) -> VibeArray:
+        """Build a symbolic Boolean disjunction with this array on the right."""
+        from . import namespace
+
+        return namespace.logical_or(other, self)
+
+    def __invert__(self) -> VibeArray:
+        """Build a symbolic Boolean negation for bool arrays."""
+        from . import namespace
+
+        return namespace.logical_not(self)
+
     def __add__(self, other: object) -> VibeArray:
         """Build symbolic addition with this array as the left operand."""
         from . import namespace

@@ -256,16 +256,6 @@ def test_invalid_admission_fails_before_native_compiler(
     for flag in (1, None, "true", np.bool_(True)):
         with pytest.raises(TypeError, match="must be Boolean"):
             xp.vjp(function, x, y, mask, allow_external_mask_where=flag)
-    with pytest.raises(ValueError, match="reference or CPU"):
-        xp.vjp(
-            function,
-            x,
-            y,
-            mask,
-            backend="cuda",
-            argnums=(0, 1),
-            allow_external_mask_where=True,
-        )
     with pytest.raises(ValueError, match="float64"):
         xp.vjp(
             function,
@@ -293,16 +283,24 @@ def test_disconnected_scientific_and_float32_selection_reject(backend: str) -> N
     def function(x: Any, unused: Any, mask: Any) -> Any:
         return xp.where(mask, x * x, x)
 
-    with pytest.raises(ValueError, match="float64"):
-        xp.vjp(
-            function,
-            np.ones(2),
-            np.ones(3, dtype=np.float32),
-            np.ones(2, dtype=bool),
-            argnums=1,
-            backend=backend,
-            allow_external_mask_where=True,
-        )
+    _, pullback = xp.vjp(
+        function,
+        np.ones(2),
+        np.ones(3, dtype=np.float32),
+        np.ones(2, dtype=bool),
+        argnums=1,
+        backend=backend,
+        allow_external_mask_where=True,
+    )
+    try:
+        if backend == "cpu":
+            with pytest.raises(ValueError, match="float64"):
+                pullback(np.ones(2))
+        else:
+            (grad_unused,) = pullback(np.ones(2))
+            np.testing.assert_array_equal(grad_unused, np.zeros(3, dtype=np.float32))
+    finally:
+        pullback.close()
     ao = xp.IndexSpace("ao", "ao", 3)
     spec = xp.TensorSpec((xp.Index("p", ao),), role="input")
     source = xp.compile(function, backend=backend, specs={"unused": spec})
