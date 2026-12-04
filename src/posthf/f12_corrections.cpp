@@ -376,6 +376,11 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   if (n_mo <= n_occ) {
     throw std::invalid_argument("insufficient virtual orbitals in DF-RHF reference");
   }
+  if (options.compute_forces && n_mo < nbf) {
+    throw std::runtime_error(
+        "DF-RHF analytic forces with discarded overlap modes are unsupported "
+        "(retained-space rotation contribution would be omitted)");
+  }
   ref.n_mo = n_mo;
   std::vector<double> ortho(nbf * n_mo, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -1213,24 +1218,41 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
   if (n_occ == 0 || n_vir == 0) {
     throw std::invalid_argument("Köhn (T)-F12 requires positive n_occ and n_vir");
   }
-  const std::size_t ov = n_occ * n_vir;
-  const std::size_t vv = n_vir * n_vir;
-  const std::size_t vvv = vv * n_vir;
+  auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+      throw std::invalid_argument("Köhn (T)-F12 tensor extent overflow");
+    }
+    return a * b;
+  };
+  const std::size_t oo = checked_mul(n_occ, n_occ);
+  const std::size_t ooo = checked_mul(oo, n_occ);
+  const std::size_t ov = checked_mul(n_occ, n_vir);
+  const std::size_t vv = checked_mul(n_vir, n_vir);
+  const std::size_t vvv = checked_mul(vv, n_vir);
+  const std::size_t t2_size = checked_mul(oo, vv);
+  const std::size_t ovov_size = checked_mul(ov, ov);
+  const std::size_t vvvo_size = checked_mul(vvv, n_occ);
+  const std::size_t ooov_size = checked_mul(ooo, n_vir);
   if (eps_occ.size() != n_occ || eps_vir.size() != n_vir || t1.size() != ov ||
-      t2.size() != n_occ * n_occ * vv || v_ovov.size() != ov * ov || v_vvvo.size() != vvv * n_occ ||
-      v_ooov.size() != n_occ * n_occ * n_occ * n_vir) {
+      t2.size() != t2_size || v_ovov.size() != ovov_size || v_vvvo.size() != vvvo_size ||
+      v_ooov.size() != ooov_size) {
     throw std::invalid_argument("Köhn (T)-F12 tensor shape mismatch");
   }
   const bool has_vir_coupling = (n_cabs > 0) && !f_virt_cabs.empty() && !c_tilde.empty();
   const bool has_cabs_block = (n_cabs > 0) && !w_cabs.empty() && !v_cabs.empty();
-  if (has_vir_coupling && (f_virt_cabs.size() != n_occ * vv * n_cabs ||
-                           c_tilde.size() != n_occ * n_occ * n_cabs * n_vir)) {
-    throw std::invalid_argument("Köhn (T)-F12 virtual coupling shape mismatch");
+  if (has_vir_coupling) {
+    const std::size_t f_vc_size = checked_mul(checked_mul(n_occ, vv), n_cabs);
+    const std::size_t c_til_size = checked_mul(checked_mul(oo, n_cabs), n_vir);
+    if (f_virt_cabs.size() != f_vc_size || c_tilde.size() != c_til_size) {
+      throw std::invalid_argument("Köhn (T)-F12 virtual coupling shape mismatch");
+    }
   }
-  if (has_cabs_block &&
-      (eps_cabs.size() != n_cabs || w_cabs.size() != n_occ * n_occ * n_occ * vv * n_cabs ||
-       v_cabs.size() != n_occ * n_occ * n_occ * vv * n_cabs)) {
-    throw std::invalid_argument("Köhn (T)-F12 CABS triples block shape mismatch");
+  if (has_cabs_block) {
+    const std::size_t cabs_block_size = checked_mul(checked_mul(ooo, vv), n_cabs);
+    if (eps_cabs.size() != n_cabs || w_cabs.size() != cabs_block_size ||
+        v_cabs.size() != cabs_block_size) {
+      throw std::invalid_argument("Köhn (T)-F12 CABS triples block shape mismatch");
+    }
   }
   const auto all_finite = [](std::span<const double> values) {
     return std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });

@@ -308,6 +308,7 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
     unsigned atom_index{0};
     unsigned l{0};
     double exponent{0.0};
+    double radial_norm{1.0};
     std::size_t ao_offset{0};
     std::size_t n_ao{0};
   };
@@ -325,15 +326,16 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
         for (std::size_t u = 0; u < unique_shells.size(); ++u) {
           if (unique_shells[u].atom_index == shell.atom_index &&
               unique_shells[u].l == shell.angular_momentum &&
-              std::abs(unique_shells[u].exponent - prim.exponent) <=
-                  1.0e-12 * std::max(1.0, prim.exponent)) {
+              unique_shells[u].exponent == prim.exponent) {
             found = u;
             break;
           }
         }
         if (found == unique_shells.size()) {
+          const double radial_norm =
+              molecule::radial_primitive_normalization(prim.exponent, shell.angular_momentum);
           unique_shells.push_back(UniquePrimShell{
-              shell.atom_index, shell.angular_momentum, prim.exponent, 0,
+              shell.atom_index, shell.angular_momentum, prim.exponent, radial_norm, 0,
               shell_ao_count_for(shell.angular_momentum, system.basis_representation)});
         }
         shell_to_unique[s_idx].push_back({found, prim.coefficient});
@@ -351,7 +353,10 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
       if (us.atom_index != atom_idx) continue;
       us.ao_offset = ao_cursor;
       ao_cursor += us.n_ao;
-      out.system.shells.push_back(core::Shell{us.atom_index, us.l, {{us.exponent, 1.0}}});
+      // Preserve public primitive radial normalization on the working primitive so high-l
+      // steep primitives maintain O(1) self-overlap rather than failing the SPD overlap cutoff.
+      out.system.shells.push_back(
+          core::Shell{us.atom_index, us.l, {{us.exponent, us.radial_norm}}});
     }
     out.atom_ao_ranges[atom_idx] = {begin, ao_cursor};
   }
@@ -364,8 +369,9 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
         shell_ao_count_for(system.shells[s_idx].angular_momentum, system.basis_representation);
     for (const auto& [u_idx, coeff] : shell_to_unique[s_idx]) {
       const std::size_t u_off = unique_shells[u_idx].ao_offset;
+      const double scaled_coeff = coeff / unique_shells[u_idx].radial_norm;
       for (std::size_t comp = 0; comp < n_ao; ++comp) {
-        out.contr_matrix[(u_off + comp) * out.n_contracted + (contr_offset + comp)] += coeff;
+        out.contr_matrix[(u_off + comp) * out.n_contracted + (contr_offset + comp)] += scaled_coeff;
       }
     }
     contr_offset += n_ao;
@@ -398,11 +404,24 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
   if (!std::isfinite(options.speed_of_light) || options.speed_of_light <= 0.0) {
     throw std::invalid_argument("X2C-1e requires finite positive speed_of_light");
   }
+  if (!std::isfinite(options.eigenvalue_threshold) || options.eigenvalue_threshold < 0.0) {
+    throw std::invalid_argument("X2C-1e requires finite non-negative eigenvalue_threshold");
+  }
 
-  // Omit W and dW from the public basis when decoupling runs in the uncontracted working basis,
-  // avoiding redundant p·V·p nuclear-attraction recurrences on the contracted public basis.
+  // In DLU mode, if every basis shell belongs to a scalar-ECP atom, all atomic decoupling blocks
+  // are exact nonrelativistic identities (X_A = I, X_W,A = 0, R_A = I), so no p·V·p or working-
+  // basis decoupling build is needed.
+  const bool dlu_all_scalar_ecp =
+      options.dlu &&
+      std::all_of(system.shells.begin(), system.shells.end(), [&](const core::Shell& shell) {
+        return shell.atom_index < system.atoms.size() &&
+               system.atoms[shell.atom_index].ecp_core > 0;
+      });
+
+  // Omit W and dW from the public basis when decoupling runs in the uncontracted working basis
+  // or when DLU reduces directly to the scalar-ECP nonrelativistic Hamiltonian.
   const auto rel_public = build_relativistic_one_electron_integrals(
-      system, include_derivatives, /*include_pvp=*/!options.uncontract);
+      system, include_derivatives, /*include_pvp=*/(!options.uncontract && !dlu_all_scalar_ecp));
   const std::size_t n_pub = rel_public.nbf;
   const std::size_t n_pub_sq = n_pub * n_pub;
   const std::size_t ncoord = rel_public.ncoord;
@@ -430,6 +449,15 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
           rel_public.kinetic_derivative[i] + rel_public.nuclear_derivative[i] +
           (rel_public.ecp_derivative.empty() ? 0.0 : rel_public.ecp_derivative[i]);
     }
+  }
+
+  if (dlu_all_scalar_ecp) {
+    state.nbf_decoupled = n_pub;
+    state.hcore_x2c = state.hcore_nonrel;
+    if (include_derivatives) {
+      state.hcore_x2c_derivative = state.hcore_nonrel_derivative;
+    }
+    return state;
   }
 
   // Build the working (uncontracted or contracted) basis for decoupling.

@@ -28,11 +28,18 @@ struct MolecularDfMp2F12Options {
   double scf_density_tolerance{1.0e-10};
   /** Maximum closed-shell DF-RHF SCF iterations. */
   std::size_t scf_max_iterations{128};
+  /** Compute analytic Cartesian nuclear forces for HF, CABS singles, ordinary MP2,
+   * and F12/3C(FIX) via compiler-generated reverse-mode AOT kernels and RHF CPHF (#3199/#3200). */
+  bool compute_forces{false};
+  /** Optional separate JK density-fitting auxiliary system for DF-RHF and extended DF Fock
+   * (#3200). When null, `df_aux_system` is used for both JK and correlation DF fits. */
+  const core::System* df_jk_aux_system{nullptr};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
-/** Complete energy breakdown and diagnostics of a native DF-MP2-F12/3C(FIX) calculation. */
+/** Complete energy breakdown, optional analytic nuclear forces, and diagnostics of a native
+ * DF-MP2-F12/3C(FIX) calculation. */
 struct MolecularDfMp2F12Result {
   double hf_energy{0.0};
   double cabs_singles_energy{0.0};
@@ -43,9 +50,21 @@ struct MolecularDfMp2F12Result {
   std::size_t n_vir{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
+  std::size_t n_aux_jk{0};
+  std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
   double cabs_max_residual{0.0};
   std::size_t contraction_work{0};
+  /** Analytic Cartesian forces (-dE/dR, Eh/bohr, length 3*natoms) when compute_forces is true. */
+  std::vector<double> hf_forces;
+  std::vector<double> cabs_singles_forces;
+  std::vector<double> mp2_ordinary_forces;
+  std::vector<double> f12_correction_forces;
+  std::vector<double> total_forces;
+  /** Converged canonical OBS occupied/virtual MO matrix [n_obs_ao, n_occ + n_vir] and OBS
+   * overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
+  std::vector<double> mo_coefficients_obs;
+  std::vector<double> obs_overlap;
 };
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
@@ -53,10 +72,11 @@ struct MolecularDfMp2F12Result {
  * All arrays are row-major FP64 in the orthonormal extended RI frame
  * `[occ | vir | cabs]` (size `n_ri = n_occ + n_vir + n_cabs`):
  * - `hcore_ri`: `[n_ri, n_ri]`
- * - `raw_coulomb_all`: `[n_aux, n_ri, n_ri]`
- * - `fit_occ`: `[n_aux, n_occ, n_ri]` (for `extended_df_fock`)
+ * - `raw_coulomb_all`: `[n_aux_jk, n_ri, n_ri]` (JK auxiliary basis)
+ * - `fit_occ`: `[n_aux_jk, n_occ, n_ri]` (JK auxiliary basis, for `extended_df_fock`)
  * - `fit_by_occ[i]` and `raw_*_by_occ[i]`: `[n_aux, n_ri]` per occupied orbital `i`
- * - `metric_*`: `[n_aux, n_aux]`
+ *   (correlation auxiliary basis)
+ * - `metric_*`: `[n_aux, n_aux]` (correlation auxiliary basis)
  */
 struct PreparedMolecularF12State {
   double hf_energy{0.0};
@@ -65,7 +85,12 @@ struct PreparedMolecularF12State {
   std::size_t n_cabs{0};
   std::size_t n_ri{0};
   std::size_t n_aux{0};
+  std::size_t n_aux_jk{0};
+  std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
+
+  std::vector<double> mo_coefficients_obs;
+  std::vector<double> obs_overlap;
 
   std::vector<double> hcore_ri;
   std::vector<double> raw_coulomb_all;
