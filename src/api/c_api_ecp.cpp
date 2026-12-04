@@ -8,6 +8,7 @@
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp.hpp"
 #include "integrals/ecp_cuda.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 
@@ -40,10 +41,6 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
         throw std::invalid_argument("ECP core count must leave positive effective ionic charge");
       removed += core_electrons[a];
     }
-    for (unsigned s = 0; s < descriptor->shell_count; ++s)
-      if (descriptor->shells[s].angular_momentum > generativeqc::generated::ecp_max_orbital_angular)
-        throw std::invalid_argument(
-            "scalar ECP execution currently supports orbital s/p/d/f shells");
     owned.reserve(term_count);
     for (std::size_t i = 0; i < term_count; ++i) {
       const auto& t = terms[i];
@@ -59,6 +56,29 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
     for (unsigned a = 0; a < descriptor->atom_count; ++a)
       if ((core_electrons[a] != 0) != present[a] || (present[a] && !local[a]))
         throw std::invalid_argument("every ECP core count requires a local potential");
+    generativeqc::core::System probe;
+    probe.basis_representation =
+        (descriptor->struct_size >= sizeof(generativeqc_system_descriptor) &&
+         descriptor->basis_representation == GENERATIVEQC_BASIS_SPHERICAL)
+            ? generativeqc::core::kSphericalBasis
+            : generativeqc::core::kCartesianBasis;
+    probe.atoms.reserve(descriptor->atom_count);
+    for (unsigned a = 0; a < descriptor->atom_count; ++a) {
+      const auto& atom = descriptor->atoms[a];
+      probe.atoms.push_back({atom.atomic_number, {atom.x, atom.y, atom.z}, core_electrons[a]});
+    }
+    probe.ecp_terms = owned;
+    const unsigned max_orbital_angular =
+        generativeqc::integrals::is_qualified_small_core_mdf_ecp_system(probe)
+            ? std::min(4U, generativeqc::generated::ecp_max_orbital_angular)
+            : std::min(3U, generativeqc::generated::ecp_max_orbital_angular);
+    for (unsigned s = 0; s < descriptor->shell_count; ++s)
+      if (descriptor->shells[s].angular_momentum > max_orbital_angular)
+        throw std::invalid_argument(
+            max_orbital_angular == 4U
+                ? "scalar ECP execution supports orbital s/p/d/f/g shells for spherical "
+                  "small-core Br/I ECPs"
+                : "scalar ECP execution currently supports orbital s/p/d/f shells");
     const auto adjusted_charge = static_cast<std::int64_t>(descriptor->charge) + removed;
     if (adjusted_charge < std::numeric_limits<int32_t>::min() ||
         adjusted_charge > std::numeric_limits<int32_t>::max())

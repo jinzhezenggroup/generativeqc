@@ -99,7 +99,7 @@ class ProseScopeTests(unittest.TestCase):
             "docs/user/guide.md",
             "docs/conf.py",
             "docs/requirements.txt",
-            "docs/cuda_ownership/inventory.json",
+            "manifests/cuda_ownership/inventory.json",
             "docs/assets/figure.svg",
             "docs/fixture.md",
             "assets/figure.svg",

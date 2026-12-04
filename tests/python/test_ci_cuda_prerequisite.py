@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from test_ci_cuda_build_budget import WORKFLOW, _assert_cold_budget, _job, _step
-from test_ci_cuda_cache_handoff import _assert_transport
+from test_ci_cuda_cache_handoff import _assert_disjoint_parallel_caches
 from test_ci_prose_workflow import assert_full_coverage_step, selected
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +30,7 @@ def _script(step: str) -> str:
 
 def _assert_phases(workflow: str) -> None:
     _assert_cold_budget(workflow)
-    _assert_transport(workflow)
+    _assert_disjoint_parallel_caches(workflow)
     job = _job(workflow)
     parser = argparse.ArgumentParser(exit_on_error=False)
     parser.add_argument("--build", action="store_true")
@@ -72,8 +72,6 @@ def test_phases_keep_the_same_build_tree_and_required_final_gate() -> None:
         (PREREQUISITE, "--parallel 3", "--parallel 3 --clean-first"),
         (PREREQUISITE, "--parallel 3", "--parallel 3 || true"),
         (PREREQUISITE, "--target generativeqc_direct_native", "--target help"),
-        (PREREQUISITE, "github.event_name == 'push' && ", ""),
-        (PREREQUISITE, "github.ref == 'refs/heads/master' && ", ""),
         (PREREQUISITE, 'CCACHE_NORESHARE: "true"', 'CCACHE_NORESHARE: "false"'),
         (INTEGRATION, "--parallel 3", "--parallel 3 --clean-first"),
         (

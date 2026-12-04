@@ -103,6 +103,10 @@ struct DensityFittingMetricFactor {
   double absolute_threshold{}, condition_number{};
   bool response_valid{};
   std::vector<double> inverse_square_root;
+  bool used_inverse_cholesky{false};
+  double whitening_residual{0.0};
+  std::vector<double> eigenvalues;
+  std::vector<double> eigenvectors;
 };
 }
 """
