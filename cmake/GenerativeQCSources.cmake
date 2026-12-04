@@ -132,6 +132,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/hf/df_reference.cpp
     src/posthf/bridge.cpp
     src/posthf/cuda_derivative.cpp
+    src/posthf/f12_corrections.cpp
     src/posthf/f12_molecular.cpp
     src/posthf/f12_runtime.cpp
     src/posthf/mp2_derivative_cuda.cpp
@@ -373,6 +374,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/integrals/generated_df_cpu.cpp
       src/integrals/ecp.cpp
       src/integrals/ecp_f12_catalog.cpp
+      src/integrals/x2c_1e.cpp
       src/integrals/ecp_direction.cpp
       src/integrals/ecp_curvature.cpp
       src/integrals/stationary_component_contract.cpp
