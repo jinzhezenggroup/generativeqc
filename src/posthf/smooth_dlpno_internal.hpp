@@ -57,6 +57,13 @@ struct SmoothDfRhfRef {
 SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System& aux_system,
                               bool include_derivatives, const SmoothPnoCcsdOptions& opts);
 
+/** Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k in kept}
+ * (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv, returns symmetric bar_J including all
+ * retained-discarded subspace couplings. */
+std::vector<double> pullback_truncated_metric_inverse(const SmoothDfRhfRef& ref,
+                                                      const std::vector<double>& bar_j_inv,
+                                                      const tensor::CpuLinalgPlan& plan);
+
 /** Analytic Cartesian nuclear forces (-dE_HF/dR) for closed-shell DF-RHF. */
 std::vector<double> compute_df_rhf_forces(const SmoothDfRhfRef& ref,
                                           const tensor::CpuLinalgPlan& plan);

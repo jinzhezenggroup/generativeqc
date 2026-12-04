@@ -61,11 +61,13 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
     return out;
   }
   out.w_act.assign(m, 0.0);
+  for (std::size_t a = 0; a < m; ++a) {
+    out.w_act[a] = w_fit[out.active_indices[a]];
+  }
   out.j_act.assign(m * m, 0.0);
   std::vector<double> m_mat(m * m, 0.0);
   for (std::size_t a = 0; a < m; ++a) {
     const std::size_t pa = out.active_indices[a];
-    out.w_act[a] = w_fit[pa];
     for (std::size_t b = 0; b < m; ++b) {
       const std::size_t pb = out.active_indices[b];
       const double jab = 0.5 * (j_ao[pa * naux + pb] + j_ao[pb * naux + pa]);
@@ -97,27 +99,48 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
     return out;
   }
 
-  // Fallback symmetric spectral inversion M_act^{-1} = V diag(1/lambda) V^T.
-  const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
-  std::vector<double> m_inv(m * m, 0.0);
-  std::vector<double> v_scaled(m * m, 0.0);
-  const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
-  const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
-  for (std::size_t r = 0; r < m; ++r) {
-    for (std::size_t k = 0; k < m; ++k) {
-      const double inv_l = (eig.values[k] > cut) ? (1.0 / eig.values[k]) : 0.0;
-      v_scaled[r * m + k] = eig.vectors[r * m + k] * inv_l;
+  // Fallback symmetric spectral inversion restricted to nonzero-weight auxiliaries so
+  // dense (drop_zero_weight_sparse=false) and sparse paths share the exact same spectrum
+  // and eigenvalue cutoff without zero-weight gamma modes distorting max_eval.
+  std::vector<std::size_t> nz_pos;
+  nz_pos.reserve(m);
+  for (std::size_t a = 0; a < m; ++a) {
+    if (out.w_act[a] > 0.0) {
+      nz_pos.push_back(a);
     }
   }
-  tensor::cpu_gemm('N', 'T', m, m, m, v_scaled.data(), eig.vectors.data(), m_inv.data(), 1.0, 0.0,
-                   plan);
-
   out.z_act.assign(m * m, 0.0);
   out.k_fit_act.assign(m * m, 0.0);
-  for (std::size_t a = 0; a < m; ++a) {
-    for (std::size_t b = 0; b < m; ++b) {
-      out.z_act[a * m + b] = m_inv[a * m + b] * out.w_act[b];
-      out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+  const std::size_t mnz = nz_pos.size();
+  if (mnz == 0) {
+    return out;
+  }
+  std::vector<double> m_sub(mnz * mnz, 0.0);
+  for (std::size_t a = 0; a < mnz; ++a) {
+    for (std::size_t b = 0; b < mnz; ++b) {
+      m_sub[a * mnz + b] = m_mat[nz_pos[a] * m + nz_pos[b]];
+    }
+  }
+  const auto eig = tensor::cpu_symmetric_eigen(std::move(m_sub), mnz, plan);
+  std::vector<double> m_inv_sub(mnz * mnz, 0.0);
+  std::vector<double> v_scaled(mnz * mnz, 0.0);
+  const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
+  const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
+  for (std::size_t r = 0; r < mnz; ++r) {
+    for (std::size_t k = 0; k < mnz; ++k) {
+      const double inv_l = (eig.values[k] > cut) ? (1.0 / eig.values[k]) : 0.0;
+      v_scaled[r * mnz + k] = eig.vectors[r * mnz + k] * inv_l;
+    }
+  }
+  tensor::cpu_gemm('N', 'T', mnz, mnz, mnz, v_scaled.data(), eig.vectors.data(), m_inv_sub.data(),
+                   1.0, 0.0, plan);
+
+  for (std::size_t a = 0; a < mnz; ++a) {
+    const std::size_t ra = nz_pos[a];
+    for (std::size_t b = 0; b < mnz; ++b) {
+      const std::size_t rb = nz_pos[b];
+      out.z_act[ra * m + rb] = m_inv_sub[a * mnz + b] * out.w_act[rb];
+      out.k_fit_act[ra * m + rb] = out.w_act[ra] * out.z_act[ra * m + rb];
     }
   }
   return out;
@@ -174,11 +197,21 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
   }
   const auto [cc_n_lo, cc_n_hi] = resolve_smooth_pno_window(
       options.ccsd_options.preset, options.ccsd_options.n_lo, options.ccsd_options.n_hi);
-  if (options.include_ccsd && options.ccsd_options.compute_forces &&
-      (options.ccsd_options.mode == SmoothPnoMode::HardPnoMp2Recovery ||
-       options.ccsd_options.mode == SmoothPnoMode::StepWeight)) {
-    throw std::invalid_argument(
-        "analytic forces require SmoothQuintic or FullCanonical when include_ccsd=true");
+  if (options.include_ccsd) {
+    if (!std::isfinite(options.ccsd_options.kappa) || options.ccsd_options.kappa <= 0.0) {
+      throw std::invalid_argument("SmoothSpatialDlpno requires finite kappa > 0 when include_ccsd");
+    }
+    if (options.ccsd_options.mode == SmoothPnoMode::SmoothQuintic &&
+        (!std::isfinite(cc_n_lo) || !std::isfinite(cc_n_hi) || cc_n_hi <= cc_n_lo)) {
+      throw std::invalid_argument(
+          "SmoothSpatialDlpno SmoothQuintic requires finite ccsd_options n_lo < n_hi");
+    }
+    if (options.ccsd_options.compute_forces &&
+        (options.ccsd_options.mode == SmoothPnoMode::HardPnoMp2Recovery ||
+         options.ccsd_options.mode == SmoothPnoMode::StepWeight)) {
+      throw std::invalid_argument(
+          "analytic forces require SmoothQuintic or FullCanonical when include_ccsd=true");
+    }
   }
 
   const auto& ccopts = options.ccsd_options;
@@ -413,7 +446,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
   }
 
   std::vector<std::vector<double>> w_fit_ij(oo, std::vector<double>(naux, 1.0));
-  std::vector<LocalFitMetricCache> fit_caches(oo);
+  std::vector<LocalFitMetricCache> fit_caches(ccopts.compute_forces ? oo : 0);
   std::vector<double> k_loc(oo * vv, 0.0);
   std::vector<double> k_sp(oo * vv, 0.0);
 
@@ -442,19 +475,21 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
           const double wj = w_fit_i[j * n_atoms + atom];
           w_fit_ij[ij][p] = wi + wj - wi * wj;
         }
-        fit_caches[ij] =
+        LocalFitMetricCache fc_tmp =
             build_local_fit_metric(ref.df.metric, naux, w_fit_ij[ij], options.fit_gamma,
                                    options.drop_zero_weight_sparse, plan);
-        const std::size_t m = fit_caches[ij].active_indices.size();
+        const LocalFitMetricCache& fc =
+            ccopts.compute_forces ? (fit_caches[ij] = std::move(fc_tmp)) : fc_tmp;
+        const std::size_t m = fc.active_indices.size();
         if (m > 0) {
           std::vector<double> ia_act(m * n_vir, 0.0), jb_act(m * n_vir, 0.0), kjb(m * n_vir, 0.0);
           for (std::size_t r = 0; r < m; ++r) {
-            const std::size_t p = fit_caches[ij].active_indices[r];
+            const std::size_t p = fc.active_indices[r];
             std::copy_n(i_raw.data() + (i * naux + p) * n_vir, n_vir, ia_act.data() + r * n_vir);
             std::copy_n(i_raw.data() + (j * naux + p) * n_vir, n_vir, jb_act.data() + r * n_vir);
           }
-          tensor::cpu_gemm('N', 'N', m, n_vir, m, fit_caches[ij].k_fit_act.data(), jb_act.data(),
-                           kjb.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'N', m, n_vir, m, fc.k_fit_act.data(), jb_act.data(), kjb.data(),
+                           1.0, 0.0, plan);
           tensor::cpu_gemm('T', 'N', n_vir, n_vir, m, ia_act.data(), kjb.data(),
                            k_loc.data() + ij * vv, 1.0, 0.0, plan);
         }
@@ -1122,30 +1157,42 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
     }
 
     // 9d. Pull back bar_k_loc through smooth local fitting metric K_fit[ij] = W M^{-1} W
-    //     (or global J^{-1}) -> bar_i_raw, bar_j_ao_extra, and bar_w_fit_i!
+    //     (or global J^+) -> bar_i_raw, bar_j_ao_extra, and bar_w_fit_i!
     std::vector<double> bar_i_raw(n_occ * naux * n_vir, 0.0);
     std::vector<double> bar_j_ao_extra(naux * naux, 0.0);
     std::vector<double> bar_w_fit_i(n_occ * n_atoms, 0.0);
+    const bool truncated_global_j = !options.enable_local_fitting && (ref.j_kept.size() < naux);
+    std::vector<double> bar_j_inv_global(truncated_global_j ? (naux * naux) : 0, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = 0; j < n_occ; ++j) {
         const std::size_t ij = i * n_occ + j;
         const double* bkl = bar_k_loc.data() + ij * vv;
         if (!options.enable_local_fitting) {
-          // K_loc[ij] = I_raw[i]^T J^{-1} I_raw[j].
-          std::vector<double> jb_bkl_t(naux * n_vir, 0.0), ia_bkl(naux * n_vir, 0.0);
+          // K_loc[ij] = I_raw[i]^T J^+ I_raw[j].
+          std::vector<double> ia_bkl(naux * n_vir, 0.0);
           tensor::cpu_gemm('N', 'T', naux, n_vir, n_vir,
                            global_jinv_i_raw.data() + j * naux * n_vir, bkl,
                            bar_i_raw.data() + i * naux * n_vir, 1.0, 1.0, plan);
           tensor::cpu_gemm('N', 'N', naux, n_vir, n_vir,
                            global_jinv_i_raw.data() + i * naux * n_vir, bkl,
                            bar_i_raw.data() + j * naux * n_vir, 1.0, 1.0, plan);
-          // bar_J^{-1} += I_raw[i] bkl I_raw[j]^T -> bar_J -= J^{-1} bar_J^{-1} J^{-1}.
-          tensor::cpu_gemm('N', 'N', naux, n_vir, n_vir,
-                           global_jinv_i_raw.data() + i * naux * n_vir, bkl, ia_bkl.data(), 1.0,
-                           0.0, plan);
-          tensor::cpu_gemm('N', 'T', naux, naux, n_vir, ia_bkl.data(),
-                           global_jinv_i_raw.data() + j * naux * n_vir, bar_j_ao_extra.data(), -1.0,
-                           1.0, plan);
+          if (!truncated_global_j) {
+            // Full-rank J^{-1}: bar_J -= J^{-1} I_raw[i] bkl I_raw[j]^T J^{-1}.
+            tensor::cpu_gemm('N', 'N', naux, n_vir, n_vir,
+                             global_jinv_i_raw.data() + i * naux * n_vir, bkl, ia_bkl.data(), 1.0,
+                             0.0, plan);
+            tensor::cpu_gemm('N', 'T', naux, naux, n_vir, ia_bkl.data(),
+                             global_jinv_i_raw.data() + j * naux * n_vir, bar_j_ao_extra.data(),
+                             -1.0, 1.0, plan);
+          } else {
+            // Truncated spectral J^+: accumulate bar_J^+ = sum_{ij} I_raw[i] bkl I_raw[j]^T and
+            // apply exact Daleckii-Krein spectral pullback after the loop.
+            tensor::cpu_gemm('N', 'N', naux, n_vir, n_vir, i_raw.data() + i * naux * n_vir, bkl,
+                             ia_bkl.data(), 1.0, 0.0, plan);
+            tensor::cpu_gemm('N', 'T', naux, naux, n_vir, ia_bkl.data(),
+                             i_raw.data() + j * naux * n_vir, bar_j_inv_global.data(), 1.0, 1.0,
+                             plan);
+          }
         } else {
           const auto& fc = fit_caches[ij];
           const std::size_t m = fc.active_indices.size();
@@ -1223,6 +1270,12 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
             bar_w_fit_i[j * n_atoms + atom] += bw_p * (1.0 - w_fit_i[i * n_atoms + atom]);
           }
         }
+      }
+    }
+    if (truncated_global_j) {
+      const auto bar_j_dk = pullback_truncated_metric_inverse(ref, bar_j_inv_global, plan);
+      for (std::size_t idx = 0; idx < bar_j_ao_extra.size(); ++idx) {
+        bar_j_ao_extra[idx] += bar_j_dk[idx];
       }
     }
 

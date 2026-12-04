@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -168,6 +169,11 @@ FdSpatial richardson_fd(const System& obs, const System& aux, std::size_t coord,
   };
 }
 
+void update_max_finite_diff(double& acc, double lhs, double rhs, const std::string& label) {
+  require(std::isfinite(lhs) && std::isfinite(rhs), label + " produced non-finite value");
+  acc = std::max(acc, std::abs(lhs - rhs));
+}
+
 void verify_forces_vs_fd(const std::string& label, const System& obs, const System& aux,
                          const SmoothSpatialDlpnoOptions& opts,
                          const std::vector<std::size_t>& coords, double tol = 1.0e-7) {
@@ -177,10 +183,10 @@ void verify_forces_vs_fd(const std::string& label, const System& obs, const Syst
   double e_hf = 0.0, e_mp2 = 0.0, e_cc = 0.0, e_tot = 0.0;
   for (std::size_t c : coords) {
     const auto fd = richardson_fd(obs, aux, c, 4.0e-4, opts);
-    e_hf = std::max(e_hf, std::abs(res.hf_forces[c] - fd.hf));
-    e_mp2 = std::max(e_mp2, std::abs(res.mp2_forces[c] - fd.mp2));
-    e_cc = std::max(e_cc, std::abs(res.cc_increment_forces[c] - fd.cc_inc));
-    e_tot = std::max(e_tot, std::abs(res.total_forces[c] - fd.total));
+    update_max_finite_diff(e_hf, res.hf_forces[c], fd.hf, label + " HF");
+    update_max_finite_diff(e_mp2, res.mp2_forces[c], fd.mp2, label + " MP2");
+    update_max_finite_diff(e_cc, res.cc_increment_forces[c], fd.cc_inc, label + " CC_inc");
+    update_max_finite_diff(e_tot, res.total_forces[c], fd.total, label + " TOT");
   }
   std::cout << "[INFO] " << label << " E_mp2=" << std::defaultfloat << std::setprecision(10)
             << res.mp2_corr_energy << " E_cc_inc=" << res.local_cc_increment_energy
@@ -224,21 +230,31 @@ void test_presets_and_sparse_dropping_invariance() {
   opts.drop_zero_weight_sparse = true;
   const auto r_sparse = compute_smooth_spatial_dlpno_cpu(obs, aux, opts);
 
+  std::size_t total_ao_count = 0;
+  const bool spherical = (obs.basis_representation == GENERATIVEQC_BASIS_SPHERICAL);
+  for (const auto& shell : obs.shells) {
+    const std::size_t l = shell.angular_momentum;
+    total_ao_count += spherical ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
+  }
   bool had_dropped_pao = false, had_dropped_fit = false;
   for (const auto& d : r_sparse.pair_diagnostics) {
-    if (d.active_pao_count < obs.shells.size()) had_dropped_pao = true;
+    if (d.active_pao_count < total_ao_count) had_dropped_pao = true;
     if (d.active_fit_count < r_sparse.n_aux) had_dropped_fit = true;
   }
   require(had_dropped_pao && had_dropped_fit,
           "Sparse-dropping test requires strictly zero-weight PAOs and auxiliaries");
 
-  const double de = std::abs(r_dense.total_energy - r_sparse.total_energy);
+  double de = 0.0;
+  update_max_finite_diff(de, r_dense.total_energy, r_sparse.total_energy,
+                         "sparse-dropping total_energy");
   double df_mp2 = 0.0, df_cc = 0.0, df_tot = 0.0;
   for (std::size_t c = 0; c < r_dense.total_forces.size(); ++c) {
-    df_mp2 = std::max(df_mp2, std::abs(r_dense.mp2_forces[c] - r_sparse.mp2_forces[c]));
-    df_cc =
-        std::max(df_cc, std::abs(r_dense.cc_increment_forces[c] - r_sparse.cc_increment_forces[c]));
-    df_tot = std::max(df_tot, std::abs(r_dense.total_forces[c] - r_sparse.total_forces[c]));
+    update_max_finite_diff(df_mp2, r_dense.mp2_forces[c], r_sparse.mp2_forces[c],
+                           "sparse-dropping mp2_forces");
+    update_max_finite_diff(df_cc, r_dense.cc_increment_forces[c], r_sparse.cc_increment_forces[c],
+                           "sparse-dropping cc_increment_forces");
+    update_max_finite_diff(df_tot, r_dense.total_forces[c], r_sparse.total_forces[c],
+                           "sparse-dropping total_forces");
   }
   std::cout << "[INFO] Zero-weight sparse-dropping invariance: dE=" << std::scientific
             << std::setprecision(3) << de << " dF_mp2=" << df_mp2 << " dF_cc=" << df_cc
@@ -317,7 +333,8 @@ void test_coupled_simultaneous_spatial_and_pno_crossing() {
             "Phase 2 all-on energy mismatch vs Phase 1 FullCanonical");
     double df = 0.0;
     for (std::size_t c = 0; c < 9; ++c) {
-      df = std::max(df, std::abs(r_sp.total_forces[c] - r_p1.total_forces[c]));
+      update_max_finite_diff(df, r_sp.total_forces[c], r_p1.total_forces[c],
+                             "Phase 2 all-on force parity");
     }
     require(df < 1.0e-9, "Phase 2 all-on force mismatch vs Phase 1 FullCanonical");
   }
@@ -365,7 +382,8 @@ void test_coupled_simultaneous_spatial_and_pno_crossing() {
             "CC-off coupled spatial model must equal standalone local MP2 energy");
     double max_fdiff = 0.0;
     for (std::size_t c = 0; c < 9; ++c) {
-      max_fdiff = std::max(max_fdiff, std::abs(r_cc_off.cc_increment_forces[c]));
+      update_max_finite_diff(max_fdiff, r_cc_off.cc_increment_forces[c], 0.0,
+                             "CC-off cc_increment_forces");
     }
     require(max_fdiff < 1.0e-10, "CC-off coupled spatial model must have zero CC increment forces");
   }
@@ -438,11 +456,57 @@ void test_coupled_simultaneous_spatial_and_pno_crossing() {
             "Simultaneous crossing cold-start vs reverse-scan energy mismatch");
     double max_fr = 0.0;
     for (std::size_t c = 0; c < r_cold.total_forces.size(); ++c) {
-      max_fr = std::max(max_fr, std::abs(r_cold.total_forces[c] - r_rev.total_forces[c]));
+      update_max_finite_diff(max_fr, r_cold.total_forces[c], r_rev.total_forces[c],
+                             "reverse-scan force parity");
     }
     require(max_fr < 1.0e-9, "Simultaneous crossing cold-start vs reverse-scan force mismatch");
   }
   std::cout << "[PASS] Coupled moving spatial+PNO crossing, endpoints, and scan invariance\n";
+}
+
+void test_review_edge_cases() {
+  const auto [obs, aux] = build_pair(make_h2o_atoms());
+
+  // 1. Validate kappa > 0 and finite SmoothQuintic window when include_ccsd=true.
+  {
+    SmoothSpatialDlpnoOptions bad = {};
+    bad.include_ccsd = true;
+    bad.ccsd_options.kappa = 0.0;
+    bool threw = false;
+    try {
+      (void)compute_smooth_spatial_dlpno_cpu(obs, aux, bad);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "include_ccsd=true with kappa=0 must throw");
+  }
+  {
+    SmoothSpatialDlpnoOptions bad = {};
+    bad.include_ccsd = true;
+    bad.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
+    bad.ccsd_options.preset = generativeqc::local_cc::SmoothPnoPreset::Custom;
+    bad.ccsd_options.n_lo = std::numeric_limits<double>::quiet_NaN();
+    bad.ccsd_options.n_hi = 1.0e-3;
+    bool threw = false;
+    try {
+      (void)compute_smooth_spatial_dlpno_cpu(obs, aux, bad);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "include_ccsd=true SmoothQuintic with NaN n_lo must throw");
+  }
+
+  // 2. Truncated global DF metric inverse J^+ Daleckii-Krein pullback vs Richardson FD!
+  {
+    SmoothSpatialDlpnoOptions opts = {};
+    opts.enable_local_fitting = false;
+    opts.enable_pao_domain = true;
+    opts.pao_lo = 1.0e-3;
+    opts.pao_hi = 0.2;
+    opts.ccsd_options.metric_relative_threshold = 0.05;
+    verify_forces_vs_fd("H2O truncated global J^+ spatial MP2", obs, aux, opts, {0, 2, 5});
+  }
+  std::cout << "[PASS] Spatial review edge cases (validation + truncated global J^+ FD)\n";
 }
 
 #if GENERATIVEQC_HAS_CUDA
@@ -475,6 +539,7 @@ int main() {
     test_presets_and_sparse_dropping_invariance();
     test_isolated_spatial_and_mp2_pno_crossings();
     test_coupled_simultaneous_spatial_and_pno_crossing();
+    test_review_edge_cases();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_spatial_aot_parity();
 #endif

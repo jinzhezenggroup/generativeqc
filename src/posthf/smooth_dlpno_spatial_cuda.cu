@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -102,6 +103,11 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
   if (n_ao == 0 || n_vir == 0) {
     throw std::invalid_argument(
         "verify_smooth_spatial_cuda_kernels_device requires positive dimensions");
+  }
+  constexpr std::size_t kMaxElems = std::numeric_limits<std::size_t>::max() / sizeof(double);
+  if (n_vir > kMaxElems / n_vir || n_ao > kMaxElems / n_vir) {
+    throw std::invalid_argument(
+        "verify_smooth_spatial_cuda_kernels_device dimensions overflow buffer sizes");
   }
 
   const std::size_t vv = n_vir * n_vir;
