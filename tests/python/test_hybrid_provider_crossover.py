@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from benchmarks.benchmark_hybrid_provider_crossover import (
+from tools.benchmark_hybrid_provider_crossover import (
     ARMS,
     SCHEMA,
     _metric_diagnostics,

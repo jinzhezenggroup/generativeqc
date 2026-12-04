@@ -10,6 +10,8 @@ from pathlib import Path
 
 from generativeqc import Calculator, _native
 
+from benchmarks._retention import raw_output_path
+
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
     "h2": ROOT / "tests/reference_data/cc/gradients/h2_shifted.json",
@@ -137,7 +139,7 @@ def main() -> None:
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     parser.add_argument("--budget", type=int, action="append", required=True)
     parser.add_argument("--case", choices=tuple(CASES), action="append")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     args = parser.parse_args()
     cases = tuple(args.case or CASES)
     rows = [

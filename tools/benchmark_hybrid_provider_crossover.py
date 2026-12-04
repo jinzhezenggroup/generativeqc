@@ -368,7 +368,7 @@ def run_native(args: argparse.Namespace) -> None:
     record["component_sha256"] = {
         str(path): sha256(root / path)
         for path in (
-            Path("benchmarks/benchmark_hybrid_provider_crossover.py"),
+            Path("tools/benchmark_hybrid_provider_crossover.py"),
             Path("python/generativeqc/calculator.py"),
             Path("python/generativeqc_compiler/dft/grid.py"),
             Path("src/scf/cuda_fock_provider.cpp"),

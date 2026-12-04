@@ -28,6 +28,7 @@ from generativeqc_compiler.common.evidence import (
 )
 from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 
+from benchmarks._retention import raw_output_path
 from tools.density_workload_matrix import load_workloads
 
 BRIDGE = r"""
@@ -347,6 +348,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workload-matrix", type=Path, required=True)
     parser.add_argument("--library", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     parser.add_argument("--samples", type=int, default=5)
     run(parser.parse_args())
