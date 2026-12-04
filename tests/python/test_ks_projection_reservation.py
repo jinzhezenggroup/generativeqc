@@ -35,7 +35,8 @@ def reservation_probe(
     subprocess.run(
         [
             sys.executable,
-            str(ROOT / "tools/generate_df_exchange_schedule.py"),
+            str(ROOT / "tools/codegen.py"),
+            "df_exchange_schedule",
             "--output",
             str(directory / "generated_df_exchange_schedule.hpp"),
         ],

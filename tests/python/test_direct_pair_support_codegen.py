@@ -61,5 +61,6 @@ def test_direct_pair_support_generation_is_registered() -> None:
     )
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text(encoding="utf-8")
     assert "GENERATIVEQC_DIRECT_PAIR_SUPPORT_HEADERS" in generated
-    assert "generate_direct_pair_support.py" in generated
+    assert "direct_pair_support" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_PAIR_SUPPORT_HEADERS") == 2
