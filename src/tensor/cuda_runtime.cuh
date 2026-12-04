@@ -163,6 +163,20 @@ __device__ inline T finite(T value, int* error, int node) {
   if (!isfinite(value)) atomicCAS(error, 0, node + 1);
   return value;
 }
+__device__ inline double quotient(double a, double b, int* error, int node) {
+  if (b == 0.0) {
+    atomicCAS(error, 0, -(node + 1));
+    return 0.0;
+  }
+  return finite(__ddiv_rn(a, b), error, node);
+}
+__device__ inline float quotient(float a, float b, int* error, int node) {
+  if (b == 0.0f) {
+    atomicCAS(error, 0, -(node + 1));
+    return 0.0f;
+  }
+  return finite(__fdiv_rn(a, b), error, node);
+}
 template <class T>
 static __global__ void check_finite(const T* values, I count, int* error, int node) {
   for (I i = I(blockIdx.x) * blockDim.x + threadIdx.x; i < count; i += I(blockDim.x) * gridDim.x) {
@@ -210,20 +224,6 @@ __device__ inline void atomic_max_real(double* address, double value) {
     old = atomicCAS(addr_as_ull, assumed,
                     static_cast<unsigned long long>(__double_as_longlong(value)));
   } while (assumed != old);
-}
-__device__ inline double quotient(double a, double b, int* error, int node) {
-  if (b == 0.0) {
-    atomicCAS(error, 0, -(node + 1));
-    return 0.0;
-  }
-  return finite(__ddiv_rn(a, b), error, node);
-}
-__device__ inline float quotient(float a, float b, int* error, int node) {
-  if (b == 0.0f) {
-    atomicCAS(error, 0, -(node + 1));
-    return 0.0f;
-  }
-  return finite(__fdiv_rn(a, b), error, node);
 }
 inline unsigned blocks(I count, int threads) {
   // A grid-stride loop bounds the grid, including on older CUDA devices.
