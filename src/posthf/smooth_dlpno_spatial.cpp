@@ -164,6 +164,16 @@ std::pair<double, double> resolve_smooth_mp2_window(SmoothMp2Preset preset, doub
 SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothSpatialDlpnoOptions& options) {
+  return detail::compute_smooth_spatial_dlpno_with_triples_hook(obs_system, df_aux_system, options,
+                                                                nullptr, nullptr, nullptr);
+}
+
+namespace detail {
+
+SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const SmoothSpatialDlpnoOptions& options, const SmoothTriplesHookFn* triples_hook,
+    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out) {
   if (options.enable_pao_domain &&
       (!std::isfinite(options.pao_lo) || !std::isfinite(options.pao_hi) ||
        options.pao_hi <= options.pao_lo)) {
@@ -540,6 +550,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
   // 7. Per-pair PNO density D_ij(T0_ij) via AOT smooth_pno_pair_density, optional MP2-PNO filter
   //    W_mp2[ij], and smooth local DF-MP2 baseline energy E_c^{loc-MP2}.
   std::vector<tensor::CpuSymmetricEigenResult> pair_eigs(oo);
+  std::vector<std::vector<double>> pair_densities(oo, std::vector<double>(vv, 0.0));
   std::vector<std::vector<double>> w_mp2(oo, std::vector<double>(vv, 0.0));
   std::vector<double> t_mp2_eff(oo * vv, 0.0);
   double e_loc_mp2 = 0.0;
@@ -558,6 +569,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
           dmat[a * n_vir + b] = 0.5 * (dout.density[a * n_vir + b] + dout.density[b * n_vir + a]);
         }
       }
+      pair_densities[ij] = dmat;
       pair_eigs[ij] = tensor::cpu_symmetric_eigen(std::move(dmat), n_vir, plan);
 
       if (options.mp2_mode == SmoothMp2Mode::FullParent) {
@@ -940,6 +952,38 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
     }
   }
 
+  // Optional triples evaluation (forward + raw adjoints when compute_forces is enabled).
+  SmoothTriplesHookOutput triples_out{};
+  if (triples_hook != nullptr) {
+    if (!options.include_ccsd) {
+      throw std::invalid_argument("SmoothLocalTriples requires include_ccsd=true");
+    }
+    SmoothTriplesHookInput hin{};
+    hin.nbf = nbf;
+    hin.n_occ = n_occ;
+    hin.n_vir = n_vir;
+    hin.naux = naux;
+    hin.d_ao = &d_ao;
+    hin.pair_densities = &pair_densities;
+    hin.w_eff = &w_eff;
+    hin.b_loc = &b_loc;
+    hin.f_loc = &f_loc;
+    hin.t1 = &t1;
+    hin.t2 = &t2;
+    hin.plan = &plan;
+    hin.work_acc = &total_work;
+    triples_out = (*triples_hook)(hin, ccopts.compute_forces);
+    if (triples_summary_out != nullptr) {
+      triples_summary_out->triples_energy = triples_out.triples_energy;
+      triples_summary_out->triples_iterations = triples_out.triples_iterations;
+      triples_summary_out->triples_lambda_iterations = triples_out.triples_lambda_iterations;
+      triples_summary_out->active_triple_count = triples_out.active_triple_count;
+      triples_summary_out->hard_triple_count = triples_out.hard_triple_count;
+      triples_summary_out->hard_tno_rank_sum = triples_out.hard_tno_rank_sum;
+      triples_summary_out->partial_tno_count = triples_out.partial_tno_count;
+    }
+  }
+
   if (!ccopts.compute_forces) {
     res.contraction_work = total_work;
     return res;
@@ -950,6 +994,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
   auto pullback_spatial_and_mp2 = [&](std::vector<double> bar_t0, std::vector<double> bar_k_sp,
                                       std::vector<double> bar_f_sp, std::vector<double> bar_w_pair,
                                       std::vector<double> bar_b_loc, std::vector<double> bar_f_loc,
+                                      const std::vector<double>& bar_d_ao_extra,
                                       bool include_mp2_baseline, double& cpl_res_out) {
     // 9a. Direct local MP2 baseline energy: E_loc_mp2 = sum_{ij} w_pair[ij] <2 T_mp2_eff -
     // T_mp2_eff^T, K_sp>.
@@ -1403,9 +1448,12 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
                        bar_s_ao.data(), 1.0, 1.0, plan);
     }
 
-    // 9g. Pull back (bar_w_pao_i, bar_w_fit_i, bar_w_pair) -> bar_d_ao -> bar_sl -> (bar_s_ao,
-    // bar_l)!
+    // 9g. Pull back (bar_w_pao_i, bar_w_fit_i, bar_w_pair, bar_d_ao_extra) -> bar_d_ao -> bar_sl ->
+    // (bar_s_ao, bar_l)!
     std::vector<double> bar_d_ao(n_occ * nbf, 0.0);
+    if (!bar_d_ao_extra.empty()) {
+      for (std::size_t k = 0; k < n_occ * nbf; ++k) bar_d_ao[k] += bar_d_ao_extra[k];
+    }
     if (options.enable_pao_domain) {
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -1478,9 +1526,11 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
   const std::size_t ncoord = n_atoms * 3;
   res.hf_forces = compute_df_rhf_forces(ref, plan);
   double mp2_cpl_res = 0.0;
-  const auto grad_mp2 = pullback_spatial_and_mp2(
-      std::vector<double>(oo * vv, 0.0), std::vector<double>(oo * vv, 0.0),
-      std::vector<double>(oo * vv, 0.0), std::vector<double>(oo, 0.0), {}, {}, true, mp2_cpl_res);
+  const std::vector<double> empty_d_ao;
+  const auto grad_mp2 =
+      pullback_spatial_and_mp2(std::vector<double>(oo * vv, 0.0), std::vector<double>(oo * vv, 0.0),
+                               std::vector<double>(oo * vv, 0.0), std::vector<double>(oo, 0.0), {},
+                               {}, empty_d_ao, true, mp2_cpl_res);
   res.mp2_forces.assign(ncoord, 0.0);
   for (std::size_t c = 0; c < ncoord; ++c) res.mp2_forces[c] = -grad_mp2[c];
   res.cpl_residual_norm = mp2_cpl_res;
@@ -1579,79 +1629,91 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
     }
   };
 
-  std::vector<double> lam1(ov, 0.0), lam2(oo * vv, 0.0);
-  precondition_lam(de_dt1, de_dt2, lam1, lam2);
-  constexpr std::size_t kMaxDiis = 8;
-  std::vector<std::vector<double>> l_diis_vecs, l_diis_errs;
-  bool lam_converged = false;
-
-  for (std::size_t iter = 1; iter <= ccopts.lambda_max_iterations; ++iter) {
-    std::vector<double> bar_r1_ccsd = lam1;
-    std::vector<double> bar_t1_direct(ov, 0.0);
-    if (use_singles_filter) {
-      std::vector<double> w_lam(n_vir, 0.0);
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        const std::size_t ii = i * n_occ + i;
-        tensor::cpu_gemv('N', n_vir, n_vir, w_eff[ii].data(), lam1.data() + i * n_vir, w_lam.data(),
-                         1.0, 0.0, plan);
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          bar_r1_ccsd[i * n_vir + a] = w_lam[a];
-          bar_t1_direct[i * n_vir + a] = ccopts.kappa * (lam1[i * n_vir + a] - w_lam[a]);
+  // Reusable weighted Lambda solver: rhs1 + rhs2 + (dF/dT)^T Lambda = 0.
+  auto solve_weighted_lambda =
+      [&](const std::vector<double>& rhs1, const std::vector<double>& rhs2,
+          std::size_t& out_iters) -> std::pair<std::vector<double>, std::vector<double>> {
+    double rhs_sq = 0.0;
+    for (double v : rhs1) rhs_sq += v * v;
+    for (double v : rhs2) rhs_sq += v * v;
+    if (std::sqrt(rhs_sq) < 1.0e-15) {
+      out_iters = 0;
+      return {std::vector<double>(ov, 0.0), std::vector<double>(oo * vv, 0.0)};
+    }
+    std::vector<double> l1(ov, 0.0), l2(oo * vv, 0.0);
+    precondition_lam(rhs1, rhs2, l1, l2);
+    constexpr std::size_t kMaxDiis = 8;
+    std::vector<std::vector<double>> l_diis_vecs, l_diis_errs;
+    bool lam_ok = false;
+    for (std::size_t iter = 1; iter <= ccopts.lambda_max_iterations; ++iter) {
+      std::vector<double> bar_r1_c = l1;
+      std::vector<double> bar_t1_d(ov, 0.0);
+      if (use_singles_filter) {
+        std::vector<double> w_lam(n_vir, 0.0);
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          const std::size_t ii = i * n_occ + i;
+          tensor::cpu_gemv('N', n_vir, n_vir, w_eff[ii].data(), l1.data() + i * n_vir, w_lam.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            bar_r1_c[i * n_vir + a] = w_lam[a];
+            bar_t1_d[i * n_vir + a] = ccopts.kappa * (l1[i * n_vir + a] - w_lam[a]);
+          }
         }
       }
+      std::vector<double> bar_r2_c(oo * vv, 0.0), bar_t2_d(oo * vv, 0.0);
+      for (std::size_t ij = 0; ij < oo; ++ij) {
+        pno_aot::smooth_pno_weighted_residual_vjp_Inputs vin{
+            l2.data() + ij * vv, w_eff[ij].data(),   &ccopts.kappa, final_cache.r2.data() + ij * vv,
+            t2.data() + ij * vv, t0.data() + ij * vv};
+        const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
+            n_vir, vin, pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
+        total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(n_vir);
+        std::copy_n(vout.bar_r_ccsd, vv, bar_r2_c.data() + ij * vv);
+        std::copy_n(vout.bar_t, vv, bar_t2_d.data() + ij * vv);
+      }
+      const auto rvjp =
+          vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, ccopts.ladder_aux_tile, t2, b_loc,
+                                       final_cache, bar_r1_c, bar_r2_c, false, plan, total_work);
+      std::vector<double> l_res1(ov, 0.0), l_res2(oo * vv, 0.0);
+      double rsq = 0.0;
+      for (std::size_t k = 0; k < ov; ++k) {
+        l_res1[k] = rhs1[k] + bar_t1_d[k] + rvjp.bar_t1[k];
+        rsq += l_res1[k] * l_res1[k];
+      }
+      for (std::size_t k = 0; k < oo * vv; ++k) {
+        l_res2[k] = rhs2[k] + bar_t2_d[k] + rvjp.bar_t2[k];
+        rsq += l_res2[k] * l_res2[k];
+      }
+      const double lnorm = std::sqrt(rsq / static_cast<double>(ov + oo * vv));
+      out_iters = iter;
+      if (lnorm < ccopts.lambda_tolerance) {
+        lam_ok = true;
+        break;
+      }
+      std::vector<double> dl1, dl2;
+      precondition_lam(l_res1, l_res2, dl1, dl2);
+      for (std::size_t k = 0; k < ov; ++k) l1[k] += dl1[k];
+      for (std::size_t k = 0; k < oo * vv; ++k) l2[k] += dl2[k];
+      std::vector<double> state_v(ov + oo * vv, 0.0), err_v(ov + oo * vv, 0.0);
+      std::copy(l1.begin(), l1.end(), state_v.begin());
+      std::copy(l2.begin(), l2.end(), state_v.begin() + static_cast<std::ptrdiff_t>(ov));
+      std::copy(dl1.begin(), dl1.end(), err_v.begin());
+      std::copy(dl2.begin(), dl2.end(), err_v.begin() + static_cast<std::ptrdiff_t>(ov));
+      if (l_diis_vecs.size() == kMaxDiis) {
+        l_diis_vecs.erase(l_diis_vecs.begin());
+        l_diis_errs.erase(l_diis_errs.begin());
+      }
+      l_diis_vecs.push_back(std::move(state_v));
+      l_diis_errs.push_back(std::move(err_v));
+      extrapolate_pulay_diis(l_diis_vecs, l_diis_errs, l1, l2, ov, oo * vv);
     }
-    std::vector<double> bar_r2_ccsd(oo * vv, 0.0), bar_t2_direct(oo * vv, 0.0);
-    for (std::size_t ij = 0; ij < oo; ++ij) {
-      pno_aot::smooth_pno_weighted_residual_vjp_Inputs vin{
-          lam2.data() + ij * vv,           w_eff[ij].data(),    &ccopts.kappa,
-          final_cache.r2.data() + ij * vv, t2.data() + ij * vv, t0.data() + ij * vv};
-      const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
-          n_vir, vin, pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
-      total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(n_vir);
-      std::copy_n(vout.bar_r_ccsd, vv, bar_r2_ccsd.data() + ij * vv);
-      std::copy_n(vout.bar_t, vv, bar_t2_direct.data() + ij * vv);
+    if (!lam_ok) {
+      throw std::runtime_error("SmoothSpatialDlpno weighted Lambda failed to converge");
     }
+    return {std::move(l1), std::move(l2)};
+  };
 
-    const auto rvjp = vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, ccopts.ladder_aux_tile, t2,
-                                                   b_loc, final_cache, bar_r1_ccsd, bar_r2_ccsd,
-                                                   false, plan, total_work);
-    std::vector<double> l_res1(ov, 0.0), l_res2(oo * vv, 0.0);
-    double rsq = 0.0;
-    for (std::size_t k = 0; k < ov; ++k) {
-      l_res1[k] = de_dt1[k] + bar_t1_direct[k] + rvjp.bar_t1[k];
-      rsq += l_res1[k] * l_res1[k];
-    }
-    for (std::size_t k = 0; k < oo * vv; ++k) {
-      l_res2[k] = de_dt2[k] + bar_t2_direct[k] + rvjp.bar_t2[k];
-      rsq += l_res2[k] * l_res2[k];
-    }
-    const double lnorm = std::sqrt(rsq / static_cast<double>(ov + oo * vv));
-    lambda_iters = iter;
-    if (lnorm < ccopts.lambda_tolerance) {
-      lam_converged = true;
-      break;
-    }
-    std::vector<double> dl1, dl2;
-    precondition_lam(l_res1, l_res2, dl1, dl2);
-    for (std::size_t k = 0; k < ov; ++k) lam1[k] += dl1[k];
-    for (std::size_t k = 0; k < oo * vv; ++k) lam2[k] += dl2[k];
-
-    std::vector<double> state_v(ov + oo * vv, 0.0), err_v(ov + oo * vv, 0.0);
-    std::copy(lam1.begin(), lam1.end(), state_v.begin());
-    std::copy(lam2.begin(), lam2.end(), state_v.begin() + static_cast<std::ptrdiff_t>(ov));
-    std::copy(dl1.begin(), dl1.end(), err_v.begin());
-    std::copy(dl2.begin(), dl2.end(), err_v.begin() + static_cast<std::ptrdiff_t>(ov));
-    if (l_diis_vecs.size() == kMaxDiis) {
-      l_diis_vecs.erase(l_diis_vecs.begin());
-      l_diis_errs.erase(l_diis_errs.begin());
-    }
-    l_diis_vecs.push_back(std::move(state_v));
-    l_diis_errs.push_back(std::move(err_v));
-    extrapolate_pulay_diis(l_diis_vecs, l_diis_errs, lam1, lam2, ov, oo * vv);
-  }
-  if (!lam_converged) {
-    throw std::runtime_error("SmoothSpatialDlpno weighted Lambda failed to converge");
-  }
+  auto [lam1, lam2] = solve_weighted_lambda(de_dt1, de_dt2, lambda_iters);
   res.lambda_iterations = lambda_iters;
 
   // Assemble CC-increment adjoints: (bar_t0_cc, bar_k_sp_cc, bar_f_sp_cc, bar_w_pair_cc, bar_b_loc,
@@ -1748,9 +1810,10 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
                                    final_cache, bar_r1_ccsd, bar_r2_ccsd, true, plan, total_work);
 
   double cc_cpl_res = 0.0;
-  const auto grad_cc_inc = pullback_spatial_and_mp2(
-      std::move(bar_t0_cc), std::move(bar_k_sp_cc), std::move(bar_f_sp_cc),
-      std::move(bar_w_pair_cc), full_vjp.bar_b_loc, full_vjp.bar_f_loc, false, cc_cpl_res);
+  const auto grad_cc_inc =
+      pullback_spatial_and_mp2(std::move(bar_t0_cc), std::move(bar_k_sp_cc), std::move(bar_f_sp_cc),
+                               std::move(bar_w_pair_cc), full_vjp.bar_b_loc, full_vjp.bar_f_loc,
+                               empty_d_ao, false, cc_cpl_res);
 
   res.cpl_residual_norm = std::max(mp2_cpl_res, cc_cpl_res);
   res.cc_increment_forces.assign(ncoord, 0.0);
@@ -1761,8 +1824,116 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_cpu(
     res.corr_forces[c] = res.mp2_forces[c] + res.cc_increment_forces[c];
     res.total_forces[c] = res.hf_forces[c] + res.corr_forces[c];
   }
+
+  // Optional exact relaxed local triples forces (-dE_3/dR) via triples-only weighted Lambda^(3)!
+  if (triples_hook != nullptr && triples_forces_out != nullptr) {
+    std::size_t lam3_iters = 0;
+    const auto [lam1_3, lam2_3] =
+        solve_weighted_lambda(triples_out.bar_t1, triples_out.bar_t2, lam3_iters);
+    std::vector<double> bar_r1_3 = lam1_3;
+    std::vector<double> bar_w_eff_3 = triples_out.bar_w_eff;
+    if (bar_w_eff_3.size() != oo * vv) bar_w_eff_3.assign(oo * vv, 0.0);
+    if (use_singles_filter) {
+      std::vector<double> w_lam(n_vir, 0.0);
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        const std::size_t ii = i * n_occ + i;
+        tensor::cpu_gemv('N', n_vir, n_vir, w_eff[ii].data(), lam1_3.data() + i * n_vir,
+                         w_lam.data(), 1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          bar_r1_3[i * n_vir + a] = w_lam[a];
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            bar_w_eff_3[ii * vv + a * n_vir + b] +=
+                lam1_3[i * n_vir + a] *
+                (final_cache.r1[i * n_vir + b] - ccopts.kappa * t1[i * n_vir + b]);
+          }
+        }
+      }
+    }
+    std::vector<double> bar_r2_3(oo * vv, 0.0);
+    std::vector<double> bar_t0_3(oo * vv, 0.0);
+    std::vector<double> bar_f_sp_3(oo * vv, 0.0);
+    std::vector<double> bar_w_pair_3(oo, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        const std::size_t ij = i * n_occ + j;
+        pno_aot::smooth_pno_weighted_residual_vjp_Inputs vin{
+            lam2_3.data() + ij * vv,         w_eff[ij].data(),    &ccopts.kappa,
+            final_cache.r2.data() + ij * vv, t2.data() + ij * vv, t0.data() + ij * vv};
+        const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
+            n_vir, vin, pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
+        total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(n_vir);
+        std::copy_n(vout.bar_r_ccsd, vv, bar_r2_3.data() + ij * vv);
+        for (std::size_t ab = 0; ab < vv; ++ab) {
+          bar_t0_3[ij * vv + ab] += vout.bar_t0[ab];
+          bar_w_eff_3[ij * vv + ab] += vout.bar_filter[ab];
+        }
+
+        // Pull back total bar_W_eff_3 through AOT smooth_spatial_combine_filter_vjp!
+        sp_aot::smooth_spatial_combine_filter_vjp_Inputs cvin{
+            bar_w_eff_3.data() + ij * vv, f_sp[ij].data(), &w_pair[ij], w_pno[ij].data()};
+        const auto cvout = sp_aot::run_smooth_spatial_combine_filter_vjp_cpu(
+            nbf, n_vir, cvin, sp_arena.data(), sp_arena.size(), &dispatch_smooth_gemm);
+        total_work += sp_aot::smooth_spatial_combine_filter_vjp_contraction_work(nbf, n_vir);
+        for (std::size_t ab = 0; ab < vv; ++ab) {
+          bar_f_sp_3[ij * vv + ab] += cvout.bar_f_sp[ab];
+        }
+        bar_w_pair_3[ij] += cvout.bar_w_pair[0];
+
+        std::vector<double> bar_d_tot(vv, 0.0);
+        if (triples_out.bar_d_pair.size() == oo * vv) {
+          for (std::size_t ab = 0; ab < vv; ++ab)
+            bar_d_tot[ab] += triples_out.bar_d_pair[ij * vv + ab];
+        }
+        if (ccopts.mode == SmoothPnoMode::SmoothQuintic && !ccopts.omit_filter_response_for_test) {
+          std::vector<double> bwpno(cvout.bar_w_pno, cvout.bar_w_pno + vv);
+          const auto bar_d_pno =
+              frechet_filter_vjp(pair_eigs[ij], bwpno, n_vir, cc_n_lo, cc_n_hi, plan);
+          for (std::size_t ab = 0; ab < vv; ++ab) bar_d_tot[ab] += bar_d_pno[ab];
+        }
+        double bar_d_sq = 0.0;
+        for (double v : bar_d_tot) bar_d_sq += v * v;
+        if (bar_d_sq > 0.0) {
+          const double inv_sym = (i == j) ? 0.5 : 1.0;
+          pno_aot::smooth_pno_pair_density_vjp_Inputs pvin{bar_d_tot.data(), &inv_sym,
+                                                           t0.data() + ij * vv};
+          const auto pvout = pno_aot::run_smooth_pno_pair_density_vjp_cpu(
+              n_vir, pvin, pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
+          total_work += pno_aot::smooth_pno_pair_density_vjp_contraction_work(n_vir);
+          for (std::size_t ab = 0; ab < vv; ++ab) bar_t0_3[ij * vv + ab] += pvout.bar_t[ab];
+        }
+      }
+    }
+
+    const auto vjp3 =
+        vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, ccopts.ladder_aux_tile, t2, b_loc,
+                                     final_cache, bar_r1_3, bar_r2_3, true, plan, total_work);
+    std::vector<double> bar_b_loc_3 = vjp3.bar_b_loc;
+    std::vector<double> bar_f_loc_3 = vjp3.bar_f_loc;
+    if (triples_out.bar_b_loc.size() == bar_b_loc_3.size()) {
+      for (std::size_t k = 0; k < bar_b_loc_3.size(); ++k)
+        bar_b_loc_3[k] += triples_out.bar_b_loc[k];
+    }
+    if (triples_out.bar_f_loc.size() == bar_f_loc_3.size()) {
+      for (std::size_t k = 0; k < bar_f_loc_3.size(); ++k)
+        bar_f_loc_3[k] += triples_out.bar_f_loc[k];
+    }
+
+    double t3_cpl_res = 0.0;
+    const auto grad_3 = pullback_spatial_and_mp2(
+        std::move(bar_t0_3), std::vector<double>(oo * vv, 0.0), std::move(bar_f_sp_3),
+        std::move(bar_w_pair_3), std::move(bar_b_loc_3), std::move(bar_f_loc_3),
+        triples_out.bar_d_ao, false, t3_cpl_res);
+    res.cpl_residual_norm = std::max(res.cpl_residual_norm, t3_cpl_res);
+    triples_forces_out->assign(ncoord, 0.0);
+    for (std::size_t c = 0; c < ncoord; ++c) {
+      (*triples_forces_out)[c] = -grad_3[c];
+    }
+  }
+
   res.contraction_work = total_work;
   return res;
 }
+
+}  // namespace detail
 
 }  // namespace generativeqc::local_cc

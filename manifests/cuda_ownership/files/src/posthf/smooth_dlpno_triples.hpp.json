@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_triples.hpp",
+  "reason": "Declares closed-shell Smooth DLPNO local (T0) and iterative (T1) triples orchestration and borrowed-handle CUDA AOT parity verifier.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
