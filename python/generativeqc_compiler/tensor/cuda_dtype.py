@@ -68,6 +68,15 @@ def scalar_type(dtype: str) -> CudaScalar:
         raise ValueError("CUDA tensors require float32 or float64") from error
 
 
+def storage_ctype(dtype: str) -> str:
+    """Return the C/CUDA storage type for any TensorIR dtype."""
+    if dtype == "int64":
+        return "I"
+    if dtype == "bool":
+        return "unsigned char"
+    return scalar_type(dtype).ctype
+
+
 def program_precision(program: typing.Any) -> str:
     dtypes = {
         node.spec.dtype
@@ -75,6 +84,8 @@ def program_precision(program: typing.Any) -> str:
         if node.spec.dtype in ("float32", "float64")
     }
     if not dtypes:
+        if any(node.spec.dtype == "bool" for node in program.live_nodes):
+            return "bool"
         raise ValueError("TensorIR CUDA program requires at least one floating value")
     if len(dtypes) == 1:
         return "fp32" if dtypes == {"float32"} else "fp64"

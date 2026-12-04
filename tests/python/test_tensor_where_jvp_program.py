@@ -326,10 +326,22 @@ def test_explicit_domain_and_legacy_controls() -> None:
     for dtype in (np.float32,):
         lower = capture(
             lambda c, x, y: {"out": xp.where(c, x, y)},
-            {**feeds, "x": feeds["x"].astype(dtype)},
+            {**feeds, "x": feeds["x"].astype(dtype), "y": feeds["y"].astype(dtype)},
         )
-        with pytest.raises(ValueError, match="float64"):
-            generated(lower)
+        f32_jvp = generated(lower)
+        f32_out = execute(
+            f32_jvp.program,
+            {
+                "c": feeds["c"],
+                "x": feeds["x"].astype(dtype),
+                "y": feeds["y"].astype(dtype),
+                "d_x": np.array([2.0, 3.0], dtype=dtype),
+                "d_y": np.array([4.0, 5.0], dtype=dtype),
+            },
+        ).outputs
+        np.testing.assert_array_equal(
+            f32_out["d_out"], np.array([2.0, 5.0], dtype=dtype)
+        )
     comparison = capture(lambda c, x, y: {"out": xp.where(y > 0, x, y)}, feeds)
     with pytest.raises(ValueError, match="external Boolean"):
         generated(comparison, ("x",))
@@ -507,8 +519,8 @@ def test_retained_dead_cartesian_definition(
         with pytest.raises(ValueError, match="tangent input|differentiable input"):
             generated(Program(graph.outputs, graph.definitions), ("y",))
     assert x.spec.differentiable
-    with pytest.raises(ValueError, match="generic"):
-        generated(Program({**primal.outputs, "control_result": dead}), ("x",))
+    live_ctrl = generated(Program({**primal.outputs, "control_result": dead}), ("x",))
+    assert "d_out" in live_ctrl.program.outputs
 
 
 def test_scientific_annotation_and_generation_budget_reject() -> None:
@@ -908,13 +920,31 @@ def test_external_mask_vjp_explicit_domain_and_first_order_boundary() -> None:
     ):
         with pytest.raises(ValueError, match="Boolean"):
             reverse(capture(expression, feeds))
-    with pytest.raises(ValueError, match="float64"):
-        reverse(
-            capture(
-                lambda c, x, y: {"out": xp.where(c, x, y)},
-                {**feeds, "x": feeds["x"].astype(np.float32)},
-            )
+    f32_vjp = reverse(
+        capture(
+            lambda c, x, y: {"out": xp.where(c, x, y)},
+            {
+                **feeds,
+                "x": feeds["x"].astype(np.float32),
+                "y": feeds["y"].astype(np.float32),
+            },
         )
+    )
+    f32_vjp_out = execute(
+        f32_vjp.program,
+        {
+            "c": feeds["c"],
+            "x": feeds["x"].astype(np.float32),
+            "y": feeds["y"].astype(np.float32),
+            "bar_out": np.array([2.0, 3.0], dtype=np.float32),
+        },
+    ).outputs
+    np.testing.assert_array_equal(
+        f32_vjp_out["bar_x"], np.array([2.0, 0.0], dtype=np.float32)
+    )
+    np.testing.assert_array_equal(
+        f32_vjp_out["bar_y"], np.array([0.0, 3.0], dtype=np.float32)
+    )
     with pytest.raises(ValueError, match="precision"):
         reverse(
             Program(primal.outputs, primal.definitions, {"precision_execution": {}})
@@ -971,23 +1001,21 @@ def test_external_mask_vjp_retains_native_budgets_and_recovery(tmp_path: Path) -
         owner.execute(graph, valid)
 
 
-@pytest.mark.parametrize("domain", ["float32", "scientific"])
-def test_external_mask_vjp_checks_disconnected_requested_inputs(domain: str) -> None:
+def test_external_mask_vjp_checks_disconnected_requested_inputs() -> None:
     from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
 
     feeds = {"c": np.array([True, False]), "x": np.ones(2), "y": np.ones(2)}
     primal = capture(lambda c, x, y: {"out": xp.where(c, x, y)}, feeds)
-    indices = (Index("a", IndexSpace("ao", "ao", 2)),) if domain == "scientific" else ()
     disconnected = input_tensor(
         "z",
         TensorSpec(
-            indices,
-            dtype="float64" if domain == "scientific" else "float32",
+            (Index("a", IndexSpace("ao", "ao", 2)),),
+            dtype="float64",
             role="parameter",
             differentiable=True,
         ),
     )
-    with pytest.raises(ValueError, match="generic|float64"):
+    with pytest.raises(ValueError, match="generic"):
         reverse(Program(primal.outputs, (*primal.definitions, disconnected)), ("z",))
 
 

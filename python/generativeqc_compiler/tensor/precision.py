@@ -21,7 +21,7 @@ from generativeqc_compiler.common.precision import (
     PrecisionDirective,
 )
 
-from .ir import TRANSCENDENTALS, Node, cast
+from .ir import BINARY_TRANSCENDENTALS, TRANSCENDENTALS, Node, cast
 from .program import Program, _hash
 from .types import checked_size
 
@@ -30,7 +30,9 @@ REDUCTION_OPS = frozenset(
 )
 MIXED_ACCUMULATION_OPS = frozenset(("reduce", "einsum"))
 MIXED_ACCUMULATION_SCHEMA = "generativeqc.tensor.precision-execution.v1"
-SENSITIVE_OPS = frozenset(("divide", "scaled_bilinear")) | TRANSCENDENTALS
+SENSITIVE_OPS = (
+    frozenset(("divide", "scaled_bilinear")) | TRANSCENDENTALS | BINARY_TRANSCENDENTALS
+)
 AUTO_FP32_OPS = frozenset(
     ("add", "multiply", "transpose", "reshape", "slice", "gather", "broadcast")
 )

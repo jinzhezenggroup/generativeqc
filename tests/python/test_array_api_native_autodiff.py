@@ -204,7 +204,7 @@ def test_transform_validation_and_no_implicit_dtype_promotion(tmp_path: Path) ->
             np.ones(2, dtype=np.float32)
         )
     with pytest.raises(NotImplementedError, match="capture"):
-        xp.grad(lambda values: xp.sum(xp.sin(values)), cache=tmp_path)(np.ones(2))
+        xp.grad(lambda values: xp.sum(xp.asin(values)), cache=tmp_path)(np.ones(2))
     with pytest.raises(ValueError, match="shape and dtype"):
         xp.jvp(
             lambda values: values * values, (np.ones(2),), (np.ones(3),), cache=tmp_path

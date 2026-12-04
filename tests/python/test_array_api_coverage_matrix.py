@@ -22,6 +22,10 @@ _NATIVE_CPU_CASES = {
     "exp": xp.exp,
     "log": xp.log,
     "sqrt": xp.sqrt,
+    "sin": xp.sin,
+    "cos": xp.cos,
+    "tanh": xp.tanh,
+    "atan2": lambda x: xp.atan2(x, x + 1),
     "square": xp.square,
     "reciprocal": xp.reciprocal,
     "zeros": lambda x: xp.zeros(x.shape, dtype=x.dtype),
@@ -145,6 +149,9 @@ def test_native_cpu_coverage_is_explicit_and_float64_only() -> None:
         "greater_equal",
         "less",
         "less_equal",
+        "logical_and",
+        "logical_or",
+        "logical_not",
     }
     assert {name for name, entry in matrix.items() if entry["native_cpu"]} == supported
     assert report["native_cpu_scope"] == (
@@ -155,6 +162,9 @@ def test_native_cpu_coverage_is_explicit_and_float64_only() -> None:
         "static-shapes-within-byte-work-node-budgets" in report["native_cpu_requires"]
     )
     for name, entry in matrix.items():
+        if entry["category"] == "boolean-logic":
+            assert entry["native_cpu_dtypes"] == ("bool",)
+            continue
         assert ("float64" in entry["native_cpu_dtypes"]) == (name in supported)
         assert ("bool" in entry["native_cpu_dtypes"]) == (
             entry["category"]

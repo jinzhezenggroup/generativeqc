@@ -17,8 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from generativeqc_compiler.common import cpp_adapter
 from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.common.native_runtime import compile_runtime
 from generativeqc_compiler.common.paths import asset_path
 from generativeqc_compiler.common.provenance import canonical_hash
@@ -26,7 +26,13 @@ from generativeqc_compiler.common.source_cache import cache_source
 
 from .batch_schedule import scatter_add_inverted_table
 from .cuda_emit import _coordinate, _flat
-from .ir import BOOLEAN_VIEWS, COMPARISONS
+from .ir import (
+    BINARY_TRANSCENDENTALS,
+    BOOLEAN_VIEWS,
+    COMPARISONS,
+    LOGICAL_OPS,
+    TRANSCENDENTALS,
+)
 from .optimize import prepare_for_backend
 from .program import Program
 from .types import checked_size
@@ -45,13 +51,10 @@ CPU_PRIMITIVES = (
             "input",
             "constant",
             "where",
+            "stop_gradient",
             "add",
             "multiply",
             "divide",
-            "exp",
-            "log",
-            "sqrt",
-            "power",
             "scaled_bilinear",
             "einsum",
             "transpose",
@@ -62,11 +65,17 @@ CPU_PRIMITIVES = (
             "indexed_gather",
             "scatter_add",
             "segment_sum",
+            "runtime_indexed_select",
+            "runtime_indexed_scatter_add",
+            "runtime_indexed_max",
             "reduce",
             "broadcast",
         }
     )
+    | TRANSCENDENTALS
+    | BINARY_TRANSCENDENTALS
     | COMPARISONS
+    | LOGICAL_OPS
 )
 
 
@@ -243,15 +252,19 @@ def _emit_prepared_cpu(
     nodes = program.live_nodes
     if len(nodes) > max_nodes:
         raise ValueError("CPU program exceeds node budget")
-    typed = any(node.spec.dtype == "bool" for node in nodes)
+    typed = any(node.spec.dtype in ("bool", "int64") for node in nodes)
     offsets, cursor, inputs, work = {}, 0, [], 0
     for node in nodes:
         if node.op not in CPU_PRIMITIVES:
             raise ValueError(f"unsupported CPU primitive: {node.op}")
-        if node.spec.dtype not in ("float64", "bool"):
-            raise ValueError("CPU lowering requires float64 or typed bool semantics")
+        if node.spec.dtype not in ("float64", "bool", "int64"):
+            raise ValueError(
+                "CPU lowering requires float64 or typed bool (with optional int64 control) semantics"
+            )
+        if node.spec.dtype == "int64" and node.op != "input":
+            raise ValueError(f"unsupported CPU int64 primitive: {node.op}")
         if node.spec.dtype == "bool" and node.op not in (
-            {"input", "constant", "concat"} | BOOLEAN_VIEWS | COMPARISONS
+            {"input", "constant", "concat"} | BOOLEAN_VIEWS | COMPARISONS | LOGICAL_OPS
         ):
             raise ValueError(f"unsupported CPU Boolean primitive: {node.op}")
         offsets[node], cursor = cursor, cursor + node.spec.size
@@ -269,8 +282,10 @@ def _emit_prepared_cpu(
             )
         if node.op == "concat":
             work += node.spec.size
-        elif node.op in {"scatter_add", "segment_sum"}:
+        elif node.op in {"scatter_add", "segment_sum", "runtime_indexed_scatter_add"}:
             work += node.spec.size + node.inputs[0].spec.size
+        elif node.op == "runtime_indexed_max":
+            work += node.spec.size + node.inputs[1].spec.size
         else:
             work += node.spec.size * reduction * max(1, len(node.inputs))
     ni = sum(n.spec.size for n in inputs)
@@ -334,17 +349,90 @@ def _emit_prepared_cpu(
                     destination += width
             continue
 
+        def _ctype(spec: typing.Any) -> str:
+            if spec.dtype == "bool":
+                return "unsigned char"
+            if spec.dtype == "int64":
+                return "I"
+            return "double"
+
         def read(child: typing.Any, index: typing.Any = "z") -> typing.Any:
             if typed:
-                dtype = "unsigned char" if child.spec.dtype == "bool" else "double"
+                dtype = _ctype(child.spec)
                 return f"generativeqc_tensor_cpu::load<{dtype}>(p + {offsets[child]}ULL + ({index}) * {child.spec.itemsize}ULL)"
             return f"p[{offsets[child]}ULL + ({index})]"
+
+        if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
+            is_max = node.op == "runtime_indexed_max"
+            source_node = node.inputs[1] if is_max else node.inputs[0]
+            maps = node.inputs[2:] if is_max else node.inputs[1:]
+            source_shape = source_node.spec.shape
+            c_src = [
+                _coordinate("z", source_shape, axis)
+                for axis in range(len(source_shape))
+            ]
+            if is_max:
+                init_node = node.inputs[0]
+                if node.spec.size:
+                    lines.append(
+                        f"std::copy_n(p + {offsets[init_node]}ULL, {node.spec.size * node.spec.itemsize}ULL, p + {offsets[node]}ULL);"
+                    )
+            else:
+                if node.spec.size:
+                    lines.append(
+                        f"std::fill_n(p + {offsets[node]}ULL, {node.spec.size * node.spec.itemsize}ULL, static_cast<unsigned char>(0));"
+                    )
+            # Validate all runtime index maps unconditionally so empty non-indexed
+            # dimensions cannot skip out-of-range index checks.
+            for axis, mapping in zip(a["axes"], maps, strict=True):
+                lines += [
+                    f"for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
+                    f"const I runtime_check = {read(mapping, 'idx_pos')};",
+                    f"if (runtime_check < 0 || runtime_check >= {shape[axis]}LL) return false;",
+                    "}",
+                ]
+            selected = {}
+            loop_body = []
+            for ordinal, (axis, mapping) in enumerate(
+                zip(a["axes"], maps, strict=True)
+            ):
+                var = f"runtime_index_{ordinal}"
+                loop_body.append(f"const I {var} = {read(mapping, c_src[0])};")
+                loop_body.append(
+                    f"if ({var} < 0 || {var} >= {shape[axis]}LL) return false;"
+                )
+                selected[axis] = var
+            target_coords = []
+            src_axis = 1
+            for axis in range(len(shape)):
+                if axis in selected:
+                    target_coords.append(selected[axis])
+                else:
+                    target_coords.append(c_src[src_axis])
+                    src_axis += 1
+            dst_idx = _flat(target_coords, shape)
+            loop_body.append(f"const I dst_idx = {dst_idx};")
+            loop_body.append(f"const double src_val = {read(source_node, 'z')};")
+            loop_body.append(f"const double cur_val = {read(node, 'dst_idx')};")
+            updated = "std::max(cur_val, src_val)" if is_max else "cur_val + src_val"
+            loop_body.append(
+                f"generativeqc_tensor_cpu::store<double>(p + {offsets[node]}ULL + dst_idx * 8ULL, {updated});"
+            )
+            lines += [
+                f"for (I z = 0; z < {source_node.spec.size}LL; ++z) {{",
+                *loop_body,
+                "}",
+                f"for (I z = 0; z < {node.spec.size}LL; ++z) {{",
+                f"if (!std::isfinite({read(node, 'z')})) return false;",
+                "}",
+            ]
+            continue
 
         c = [_coordinate("z", shape, axis) for axis in range(len(shape))]
         body = []
         if node.op == "input":
             if typed:
-                dtype = "unsigned char" if node.spec.dtype == "bool" else "double"
+                dtype = _ctype(node.spec)
                 expression = f"generativeqc_tensor_cpu::load<{dtype}>(input + {input_offsets[input_number]}ULL + z * {node.spec.itemsize}ULL)"
                 if node.spec.dtype == "bool":
                     body.append(f"if ({expression} > 1) return false;")
@@ -370,11 +458,49 @@ def _emit_prepared_cpu(
                 "less_equal": "<=",
             }[node.op]
             expression = f"({read(node.inputs[0])} {operator} {read(node.inputs[1])})"
+        elif node.op == "logical_and":
+            expression = f"(static_cast<bool>({read(node.inputs[0])}) && static_cast<bool>({read(node.inputs[1])}))"
+        elif node.op == "logical_or":
+            expression = f"(static_cast<bool>({read(node.inputs[0])}) || static_cast<bool>({read(node.inputs[1])}))"
+        elif node.op == "logical_not":
+            expression = f"(!static_cast<bool>({read(node.inputs[0])}))"
         elif node.op == "where":
             # All three operands have already been materialized and checked.
             # Selection reads storage; it must not make branch evaluation lazy.
             condition, left, right = node.inputs
             expression = f"({read(condition)} ? {read(left)} : {read(right)})"
+        elif node.op == "stop_gradient":
+            expression = read(node.inputs[0])
+        elif node.op == "runtime_indexed_select":
+            source_node = node.inputs[0]
+            maps = node.inputs[1:]
+            source_shape = source_node.spec.shape
+            for axis, mapping in zip(a["axes"], maps, strict=True):
+                lines += [
+                    f"for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
+                    f"const I runtime_check = {read(mapping, 'idx_pos')};",
+                    f"if (runtime_check < 0 || runtime_check >= {source_shape[axis]}LL) return false;",
+                    "}",
+                ]
+            selected = {}
+            for ordinal, (axis, mapping) in enumerate(
+                zip(a["axes"], maps, strict=True)
+            ):
+                var = f"runtime_index_{ordinal}"
+                body.append(f"const I {var} = {read(mapping, c[0])};")
+                body.append(
+                    f"if ({var} < 0 || {var} >= {source_shape[axis]}LL) return false;"
+                )
+                selected[axis] = var
+            coords = []
+            out_axis = 1
+            for axis in range(len(source_shape)):
+                if axis in selected:
+                    coords.append(selected[axis])
+                else:
+                    coords.append(c[out_axis])
+                    out_axis += 1
+            expression = read(source_node, _flat(coords, source_shape))
         elif node.op == "add":
             body.append("double value = 0.0;")
             for child, factor in zip(node.inputs, a["coefficients"], strict=True):
@@ -386,7 +512,7 @@ def _emit_prepared_cpu(
             body.append(f"const double denominator = {read(node.inputs[1])};")
             body.append("if (denominator == 0.0) return false;")
             expression = f"{read(node.inputs[0])} / denominator"
-        elif node.op in {"exp", "log", "sqrt", "power"}:
+        elif node.op in TRANSCENDENTALS:
             body.append(f"const double argument = {read(node.inputs[0])};")
             if node.op in {"log", "sqrt", "power"}:
                 predicate = "argument >= 0.0" if node.op == "sqrt" else "argument > 0.0"
@@ -396,6 +522,8 @@ def _emit_prepared_cpu(
             if node.op == "power":
                 arguments += ", " + _literal(a["exponent"])
             expression = f"std::{function}({arguments})"
+        elif node.op == "atan2":
+            expression = f"std::atan2({read(node.inputs[0])}, {read(node.inputs[1])})"
         elif node.op == "scaled_bilinear":
             body.append("double value = 0.0;")
             arguments = ", ".join(read(child) for child in node.inputs)
@@ -505,7 +633,7 @@ def _emit_prepared_cpu(
                 expression = read(child, index)
         assignment = f"{read(node)} = {expression};"
         if typed:
-            dtype = "unsigned char" if node.spec.dtype == "bool" else "double"
+            dtype = _ctype(node.spec)
             assignment = f"generativeqc_tensor_cpu::store<{dtype}>(p + {offsets[node]}ULL + z * {node.spec.itemsize}ULL, {expression});"
         lines += [
             f"for (I z = 0; z < {node.spec.size}LL; ++z) {{",
@@ -571,7 +699,7 @@ class NativeTensorProgram:
         )
         if callable(compiler):
             compiler = compiler()
-        if not isinstance(compiler, CppCompilerAdapter):
+        if not isinstance(compiler, cpp_adapter.CppCompilerAdapter):
             raise TypeError("native TensorIR requires a CPU compiler adapter")
         self.program, self.max_bytes = program, max_bytes
         self.inputs = tuple(n for n in program.live_nodes if n.op == "input")

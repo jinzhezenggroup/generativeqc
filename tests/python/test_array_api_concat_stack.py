@@ -213,11 +213,16 @@ def test_invalid_capture_and_backend_boundaries(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="float64"):
         xp.compile(join, cache=tmp_path)(values.astype(np.float32))
-    for architecture in ("sm_80", None):
-        with pytest.raises(ValueError, match="bool data"):
-            xp.compile(join, backend="cuda", cuda_arch=architecture, cache=tmp_path)(
-                values.astype(np.bool_)
-            )
+    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
+    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+
+    bool_program = xp.compile(join, backend="cuda", cuda_arch="sm_80").lower(
+        values.astype(np.bool_)
+    )
+    bool_plan = plan_cuda(bool_program, cuda_target_info("sm_80"))
+    assert bool_plan.precision == "bool"
+    assert "unsigned char" in emit_cuda(bool_plan)
     with pytest.raises(ValueError, match="work budget"):
         xp.compile(join, max_work=1, cache=tmp_path)(values)
     with pytest.raises(ValueError, match="byte.*budget"):

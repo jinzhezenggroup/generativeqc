@@ -119,7 +119,7 @@ def test_data_dependent_results_and_extensions_keep_array_protocols() -> None:
     assert xp.fft.fft(xp.ones((4,))).__array_namespace__() is xp
 
 
-@pytest.mark.parametrize("operation", (xp.sin, xp.linalg.svd, xp.fft.fft, xp.nonzero))
+@pytest.mark.parametrize("operation", (xp.asin, xp.linalg.svd, xp.fft.fft, xp.nonzero))
 def test_unsupported_capture_never_executes_an_eager_backend(operation: object) -> None:
     def expression(array: object) -> object:
         return operation(array)

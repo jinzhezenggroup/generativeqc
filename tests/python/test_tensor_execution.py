@@ -358,8 +358,12 @@ def test_cse_never_merges_different_spin_symmetry_or_parameter_roles() -> None:
 
 
 def test_primitive_contracts_separate_real_ad_from_boolean_data() -> None:
+    from generativeqc_compiler.tensor.ir import LOGICAL_OPS
+
     real_ad_contracts = set(AD_PRIMITIVES)
-    assert set(PRIMITIVES) - real_ad_contracts == COMPARISONS | {"where"}
+    assert set(PRIMITIVES) - real_ad_contracts == (
+        COMPARISONS | LOGICAL_OPS | {"where", "runtime_indexed_max"}
+    )
     assert set(BOOLEAN_VIEWS) <= real_ad_contracts
     assert set(COMPARISONS).isdisjoint(BOOLEAN_VIEWS)
     assert all(

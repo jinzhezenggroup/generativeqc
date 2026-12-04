@@ -282,6 +282,38 @@ def less_equal(x1: object, x2: object) -> typing.Any:
     return _compare("less_equal", x1, x2)
 
 
+def logical_and(x1: object, x2: object) -> typing.Any:
+    """Compute elementwise Boolean conjunction on eager or symbolic bool arrays."""
+    if _symbolic(x1, x2) or _active_capture():
+        return _namespace.logical_and(x1, x2)
+    left = _eager_data_array(x1)
+    right = _eager_data_array(x2)
+    if left.dtype != np.dtype("bool") or right.dtype != np.dtype("bool"):
+        raise TypeError("logical_and requires bool operands")
+    return np.logical_and(left, right)
+
+
+def logical_or(x1: object, x2: object) -> typing.Any:
+    """Compute elementwise Boolean disjunction on eager or symbolic bool arrays."""
+    if _symbolic(x1, x2) or _active_capture():
+        return _namespace.logical_or(x1, x2)
+    left = _eager_data_array(x1)
+    right = _eager_data_array(x2)
+    if left.dtype != np.dtype("bool") or right.dtype != np.dtype("bool"):
+        raise TypeError("logical_or requires bool operands")
+    return np.logical_or(left, right)
+
+
+def logical_not(x: object) -> typing.Any:
+    """Compute elementwise Boolean negation on an eager or symbolic bool array."""
+    if _symbolic(x) or _active_capture():
+        return _namespace.logical_not(x)
+    array = _eager_data_array(x)
+    if array.dtype != np.dtype("bool"):
+        raise TypeError("logical_not requires bool data")
+    return np.logical_not(array)
+
+
 def positive(x: object) -> typing.Any:
     """Preserve a real array under eager or symbolic unary plus."""
     if isinstance(x, VibeArray):
@@ -338,6 +370,34 @@ def sqrt(x: object) -> typing.Any:
     if np.any(array < 0):
         raise ValueError("tensor sqrt domain requires nonnegative input")
     return _eager_compute(np.sqrt, array)
+
+
+def sin(x: object) -> typing.Any:
+    """Apply the elementwise sine function to host or symbolic input."""
+    if isinstance(x, VibeArray):
+        return _namespace.sin(x)
+    return _eager_compute(np.sin, _eager_array(x))
+
+
+def cos(x: object) -> typing.Any:
+    """Apply the elementwise cosine function to host or symbolic input."""
+    if isinstance(x, VibeArray):
+        return _namespace.cos(x)
+    return _eager_compute(np.cos, _eager_array(x))
+
+
+def tanh(x: object) -> typing.Any:
+    """Apply the elementwise hyperbolic tangent to host or symbolic input."""
+    if isinstance(x, VibeArray):
+        return _namespace.tanh(x)
+    return _eager_compute(np.tanh, _eager_array(x))
+
+
+def atan2(x1: object, x2: object) -> typing.Any:
+    """Apply the elementwise two-argument arctangent to host or symbolic inputs."""
+    if _symbolic(x1, x2):
+        return _namespace.atan2(x1, x2)
+    return _eager_compute(np.arctan2, *_eager_operands(x1, x2, scalars=True))
 
 
 def square(x: object) -> typing.Any:
@@ -520,14 +580,89 @@ def slice(x: object, ranges: tuple[tuple[int, int], ...]) -> typing.Any:
     return array[tuple(builtins.slice(start, stop) for start, stop in ranges)]
 
 
-def take(x: object, indices: tuple[int, ...], *, axis: int | None = None) -> typing.Any:
-    """Gather a static tuple of in-range positions along the selected axis."""
-    if isinstance(x, VibeArray):
+def take(x: object, indices: object, *, axis: int | None = None) -> typing.Any:
+    """Gather static integer tuples or runtime int64 arrays along one axis."""
+    if _symbolic(x, indices):
         return _namespace.take(x, indices, axis=axis)
     array = _eager_data_array(x)
     normalized_axis = _namespace._take_axis(axis, array.ndim)
+    if isinstance(indices, np.ndarray) and indices.dtype == np.dtype("int64"):
+        if indices.ndim != 1:
+            raise TypeError("runtime take indices must be one-dimensional int64")
+        if np.any(indices < 0) or np.any(indices >= array.shape[normalized_axis]):
+            raise ValueError("gather position is outside its input axis")
+        return np.take(array, indices, axis=normalized_axis)
     positions = _namespace._take_indices(indices, array.shape[normalized_axis])
     return np.take(array, positions, axis=normalized_axis)
+
+
+def scatter_add(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> typing.Any:
+    """Accumulate updates into target at runtime int64 indices along axis."""
+    if _symbolic(target, indices, updates) or _active_capture():
+        return _namespace.scatter_add(target, indices, updates, axis=axis)
+    dst = _eager_array(target)
+    idx = np.asarray(indices)
+    src = _eager_array(updates)
+    if idx.dtype != np.dtype("int64") or idx.ndim != 1:
+        raise TypeError("scatter_add indices must be a one-dimensional int64 array")
+    pos = _namespace._axis(axis, dst.ndim, "scatter_add")
+    expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
+    if src.shape != expected_shape:
+        raise ValueError(
+            f"scatter_add updates shape {src.shape} must match {expected_shape}"
+        )
+    if np.any(idx < 0) or np.any(idx >= dst.shape[pos]):
+        raise ValueError("scatter_add coordinate is outside its target axis")
+    dtype = np.result_type(dst.dtype, src.dtype)
+    out = np.array(dst, dtype=dtype, copy=True)
+    moved_out = np.moveaxis(out, pos, 0)
+    moved_src = np.moveaxis(np.asarray(src, dtype=dtype), pos, 0)
+    np.add.at(moved_out, idx, moved_src)
+    return _finite_eager(out)
+
+
+def scatter_max(
+    target: object,
+    indices: object,
+    updates: object,
+    *,
+    axis: int = 0,
+) -> typing.Any:
+    """Scatter-max updates into target at runtime int64 indices along axis."""
+    if _symbolic(target, indices, updates) or _active_capture():
+        return _namespace.scatter_max(target, indices, updates, axis=axis)
+    dst = _eager_array(target)
+    idx = np.asarray(indices)
+    src = _eager_array(updates)
+    if idx.dtype != np.dtype("int64") or idx.ndim != 1:
+        raise TypeError("scatter_max indices must be a one-dimensional int64 array")
+    pos = _namespace._axis(axis, dst.ndim, "scatter_max")
+    expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
+    if src.shape != expected_shape:
+        raise ValueError(
+            f"scatter_max updates shape {src.shape} must match {expected_shape}"
+        )
+    if np.any(idx < 0) or np.any(idx >= dst.shape[pos]):
+        raise ValueError("scatter_max coordinate is outside its target axis")
+    dtype = np.result_type(dst.dtype, src.dtype)
+    out = np.array(dst, dtype=dtype, copy=True)
+    moved_out = np.moveaxis(out, pos, 0)
+    moved_src = np.moveaxis(np.asarray(src, dtype=dtype), pos, 0)
+    np.maximum.at(moved_out, idx, moved_src)
+    return _finite_eager(out)
+
+
+def stop_gradient(x: object) -> typing.Any:
+    """Return x unchanged while stopping gradient flow during AD."""
+    if isinstance(x, VibeArray):
+        return _namespace.stop_gradient(x)
+    return _eager_array(x)
 
 
 def sum(
@@ -833,6 +968,10 @@ def asarray(
     if isinstance(value, VibeArray):
         if dtype is None:
             return value
+        if value.dtype == "int64":
+            if np.dtype(dtype) == np.dtype("int64"):
+                return value
+            raise TypeError("int64 TensorIR controls cannot be cast")
         name = _data_dtype_name(dtype)
         if name == value.dtype:
             return value
@@ -879,11 +1018,49 @@ def asarray(
         array = np.array(source, dtype=target, copy=False)
     else:
         array = np.asarray(source, dtype=target)
-    if array.dtype.name not in ("bool", "float32", "float64"):
+    if array.dtype.name not in ("bool", "int64", "float32", "float64"):
+        raise TypeError(
+            "experimental Array API runtime inputs must have bool, int64, float32 or float64 dtype"
+        )
+    if (
+        array.dtype.name == "int64"
+        and dtype is None
+        and not isinstance(value, np.ndarray)
+    ):
         raise TypeError(
             "experimental Array API runtime inputs must have bool, float32 or float64 dtype"
         )
     return array
+
+
+def arange(
+    start: object,
+    stop: object = None,
+    step: object = 1,
+    *,
+    dtype: object = None,
+    device: object = None,
+) -> typing.Any:
+    """Capture bounded floating arange constants on device=None."""
+    _creation_device(device)
+    if dtype is None:
+        raise TypeError("symbolic arange requires an explicit float32 or float64 dtype")
+    name = _dtype_name(dtype)
+    return _namespace.arange(start, stop, step, dtype=name)
+
+
+def eye(
+    n_rows: int,
+    n_cols: int | None = None,
+    *,
+    k: int = 0,
+    dtype: object = None,
+    device: object = None,
+) -> typing.Any:
+    """Capture bounded 2-D identity-like constants on device=None."""
+    _creation_device(device)
+    name = _creation_dtype(dtype)
+    return _namespace.eye(n_rows, n_cols, k=k, dtype=name)
 
 
 def _creation_dtype(dtype: object) -> str:

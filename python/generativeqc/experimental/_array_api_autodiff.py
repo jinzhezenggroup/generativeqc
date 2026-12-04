@@ -139,9 +139,11 @@ class _GradientFunction:
         base = _compiled(function, backend, options)
         if (
             allow_external_mask_where or allow_comparison_where
-        ) and base._backend not in ("reference", "cpu"):
+        ) and base._backend not in ("reference", "cpu", "cuda"):
             base.close()
-            raise ValueError("external-mask gradients require reference or CPU backend")
+            raise ValueError(
+                "external-mask gradients require reference, CPU, or CUDA backend"
+            )
         self.allow_external_mask_where = allow_external_mask_where
         self.allow_comparison_where = allow_comparison_where
         self.names, self.single = _arguments(base, argnums)
@@ -331,8 +333,10 @@ def _jvp(
     try:
         if (
             allow_external_mask_where or allow_comparison_where
-        ) and base._backend not in ("reference", "cpu"):
-            raise ValueError("external-mask JVP requires reference or CPU backend")
+        ) and base._backend not in ("reference", "cpu", "cuda"):
+            raise ValueError(
+                "external-mask JVP requires reference, CPU, or CUDA backend"
+            )
         names, _ = _arguments(base, positions)
         base = base._variant(names)
         primal, feeds = base._prepare(*primals)
@@ -433,8 +437,10 @@ def _vjp(
     try:
         if (
             allow_external_mask_where or allow_comparison_where
-        ) and base._backend not in ("reference", "cpu"):
-            raise ValueError("external-mask VJP requires reference or CPU backend")
+        ) and base._backend not in ("reference", "cpu", "cuda"):
+            raise ValueError(
+                "external-mask VJP requires reference, CPU, or CUDA backend"
+            )
         names, _ = _arguments(
             base,
             tuple(range(len(primals))) if argnums is None else argnums,

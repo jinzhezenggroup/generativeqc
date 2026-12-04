@@ -290,6 +290,8 @@
     "generativeqc.experimental.array_api.result_type": "generativeqc/experimental/array_api.py:result_type",
     "generativeqc.experimental.array_api.roll": "generativeqc/experimental/array_api.py:roll",
     "generativeqc.experimental.array_api.round": "generativeqc/experimental/array_api.py:round",
+    "generativeqc.experimental.array_api.scatter_add": "generativeqc/experimental/array_api.py:scatter_add",
+    "generativeqc.experimental.array_api.scatter_max": "generativeqc/experimental/array_api.py:scatter_max",
     "generativeqc.experimental.array_api.searchsorted": "generativeqc/experimental/array_api.py:searchsorted",
     "generativeqc.experimental.array_api.sign": "generativeqc/experimental/array_api.py:sign",
     "generativeqc.experimental.array_api.signbit": "generativeqc/experimental/array_api.py:signbit",
@@ -302,6 +304,7 @@
     "generativeqc.experimental.array_api.squeeze": "generativeqc/experimental/array_api.py:squeeze",
     "generativeqc.experimental.array_api.stack": "generativeqc/experimental/array_api.py:stack",
     "generativeqc.experimental.array_api.std": "generativeqc/experimental/array_api.py:std",
+    "generativeqc.experimental.array_api.stop_gradient": "generativeqc/experimental/array_api.py:stop_gradient",
     "generativeqc.experimental.array_api.subtract": "generativeqc/experimental/array_api.py:subtract",
     "generativeqc.experimental.array_api.sum": "generativeqc/experimental/array_api.py:sum",
     "generativeqc.experimental.array_api.take": "generativeqc/experimental/array_api.py:take",
@@ -474,7 +477,9 @@
     "generativeqc/saddle.py:MolecularSaddleResult.converged": {
       "kind": "function",
       "profile": "accessor",
-      "facets": {"behavior": "docstring"}
+      "facets": {
+        "behavior": "docstring"
+      }
     },
     "generativeqc/saddle.py:RksColdFockDamping": {
       "kind": "class",
@@ -533,7 +538,9 @@
     "generativeqc/saddle.py:SaddleResult.converged": {
       "kind": "function",
       "profile": "accessor",
-      "facets": {"behavior": "docstring"}
+      "facets": {
+        "behavior": "docstring"
+      }
     },
     "generativeqc/saddle.py:correct_saddle": {
       "kind": "function",
@@ -4200,6 +4207,26 @@
         "behavior": "docstring"
       }
     },
+    "generativeqc/experimental/array_api.py:scatter_add": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
+    "generativeqc/experimental/array_api.py:scatter_max": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
     "generativeqc/experimental/array_api.py:searchsorted": {
       "kind": "function",
       "profile": "execution",
@@ -4326,6 +4353,16 @@
         "ownership": "docs/reference/python_contracts.md#python-array-ownership",
         "backends": "docs/reference/python_contracts.md#python-array-backends",
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/experimental/array_api.py:stop_gradient": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
     "generativeqc/experimental/array_api.py:subtract": {
@@ -7505,6 +7542,16 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
+    "generativeqc_compiler/array_api/array.py:VibeArray.__and__": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
     "generativeqc_compiler/array_api/array.py:VibeArray.__bool__": {
       "kind": "function",
       "profile": "transformation",
@@ -7546,6 +7593,16 @@
       }
     },
     "generativeqc_compiler/array_api/array.py:VibeArray.__gt__": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
+    "generativeqc_compiler/array_api/array.py:VibeArray.__invert__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7615,6 +7672,16 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
+    "generativeqc_compiler/array_api/array.py:VibeArray.__or__": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
     "generativeqc_compiler/array_api/array.py:VibeArray.__pos__": {
       "kind": "function",
       "profile": "transformation",
@@ -7654,6 +7721,16 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
+    "generativeqc_compiler/array_api/array.py:VibeArray.__rand__": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
     "generativeqc_compiler/array_api/array.py:VibeArray.__rmatmul__": {
       "kind": "function",
       "profile": "transformation",
@@ -7665,6 +7742,16 @@
       }
     },
     "generativeqc_compiler/array_api/array.py:VibeArray.__rmul__": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
+    "generativeqc_compiler/array_api/array.py:VibeArray.__ror__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {

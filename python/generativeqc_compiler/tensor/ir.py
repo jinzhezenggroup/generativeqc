@@ -107,10 +107,12 @@ class PrimitiveContract:
     storage: str = "fresh logical value; any physical aliases are read-only"
 
 
-TRANSCENDENTALS = frozenset(("exp", "log", "sqrt", "power"))
+TRANSCENDENTALS = frozenset(("exp", "log", "sqrt", "power", "sin", "cos", "tanh"))
+BINARY_TRANSCENDENTALS = frozenset(("atan2",))
 COMPARISONS = frozenset(
     ("equal", "not_equal", "greater", "greater_equal", "less", "less_equal")
 )
+LOGICAL_OPS = frozenset(("logical_and", "logical_or", "logical_not"))
 BOOLEAN_VIEWS = frozenset(("transpose", "reshape", "slice", "gather", "broadcast"))
 MAX_CONCAT_INPUTS = 64
 
@@ -129,6 +131,10 @@ PRIMITIVES = {
         "log",
         "sqrt",
         "power",
+        "sin",
+        "cos",
+        "tanh",
+        "atan2",
         "einsum",
         "transpose",
         "reshape",
@@ -150,12 +156,25 @@ PRIMITIVES["runtime_indexed_scatter_add"] = PrimitiveContract(
     "all real operands (source only); int64 runtime index maps are non-differentiable",
     "runtime indexed accumulation; VJP gathers the selected target coordinates",
 )
+PRIMITIVES["runtime_indexed_max"] = PrimitiveContract(
+    "non-differentiable runtime indexed maximum reduction over real values",
+    "no derivative through runtime indexed maximum",
+)
+PRIMITIVES["stop_gradient"] = PrimitiveContract(
+    "all real operands (blocked at boundary; zero JVP/VJP)",
+    "identity forward; zero tangent and cotangent",
+)
 PRIMITIVES["runtime_cartesian_select"] = PRIMITIVES["runtime_indexed_select"]
 PRIMITIVES["runtime_cartesian_scatter_add"] = PRIMITIVES["runtime_indexed_scatter_add"]
 for op in COMPARISONS:
     PRIMITIVES[op] = PrimitiveContract(
         "real floating operands only; Boolean result is non-differentiable",
         "no derivative through comparison",
+    )
+for op in LOGICAL_OPS:
+    PRIMITIVES[op] = PrimitiveContract(
+        "Boolean operands only; Boolean result is non-differentiable",
+        "no derivative through Boolean logic",
     )
 PRIMITIVES["where"] = PrimitiveContract(
     "no unrestricted/generated AD rule; external-mask runtime reference AD only",
@@ -285,6 +304,12 @@ def _infer(
                 "int64 controls and bool data cannot be cast into scientific arithmetic"
             )
         return replace(inputs[0].spec, dtype=dtype, role="intermediate")
+    if op == "stop_gradient":
+        if len(inputs) != 1:
+            raise ValueError("stop_gradient requires exactly one operand")
+        if inputs[0].spec.dtype not in ("float32", "float64"):
+            raise ValueError("stop_gradient requires float32 or float64 data")
+        return inputs[0].spec.result(differentiable=False)
     if op in COMPARISONS:
         if len(inputs) != 2:
             raise ValueError(f"{op} requires exactly two operands")
@@ -300,6 +325,35 @@ def _infer(
             i.domain for i in right.spec.indices
         ):
             raise ValueError("comparison operands must have identical index domains")
+        return TensorSpec(left.spec.indices, dtype="bool", role="intermediate")
+    if op == "logical_not":
+        if len(inputs) != 1:
+            raise ValueError("logical_not requires exactly one operand")
+        operand = inputs[0]
+        if operand.spec.dtype != "bool":
+            raise ValueError("logical_not requires bool data")
+        if operand.spec.representation != "general" or operand.spec.symmetries:
+            raise ValueError(
+                "logical_not requires general bool arrays without symmetries"
+            )
+        return TensorSpec(operand.spec.indices, dtype="bool", role="intermediate")
+    if op in ("logical_and", "logical_or"):
+        if len(inputs) != 2:
+            raise ValueError(f"{op} requires exactly two operands")
+        left, right = inputs
+        if left.spec.dtype != "bool" or right.spec.dtype != "bool":
+            raise ValueError(f"{op} requires bool operands")
+        if (
+            left.spec.representation != "general"
+            or right.spec.representation != "general"
+            or left.spec.symmetries
+            or right.spec.symmetries
+        ):
+            raise ValueError(f"{op} requires general bool arrays without symmetries")
+        if tuple(i.domain for i in left.spec.indices) != tuple(
+            i.domain for i in right.spec.indices
+        ):
+            raise ValueError(f"{op} operands must have identical index domains")
         return TensorSpec(left.spec.indices, dtype="bool", role="intermediate")
     if op == "runtime_indexed_select":
         if len(inputs) < 2:
@@ -350,6 +404,54 @@ def _infer(
             role="intermediate",
             differentiable=source.spec.differentiable,
         )
+    if op == "runtime_indexed_max":
+        if len(inputs) < 3:
+            raise ValueError(
+                "runtime_indexed_max requires init, source, and index maps"
+            )
+        init, source, maps = inputs[0], inputs[1], inputs[2:]
+        if init.spec.dtype not in ("float32", "float64") or (
+            init.spec.dtype,
+            init.spec.representation,
+        ) != (source.spec.dtype, source.spec.representation):
+            raise ValueError(
+                "runtime_indexed_max init and source require matching real float dtype and representation"
+            )
+        axes = tuple(a["axes"])
+        if (
+            len(axes) != len(maps)
+            or tuple(sorted(axes)) != axes
+            or len(set(axes)) != len(axes)
+            or any(
+                type(axis) is not int or not 0 <= axis < len(init.spec.indices)
+                for axis in axes
+            )
+        ):
+            raise ValueError(
+                "runtime_indexed_max axes must be unique, sorted target axes"
+            )
+        if len(source.spec.indices) != 1 + len(init.spec.indices) - len(axes):
+            raise ValueError(
+                "runtime_indexed_max source rank is inconsistent with target axes"
+            )
+        domain = source.spec.indices[0]
+        if any(
+            mapping.spec.dtype != "int64"
+            or len(mapping.spec.indices) != 1
+            or mapping.spec.indices[0].domain != domain.domain
+            for mapping in maps
+        ):
+            raise ValueError(
+                "runtime_indexed_max maps must be rank-one int64 controls on the source domain"
+            )
+        remaining = tuple(
+            index for axis, index in enumerate(init.spec.indices) if axis not in axes
+        )
+        if tuple(index.domain for index in source.spec.indices[1:]) != tuple(
+            index.domain for index in remaining
+        ):
+            raise ValueError("runtime_indexed_max must preserve unselected target axes")
+        return init.spec.result(differentiable=False)
     if op == "runtime_indexed_scatter_add":
         if len(inputs) < 2:
             raise ValueError(
@@ -484,7 +586,7 @@ def _infer(
         return _result(
             inputs, symmetries=tuple(s for s in base.symmetries if s.sign == 1)
         )
-    if op in ("add", "multiply", "divide", "scaled_bilinear"):
+    if op in ("add", "multiply", "divide", "scaled_bilinear", "atan2"):
         if any(
             tuple(i.domain for i in n.spec.indices)
             != tuple(i.domain for i in base.indices)
@@ -505,7 +607,7 @@ def _infer(
                 raise ValueError("scaled_bilinear requires six operands")
             return _result(inputs)
         if len(inputs) != 2:
-            raise ValueError("elementwise multiply/divide require two operands")
+            raise ValueError(f"elementwise {op} requires two operands")
         # Products of antisymmetric tensors need not remain antisymmetric.
         return _result(inputs)
     if len(inputs) != 1 and op != "einsum":
@@ -635,6 +737,10 @@ _ATTRS = {
     "exp": set(),
     "log": set(),
     "sqrt": set(),
+    "sin": set(),
+    "cos": set(),
+    "tanh": set(),
+    "atan2": set(),
     "power": {"exponent"},
     "einsum": {"labels", "output", "coefficient"},
     "transpose": {"axes"},
@@ -647,13 +753,16 @@ _ATTRS = {
     "segment_sum": {"axis", "offsets"},
     "runtime_indexed_select": {"axes"},
     "runtime_indexed_scatter_add": {"axes"},
+    "runtime_indexed_max": {"axes"},
     "runtime_cartesian_select": {"axes"},
     "runtime_cartesian_scatter_add": {"axes"},
     "reduce": {"axes"},
     "broadcast": {"axes"},
     "cast": {"dtype"},
+    "stop_gradient": set(),
     "where": set(),
     **{op: set() for op in COMPARISONS},
+    **{op: set() for op in LOGICAL_OPS},
 }
 
 
@@ -778,11 +887,31 @@ def cast(value: Node, dtype: str) -> Node:
     return Node("cast", (value,), spec, (("dtype", dtype),))
 
 
+def stop_gradient(value: Node) -> Node:
+    """Return value unchanged in forward execution while blocking AD propagation."""
+    return _make("stop_gradient", (value,))
+
+
 def compare(op: str, left: Node, right: Node) -> Node:
     """Compare same-domain real values and produce non-differentiable bool data."""
     if op not in COMPARISONS:
         raise ValueError(f"unsupported TensorIR comparison: {op}")
     return _make(op, (left, right))
+
+
+def logical_and(left: Node, right: Node) -> Node:
+    """Elementwise Boolean conjunction on identical-domain bool tensors."""
+    return _make("logical_and", (left, right))
+
+
+def logical_or(left: Node, right: Node) -> Node:
+    """Elementwise Boolean disjunction on identical-domain bool tensors."""
+    return _make("logical_or", (left, right))
+
+
+def logical_not(value: Node) -> Node:
+    """Elementwise Boolean negation on a bool tensor."""
+    return _make("logical_not", (value,))
 
 
 def where(condition: Node, left: Node, right: Node) -> Node:
@@ -850,6 +979,26 @@ def power(value: Node, exponent: typing.Any) -> Node:
     supported. Underflow follows the existing arithmetic contract.
     """
     return _make("power", (value,), {"exponent": rational(exponent)})
+
+
+def sin(value: Node) -> Node:
+    """Elementwise sine, defined on all finite real inputs."""
+    return _make("sin", (value,))
+
+
+def cos(value: Node) -> Node:
+    """Elementwise cosine, defined on all finite real inputs."""
+    return _make("cos", (value,))
+
+
+def tanh(value: Node) -> Node:
+    """Elementwise hyperbolic tangent, defined on all finite real inputs."""
+    return _make("tanh", (value,))
+
+
+def atan2(y: Node, x: Node) -> Node:
+    """Elementwise two-argument arctangent atan2(y, x); derivative singular at (0, 0)."""
+    return _make("atan2", (y, x))
 
 
 def einsum(equation: str, *inputs: Node, coefficient: typing.Any = 1) -> Node:
@@ -989,11 +1138,21 @@ def runtime_indexed_select(
     axes = tuple(axis for axis, _ in selections)
     maps = tuple(mapping for _, mapping in selections)
     selected = set(axes)
-    indices = (index,) + tuple(
+    remaining = tuple(
         source_index
         for axis, source_index in enumerate(value.spec.indices)
         if axis not in selected
     )
+    used_names = {item.name for item in remaining}
+    leading = index
+    if leading.name in used_names:
+        suffix = 0
+        candidate = f"{leading.name}_selected"
+        while candidate in used_names:
+            suffix += 1
+            candidate = f"{leading.name}_selected_{suffix}"
+        leading = replace(leading, name=candidate)
+    indices = (leading,) + remaining
     declared = value.spec.result(indices=indices, symmetries=())
     spec = _infer(
         "runtime_indexed_select",
@@ -1040,6 +1199,31 @@ def runtime_indexed_scatter_add(
     return Node(
         "runtime_indexed_scatter_add",
         (value, *maps),
+        spec,
+        (("axes", axes),),
+    )
+
+
+def runtime_indexed_max(
+    init: Node,
+    value: Node,
+    selections: typing.Iterable[tuple[int, Node]],
+) -> Node:
+    """Elementwise scatter-max of source values into an initial target tensor."""
+    selections = tuple(selections)
+    if not selections:
+        raise ValueError("runtime_indexed_max requires at least one axis")
+    axes = tuple(axis for axis, _ in selections)
+    maps = tuple(mapping for _, mapping in selections)
+    spec = _infer(
+        "runtime_indexed_max",
+        (init, value, *maps),
+        {"axes": axes},
+        init.spec.result(differentiable=False),
+    )
+    return Node(
+        "runtime_indexed_max",
+        (init, value, *maps),
         spec,
         (("axes", axes),),
     )

@@ -12,7 +12,7 @@ import typing
 from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generativeqc_compiler.common import cpp_adapter as _cpp_adapter
 from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc_compiler.common.cuda_resources import parse_resources
 from generativeqc_compiler.common.cuda_runtime import CudaArtifact
@@ -568,7 +568,7 @@ def compile_runtime(
     Compilation does not execute GPU code or acquire a device.
     """
     source = Path(source).resolve()
-    cpu = isinstance(compiler, CppCompilerAdapter)
+    cpu = isinstance(compiler, _cpp_adapter.CppCompilerAdapter)
     if options is None:
         options = ("-ffp-contract=off",) if cpu else ("--fmad=false",)
     semantic_fields = _runtime_semantic_fields(
@@ -708,7 +708,7 @@ def compile_runtime_bundle(
     each generated program as an independent translation unit while paying the
     shared-library link/load cost once for the exact ordered source set.
     """
-    if not isinstance(compiler, CppCompilerAdapter):
+    if not isinstance(compiler, _cpp_adapter.CppCompilerAdapter):
         raise TypeError(
             "native runtime bundles currently require a CPU compiler adapter"
         )

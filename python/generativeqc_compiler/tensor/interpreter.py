@@ -113,10 +113,16 @@ def _evaluate(
         ).reshape(node.spec.shape)
     if op == "cast":
         return operands[0].astype(node.spec.dtype, copy=True)
+    if op == "stop_gradient":
+        return operands[0].copy()
     if op == "where":
         return np.where(*operands)
     if op in ("equal", "not_equal", "greater", "greater_equal", "less", "less_equal"):
         return getattr(np, op)(operands[0], operands[1])
+    if op in ("logical_and", "logical_or"):
+        return getattr(np, op)(operands[0], operands[1])
+    if op == "logical_not":
+        return np.logical_not(operands[0])
     if op == "add":
         result = np.zeros(node.spec.shape, dtype=node.spec.dtype)
         for operand, coefficient in zip(operands, a["coefficients"], strict=True):
@@ -130,7 +136,7 @@ def _evaluate(
         return operands[0] / operands[1]
     if op == "scaled_bilinear":
         return scaled_bilinear_value(*operands)
-    if op in ("exp", "log", "sqrt", "power"):
+    if op in ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"):
         value = operands[0]
         if op in ("log", "power") and np.any(value <= 0):
             raise ValueError(f"tensor {op} domain requires strictly positive input")
@@ -138,7 +144,16 @@ def _evaluate(
             raise ValueError("tensor sqrt domain requires nonnegative input")
         if op == "power":
             return np.power(value, _coefficient(a["exponent"], node.spec.dtype))
-        return {"exp": np.exp, "log": np.log, "sqrt": np.sqrt}[op](value)
+        return {
+            "exp": np.exp,
+            "log": np.log,
+            "sqrt": np.sqrt,
+            "sin": np.sin,
+            "cos": np.cos,
+            "tanh": np.tanh,
+        }[op](value)
+    if op == "atan2":
+        return np.arctan2(operands[0], operands[1])
     if op == "einsum":
         if accumulation_dtype != node.spec.dtype:
             return _mixed_einsum(node, operands, accumulation_dtype)
@@ -193,6 +208,25 @@ def _evaluate(
                 for axis in range(result.ndim)
             )
             result[target] += value[domain_coordinate]
+        return result
+    if op == "runtime_indexed_max":
+        init, value, maps = operands[0], operands[1], operands[2:]
+        axes = tuple(a["axes"])
+        result = np.array(init, dtype=node.spec.dtype, copy=True)
+        for mapping, axis in zip(maps, axes, strict=True):
+            if np.any(mapping < 0) or np.any(mapping >= result.shape[axis]):
+                raise ValueError(
+                    "runtime_indexed_max coordinate is outside its target axis"
+                )
+        selected = dict(zip(axes, maps, strict=True))
+        for domain_coordinate in range(value.shape[0]):
+            target = tuple(
+                int(selected[axis][domain_coordinate])
+                if axis in selected
+                else slice(None)
+                for axis in range(result.ndim)
+            )
+            result[target] = np.maximum(result[target], value[domain_coordinate])
         return result
     if op in ("runtime_cartesian_select", "runtime_cartesian_scatter_add"):
         value, maps = operands[0], operands[1:]

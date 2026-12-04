@@ -270,17 +270,26 @@ def test_public_native_endpoint_refuses_before_toolchain_or_device(
         pytest.fail("unsupported where reached toolchain/device/allocation")
 
     import generativeqc_compiler.common.compiler_cache as cache
-    from generativeqc import profiles
+    from generativeqc import _cuda_device, profiles
     from generativeqc_compiler.common import cpp_adapter
-    from generativeqc_compiler.tensor import cpu, cuda_execute
+    from generativeqc_compiler.tensor import cuda_execute
 
-    monkeypatch.setattr(cpu, "CppCompilerAdapter", forbidden)
     monkeypatch.setattr(cpp_adapter, "CppCompilerAdapter", forbidden)
     monkeypatch.setattr(cache, "resolve_compiler_cache", forbidden)
     monkeypatch.setattr(profiles, "find_nvcc", forbidden)
     monkeypatch.setattr(cuda_execute, "PreparedCuda", forbidden)
-    compiled = xp.compile(lambda x: xp.where(x > 0, x, 0), backend=backend)
-    with pytest.raises(ValueError, match="where"):
+    monkeypatch.setattr(_cuda_device, "device_architecture", forbidden)
+    # Forward CUDA where is now admitted; unopted-in CUDA AD and over-budget
+    # CUDA where compilation must still fail closed before touching toolchain/device.
+    with pytest.raises(ValueError, match="Boolean|non-differentiable"):
+        xp.grad(lambda x: xp.sum(xp.where(x > 0, x, 0)), backend=backend)(np.ones(2))
+    compiled = xp.compile(
+        lambda x: xp.where(x > 0, x, 0),
+        backend=backend,
+        cuda_arch="sm_80",
+        max_nodes=1,
+    )
+    with pytest.raises(ValueError, match="node budget"):
         compiled(np.ones(2))
 
 

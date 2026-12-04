@@ -58,6 +58,22 @@ def _validation_body(plan: typing.Any) -> typing.Any:
         node = step.node
         if node.spec.dtype == "int64":
             continue
+        if node.spec.dtype == "bool":
+            validations.append(f"""
+__global__ void resident_validate_{slot}(unsigned char* p, int* error) {{
+    auto* values = reinterpret_cast<const unsigned char*>(p + {step.offset});
+    for (int z = int(blockIdx.x) * blockDim.x + threadIdx.x; z < {node.spec.size};
+         z += int(blockDim.x) * gridDim.x) {{
+        if (values[z] > 1) atomicCAS(error, 0, {i + 1});
+    }}
+}}
+""")
+            if node.spec.size:
+                calls.append(
+                    f"resident_validate_{slot}<<<generativeqc_tensor::blocks({node.spec.size}, 128),"
+                    f"128,0,ctx.stream>>>(p,ctx.error); cuda_check(cudaGetLastError());"
+                )
+            continue
         ty = scalar_type(node.spec.dtype).ctype
         atol, rtol = symmetry_tolerance(node.spec.dtype)
         comparisons = []

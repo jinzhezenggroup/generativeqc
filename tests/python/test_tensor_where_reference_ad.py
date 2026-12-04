@@ -315,12 +315,13 @@ def test_unselected_errors_are_retained_and_recover(
 def test_generated_and_public_ad_remain_rejected_before_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.tensor import cpu, cuda_execute
+    from generativeqc_compiler.common import cpp_adapter
+    from generativeqc_compiler.tensor import cuda_execute
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("where AD reached native compiler/device allocation")
 
-    monkeypatch.setattr(cpu, "CppCompilerAdapter", forbidden)
+    monkeypatch.setattr(cpp_adapter, "CppCompilerAdapter", forbidden)
     monkeypatch.setattr(cuda_execute, "PreparedCuda", forbidden)
     values = np.ones(2)
     program = capture(lambda x, y: ns.where(True, x, y), {"x": values, "y": values})

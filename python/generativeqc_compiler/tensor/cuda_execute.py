@@ -128,9 +128,14 @@ def tensor_static_data(plan: TensorPlan) -> bytes:
     ):
         node = plan.steps[step_index].node
         if kind == "constant":
-            scalar = scalar_type(node.spec.dtype)
-            values = [scalar.coefficient(pair) for pair in node.attrs["values"]]
-            payload = np.asarray(values, dtype=node.spec.dtype).tobytes(order="C")
+            if node.spec.dtype == "bool":
+                payload = np.asarray(
+                    [int(v) for v in node.attrs["values"]], dtype=np.uint8
+                ).tobytes(order="C")
+            else:
+                scalar = scalar_type(node.spec.dtype)
+                values = [scalar.coefficient(pair) for pair in node.attrs["values"]]
+                payload = np.asarray(values, dtype=node.spec.dtype).tobytes(order="C")
         else:
             values = _index_table_values(node)
             assert values is not None
@@ -631,7 +636,7 @@ class PreparedCuda:
         """Bound validation scratch even for transposed symmetry partners."""
         if self._mask is None:
             raise RuntimeError("tensor validation scratch is closed")
-        if node.spec.dtype == "int64":
+        if node.spec.dtype in ("int64", "bool"):
             return
         flat = value.reshape(-1)
         for start in range(0, flat.size, VALIDATION_CHUNK):
