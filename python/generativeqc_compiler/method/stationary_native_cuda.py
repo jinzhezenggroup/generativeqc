@@ -13,8 +13,8 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from generativeqc_compiler.common.nonlocal_correlation import RVV10
-from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generativeqc_compiler.common.paths import asset_path, cached_file_hash
+from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMILIES
 from generativeqc_compiler.tensor.cuda_inline import exact_cuda_literal
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
@@ -281,14 +281,16 @@ def emit_native_stationary_profile_cuda(
             ),
             "wrapper": wrapper,
             "transport": transport,
-            "runtime_header": file_hash(
+            "runtime_header": cached_file_hash(
                 asset_path("src/dft/stationary_gradient_cuda.cuh")
             ),
-            "point_abi": file_hash(asset_path("src/dft/cuda_xc_point_value.hpp")),
-            "binding_header": file_hash(
+            "point_abi": cached_file_hash(
+                asset_path("src/dft/cuda_xc_point_value.hpp")
+            ),
+            "binding_header": cached_file_hash(
                 asset_path("src/dft/cuda_stationary_binding.hpp")
             ),
-            "shared_kernels": file_hash(
+            "shared_kernels": cached_file_hash(
                 asset_path("src/dft/native_stationary_shared_kernels.cu")
             ),
         }
@@ -497,12 +499,14 @@ def emit_native_stationary_profile_cpp(profile: str) -> str:
             "schema": "generativeqc.stationary-staged-binding.v1",
             "contract": stationary_aot_profile_contract_identity(profile),
             "consumer": native_stationary_shared_contract(profile),
-            "emitter": file_hash(
+            "emitter": cached_file_hash(
                 asset_path(
                     "python/generativeqc_compiler/method/stationary_native_cuda.py"
                 )
             ),
-            "binding": file_hash(asset_path("src/dft/cuda_stationary_binding.hpp")),
+            "binding": cached_file_hash(
+                asset_path("src/dft/cuda_stationary_binding.hpp")
+            ),
         }
     )
     return f"""// Generated immutable point/scientific registration; no CUDA kernels.

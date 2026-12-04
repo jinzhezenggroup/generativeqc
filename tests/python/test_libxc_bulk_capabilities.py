@@ -541,3 +541,77 @@ def test_integral_tuning_edits_do_not_revoke_libxc_evidence(
     )
     assert qualified.identity == base.identity
     assert "compiled-cpu" in qualified.qualified_stages
+
+
+def test_cached_file_hash_invalidates_on_disk_edit(tmp_path: Path) -> None:
+    """Stat-validated file hashing must immediately reflect on-disk edits."""
+    import os
+
+    from generativeqc_compiler.common import paths
+    from generativeqc_compiler.common.provenance import file_hash
+
+    target = tmp_path / "sample.py"
+    target.write_bytes(b"value = 1\n")
+    first = paths.cached_file_hash(target)
+    assert first == file_hash(target)
+
+    # Same-length overwrite with bumped mtime forces a fresh SHA-256 read.
+    target.write_bytes(b"value = 2\n")
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    second = paths.cached_file_hash(target)
+    assert second == file_hash(target)
+    assert second != first
+
+
+def test_source_hashes_returns_detached_dict_and_tracks_directory_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutating returned dicts or adding/editing files must never return stale hashes."""
+    import os
+
+    from generativeqc_compiler.common import paths
+
+    fake_pkg = tmp_path / "generativeqc_compiler"
+    (fake_pkg / "common").mkdir(parents=True)
+    (fake_pkg / "__init__.py").write_text("# init\n", encoding="utf-8")
+    (fake_pkg / "common" / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    # Pre-warm the real package cache, then monkeypatch PACKAGE without clearing
+    # _FAMILY_TREE_CACHE to verify cache keys isolate distinct PACKAGE roots.
+    real_hashes = paths.source_hashes("common")
+    assert "python/generativeqc_compiler/common/paths.py" in real_hashes
+
+    monkeypatch.setattr(paths, "PACKAGE", fake_pkg)
+    monkeypatch.setattr(paths, "_FILE_HASH_CACHE", {})
+
+    first = paths.source_hashes("common")
+    assert set(first) == {
+        "python/generativeqc_compiler/__init__.py",
+        "python/generativeqc_compiler/common/a.py",
+    }
+    first["python/generativeqc_compiler/common/a.py"] = "0" * 64
+    second = paths.source_hashes("common")
+    assert second["python/generativeqc_compiler/common/a.py"] != "0" * 64
+
+    added = fake_pkg / "common" / "b.py"
+    added.write_text("y = 2\n", encoding="utf-8")
+    parent_st = (fake_pkg / "common").stat()
+    os.utime(
+        fake_pkg / "common",
+        ns=(parent_st.st_atime_ns, parent_st.st_mtime_ns + 1_000_000),
+    )
+    third = paths.source_hashes("common")
+    assert "python/generativeqc_compiler/common/b.py" in third
+
+
+def test_capability_source_identity_cache_respects_provider_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing libxc_bulk.SOURCE_ASSET must not reuse a cached source identity."""
+    from generativeqc_compiler.xc import libxc_bulk, libxc_bulk_capabilities
+
+    first = libxc_bulk_capabilities.functional_capability("GGA_X_PBE").identity
+    monkeypatch.setattr(libxc_bulk, "SOURCE_ASSET", "manifests/libxc/override.json")
+    second = libxc_bulk_capabilities.functional_capability("GGA_X_PBE").identity
+    assert second != first

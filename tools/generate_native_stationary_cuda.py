@@ -163,16 +163,21 @@ def main() -> None:
         if args.list_sources:
             print(";".join(sources))
             return
+        members_by_group: dict[str, list[str]] = {}
+        fused_set = set(args.fused_profiles)
+        for member in sorted(profiles):
+            if member.startswith("libxc_") and member not in fused_set:
+                members_by_group.setdefault(
+                    native_stationary_shared_group(member), []
+                ).append(member)
         for filename, profile in sources.items():
             write_if_changed(
                 args.output_dir / filename,
                 "\n".join(
                     emit_native_stationary_profile_cpp(member)
-                    for member in sorted(profiles)
-                    if member.startswith("libxc_")
-                    and member not in args.fused_profiles
-                    and native_stationary_shared_group(member)
-                    == native_stationary_shared_group(profile)
+                    for member in members_by_group.get(
+                        native_stationary_shared_group(profile), ()
+                    )
                 )
                 if filename.endswith(".cpp")
                 else emit_native_stationary_profile_cuda(
