@@ -13,10 +13,15 @@ on:
       - 'src/integrals/web_eri_scratch.hpp'
       - 'src/integrals/ecp_workers.hpp'
       - 'src/integrals/s_integrals.cpp'
+      - 'src/dft/ao_grid.cpp'
+      - 'src/dft/grid.cpp'
       - 'src/dft/xc.cpp'
+      - 'src/runtime/host_cache_budget.hpp'
+      - 'src/runtime/temporary_cache_file.hpp'
       - 'src/runtime/web_job_progress.hpp'
       - 'src/runtime/web_threads.hpp'
       - 'src/scf/solver/orbital_preview.hpp'
+      - 'src/scf/stationary_integral_gradient.cpp'
       - 'src/tensor/cpu/lp64_provider.*'
   pull_request:
     paths:
@@ -26,10 +31,15 @@ on:
       - 'src/integrals/web_eri_scratch.hpp'
       - 'src/integrals/ecp_workers.hpp'
       - 'src/integrals/s_integrals.cpp'
+      - 'src/dft/ao_grid.cpp'
+      - 'src/dft/grid.cpp'
       - 'src/dft/xc.cpp'
+      - 'src/runtime/host_cache_budget.hpp'
+      - 'src/runtime/temporary_cache_file.hpp'
       - 'src/runtime/web_job_progress.hpp'
       - 'src/runtime/web_threads.hpp'
       - 'src/scf/solver/orbital_preview.hpp'
+      - 'src/scf/stationary_integral_gradient.cpp'
       - 'src/tensor/cpu/lp64_provider.*'
 
 permissions:

@@ -15,6 +15,12 @@ import {extraBases, packBasis, parseBasis} from "./basis.mjs";
 
 const site = resolve(process.argv[2] ?? "build-web/examples/web/site");
 const glueName = existsSync(resolve(site, "generativeqc_web.mjs")) ? "generativeqc_web.mjs" : "generativeqc_web_mt.mjs";
+const wasmName = glueName.replace(/\.mjs$/, ".wasm");
+const compiledModule = new WebAssembly.Module(await readFile(resolve(site, wasmName)));
+// Browser WASM must not pull Linux /proc or temp-dir stat syscalls into its import ABI.
+for (const entry of WebAssembly.Module.imports(compiledModule)) {
+  assert.notEqual(entry.name, "__syscall_stat64", `${wasmName} must not import dead Linux stat64 syscall`);
+}
 const {default: load} = await import(pathToFileURL(resolve(site, glueName)));
 const wasm = await load();
 const geometry = parseXYZ("3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0");

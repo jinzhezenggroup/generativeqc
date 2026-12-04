@@ -80,6 +80,26 @@ async function checkShardRecovery() {
   }
 }
 
+async function checkThreadedFallback() {
+  const page = await browser.newPage();
+  try {
+    // Simulate a browser (such as restricted Safari/iOS WebViews) where the
+    // threaded glue or nested pthread workers cannot initialize.
+    await page.route("**/generativeqc_web_mt.mjs", route => route.abort());
+    await page.goto(url.href);
+    await page.waitForSelector('#engine[data-state="ready"]');
+    assert.equal(await page.locator("#engine-tag").textContent(), "CPU / WASM32 SIMD / FP64");
+    await page.locator("#run").click();
+    await page.waitForFunction(() => {
+      const status = document.querySelector("#job-status");
+      return status.textContent.includes("已收敛") || status.dataset.error === "true";
+    });
+    assert.match(await page.locator("#job-status").textContent(), /已收敛/);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkPolarizedBasisAndPackedSolve() {
   const page = await browser.newPage();
   try {
@@ -130,8 +150,12 @@ async function checkPolarizedBasisAndPackedSolve() {
 }
 
 try {
-  if (packaged) await checkShardRecovery();
-  else await checkStartupRecovery();
+  if (packaged) {
+    await checkShardRecovery();
+    await checkThreadedFallback();
+  } else {
+    await checkStartupRecovery();
+  }
   await checkPolarizedBasisAndPackedSolve();
   const page = await browser.newPage({viewport: {width: 1280, height: 960}});
   const issues = [];
@@ -300,6 +324,27 @@ try {
   assert.equal(await page.locator("#run").isEnabled(), true);
   await page.locator("#lang-toggle").click();
   assert.equal(await page.locator("#lang-toggle").textContent(), "中文");
+  // Verify no untranslated Chinese UI strings remain visible in English mode.
+  const leakedZh = await page.evaluate(() => {
+    const clone = document.body.cloneNode(true);
+    clone.querySelector("#lang-toggle")?.remove();
+    clone.querySelectorAll("script,style").forEach(el => el.remove());
+    const visible = [];
+    const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.textContent.trim();
+      if (/[\u4e00-\u9fff]/.test(text)) visible.push(text);
+    }
+    for (const el of clone.querySelectorAll("[placeholder],[title],[aria-label],optgroup[label]")) {
+      for (const attr of ["placeholder", "title", "aria-label", "label"]) {
+        const val = el.getAttribute(attr) || "";
+        if (/[\u4e00-\u9fff]/.test(val)) visible.push(`${attr}=${val}`);
+      }
+    }
+    return visible;
+  });
+  assert.deepEqual(leakedZh, [], `English UI leaked Chinese text: ${leakedZh.join(" | ")}`);
   await page.locator("#lang-toggle").click();
   assert.equal(await page.locator("#lang-toggle").textContent(), "EN");
 

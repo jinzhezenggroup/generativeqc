@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -17,6 +18,7 @@
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_usage.hpp"
+#include "runtime/web_threads.hpp"
 #include "scf/fock_prepared.hpp"
 
 namespace generativeqc::scf {
@@ -230,135 +232,319 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     std::copy(hcore.begin(), hcore.end(), result.sources.begin());
     std::copy(pulay.begin(), pulay.end(), result.sources.begin() + ncoord);
   }
-  std::vector<double> coulomb_weights, exchange_weights;
-  coulomb_weights.reserve(largest_quartet);
-  if (hybrid) exchange_weights.reserve(largest_quartet);
-  auto retained_capacity =
-      runtime::vector_capacities(offsets, result.sources, coulomb_weights, exchange_weights,
-                                 flattened_density, flattened_weighted_density);
-  const auto with_output =
-      runtime::size_add(retained_capacity, (hybrid ? 24 : 12) * sizeof(double));
+  const auto base_retained_capacity = runtime::vector_capacities(
+      offsets, result.sources, flattened_density, flattened_weighted_density);
+  const auto quartet_weight_bytes =
+      runtime::size_mul(runtime::size_mul(hybrid ? 2 : 1, largest_quartet), sizeof(double));
+  const auto quartet_output_bytes = runtime::size_mul(hybrid ? 24 : 12, sizeof(double));
+  const auto with_output = runtime::size_add(
+      runtime::size_add(base_retained_capacity, quartet_weight_bytes), quartet_output_bytes);
   const auto bounds =
       screening == CpuStationaryForceScreening::Conservative && with_output < capacity
           ? force_pair_bounds(system, capacity - with_output)
           : std::vector<ForceEnvelope::FirstOrders>{};
-  retained_capacity = runtime::size_add(retained_capacity, runtime::vector_bytes(bounds));
-  result.numeric_capacity = std::max(
-      result.numeric_capacity,
-      runtime::size_add(retained_capacity, runtime::size_mul(hybrid ? 24 : 12, sizeof(double))));
+  const auto shared_retained =
+      runtime::size_add(base_retained_capacity, runtime::vector_bytes(bounds));
+  const auto serial_peak = runtime::size_add(
+      runtime::size_add(shared_retained, quartet_weight_bytes), quartet_output_bytes);
+  result.numeric_capacity = std::max(result.numeric_capacity, serial_peak);
   if (result.numeric_capacity > maximum_numeric_bytes) throw std::bad_alloc();
   // Fold ordered cotangents, not integral values or density assumptions. Each
   // distinct shell permutation appears once; repeated shells already enumerate
   // their full AO component block and must not acquire an extra multiplicity.
   const auto eri_permutations = integrals::eri_permutations({0, 1, 2, 3});
   runtime::host_trace::Region two_electron_phase("cpu_stationary_two_electron", nbf);
-  integrals::for_each_unique_eri_quartet(system.shells.size(), [&](const auto& shells) {
-    const auto [first, second, third, fourth] = shells;
-    // Moving every slot together is a translation, even for distinct
-    // shells on one center. Keep independent-slot jets in the integral
-    // provider; only this physical nuclear contraction may elide them.
-    const auto atom = system.shells[first].atom_index;
-    if (system.shells[second].atom_index == atom && system.shells[third].atom_index == atom &&
-        system.shells[fourth].atom_index == atom)
-      return;
-    std::array<std::array<std::size_t, 4>, 8> orbit{};
-    std::size_t orbit_size = 0;
-    for (const auto& candidate : eri_permutations) {
-      const auto same_shells = [&](const auto& retained) {
-        for (std::size_t slot = 0; slot < shells.size(); ++slot)
-          if (shells[candidate[slot]] != shells[retained[slot]]) return false;
-        return true;
-      };
-      if (std::none_of(orbit.begin(), orbit.begin() + orbit_size, same_shells))
-        orbit[orbit_size++] = candidate;
+  bool run_serial = true;
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const std::size_t nshells = system.shells.size();
+  const std::size_t pair_count = (nshells % 2 == 0)
+                                     ? runtime::size_mul(nshells / 2, runtime::size_add(nshells, 1))
+                                     : runtime::size_mul(nshells, (nshells + 1) / 2);
+  unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
+  // Admit the shell-pair table, worker source accumulators, and per-worker
+  // quartet weight/output buffers before allocating any threaded workspace.
+  std::size_t pair_table_bytes = 0;
+  std::size_t per_worker_bytes = 0;
+  const std::size_t source_bytes = runtime::size_mul(result.sources.size(), sizeof(double));
+  const std::size_t worker_quartet_bytes =
+      runtime::size_add(quartet_weight_bytes, quartet_output_bytes);
+  const bool threaded_sizes_fit =
+      runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>), pair_table_bytes) &&
+      runtime::checked_add(source_bytes, worker_quartet_bytes, per_worker_bytes) &&
+      shared_retained <= maximum_numeric_bytes &&
+      pair_table_bytes <= maximum_numeric_bytes - shared_retained;
+  if (!threaded_sizes_fit) {
+    web_nthreads = 1U;
+  } else if (per_worker_bytes > 0) {
+    const std::size_t worker_budget = maximum_numeric_bytes - shared_retained - pair_table_bytes;
+    const std::size_t max_workers = worker_budget / per_worker_bytes;
+    if (max_workers < web_nthreads) web_nthreads = static_cast<unsigned>(max_workers);
+  }
+  if (web_nthreads > 1U) {
+    run_serial = false;
+    std::vector<std::array<std::size_t, 2>> shell_pairs;
+    shell_pairs.reserve(pair_count);
+    for (std::size_t first = 0; first < nshells; ++first)
+      for (std::size_t second = 0; second <= first; ++second)
+        shell_pairs.push_back({first, second});
+    struct ThreadForceAccum {
+      std::vector<double> sources;
+      double omitted_j{0.0};
+      double omitted_k{0.0};
+      std::uint64_t screened{0};
+      std::uint64_t quartets{0};
+      std::uint64_t primitives{0};
+    };
+    std::vector<ThreadForceAccum> accums(web_nthreads);
+    std::size_t actual_accum_bytes = 0;
+    for (auto& acc : accums) {
+      acc.sources.assign(result.sources.size(), 0.0);
+      actual_accum_bytes =
+          runtime::size_add(actual_accum_bytes, runtime::vector_bytes(acc.sources));
     }
-    coulomb_weights.clear();
-    exchange_weights.clear();
-    for (std::size_t ao_first = offsets[first]; ao_first < offsets[first + 1]; ++ao_first)
-      for (std::size_t ao_second = offsets[second]; ao_second < offsets[second + 1]; ++ao_second)
-        for (std::size_t ao_third = offsets[third]; ao_third < offsets[third + 1]; ++ao_third)
-          for (std::size_t ao_fourth = offsets[fourth]; ao_fourth < offsets[fourth + 1];
-               ++ao_fourth) {
-            const std::array<std::size_t, 4> aos{ao_first, ao_second, ao_third, ao_fourth};
-            double coulomb = 0.0, exchange = 0.0;
-            for (std::size_t permutation = 0; permutation < orbit_size; ++permutation) {
-              const auto& slots = orbit[permutation];
-              const std::int64_t indices[]{static_cast<std::int64_t>(aos[slots[0]]),
-                                           static_cast<std::int64_t>(aos[slots[1]]),
-                                           static_cast<std::int64_t>(aos[slots[2]]),
-                                           static_cast<std::int64_t>(aos[slots[3]])};
-              coulomb +=
-                  unrestricted
-                      ? generated::pbe_uks::coulomb(source_density.data(),
-                                                    source_weighted_density.data(), nbf, indices)
-                      : generated::pbe::coulomb(source_density.data(),
-                                                source_weighted_density.data(), nbf, indices);
-              if (hybrid) {
-                // TensorIR ordered cotangent, including asymmetric D:
-                // K coefficient / 2 * sum_spin D[a,c] D[b,d].
-                const auto ac = aos[slots[0]] * nbf + aos[slots[2]];
-                const auto bd = aos[slots[1]] * nbf + aos[slots[3]];
-                double pairing = source_density[ac] * source_density[bd];
-                if (unrestricted)
-                  pairing += source_density[matrix + ac] * source_density[matrix + bd];
-                exchange += 0.5 * strategy.spec.exchange.coefficient * pairing;
+    const auto threaded_live_capacity = runtime::size_add(
+        runtime::size_add(shared_retained, runtime::vector_bytes(shell_pairs)),
+        runtime::size_add(
+            actual_accum_bytes,
+            runtime::size_mul(static_cast<std::size_t>(web_nthreads), worker_quartet_bytes)));
+    result.numeric_capacity = std::max(result.numeric_capacity, threaded_live_capacity);
+    if (result.numeric_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+    runtime::sample_cpu_capacity(threaded_live_capacity);
+    // Interleaved static partitioning balances the triangular quartet work while
+    // keeping per-thread floating-point summation order bit-for-bit reproducible.
+    constexpr double budget_per_source = 5e-10;  // Eh/Bohr global bound
+    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+      auto& acc = accums[tid];
+      const double thread_budget = budget_per_source / static_cast<double>(active);
+      std::vector<double> local_coulomb, local_exchange;
+      local_coulomb.reserve(largest_quartet);
+      if (hybrid) local_exchange.reserve(largest_quartet);
+      for (std::size_t p = tid; p < shell_pairs.size(); p += active) {
+        const auto [first, second] = shell_pairs[p];
+        const auto atom = system.shells[first].atom_index;
+        const bool same_ab = (system.shells[second].atom_index == atom);
+        for (std::size_t q = 0; q <= p; ++q) {
+          const auto [third, fourth] = shell_pairs[q];
+          if (same_ab && system.shells[third].atom_index == atom &&
+              system.shells[fourth].atom_index == atom)
+            continue;
+          const std::array<std::size_t, 4> shells{first, second, third, fourth};
+          std::array<std::array<std::size_t, 4>, 8> orbit{};
+          std::size_t orbit_size = 0;
+          for (const auto& candidate : eri_permutations) {
+            const auto same_shells = [&](const auto& retained) {
+              for (std::size_t slot = 0; slot < shells.size(); ++slot)
+                if (shells[candidate[slot]] != shells[retained[slot]]) return false;
+              return true;
+            };
+            if (std::none_of(orbit.begin(), orbit.begin() + orbit_size, same_shells))
+              orbit[orbit_size++] = candidate;
+          }
+          local_coulomb.clear();
+          local_exchange.clear();
+          for (std::size_t ao_first = offsets[first]; ao_first < offsets[first + 1]; ++ao_first)
+            for (std::size_t ao_second = offsets[second]; ao_second < offsets[second + 1];
+                 ++ao_second)
+              for (std::size_t ao_third = offsets[third]; ao_third < offsets[third + 1]; ++ao_third)
+                for (std::size_t ao_fourth = offsets[fourth]; ao_fourth < offsets[fourth + 1];
+                     ++ao_fourth) {
+                  const std::array<std::size_t, 4> aos{ao_first, ao_second, ao_third, ao_fourth};
+                  double coulomb = 0.0, exchange = 0.0;
+                  for (std::size_t permutation = 0; permutation < orbit_size; ++permutation) {
+                    const auto& slots = orbit[permutation];
+                    const std::int64_t indices[]{static_cast<std::int64_t>(aos[slots[0]]),
+                                                 static_cast<std::int64_t>(aos[slots[1]]),
+                                                 static_cast<std::int64_t>(aos[slots[2]]),
+                                                 static_cast<std::int64_t>(aos[slots[3]])};
+                    coulomb +=
+                        unrestricted
+                            ? generated::pbe_uks::coulomb(source_density.data(),
+                                                          source_weighted_density.data(), nbf,
+                                                          indices)
+                            : generated::pbe::coulomb(source_density.data(),
+                                                      source_weighted_density.data(), nbf, indices);
+                    if (hybrid) {
+                      const auto ac = aos[slots[0]] * nbf + aos[slots[2]];
+                      const auto bd = aos[slots[1]] * nbf + aos[slots[3]];
+                      double pairing = source_density[ac] * source_density[bd];
+                      if (unrestricted)
+                        pairing += source_density[matrix + ac] * source_density[matrix + bd];
+                      exchange += 0.5 * strategy.spec.exchange.coefficient * pairing;
+                    }
+                  }
+                  local_coulomb.push_back(coulomb);
+                  if (hybrid) local_exchange.push_back(exchange);
+                }
+          const std::array<std::span<const double>, 2> channels{local_coulomb, local_exchange};
+          if (!bounds.empty()) {
+            const auto& ab = bounds[canonical_pair_index(first, second)];
+            const auto& cd = bounds[canonical_pair_index(third, fourth)];
+            const auto derivative_bound = ForceEnvelope::upper(ForceEnvelope::upper(ab[1] * cd[0]) +
+                                                               ForceEnvelope::upper(ab[0] * cd[1]));
+            if (std::isfinite(derivative_bound)) {
+              const auto omitted_j =
+                  omitted_force_bound(acc.omitted_j, derivative_bound, channels[0]);
+              const auto omitted_k =
+                  hybrid ? omitted_force_bound(acc.omitted_k, derivative_bound, channels[1]) : 0.0;
+              if (omitted_j <= thread_budget && omitted_k <= thread_budget) {
+                acc.omitted_j = omitted_j;
+                acc.omitted_k = omitted_k;
+                ++acc.screened;
+                continue;
               }
             }
-            coulomb_weights.push_back(coulomb);
-            if (hybrid) exchange_weights.push_back(exchange);
           }
-    const std::array<std::span<const double>, 2> channels{coulomb_weights, exchange_weights};
-    if (!bounds.empty()) {
-      const auto& ab = bounds[canonical_pair_index(first, second)];
-      const auto& cd = bounds[canonical_pair_index(third, fourth)];
-      // Coulomb Cauchy–Schwarz applied to both terms of the product rule.
-      // Bounds sum component norms; weights already fold the full shell orbit.
-      const auto derivative_bound = ForceEnvelope::upper(ForceEnvelope::upper(ab[1] * cd[0]) +
-                                                         ForceEnvelope::upper(ab[0] * cd[1]));
-      // Independent unsigned ledgers bound the omitted J and K contribution
-      // at every atom-axis (even repeated centers); never screen on cancellation.
-      constexpr double budget_per_source = 5e-10;  // Eh/Bohr, not a quartet cutoff
-      if (std::isfinite(derivative_bound)) {
-        const auto omitted_j =
-            omitted_force_bound(result.omitted_coulomb_bound, derivative_bound, channels[0]);
-        const auto omitted_k = hybrid ? omitted_force_bound(result.omitted_exchange_bound,
-                                                            derivative_bound, channels[1])
-                                      : 0.0;
-        if (omitted_j <= budget_per_source && omitted_k <= budget_per_source) {
-          result.omitted_coulomb_bound = omitted_j;
-          result.omitted_exchange_bound = omitted_k;
-          ++result.screened_quartets;
-          return;
+          std::uint64_t evaluations = 0;
+          const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
+              system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
+              integrals::WeightedEriDerivativeExecution::PackagedCpu);
+          if (evaluations > std::numeric_limits<std::uint64_t>::max() - acc.primitives)
+            throw std::overflow_error("stationary Direct primitive work count overflow");
+          acc.primitives += evaluations;
+          if (acc.quartets == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("stationary Direct shell work count overflow");
+          ++acc.quartets;
+          for (std::size_t channel = 0; channel < derivatives.size(); ++channel)
+            for (std::size_t slot = 0; slot < shells.size(); ++slot)
+              for (std::size_t axis = 0; axis < 3; ++axis)
+                acc.sources[(2 + channel) * ncoord + 3 * system.shells[shells[slot]].atom_index +
+                            axis] += derivatives[channel][3 * slot + axis];
         }
       }
+    });
+    for (const auto& acc : accums) {
+      for (std::size_t i = 0; i < result.sources.size(); ++i) result.sources[i] += acc.sources[i];
+      result.omitted_coulomb_bound =
+          ForceEnvelope::upper(result.omitted_coulomb_bound + acc.omitted_j);
+      result.omitted_exchange_bound =
+          ForceEnvelope::upper(result.omitted_exchange_bound + acc.omitted_k);
+      result.screened_quartets += acc.screened;
+      if (acc.quartets > std::numeric_limits<std::uint64_t>::max() - result.shell_quartets)
+        throw std::overflow_error("stationary Direct shell work count overflow");
+      result.shell_quartets += acc.quartets;
+      if (acc.primitives > std::numeric_limits<std::uint64_t>::max() - result.primitive_evaluations)
+        throw std::overflow_error("stationary Direct primitive work count overflow");
+      result.primitive_evaluations += acc.primitives;
     }
-    std::uint64_t evaluations = 0;
-    const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
-        system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
-        integrals::WeightedEriDerivativeExecution::PackagedCpu);
-    if (evaluations > std::numeric_limits<std::uint64_t>::max() - result.primitive_evaluations)
-      throw std::overflow_error("stationary Direct primitive work count overflow");
-    result.primitive_evaluations += evaluations;
-    if (result.shell_quartets == std::numeric_limits<std::uint64_t>::max())
-      throw std::overflow_error("stationary Direct shell work count overflow");
-    ++result.shell_quartets;
-    const auto live_capacity =
-        runtime::size_add(retained_capacity, runtime::vector_bytes(derivatives));
-    result.numeric_capacity = std::max(result.numeric_capacity, live_capacity);
+  }
+#endif
+  if (run_serial) {
+    std::vector<double> coulomb_weights, exchange_weights;
+    coulomb_weights.reserve(largest_quartet);
+    if (hybrid) exchange_weights.reserve(largest_quartet);
+    const auto retained_capacity = runtime::size_add(
+        shared_retained, runtime::vector_capacities(coulomb_weights, exchange_weights));
+    result.numeric_capacity = std::max(result.numeric_capacity,
+                                       runtime::size_add(retained_capacity, quartet_output_bytes));
     if (result.numeric_capacity > maximum_numeric_bytes) throw std::bad_alloc();
-    runtime::sample_cpu_capacity(live_capacity);
-    for (std::size_t channel = 0; channel < derivatives.size(); ++channel)
-      for (std::size_t slot = 0; slot < shells.size(); ++slot)
-        for (std::size_t axis = 0; axis < 3; ++axis)
-          result.sources[(2 + channel) * ncoord + 3 * system.shells[shells[slot]].atom_index +
-                         axis] += derivatives[channel][3 * slot + axis];
-    // Sample a long stream at completed shell boundaries, not in primitive kernels.
-    if (result.shell_quartets % (1u << 18) == 0) {
-      runtime::df_progress::number("eri_shell_submissions_at_sample", result.shell_quartets);
-      runtime::df_progress::number("eri_primitive_evaluations_at_sample",
-                                   result.primitive_evaluations);
-    }
-  });
+    integrals::for_each_unique_eri_quartet(system.shells.size(), [&](const auto& shells) {
+      const auto [first, second, third, fourth] = shells;
+      // Moving every slot together is a translation, even for distinct
+      // shells on one center. Keep independent-slot jets in the integral
+      // provider; only this physical nuclear contraction may elide them.
+      const auto atom = system.shells[first].atom_index;
+      if (system.shells[second].atom_index == atom && system.shells[third].atom_index == atom &&
+          system.shells[fourth].atom_index == atom)
+        return;
+      std::array<std::array<std::size_t, 4>, 8> orbit{};
+      std::size_t orbit_size = 0;
+      for (const auto& candidate : eri_permutations) {
+        const auto same_shells = [&](const auto& retained) {
+          for (std::size_t slot = 0; slot < shells.size(); ++slot)
+            if (shells[candidate[slot]] != shells[retained[slot]]) return false;
+          return true;
+        };
+        if (std::none_of(orbit.begin(), orbit.begin() + orbit_size, same_shells))
+          orbit[orbit_size++] = candidate;
+      }
+      coulomb_weights.clear();
+      exchange_weights.clear();
+      for (std::size_t ao_first = offsets[first]; ao_first < offsets[first + 1]; ++ao_first)
+        for (std::size_t ao_second = offsets[second]; ao_second < offsets[second + 1]; ++ao_second)
+          for (std::size_t ao_third = offsets[third]; ao_third < offsets[third + 1]; ++ao_third)
+            for (std::size_t ao_fourth = offsets[fourth]; ao_fourth < offsets[fourth + 1];
+                 ++ao_fourth) {
+              const std::array<std::size_t, 4> aos{ao_first, ao_second, ao_third, ao_fourth};
+              double coulomb = 0.0, exchange = 0.0;
+              for (std::size_t permutation = 0; permutation < orbit_size; ++permutation) {
+                const auto& slots = orbit[permutation];
+                const std::int64_t indices[]{static_cast<std::int64_t>(aos[slots[0]]),
+                                             static_cast<std::int64_t>(aos[slots[1]]),
+                                             static_cast<std::int64_t>(aos[slots[2]]),
+                                             static_cast<std::int64_t>(aos[slots[3]])};
+                coulomb +=
+                    unrestricted
+                        ? generated::pbe_uks::coulomb(source_density.data(),
+                                                      source_weighted_density.data(), nbf, indices)
+                        : generated::pbe::coulomb(source_density.data(),
+                                                  source_weighted_density.data(), nbf, indices);
+                if (hybrid) {
+                  // TensorIR ordered cotangent, including asymmetric D:
+                  // K coefficient / 2 * sum_spin D[a,c] D[b,d].
+                  const auto ac = aos[slots[0]] * nbf + aos[slots[2]];
+                  const auto bd = aos[slots[1]] * nbf + aos[slots[3]];
+                  double pairing = source_density[ac] * source_density[bd];
+                  if (unrestricted)
+                    pairing += source_density[matrix + ac] * source_density[matrix + bd];
+                  exchange += 0.5 * strategy.spec.exchange.coefficient * pairing;
+                }
+              }
+              coulomb_weights.push_back(coulomb);
+              if (hybrid) exchange_weights.push_back(exchange);
+            }
+      const std::array<std::span<const double>, 2> channels{coulomb_weights, exchange_weights};
+      if (!bounds.empty()) {
+        const auto& ab = bounds[canonical_pair_index(first, second)];
+        const auto& cd = bounds[canonical_pair_index(third, fourth)];
+        // Coulomb Cauchy–Schwarz applied to both terms of the product rule.
+        // Bounds sum component norms; weights already fold the full shell orbit.
+        const auto derivative_bound = ForceEnvelope::upper(ForceEnvelope::upper(ab[1] * cd[0]) +
+                                                           ForceEnvelope::upper(ab[0] * cd[1]));
+        // Independent unsigned ledgers bound the omitted J and K contribution
+        // at every atom-axis (even repeated centers); never screen on cancellation.
+        constexpr double budget_per_source = 5e-10;  // Eh/Bohr, not a quartet cutoff
+        if (std::isfinite(derivative_bound)) {
+          const auto omitted_j =
+              omitted_force_bound(result.omitted_coulomb_bound, derivative_bound, channels[0]);
+          const auto omitted_k = hybrid ? omitted_force_bound(result.omitted_exchange_bound,
+                                                              derivative_bound, channels[1])
+                                        : 0.0;
+          if (omitted_j <= budget_per_source && omitted_k <= budget_per_source) {
+            result.omitted_coulomb_bound = omitted_j;
+            result.omitted_exchange_bound = omitted_k;
+            ++result.screened_quartets;
+            return;
+          }
+        }
+      }
+      std::uint64_t evaluations = 0;
+      const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
+          system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
+          integrals::WeightedEriDerivativeExecution::PackagedCpu);
+      if (evaluations > std::numeric_limits<std::uint64_t>::max() - result.primitive_evaluations)
+        throw std::overflow_error("stationary Direct primitive work count overflow");
+      result.primitive_evaluations += evaluations;
+      if (result.shell_quartets == std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("stationary Direct shell work count overflow");
+      ++result.shell_quartets;
+      const auto live_capacity =
+          runtime::size_add(retained_capacity, runtime::vector_bytes(derivatives));
+      result.numeric_capacity = std::max(result.numeric_capacity, live_capacity);
+      if (result.numeric_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+      runtime::sample_cpu_capacity(live_capacity);
+      for (std::size_t channel = 0; channel < derivatives.size(); ++channel)
+        for (std::size_t slot = 0; slot < shells.size(); ++slot)
+          for (std::size_t axis = 0; axis < 3; ++axis)
+            result.sources[(2 + channel) * ncoord + 3 * system.shells[shells[slot]].atom_index +
+                           axis] += derivatives[channel][3 * slot + axis];
+      // Sample a long stream at completed shell boundaries, not in primitive kernels.
+      if (result.shell_quartets % (1u << 18) == 0) {
+        runtime::df_progress::number("eri_shell_submissions_at_sample", result.shell_quartets);
+        runtime::df_progress::number("eri_primitive_evaluations_at_sample",
+                                     result.primitive_evaluations);
+      }
+    });
+  }
   if (!std::all_of(result.sources.begin(), result.sources.end(),
                    [](double value) { return std::isfinite(value); }))
     throw std::runtime_error("stationary Direct integral sources are nonfinite");

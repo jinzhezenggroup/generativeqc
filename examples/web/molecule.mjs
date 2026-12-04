@@ -45,6 +45,13 @@ function parseFloatToken(token) {
   return Number(token.replace(/[dD]/, "E"));
 }
 
+function xyzError(code, message, vars) {
+  const error = new Error(message);
+  error.code = code;
+  if (vars) error.vars = vars;
+  return error;
+}
+
 /** Read standard XYZ (including atomic numbers, Fortran D exponents, extxyz
  * trailing columns, or multi-frame first frame) or an unheaded coordinate list. */
 export function parseXYZ(text) {
@@ -64,18 +71,18 @@ export function parseXYZ(text) {
     records = rows.filter(row => row.trim());
   }
   if (!records.length || (hasHeader && records.length !== expected)) {
-    throw new Error("XYZ 为空，或原子记录数与标题不符。");
+    throw xyzError("xyzEmptyOrMismatch", "XYZ 为空，或原子记录数与标题不符。");
   }
   const numbers = [], coordinates = [];
   for (const [index, row] of records.entries()) {
     const columns = row.trim().split(/\s+/);
     if (columns.length < 4) {
-      throw new Error(`第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`);
+      throw xyzError("xyzInvalidAtom", `第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`, {index: index + 1});
     }
     const number = parseSymbolOrNumber(columns[0]);
     const xyz = columns.slice(1, 4).map(parseFloatToken);
     if (number < 1 || xyz.some(value => !Number.isFinite(value))) {
-      throw new Error(`第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`);
+      throw xyzError("xyzInvalidAtom", `第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`, {index: index + 1});
     }
     numbers.push(number);
     coordinates.push(...xyz);

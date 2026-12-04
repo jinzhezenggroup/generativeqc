@@ -21,6 +21,14 @@ namespace generativeqc::runtime {
 inline std::size_t automatic_host_cache_bytes(
     const std::filesystem::path& proc = "/proc",
     const std::filesystem::path& cgroups = "/sys/fs/cgroup") noexcept {
+#if defined(__EMSCRIPTEN__)
+  // Browser WASM has no Linux /proc or cgroup filesystem. Returning early
+  // avoids compiling dead std::filesystem::is_directory/exists calls that pull
+  // env:__syscall_stat64 into the WASM import ABI and break cached older glue.
+  (void)proc;
+  (void)cgroups;
+  return 0;
+#else
   try {
     const auto number = [](const std::string& text, std::size_t& value) {
       const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -78,6 +86,7 @@ inline std::size_t automatic_host_cache_bytes(
     // Filesystem/observation failure must not invalidate the exact fallback.
     return 0;
   }
+#endif
 }
 
 }  // namespace generativeqc::runtime

@@ -42,9 +42,15 @@ class TemporaryCacheFile {
    */
   static std::filesystem::path default_directory(const char* configured = nullptr) {
     if (configured) return configured;
+#if defined(__EMSCRIPTEN__)
+    // TemporaryCacheFile is disabled outside Linux; avoid temp_directory_path
+    // pulling stat/__syscall_stat64 into browser WASM builds.
+    return {};
+#else
     std::error_code error;
     auto directory = std::filesystem::temp_directory_path(error);
     return error ? std::filesystem::path{} : directory;
+#endif
   }
 
   /** Leave three quarters of local free space available to other users. */

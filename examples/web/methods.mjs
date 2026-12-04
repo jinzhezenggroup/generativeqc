@@ -63,11 +63,16 @@ export function chooseMethod(group, multiplicity) {
 }
 
 /** Separate an unavailable spin variant from a missing native backend or functional implementation. */
-export function unavailableReason(entry) {
-  if (!entry) return "没有这个自旋对应的实现";
+export function unavailableReason(entry, lang = "zh") {
+  const en = lang === "en";
+  if (!entry) return en ? "No implementation for this spin multiplicity" : "没有这个自旋对应的实现";
   if (entry.cpu) return "";
-  if (entry.cuda) return "仅原生 CUDA 可用；网页版使用 CPU/WASM";
-  if (entry.reason.includes("no qualified native semilocal lowerer")) return "未生成完整的原生泛函计算路径（非网页验收限制）";
-  if (entry.reason.includes("not natively representable")) return "泛函组合暂不能由原生后端完整表示";
-  return entry.reason || "尚无原生后端实现";
+  if (entry.cuda) return en ? "Native CUDA only; browser uses CPU/WASM" : "仅原生 CUDA 可用；网页版使用 CPU/WASM";
+  if (entry.reason.includes("no qualified native semilocal lowerer")) {
+    return en ? "No generated native semilocal functional path" : "未生成完整的原生泛函计算路径（非网页验收限制）";
+  }
+  if (entry.reason.includes("not natively representable")) {
+    return en ? "Functional combination is not yet natively representable" : "泛函组合暂不能由原生后端完整表示";
+  }
+  return entry.reason || (en ? "No native backend implementation yet" : "尚无原生后端实现");
 }
