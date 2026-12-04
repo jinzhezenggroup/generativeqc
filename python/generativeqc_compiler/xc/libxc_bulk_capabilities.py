@@ -12,6 +12,7 @@ public-method claim is inferred from an earlier stage.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -33,32 +34,59 @@ _INTEGRAL_CAPABILITY_FILES = (
     "integral/scalar_c.py",
     "integral/cuda.py",
 )
+_CACHE_LOCK = threading.RLock()
 # Read-only process-local caches validated by filesystem stat signatures.
 # Any monkeypatch of read_catalog/source_hashes/file_hash or any on-disk edit
 # bypasses or invalidates these caches immediately.
 _CATALOG_CACHE: (
-    tuple[tuple[int, int, int, int, int], dict[str, Any], dict[str, dict[str, Any]]]
+    tuple[
+        tuple[str, tuple[int, int, int, int, int]],
+        dict[str, Any],
+        dict[str, dict[str, Any]],
+    ]
     | None
 ) = None
 _SOURCE_IDENTITY_CACHE: (
-    tuple[tuple[int, int, int, int, int], tuple[tuple[str, str], ...], str] | None
+    tuple[
+        tuple[str, tuple[int, int, int, int, int]],
+        str,
+        tuple[tuple[str, str], ...],
+        str,
+    ]
+    | None
 ) = None
 
 
 def _read_catalog_and_index() -> tuple[
-    Mapping[str, Any], dict[str, dict[str, Any]], tuple[int, int, int, int, int] | None
+    Mapping[str, Any],
+    dict[str, dict[str, Any]],
+    tuple[str, tuple[int, int, int, int, int]] | None,
 ]:
-    """Return (catalog, records_by_name, stat_sig) for read-only capability queries."""
+    """Return (catalog, records_by_name, cache_key) for read-only capability queries."""
     global _CATALOG_CACHE
     if libxc_bulk.read_catalog is _ORIGINAL_READ_CATALOG:
-        st = os.stat(libxc_bulk.CATALOG_PATH)
+        catalog_path = libxc_bulk.CATALOG_PATH
+        st = os.stat(catalog_path)
         sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        if _CATALOG_CACHE is not None and _CATALOG_CACHE[0] == sig:
-            return _CATALOG_CACHE[1], _CATALOG_CACHE[2], sig
+        cache_key = (str(catalog_path), sig)
+        with _CACHE_LOCK:
+            if _CATALOG_CACHE is not None and _CATALOG_CACHE[0] == cache_key:
+                return _CATALOG_CACHE[1], _CATALOG_CACHE[2], cache_key
         catalog = libxc_bulk.read_catalog()
         records = {record["name"]: record for record in catalog["registrations"]}
-        _CATALOG_CACHE = (sig, catalog, records)
-        return catalog, records, sig
+        st_after = os.stat(catalog_path)
+        sig_after = (
+            st_after.st_dev,
+            st_after.st_ino,
+            st_after.st_size,
+            st_after.st_mtime_ns,
+            st_after.st_ctime_ns,
+        )
+        if sig_after == sig:
+            with _CACHE_LOCK:
+                _CATALOG_CACHE = (cache_key, catalog, records)
+            return catalog, records, cache_key
+        return catalog, records, None
     catalog = libxc_bulk.read_catalog()
     records = {record["name"]: record for record in catalog["registrations"]}
     return catalog, records, None
@@ -243,7 +271,7 @@ def _imported_record(
 def _capability_source_identity(
     catalog: Mapping[str, Any],
     *,
-    catalog_sig: tuple[int, int, int, int, int] | None = None,
+    catalog_sig: tuple[str, tuple[int, int, int, int, int]] | None = None,
 ) -> str:
     """Bind proof to pinned scientific inputs and the executing compiler bytes.
 
@@ -263,22 +291,25 @@ def _capability_source_identity(
             for name in _INTEGRAL_CAPABILITY_FILES
         },
     }
+    provider = libxc_bulk.SOURCE_ASSET
     if (
         catalog_sig is not None
         and paths.source_hashes is _ORIGINAL_SOURCE_HASHES
         and file_hash is _ORIGINAL_FILE_HASH
     ):
         source_items = tuple(compiler_sources.items())
-        if (
-            _SOURCE_IDENTITY_CACHE is not None
-            and _SOURCE_IDENTITY_CACHE[0] == catalog_sig
-            and _SOURCE_IDENTITY_CACHE[1] == source_items
-        ):
-            return _SOURCE_IDENTITY_CACHE[2]
+        with _CACHE_LOCK:
+            if (
+                _SOURCE_IDENTITY_CACHE is not None
+                and _SOURCE_IDENTITY_CACHE[0] == catalog_sig
+                and _SOURCE_IDENTITY_CACHE[1] == provider
+                and _SOURCE_IDENTITY_CACHE[2] == source_items
+            ):
+                return _SOURCE_IDENTITY_CACHE[3]
         digest = canonical_hash(
             {
                 "schema": "generativeqc.libxc-bulk-capability-sources.v2",
-                "provider": libxc_bulk.SOURCE_ASSET,
+                "provider": provider,
                 "upstream": catalog["upstream"],
                 "source_files": catalog["source_files"],
                 "importer_semantics": catalog["importer_semantics"],
@@ -286,7 +317,8 @@ def _capability_source_identity(
                 "compiler_sources": compiler_sources,
             }
         )
-        _SOURCE_IDENTITY_CACHE = (catalog_sig, source_items, digest)
+        with _CACHE_LOCK:
+            _SOURCE_IDENTITY_CACHE = (catalog_sig, provider, source_items, digest)
         return digest
     return canonical_hash(
         {

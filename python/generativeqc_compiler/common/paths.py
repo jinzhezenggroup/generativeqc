@@ -7,6 +7,7 @@ require a checkout and are not installation-time dependencies.
 """
 
 import os
+import threading
 from pathlib import Path
 
 from .provenance import file_hash
@@ -16,12 +17,13 @@ LAYOUT_VERSION = 3
 
 _ORIGINAL_FILE_HASH = file_hash
 _VALID_FAMILIES = frozenset({"common", "integral", "tensor", "xc", "dft", "method"})
+_CACHE_LOCK = threading.RLock()
 # Process-local stat-validated caches avoid repeating directory walks and
 # SHA-256 reads for unchanged compiler files during multi-hundred-profile
 # code generation, while immediately invalidating on any filesystem edit.
 _FILE_HASH_CACHE: dict[Path, tuple[tuple[int, int, int, int, int], str]] = {}
 _FAMILY_TREE_CACHE: dict[
-    str,
+    tuple[Path, str],
     tuple[
         tuple[tuple[str, int, int, int, int], ...],
         tuple[tuple[str, Path], ...],
@@ -44,17 +46,23 @@ def cached_file_hash(path: Path) -> str:
     if file_hash is not _ORIGINAL_FILE_HASH:
         return file_hash(path)
     signature = _stat_signature(path)
-    cached = _FILE_HASH_CACHE.get(path)
-    if cached is not None and cached[0] == signature:
-        return cached[1]
+    with _CACHE_LOCK:
+        cached = _FILE_HASH_CACHE.get(path)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
     digest = file_hash(path)
-    _FILE_HASH_CACHE[path] = (signature, digest)
+    # Only cache when the file metadata stayed stable across the read.
+    if _stat_signature(path) == signature:
+        with _CACHE_LOCK:
+            _FILE_HASH_CACHE[path] = (signature, digest)
     return digest
 
 
 def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
     """Enumerate sorted (logical_name, path) entries under one compiler family."""
-    cached = _FAMILY_TREE_CACHE.get(family)
+    cache_key = (PACKAGE, family)
+    with _CACHE_LOCK:
+        cached = _FAMILY_TREE_CACHE.get(cache_key)
     if cached is not None:
         dir_signatures, entries = cached
         try:
@@ -90,7 +98,8 @@ def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
     dir_signatures_list.sort()
     entries_list.sort(key=lambda item: item[0])
     result = (tuple(dir_signatures_list), tuple(entries_list))
-    _FAMILY_TREE_CACHE[family] = result
+    with _CACHE_LOCK:
+        _FAMILY_TREE_CACHE[cache_key] = result
     return result[1]
 
 
