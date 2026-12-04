@@ -15,6 +15,7 @@ import typing
 from collections.abc import Mapping
 from pathlib import Path
 
+from benchmarks._retention import raw_output_path
 from benchmarks.dft_force_components import WORK_STAGES, normalize_force_work
 
 
@@ -485,7 +486,7 @@ def _coverage(records: list[dict[str, typing.Any]]) -> dict[str, typing.Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, action="append", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     args = parser.parse_args()
 
     records: list[dict[str, typing.Any]] = []

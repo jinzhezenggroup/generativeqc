@@ -91,6 +91,21 @@ def _run(script: str, *, without_site: bool) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+_LOAD_GENERATOR_HELPER = """
+def load_generator(name):
+    script_path = Path('tools/generate_' + name + '.py')
+    if script_path.exists():
+        return runpy.run_path(str(script_path), run_name='import_generator')
+    codegen = runpy.run_path('tools/codegen.py', run_name='import_generator')
+    if name in codegen['SINGLE_FILE_TARGETS']:
+        module_name, attr_path, _ = codegen['SINGLE_FILE_TARGETS'][name]
+    else:
+        module_name, attr_path = codegen['DIRECTORY_TARGETS'][name]
+    emitter = codegen['_load_attr'](module_name, attr_path)
+    return {attr_path.rsplit('.', 1)[-1]: emitter}
+"""
+
+
 @pytest.mark.parametrize("generator", GENERATORS)
 @pytest.mark.parametrize("preload", (False, True))
 def test_generator_keeps_canonical_packages_without_runtime(
@@ -103,7 +118,8 @@ import importlib
 import importlib.abc
 import runpy
 import sys
-
+from pathlib import Path
+{_LOAD_GENERATOR_HELPER}
 class BlockRuntime(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in {{'numpy', 'generativeqc', 'pyscf', 'torch', 'cupy'}}:
@@ -113,7 +129,7 @@ sys.meta_path.insert(0, BlockRuntime())
 packages = ('generativeqc_compiler.tensor', 'generativeqc_compiler.method',
             'generativeqc_compiler.dft', 'generativeqc_compiler.geometry')
 before = {{name: importlib.import_module(name) for name in packages}} if {preload!r} else {{}}
-runpy.run_path('tools/generate_{generator}.py', run_name='import_generator')
+load_generator({generator!r})
 import generativeqc_compiler
 for name in packages:
     package = importlib.import_module(name)
@@ -139,10 +155,12 @@ def test_generators_preserve_reference_exports_in_one_process(preload: bool) -> 
         f"""
 import importlib
 import runpy
+from pathlib import Path
+{_LOAD_GENERATOR_HELPER}
 tensor = importlib.import_module("generativeqc_compiler.tensor") if {preload!r} else None
 before = (tensor.execute, tensor.PackedLayout) if tensor is not None else None
 for generator in {GENERATORS!r}:
-    runpy.run_path('tools/generate_' + generator + '.py', run_name='import_generator')
+    load_generator(generator)
 after = importlib.import_module('generativeqc_compiler.tensor')
 assert tensor is None or after is tensor
 from generativeqc_compiler.tensor import execute, PackedLayout, Program, constant
@@ -169,13 +187,15 @@ import importlib
 import importlib.abc
 import runpy
 import sys
+from pathlib import Path
+{_LOAD_GENERATOR_HELPER}
 class BlockRuntime(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in {{'numpy', 'generativeqc', 'pyscf', 'torch', 'cupy'}}:
             raise AssertionError('source generation imported ' + fullname)
 sys.meta_path.insert(0, BlockRuntime())
 package = importlib.import_module('generativeqc_compiler.dft') if {preload!r} else None
-namespace = runpy.run_path('tools/generate_{generator}.py', run_name='import_generator')
+namespace = load_generator({generator!r})
 emit = namespace['native_header' if {generator!r} == 'cosx_derivative_native'
                  else 'emit_cosx_contractions']
 source = emit()
@@ -194,13 +214,15 @@ def test_cosx_generators_preserve_all_dft_exports(preload: bool) -> None:
         f"""
 import importlib
 import runpy
+from pathlib import Path
+{_LOAD_GENERATOR_HELPER}
 owners = {DFT_EXPORTS!r}
 package = importlib.import_module('generativeqc_compiler.dft')
 assert set(package.__all__) == set(owners)
 assert set(owners) <= set(dir(package))
 before = {{name: getattr(package, name) for name in owners}} if {preload!r} else {{}}
 for generator in ('cosx_derivative_native', 'cosx_contractions'):
-    runpy.run_path('tools/generate_' + generator + '.py', run_name='import_generator')
+    load_generator(generator)
 assert package is importlib.import_module('generativeqc_compiler.dft')
 for name, owner in owners.items():
     actual = getattr(package, name)

@@ -296,12 +296,13 @@ def admission_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
             ],
         ),
         (
-            "generate_df_mo_source.py",
-            ["--output", str(directory / "df_mo_source_generated.hpp")],
+            "codegen.py",
+            ["df_mo_source", "--output", str(directory / "df_mo_source_generated.hpp")],
         ),
         (
-            "generate_direct_resident_schedule.py",
+            "codegen.py",
             [
+                "direct_resident_schedule",
                 "--output",
                 str(directory / "generated_direct_resident_psss_schedule.cuh"),
             ],

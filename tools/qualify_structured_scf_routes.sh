@@ -38,9 +38,9 @@ if [[ $qualification_mode != run-only ]]; then
   exec 9> "$qualification_build/commands.log"
   export BASH_XTRACEFD=9
   set -x
-  "$qualification_python" "$qualification_root/tools/generate_matrix_product_cuda.py" \
+  "$qualification_python" "$qualification_root/tools/codegen.py" matrix_product_cuda \
     --output "$qualification_build/generated_matrix_product_lowering.hpp"
-  "$qualification_python" "$qualification_root/tools/generate_scf_density_cuda.py" \
+  "$qualification_python" "$qualification_root/tools/codegen.py" scf_density_cuda \
     --output "$qualification_build/generated_scf_density_cuda.cuh"
   qualification_includes=(-I"$qualification_build" -I"$qualification_root/src" \
     -I"$qualification_root/include" -I"$qualification_cuda/include")

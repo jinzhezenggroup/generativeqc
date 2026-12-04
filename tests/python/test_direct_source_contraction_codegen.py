@@ -69,7 +69,8 @@ def test_source_contraction_generation_is_registered() -> None:
     )
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text(encoding="utf-8")
     assert "GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER" in generated
-    assert "generate_direct_source_contraction.py" in generated
+    assert "direct_source_contraction" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER") == 2
 
 

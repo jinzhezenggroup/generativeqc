@@ -28,7 +28,8 @@ def test_reciprocal_generation_is_a_build_dependency() -> None:
     generated = (ROOT / "cmake/GenerativeQCGeneratedSources.cmake").read_text()
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text()
     native = (ROOT / "src/scf/cuda/direct_md_j.cu").read_text()
-    assert "generate_md_j_reciprocal.py" in generated
+    assert "md_j_reciprocal" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_MD_J_RECIPROCAL_HEADER") == 2
     assert '#include "generated_md_j_reciprocal.cuh"' in native
     assert not (ROOT / "src/scf/cuda/md_reciprocal_potential.cuh").exists()

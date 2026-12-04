@@ -66,5 +66,6 @@ def test_direct_recurrence_generation_is_registered() -> None:
     )
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text(encoding="utf-8")
     assert "GENERATIVEQC_DIRECT_RECURRENCE_HEADERS" in generated
-    assert "generate_direct_recurrence.py" in generated
+    assert "direct_recurrence" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_RECURRENCE_HEADERS") == 2

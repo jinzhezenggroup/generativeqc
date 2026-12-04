@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.benchmark_dft_force_components import _coverage, extract_records
+from benchmarks.benchmark_dft_force_components import _coverage, extract_records
 
 
 @pytest.mark.parametrize(

@@ -17,13 +17,15 @@ from generativeqc.ecp import ecp_integrals
 from generativeqc.profiles import file_hash
 from pyscf import scf
 
+from benchmarks._retention import raw_output_path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/python"))
 from test_ecp import fixture
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--trace-raw", action="store_true")
     args = parser.parse_args()

@@ -116,7 +116,8 @@ def test_cli_generates_the_qualification_header(tmp_path: Path) -> None:
     subprocess.run(
         [
             sys.executable,
-            str(root / "tools/generate_basis_transform_cuda.py"),
+            str(root / "tools/codegen.py"),
+            "basis_transform_cuda",
             "--output",
             str(output),
         ],

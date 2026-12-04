@@ -42,7 +42,7 @@ endforeach()
 set(GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER
     "${{CMAKE_BINARY_DIR}}/generated/generated_direct_resident_psss_schedule.cuh")
 add_custom_command(OUTPUT "${{GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}}"
-  COMMAND "{sys.executable}" "{ROOT / "tools/generate_direct_resident_schedule.py"}"
+  COMMAND "{sys.executable}" "{ROOT / "tools/codegen.py"}" direct_resident_schedule
           --output "${{GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}}")
 add_library(probe STATIC probe.cpp)
 generativeqc_configure_cuda_backend(probe)

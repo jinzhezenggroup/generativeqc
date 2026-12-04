@@ -51,9 +51,9 @@ generativeqc_register_cuda_generated_sources(generativeqc)
 """
 
 REQUIRED = {
-    "generated_direct_cartesian.cuh": "generate_direct_cartesian_contraction.py",
-    "generated_direct_contraction.cuh": "generate_direct_cartesian_contraction.py",
-    "generated_direct_pair_cache.cuh": "generate_direct_pair_cache.py",
+    "generated_direct_cartesian.cuh": "codegen.py",
+    "generated_direct_contraction.cuh": "codegen.py",
+    "generated_direct_pair_cache.cuh": "codegen.py",
     "generated_libxc_semilocal_registry.hpp": "generate_libxc_semilocal_cpu_registry.py",
     "generated_libxc_semilocal_registry.cpp": "generate_libxc_semilocal_cpu_registry.py",
     **{

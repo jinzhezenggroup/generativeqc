@@ -296,18 +296,18 @@ def test_cached_cartesian_norm_pullback_against_primal_only_oracle(
 
 
 @pytest.mark.parametrize(
-    "script,emit",
+    "command_args,emit",
     [
-        ("generate_nuclear_repulsion.py", emit_nuclear_repulsion_header),
-        ("generate_dispersion_scalar.py", emit_dispersion_scalar_header),
-        ("generate_gcp_scalar.py", emit_gcp_scalar_header),
-        ("generate_gfn2_pair_native.py", emit_gfn2_pair_header),
+        (("generate_nuclear_repulsion.py",), emit_nuclear_repulsion_header),
+        (("codegen.py", "dispersion_scalar"), emit_dispersion_scalar_header),
+        (("codegen.py", "gcp_scalar"), emit_gcp_scalar_header),
+        (("generate_gfn2_pair_native.py",), emit_gfn2_pair_header),
     ],
 )
 @pytest.mark.parametrize("python_flags", [(), ("-I", "-S")])
 def test_uninstalled_generator_is_deterministic_from_another_directory(
     tmp_path: Path,
-    script: str,
+    command_args: tuple[str, ...],
     emit: Callable[[], str],
     python_flags: tuple[str, ...],
 ) -> None:
@@ -317,7 +317,8 @@ def test_uninstalled_generator_is_deterministic_from_another_directory(
         [
             sys.executable,
             *python_flags,
-            str(ROOT / "tools" / script),
+            str(ROOT / "tools" / command_args[0]),
+            *command_args[1:],
             "--output",
             str(output),
         ],

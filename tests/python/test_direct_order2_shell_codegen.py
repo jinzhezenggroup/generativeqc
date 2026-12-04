@@ -38,5 +38,6 @@ def test_direct_order2_shell_generation_is_registered() -> None:
     )
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text(encoding="utf-8")
     assert "GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER" in generated
-    assert "generate_direct_order2_shell.py" in generated
+    assert "direct_order2_shell" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER") == 2

@@ -75,5 +75,6 @@ def test_direct_cartesian_contraction_generation_is_registered() -> None:
     )
     cuda = (ROOT / "cmake/GenerativeQCCuda.cmake").read_text(encoding="utf-8")
     assert "GENERATIVEQC_DIRECT_CARTESIAN_CONTRACTION_HEADERS" in generated
-    assert "generate_direct_cartesian_contraction.py" in generated
+    assert "direct_cartesian_contraction" in generated
+    assert "tools/codegen.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_CARTESIAN_CONTRACTION_HEADERS") == 2

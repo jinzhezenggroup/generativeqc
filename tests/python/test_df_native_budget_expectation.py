@@ -23,7 +23,8 @@ def test_native_cache_budget_expectations_match_planner(tmp_path: Path) -> None:
     subprocess.run(
         [
             sys.executable,
-            str(root / "tools/generate_df_exchange_schedule.py"),
+            str(root / "tools/codegen.py"),
+            "df_exchange_schedule",
             "--output",
             str(generated / "generated_df_exchange_schedule.hpp"),
         ],

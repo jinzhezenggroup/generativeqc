@@ -30,6 +30,8 @@ from generativeqc_compiler.tensor import (
 from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
+from benchmarks._retention import raw_output_path
+
 
 def benchmark(args: typing.Any) -> None:
     nvcc = find_nvcc()
@@ -157,7 +159,7 @@ def main() -> None:
         "--arch", default=os.environ.get("GENERATIVEQC_TENSOR_ARCH", "sm_120")
     )
     parser.add_argument("--cache", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     parser.add_argument("--size", type=int, default=512)
     parser.add_argument("--depth", type=int, default=24)
     parser.add_argument("--repeats", type=int, default=50)

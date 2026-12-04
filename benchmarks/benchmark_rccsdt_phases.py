@@ -6,10 +6,10 @@ import argparse
 import ctypes
 import json
 import time
-from pathlib import Path
 
 from generativeqc import Calculator, _native
 
+from benchmarks._retention import raw_output_path
 from benchmarks.readme_hf_scaling import scaling_cases
 
 EXPECTED = {
@@ -104,7 +104,7 @@ def main() -> None:
     parser.add_argument("--atoms", type=int, choices=(3, 6), action="append")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--budget", type=int, default=8 << 30)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=raw_output_path, required=True)
     args = parser.parse_args()
     atoms = args.atoms or [3, 6]
     library = _native.load_library(device=args.device)
