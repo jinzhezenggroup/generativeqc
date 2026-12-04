@@ -1138,11 +1138,21 @@ def runtime_indexed_select(
     axes = tuple(axis for axis, _ in selections)
     maps = tuple(mapping for _, mapping in selections)
     selected = set(axes)
-    indices = (index,) + tuple(
+    remaining = tuple(
         source_index
         for axis, source_index in enumerate(value.spec.indices)
         if axis not in selected
     )
+    used_names = {item.name for item in remaining}
+    leading = index
+    if leading.name in used_names:
+        suffix = 0
+        candidate = f"{leading.name}_selected"
+        while candidate in used_names:
+            suffix += 1
+            candidate = f"{leading.name}_selected_{suffix}"
+        leading = replace(leading, name=candidate)
+    indices = (leading,) + remaining
     declared = value.spec.result(indices=indices, symmetries=())
     spec = _infer(
         "runtime_indexed_select",

@@ -309,3 +309,22 @@ def test_arange_and_eye_symbolic_capture() -> None:
         np.testing.assert_allclose(fn(x), x + np.array([1.0, 2.0, 3.0]))
     finally:
         fn.close()
+
+
+def test_runtime_take_and_scatter_add_nonzero_axis_vjp() -> None:
+    def obj(x: Any, idx: Any) -> Any:
+        gathered = xp.take(x, idx, axis=1)
+        zeros = xp.zeros((2, 3), dtype=xp.float64)
+        scattered = xp.scatter_add(zeros, idx, gathered * gathered, axis=1)
+        return xp.sum(scattered)
+
+    x = np.array([[0.5, -1.0, 2.0], [1.5, 0.25, -0.75]], dtype=np.float64)
+    idx = np.array([2, 0, 2, 1], dtype=np.int64)
+    vg = xp.value_and_grad(obj, argnums=0, backend="reference")
+    try:
+        val, gx = vg(x, idx)
+        counts = np.array([1.0, 1.0, 2.0])
+        np.testing.assert_allclose(val, np.sum((x * x) * counts[None, :]))
+        np.testing.assert_allclose(gx, 2.0 * x * counts[None, :])
+    finally:
+        vg.close()
