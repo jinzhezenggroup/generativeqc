@@ -1,0 +1,572 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/types.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
+#include "molecule/basis.hpp"
+#include "posthf/smooth_dlpno.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
+#include "posthf/smooth_dlpno_uhf.hpp"
+
+#if GENERATIVEQC_HAS_CUDA
+#include <cublas_v2.h>
+#include <cuda_runtime_api.h>
+#endif
+
+namespace {
+
+using generativeqc::core::Atom;
+using generativeqc::core::Primitive;
+using generativeqc::core::Shell;
+using generativeqc::core::System;
+using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::compute_smooth_uhf_dlpno_cpu;
+using generativeqc::local_cc::SmoothPnoCcsdOptions;
+using generativeqc::local_cc::SmoothPnoMode;
+using generativeqc::local_cc::SmoothTriplesModel;
+using generativeqc::local_cc::SmoothUhfDlpnoOptions;
+using generativeqc::local_cc::SmoothUhfDlpnoResult;
+
+constexpr double kAngstromToBohr = 1.8897261246257702;
+
+void require(bool cond, const std::string& msg) {
+  if (!cond) {
+    throw std::runtime_error("test_smooth_dlpno_phase4_uhf failure: " + msg);
+  }
+}
+
+void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,
+               const std::vector<std::pair<double, double>>& prims) {
+  Shell sh{};
+  sh.atom_index = atom;
+  sh.angular_momentum = l;
+  for (const auto& [e, c] : prims) sh.primitives.push_back(Primitive{e, c});
+  sys.shells.push_back(std::move(sh));
+}
+
+void add_o_obs(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}, {0.380389, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}, {0.380389, 0.39195739}});
+  add_shell(sys, atom, 1, {{0.25, 1.0}});
+}
+
+void add_c_sto3g(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{71.616837, 0.15432897}, {13.045096, 0.53532814}, {3.5305122, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{2.9412494, -0.09996723}, {0.6834831, 0.39951283}, {0.2222899, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{2.9412494, 0.15591627}, {0.6834831, 0.60768372}, {0.2222899, 0.39195739}});
+}
+
+void add_h_obs(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.1688554, 0.44463454}});
+  add_shell(sys, atom, 0, {{0.12, 1.0}});
+  add_shell(sys, atom, 1, {{0.75, 1.0}});
+}
+
+void add_h_sto3g(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.1688554, 0.44463454}});
+}
+
+void add_heavy_halogen_obs(System& sys, std::uint32_t atom) {
+  // Compact valence basis for 25 valence electrons on Br (ECP10MDF) / I (ECP28MDF).
+  add_shell(sys, atom, 0, {{18.5, 0.35}, {6.2, 0.65}});
+  add_shell(sys, atom, 0, {{2.1, 1.0}});
+  add_shell(sys, atom, 0, {{0.55, 1.0}});
+  add_shell(sys, atom, 0, {{0.16, 1.0}});
+  add_shell(sys, atom, 1, {{12.4, 0.4}, {4.1, 0.6}});
+  add_shell(sys, atom, 1, {{1.35, 1.0}});
+  add_shell(sys, atom, 1, {{0.35, 1.0}});
+  add_shell(sys, atom, 2, {{6.8, 0.45}, {2.1, 0.55}});
+  add_shell(sys, atom, 2, {{0.62, 1.0}});
+}
+
+void add_o_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{40.0, 1.0}});
+  add_shell(sys, atom, 0, {{10.0, 1.0}});
+  add_shell(sys, atom, 0, {{2.5, 1.0}});
+  add_shell(sys, atom, 0, {{0.6, 1.0}});
+  add_shell(sys, atom, 1, {{8.0, 1.0}});
+  add_shell(sys, atom, 1, {{2.0, 1.0}});
+  add_shell(sys, atom, 1, {{0.5, 1.0}});
+  add_shell(sys, atom, 2, {{3.5, 1.0}});
+  add_shell(sys, atom, 2, {{0.9, 1.0}});
+}
+
+void add_c_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{25.0, 1.0}});
+  add_shell(sys, atom, 0, {{6.0, 1.0}});
+  add_shell(sys, atom, 0, {{1.5, 1.0}});
+  add_shell(sys, atom, 0, {{0.4, 1.0}});
+  add_shell(sys, atom, 1, {{5.0, 1.0}});
+  add_shell(sys, atom, 1, {{1.2, 1.0}});
+  add_shell(sys, atom, 1, {{0.35, 1.0}});
+  add_shell(sys, atom, 2, {{2.0, 1.0}});
+}
+
+void add_h_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{4.5, 1.0}});
+  add_shell(sys, atom, 0, {{1.1, 1.0}});
+  add_shell(sys, atom, 0, {{0.28, 1.0}});
+  add_shell(sys, atom, 1, {{1.5, 1.0}});
+  add_shell(sys, atom, 1, {{0.45, 1.0}});
+  add_shell(sys, atom, 2, {{1.1, 1.0}});
+}
+
+void add_heavy_halogen_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{36.0, 1.0}});
+  add_shell(sys, atom, 0, {{11.0, 1.0}});
+  add_shell(sys, atom, 0, {{3.4, 1.0}});
+  add_shell(sys, atom, 0, {{1.0, 1.0}});
+  add_shell(sys, atom, 0, {{0.28, 1.0}});
+  add_shell(sys, atom, 1, {{16.0, 1.0}});
+  add_shell(sys, atom, 1, {{4.8, 1.0}});
+  add_shell(sys, atom, 1, {{1.4, 1.0}});
+  add_shell(sys, atom, 1, {{0.38, 1.0}});
+  add_shell(sys, atom, 2, {{10.0, 1.0}});
+  add_shell(sys, atom, 2, {{3.0, 1.0}});
+  add_shell(sys, atom, 2, {{0.85, 1.0}});
+  add_shell(sys, atom, 3, {{4.2, 1.0}});
+  add_shell(sys, atom, 3, {{1.2, 1.0}});
+}
+
+std::pair<System, System> build_system(const std::vector<Atom>& atoms, int charge,
+                                       unsigned multiplicity, bool attach_ecp = false,
+                                       bool sto3g_light = false) {
+  System obs{}, aux{};
+  obs.atoms = atoms;
+  aux.atoms = atoms;
+  obs.charge = aux.charge = charge;
+  obs.multiplicity = aux.multiplicity = multiplicity;
+  obs.basis_representation = aux.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+  for (std::uint32_t a = 0; a < atoms.size(); ++a) {
+    const int z = atoms[a].atomic_number;
+    if (z == 8) {
+      add_o_obs(obs, a);
+      add_o_aux(aux, a);
+    } else if (z == 6) {
+      add_c_sto3g(obs, a);
+      add_c_aux(aux, a);
+    } else if (z == 1) {
+      if (sto3g_light)
+        add_h_sto3g(obs, a);
+      else
+        add_h_obs(obs, a);
+      add_h_aux(aux, a);
+    } else if (z == 35 || z == 53) {
+      add_heavy_halogen_obs(obs, a);
+      add_heavy_halogen_aux(aux, a);
+    } else {
+      throw std::invalid_argument("Unsupported atomic number in Phase 4 test");
+    }
+  }
+  std::string detail;
+  require(
+      generativeqc::molecule::validate_and_normalize(obs, detail, 4) == GENERATIVEQC_STATUS_SUCCESS,
+      "obs validate failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(aux, detail, 4) == GENERATIVEQC_STATUS_SUCCESS,
+      "aux validate failed: " + detail);
+  if (attach_ecp) {
+    const std::size_t n_ecp = generativeqc::integrals::attach_small_core_mdf_ecp(obs);
+    require(n_ecp > 0, "expected small-core MDF ECP attachment on Br/I");
+  }
+  return {std::move(obs), std::move(aux)};
+}
+
+struct UhfFdErrors {
+  double hf{0.0};
+  double mp2{0.0};
+  double cc_inc{0.0};
+  double triples{0.0};
+  double total{0.0};
+};
+
+UhfFdErrors check_uhf_richardson_fd(const std::vector<Atom>& atoms, int charge, unsigned mult,
+                                    const SmoothUhfDlpnoOptions& opts, bool attach_ecp,
+                                    const std::vector<std::size_t>& coords, double step = 1.0e-3,
+                                    bool sto3g_light = false, bool central_2pt = false) {
+  auto [obs0, aux0] = build_system(atoms, charge, mult, attach_ecp, sto3g_light);
+  const auto r0 = compute_smooth_uhf_dlpno_cpu(obs0, aux0, opts);
+
+  SmoothUhfDlpnoOptions e_opts = opts;
+  e_opts.compute_forces = false;
+
+  UhfFdErrors errs{};
+  for (std::size_t c : coords) {
+    const std::size_t atom = c / 3;
+    const std::size_t axis = c % 3;
+    auto eval = [&](double delta) {
+      auto disp = atoms;
+      disp[atom].position[axis] += delta;
+      auto [ob, ax] = build_system(disp, charge, mult, attach_ecp, sto3g_light);
+      return compute_smooth_uhf_dlpno_cpu(ob, ax, e_opts);
+    };
+    const auto rp1 = eval(+step);
+    const auto rm1 = eval(-step);
+    const auto rp2 = central_2pt ? rp1 : eval(+2.0 * step);
+    const auto rm2 = central_2pt ? rm1 : eval(-2.0 * step);
+    auto rich = [&](double ep1, double em1, double ep2, double em2) {
+      return central_2pt ? -(ep1 - em1) / (2.0 * step)
+                         : -(-ep2 + 8.0 * ep1 - 8.0 * em1 + em2) / (12.0 * step);
+    };
+    errs.hf = std::max(errs.hf, std::abs(r0.hf_forces[c] - rich(rp1.hf_energy, rm1.hf_energy,
+                                                                rp2.hf_energy, rm2.hf_energy)));
+    errs.mp2 = std::max(
+        errs.mp2, std::abs(r0.mp2_forces[c] - rich(rp1.mp2_corr_energy, rm1.mp2_corr_energy,
+                                                   rp2.mp2_corr_energy, rm2.mp2_corr_energy)));
+    errs.cc_inc = std::max(
+        errs.cc_inc, std::abs(r0.cc_increment_forces[c] -
+                              rich(rp1.local_cc_increment_energy, rm1.local_cc_increment_energy,
+                                   rp2.local_cc_increment_energy, rm2.local_cc_increment_energy)));
+    errs.triples = std::max(errs.triples, std::abs(r0.triples_forces[c] -
+                                                   rich(rp1.triples_energy, rm1.triples_energy,
+                                                        rp2.triples_energy, rm2.triples_energy)));
+    errs.total = std::max(errs.total,
+                          std::abs(r0.total_forces[c] - rich(rp1.total_energy, rm1.total_energy,
+                                                             rp2.total_energy, rm2.total_energy)));
+  }
+  return errs;
+}
+
+void test_empty_spin_h2_triplet() {
+  // H2 triplet (multiplicity = 3 => n_occ_a = 2, n_occ_b = 0: empty beta spin channel!).
+  const std::vector<Atom> atoms = {
+      Atom{1, {0.0, 0.0, 0.0}},
+      Atom{1, {0.0, 0.0, 1.4 * kAngstromToBohr}},
+  };
+  auto [obs, aux] = build_system(atoms, 0, 3);
+
+  // 1. Canonical all-on parity against independent PySCF DF-UHF + GCCSD!
+  SmoothUhfDlpnoOptions can_opts{};
+  can_opts.mode = SmoothPnoMode::FullCanonical;
+  can_opts.localize_occupied = false;
+  can_opts.triples_model = SmoothTriplesModel::LocalT0;  // must safely yield 0 with n_occ=2!
+  can_opts.compute_forces = true;
+  const auto r_can = compute_smooth_uhf_dlpno_cpu(obs, aux, can_opts);
+
+  constexpr double kPyscfH2TripletUhf = -0.941283954213769;
+  constexpr double kPyscfH2TripletCc = -0.001459659250804;
+  std::cout << std::scientific << std::setprecision(4) << "[H2-triplet] n_occ=("
+            << r_can.n_occ_alpha << "," << r_can.n_occ_beta << ") <S^2>=" << r_can.spin_squared
+            << " |dE_UHF|=" << std::abs(r_can.hf_energy - kPyscfH2TripletUhf)
+            << " |dE_CC|=" << std::abs(r_can.ccsd_corr_energy - kPyscfH2TripletCc)
+            << " |E_T|=" << std::abs(r_can.triples_energy) << "\n";
+  require(r_can.n_occ_alpha == 2 && r_can.n_occ_beta == 0, "H2 triplet must have n_occ_beta == 0");
+  require(std::abs(r_can.hf_energy - kPyscfH2TripletUhf) < 1.0e-10,
+          "H2 triplet DF-UHF mismatch vs PySCF");
+  require(std::abs(r_can.ccsd_corr_energy - kPyscfH2TripletCc) < 1.0e-10,
+          "H2 triplet DF-UCCSD mismatch vs PySCF");
+  require(std::abs(r_can.triples_energy) < 1.0e-15, "H2 triplet must have zero triples energy");
+
+  // 2. Smooth PNO crossing + PM localization + exact analytic forces vs 4-point Richardson FD!
+  SmoothUhfDlpnoOptions sm_opts{};
+  sm_opts.mode = SmoothPnoMode::SmoothQuintic;
+  sm_opts.n_lo = 1.0e-6;
+  sm_opts.n_hi = 5.0e-4;
+  sm_opts.enable_pair_screening = true;
+  sm_opts.pair_lo = 1.0e-4;
+  sm_opts.pair_hi = 5.0e-2;
+  sm_opts.localize_occupied = true;
+  sm_opts.compute_forces = true;
+  const auto r_sm = compute_smooth_uhf_dlpno_cpu(obs, aux, sm_opts);
+  const auto fd = check_uhf_richardson_fd(atoms, 0, 3, sm_opts, false, {0, 1, 2, 3, 4, 5}, 1.0e-3);
+  std::cout << "[H2-triplet-smooth-FD] partial_pno=" << r_sm.partial_pno_count << " HF=" << fd.hf
+            << " MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc << " TOT=" << fd.total << "\n";
+  require(r_sm.partial_pno_count > 0, "H2 triplet must have active smooth PNOs");
+  require(fd.hf < 1.0e-8 && fd.mp2 < 1.0e-8 && fd.cc_inc < 1.0e-8 && fd.total < 1.0e-7,
+          "H2 triplet empty-spin smooth PNO FD failed");
+}
+
+void test_oh_doublet_pno_crossing_and_triples() {
+  const std::vector<Atom> atoms = {
+      Atom{8, {0.0, 0.0, 0.0}},
+      Atom{1, {0.10 * kAngstromToBohr, 0.05 * kAngstromToBohr, 0.97 * kAngstromToBohr}},
+  };
+  auto [obs, aux] = build_system(atoms, 0, 2);
+
+  // 1. Canonical (T0) vs Per-Spin PM Localized (T1) orbital-rotation invariance!
+  SmoothUhfDlpnoOptions can_t0{};
+  can_t0.mode = SmoothPnoMode::FullCanonical;
+  can_t0.localize_occupied = false;
+  can_t0.triples_model = SmoothTriplesModel::LocalT0;
+  can_t0.compute_forces = true;
+  const auto r_can = compute_smooth_uhf_dlpno_cpu(obs, aux, can_t0);
+
+  SmoothUhfDlpnoOptions loc_t1 = can_t0;
+  loc_t1.localize_occupied = true;
+  loc_t1.triples_model = SmoothTriplesModel::LocalT1;
+  const auto r_loc_t1 = compute_smooth_uhf_dlpno_cpu(obs, aux, loc_t1);
+
+  SmoothUhfDlpnoOptions loc_t0 = loc_t1;
+  loc_t0.triples_model = SmoothTriplesModel::LocalT0;
+  const auto r_loc_t0 = compute_smooth_uhf_dlpno_cpu(obs, aux, loc_t0);
+
+  double max_df_inv = 0.0;
+  for (std::size_t c = 0; c < 6; ++c) {
+    max_df_inv = std::max(max_df_inv, std::abs(r_can.total_forces[c] - r_loc_t1.total_forces[c]));
+  }
+  std::cout << "[OH-doublet-invariance] E_UHF=" << std::setprecision(12) << r_can.hf_energy
+            << " E_CC=" << r_can.ccsd_corr_energy << " E_T_can=" << r_can.triples_energy
+            << std::setprecision(3)
+            << " |dE_inv|=" << std::abs(r_can.total_energy - r_loc_t1.total_energy)
+            << " max|dF_inv|=" << max_df_inv
+            << " |loc(T0)-loc(T1)|=" << std::abs(r_loc_t0.triples_energy - r_loc_t1.triples_energy)
+            << "\n";
+  constexpr double kPyscfOhUhf = -74.483865535879488;
+  constexpr double kPyscfOhCc = -0.070158198860368;
+  constexpr double kPyscfOhEt = -0.000946681390381;
+  require(std::abs(r_can.hf_energy - kPyscfOhUhf) < 1.0e-10, "OH doublet DF-UHF mismatch vs PySCF");
+  require(std::abs(r_can.ccsd_corr_energy - kPyscfOhCc) < 1.0e-9,
+          "OH doublet DF-UCCSD mismatch vs PySCF");
+  require(std::abs(r_can.triples_energy - kPyscfOhEt) < 1.0e-9,
+          "OH doublet DF-UCCSD(T) mismatch vs PySCF");
+  require(std::abs(r_can.total_energy - r_loc_t1.total_energy) < 1.0e-10,
+          "OH doublet localized (T1) must match canonical (T0) energy");
+  require(max_df_inv < 1.0e-9, "OH doublet localized (T1) must match canonical (T0) forces");
+  require(std::abs(r_loc_t0.triples_energy - r_loc_t1.triples_energy) > 1.0e-6,
+          "OH doublet localized (T0) must differ from iterative (T1)");
+
+  // 2. Smooth UHF PNO + pair + TNO + triple-screening crossing for BOTH (T0) and (T1) + ablation!
+  for (const auto model : {SmoothTriplesModel::LocalT0, SmoothTriplesModel::LocalT1}) {
+    SmoothUhfDlpnoOptions opts{};
+    opts.mode = SmoothPnoMode::SmoothQuintic;
+    opts.n_lo = 1.0e-6;
+    opts.n_hi = 2.5e-4;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 5.0e-2;
+    opts.localize_occupied = true;
+    opts.triples_model = model;
+    opts.enable_tno_filter = true;
+    opts.tno_lo = 1.0e-6;
+    opts.tno_hi = 2.5e-4;
+    opts.enable_triple_screening = true;
+    opts.triple_lo = 1.0e-5;
+    opts.triple_hi = 2.0e-2;
+    opts.compute_forces = true;
+
+    const bool full_fd = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_FD") != nullptr;
+    const std::vector<std::size_t> oh_coords =
+        full_fd ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5}
+                : ((model == SmoothTriplesModel::LocalT0) ? std::vector<std::size_t>{0, 2, 5}
+                                                          : std::vector<std::size_t>{2, 5});
+    const auto r0 = compute_smooth_uhf_dlpno_cpu(obs, aux, opts);
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, opts, false, oh_coords,
+                                            full_fd ? 1.0e-3 : 2.5e-4, false, !full_fd);
+    std::cout << "[OH-doublet-smooth-FD] model="
+              << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
+              << " partial_pno=" << r0.partial_pno_count << " partial_tno=" << r0.partial_tno_count
+              << " E_T=" << r0.triples_energy << " HF=" << fd.hf << " MP2=" << fd.mp2
+              << " CC_inc=" << fd.cc_inc << " T=" << fd.triples << " TOT=" << fd.total << "\n";
+    require(r0.partial_pno_count > 0 && r0.partial_tno_count > 0 &&
+                std::abs(r0.triples_energy) > 1.0e-6,
+            "OH doublet must have active PNOs, TNOs, and nontrivial triples");
+    require(fd.hf < 1.0e-7 && fd.mp2 < 1.0e-7 && fd.cc_inc < 5.0e-7 && fd.triples < 1.0e-7 &&
+                fd.total < 5.0e-7,
+            "OH doublet smooth UHF PNO+TNO+triples FD failed");
+
+    if (model == SmoothTriplesModel::LocalT0) {
+      SmoothUhfDlpnoOptions abl = opts;
+      abl.omit_filter_response_for_test = true;
+      const auto fd_abl = check_uhf_richardson_fd(atoms, 0, 2, abl, false, {5},
+                                                  full_fd ? 1.0e-3 : 2.5e-4, false, !full_fd);
+      std::cout << "[OH-doublet-ablation] ablated_total_err=" << fd_abl.total << "\n";
+      require(fd_abl.total > 1.0e-5, "OH doublet omitting Fréchet response must fail FD");
+    }
+  }
+}
+
+void test_heavy_halogen_ecp_closed_and_open_shell() {
+  // 1. Closed-shell bent H2Br+ (ECP10MDF) and H2I+ (ECP28MDF) (non-linear C1 geometry avoids
+  //    exact C_inf_v lone-pair occupied degeneracy) with heavy-atom ECP center motion!
+  for (const auto& [label, z_heavy, bond] : std::vector<std::tuple<std::string, int, double>>{
+           {"H2Br+(ECP10MDF)", 35, 2.75},
+           {"H2I+(ECP28MDF)", 53, 3.10},
+       }) {
+    const std::vector<Atom> atoms = {
+        Atom{z_heavy, {0.0, 0.0, 0.0}},
+        Atom{1, {0.18, 0.07, bond}},
+        Atom{1, {-0.14, -0.09, bond + 1.45}},
+    };
+    SmoothUhfDlpnoOptions opts{};
+    opts.mode = SmoothPnoMode::SmoothQuintic;
+    opts.n_lo = 1.0e-5;
+    opts.n_hi = 1.0e-3;
+    opts.n_frozen_core = 9;  // Freeze 3s3p3d (Br) / 4s4p4d (I) semi-core; correlate 4s4p/5s5p+H!
+    opts.localize_occupied = true;
+    opts.triples_model = SmoothTriplesModel::LocalT0;
+    opts.enable_tno_filter = true;
+    opts.tno_lo = 1.0e-5;
+    opts.tno_hi = 1.0e-3;
+    opts.compute_forces = true;
+
+    // Check heavy-atom ECP center and H coordinates (full 4-coord 4-pt Richardson under FULL_FD).
+    const bool full_fd = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_FD") != nullptr;
+    const std::vector<std::size_t> h_coords =
+        full_fd ? std::vector<std::size_t>{0, 2, 5, 8} : std::vector<std::size_t>{2};
+    const auto fd = check_uhf_richardson_fd(atoms, /*charge=*/1, /*mult=*/1, opts,
+                                            /*attach_ecp=*/true, h_coords, 5.0e-4, false, false);
+    std::cout << "[" << label << "-ECP-FD] HF=" << fd.hf << " MP2=" << fd.mp2
+              << " CC_inc=" << fd.cc_inc << " T0=" << fd.triples << " TOT=" << fd.total << "\n";
+    require(fd.hf < 1.0e-7 && fd.mp2 < 1.0e-7 && fd.cc_inc < 5.0e-7 && fd.triples < 1.0e-7 &&
+                fd.total < 5.0e-7,
+            label + " closed-shell ECP smooth DLPNO FD failed");
+  }
+
+  // 2. Open-shell BrH2 doublet (UHF + ECP10MDF) and IH2 doublet (UHF + ECP28MDF) with heavy-atom
+  //    ECP center motion, smooth PNO+TNO crossing, and (T0)/(T1) forces!
+  for (const auto& [label, z_heavy, bond] : std::vector<std::tuple<std::string, int, double>>{
+           {"BrH2-doublet(ECP10MDF)", 35, 2.80},
+           {"IH2-doublet(ECP28MDF)", 53, 3.15},
+       }) {
+    const std::vector<Atom> atoms = {
+        Atom{z_heavy, {0.0, 0.0, 0.0}},
+        Atom{1, {0.15, 0.08, bond}},
+        Atom{1, {-0.10, -0.06, bond + 1.50}},
+    };
+    const bool full_fd = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_FD") != nullptr;
+    const std::vector<SmoothTriplesModel> models =
+        full_fd ? std::vector<SmoothTriplesModel>{SmoothTriplesModel::LocalT0,
+                                                  SmoothTriplesModel::LocalT1}
+                : ((z_heavy == 35) ? std::vector<SmoothTriplesModel>{SmoothTriplesModel::LocalT0}
+                                   : std::vector<SmoothTriplesModel>{SmoothTriplesModel::LocalT1});
+    for (const auto model : models) {
+      SmoothUhfDlpnoOptions opts{};
+      opts.mode = SmoothPnoMode::SmoothQuintic;
+      opts.n_lo = 1.0e-5;
+      opts.n_hi = 1.0e-3;
+      opts.n_frozen_core = 9;
+      opts.localize_occupied = true;
+      opts.triples_model = model;
+      opts.enable_tno_filter = true;
+      opts.tno_lo = 1.0e-5;
+      opts.tno_hi = 1.0e-3;
+      opts.compute_forces = true;
+
+      // Default CI checks heavy-atom ECP center (2) for BrH2(T0) and IH2(T1); set
+      // GENERATIVEQC_SMOOTH_DLPNO_FULL_FD=1 to sweep both T0 and T1 across {0, 2, 8} / {2, 8}.
+      const std::vector<std::size_t> test_coords =
+          full_fd ? ((model == SmoothTriplesModel::LocalT0) ? std::vector<std::size_t>{0, 2, 8}
+                                                            : std::vector<std::size_t>{2, 8})
+                  : std::vector<std::size_t>{2};
+      const auto fd = check_uhf_richardson_fd(atoms, 0, 2, opts, /*attach_ecp=*/true, test_coords,
+                                              5.0e-4, false, false);
+      std::cout << "[" << label << "-" << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
+                << "-FD] HF=" << fd.hf << " MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc
+                << " T=" << fd.triples << " TOT=" << fd.total << "\n";
+      require(fd.hf < 1.0e-7 && fd.mp2 < 1.0e-7 && fd.cc_inc < 5.0e-7 && fd.triples < 5.0e-7 &&
+                  fd.total < 5.0e-7,
+              label + " open-shell UHF+ECP FD failed");
+    }
+  }
+}
+
+void test_distorted_benzene_near_degeneracy() {
+  // Distorted C6H6 ring testing near-degenerate pi/pi* PNO eigenvalues & smooth Fréchet stability!
+  std::vector<Atom> atoms;
+  constexpr double kRC = 1.395 * kAngstromToBohr;
+  constexpr double kRH = 2.480 * kAngstromToBohr;
+  for (int k = 0; k < 6; ++k) {
+    const double ang = static_cast<double>(k) * (3.14159265358979323846 / 3.0);
+    // Gentle non-symmetric distortion (0.015 bohr) keeping near-degeneracy intact!
+    const double dr = (k == 0) ? 0.015 : ((k == 3) ? -0.012 : 0.0);
+    const double dz = (k % 2 == 0) ? 0.008 : -0.008;
+    atoms.push_back(Atom{6, {(kRC + dr) * std::cos(ang), (kRC + dr) * std::sin(ang), dz}});
+  }
+  for (int k = 0; k < 6; ++k) {
+    const double ang = static_cast<double>(k) * (3.14159265358979323846 / 3.0);
+    atoms.push_back(Atom{1, {kRH * std::cos(ang), kRH * std::sin(ang), 0.0}});
+  }
+  auto [obs, aux] = build_system(atoms, 0, 1, /*attach_ecp=*/false, /*sto3g_light=*/true);
+
+  SmoothPnoCcsdOptions opts{};
+  opts.mode = SmoothPnoMode::SmoothQuintic;
+  opts.n_lo = 1.0e-5;
+  opts.n_hi = 1.0e-3;
+  opts.localize_occupied = true;
+  opts.localization_max_sweeps = 3000;
+  opts.compute_forces = true;
+  const auto r0 = compute_smooth_pno_ccsd_cpu(obs, aux, opts);
+  require(std::isfinite(r0.total_energy) && r0.cpl_residual_norm < 1.0e-9,
+          "distorted benzene SmoothPnoCcsd failed stability check");
+
+  // Verify central 2-point FD on distorted carbon atom 0 (x); set FULL_FD for {0, 2, 18}.
+  const bool full_fd = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_FD") != nullptr;
+  const std::vector<std::size_t> benz_coords =
+      full_fd ? std::vector<std::size_t>{0, 2, 18} : std::vector<std::size_t>{0};
+  SmoothPnoCcsdOptions eopts = opts;
+  eopts.compute_forces = false;
+  double max_err = 0.0;
+  constexpr double h = 4.0e-4;
+  for (std::size_t c : benz_coords) {
+    auto dp = atoms, dm = atoms;
+    dp[c / 3].position[c % 3] += h;
+    dm[c / 3].position[c % 3] -= h;
+    auto [obp, axp] = build_system(dp, 0, 1, false, true);
+    auto [obm, axm] = build_system(dm, 0, 1, false, true);
+    const double ep = compute_smooth_pno_ccsd_cpu(obp, axp, eopts).total_energy;
+    const double em = compute_smooth_pno_ccsd_cpu(obm, axm, eopts).total_energy;
+    const double f_fd = -(ep - em) / (2.0 * h);
+    max_err = std::max(max_err, std::abs(r0.total_forces[c] - f_fd));
+  }
+  std::cout << "[distorted-benzene] E_tot=" << std::setprecision(12) << r0.total_energy
+            << std::setprecision(3) << " cpl_res=" << r0.cpl_residual_norm
+            << " max_fd_err=" << max_err << "\n";
+  require(max_err < 1.0e-6, "distorted benzene near-degeneracy FD failed");
+}
+
+#if GENERATIVEQC_HAS_CUDA
+void test_cuda_uhf_pno_aot_parity() {
+  int count = 0;
+  if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) {
+    std::cout << "[cuda-uhf-pno-aot] skipped (no CUDA device visible)\n";
+    return;
+  }
+  cudaStream_t stream = nullptr;
+  cublasHandle_t handle = nullptr;
+  require(cudaStreamCreate(&stream) == cudaSuccess, "cudaStreamCreate failed");
+  require(cublasCreate(&handle) == CUBLAS_STATUS_SUCCESS, "cublasCreate failed");
+  require(cublasSetStream(handle, stream) == CUBLAS_STATUS_SUCCESS, "cublasSetStream failed");
+  const double err =
+      generativeqc::local_cc::verify_smooth_uhf_pno_cuda_kernels_device(handle, stream, 6, 8);
+  cublasDestroy(handle);
+  cudaStreamDestroy(stream);
+  std::cout << "[cuda-uhf-pno-aot] max_diff=" << err << "\n";
+  require(err < 1.0e-12, "CUDA UHF smooth PNO AOT parity failed");
+}
+#endif
+
+}  // namespace
+
+int main() {
+  try {
+    test_empty_spin_h2_triplet();
+    test_oh_doublet_pno_crossing_and_triples();
+    test_heavy_halogen_ecp_closed_and_open_shell();
+    test_distorted_benzene_near_degeneracy();
+#if GENERATIVEQC_HAS_CUDA
+    test_cuda_uhf_pno_aot_parity();
+#endif
+    std::cout << "ALL PHASE 4A UHF + ECP + NEAR-DEGENERACY TESTS PASSED\n";
+    return 0;
+  } catch (const std::exception& ex) {
+    std::cerr << "FAILED: " << ex.what() << "\n";
+    return 1;
+  }
+}
