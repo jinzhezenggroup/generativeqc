@@ -59,7 +59,14 @@ CASES = [
 ]
 DF_CASES = [
     pytest.param(
-        "unpolarized", ("H", "H"), 0, 1, ((0.2, 0.1, 1.5),), "cpu", id="h2-df-j"
+        "unpolarized",
+        ("H", "H"),
+        0,
+        1,
+        ((0.2, 0.1, 1.5),),
+        "cpu",
+        "cartesian",
+        id="h2-df-j",
     ),
     pytest.param(
         "unpolarized",
@@ -68,7 +75,38 @@ DF_CASES = [
         1,
         ((1.5, -0.15, 1.05), (-1.31, -0.13, 1.08)),
         "cpu",
+        "cartesian",
         id="water-df-j",
+    ),
+    pytest.param(
+        "polarized",
+        ("H", "H"),
+        1,
+        2,
+        ((0.2, 0.1, 1.5),),
+        "cpu",
+        "cartesian",
+        id="h2+-df-j",
+    ),
+    pytest.param(
+        "polarized",
+        ("Li", "H"),
+        1,
+        2,
+        ((0.3, 0.2, 2.7),),
+        "cpu",
+        "cartesian",
+        id="lih+-df-j",
+    ),
+    pytest.param(
+        "unpolarized",
+        ("O", "H", "H"),
+        0,
+        1,
+        ((1.5, -0.15, 1.05), (-1.31, -0.13, 1.08)),
+        "cpu",
+        "spherical",
+        id="water-sph-df-j",
     ),
 ]
 GEOMETRY_SHIFT = np.array(
@@ -255,9 +293,10 @@ def _independent_reference(
     if auxiliary_basis is None:
         eri = molecule.intor("int2e")
     else:
+        suffix = "cart" if molecule.cart else "sph"
         auxiliary = df.addons.make_auxmol(molecule, auxiliary_basis)
-        metric = auxiliary.intor("int2c2e_cart")
-        three_center = df.incore.aux_e2(molecule, auxiliary, intor="int3c2e_cart")
+        metric = auxiliary.intor(f"int2c2e_{suffix}")
+        three_center = df.incore.aux_e2(molecule, auxiliary, intor=f"int3c2e_{suffix}")
         values, vectors = np.linalg.eigh(metric)
         selected = values > 1e-10 * values[-1]
         inverse = (vectors[:, selected] / values[selected]) @ vectors[:, selected].T
@@ -342,8 +381,9 @@ def _libcint_basis(basis: Any, elements: tuple[str, ...]) -> dict:
 
 
 @pytest.mark.parametrize(
-    "spin,elements,charge,multiplicity,position,density_fitting",
-    [pytest.param(*case.values, "none", id=case.id) for case in CASES] + DF_CASES,
+    "spin,elements,charge,multiplicity,position,density_fitting,representation",
+    [pytest.param(*case.values, "none", "cartesian", id=case.id) for case in CASES]
+    + DF_CASES,
 )
 @pytest.mark.parametrize(
     "ingredients,formula",
@@ -363,6 +403,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
     multiplicity: int,
     position: tuple[tuple[float, ...], ...],
     density_fitting: str,
+    representation: str,
     ingredients: tuple[str, ...],
     formula: str,
 ) -> None:
@@ -373,7 +414,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
     model = compile_method(
         spin=spin, formula=f"({formula})*{scale}", ingredients=ingredients
     )
-    basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
+    basis = resolve_record(_native.load_library(), "sto-3g", representation)
     auxiliary = basis if density_fitting == "cpu" else None
     calculator = Calculator(
         method=model,
@@ -409,12 +450,13 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
                 unit="Bohr",
                 charge=charge,
                 spin=multiplicity - 1,
-                cart=True,
+                cart=representation == "cartesian",
                 verbose=0,
             )
             with NativeAO(
                 moved_atoms,
                 basis=calculator._basis,
+                representation=calculator._basis.representation,
                 charge=charge,
                 multiplicity=multiplicity,
             ) as ao:
@@ -520,27 +562,168 @@ def test_compiled_user_xc_is_explicit_and_distinct(
             calculator.prepare_batch([atoms])
 
 
+def _inline_hydrogen_basis(
+    name: str, exponents: tuple[str, ...], *, representation: str = "cartesian"
+) -> BasisSet:
+    """Build a compact all-electron hydrogen basis up to len(exponents)-1."""
+    return BasisSet(
+        name,
+        (
+            ElementBasis(
+                1,
+                tuple(
+                    BasisShell(angular, (exponent,), (("1.0",),))
+                    for angular, exponent in enumerate(exponents)
+                ),
+            ),
+        ),
+        BasisProvenance(
+            f"inline all-electron {name} fixture",
+            "1",
+            "CC0-1.0",
+            canonical_hash((name, exponents, representation)),
+        ),
+        representation=representation,
+    )
+
+
 @pytest.mark.parametrize(
-    "spin,representation,error",
+    "spin,charge,multiplicity,ingredients,formula",
     [
-        ("polarized", "cartesian", "CPU FP64 RKS/DF-J"),
-        ("unpolarized", "spherical", "Cartesian"),
+        pytest.param("unpolarized", 0, 1, ("rho",), FORMULA, id="rks-lda"),
+        pytest.param(
+            "unpolarized", 0, 1, ("rho", "sigma"), FORMULA + SIGMA, id="rks-gga"
+        ),
+        pytest.param(
+            "polarized",
+            1,
+            2,
+            ("rho", "sigma", "tau"),
+            FORMULA + SIGMA + TAU,
+            id="uks-meta-gga",
+        ),
     ],
 )
-def test_user_xc_df_refuses_unqualified_spin_or_basis(
+def test_user_xc_cpu_df_spherical_spd_energy_and_forces(
     compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
     spin: str,
-    representation: str,
-    error: str,
+    charge: int,
+    multiplicity: int,
+    ingredients: tuple[str, ...],
+    formula: str,
 ) -> None:
-    model = compile_method(spin=spin)
-    basis = resolve_record(_native.load_library(), "sto-3g", representation)
-    calculator = Calculator(
-        method=model, basis=basis, density_fitting="cpu", auxiliary_basis=basis
+    """Verify CPU DF-J with genuine spherical d/f harmonic transformations."""
+    pyscf = pytest.importorskip("pyscf")
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    model = compile_method(spin=spin, formula=formula, ingredients=ingredients)
+    orbital = _inline_hydrogen_basis(
+        "user-xc-sph-spd", ("1.3", "0.8", "0.55"), representation="spherical"
     )
+    auxiliary = _inline_hydrogen_basis(
+        "user-xc-sph-spdf", ("2.1", "1.2", "0.75", "0.45"), representation="spherical"
+    )
+    coordinates = np.array([(0.1, -0.2, -0.68), (0.4, 0.15, 0.78)])
+    direction = np.array([(-0.05, 0.11, -0.20), (0.10, -0.24, 0.31)])
+    atoms = [("H", position) for position in coordinates]
+    calculator = Calculator(
+        method=model,
+        basis=orbital,
+        density_tolerance=1e-9,
+        density_fitting="cpu",
+        auxiliary_basis=auxiliary,
+    )
+    ref_orbital = _libcint_basis(orbital, ("H",))
+    ref_aux = _libcint_basis(auxiliary, ("H",))
+    with calculator.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        for geometry in (coordinates, coordinates + 0.1 * direction):
+            item = batch.execute(
+                [geometry], properties=("energy", "forces"), strict=True
+            ).items[0]
+            assert item.converged and item.executed_backend == "cpu_reference"
+            assert item.ks_diagnostic.physical_residual_max < 3e-8
+            moved_atoms = [("H", position) for position in geometry]
+            molecule = pyscf.gto.M(
+                atom=moved_atoms,
+                basis=ref_orbital,
+                unit="Bohr",
+                charge=charge,
+                spin=multiplicity - 1,
+                cart=False,
+                verbose=0,
+            )
+            with NativeAO(
+                moved_atoms,
+                basis=calculator._basis,
+                representation=calculator._basis.representation,
+                charge=charge,
+                multiplicity=multiplicity,
+            ) as ao:
+                state = StationaryKsState.from_native(
+                    batch, ao, allow_reference_domain=True
+                )
+                try:
+                    evaluate, overlap = _independent_reference(
+                        molecule,
+                        state,
+                        1.0,
+                        ingredients=ingredients,
+                        auxiliary_basis=ref_aux,
+                    )
+                    np.testing.assert_allclose(
+                        state.overlap, overlap, rtol=0, atol=2e-12
+                    )
+                    energy, fock, exc = evaluate(state.density)
+                    direct, _ = _independent_reference(
+                        molecule, state, 1.0, ingredients=ingredients
+                    )
+                    assert abs(energy - direct(state.density)[0]) > 1e-4
+                    assert item.energy == pytest.approx(energy, abs=3e-9)
+                    assert item.ks_diagnostic.components.xc == pytest.approx(
+                        exc, abs=3e-11
+                    )
+                    np.testing.assert_allclose(state.fock, fock, rtol=0, atol=3e-9)
+                finally:
+                    state._source.close()
+            step = 2e-4
+            high, low = (
+                batch.execute(
+                    [geometry + sign * step * direction],
+                    properties=("energy",),
+                    strict=True,
+                )
+                .items[0]
+                .energy
+                for sign in (1, -1)
+            )
+            assert np.sum(item.forces * direction) == pytest.approx(
+                -(high - low) / (2 * step), abs=7e-7
+            )
+            np.testing.assert_allclose(item.forces.sum(axis=0), 0, atol=2e-10, rtol=0)
+
+
+def test_user_xc_df_refuses_unqualified_options(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+) -> None:
+    model = compile_method(spin="unpolarized")
+    basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
     atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
-    with pytest.raises(NotImplementedError, match=error):
-        calculator.prepare_batch([atoms])
+    for kwargs in (
+        {"density_fitting": "auto", "auxiliary_basis": basis},
+        {"density_fitting": "cpu", "auxiliary_basis": None},
+        {"density_fitting": "cuda", "auxiliary_basis": basis, "device": "cpu"},
+    ):
+        with pytest.raises(NotImplementedError, match="Direct FP64"):
+            Calculator(method=model, basis=basis, **kwargs)
+    # Molecular second-order remains Direct CPU RKS only, never DF-J.
+    second_order = compile_method(spin="unpolarized", response_order=2)
+    df_calc = Calculator(
+        method=second_order, basis=basis, density_fitting="cpu", auxiliary_basis=basis
+    )
+    with pytest.raises(NotImplementedError, match="does not expose public hvp"):
+        df_calc.hessian_vector_product(atoms, np.ones((2, 3)))
 
 
 def test_user_xc_cannot_use_compatibility_forces(
@@ -917,7 +1100,11 @@ def _physical_fock(
 ) -> np.ndarray:
     """Download the final physical matrix only for scientific validation."""
     with NativeAO(
-        atoms, basis=calculator._basis, charge=charge, multiplicity=multiplicity
+        atoms,
+        basis=calculator._basis,
+        representation=calculator._basis.representation,
+        charge=charge,
+        multiplicity=multiplicity,
     ) as ao:
         state = StationaryKsState.from_native(batch, ao, allow_reference_domain=True)
         try:
@@ -1044,18 +1231,353 @@ def test_cuda_user_xc_cartesian_through_d(
             Calculator(method=wrong_target, basis=basis, device="cuda").prepare_batch(
                 [atoms]
             )
-        spherical = Calculator(
+        cartesian_f = _inline_hydrogen_basis(
+            "user-xc-cartesian-spdf",
+            ("1.3", "0.8", "0.55", "0.4"),
+            representation="cartesian",
+        )
+        direct_cart_f = Calculator(
             method=method,
-            basis=replace(basis, representation="spherical"),
+            basis=cartesian_f,
             device="cuda",
         )
         with (
-            spherical.prepare_batch([atoms]) as batch,
+            direct_cart_f.prepare_batch([atoms]) as batch,
             pytest.raises(
                 NotImplementedError, match="matching packaged stationary consumer"
             ),
         ):
             batch.execute(properties=properties, strict=True)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
+    reason="requires an explicitly allocated and qualified Slurm CUDA device",
+)
+@pytest.mark.parametrize(
+    "exponents",
+    [
+        pytest.param(("1.3", "0.8", "0.55"), id="sph-spd"),
+        pytest.param(("1.3", "0.8", "0.55", "0.4"), id="sph-spdf"),
+    ],
+)
+@pytest.mark.parametrize(
+    "spin,charge,multiplicity,ingredients,formula",
+    [
+        pytest.param("unpolarized", 0, 1, ("rho",), FORMULA, id="rks-lda"),
+        pytest.param(
+            "unpolarized", 0, 1, ("rho", "sigma"), FORMULA + SIGMA, id="rks-gga"
+        ),
+        pytest.param(
+            "polarized",
+            1,
+            2,
+            ("rho", "sigma", "tau"),
+            FORMULA + SIGMA + TAU,
+            id="uks-meta-gga",
+        ),
+    ],
+)
+def test_cuda_user_xc_spherical_through_d_and_f(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+    exponents: tuple[str, ...],
+    spin: str,
+    charge: int,
+    multiplicity: int,
+    ingredients: tuple[str, ...],
+    formula: str,
+) -> None:
+    """Qualify spherical Direct s/p/d and s/p/d/f CUDA stationary E+F."""
+    assert os.environ.get("SLURM_JOB_ID")
+    assert os.environ.get("SLURMD_NODENAME") in {
+        f"{prefix}{number}" for prefix in ("n", "node") for number in range(1, 6)
+    }
+    cpu_library = _cpu_reference_library()
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    compiler = CudaCompilerAdapter(
+        Path(os.environ["GENERATIVEQC_TEST_USER_XC_NVCC"]),
+        cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"]),
+    )
+    method = compile_method(
+        spin=spin, formula=formula, ingredients=ingredients, cuda_compiler=compiler
+    )
+    basis = _inline_hydrogen_basis(
+        f"user-xc-sph-{len(exponents)}", exponents, representation="spherical"
+    )
+    coordinates = np.array([(0.1, -0.2, -0.68), (0.4, 0.15, 0.78)])
+    direction = np.array([(-0.05, 0.11, -0.20), (0.10, -0.24, 0.31)])
+    atoms = [("H", position) for position in coordinates]
+    properties = ("energy", "forces")
+    cuda = Calculator(method=method, basis=basis, device="cuda", density_tolerance=1e-9)
+    with cuda.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        assert batch._native_dft_force_eligible(0)
+        for geometry in (coordinates, coordinates + 0.1 * direction):
+            result = batch.execute(
+                [geometry], properties=properties, strict=True
+            ).items[0]
+            assert result.converged and result.executed_backend == "cuda"
+            assert result.ks_diagnostic.physical_residual_max < 3e-8
+            receipt = read_automatic_artifact_diagnostic(batch)
+            assert receipt["force_profile"] == "user-expression"
+            assert receipt["force_schedule"] == "shared-staged"
+            assert receipt["point_artifact"]["sha256"] == method._cuda_sha256
+            assert receipt["force_artifact"] == receipt["force_executable_artifact"]
+            assert receipt["force_completed"]
+            moved_atoms = [("H", position) for position in geometry]
+            gpu_fock = _physical_fock(batch, cuda, moved_atoms, charge, multiplicity)
+            with monkeypatch.context() as environment:
+                if cpu_library is not None:
+                    environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
+                cpu = Calculator(method=method, basis=basis, density_tolerance=1e-9)
+                with cpu.prepare_batch(
+                    [moved_atoms],
+                    charges=[charge],
+                    multiplicities=[multiplicity],
+                    warm_start=False,
+                ) as reference:
+                    expected = reference.execute(
+                        properties=properties, strict=True
+                    ).items[0]
+                    cpu_fock = _physical_fock(
+                        reference, cpu, moved_atoms, charge, multiplicity
+                    )
+            assert result.energy == pytest.approx(expected.energy, abs=3e-9)
+            np.testing.assert_allclose(
+                result.forces, expected.forces, atol=7e-8, rtol=0
+            )
+            np.testing.assert_allclose(gpu_fock, cpu_fock, atol=3e-8, rtol=0)
+            step = 2e-4
+            high, low = (
+                batch.execute(
+                    [geometry + sign * step * direction],
+                    properties=("energy",),
+                    strict=True,
+                )
+                .items[0]
+                .energy
+                for sign in (1, -1)
+            )
+            assert np.sum(result.forces * direction) == pytest.approx(
+                -(high - low) / (2 * step), abs=7e-7
+            )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
+    reason="requires an explicitly allocated and qualified Slurm CUDA device",
+)
+@pytest.mark.parametrize(
+    "representation,orb_exponents,aux_exponents,spin,charge,multiplicity,ingredients,formula",
+    [
+        pytest.param(
+            "cartesian",
+            ("1.3", "0.8", "0.55"),
+            ("2.1", "1.2", "0.75"),
+            "unpolarized",
+            0,
+            1,
+            ("rho",),
+            FORMULA,
+            id="cart-spd-rks-lda",
+        ),
+        pytest.param(
+            "cartesian",
+            ("1.3", "0.8"),
+            ("2.1", "1.2", "0.75"),
+            "polarized",
+            1,
+            2,
+            ("rho", "sigma", "tau"),
+            FORMULA + SIGMA + TAU,
+            id="cart-sp-uks-empty-meta-gga",
+        ),
+        pytest.param(
+            "spherical",
+            ("1.3", "0.8", "0.55"),
+            ("2.1", "1.2", "0.75", "0.45"),
+            "unpolarized",
+            0,
+            1,
+            ("rho", "sigma"),
+            FORMULA + SIGMA,
+            id="sph-spd-rks-gga",
+        ),
+        pytest.param(
+            "spherical",
+            ("1.3", "0.8", "0.55", "0.4"),
+            ("2.1", "1.2", "0.75", "0.45", "0.3"),
+            "polarized",
+            1,
+            2,
+            ("rho", "sigma", "tau"),
+            FORMULA + SIGMA + TAU,
+            id="sph-spdf-uks-meta-gga",
+        ),
+    ],
+)
+def test_cuda_user_xc_df_energy_and_forces(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+    representation: str,
+    orb_exponents: tuple[str, ...],
+    aux_exponents: tuple[str, ...],
+    spin: str,
+    charge: int,
+    multiplicity: int,
+    ingredients: tuple[str, ...],
+    formula: str,
+) -> None:
+    """Qualify CUDA DF-J E+F for compiled expressions across spins and bases."""
+    assert os.environ.get("SLURM_JOB_ID")
+    assert os.environ.get("SLURMD_NODENAME") in {
+        f"{prefix}{number}" for prefix in ("n", "node") for number in range(1, 6)
+    }
+    cpu_library = _cpu_reference_library()
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    compiler = CudaCompilerAdapter(
+        Path(os.environ["GENERATIVEQC_TEST_USER_XC_NVCC"]),
+        cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"]),
+    )
+    method = compile_method(
+        spin=spin, formula=formula, ingredients=ingredients, cuda_compiler=compiler
+    )
+    orbital = _inline_hydrogen_basis(
+        f"user-xc-df-orb-{representation}-{len(orb_exponents)}",
+        orb_exponents,
+        representation=representation,
+    )
+    auxiliary = _inline_hydrogen_basis(
+        f"user-xc-df-aux-{representation}-{len(aux_exponents)}",
+        aux_exponents,
+        representation=representation,
+    )
+    coordinates = np.array([(0.1, -0.2, -0.68), (0.4, 0.15, 0.78)])
+    direction = np.array([(-0.05, 0.11, -0.20), (0.10, -0.24, 0.31)])
+    atoms = [("H", position) for position in coordinates]
+    properties = ("energy", "forces")
+    cuda = Calculator(
+        method=method,
+        basis=orbital,
+        device="cuda",
+        density_tolerance=1e-9,
+        density_fitting="cuda",
+        auxiliary_basis=auxiliary,
+    )
+    with cuda.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        assert batch._native_dft_force_eligible(0)
+        for geometry in (coordinates, coordinates + 0.1 * direction):
+            result = batch.execute(
+                [geometry], properties=properties, strict=True
+            ).items[0]
+            assert result.converged and result.executed_backend == "cuda"
+            assert result.ks_diagnostic.physical_residual_max < 3e-8
+            receipt = read_automatic_artifact_diagnostic(batch)
+            assert (
+                receipt["point_expression_identity"]
+                == method.method_ir.primitives[0].expression.identity
+            )
+            assert receipt["force_profile"] == "user-expression"
+            assert receipt["force_schedule"] == "shared-staged"
+            assert receipt["point_artifact"]["sha256"] == method._cuda_sha256
+            assert receipt["force_artifact"] == receipt["force_executable_artifact"]
+            assert receipt["force_completed"]
+            moved_atoms = [("H", position) for position in geometry]
+            gpu_fock = _physical_fock(batch, cuda, moved_atoms, charge, multiplicity)
+            with monkeypatch.context() as environment:
+                if cpu_library is not None:
+                    environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
+                cpu_df = Calculator(
+                    method=method,
+                    basis=orbital,
+                    density_tolerance=1e-9,
+                    density_fitting="cpu",
+                    auxiliary_basis=auxiliary,
+                )
+                with cpu_df.prepare_batch(
+                    [moved_atoms],
+                    charges=[charge],
+                    multiplicities=[multiplicity],
+                    warm_start=False,
+                ) as reference:
+                    expected = reference.execute(
+                        properties=properties, strict=True
+                    ).items[0]
+                    cpu_fock = _physical_fock(
+                        reference, cpu_df, moved_atoms, charge, multiplicity
+                    )
+                cpu_direct = Calculator(
+                    method=method, basis=orbital, density_tolerance=1e-9
+                )
+                with cpu_direct.prepare_batch(
+                    [moved_atoms],
+                    charges=[charge],
+                    multiplicities=[multiplicity],
+                    warm_start=False,
+                ) as direct_ref:
+                    direct_energy = (
+                        direct_ref.execute(properties=("energy",), strict=True)
+                        .items[0]
+                        .energy
+                    )
+            # Confirm genuine fitted Coulomb rather than silent Direct fallback.
+            assert abs(result.energy - direct_energy) > 1e-4
+            assert result.energy == pytest.approx(expected.energy, abs=3e-9)
+            np.testing.assert_allclose(
+                result.forces, expected.forces, atol=7e-8, rtol=0
+            )
+            np.testing.assert_allclose(gpu_fock, cpu_fock, atol=3e-8, rtol=0)
+            step = 2e-4
+            high, low = (
+                batch.execute(
+                    [geometry + sign * step * direction],
+                    properties=("energy",),
+                    strict=True,
+                )
+                .items[0]
+                .energy
+                for sign in (1, -1)
+            )
+            assert np.sum(result.forces * direction) == pytest.approx(
+                -(high - low) / (2 * step), abs=7e-7
+            )
+    if representation == "cartesian" and spin == "unpolarized":
+        # Place the auxiliary metric's smaller eigenvalue directly on the fixed
+        # cutoff boundary: energy still converges, while analytic forces must
+        # fail closed rather than use a discontinuous metric response or CPU.
+        from math import erf, pi, sqrt
+
+        alpha = 1.2
+        distance = float(np.linalg.norm(coordinates[1] - coordinates[0]))
+        t = 0.5 * alpha * distance * distance
+        f0 = 0.5 * sqrt(pi / t) * erf(sqrt(t))
+        cutoff = (1.0 - f0) / (1.0 + f0)
+        boundary_aux = _inline_hydrogen_basis(
+            "user-xc-df-boundary-aux", ("1.2",), representation="cartesian"
+        )
+        boundary_cuda = Calculator(
+            method=method,
+            basis=orbital,
+            device="cuda",
+            density_fitting="cuda",
+            auxiliary_basis=boundary_aux,
+            density_fitting_relative_threshold=cutoff,
+        )
+        with boundary_cuda.prepare_batch([atoms], warm_start=False) as boundary_batch:
+            assert not boundary_batch._native_dft_force_eligible(0)
+            energy_only = boundary_batch.execute(
+                properties=("energy",), strict=True
+            ).items[0]
+            assert energy_only.converged and energy_only.executed_backend == "cuda"
+            with pytest.raises(
+                (ValueError, NotImplementedError),
+                match=r"does not support properties: forces|matching packaged stationary consumer",
+            ):
+                boundary_batch.execute(properties=properties, strict=True)
 
 
 @pytest.mark.parametrize(
