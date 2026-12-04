@@ -1040,6 +1040,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tf12_kohn_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cpu.hpp")
   file(GLOB GENERATIVEQC_F12_AOT_GENERATOR_INPUTS CONFIGURE_DEPENDS
@@ -1047,6 +1048,7 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/f12_*.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/tf12_kohn.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/tplus.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_df_virtual_ladder.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/f12_focal_extrapolation.py")
@@ -1900,6 +1902,7 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tf12_kohn_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cuda.cuh")
   generativeqc_register_generated_sources(

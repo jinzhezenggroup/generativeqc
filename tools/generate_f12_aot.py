@@ -21,6 +21,10 @@ from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_v_tile_aot_cpu,
     emit_ccsd_f12_v_tile_aot_cuda,
 )
+from generativeqc_compiler.cc.tf12_kohn import (
+    emit_kohn_tf12_aot_cpu,
+    emit_kohn_tf12_aot_cuda,
+)
 from generativeqc_compiler.cc.tplus import emit_tplus_aot_cpu, emit_tplus_aot_cuda
 from generativeqc_compiler.cc.uccsd_df_virtual_ladder import (
     emit_uccsd_df_virtual_ladder_aot_cpu,
@@ -56,6 +60,7 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_ccsd_v_tile_cpu.hpp", emit_ccsd_f12_v_tile_aot_cpu),
     ("generated_f12_ucc_df_ladder_cpu.hpp", emit_uccsd_df_virtual_ladder_aot_cpu),
     ("generated_f12_tplus_cpu.hpp", emit_tplus_aot_cpu),
+    ("generated_f12_tf12_kohn_cpu.hpp", emit_kohn_tf12_aot_cpu),
     ("generated_f12_ordinary_df_factors_cpu.hpp", emit_ordinary_df_factors_aot_cpu),
     ("generated_f12_focal_combine_cpu.hpp", emit_focal_linear_combine_aot_cpu),
 )
@@ -70,6 +75,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
         "generated_f12_tplus_cuda.cuh",
         lambda: emit_tplus_aot_cuda(namespace="generativeqc::cc::tplus_cuda_aot"),
     ),
+    ("generated_f12_tf12_kohn_cuda.cuh", emit_kohn_tf12_aot_cuda),
     ("generated_f12_ordinary_df_factors_cuda.cuh", emit_ordinary_df_factors_aot_cuda),
     ("generated_f12_focal_combine_cuda.cuh", emit_focal_linear_combine_aot_cuda),
 )

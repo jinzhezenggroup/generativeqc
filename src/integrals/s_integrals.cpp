@@ -25,6 +25,7 @@
 #include "integrals/host_factorized_primitives.hpp"
 #include "integrals/range_moments.hpp"
 #include "integrals/web_eri_scratch.hpp"
+#include "integrals/x2c_1e.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "posthf/raw_source.hpp"
@@ -2908,6 +2909,202 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
     }
     spherical.nuclear_repulsion = out.nuclear_repulsion;
     spherical.nuclear_repulsion_derivative = std::move(out.nuclear_repulsion_derivative);
+    return spherical;
+  }
+  return out;
+}
+
+RelativisticOneElectronData build_relativistic_one_electron_integrals(const core::System& system,
+                                                                      bool include_derivatives,
+                                                                      bool include_pvp) {
+  const std::vector<AoView> aos = expand_cartesian_aos(system);
+  const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
+  const std::vector<GlobalAoExpansion> target_aos =
+      spherical_output ? spherical_expansions(system) : std::vector<GlobalAoExpansion>{};
+  const std::size_t n = aos.size();
+  const std::size_t n2 = n * n;
+
+  RelativisticOneElectronData out;
+  out.nbf = n;
+  out.ncoord = include_derivatives ? system.atoms.size() * 3 : 0;
+
+  std::vector<Vec3> atom_coordinates;
+  atom_coordinates.reserve(system.atoms.size());
+  for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
+    Vec3 position;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      const double coordinate = system.atoms[atom].position[axis];
+      position[axis] = include_derivatives ? Jet::variable(coordinate, out.ncoord, atom * 3 + axis)
+                                           : Jet(coordinate, 0);
+    }
+    atom_coordinates.push_back(std::move(position));
+  }
+
+  std::vector<Jet> overlap(n2, Jet(0.0, out.ncoord));
+  std::vector<Jet> kinetic(n2, Jet(0.0, out.ncoord));
+  std::vector<Jet> nuclear(n2, Jet(0.0, out.ncoord));
+  std::vector<Jet> pvp;
+  if (include_pvp) {
+    pvp.assign(n2, Jet(0.0, out.ncoord));
+  }
+
+  // For a Cartesian Gaussian chi(l, alpha), d/dr_g chi = l_g chi(l-e_g) - 2*alpha chi(l+e_g).
+  // Since d/dr_g commutes with nuclear coordinate differentiation d/dR_A, applying
+  // Jet-propagated primitive_nuclear_attraction_cartesian to shifted angular momenta yields
+  // exact W_{mu,nu} = sum_g <d_g mu | V | d_g nu> and exact dW_{mu,nu}/dR_A.
+  auto eval_pvp_primitive = [&](double alpha, const Vec3& a, const molecule::CartesianComponent& la,
+                                double beta, const Vec3& b,
+                                const molecule::CartesianComponent& lb) -> Jet {
+    Jet acc(0.0, out.ncoord);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      molecule::CartesianComponent la_plus = la;
+      ++la_plus[axis];
+      molecule::CartesianComponent lb_plus = lb;
+      ++lb_plus[axis];
+
+      // (-2*alpha) * (-2*beta) * <la+1 | V | lb+1>
+      acc = acc + (4.0 * alpha * beta) *
+                      primitive_nuclear_attraction_cartesian(alpha, a, la_plus, beta, b, lb_plus,
+                                                             atom_coordinates, system);
+      if (la[axis] > 0) {
+        molecule::CartesianComponent la_minus = la;
+        --la_minus[axis];
+        // (la) * (-2*beta) * <la-1 | V | lb+1>
+        acc = acc - (2.0 * static_cast<double>(la[axis]) * beta) *
+                        primitive_nuclear_attraction_cartesian(alpha, a, la_minus, beta, b, lb_plus,
+                                                               atom_coordinates, system);
+      }
+      if (lb[axis] > 0) {
+        molecule::CartesianComponent lb_minus = lb;
+        --lb_minus[axis];
+        // (-2*alpha) * (lb) * <la+1 | V | lb-1>
+        acc = acc - (2.0 * alpha * static_cast<double>(lb[axis])) *
+                        primitive_nuclear_attraction_cartesian(alpha, a, la_plus, beta, b, lb_minus,
+                                                               atom_coordinates, system);
+      }
+      if (la[axis] > 0 && lb[axis] > 0) {
+        molecule::CartesianComponent la_minus = la;
+        --la_minus[axis];
+        molecule::CartesianComponent lb_minus = lb;
+        --lb_minus[axis];
+        // (la * lb) * <la-1 | V | lb-1>
+        acc = acc + (static_cast<double>(la[axis] * lb[axis])) *
+                        primitive_nuclear_attraction_cartesian(alpha, a, la_minus, beta, b,
+                                                               lb_minus, atom_coordinates, system);
+      }
+    }
+    return acc;
+  };
+
+  for (std::size_t i = 0; i < n; ++i) {
+    const AoView& ao_i = aos[i];
+    const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
+    for (std::size_t j = i; j < n; ++j) {
+      const AoView& ao_j = aos[j];
+      const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
+      Jet sij(0.0, out.ncoord);
+      Jet tij(0.0, out.ncoord);
+      Jet vij(0.0, out.ncoord);
+      Jet wij(0.0, out.ncoord);
+      const double component_factor = ao_i.component_normalization * ao_j.component_normalization;
+      for (const core::Primitive& pi : ao_i.shell->primitives) {
+        for (const core::Primitive& pj : ao_j.shell->primitives) {
+          const double weight = component_factor * pi.coefficient * pj.coefficient;
+          const ProductionST st = production_overlap_kinetic_cartesian(
+              pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
+              ao_j.shell->atom_index);
+          const Jet v_prim = production_nuclear_attraction_cartesian(
+              pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
+              ao_j.shell->atom_index, atom_coordinates, system);
+          sij = sij + weight * st.overlap;
+          tij = tij + weight * st.kinetic;
+          vij = vij + weight * v_prim;
+          if (include_pvp) {
+            const Jet w_prim =
+                eval_pvp_primitive(pi.exponent, a, ao_i.angular, pj.exponent, b, ao_j.angular);
+            wij = wij + weight * w_prim;
+          }
+        }
+      }
+      overlap[matrix_index(i, j, n)] = sij;
+      kinetic[matrix_index(i, j, n)] = tij;
+      nuclear[matrix_index(i, j, n)] = vij;
+      if (include_pvp) {
+        pvp[matrix_index(i, j, n)] = wij;
+      }
+      if (i != j) {
+        overlap[matrix_index(j, i, n)] = std::move(sij);
+        kinetic[matrix_index(j, i, n)] = std::move(tij);
+        nuclear[matrix_index(j, i, n)] = std::move(vij);
+        if (include_pvp) {
+          pvp[matrix_index(j, i, n)] = std::move(wij);
+        }
+      }
+    }
+  }
+
+  out.nuclear_repulsion = 0.0;
+  for (std::size_t a = 0; a < system.atoms.size(); ++a) {
+    for (std::size_t b = 0; b < a; ++b) {
+      const auto& first = system.atoms[a];
+      const auto& second = system.atoms[b];
+      out.nuclear_repulsion += ::generativeqc::generated::nuclear_repulsion::energy(
+          static_cast<double>(first.ionic_charge()) * second.ionic_charge(),
+          first.position[0] - second.position[0], first.position[1] - second.position[1],
+          first.position[2] - second.position[2]);
+    }
+  }
+  out.nuclear_repulsion_derivative.assign(out.ncoord, 0.0);
+  if (include_derivatives) {
+    molecule::add_nuclear_repulsion_gradient(system, out.nuclear_repulsion_derivative);
+  }
+
+  unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
+  unpack_jets(kinetic, out.kinetic, out.kinetic_derivative, out.ncoord);
+  unpack_jets(nuclear, out.nuclear, out.nuclear_derivative, out.ncoord);
+  if (include_pvp) {
+    unpack_jets(pvp, out.pvp, out.pvp_derivative, out.ncoord);
+  }
+
+  if (!system.ecp_terms.empty()) {
+    auto cartesian = system;
+    cartesian.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+    out.ecp.assign(n2, 0.0);
+    if (include_derivatives) {
+      out.ecp_derivative.assign(out.ncoord * n2, 0.0);
+    }
+    add_ecp(checked_ecp_integrals(cartesian, include_derivatives), out.ecp, out.ecp_derivative);
+  }
+
+  if (spherical_output) {
+    RelativisticOneElectronData spherical;
+    spherical.nbf = target_aos.size();
+    spherical.ncoord = out.ncoord;
+    spherical.nuclear_repulsion = out.nuclear_repulsion;
+    spherical.nuclear_repulsion_derivative = std::move(out.nuclear_repulsion_derivative);
+    spherical.overlap = transform_matrix(out.overlap.data(), out.nbf, target_aos);
+    spherical.kinetic = transform_matrix(out.kinetic.data(), out.nbf, target_aos);
+    spherical.nuclear = transform_matrix(out.nuclear.data(), out.nbf, target_aos);
+    if (!out.pvp.empty()) {
+      spherical.pvp = transform_matrix(out.pvp.data(), out.nbf, target_aos);
+    }
+    if (!out.ecp.empty()) {
+      spherical.ecp = transform_matrix(out.ecp.data(), out.nbf, target_aos);
+    }
+    const std::size_t sph_n2 = spherical.nbf * spherical.nbf;
+    auto transform_deriv = [&](const std::vector<double>& cart_d, std::vector<double>& sph_d) {
+      if (cart_d.empty()) return;
+      sph_d.reserve(spherical.ncoord * sph_n2);
+      for (std::size_t c = 0; c < spherical.ncoord; ++c) {
+        auto mat = transform_matrix(cart_d.data() + c * n2, out.nbf, target_aos);
+        sph_d.insert(sph_d.end(), mat.begin(), mat.end());
+      }
+    };
+    transform_deriv(out.overlap_derivative, spherical.overlap_derivative);
+    transform_deriv(out.kinetic_derivative, spherical.kinetic_derivative);
+    transform_deriv(out.nuclear_derivative, spherical.nuclear_derivative);
+    transform_deriv(out.pvp_derivative, spherical.pvp_derivative);
+    transform_deriv(out.ecp_derivative, spherical.ecp_derivative);
     return spherical;
   }
   return out;
