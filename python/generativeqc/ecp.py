@@ -333,12 +333,15 @@ def ecp_integrals(
         raise TypeError("derivatives must be boolean")
     resolve_ecp(basis, atoms)
     qualified_halide_g = _small_core_halide_ecp_spherical_g(basis, atoms)
+    ecp_operator = "nuclear_attraction"
+    ecp_derivative_order = 1 if derivatives else 0
+    ecp_consumer = "full_df" if device == "cuda" and qualified_halide_g else None
     shells = basis.shells_for(
         atoms,
         backend=device,
-        operator="nuclear_attraction",
-        derivative_order=1 if derivatives else 0,
-        consumer="full_df" if device == "cuda" and qualified_halide_g else None,
+        operator=ecp_operator,
+        derivative_order=ecp_derivative_order,
+        consumer=ecp_consumer,
     )
     calculator = Calculator(basis=basis, device=device)
     context = ctypes.c_void_p()
@@ -350,7 +353,15 @@ def ecp_integrals(
     )
     system = None
     try:
-        system = calculator._create_native_system(context, atoms, charge, multiplicity)
+        system = calculator._create_native_system(
+            context,
+            atoms,
+            charge,
+            multiplicity,
+            operator=ecp_operator,
+            derivative_order=ecp_derivative_order,
+            consumer=ecp_consumer,
+        )
         n = sum(
             (s.angular_momentum + 1) * (s.angular_momentum + 2) // 2
             if basis.representation == "cartesian"

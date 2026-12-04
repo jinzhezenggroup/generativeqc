@@ -303,7 +303,12 @@ def test_ecp_integrals_forwards_backend_and_context_to_native_check(
             )
 
         def _create_native_system(
-            self, _context: object, _atoms: object, _charge: int, _mult: int
+            self,
+            _context: object,
+            _atoms: object,
+            _charge: int,
+            _mult: int,
+            **_kwargs: object,
         ) -> ctypes.c_void_p:
             return ctypes.c_void_p(0x5678)
 
@@ -312,3 +317,136 @@ def test_ecp_integrals_forwards_backend_and_context_to_native_check(
         ecp_integrals([("Na", (0.0, 0.0, 0.0))], basis, device="cuda")
     assert seen_backends == ["cuda"]
     assert destroyed == ["system", "context"]
+
+
+def test_ecp_integrals_cuda_preserves_canonical_halide_spherical_g_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Public ecp_integrals(..., device='cuda') preserves full_df admission for canonical Br/I g (#3529)."""
+    import ctypes
+    from types import SimpleNamespace
+
+    from generativeqc import _native, _scf_defaults_native
+    from generativeqc import calculator as calculator_module
+    from generativeqc._api_types import MethodCapabilities
+    from generativeqc.calculator import Calculator
+    from generativeqc.ecp import ecp_integrals
+
+    heavy = ElementBasis(
+        35,
+        (
+            BasisShell(0, ("1.2",), (("1",),)),
+            BasisShell(4, ("1.4",), (("1",),)),
+        ),
+        ecp_core_electrons=10,
+        ecp_data=_canonical_small_core_mdf_ecp_data(35),
+    )
+    hydrogen = ElementBasis(1, (BasisShell(0, ("0.7",), (("1",),)),))
+    atoms = (Atom(35, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 2.7)))
+    spherical = BasisSet(
+        "small-core-Br-spherical-g",
+        (heavy, hydrogen),
+        BasisProvenance("canonical MDF test", "1", "CC0", "0" * 64),
+        "spherical",
+    )
+
+    def create_context(_desc: object, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x1234)
+        return _native.STATUS_SUCCESS
+
+    def create_template_system(
+        _ctx: object, _desc: object, _tmpl: object, out: object
+    ) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x5678)
+        return _native.STATUS_SUCCESS
+
+    def eval_ecp(
+        _ctx: object,
+        _sys: object,
+        _nr: int,
+        _np: int,
+        _deriv: bool,
+        out_ptr: object,
+        size: int,
+    ) -> int:
+        arr = ctypes.cast(out_ptr, ctypes.POINTER(ctypes.c_double))
+        for idx in range(size):
+            arr[idx] = 0.0
+        return _native.STATUS_SUCCESS
+
+    def method_from_name(name: bytes, out: object) -> int:
+        from generativeqc import _generated_methods as _manifest
+
+        method_id = _manifest.METHOD_NAME_TO_ID.get(name.decode("ascii"))
+        if method_id is None:
+            return _native.STATUS_INVALID_ARGUMENT
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_int32))[0] = method_id
+        return _native.STATUS_SUCCESS
+
+    def method_available(_method: int, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_int32))[0] = 1
+        return _native.STATUS_SUCCESS
+
+    def initial_guess_default_kind(_req: object, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_uint32))[0] = 0
+        return _native.STATUS_SUCCESS
+
+    fake_library = SimpleNamespace(
+        generativeqc_method_from_name=method_from_name,
+        generativeqc_method_available=method_available,
+        generativeqc_initial_guess_default_kind_v1=initial_guess_default_kind,
+        generativeqc_has_backend=lambda _backend: 1,
+        generativeqc_context_create=create_context,
+        generativeqc_context_destroy=lambda _ctx: None,
+        generativeqc_system_create_basis_template_v1=create_template_system,
+        generativeqc_system_destroy=lambda _sys: None,
+        generativeqc_system_ecp_integrals=eval_ecp,
+        generativeqc_status_message=lambda _code: b"ok",
+        generativeqc_context_get_last_detail=lambda _ctx: b"",
+    )
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: fake_library)
+    monkeypatch.setattr(
+        calculator_module,
+        "_native_method_capabilities",
+        lambda *_args: MethodCapabilities(
+            method="rhf",
+            family="hf",
+            available=True,
+            supported_properties=frozenset({"energy", "forces"}),
+            supports_batch=True,
+        ),
+    )
+    monkeypatch.setattr(
+        _scf_defaults_native,
+        "default_controls",
+        lambda _calc: {"energy_tolerance": 1e-10, "density_tolerance": 1e-8},
+    )
+
+    # Conventional CUDA ERI admission still caps orbital shells at f.
+    with pytest.raises(NotImplementedError):
+        Calculator(basis=spherical, device="cuda")._basis_for_atoms(atoms)
+
+    res = ecp_integrals(atoms, spherical, device="cuda", derivatives=False)
+    assert res.backend == "cuda"
+    assert res.local.shape == (11, 11)
+
+    cartesian = replace(spherical, representation="cartesian")
+    with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
+        ecp_integrals(atoms, cartesian, device="cuda", derivatives=False)
+
+    noncanonical = BasisSet(
+        "synthetic-Br-spherical-g",
+        (
+            replace(
+                heavy,
+                ecp_data=json.dumps(
+                    [potential(angular_momentum=[4]), potential(angular_momentum=[3])]
+                ),
+            ),
+            hydrogen,
+        ),
+        BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+        "spherical",
+    )
+    with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
+        ecp_integrals(atoms, noncanonical, device="cuda", derivatives=False)
