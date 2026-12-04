@@ -1,0 +1,1010 @@
+"""Internal native descriptor, system, basis, and diagnostic helpers for Calculator."""
+
+from __future__ import annotations
+
+import ctypes
+import typing
+from typing import TYPE_CHECKING
+
+from . import _generated_methods as _method_manifest
+from . import _native
+from ._api_types import (
+    Atom,
+    Primitive,
+    Shell,
+)
+from ._model_resolution import (
+    snapshot_basis as _snapshot_basis,
+)
+from .accuracy import AccuracyAssessment
+from .basis import BasisSet
+from .basis_capabilities import (
+    resolved_basis_metadata,
+)
+from .elements import checked_integer
+from .profiles import canonical_hash
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import ModuleType
+
+
+def _calc_mod() -> ModuleType:
+    """Resolve calculator module lazily so monkeypatches on calculator globals apply."""
+    from . import calculator
+
+    return calculator
+
+
+_COMPOSITE_METHOD_ALIASES = _method_manifest.COMPOSITE_METHOD_ALIASES
+_HF_METHODS = _method_manifest.HF_METHOD_IDS
+_COUPLED_CLUSTER_METHODS = frozenset(
+    (
+        _native.METHOD_RCCSD,
+        _native.METHOD_RCCSD_T,
+        _native.METHOD_DF_RCCSD_T,
+        _native.METHOD_UCCSD,
+        _native.METHOD_UCCSD_T,
+    )
+)
+_CORRELATED_METHODS = frozenset(
+    (_native.METHOD_MP2, _native.METHOD_UMP2, *_COUPLED_CLUSTER_METHODS)
+)
+
+
+class _CalculatorNativeMixin:
+    """Native descriptor, system construction, basis, and diagnostic helpers."""
+
+    def _context_descriptor(self) -> _native.ContextDescriptor:
+        return _native.ContextDescriptor(
+            ctypes.sizeof(_native.ContextDescriptor),
+            _native.ABI_VERSION,
+            self._device_id,
+            self._backend,
+        )
+
+    def _supports_fitted_ecp_basis(self) -> bool:
+        """Allow creating an ECP system for a native fitted KS admission check."""
+        # A CPU ECP system describes only the orbital Hamiltonian. Let the
+        # prepared owner authenticate the actual method, auxiliary and bounds.
+        # Composite methods and user-composed hybrids can share a semilocal
+        # native carrier, so authenticate canonical LDA/PBE identity rather
+        # than relying on carrier or method spelling.
+        cpu_auto_semilocal_ecp = False
+        if (
+            self._device_name == "cpu"
+            and self._capabilities.family == "density_functional"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is not None
+            and self._dispersion_method_ir is None
+            and self._ks_options is not None
+            and self._method
+            in (
+                _native.METHOD_LDA_RKS,
+                _native.METHOD_LDA_UKS,
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_PBE_UKS,
+            )
+        ):
+            from .ks import resolve_ks_method
+
+            semilocal_identities = frozenset(
+                resolve_ks_method(selector)[0].identity
+                for selector in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            )
+            cpu_auto_semilocal_ecp = (
+                self._ks_options.method_ir.identity in semilocal_identities
+            )
+        return (
+            (
+                self._device_name == "cpu"
+                and self._capabilities.family == "density_functional"
+                and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+            )
+            or cpu_auto_semilocal_ecp
+            or self._composite_rks_second_order
+            or (
+                self._cuda_rks_second_order
+                and self._precision_mode == _native.PRECISION_FP64
+            )
+        )
+
+    def _method_descriptor(
+        self,
+        auxiliary_basis: ctypes.c_void_p | None = None,
+        *,
+        resource_plan: typing.Any = None,
+        ks_options: typing.Any = None,
+        systems: typing.Any = None,
+    ) -> _native.MethodDescriptor:
+        df_budget = self._density_fitting_memory_budget_bytes
+        if resource_plan is not None and self._method in _HF_METHODS:
+            request = next(r for r in resource_plan.requests if r.name == "hf")
+            chosen = dict(resource_plan.selections)["hf"]
+            candidate = next(c for c in request.candidates if c.name == chosen)
+            df_budget = int(
+                dict(candidate.decisions).get(
+                    "density_fitting_memory_budget_bytes", df_budget
+                )
+            )
+        budget = getattr(self, "_application_precision_budget", None)
+        if budget is None:
+            budget = getattr(self, "_correlation_convergence_budget", None)
+        preconvergence = getattr(self, "_correlation_preconvergence", None)
+        descriptor_type = (
+            _native.CorrelationExecutionMethodDescriptor
+            if preconvergence is not None
+            else _native.ApplicationPrecisionMethodDescriptor
+            if budget is not None
+            else _native.MethodDescriptor
+        )
+        descriptor = descriptor_type(
+            ctypes.sizeof(descriptor_type),
+            _native.ABI_VERSION,
+            self._method,
+            self._max_iterations,
+            self._diis_history,
+            self._energy_tolerance,
+            self._density_tolerance,
+            self._screening_tolerance,
+            self._density_fitting_mode,
+            auxiliary_basis,
+            self._density_fitting_relative_threshold,
+            df_budget,
+            self._precision_mode,
+            self._correlation_memory_budget_bytes,
+            self._mp2_denominator_threshold,
+        )
+        active_ks_options = self._ks_options if ks_options is None else ks_options
+        if active_ks_options is not None and self._ks_options_version >= 1:
+            from .ks import native_ks_options
+
+            ao_cache_bytes = None
+            if self._device_name == "cpu" and resource_plan is not None:
+                from .resources_ks import selected_cpu_ao_cache_bytes
+
+                ao_cache_bytes = selected_cpu_ao_cache_bytes(resource_plan)
+            elif self._device_name == "cpu" and hasattr(
+                self._library, "generativeqc_resource_ks_cpu_fleet_v2"
+            ):
+                from generativeqc_compiler.common.resources import MAX_BYTES
+
+                # No modeled owner to reserve: native still checks physical
+                # headroom before admitting a large optional cache.
+                ao_cache_bytes = MAX_BYTES
+            descriptor.ks_options = ctypes.pointer(
+                native_ks_options(
+                    active_ks_options,
+                    library=self._library,
+                    backend=self._backend,
+                    cpu_ao_cache_bytes=ao_cache_bytes,
+                )
+            )
+        if self._method in _COUPLED_CLUSTER_METHODS:
+            descriptor.ccsd_max_iterations = self._ccsd_max_iterations
+            descriptor.ccsd_diis_history = self._ccsd_diis_history
+            descriptor.ccsd_energy_tolerance = self._ccsd_energy_tolerance
+            descriptor.ccsd_residual_tolerance = self._ccsd_residual_tolerance
+            descriptor.ccsd_denominator_threshold = self._ccsd_denominator_threshold
+            descriptor.ccsd_damping = self._ccsd_damping
+            descriptor.ccsd_level_shift = self._ccsd_level_shift
+            descriptor.ccsd_frozen_core = self._ccsd_frozen_core
+        from .initial_guess import (
+            _uses_native_automatic_cpu,
+            initial_guess_for_systems,
+        )
+
+        policy = initial_guess_for_systems(self, systems)
+        if policy is not None:
+            descriptor.initial_guess = ctypes.pointer(
+                policy.native(automatic_cpu=_uses_native_automatic_cpu(self))
+            )
+        if budget is not None:
+            descriptor.application_energy_budget = budget.energy_abs
+            descriptor.application_max_force_budget = budget.force_max_abs
+            descriptor.application_rms_force_budget = budget.force_rms or 0.0
+        if preconvergence is not None:
+            descriptor.df_preconvergence = {"fp64": 1, "mixed": 2, "auto": 3}[
+                preconvergence
+            ]
+        if budget is not None or preconvergence is not None:
+            prefix = _native.MethodDescriptor.from_buffer(descriptor)
+            prefix._extension_owner = descriptor
+            return prefix
+        return descriptor
+
+    def _precision_provenance(
+        self, calculation: ctypes.c_void_p, index: int | None = None
+    ) -> dict | None:
+        """Read a calculation's policy, or an input-indexed batch item's policy.
+
+        Returns ``None`` only when no completed execution has populated the
+        record yet (the native getter reports
+        :data:`STATUS_PRECISION_UNAVAILABLE`).
+        """
+        name = (
+            "generativeqc_calculation_get_precision_provenance"
+            if index is None
+            else "generativeqc_batch_get_precision_provenance"
+        )
+        getter = getattr(self._library, name)
+        provenance = _native.PrecisionProvenance(
+            ctypes.sizeof(_native.PrecisionProvenance), _native.ABI_VERSION
+        )
+        arguments = (calculation,) if index is None else (calculation, index)
+        status = getter(*arguments, ctypes.byref(provenance))
+        if status == _native.STATUS_PRECISION_UNAVAILABLE:
+            return None
+        _native.check(self._library, status)
+        return {
+            "policy_version": provenance.policy_version,
+            "requested_mode": (
+                "auto"
+                if provenance.requested_mode == _native.PRECISION_AUTO
+                else "fp64"
+            ),
+            "effective_bits": provenance.effective_bits,
+            "mixed_precision_fock_threshold": provenance.mixed_precision_fock_threshold,
+            "strict_refinement_applied": bool(provenance.strict_refinement_applied),
+            "mixed_precision_reserved_error": (
+                provenance.mixed_precision_reserved_error
+            ),
+            "refinement_iterations": provenance.refinement_iterations,
+            "mixed_stage_fock_builds": provenance.mixed_stage_fock_builds,
+            "strict_stage_fock_builds": provenance.strict_stage_fock_builds,
+            "post_scf_fock_builds": provenance.post_scf_fock_builds,
+            "execution_retries": provenance.execution_retries,
+            "mixed_admission_census": provenance.mixed_admission_census,
+            "final_residual_audits": provenance.final_residual_audits,
+            "skipped_final_fock_builds": provenance.skipped_final_fock_builds,
+            "operator_work_counters_valid": bool(
+                provenance.operator_work_counters_valid
+            ),
+        }
+
+    def _precision_report(
+        self, calculation: ctypes.c_void_p, index: int | None = None
+    ) -> dict | None:
+        """Expose aggregate provenance plus execution-owned detailed work."""
+
+        from ._precision_work import (
+            merge_precision_work,
+            query_gradient_precision,
+            query_precision_work,
+        )
+
+        report = merge_precision_work(
+            self._precision_provenance(calculation, index),
+            query_precision_work(self._library, calculation, index=index),
+        )
+        gradient = query_gradient_precision(self._library, calculation, index=index)
+        if gradient is not None:
+            report = {**(report or {}), "gradient": gradient}
+        return report
+
+    def _incremental_direct_jk_diagnostic(
+        self, calculation: ctypes.c_void_p, index: int | None = None
+    ) -> dict | None:
+        name = (
+            "generativeqc_calculation_get_incremental_direct_jk_diagnostic"
+            if index is None
+            else "generativeqc_batch_get_incremental_direct_jk_diagnostic"
+        )
+        getter = getattr(self._library, name, None)
+        if getter is None:
+            return None
+        value = _native.IncrementalDirectJkDiagnostic(
+            ctypes.sizeof(_native.IncrementalDirectJkDiagnostic), _native.ABI_VERSION
+        )
+        arguments = (calculation,) if index is None else (calculation, index)
+        status = getter(*arguments, ctypes.byref(value))
+        if status == _native.STATUS_PRECISION_UNAVAILABLE:
+            return None
+        _native.check(self._library, status)
+        return {
+            "policy_version": value.policy_version,
+            "requested": bool(value.requested),
+            "active": bool(value.active),
+            "quartet_work_counters_valid": bool(value.quartet_work_counters_valid),
+            "anchor_full_builds": value.anchor_full_builds,
+            "delta_builds": value.delta_builds,
+            "periodic_rebuilds": value.periodic_rebuilds,
+            "bypass_full_builds": value.bypass_full_builds,
+            "post_scf_full_builds": value.post_scf_full_builds,
+            "anchor_updates": value.anchor_updates,
+            "max_abs_delta_density": value.max_abs_delta_density,
+            "full_candidate_shell_quartets": value.full_candidate_shell_quartets,
+            "full_rejected_shell_quartets": value.full_rejected_shell_quartets,
+            "full_admitted_shell_quartets": value.full_admitted_shell_quartets,
+            "full_admitted_quartet_tiles": value.full_admitted_quartet_tiles,
+            "delta_candidate_shell_quartets": value.delta_candidate_shell_quartets,
+            "delta_rejected_shell_quartets": value.delta_rejected_shell_quartets,
+            "delta_admitted_shell_quartets": value.delta_admitted_shell_quartets,
+            "delta_admitted_quartet_tiles": value.delta_admitted_quartet_tiles,
+        }
+
+    def _basis_for_atoms(
+        self,
+        atoms: Sequence[Atom],
+        basis: str | Sequence[Shell] | None = None,
+        *,
+        operator: str | None = None,
+        derivative_order: int = 0,
+    ) -> BasisSet | tuple[Shell, ...]:
+        """Admit immutable basis metadata without expanding native contractions."""
+        selected_basis = self._basis if basis is None else basis
+        if not isinstance(selected_basis, BasisSet):
+            selected_basis = _snapshot_basis(selected_basis, self._representation_name)
+        auxiliary = basis is not None
+        selected_operator = operator or (
+            "df_metric"
+            if auxiliary
+            else "df_three_center"
+            if self._full_df_basis_consumer("df_three_center")
+            else "eri"
+        )
+        _calc_mod().require_basis(
+            selected_basis,
+            atoms,
+            backend=self._density_fitting_backend() if auxiliary else self._device_name,
+            operator=selected_operator,
+            derivative_order=derivative_order,
+            role="auxiliary" if auxiliary else "orbital",
+            representation=selected_basis.representation
+            if isinstance(selected_basis, BasisSet)
+            else self._representation_name,
+            consumer=self._auxiliary_basis_consumer(selected_operator, derivative_order)
+            if auxiliary
+            else self._full_df_basis_consumer(selected_operator, derivative_order),
+        )
+        return selected_basis
+
+    def _shells_for_atoms(
+        self,
+        atoms: Sequence[Atom],
+        basis: str | Sequence[Shell] | None = None,
+        *,
+        operator: str | None = None,
+        derivative_order: int = 0,
+    ) -> tuple[Shell, ...]:
+        """Expand portable metadata for planning, custom bases and old libraries."""
+        selected_basis = self._basis_for_atoms(
+            atoms, basis, operator=operator, derivative_order=derivative_order
+        )
+        auxiliary = basis is not None
+        selected_operator = operator or (
+            "df_metric"
+            if auxiliary
+            else "df_three_center"
+            if self._full_df_basis_consumer("df_three_center")
+            else "eri"
+        )
+        return (
+            selected_basis.shells_for(
+                atoms,
+                backend=self._density_fitting_backend()
+                if auxiliary
+                else self._device_name,
+                operator=selected_operator,
+                derivative_order=derivative_order,
+                role="auxiliary" if auxiliary else "orbital",
+                consumer=self._auxiliary_basis_consumer(
+                    selected_operator, derivative_order
+                )
+                if auxiliary
+                else self._full_df_basis_consumer(selected_operator, derivative_order),
+            )
+            if isinstance(selected_basis, BasisSet)
+            else tuple(selected_basis)
+        )
+
+    def _density_fitting_backend(self) -> typing.Any:
+        if self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE:
+            return "cpu"
+        if self._density_fitting_mode == _native.DENSITY_FITTING_CUDA:
+            return "cuda"
+        return self._device_name
+
+    def _is_spherical_all_electron_basis(self) -> bool:
+        """Return whether the bound orbital basis is all-electron real-spherical."""
+        basis = self._basis
+        if isinstance(basis, BasisSet):
+            if basis.representation != "spherical":
+                return False
+            return all(
+                not element.ecp_core_electrons and not element.ecp_data
+                for element in basis.elements
+            )
+        return self._representation_name == "spherical"
+
+    def _full_df_basis_consumer(
+        self, operator: str, derivative_order: int = 0
+    ) -> str | None:
+        """Admit qualified Coulomb full-DF operator closures through g/h, not ERIs.
+
+        Closed-shell full-DF MP2/DF-RCCSD(T) admits orbital g and auxiliary h for
+        both values and first derivatives. Unrestricted all-electron real-spherical
+        CUDA DF-UHF (#3203) admits values and first derivatives; full-DF UMP2
+        admits energies through orbital g / auxiliary h while keeping forces
+        bounded through orbital f (matching ``ump2_force.cpp``).
+        """
+        if (
+            self._device_name != "cuda"
+            or self._auxiliary_basis is None
+            or operator
+            not in (
+                "overlap",
+                "kinetic",
+                "nuclear_attraction",
+                "df_metric",
+                "df_three_center",
+            )
+        ):
+            return None
+        if (
+            self._density_fitting_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and self._method in (_native.METHOD_MP2, _native.METHOD_DF_RCCSD_T)
+            and derivative_order in (0, 1)
+        ):
+            return "full_df"
+        if (
+            self._density_fitting_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and self._method == _native.METHOD_UMP2
+            and derivative_order == 0
+            and self._is_spherical_all_electron_basis()
+        ):
+            return "full_df"
+        if (
+            self._density_fitting_mode
+            in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+            and self._method == _native.METHOD_UHF
+            and derivative_order in (0, 1)
+            and hasattr(self._library, "generativeqc_scf_auxiliary_system_create_v1")
+            and self._is_spherical_all_electron_basis()
+        ):
+            return "full_df"
+        return None
+
+    def _auxiliary_basis_consumer(
+        self, operator: str, derivative_order: int = 0
+    ) -> str | None:
+        """Select an explicitly linked auxiliary domain, never orbital admission.
+
+        The physical correlation source and its nuclear pullback support
+        auxiliary g shells. Both preflight and native shell expansion must
+        use that same scoped policy. HF/KS uses a separate role for its complete
+        value/first-derivative owner; older libraries retain their f boundary.
+        """
+        full_df = self._full_df_basis_consumer(operator, derivative_order)
+        if full_df:
+            return full_df
+        if (
+            operator in {"df_metric", "df_three_center"}
+            and self._density_fitting_backend() == "cuda"
+            and (
+                self._method == _native.METHOD_DF_RCCSD_T
+                or self._density_fitting_mode
+                in (
+                    _native.DENSITY_FITTING_CORRELATION_CUDA,
+                    _native.DENSITY_FITTING_FULL_CUDA,
+                )
+            )
+        ):
+            return "correlation_df"
+        if (
+            operator in {"df_metric", "df_three_center"}
+            and derivative_order == 0
+            and self._density_fitting_backend() == "cuda"
+            and self._device_name == "cuda"
+            and getattr(self, "_composite_rks_second_order", False)
+        ):
+            return "wb97mv_df_values"
+        if (
+            operator in {"df_metric", "df_three_center"}
+            and derivative_order in (0, 1)
+            and self._device_name == "cuda"
+            and self._density_fitting_mode
+            in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+            and (
+                self._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+                or self._ks_options is not None
+            )
+            and hasattr(self._library, "generativeqc_scf_auxiliary_system_create_v1")
+        ):
+            return "scf_df"
+        return None
+
+    def _model_signature(self) -> typing.Any:
+        """Detect replacement of scientific input snapshots before prepared reuse."""
+        budget = getattr(self, "_application_precision_budget", None)
+
+        def identity(basis: typing.Any) -> typing.Any:
+            if basis is None:
+                return None
+            if isinstance(basis, BasisSet):
+                return basis.identity
+            return canonical_hash(
+                [
+                    (
+                        s.atom_index,
+                        s.angular_momentum,
+                        [
+                            (float(p.exponent).hex(), float(p.coefficient).hex())
+                            for p in s.primitives
+                        ],
+                    )
+                    for s in basis
+                ]
+            )
+
+        return canonical_hash(
+            {
+                "orbital": identity(self._basis),
+                "auxiliary": identity(self._auxiliary_basis),
+                "representation": self._basis_representation,
+                "method": self._method,
+                **(
+                    {
+                        "provider_initialization_allowance_bytes": self._provider_initialization_intent.allowance_bytes
+                    }
+                    if getattr(self, "_provider_initialization_intent", None)
+                    is not None
+                    else {}
+                ),
+                **(
+                    {"ks_options": self._ks_options.to_payload()}
+                    if self._ks_options
+                    else {}
+                ),
+                **(
+                    {
+                        "dispersion_method_ir": self._dispersion_method_ir.to_payload(),
+                        "dispersion_memory_budget_bytes": self._dispersion_memory_budget_bytes,
+                    }
+                    if self._dispersion_method_ir is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "correlation_memory_budget_bytes": self._correlation_memory_budget_bytes,
+                        "mp2_denominator_threshold": self._mp2_denominator_threshold,
+                    }
+                    if self._method in {_native.METHOD_MP2, _native.METHOD_UMP2}
+                    else {}
+                ),
+                **(
+                    {
+                        "correlation_memory_budget_bytes": self._correlation_memory_budget_bytes,
+                        "ccsd_max_iterations": self._ccsd_max_iterations,
+                        "ccsd_diis_history": self._ccsd_diis_history,
+                        "ccsd_energy_tolerance": self._ccsd_energy_tolerance,
+                        "ccsd_residual_tolerance": self._ccsd_residual_tolerance,
+                        "ccsd_denominator_threshold": self._ccsd_denominator_threshold,
+                        "ccsd_damping": self._ccsd_damping,
+                        "ccsd_level_shift": self._ccsd_level_shift,
+                        "ccsd_frozen_core": self._ccsd_frozen_core,
+                    }
+                    if self._method in _COUPLED_CLUSTER_METHODS
+                    else {}
+                ),
+                "density_fitting": self._density_fitting_mode,
+                "df_threshold": self._density_fitting_relative_threshold,
+                "screening": self._screening_tolerance,
+                "energy_tolerance": self._energy_tolerance,
+                "density_tolerance": self._density_tolerance,
+                "max_iterations": self._max_iterations,
+                "diis_history": self._diis_history,
+                "precision": self._precision_mode,
+                **(
+                    {
+                        "application_precision_budget": (
+                            budget.energy_abs,
+                            budget.force_max_abs,
+                            budget.force_rms,
+                        )
+                    }
+                    if budget is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "correlation_convergence_budget": (
+                            self._correlation_convergence_budget.energy_abs,
+                            self._correlation_convergence_budget.force_max_abs,
+                            self._correlation_convergence_budget.force_rms,
+                        )
+                    }
+                    if getattr(self, "_correlation_convergence_budget", None)
+                    is not None
+                    else {}
+                ),
+                **(
+                    {"correlation_preconvergence": self._correlation_preconvergence}
+                    if getattr(self, "_correlation_preconvergence", None) is not None
+                    else {}
+                ),
+                "target_accuracy": self._target_accuracy.to_dict()
+                if self._target_accuracy
+                else None,
+            }
+        )
+
+    def _basis_metadata_from_snapshot(
+        self,
+        atoms: typing.Any,
+        *,
+        charge: typing.Any = 0,
+        multiplicity: typing.Any = 1,
+        model_signature: typing.Any = None,
+    ) -> typing.Any:
+        """Resolve item metadata against one synchronous prepared model snapshot.
+
+        A prepared constructor can carry the complete model signature it just
+        computed through this local operation. Public calls and later
+        executions still recompute it.
+        This does not retain a signature across caller-visible mutation points.
+        """
+        atoms = tuple(Atom.from_value(a) for a in atoms)
+        checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
+        checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
+        if self._method == _native.METHOD_GFN2_XTB:
+            intrinsic = {
+                "name": "GFN2-xTB intrinsic minimal basis",
+                "parameter_source": "xtbloom@5a67cc59ace94c8296e873503b2ae1298e7c2861",
+                "element_domain": [1, 86],
+            }
+            return {
+                "intrinsic_basis": intrinsic,
+                "model_identity": canonical_hash(
+                    {
+                        "method": "gfn2-xtb",
+                        "intrinsic_basis": intrinsic,
+                        "atoms": [a.atomic_number for a in atoms],
+                        "charge": int(charge),
+                        "multiplicity": int(multiplicity),
+                    }
+                ),
+            }
+        result = {}
+        for role, basis in (
+            ("orbital", self._basis),
+            ("auxiliary", self._auxiliary_basis),
+        ):
+            if basis is None:
+                continue
+            shells = self._shells_for_atoms(atoms, None if role == "orbital" else basis)
+            mode = (
+                basis.representation
+                if isinstance(basis, BasisSet)
+                else self._representation_name
+            )
+            result[role] = resolved_basis_metadata(
+                basis,
+                shells,
+                atoms,
+                representation=mode,
+                charge=charge,
+                multiplicity=multiplicity,
+                role=role,
+            )
+        result["model_identity"] = canonical_hash(
+            {
+                "calculator": self._model_signature()
+                if model_signature is None
+                else model_signature,
+                "basis": result,
+                "charge": int(charge),
+                "multiplicity": int(multiplicity),
+            }
+        )
+        return result
+
+    def _accuracy_assessment(
+        self,
+        atoms: typing.Any,
+        charge: typing.Any,
+        multiplicity: typing.Any,
+        converged: typing.Any,
+    ) -> typing.Any:
+        """Attach a request without inventing operator audits or certificates."""
+        if self._target_accuracy is None:
+            return None
+        return AccuracyAssessment(
+            self.resolved_model(atoms, charge=charge, multiplicity=multiplicity),
+            self._target_accuracy,
+            converged=converged,
+        )
+
+    def _preflight_hf_basis(
+        self, atoms: typing.Any, *, compute_forces: typing.Any = True
+    ) -> None:
+        """Reject the complete missing basis closure before native preparation.
+
+        Keep dispersion admission independent of the Gaussian operator report.
+        Runtime shape/resource and occupation checks remain native.
+        """
+        if self._method == _native.METHOD_GFN2_XTB:
+            return
+        if self._dispersion_method_ir is not None:
+            self._dispersion_method_ir.preflight_atomic_numbers(
+                tuple(atom.atomic_number for atom in atoms)
+            )
+        report = self.basis_capability_report(atoms, compute_forces=compute_forces)
+        if not report["eligible"]:
+            raise NotImplementedError("; ".join(report["reasons"]))
+
+    def _create_native_system(
+        self,
+        context: ctypes.c_void_p,
+        atoms: Sequence[Atom],
+        charge: int,
+        multiplicity: int,
+        basis: str | Sequence[Shell] | None = None,
+    ) -> ctypes.c_void_p:
+        if self._method == _native.METHOD_GFN2_XTB:
+            if basis is not None:
+                raise ValueError("GFN2-xTB does not accept a Gaussian basis")
+            checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
+            checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
+            checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)
+            atom_array = (_native.AtomDescriptor * len(atoms))(
+                *(
+                    _native.AtomDescriptor(atom.atomic_number, *atom.position)
+                    for atom in atoms
+                )
+            )
+            descriptor = _native.SystemDescriptor(
+                ctypes.sizeof(_native.SystemDescriptor),
+                _native.ABI_VERSION,
+                atom_array,
+                len(atom_array),
+                None,
+                0,
+                None,
+                0,
+                int(charge),
+                int(multiplicity),
+                _native.BASIS_CARTESIAN,
+            )
+            system = ctypes.c_void_p()
+            _native.check(
+                self._library,
+                self._library.generativeqc_system_create(
+                    context, ctypes.byref(descriptor), ctypes.byref(system)
+                ),
+                context=context,
+            )
+            return system
+        selected_basis = self._basis_for_atoms(atoms, basis)
+        checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
+        checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
+        checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)
+        from . import _basis_builtin
+
+        if (
+            basis is None
+            and self._dispersion_method_ir is not None
+            and self._dispersion_method_ir.basis is not None
+            and hasattr(self._library, "generativeqc_system_create_named_ks_v1")
+        ):
+            from generativeqc_compiler.method.basis_binding import (
+                validate_basis_snapshot,
+            )
+
+            from ._named_ks import create_named_system, select_named_program
+
+            graph = self._dispersion_method_ir
+            validate_basis_snapshot(graph.basis, selected_basis)
+            name = select_named_program(
+                self._library,
+                graph,
+                _native.BACKEND_CUDA
+                if self._device_name == "cuda"
+                else _native.BACKEND_CPU_REFERENCE,
+            )
+            if name is not None:
+                return create_named_system(
+                    self._library, context, atoms, charge, multiplicity, name, graph
+                )
+
+        auxiliary_consumer = (
+            self._auxiliary_basis_consumer("df_metric") if basis is not None else None
+        )
+        auxiliary_role = (
+            None
+            if auxiliary_consumer is None
+            else (
+                _native.AUXILIARY_ROLE_SCF
+                if auxiliary_consumer == "scf_df"
+                or (
+                    auxiliary_consumer == "full_df"
+                    and self._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+                )
+                else (
+                    _native.AUXILIARY_ROLE_CORRELATION
+                    if auxiliary_consumer in ("correlation_df", "full_df")
+                    else _native.AUXILIARY_ROLE_KS
+                )
+            )
+        )
+        if _basis_builtin.is_catalog_record(selected_basis, library=self._library) and (
+            auxiliary_role is None or _basis_builtin.has_auxiliary_create(self._library)
+        ):
+            return _basis_builtin.create_system(
+                self._library,
+                context,
+                selected_basis,
+                atoms,
+                charge,
+                multiplicity,
+                auxiliary_role=auxiliary_role,
+            )
+        atom_array = (_native.AtomDescriptor * len(atoms))(
+            *(
+                _native.AtomDescriptor(atom.atomic_number, *atom.position)
+                for atom in atoms
+            )
+        )
+        template_symbol = (
+            "generativeqc_system_create_basis_template_auxiliary_v1"
+            if auxiliary_role is not None
+            else "generativeqc_system_create_basis_template_v1"
+        )
+        template_create = getattr(self._library, template_symbol, None)
+        use_template = isinstance(selected_basis, BasisSet)
+        if use_template:
+            if template_create is None:
+                raise RuntimeError(f"selected native library lacks {template_symbol}")
+            descriptor = _native.SystemDescriptor(
+                struct_size=ctypes.sizeof(_native.SystemDescriptor),
+                abi_version=_native.ABI_VERSION,
+                atoms=atom_array,
+                atom_count=len(atom_array),
+                charge=int(charge),
+                multiplicity=int(multiplicity),
+                basis_representation=(
+                    _native.BASIS_SPHERICAL
+                    if selected_basis.representation == "spherical"
+                    else _native.BASIS_CARTESIAN
+                ),
+            )
+            system = ctypes.c_void_p()
+            from ._basis_native import NativeBasisTemplate
+
+            source = NativeBasisTemplate.from_basis(selected_basis, atoms)
+            if (
+                auxiliary_role is None
+                and source.has_ecp
+                and self._density_fitting_mode != _native.DENSITY_FITTING_NONE
+                and not self._supports_fitted_ecp_basis()
+                and self._method not in _CORRELATED_METHODS
+            ):
+                raise NotImplementedError(
+                    "ECP density-fitting execution is not yet validated"
+                )
+            if auxiliary_role is not None:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    auxiliary_role,
+                    ctypes.byref(system),
+                )
+            else:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    ctypes.byref(system),
+                )
+            _native.check(self._library, status, context=context)
+            return system
+        shells = self._shells_for_atoms(atoms, basis)
+        checked_integer(len(shells), "shell count", low=1, high=2**32 - 1)
+        checked_integer(
+            sum(len(s.primitives) for s in shells),
+            "primitive count",
+            low=1,
+            high=2**32 - 1,
+        )
+        flattened_primitives: list[Primitive] = []
+        shell_descriptors: list[_native.ShellDescriptor] = []
+        for shell in shells:
+            offset = len(flattened_primitives)
+            flattened_primitives.extend(shell.primitives)
+            shell_descriptors.append(
+                _native.ShellDescriptor(
+                    shell.atom_index,
+                    shell.angular_momentum,
+                    offset,
+                    len(shell.primitives),
+                )
+            )
+        shell_array = (_native.ShellDescriptor * len(shell_descriptors))(
+            *shell_descriptors
+        )
+        primitive_array = (_native.PrimitiveDescriptor * len(flattened_primitives))(
+            *(
+                _native.PrimitiveDescriptor(p.exponent, p.coefficient)
+                for p in flattened_primitives
+            )
+        )
+        descriptor = _native.SystemDescriptor(
+            ctypes.sizeof(_native.SystemDescriptor),
+            _native.ABI_VERSION,
+            atom_array,
+            len(atom_array),
+            shell_array,
+            len(shell_array),
+            primitive_array,
+            len(primitive_array),
+            int(charge),
+            int(multiplicity),
+            (
+                _native.BASIS_SPHERICAL
+                if selected_basis.representation == "spherical"
+                else _native.BASIS_CARTESIAN
+            )
+            if isinstance(selected_basis, BasisSet)
+            else self._basis_representation,
+        )
+        system = ctypes.c_void_p()
+        from .ecp import resolve_ecp
+
+        cores, ecp_terms = resolve_ecp(selected_basis, atoms)
+        if ecp_terms:
+            if (
+                self._density_fitting_mode != _native.DENSITY_FITTING_NONE
+                and not self._supports_fitted_ecp_basis()
+                and self._method not in _CORRELATED_METHODS
+            ):
+                raise NotImplementedError(
+                    "ECP density-fitting execution is not yet validated"
+                )
+            core_array = (ctypes.c_int32 * len(cores))(*cores)
+            term_array = (_native.EcpTermDescriptor * len(ecp_terms))(
+                *(_native.EcpTermDescriptor(*t) for t in ecp_terms)
+            )
+            _native.check(
+                self._library,
+                self._library.generativeqc_system_create_ecp(
+                    context,
+                    ctypes.byref(descriptor),
+                    core_array,
+                    term_array,
+                    len(term_array),
+                    ctypes.byref(system),
+                ),
+            )
+            return system
+        create_system = self._library.generativeqc_system_create
+        auxiliary_consumer = (
+            self._auxiliary_basis_consumer("df_metric") if basis is not None else None
+        )
+        if auxiliary_consumer:
+            create_system = getattr(
+                self._library,
+                "generativeqc_scf_auxiliary_system_create_v1"
+                if auxiliary_consumer == "scf_df"
+                or (
+                    auxiliary_consumer == "full_df"
+                    and self._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+                )
+                else (
+                    "generativeqc_correlation_auxiliary_system_create_v1"
+                    if auxiliary_consumer in ("correlation_df", "full_df")
+                    else "generativeqc_ks_auxiliary_system_create_v1"
+                ),
+                None,
+            )
+            if create_system is None:
+                raise NotImplementedError(
+                    "native library lacks the requested source-only DF auxiliary admission"
+                )
+        _native.check(
+            self._library,
+            create_system(context, ctypes.byref(descriptor), ctypes.byref(system)),
+            context=context,
+        )
+        return system

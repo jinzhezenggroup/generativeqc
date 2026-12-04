@@ -44,7 +44,17 @@ AtomicProblem atomic_problem(const core::System& system, std::size_t atom) {
     const bool occupied_channel =
         shell.angular_momentum == 0 || (shell.angular_momentum == 1 && configuration.second != 0);
     if (shell.atom_index == atom && occupied_channel) {
-      result.system.shells.push_back({0, shell.angular_momentum, shell.primitives});
+      // Prune exact-zero general-contraction padding primitives (common in unsegmented
+      // Br/I cc-pVnZ-PP-F12 blocks) to avoid K^4 wasted work in single-atom ERIs (#3529).
+      // Preserve NaN/Inf (since != 0.0 is true) and fall back to original primitives if all zero.
+      std::vector<core::Primitive> primitives;
+      primitives.reserve(shell.primitives.size());
+      for (const auto& primitive : shell.primitives) {
+        if (primitive.coefficient != 0.0) primitives.push_back(primitive);
+      }
+      result.system.shells.push_back(
+          {0, shell.angular_momentum,
+           primitives.empty() ? shell.primitives : std::move(primitives)});
       for (std::size_t component = 0; component < count; ++component)
         result.target_aos.push_back(offset + component);
     }

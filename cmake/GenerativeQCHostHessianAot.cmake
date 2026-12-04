@@ -122,8 +122,8 @@ function(generativeqc_add_host_ks_response target leaves core)
     COMMENT "Generating shared CPU s/p/d/f S/T/V primitive AD")
   set(_one_electron_mixed "${_directory}/one_electron_mixed.cpp")
   generativeqc_register_generated_sources(
-    OUTPUTS "${_one_electron_mixed}" GENERATOR "${PROJECT_SOURCE_DIR}/tools/generate_one_electron_mixed.py"
-    ARGS --output "${_one_electron_mixed}"
+    OUTPUTS "${_one_electron_mixed}" GENERATOR "${PROJECT_SOURCE_DIR}/tools/codegen.py"
+    ARGS one_electron_mixed --output "${_one_electron_mixed}"
     COMMENT "Generating bounded CPU s/p/d/f mixed S/T/V primitive AD")
   set(_factorized_second "${_directory}/host_factorized_second.hpp")
   set(_factorized_first "${_directory}/host_factorized_first.cpp")

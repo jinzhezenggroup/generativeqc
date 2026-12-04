@@ -2169,6 +2169,31 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     # Compile the current class, not an imported/stale method. Its constructor is
     # never run; all native calls terminate at the descriptor capture below.
     namespace = dict(vars(calculator_module))
+    native_mixin_path = repository / "python/generativeqc/_calculator_native.py"
+    native_source: str | None = None
+    native_owners: list[ast.ClassDef] = []
+    if native_mixin_path.is_file():
+        from generativeqc import _calculator_native as native_mixin_module
+
+        native_source = native_mixin_path.read_text(encoding="utf-8")
+        native_tree = ast.parse(native_source)
+        native_owners = [
+            node
+            for node in native_tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "_CalculatorNativeMixin"
+        ]
+        if len(native_owners) != 1:
+            raise RuntimeError("Calculator native mixin owner is missing or ambiguous")
+        native_namespace = dict(vars(native_mixin_module))
+        exec(  # noqa: S102 - current repository mixin class, native boundary replaced
+            compile(
+                ast.Module(body=native_owners, type_ignores=[]),
+                str(native_mixin_path),
+                "exec",
+            ),
+            native_namespace,
+        )
+        namespace["_CalculatorNativeMixin"] = native_namespace["_CalculatorNativeMixin"]
     exec(  # noqa: S102 - current repository class, native boundary replaced
         compile(ast.Module(body=owners, type_ignores=[]), str(repository), "exec"),
         namespace,
@@ -2192,6 +2217,8 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     class AdmissionRejected(Exception):
         pass
 
+    original_require_basis = calculator_module.require_basis
+
     def observe_admission(basis: Any, observed_atoms: Any, **options: Any) -> None:
         nonlocal preflight_seen
         preflight_seen = True
@@ -2204,7 +2231,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
             raise RuntimeError("basis capability inputs changed")
         if reject_preflight:
             raise AdmissionRejected
-        calculator_module.require_basis(basis, observed_atoms, **options)
+        original_require_basis(basis, observed_atoms, **options)
 
     expand_shells = BasisSet.shells_for
 
@@ -2530,6 +2557,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
 
     namespace["require_basis"] = observe_admission
     label = "_shells_for_atoms"
+    calculator_module.require_basis = observe_admission
     try:
         for representation in ("spherical", "cartesian"):
             orbital = snapshot_basis("def2-svp", representation)
@@ -2782,11 +2810,24 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         raise RuntimeError(
             f"{label} basis lowering contract changed: {error}"
         ) from error
-    functions = {
-        node.name: node for node in owners[0].body if isinstance(node, ast.FunctionDef)
-    }
+    finally:
+        calculator_module.require_basis = original_require_basis
+    if native_source is not None and native_owners:
+        functions = {
+            node.name: node
+            for node in native_owners[0].body
+            if isinstance(node, ast.FunctionDef)
+        }
+        digest_source = native_source
+    else:
+        functions = {
+            node.name: node
+            for node in owners[0].body
+            if isinstance(node, ast.FunctionDef)
+        }
+        digest_source = source
     return tuple(
-        _source_node_sha256(source, functions[name])
+        _source_node_sha256(digest_source, functions[name])
         for name in ("_shells_for_atoms", "_create_native_system")
     )
 
@@ -3469,10 +3510,17 @@ def _source_public_route(repository: Path) -> dict[str, Any]:
     calculator = (repository / "python/generativeqc/calculator.py").read_text(
         encoding="utf-8"
     )
+    execution_path = repository / "python/generativeqc/_calculator_execution.py"
+    extra_sources = (
+        (execution_path.read_text(encoding="utf-8"),)
+        if execution_path.is_file()
+        else ()
+    )
     batch = (repository / "python/generativeqc/batch.py").read_text(encoding="utf-8")
     from tools.generativeqc_validation.calculator_admission import force_admission_owner
 
-    admission = force_admission_owner(calculator)
+    admission = force_admission_owner(calculator, extra_sources=extra_sources)
+    admission_source = extra_sources[0] if extra_sources else calculator
     semilocal_assignments = [
         node
         for node in ast.walk(admission)
@@ -3506,9 +3554,9 @@ def _source_public_route(repository: Path) -> dict[str, Any]:
         or len(force_promotions) != 1
     ):
         raise RuntimeError("public CUDA force capability owner is ambiguous")
-    semilocal_digest = _source_node_sha256(calculator, semilocal_assignments[0])
-    hybrid_digest = _source_node_sha256(calculator, hybrid_assignments[0])
-    promotion_digest = _source_node_sha256(calculator, force_promotions[0])
+    semilocal_digest = _source_node_sha256(admission_source, semilocal_assignments[0])
+    hybrid_digest = _source_node_sha256(admission_source, hybrid_assignments[0])
+    promotion_digest = _source_node_sha256(admission_source, force_promotions[0])
     if semilocal_digest != PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256:
         raise RuntimeError("public semilocal force predicate changed")
     batch_tree = ast.parse(batch)

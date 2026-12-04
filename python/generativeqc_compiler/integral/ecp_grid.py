@@ -73,8 +73,16 @@ def _scalar(
     ]
 
 
-def emit_ecp_grid_cpp() -> typing.Any:
+def emit_ecp_grid_cpp(
+    max_orbital_angular: int = ECP_MAX_ORBITAL_ANGULAR,
+) -> typing.Any:
     """Host-only helpers with bounded raw diagnostics and unchanged root policy."""
+    if isinstance(max_orbital_angular, bool) or not isinstance(
+        max_orbital_angular, int
+    ):
+        raise TypeError("ECP grid maximum orbital angular momentum must be an integer")
+    if not 0 <= max_orbital_angular <= 6:
+        raise ValueError("ECP grid component coefficients support s through i")
     lines = [
         "inline std::array<double, 2> ecp_legendre_step(double k, double z,",
         "    double p, double previous, double dp, double dprevious) {",
@@ -172,7 +180,7 @@ def emit_ecp_grid_cpp() -> typing.Any:
         "}",
         "inline double ecp_component_coefficient(unsigned x, unsigned y, unsigned z, double coefficient) {",
     ]
-    for angular in range(ECP_MAX_ORBITAL_ANGULAR + 1):
+    for angular in range(max_orbital_angular + 1):
         for component in cartesian_components(angular):
             powers = tuple(component.count(a) for a in "xyz")
             denominator = math.prod(math.prod(range(1, 2 * p, 2)) for p in powers)
@@ -188,8 +196,9 @@ def emit_ecp_grid_cpp() -> typing.Any:
                 f"    return {emitter.reference(root)};",
                 "  }",
             ]
+    labels = "/".join("spdfghi"[: max_orbital_angular + 1])
     lines += [
-        '  throw std::invalid_argument("ECP component exceeds validated s/p/d/f domain");',
+        f'  throw std::invalid_argument("ECP component exceeds validated {labels} domain");',
         "}",
     ]
     return lines

@@ -85,7 +85,8 @@ def native_source_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     command = [
         sys.executable,
         "-S",
-        str(ROOT / "tools/generate_df_mo_source.py"),
+        str(ROOT / "tools/codegen.py"),
+        "df_mo_source",
         "--output",
         str(header),
     ]
@@ -383,7 +384,8 @@ def cuda_source_response_probe(tmp_path_factory: pytest.TempPathFactory) -> typi
         [
             sys.executable,
             "-S",
-            str(ROOT / "tools/generate_df_mo_source.py"),
+            str(ROOT / "tools/codegen.py"),
+            "df_mo_source",
             "--output",
             str(directory / "df_mo_source_generated.hpp"),
         ],

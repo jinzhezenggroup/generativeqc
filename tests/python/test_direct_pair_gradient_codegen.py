@@ -57,6 +57,7 @@ def test_order456_consumer_is_fully_compiler_owned() -> None:
         encoding="utf-8"
     )
     assert "GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER" in generated
-    assert "generate_direct_pair_gradient.py" in generated
+    assert "direct_pair_gradient" in generated
+    assert "tools/codegen.py" in generated
     assert "coulomb_recurrence_cuda.py" in generated
     assert cuda.count("GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER") == 2
