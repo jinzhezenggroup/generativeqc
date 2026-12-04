@@ -1,9 +1,13 @@
 # Browser workbench demo
 
-The static site runs GenerativeQC's native CPU calculation owners inside a
-single-threaded WASM Worker. No chemistry runs on the static file server, and all
-page resources are same-origin. Do not open `index.html` using `file://`; Workers
-and WASM need an HTTP origin (localhost for local testing).
+The static site runs GenerativeQC's native CPU calculation owners inside a WASM
+Worker. When served with COOP/COEP cross-origin isolation headers (included in
+`_headers` and `dev-server.py`) and a multithreaded build (`GENERATIVEQC_WEB_THREADS=ON`),
+the Worker automatically activates Emscripten pthreads with `SharedArrayBuffer`
+(and falls back seamlessly to single-threaded WASM otherwise). No chemistry
+runs on the static file server, and all page resources are same-origin. Do not
+open `index.html` using `file://`; Workers and WASM need an HTTP origin
+(localhost for local testing).
 
 ## Build and run
 
@@ -16,13 +20,24 @@ variables `GENERATIVEQC_WEB_EIGEN_ARCHIVE`, `GENERATIVEQC_WEB_XTBLOOM_SHIM`, and
 its license are packaged as same-origin static assets and loaded only on SMILES import.
 
 ```sh
+# Single-threaded fallback build:
 emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DGENERATIVEQC_BUILD_WEB=ON -DGENERATIVEQC_BUILD_CLI=OFF \
   -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_ENABLE_CUDA=OFF \
   -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
   -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
 cmake --build build-web --target generativeqc_web generativeqc_web_size
-python -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/web/site
+
+# Optional multithreaded pthreads build (uses SharedArrayBuffer under COOP/COEP):
+emcmake cmake -S . -B build-web-mt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGENERATIVEQC_BUILD_WEB=ON -DGENERATIVEQC_WEB_THREADS=ON -DGENERATIVEQC_BUILD_CLI=OFF \
+  -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_ENABLE_CUDA=OFF \
+  -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
+  -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
+cmake --build build-web-mt --target generativeqc_web generativeqc_web_size
+
+# Serve locally with COOP/COEP headers for multithreaded WASM:
+python examples/web/dev-server.py build-web/examples/web/site
 ```
 
 Open `http://127.0.0.1:8765/`. Paste a SMILES such as `CCO` or open a `.smi`,
@@ -94,8 +109,10 @@ Closed-shell DF-CCSD(T) uses an exact RHF reference and a user-selected RIFIT
 auxiliary basis for correlation. The selected basis is recorded in the job log.
 Single points compute only energy by default; the force checkbox requests an
 analytic gradient. Geometry optimization always requires analytic forces.
-The CPU viewer shows signed Cube isovalue crossings (blue positive, red
-negative) as rotatable 3D points, not a triangulated mesh.
+The 3D viewer renders atoms, bonds, force vectors, and signed Cube / orbital
+isosurfaces (blue positive, red negative) using hardware-accelerated WebGL2 with
+a translucent Marching-Tetrahedra mesh, and automatically falls back to a 2D
+Canvas point-cloud viewer (or lets the user toggle `WebGL2` / `2D` directly).
 **示例轨道** shows an analytic hydrogen 2p_z example, not an SCF result.
 
 The downloadable `.log` records the job input, terminal status, elapsed time,
@@ -148,7 +165,8 @@ revalidated manifest before feeding it to the WASM compiler. Transfer progress
 uses the compressed byte count, not an estimate based on the decoded size.
 
 ```sh
-python examples/web/package-pages.py build-web/examples/web/site dist
+python examples/web/package-pages.py build-web/examples/web/site dist \
+  --threaded-site build-web-mt/examples/web/site
 wrangler pages deploy dist --project-name generativeqc --branch master
 ```
 

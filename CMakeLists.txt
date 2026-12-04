@@ -85,7 +85,9 @@ if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
 endif()
 option(GENERATIVEQC_BUILD_TESTS "Build native tests" ON)
 option(GENERATIVEQC_BUILD_CLI "Build the Python-free native command-line executable" ON)
-option(GENERATIVEQC_BUILD_WEB "Build the single-threaded Emscripten browser demo" OFF)
+option(GENERATIVEQC_BUILD_WEB "Build the Emscripten browser workbench" OFF)
+option(GENERATIVEQC_WEB_THREADS
+       "Build the Emscripten browser workbench with WebAssembly pthreads (SharedArrayBuffer)" OFF)
 option(GENERATIVEQC_MONOLITHIC_CLI
        "Link the native CLI to the static GenerativeQC core (external providers remain dynamic)" OFF)
 option(GENERATIVEQC_PYTHON_WHEEL
@@ -99,6 +101,9 @@ if(GENERATIVEQC_BUILD_WEB)
   # translation units so C++ exceptions avoid JS invoke trampolines and FP64
   # kernels can vectorize on modern browsers and Node.
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>" -msimd128)
+  if(GENERATIVEQC_WEB_THREADS)
+    add_compile_options(-pthread)
+  endif()
 endif()
 option(GENERATIVEQC_BUNDLE_XTB_OPENBLAS
        "Bundle the reviewed private LP64 OpenBLAS provider for GFN2 wheels"

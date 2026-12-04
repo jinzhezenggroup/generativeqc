@@ -11,7 +11,8 @@ function coordinateLines(numbers, coordinates, render = fixed) {
 
 /** A plain-text report of the exact input and actual native outputs, not a Gaussian file. */
 export function makeJobLog(job, {result, duration, state, error}) {
-  const lines = ["GenerativeQC / WASM FP64", `Status: ${state}`, `Wall time (s): ${fixed(duration)}`,
+  const threadNote = job.wasmThreads > 1 ? ` (${job.wasmThreads} threads)` : "";
+  const lines = [`GenerativeQC / WASM FP64${threadNote}`, `Status: ${state}`, `Wall time (s): ${fixed(duration)}`,
     `Job: ${job.optimize ? "Cartesian optimization (analytic forces)" : job.withForces ? "Single point + analytic forces" : "Single point"}`,
     `Method: ${job.method.toUpperCase()}`, `Basis: ${job.basis || "method built-in"}`,
     `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];

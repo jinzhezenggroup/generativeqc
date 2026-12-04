@@ -1,3 +1,5 @@
+import {createWebGLRenderer} from "./webgl-view.mjs";
+
 export const elements = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
   "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
   "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu",
@@ -87,10 +89,12 @@ export function formatXYZ(numbers, xyz, comment = "GenerativeQC · Å") {
   ).join("\n") + "\n";
 }
 
-/** Canvas projection is independent of the scientific engine and needs no GPU. */
+/** Hybrid WebGL2 (with automatic 2D Canvas fallback) molecular renderer. */
 export function moleculeView(canvas, onPick, getElement) {
   const context = canvas.getContext("2d");
-  let model, forces, surface, yaw = -.23, pitch = -.31, zoom = 1, down;
+  const glRenderer = createWebGLRenderer();
+  let useWebGL = Boolean(glRenderer);
+  let model, forces, surface, surfaceMesh, yaw = -.23, pitch = -.31, zoom = 1, down;
   let mode = "move", selection = [], hits = [], unproject, preview, frame, retainFrame = false;
   let backingWidth = 0, backingHeight = 0;
   const activePointers = new Map();
@@ -144,6 +148,78 @@ export function moleculeView(canvas, onPick, getElement) {
     const projected = xyz.map(project), shapes = [];
     const atomSize = index => Math.min(42, Math.max(6, unit * (numbers[index] === 1 ? .19 : .31) * projected[index][3]));
     hits = projected.map(([x, y, z], index) => ({x, y, z, index, radius: atomSize(index)})).sort((a, b) => b.z - a.z);
+    const maxForce = forces && !preview ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...forces.slice(3 * index, 3 * index + 3))), 0) : 0;
+
+    if (useWebGL && glRenderer) {
+      const atoms = xyz.map((point, index) => {
+        const number = numbers[index];
+        return {
+          point,
+          worldRadius: number === 1 ? 0.19 : 0.31,
+          color: colors[number] ?? "#b5a5d4",
+          selected: selection.includes(index) || preview?.index === index,
+        };
+      });
+      const bonds = [];
+      for (let right = 0; right < xyz.length; ++right) {
+        for (let left = 0; left < right; ++left) {
+          const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
+          const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
+          if (distance >= .15 && distance <= cutoff) {
+            bonds.push({
+              start: xyz[left],
+              end: xyz[right],
+              radius: 0.075,
+              colorA: colors[numbers[left]] ?? "#b5a5d4",
+              colorB: colors[numbers[right]] ?? "#b5a5d4",
+            });
+          }
+        }
+      }
+      const arrows = [];
+      if (maxForce > 1e-7) {
+        for (let index = 0; index < xyz.length; ++index) {
+          const vector = forces.slice(index * 3, index * 3 + 3);
+          const mag = Math.hypot(...vector);
+          if (mag <= 1e-7) continue;
+          const length = 0.83 * extent * mag / maxForce;
+          const worldR = numbers[index] === 1 ? 0.19 : 0.31;
+          if (length <= worldR + 0.08) continue;
+          const dir = vector.map(v => v / mag);
+          const start = xyz[index].map((v, axis) => v + dir[axis] * worldR);
+          const end = xyz[index].map((v, axis) => v + dir[axis] * length);
+          const headLen = Math.min(0.22, (length - worldR) * 0.35);
+          const shaftEnd = end.map((v, axis) => v - dir[axis] * headLen);
+          arrows.push({start, shaftEnd, end, radius: 0.032});
+        }
+      }
+      const selectionLines = [];
+      for (let step = 1; step < selection.length; ++step) {
+        const a = xyz[selection[step - 1]], b = xyz[selection[step]];
+        if (a && b) selectionLines.push({start: a, end: b, radius: 0.028});
+      }
+      glRenderer.render({
+        width, height, scale, center, extent, unit, yaw, pitch,
+        atoms, bonds, arrows, selectionLines, surfaceMesh,
+      });
+      context.drawImage(glRenderer.canvas, 0, 0, width, height);
+      // Draw crisp HiDPI element symbols on top of atoms when no orbital covers them.
+      if (!surfaceMesh) {
+        for (let index = 0; index < projected.length; ++index) {
+          const [screenX, screenY] = projected[index];
+          const radius = atomSize(index);
+          if (radius > 10) {
+            context.font = `700 ${Math.max(10, radius * .5)}px system-ui`;
+            context.textAlign = "center";
+            context.textBaseline = "middle";
+            context.fillStyle = "#10231e";
+            context.fillText(elements[numbers[index]], screenX, screenY);
+          }
+        }
+      }
+      return;
+    }
+
     const addLine = (start, end, color, stroke) => shapes.push({z: (start[2] + end[2]) / 2, draw() {
       context.beginPath(); context.moveTo(start[0], start[1]); context.lineTo(end[0], end[1]);
       context.strokeStyle = color; context.lineCap = "round"; context.lineWidth = stroke; context.stroke();
@@ -162,7 +238,6 @@ export function moleculeView(canvas, onPick, getElement) {
         addLine(projected[selection[step - 1]], projected[selection[step]], "#f2d371", 2);
       }
     }
-    const maxForce = forces && !preview ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...forces.slice(3 * index, 3 * index + 3))), 0) : 0;
     projected.forEach(([screenX, screenY, z], index) => {
       const number = numbers[index], radius = atomSize(index);
       shapes.push({z, draw() {
@@ -297,13 +372,22 @@ export function moleculeView(canvas, onPick, getElement) {
     event.preventDefault(); yaw += offsets[event.key][0]; pitch = clampPitch(pitch + offsets[event.key][1]); draw();
   });
   new ResizeObserver(draw).observe(canvas);
-  return {set(input, arrows, volume, picked = []) {
-    if (input !== model && !retainFrame) frame = undefined;
-    retainFrame = false; model = input; forces = arrows; surface = volume; selection = picked; draw();
-  },
+  return {
+    set(input, arrows, volume, picked = [], mesh = null) {
+      if (input !== model && !retainFrame) frame = undefined;
+      retainFrame = false; model = input; forces = arrows; surface = volume; surfaceMesh = mesh; selection = picked; draw();
+    },
     holdFit() { retainFrame = true; },
     setMode(next) { mode = next; down = preview = undefined; },
-    reset() { yaw = -.23; pitch = -.31; zoom = 1; frame = undefined; draw(); }};
+    reset() { yaw = -.23; pitch = -.31; zoom = 1; frame = undefined; draw(); },
+    hasWebGL() { return Boolean(glRenderer); },
+    renderer() { return useWebGL && glRenderer ? "webgl2" : "2d"; },
+    setRenderer(kind) {
+      useWebGL = kind === "webgl2" && Boolean(glRenderer);
+      draw();
+      return this.renderer();
+    },
+  };
 }
 
 /** Place an atom at a covalent-radius distance, along a drag or away from crowded neighbors. */

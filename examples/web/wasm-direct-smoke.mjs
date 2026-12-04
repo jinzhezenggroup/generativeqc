@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
@@ -90,7 +91,8 @@ const browserUrl = process.env.GQC_WEB_URL;
 const useScratch = process.env.GQC_WEB_ERI_SCRATCH !== "off";
 let wasm;
 if (!browserUrl) {
-  const {default: load} = await import(pathToFileURL(resolve(site, "generativeqc_web.mjs")));
+  const glueName = existsSync(resolve(site, "generativeqc_web.mjs")) ? "generativeqc_web.mjs" : "generativeqc_web_mt.mjs";
+  const {default: load} = await import(pathToFileURL(resolve(site, glueName)));
   wasm = await load();
 }
 const start = performance.now();
@@ -118,3 +120,4 @@ if (compact && browserUrl) {
     assert.equal(result.diagnostics.integralScratch, undefined);
   }
 }
+if ((wasm?._gqc_web_thread_count?.() ?? 1) > 1) process.exit(0);
