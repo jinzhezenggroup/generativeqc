@@ -95,8 +95,10 @@ if(GENERATIVEQC_BUILD_WEB)
      GENERATIVEQC_BUILD_TESTS OR GENERATIVEQC_PYTHON_WHEEL OR GENERATIVEQC_MONOLITHIC_CLI)
     message(FATAL_ERROR "The web demo requires Emscripten and a CPU-only, non-CLI build without native tests or Python wheels")
   endif()
-  # The public ABI turns native C++ exceptions into status codes, including in WASM.
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+  # Use native WebAssembly exception handling and 128-bit SIMD across all web
+  # translation units so C++ exceptions avoid JS invoke trampolines and FP64
+  # kernels can vectorize on modern browsers and Node.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>" -msimd128)
 endif()
 option(GENERATIVEQC_BUNDLE_XTB_OPENBLAS
        "Bundle the reviewed private LP64 OpenBLAS provider for GFN2 wheels"

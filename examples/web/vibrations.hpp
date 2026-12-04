@@ -36,12 +36,28 @@ inline double mass(unsigned atomic_number) {
   return weights[atomic_number];
 }
 
-/** Compute kJ/mol energy and J/(mol K) entropy/Cv, for vibrations only.
+/** Emit finite JSON numbers explicitly rather than invalid NaN/Infinity tokens. */
+inline void write_number(std::ostream& out, double value) {
+  if (std::isfinite(value))
+    out << value;
+  else
+    out << "null";
+}
+
+/** Compute kJ/mol energy and J/(mol K) entropy/Cv for vibrations plus standard
+ * 1 atm ideal-gas translational, rotational (sigma=1), and spin contributions.
  * A soft or imaginary mode makes the full harmonic partition function invalid. */
-inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
-                         double temperature) {
+inline void write_thermo(std::ostream& out, std::span<const double> frequencies, double temperature,
+                         double total_mass_amu,
+                         const std::array<double, 3>& principal_moments_amu_bohr2,
+                         Eigen::Index rotation_count, unsigned multiplicity) {
   constexpr double gas_constant = 8.31446261815324;
   constexpr double hc_over_k = 1.4387768775039338;
+  constexpr double boltzmann = 1.380649e-23;
+  constexpr double planck = 6.62607015e-34;
+  constexpr double amu_kg = 1.66053906892e-27;
+  constexpr double bohr_m = 5.29177210544e-11;
+  constexpr double pressure_pa = 101325.0;
   if (std::ranges::any_of(frequencies, [](double frequency) { return frequency <= 1.; })) {
     out << "null";
     return;
@@ -61,14 +77,74 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
   }
   const double internal_energy = zpe + thermal;
   const double free_energy = (internal_energy - temperature * entropy) / 1000;
+
+  // Ideal-gas translational (3 DOF, P = 1 atm) and rigid-rotor (sigma = 1) terms.
+  const double mass_kg = total_mass_amu * amu_kg;
+  const double q_trans =
+      std::pow(2 * std::numbers::pi * mass_kg * boltzmann * temperature / (planck * planck), 1.5) *
+      (boltzmann * temperature / pressure_pa);
+  const double u_trans = 1.5 * gas_constant * temperature;
+  const double s_trans = gas_constant * (std::log(q_trans) + 2.5);
+  double u_rot = 0, s_rot = 0;
+  const double moment_scale = amu_kg * bohr_m * bohr_m;
+  const double rot_prefactor =
+      planck * planck / (8 * std::numbers::pi * std::numbers::pi * boltzmann);
+  if (rotation_count == 2) {
+    const double moment =
+        0.5 * (principal_moments_amu_bohr2[1] + principal_moments_amu_bohr2[2]) * moment_scale;
+    const double theta_rot = rot_prefactor / moment;
+    const double q_rot = temperature / theta_rot;
+    u_rot = gas_constant * temperature;
+    s_rot = gas_constant * (std::log(q_rot) + 1.0);
+  } else if (rotation_count == 3) {
+    const double t0 = rot_prefactor / (principal_moments_amu_bohr2[0] * moment_scale);
+    const double t1 = rot_prefactor / (principal_moments_amu_bohr2[1] * moment_scale);
+    const double t2 = rot_prefactor / (principal_moments_amu_bohr2[2] * moment_scale);
+    const double q_rot =
+        std::sqrt(std::numbers::pi * temperature * temperature * temperature / (t0 * t1 * t2));
+    u_rot = 1.5 * gas_constant * temperature;
+    s_rot = gas_constant * (std::log(q_rot) + 1.5);
+  }
+  const double s_elec = gas_constant * std::log(static_cast<double>(std::max(1u, multiplicity)));
+  const double total_entropy = s_trans + s_rot + entropy + s_elec;
+  const double enthalpy_corr =
+      (u_trans + u_rot + internal_energy + gas_constant * temperature) / 1000;
+  const double gibbs_corr = enthalpy_corr - temperature * total_entropy / 1000;
+
   if (!std::isfinite(internal_energy) || !std::isfinite(free_energy) || !std::isfinite(entropy) ||
-      !std::isfinite(heat_capacity)) {
+      !std::isfinite(heat_capacity) || !std::isfinite(enthalpy_corr) ||
+      !std::isfinite(gibbs_corr) || !std::isfinite(total_entropy)) {
     out << "null";
     return;
   }
-  out << "{\"zpeKJMol\":" << zpe / 1000 << ",\"internalKJMol\":" << internal_energy / 1000
-      << ",\"helmholtzKJMol\":" << free_energy << ",\"entropyJMolK\":" << entropy
-      << ",\"cvJMolK\":" << heat_capacity << '}';
+  out << "{\"zpeKJMol\":";
+  write_number(out, zpe / 1000);
+  out << ",\"internalKJMol\":";
+  write_number(out, internal_energy / 1000);
+  out << ",\"helmholtzKJMol\":";
+  write_number(out, free_energy);
+  out << ",\"entropyJMolK\":";
+  write_number(out, entropy);
+  out << ",\"cvJMolK\":";
+  write_number(out, heat_capacity);
+  out << ",\"pressurePa\":" << pressure_pa << ",\"symmetryNumber\":1"
+      << ",\"transInternalKJMol\":";
+  write_number(out, u_trans / 1000);
+  out << ",\"transEntropyJMolK\":";
+  write_number(out, s_trans);
+  out << ",\"rotInternalKJMol\":";
+  write_number(out, u_rot / 1000);
+  out << ",\"rotEntropyJMolK\":";
+  write_number(out, s_rot);
+  out << ",\"elecEntropyJMolK\":";
+  write_number(out, s_elec);
+  out << ",\"totalEntropyJMolK\":";
+  write_number(out, total_entropy);
+  out << ",\"enthalpyCorrectionKJMol\":";
+  write_number(out, enthalpy_corr);
+  out << ",\"gibbsCorrectionKJMol\":";
+  write_number(out, gibbs_corr);
+  out << '}';
 }
 
 /** A complete energy Hessian from paired force evaluations at +/-step_bohr.
@@ -78,8 +154,11 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
  */
 template <typename Force, typename Progress>
 void write_modes(std::ostream& out, std::span<const int> numbers, std::span<const double> xyz,
-                 double temperature, Force&& force, Progress&& progress) {
+                 double temperature, Force&& force, Progress&& progress,
+                 std::span<const double> precomputed_central_force = {},
+                 unsigned multiplicity = 1) {
   using Eigen::Index;
+  using Eigen::Matrix3d;
   using Eigen::MatrixXd;
   using Eigen::Vector3d;
   using Eigen::VectorXd;
@@ -100,15 +179,25 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
     total_mass += weight;
   }
   center /= total_mass;
+  Matrix3d inertia = Matrix3d::Zero();
   MatrixXd rotations(dimension, 3);
   MatrixXd translations = MatrixXd::Zero(dimension, 3);
   for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = root_mass[offset] * root_mass[offset];
     const Vector3d centered = Eigen::Map<const Vector3d>(xyz.data() + offset) - center;
+    inertia +=
+        weight * (centered.squaredNorm() * Matrix3d::Identity() - centered * centered.transpose());
     translations.block<3, 3>(offset, 0).diagonal().setConstant(root_mass[offset] /
                                                                std::sqrt(total_mass));
     for (Index axis = 0; axis < 3; ++axis)
       rotations.block<3, 1>(offset, axis) =
           root_mass[offset] * Vector3d::Unit(axis).cross(centered);
+  }
+  const Eigen::SelfAdjointEigenSolver<Matrix3d> inertia_eigen(inertia);
+  std::array<double, 3> principal_moments{0., 0., 0.};
+  if (inertia_eigen.info() == Eigen::Success) {
+    for (int axis = 0; axis < 3; ++axis)
+      principal_moments[axis] = std::max(0., inertia_eigen.eigenvalues()[axis]);
   }
   rotations -= (translations * (translations.transpose() * rotations)).eval();
   Eigen::JacobiSVD<MatrixXd> rotation_svd(rotations, Eigen::ComputeThinU);
@@ -121,20 +210,28 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
   double max_force = 0.;  // Translation invariance makes the isolated atom's force zero.
   if (dimension != rigid_count) {
-    progress(0);
-    const auto central_force = force(xyz);
-    if (central_force.size() != size)
-      throw std::runtime_error("Incomplete force vector for the central geometry.");
-    max_force = generativeqc::geometry::maximum_atomic_norm(central_force);
+    if (precomputed_central_force.size() == size) {
+      max_force = generativeqc::geometry::maximum_atomic_norm(precomputed_central_force);
+    } else {
+      progress(0);
+      const auto central_force = force(xyz);
+      if (central_force.size() != size)
+        throw std::runtime_error("Incomplete force vector for the central geometry.");
+      max_force = generativeqc::geometry::maximum_atomic_norm(central_force);
+    }
   }
   const bool stationary = max_force <= force_tolerance;
-  out << "{\"temperatureK\":" << temperature << ",\"stepBohr\":" << step_bohr
-      << ",\"rigidCount\":" << rigid_count << ",\"stationary\":" << (stationary ? "true" : "false")
-      << ",\"maxForceEhBohr\":" << max_force << ",\"forceToleranceEhBohr\":" << force_tolerance;
+  out << "{\"temperatureK\":";
+  write_number(out, temperature);
+  out << ",\"stepBohr\":" << step_bohr << ",\"rigidCount\":" << rigid_count
+      << ",\"stationary\":" << (stationary ? "true" : "false") << ",\"maxForceEhBohr\":";
+  write_number(out, max_force);
+  out << ",\"forceToleranceEhBohr\":" << force_tolerance;
   std::vector<double> frequencies;
   if (dimension == rigid_count) {
     out << ",\"asymmetry\":0,\"modes\":[],\"thermo\":";
-    write_thermo(out, frequencies, temperature);
+    write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
+                 multiplicity);
     out << '}';
     return;
   }
@@ -173,22 +270,27 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   const double to_cm1 =
       std::sqrt(4.3597447222060e-18 / (1.66053906892e-27 * std::pow(5.29177210544e-11, 2))) /
       (2 * std::numbers::pi * 299792458.0 * 100);
-  out << ",\"asymmetry\":" << asymmetry << ",\"modes\":[";
+  out << ",\"asymmetry\":";
+  write_number(out, asymmetry);
+  out << ",\"modes\":[";
   for (Index mode = 0; mode < modes.cols(); ++mode) {
     const double eigenvalue = eigen.eigenvalues()[mode];
     const double frequency = std::copysign(std::sqrt(std::abs(eigenvalue)) * to_cm1, eigenvalue);
     frequencies.push_back(frequency);
     if (mode) out << ',';
-    out << "{\"frequencyCm1\":" << frequency << ",\"displacements\":[";
+    out << "{\"frequencyCm1\":";
+    write_number(out, frequency);
+    out << ",\"displacements\":[";
     for (Index row = 0; row < dimension; ++row) {
       if (row) out << ',';
-      out << modes(row, mode);
+      write_number(out, modes(row, mode));
     }
     out << "]}";
   }
   out << "],\"thermo\":";
   if (stationary)
-    write_thermo(out, frequencies, temperature);
+    write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
+                 multiplicity);
   else
     out << "null";
   out << '}';

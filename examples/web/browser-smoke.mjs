@@ -284,7 +284,24 @@ try {
   assert.match(await page.locator("#xyz").inputValue(), /Optimized/);
   assert.equal(await page.locator("#view-tag").textContent(), "BALL & STICK");
   assert.ok(await page.locator("#force-results").isVisible());
+  assert.ok(await page.locator("#download-json").isVisible());
+  const [optJsonFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-json").click()]);
+  assert.equal(optJsonFile.suggestedFilename(), "generativeqc-result.json");
   assert.match(await page.locator("#job-log").textContent(), /Optimization evaluations[\s\S]*Optimized orientation[\s\S]*Analytic forces/);
+
+  // Method filter, invalid-spin menu stability, and language toggle.
+  await page.locator("#method-filter").fill("b3lyp");
+  assert.ok(await page.locator('#method option[value="b3lyp"]').count() === 1);
+  await page.locator("#method-filter").fill("");
+  await page.locator("#multiplicity").fill("0");
+  assert.ok(await page.locator("#method option").count() > 0, "invalid multiplicity must not empty method list");
+  assert.equal(await page.locator("#run").isDisabled(), true);
+  await page.locator("#multiplicity").fill("1");
+  assert.equal(await page.locator("#run").isEnabled(), true);
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#lang-toggle").textContent(), "中文");
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#lang-toggle").textContent(), "EN");
 
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();
@@ -336,8 +353,9 @@ try {
   const cube = "field\ncomment\n1 0 0 0\n2 1 0 0\n2 0 1 0\n2 0 0 1\n1 0 0 0 0\n0 0 0 0 1 1 1 1";
   await page.locator("#file").setInputFiles({name: "test.cube", mimeType: "text/plain", buffer: Buffer.from(cube)});
   await page.waitForSelector("#surface-controls:not([hidden])");
-  assert.match(await page.locator("#iso-label").textContent(), /^±/);
+  assert.doesNotMatch(await page.locator("#iso-label").textContent(), /^±/);
   await page.locator("#sample-cube").click();
+  assert.match(await page.locator("#iso-label").textContent(), /^±/);
   assert.match(await page.locator("#view-tag").textContent(), /2p_z/);
   const phases = await page.locator("#molecule").evaluate(canvas => {
     const {data} = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
@@ -354,6 +372,33 @@ try {
   const originalIsovalue = await page.locator("#iso-label").textContent();
   await page.locator("#isovalue").fill("40");
   await page.waitForFunction(previous => document.querySelector("#iso-label").textContent !== previous, originalIsovalue);
+  // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
+  await page.locator('[data-preset="water"]').click();
+  await page.locator("#method").selectOption("pbe");
+  await page.locator("#basis").selectOption("sto-3g");
+  await page.locator("#use-scf-df").check();
+  await page.locator("#run").click();
+  await converged();
+  assert.match(await page.locator("#job-log").textContent(), /SCF density fitting auxiliary basis: def2-svp-rifit/);
+  await page.locator("#use-scf-df").uncheck();
+  const waterXyz = await page.locator("#xyz").inputValue();
+  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 0.74");
+  assert.equal(await page.locator("#undo").isEnabled(), true);
+  await page.locator("#undo").click();
+  assert.equal(await page.locator("#xyz").inputValue(), waterXyz);
+  assert.equal(await page.locator("#redo").isEnabled(), true);
+  await page.locator("#redo").click();
+  assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
+  let failBasisOnce = true;
+  await page.route("**/basis-data/cc-pvtz.json", route => {
+    if (failBasisOnce) { failBasisOnce = false; return route.fulfill({status: 503}); }
+    return route.continue();
+  });
+  await page.locator("#basis").selectOption("cc-pvtz");
+  await page.waitForSelector("#retry-basis:not([hidden])");
+  await page.locator("#retry-basis").click();
+  await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
+  await page.unroute("**/basis-data/cc-pvtz.json");
   await page.setViewportSize({width: 390, height: 844});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(issues, []);

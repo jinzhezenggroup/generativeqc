@@ -17,3 +17,10 @@ main{max-width:1400px;margin:auto;padding:clamp(1rem,4vw,3.4rem) clamp(1rem,5vw,
 #calculation-activity progress{flex:1;min-width:0;height:.55rem;accent-color:#2c6a50}
 .frequency-options{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.84rem;margin:.5rem 0}
 .frequency-options input[type=checkbox]{accent-color:var(--accent)}.frequency-options input[type=number]{width:7rem;padding:.25rem .4rem}
+.top-right{display:flex;align-items:center;gap:.5rem}
+.method-filter{width:100%;padding:.42rem .55rem;margin:0 0 .55rem;font-size:.78rem}
+.scf-df-option{margin:.45rem 0 .25rem}
+.solver-grid{display:grid;grid-template-columns:1fr 1fr;gap:.45rem .6rem;margin-top:.45rem}
+.solver-grid label{display:grid;gap:.2rem;font-size:.75rem;color:var(--muted)}
+.solver-grid input{width:100%;min-width:0;padding:.3rem .42rem;font-size:.76rem}
+.section>.quiet+.quiet{margin-left:.3rem}

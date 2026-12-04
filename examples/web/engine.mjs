@@ -46,6 +46,15 @@ export function execute(module, job) {
     if (template) module.HEAPF64.set(basisData, template / 8);
     const auxiliary = auxiliaryBytes ? allocate(auxiliaryBytes) : 0;
     if (auxiliary) module.HEAPF64.set(job.auxiliaryData, auxiliary / 8);
+    const solver = job.solverOptions ?? {};
+    if (typeof module._gqc_web_set_options === "function") {
+      module._gqc_web_set_options(
+        Number.isInteger(solver.maxScfIterations) && solver.maxScfIterations > 0 ? solver.maxScfIterations : 0,
+        Number.isFinite(solver.energyTolerance) && solver.energyTolerance > 0 ? solver.energyTolerance : 0,
+        Number.isFinite(solver.densityTolerance) && solver.densityTolerance > 0 ? solver.densityTolerance : 0,
+        Number.isInteger(solver.maxOptSteps) && solver.maxOptSteps > 0 ? solver.maxOptSteps : 0,
+      );
+    }
     const args = [numbers, xyz, count, job.charge, job.multiplicity, method, basis, grid,
       template, basisData?.length ?? 0, auxiliary, job.auxiliaryData?.length ?? 0];
     const status = job.optimize ? module._gqc_web_optimize(...args, summary, output)
@@ -70,6 +79,7 @@ export function execute(module, job) {
     }
     return {...result, wasmSeconds: (performance.now() - started) / 1000};
   } finally {
+    if (typeof module._gqc_web_set_options === "function") module._gqc_web_set_options(0, 0, 0, 0);
     for (const pointer of pointers.reverse()) module._free(pointer);
   }
 }
