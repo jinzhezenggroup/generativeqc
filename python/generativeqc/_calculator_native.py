@@ -331,6 +331,7 @@ class _CalculatorNativeMixin:
         *,
         operator: str | None = None,
         derivative_order: int = 0,
+        consumer: str | None = None,
     ) -> BasisSet | tuple[Shell, ...]:
         """Admit immutable basis metadata without expanding native contractions."""
         selected_basis = self._basis if basis is None else basis
@@ -344,6 +345,15 @@ class _CalculatorNativeMixin:
             if self._full_df_basis_consumer("df_three_center")
             else "eri"
         )
+        selected_consumer = (
+            consumer
+            if consumer is not None
+            else (
+                self._auxiliary_basis_consumer(selected_operator, derivative_order)
+                if auxiliary
+                else self._full_df_basis_consumer(selected_operator, derivative_order)
+            )
+        )
         _calc_mod().require_basis(
             selected_basis,
             atoms,
@@ -354,9 +364,7 @@ class _CalculatorNativeMixin:
             representation=selected_basis.representation
             if isinstance(selected_basis, BasisSet)
             else self._representation_name,
-            consumer=self._auxiliary_basis_consumer(selected_operator, derivative_order)
-            if auxiliary
-            else self._full_df_basis_consumer(selected_operator, derivative_order),
+            consumer=selected_consumer,
         )
         return selected_basis
 
@@ -742,6 +750,10 @@ class _CalculatorNativeMixin:
         charge: int,
         multiplicity: int,
         basis: str | Sequence[Shell] | None = None,
+        *,
+        operator: str | None = None,
+        derivative_order: int = 0,
+        consumer: str | None = None,
     ) -> ctypes.c_void_p:
         if self._method == _native.METHOD_GFN2_XTB:
             if basis is not None:
@@ -777,7 +789,13 @@ class _CalculatorNativeMixin:
                 context=context,
             )
             return system
-        selected_basis = self._basis_for_atoms(atoms, basis)
+        selected_basis = self._basis_for_atoms(
+            atoms,
+            basis,
+            operator=operator,
+            derivative_order=derivative_order,
+            consumer=consumer,
+        )
         checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
         checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
         checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)

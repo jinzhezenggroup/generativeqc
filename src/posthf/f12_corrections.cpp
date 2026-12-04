@@ -187,7 +187,8 @@ struct MetricSpectralInfo {
 };
 
 MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std::size_t naux,
-                                         double rel_threshold, bool retain_eigenpairs) {
+                                         double rel_threshold, bool retain_eigenpairs,
+                                         const tensor::CpuLinalgPlan& plan) {
   if (naux == 0) {
     throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
   }
@@ -199,7 +200,7 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
   // eigenpairs returned by the whitener (no duplicate eigensolve; none stored for Cholesky).
   auto factor = integrals::factor_density_fitting_metric_ri_whitener(
       metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
-      /*residual_tolerance=*/2.0e-7, retain_eigenpairs);
+      /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
 
   MetricSpectralInfo info;
   info.naux = naux;
@@ -373,7 +374,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   ref.n_occ = n_occ;
   ref.naux = naux;
   ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
-                                     options.compute_forces);
+                                     options.compute_forces, plan);
 
   // Build S^{-1/2} for commutator check and canonical orthogonalizer X for SCF.
   const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
@@ -1125,7 +1126,7 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
   ref.n_occ_beta = n_occ_b;
   ref.naux = naux;
   ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
-                                     options.compute_forces);
+                                     options.compute_forces, plan);
 
   const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
   const auto s_eig = tensor::cpu_symmetric_eigen(overlap, nbf, plan);

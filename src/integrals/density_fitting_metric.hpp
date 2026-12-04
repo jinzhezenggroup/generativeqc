@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "tensor/cpu_linalg.hpp"
 #include "tensor/symmetric_matrix_function.hpp"
 
 namespace generativeqc::integrals {
@@ -47,26 +48,30 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
 
 /** Factor a full-rank RI Coulomb metric with inverse-Cholesky retry (#3529).
  *
- * 1. Attempts standard symmetric J^{-1/2} whitening at `relative_threshold` and
+ * 1. Enforces the fail-closed full-rank floor `min_ev > max(1e-15, retry_relative_threshold *
+ * max_ev)` before either whitening branch so truly rank-deficient metrics are always rejected even
+ *    when a caller sets `relative_threshold < retry_relative_threshold`.
+ * 2. Attempts standard symmetric J^{-1/2} whitening at `relative_threshold` and
  *    verifies ||W J W^T - I||_max <= `residual_tolerance`.
- * 2. On ill-conditioned full-rank SPD metrics (e.g., Al aug-cc-pwCVTZ-RIFIT with
+ * 3. On ill-conditioned full-rank SPD metrics (e.g., Al aug-cc-pwCVTZ-RIFIT with
  *    cond(J) ~ 3e10 where symmetric eigendecomposition loses accuracy or falls
- *    below `relative_threshold`), retries at `min(relative_threshold, retry_relative_threshold)`
- *    using inverse Cholesky W = L^{-1}, verifying ||W J W^T - I||_max <= `residual_tolerance`.
- * 3. Fails closed (throws std::runtime_error) on truly rank-deficient metrics or
+ *    below `relative_threshold`), retries via inverse Cholesky W = L^{-1},
+ *    verifying ||W J W^T - I||_max <= `residual_tolerance`.
+ * 4. Fails closed (throws std::runtime_error) on truly rank-deficient metrics or
  *    when the whitening residual guard is violated.
  */
 DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     const std::vector<double>& metric, std::size_t dimension, double relative_threshold = 1.0e-10,
     double retry_relative_threshold = 1.0e-12, double residual_tolerance = 2.0e-7,
-    bool retain_eigenpairs = false);
+    bool retain_eigenpairs = false, const tensor::CpuLinalgPlan& plan = {});
 
 /** Exact full-rank metric derivative pullback for J^{-1} = W^T W:
  * given cotangent `bar_j_inv` w.r.t. J^{-1}, returns `bar_j = -J^{-1} sym(bar_j_inv) J^{-1}`.
  * Gauge-invariant for both symmetric J^{-1/2} and inverse-Cholesky W = L^{-1}.
  */
 std::vector<double> density_fitting_full_rank_inverse_response(
-    const DensityFittingMetricFactor& factor, const std::vector<double>& bar_j_inv);
+    const DensityFittingMetricFactor& factor, const std::vector<double>& bar_j_inv,
+    const tensor::CpuLinalgPlan& plan = {});
 
 /** Validate a supplied spectral value and apply its fixed-branch response.
  * Retained/discarded cross terms and unresolved rank crossings follow the
