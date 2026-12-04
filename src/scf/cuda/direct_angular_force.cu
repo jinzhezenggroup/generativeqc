@@ -17,8 +17,36 @@
 #include "scf/cuda/direct_screening.cuh"
 #include "scf/cuda/packed_basis.hpp"
 
+// Allow whole-program NVCC builds to partition the four disjoint
+// (Unrestricted, DirectForceOutputMode) angular-force instantiation families
+// into separate CUDA_SEPARABLE_COMPILATION=OFF TUs (preserving launch-bound
+// register propagation while cutting compile time and peak ptxas RSS ~3.5x).
+// Single-TU compilation (Apple/CuMetal or standalone) keeps all four enabled.
+#if !defined(GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R) && \
+    !defined(GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U) && \
+    !defined(GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R) && \
+    !defined(GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U)
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R 1
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U 1
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R 1
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U 1
+#endif
+#ifndef GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R 0
+#endif
+#ifndef GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U
+#define GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U 0
+#endif
+
 namespace generativeqc::scf::cuda_execution {
 
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
 bool direct_force_resident_bra_capacity_supported(std::size_t task_count,
                                                   std::size_t primitive_pair_capacity) noexcept {
   return task_count != 0U && task_count <= std::numeric_limits<unsigned>::max() &&
@@ -32,6 +60,7 @@ bool direct_force_resident_bra_schedule_available(
          direct_force_resident_bra_capacity_supported(schedule.task_count,
                                                       schedule.bra_primitive_pair_capacity);
 }
+#endif
 
 /** Fixed-capacity wrapper for the small generic high-order force grids. */
 template <bool Unrestricted, unsigned AngularOrder,
@@ -403,6 +432,57 @@ void launch_angular_force_quartets(
   }
 }
 
+namespace angular_force_partition {
+#define GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(name)                                  \
+  void name(                                                                                     \
+      dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,   \
+      const PsssResidentTask* resident_tasks, const std::uint32_t* resident_ket_pairs,           \
+      std::size_t resident_task_count, double screening_tolerance,                               \
+      const double* shell_pair_bounds, const ShellPairDensityBounds* shell_pair_density_bounds,  \
+      bool force_density_product_screening, const double* schwarz_bounds, const double* density, \
+      const std::uint8_t* active, double* forces, std::uint64_t generated_shell_class_mask,      \
+      double coulomb_coefficient, double exchange_coefficient)
+
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_combined_r);
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_combined_u);
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_separate_r);
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_separate_u);
+
+#define GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY(Unrestricted, Mode)                         \
+  {                                                                                              \
+    two_electron_force_psss_resident_bra_kernel<Unrestricted, Mode>                              \
+        <<<grid, block, shared_bytes, stream>>>(                                                 \
+            batch, resident_tasks, resident_ket_pairs, resident_task_count, screening_tolerance, \
+            shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,       \
+            schwarz_bounds, density, active, forces, generated_shell_class_mask,                 \
+            coulomb_coefficient, exchange_coefficient);                                          \
+  }
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_combined_r)
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY(false, DirectForceOutputMode::Combined)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_combined_u)
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY(true, DirectForceOutputMode::Combined)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_separate_r)
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY(false, DirectForceOutputMode::Separate)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE(launch_resident_bra_separate_u)
+GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY(true, DirectForceOutputMode::Separate)
+#endif
+
+#undef GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_BODY
+#undef GENERATIVEQC_ANGULAR_FORCE_RESIDENT_BRA_SIGNATURE
+}  // namespace angular_force_partition
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
 void launch_two_electron_force_psss_resident_bra_kernel_scaled(
     bool unrestricted, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, const PsssResidentTask* resident_tasks,
@@ -412,27 +492,15 @@ void launch_two_electron_force_psss_resident_bra_kernel_scaled(
     const double* schwarz_bounds, const double* density, const std::uint8_t* active, double* forces,
     std::uint64_t generated_shell_class_mask, double coulomb_coefficient,
     double exchange_coefficient, DirectForceOutputMode output_mode) {
-  auto launch = [&]<DirectForceOutputMode Mode>() {
-    if (unrestricted == true) {
-      two_electron_force_psss_resident_bra_kernel<true, Mode>
-          <<<grid, block, shared_bytes, stream>>>(
-              batch, resident_tasks, resident_ket_pairs, resident_task_count, screening_tolerance,
-              shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,
-              schwarz_bounds, density, active, forces, generated_shell_class_mask,
-              coulomb_coefficient, exchange_coefficient);
-    } else {
-      two_electron_force_psss_resident_bra_kernel<false, Mode>
-          <<<grid, block, shared_bytes, stream>>>(
-              batch, resident_tasks, resident_ket_pairs, resident_task_count, screening_tolerance,
-              shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,
-              schwarz_bounds, density, active, forces, generated_shell_class_mask,
-              coulomb_coefficient, exchange_coefficient);
-    }
-  };
-  if (output_mode == DirectForceOutputMode::Separate)
-    launch.template operator()<DirectForceOutputMode::Separate>();
-  else
-    launch.template operator()<DirectForceOutputMode::Combined>();
+  auto* launcher = output_mode == DirectForceOutputMode::Separate
+                       ? (unrestricted ? &angular_force_partition::launch_resident_bra_separate_u
+                                       : &angular_force_partition::launch_resident_bra_separate_r)
+                       : (unrestricted ? &angular_force_partition::launch_resident_bra_combined_u
+                                       : &angular_force_partition::launch_resident_bra_combined_r);
+  launcher(grid, block, shared_bytes, stream, batch, resident_tasks, resident_ket_pairs,
+           resident_task_count, screening_tolerance, shell_pair_bounds, shell_pair_density_bounds,
+           force_density_product_screening, schwarz_bounds, density, active, forces,
+           generated_shell_class_mask, coulomb_coefficient, exchange_coefficient);
 }
 
 void launch_two_electron_force_psss_resident_bra_kernel(
@@ -468,7 +536,67 @@ cudaError_t launch_direct_force_resident_bra(
       exchange_coefficient, output_mode);
   return cudaGetLastError();
 }
+#endif
 
+namespace angular_force_partition {
+#define GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(name)                                       \
+  void name(                                                                                      \
+      cudaStream_t stream,                                                                        \
+      const std::array<std::size_t, scf::detail::kDirectQuartetAngularOrderCount>& capacities,    \
+      const std::array<std::uint32_t, scf::detail::kDirectQuartetAngularOrderCount + 1>& offsets, \
+      DeviceBatch batch, const std::uint32_t* active_tile_counts,                                 \
+      const ActiveShellQuartetTile* active_tiles, const std::uint32_t* generic_order5_tile_count, \
+      const ActiveShellQuartetTile* generic_order5_tiles, std::uint32_t* persistent_task_heads,   \
+      unsigned persistent_worker_blocks, const PsssResidentTask* psss_resident_tasks,             \
+      const std::uint32_t* psss_resident_ket_pairs, std::size_t psss_resident_task_count,         \
+      std::size_t resident_psss_bra_primitive_pairs, double screening_tolerance,                  \
+      const double* shell_pair_bounds, const ShellPairDensityBounds* shell_pair_density_bounds,   \
+      bool force_density_product_screening, const double* schwarz_bounds, const double* density,  \
+      const std::uint8_t* active, double* forces, std::uint64_t generated_shell_class_mask,       \
+      double coulomb_coefficient, double exchange_coefficient)
+
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_combined_r);
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_combined_u);
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_separate_r);
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_separate_u);
+
+#define GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY(Unrestricted, Mode)                              \
+  {                                                                                               \
+    launch_angular_force_quartets<Unrestricted, 0U, Mode>(                                        \
+        stream, capacities, offsets, batch, active_tile_counts, active_tiles,                     \
+        generic_order5_tile_count, generic_order5_tiles, persistent_task_heads,                   \
+        persistent_worker_blocks, psss_resident_tasks, psss_resident_ket_pairs,                   \
+        psss_resident_task_count, resident_psss_bra_primitive_pairs, screening_tolerance,         \
+        shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,            \
+        schwarz_bounds, density, active, forces, generated_shell_class_mask, coulomb_coefficient, \
+        exchange_coefficient);                                                                    \
+  }
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_combined_r)
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY(false, DirectForceOutputMode::Combined)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_combined_u)
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY(true, DirectForceOutputMode::Combined)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_separate_r)
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY(false, DirectForceOutputMode::Separate)
+#endif
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE(dispatch_angular_force_quartets_separate_u)
+GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY(true, DirectForceOutputMode::Separate)
+#endif
+
+#undef GENERATIVEQC_ANGULAR_FORCE_DISPATCH_BODY
+#undef GENERATIVEQC_ANGULAR_FORCE_DISPATCH_SIGNATURE
+}  // namespace angular_force_partition
+
+#if GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R
 void dispatch_angular_force_quartets_scaled(
     bool unrestricted, cudaStream_t stream,
     const std::array<std::size_t, detail::kDirectQuartetAngularOrderCount>& capacities,
@@ -483,31 +611,19 @@ void dispatch_angular_force_quartets_scaled(
     bool force_density_product_screening, const double* schwarz_bounds, const double* density,
     const std::uint8_t* active, double* forces, std::uint64_t generated_shell_class_mask,
     double coulomb_coefficient, double exchange_coefficient, DirectForceOutputMode output_mode) {
-  auto launch = [&]<DirectForceOutputMode Mode>() {
-    if (unrestricted) {
-      launch_angular_force_quartets<true, 0U, Mode>(
-          stream, capacities, offsets, batch, active_tile_counts, active_tiles,
-          generic_order5_tile_count, generic_order5_tiles, persistent_task_heads,
-          persistent_worker_blocks, psss_resident_tasks, psss_resident_ket_pairs,
-          psss_resident_task_count, resident_psss_bra_primitive_pairs, screening_tolerance,
-          shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,
-          schwarz_bounds, density, active, forces, generated_shell_class_mask, coulomb_coefficient,
-          exchange_coefficient);
-    } else {
-      launch_angular_force_quartets<false, 0U, Mode>(
-          stream, capacities, offsets, batch, active_tile_counts, active_tiles,
-          generic_order5_tile_count, generic_order5_tiles, persistent_task_heads,
-          persistent_worker_blocks, psss_resident_tasks, psss_resident_ket_pairs,
-          psss_resident_task_count, resident_psss_bra_primitive_pairs, screening_tolerance,
-          shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,
-          schwarz_bounds, density, active, forces, generated_shell_class_mask, coulomb_coefficient,
-          exchange_coefficient);
-    }
-  };
-  if (output_mode == DirectForceOutputMode::Separate)
-    launch.template operator()<DirectForceOutputMode::Separate>();
-  else
-    launch.template operator()<DirectForceOutputMode::Combined>();
+  auto* dispatch =
+      output_mode == DirectForceOutputMode::Separate
+          ? (unrestricted ? &angular_force_partition::dispatch_angular_force_quartets_separate_u
+                          : &angular_force_partition::dispatch_angular_force_quartets_separate_r)
+          : (unrestricted ? &angular_force_partition::dispatch_angular_force_quartets_combined_u
+                          : &angular_force_partition::dispatch_angular_force_quartets_combined_r);
+  dispatch(stream, capacities, offsets, batch, active_tile_counts, active_tiles,
+           generic_order5_tile_count, generic_order5_tiles, persistent_task_heads,
+           persistent_worker_blocks, psss_resident_tasks, psss_resident_ket_pairs,
+           psss_resident_task_count, resident_psss_bra_primitive_pairs, screening_tolerance,
+           shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening,
+           schwarz_bounds, density, active, forces, generated_shell_class_mask, coulomb_coefficient,
+           exchange_coefficient);
 }
 
 void dispatch_angular_force_quartets(
@@ -532,5 +648,6 @@ void dispatch_angular_force_quartets(
       shell_pair_bounds, shell_pair_density_bounds, force_density_product_screening, schwarz_bounds,
       density, active, forces, generated_shell_class_mask, 1.0, exchange_coefficient);
 }
+#endif
 
 }  // namespace generativeqc::scf::cuda_execution

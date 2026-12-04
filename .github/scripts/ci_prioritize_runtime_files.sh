@@ -13,6 +13,10 @@ ci_prioritize_runtime_files() {
     tests/python/test_native_stationary_phased_budget.py
     tests/python/test_correlation_convergence.py
     tests/python/test_bulk_aot_clangxx_closure.py
+    # PR #3543 run 47309496043 measured 326.7s and 298.8s in these two
+    # unranked files, leaving a ~5m late tail on one loadfile worker.
+    tests/python/test_second_component_schedule.py
+    tests/python/test_hessian_rks_directional.py
     tests/python/test_ccsd_t_orbital_response.py
     tests/python/test_cc_lambda_response.py
     tests/python/test_cc_lambda_solver.py
