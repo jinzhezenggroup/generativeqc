@@ -30,11 +30,9 @@ def build_resident_validation_host(
     does not model CUDA launches, concurrency, or the resident launch sequence.
     Real-device tests remain responsible for those integration contracts.
     """
-    validations, _ = cuda_resident_emit._validation_body(plan)
+    validations, emitted_calls = cuda_resident_emit._validation_body(plan)
     calls = "\n".join(
-        f"resident_validate_{slot}(arena, &status);"
-        for slot, i in enumerate(plan.inputs)
-        if plan.steps[i].node.spec.dtype != "int64"
+        f"{call.split('<<<', 1)[0].strip()}(arena, &status);" for call in emitted_calls
     )
     source = directory / "validation.cpp"
     source.write_text(
