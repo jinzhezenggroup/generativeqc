@@ -65,13 +65,13 @@ const canUseThreads = Boolean(
   typeof Worker === "function"
 );
 
-/** Append an actionable cache hint when WASM/glue imports diverge. */
+/** Extract a startup error payload and optional localized hint code for the page. */
 function formatStartupError(error) {
   const message = error?.message || String(error);
-  if (error instanceof WebAssembly.LinkError) {
-    return `${message}（可能是浏览器缓存了旧版脚本，请强制刷新或清除站点缓存后重试。）`;
-  }
-  return message;
+  const isLinkError = typeof WebAssembly !== "undefined" &&
+    typeof WebAssembly.LinkError === "function" &&
+    error instanceof WebAssembly.LinkError;
+  return {message, hint: isLinkError ? "cacheRefresh" : undefined};
 }
 
 /** Stream the binary once and count the decoded bytes passed to the compiler. */
@@ -94,8 +94,14 @@ async function compile({allowThreads = canUseThreads, onVariant} = {}) {
   let threaded = false;
   let response;
   if (allowThreads) {
-    const mtResponse = await fetch(new URL("./generativeqc_web_mt.wasm", import.meta.url), {cache: "no-cache"});
-    if (mtResponse.ok) {
+    let mtResponse;
+    try {
+      mtResponse = await fetch(new URL("./generativeqc_web_mt.wasm", import.meta.url), {cache: "no-cache"});
+    } catch {
+      // Treat network rejection on the optional MT binary like HTTP 404 so ST can load.
+      mtResponse = null;
+    }
+    if (mtResponse?.ok) {
       response = mtResponse;
       wasmFile = "./generativeqc_web_mt.wasm";
       glueFile = "./generativeqc_web_mt.mjs";
@@ -173,12 +179,14 @@ async function instantiate(compiled, glueUrl, {threaded = false} = {}) {
     return instance.exports;
   }});
   if (!threaded) return createPromise;
-  // Emscripten's pthread loader rethrows sub-worker errors from worker.onerror
-  // instead of rejecting createModule(), which would leave startup hanging.
-  // Race against a scoped error listener so MT failures fall back to ST.
+  // Emscripten's pthread loader rethrows each sub-worker error from worker.onerror
+  // instead of rejecting createModule(). Keep the listener active on rejection so
+  // late sibling pthread errors cannot escape to the page before it terminates this
+  // worker and starts a clean single-threaded replacement.
   let onError;
+  let succeeded = false;
   try {
-    return await new Promise((resolve, reject) => {
+    const instance = await new Promise((resolve, reject) => {
       onError = event => {
         event.preventDefault?.();
         reject(event.error ?? new Error(event.message || "WASM 多线程 Worker 初始化失败。"));
@@ -186,8 +194,10 @@ async function instantiate(compiled, glueUrl, {threaded = false} = {}) {
       self.addEventListener("error", onError);
       createPromise.then(resolve, reject);
     });
+    succeeded = true;
+    return instance;
   } finally {
-    if (onError) self.removeEventListener("error", onError);
+    if (succeeded && onError) self.removeEventListener("error", onError);
   }
 }
 
@@ -203,31 +213,31 @@ function publishReady(instance, compiled, glueUrl) {
 }
 
 let module;
-const waitForInit = new URL(import.meta.url).searchParams.get("reuse") === "1";
+const workerParams = new URL(import.meta.url).searchParams;
+const waitForInit = workerParams.get("reuse") === "1";
+const allowThreadsDefault = canUseThreads && workerParams.get("threads") !== "0";
+const reportVariant = threaded => self.postMessage({type: "startup-variant", threaded});
 
 async function bootFresh() {
   let attemptedThreaded = false;
   try {
     const {compiled, glueUrl, threaded} = await compile({
-      allowThreads: canUseThreads,
-      onVariant: usedThreads => { attemptedThreaded = usedThreads; },
+      allowThreads: allowThreadsDefault,
+      onVariant: usedThreads => {
+        attemptedThreaded = usedThreads;
+        reportVariant(usedThreads);
+      },
     });
     module = await instantiate(compiled, glueUrl, {threaded});
     publishReady(module, compiled, glueUrl);
   } catch (error) {
     if (attemptedThreaded) {
-      // Fall back cleanly to single-threaded WASM if pthreads startup fails
-      // (e.g., nested module Worker or SharedArrayBuffer memory limits in Safari/iOS).
-      try {
-        const {compiled, glueUrl} = await compile({allowThreads: false});
-        module = await instantiate(compiled, glueUrl, {threaded: false});
-        publishReady(module, compiled, glueUrl);
-        return;
-      } catch (fallbackError) {
-        error = fallbackError;
-      }
+      // Ask the page to terminate this tainted worker (tearing down any spawned
+      // sibling pthread workers) and launch a clean single-threaded worker.
+      self.postMessage({type: "mt-fallback", ...formatStartupError(error)});
+      return;
     }
-    self.postMessage({type: "startup-error", message: formatStartupError(error)});
+    self.postMessage({type: "startup-error", ...formatStartupError(error)});
   }
 }
 
@@ -239,14 +249,22 @@ if (!waitForInit) {
 let orbitalSource;
 self.onmessage = async ({data}) => {
   if (data.type === "init") {
-    if (data.compiledModule instanceof WebAssembly.Module && typeof data.glueUrl === "string") {
-      try {
-        const threaded = /generativeqc_web_mt\.mjs(?:$|[?#])/.test(data.glueUrl);
-        module = await instantiate(data.compiledModule, data.glueUrl, {threaded});
-        publishReady(module, data.compiledModule, data.glueUrl);
-        return;
-      } catch {
-        // Fall back to a fresh startup if reusing a cloned module or pthreads pool fails.
+    if (typeof WebAssembly !== "undefined" && data.compiledModule instanceof WebAssembly.Module &&
+        typeof data.glueUrl === "string") {
+      const threaded = /generativeqc_web_mt\.mjs(?:$|[?#])/.test(data.glueUrl);
+      if (!threaded || allowThreadsDefault) {
+        reportVariant(threaded);
+        try {
+          module = await instantiate(data.compiledModule, data.glueUrl, {threaded});
+          publishReady(module, data.compiledModule, data.glueUrl);
+          return;
+        } catch (error) {
+          if (threaded) {
+            self.postMessage({type: "mt-fallback", ...formatStartupError(error)});
+            return;
+          }
+          // Fall back to a fresh startup if reusing a cloned ST module fails.
+        }
       }
     }
     await bootFresh();

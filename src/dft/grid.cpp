@@ -104,12 +104,42 @@ double radial_measure(double radius, double node, double weight) {
   return ::generativeqc::generated::atomic_grid::rational_radial(node, radius, weight)[1];
 }
 
+constexpr std::size_t kMaxPairTableBytes = 16u * 1024u * 1024u;
+
+/** Precompute interatomic pair tables when they fit within a bounded memory
+ * budget; return empty tables otherwise so partition weights fall back to
+ * on-demand pair evaluation without allocating O(atoms^2) storage. */
+std::pair<std::vector<double>, std::vector<double>> build_bounded_pair_tables(
+    const core::System& system, const GridSpec& spec, bool include_adjustments) {
+  const std::size_t atoms = system.atoms.size();
+  const std::size_t tables = include_adjustments ? 2u : 1u;
+  const std::size_t max_entries = kMaxPairTableBytes / (tables * sizeof(double));
+  if (atoms == 0 || atoms > std::numeric_limits<std::size_t>::max() / atoms) return {};
+  const std::size_t entries = atoms * atoms;
+  if (entries > max_entries) return {};
+  std::vector<double> pair_separations(entries, 0.0);
+  std::vector<double> pair_adjustments;
+  if (include_adjustments) pair_adjustments.assign(entries, 0.0);
+  for (std::size_t a = 0; a < atoms; ++a)
+    for (std::size_t b = 0; b < a; ++b) {
+      const std::size_t idx = a * atoms + b;
+      pair_separations[idx] =
+          distance(system.atoms[a].position.data(), system.atoms[b].position.data());
+      if (include_adjustments)
+        pair_adjustments[idx] = grid_radius_adjustment(spec, system.atoms[a].atomic_number,
+                                                       system.atoms[b].atomic_number);
+    }
+  return {std::move(pair_separations), std::move(pair_adjustments)};
+}
+
 double owner_partition_with_scratch(const double* point, const core::System& system,
                                     std::size_t owner, const GridSpec& spec,
                                     std::vector<double>& logs, std::vector<double>& distances,
                                     const std::vector<double>& pair_separations,
                                     const std::vector<double>& pair_adjustments) {
   const std::size_t atoms = system.atoms.size();
+  const bool has_pair_separations = !pair_separations.empty();
+  const bool has_pair_adjustments = !pair_adjustments.empty();
   logs.assign(atoms, 0.0);
   distances.resize(atoms);
   for (std::size_t a = 0; a < atoms; ++a)
@@ -118,11 +148,19 @@ double owner_partition_with_scratch(const double* point, const core::System& sys
     const double da = distances[a];
     for (std::size_t b = 0; b < a; ++b) {
       const std::size_t idx = a * atoms + b;
-      const double separation = pair_separations[idx];
+      const double separation = has_pair_separations ? pair_separations[idx]
+                                                     : distance(system.atoms[a].position.data(),
+                                                                system.atoms[b].position.data());
       double mu = 0.0;
       if (separation > spec.coincident_tolerance) {
         mu = std::clamp((da - distances[b]) / separation, -1.0, 1.0);
-        if (spec.version == 4) mu += pair_adjustments[idx] * (1.0 - mu * mu);
+        if (spec.version == 4) {
+          const double adjustment =
+              has_pair_adjustments ? pair_adjustments[idx]
+                                   : grid_radius_adjustment(spec, system.atoms[a].atomic_number,
+                                                            system.atoms[b].atomic_number);
+          mu += adjustment * (1.0 - mu * mu);
+        }
       }
       for (unsigned iteration = 0; iteration < spec.partition_iterations; ++iteration)
         mu = 0.5 * mu * (3.0 - mu * mu);
@@ -140,24 +178,6 @@ double owner_partition_with_scratch(const double* point, const core::System& sys
   if (!(sum > 0.0) || !std::isfinite(sum))
     throw std::runtime_error("invalid Becke partition normalization");
   return logs[owner] / sum;
-}
-
-double owner_partition(const double* point, const core::System& system, std::size_t owner,
-                       const GridSpec& spec) {
-  const std::size_t atoms = system.atoms.size();
-  std::vector<double> logs, distances;
-  std::vector<double> pair_separations(atoms * atoms, 0.0);
-  std::vector<double> pair_adjustments(atoms * atoms, 0.0);
-  for (std::size_t a = 0; a < atoms; ++a)
-    for (std::size_t b = 0; b < a; ++b) {
-      pair_separations[a * atoms + b] =
-          distance(system.atoms[a].position.data(), system.atoms[b].position.data());
-      if (spec.version == 4)
-        pair_adjustments[a * atoms + b] = grid_radius_adjustment(
-            spec, system.atoms[a].atomic_number, system.atoms[b].atomic_number);
-    }
-  return owner_partition_with_scratch(point, system, owner, spec, logs, distances, pair_separations,
-                                      pair_adjustments);
 }
 
 }  // namespace
@@ -306,15 +326,8 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
     weights_.resize(total);
     owners_.resize(total);
     const std::size_t atoms = system_.atoms.size();
-    std::vector<double> pair_separations(atoms * atoms, 0.0);
-    std::vector<double> pair_adjustments(atoms * atoms, 0.0);
-    for (std::size_t a = 0; a < atoms; ++a)
-      for (std::size_t b = 0; b < a; ++b) {
-        pair_separations[a * atoms + b] =
-            distance(system_.atoms[a].position.data(), system_.atoms[b].position.data());
-        pair_adjustments[a * atoms + b] = grid_radius_adjustment(
-            spec_, system_.atoms[a].atomic_number, system_.atoms[b].atomic_number);
-      }
+    const auto [pair_separations, pair_adjustments] =
+        build_bounded_pair_tables(system_, spec_, true);
     std::size_t cursor = 0;
     for (std::size_t owner = 0; owner < atoms; ++owner) {
       const auto& atom = system_.atoms[owner];
@@ -369,6 +382,11 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
   points_.reserve(multiply(total, 3));
   weights_.reserve(total);
   owners_.reserve(total);
+  // Legacy grids (v1-v3) never use Treutler pair adjustments; reuse scratch
+  // vectors across points and bound the optional separation table.
+  std::vector<double> logs, distances;
+  const auto [pair_separations, pair_adjustments] =
+      build_bounded_pair_tables(system_, spec_, false);
   for (std::size_t owner = 0; owner < system_.atoms.size(); ++owner) {
     const auto& center = system_.atoms[owner].position;
     const auto z = system_.atoms[owner].atomic_number;
@@ -392,7 +410,9 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
                                 center[1] + r * ring * std::sin(phi), center[2] + r * polar[z]};
           points_.insert(points_.end(), point, point + 3);
           weights_.push_back(wr * polar_weights[z] * azimuth_weight *
-                             owner_partition(point, system_, owner, spec_));
+                             owner_partition_with_scratch(point, system_, owner, spec_, logs,
+                                                          distances, pair_separations,
+                                                          pair_adjustments));
           owners_.push_back(static_cast<std::uint32_t>(owner));
         }
       }

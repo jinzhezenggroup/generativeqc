@@ -41,10 +41,10 @@ const presets = {
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
 let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface, surfaceMesh;
-let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1;
+let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
 let preferredMethod = "pbe", lastMenuKey, logText;
-let customBasis, basisError;
+let customBasis, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
 const loadingPresets = new Set();
 const undo = [], redo = [];
@@ -94,12 +94,16 @@ function applyLanguage(lang) {
   langToggle.textContent = dict.langButton;
   updateEngineBadge();
   if (lastStatusSpec) {
-    status.textContent = tr(lastStatusSpec.key, lastStatusSpec.vars);
+    status.textContent = lastStatusSpec.render();
     status.dataset.error = lastStatusSpec.error;
   }
+  const detail = byId("input-detail");
   if (model) {
-    const detail = byId("input-detail");
     detail.textContent = tr("atomCount", {count: model.numbers.length});
+  } else if (geometryErrorSpec) {
+    detail.textContent = geometryErrorSpec.key
+      ? tr(geometryErrorSpec.key, geometryErrorSpec.vars)
+      : geometryErrorSpec.raw;
   }
   if (selection.length && model) {
     byId("measurement").textContent = formatMeasurement(selection);
@@ -110,7 +114,7 @@ function applyLanguage(lang) {
     showBasisStatus();
     buttons();
   }
-  showResult();
+  refreshResultLabels();
   if (vibrationFrame) {
     byId("view-help").textContent = tr("viewHelpVibration");
     vibrationPlayer.textContent = tr("stopVibration");
@@ -133,14 +137,30 @@ function persistSession() {
   }));
 }
 
+function formatLocalizedError(error) {
+  if (error?.code && translations.zh[error.code]) return tr(error.code, error.vars);
+  return error?.message || String(error);
+}
+
 function message(text, error = false) {
   lastStatusSpec = undefined;
   status.textContent = text; status.dataset.error = error;
 }
 
+function messageRender(render, error = false) {
+  lastStatusSpec = {render, error};
+  status.textContent = render(); status.dataset.error = error;
+}
+
 function messageKey(key, vars, error = false) {
-  lastStatusSpec = {key, vars, error};
-  status.textContent = tr(key, vars); status.dataset.error = error;
+  messageRender(() => tr(key, vars), error);
+}
+
+function setOrbitalStatus(spec) {
+  orbitalStatusSpec = spec;
+  const hint = byId("orbital-status");
+  hint.dataset.error = Boolean(spec?.error);
+  hint.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
 }
 
 function updateElapsed() {
@@ -154,27 +174,36 @@ function updateElapsed() {
 function calculationProgress({phase, count}) {
   if (phase === "geometry") active.evaluation = count;
   if (phase === "vibrations") active.vibrationStep = count;
-  if (phase === "scf" && active.vibrationStep !== undefined) {
-    const total = 6 * active.job.numbers.length;
-    const prefix = active.vibrationStep === 0 ? tr("progVibCenter") :
-      tr("progVibStep", {count: active.vibrationStep, total});
-    message(tr("progVibScf", {prefix, count, method: active.job.method.toUpperCase()}));
+  const methodName = active.job.method.toUpperCase();
+  const atomCount = active.job.numbers.length;
+  const evaluation = active.evaluation;
+  const vibrationStep = active.vibrationStep;
+  if (phase === "scf" && vibrationStep !== undefined) {
+    const total = 6 * atomCount;
+    messageRender(() => {
+      const prefix = vibrationStep === 0 ? tr("progVibCenter") :
+        tr("progVibStep", {count: vibrationStep, total});
+      return tr("progVibScf", {prefix, count, method: methodName});
+    });
     return;
   }
-  const stage = {
-    auxiliary: tr("progAuxiliary"),
-    geometry: tr("progGeometry"),
-    preparation: tr("progPreparation"),
-    electronic: tr("progElectronic"),
-    scf: tr("progScf", {count}),
-    forces: tr("progForces"),
-    results: tr("progResults"),
-    vibrations: count === 0 ? tr("progVibCenter") :
-      tr("progVibStep", {count, total: 6 * active.job.numbers.length}),
-  }[phase];
-  if (!stage) return;
-  const geometry = active.evaluation ? tr("progGeometrySuffix", {count: active.evaluation}) : "";
-  message(`${stage} · ${active.job.method.toUpperCase()}${geometry}…`);
+  const knownPhases = new Set(["auxiliary", "geometry", "preparation", "electronic", "scf", "forces", "results", "vibrations"]);
+  if (!knownPhases.has(phase)) return;
+  messageRender(() => {
+    const stage = {
+      auxiliary: tr("progAuxiliary"),
+      geometry: tr("progGeometry"),
+      preparation: tr("progPreparation"),
+      electronic: tr("progElectronic"),
+      scf: tr("progScf", {count}),
+      forces: tr("progForces"),
+      results: tr("progResults"),
+      vibrations: count === 0 ? tr("progVibCenter") :
+        tr("progVibStep", {count, total: 6 * atomCount}),
+    }[phase];
+    const geometry = evaluation ? tr("progGeometrySuffix", {count: evaluation}) : "";
+    return `${stage} · ${methodName}${geometry}…`;
+  });
 }
 
 function buttons() {
@@ -317,8 +346,11 @@ async function showBasisStatus() {
     detail.textContent = tr("basisLoading");
     try {
       const response = await fetch(new URL(`./basis-data/${choice}.json`, import.meta.url));
-      if (!response.ok) throw new Error(tr("basisPresetFailed"));
-      parsedPresets.set(choice, parseBasis(await response.text()));
+      if (!response.ok) {
+        basisError = {choice, key: "basisPresetFailed"};
+      } else {
+        parsedPresets.set(choice, parseBasis(await response.text()));
+      }
     } catch (error) { basisError = {choice, message: error.message}; }
     loadingPresets.delete(choice);
     if (basis.value === choice) { showBasisStatus(); buttons(); }
@@ -337,7 +369,7 @@ async function showBasisStatus() {
       : tr("basisCoveragePreset");
     detail.textContent = tr("basisDetail", {version: data.version, coverage, rep: repLabel});
   } else {
-    detail.textContent = hasError ? basisError.message : tr("basisLoading");
+    detail.textContent = hasError ? (basisError.key ? tr(basisError.key) : basisError.message) : tr("basisLoading");
   }
 }
 
@@ -412,20 +444,14 @@ function playVibration() {
   vibrationRequest = requestAnimationFrame(animate);
 }
 
-/** Keep modes visible when an unstable spectrum precludes thermochemistry. */
-function showVibrations() {
-  stopVibration();
+/** Update translated vibration summary, thermochemistry, and button text without resetting playback or selection. */
+function renderVibrationLabels() {
   const vibrations = result?.vibrations, error = result?.vibrationError;
   const hint = byId("vibration-status"), thermoOutput = byId("vibration-thermo");
-  byId("vibration-results").hidden = !vibrations && !error;
-  byId("vibration-controls").hidden = !vibrations?.modes.length;
-  thermoOutput.hidden = !vibrations?.thermo;
-  modePicker.replaceChildren();
+  vibrationPlayer.textContent = tr(vibrationFrame ? "stopVibration" : "playVibration");
   hint.dataset.error = Boolean(error);
   if (!vibrations) { hint.textContent = error ? tr("vibFailed", {error}) : ""; return; }
   const {modes, thermo, temperatureK, asymmetry, stationary, maxForceEhBohr, forceToleranceEhBohr} = vibrations;
-  modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
-    `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
   hint.textContent = tr("vibSummary", {modes: modes.length, temp: temperatureK, asym: asymmetry.toExponential(1)}) +
     (!stationary ? tr("vibNonStationary", {maxForce: maxForceEhBohr.toExponential(2), tol: forceToleranceEhBohr.toExponential(2)}) :
       thermo ? "" : tr("vibNoThermo")) +
@@ -453,15 +479,45 @@ function showVibrations() {
   }
 }
 
+/** Keep modes visible when an unstable spectrum precludes thermochemistry. */
+function showVibrations() {
+  stopVibration();
+  const vibrations = result?.vibrations, error = result?.vibrationError;
+  byId("vibration-results").hidden = !vibrations && !error;
+  byId("vibration-controls").hidden = !vibrations?.modes.length;
+  byId("vibration-thermo").hidden = !vibrations?.thermo;
+  modePicker.replaceChildren();
+  if (vibrations) {
+    vibrations.modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
+      `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
+  }
+  renderVibrationLabels();
+}
+
+/** Refresh orbital table captions, headers, and status text in place without disturbing sampling or cube state. */
+function refreshOrbitalLabels() {
+  if (orbitalStatusSpec) setOrbitalStatus(orbitalStatusSpec);
+  const spectrum = result?.orbitals;
+  if (!spectrum) return;
+  const headers = [tr("orbitalColMo"), tr("orbitalColOcc"), tr("orbitalColEh"), tr("orbitalColEv")];
+  byId("orbital-tables").querySelectorAll("table").forEach((table, spin) => {
+    const spinLabel = spectrum.channels.length === 1 ? "" : ["α", "β"][spin];
+    if (table.caption) {
+      table.caption.textContent = spinLabel ? tr("orbitalSpinCaption", {spin: spinLabel}) : tr("orbitalSharedCaption");
+    }
+    table.querySelectorAll("thead th").forEach((cell, idx) => {
+      if (headers[idx] !== undefined) cell.textContent = headers[idx];
+    });
+  });
+}
+
 function showOrbitals() {
   pendingOrbital = undefined;
   if (cube?.orbital) selectCube(null);
-  const spectrum = result?.orbitals, tables = byId("orbital-tables"), hint = byId("orbital-status");
+  const spectrum = result?.orbitals, tables = byId("orbital-tables");
   tables.replaceChildren(); tables.removeAttribute("aria-busy");
   byId("orbital-results").hidden = !result;
-  hint.textContent = !spectrum ? tr("orbitalNone") : spectrum.canSample
-    ? tr("orbitalClickHint") : tr("orbitalNoSample");
-  hint.dataset.error = false;
+  setOrbitalStatus({key: !spectrum ? "orbitalNone" : spectrum.canSample ? "orbitalClickHint" : "orbitalNoSample"});
   if (!spectrum) return;
   const evPerHartree = 27.211386245988;
   spectrum.channels.forEach((channel, spin) => {
@@ -498,23 +554,18 @@ function previewOrbital(button, spin, index, label) {
   if (pendingOrbital || !ready || active || !result?.orbitals?.canSample) return;
   pendingOrbital = {id: ++nextId, button, label, spin, index};
   byId("orbital-tables").setAttribute("aria-busy", "true");
-  byId("orbital-status").dataset.error = false;
-  byId("orbital-status").textContent = tr("orbitalSampling", {label});
+  setOrbitalStatus({key: "orbitalSampling", vars: {label}});
   worker.postMessage({type: "orbital", id: pendingOrbital.id, jobId: resultJobId, spin, index});
 }
 
-function showResult() {
+function renderMetrics() {
   const container = byId("metrics");
   container.replaceChildren();
-  byId("download").disabled = !result;
-  byId("download-json").hidden = !result?.optimized;
-  byId("force-results").hidden = !result?.forces;
-  showVibrations();
-  showOrbitals();
   if (!result) {
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
-    container.append(hint); draw(); return;
+    container.append(hint);
+    return;
   }
   const data = [
     [tr("metricEnergy"), result.energy.toFixed(9)],
@@ -525,7 +576,24 @@ function showResult() {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
     key.textContent = label; number.textContent = value; card.append(key, number); container.append(card);
   }
-  if (result.forces) byId("forces").textContent = result.numbers.map((number, index) =>
+}
+
+/** Re-render translated result labels on language change without resetting cube or vibration state. */
+function refreshResultLabels() {
+  renderMetrics();
+  renderVibrationLabels();
+  refreshOrbitalLabels();
+  draw();
+}
+
+function showResult() {
+  byId("download").disabled = !result;
+  byId("download-json").hidden = !result?.optimized;
+  byId("force-results").hidden = !result?.forces;
+  showVibrations();
+  showOrbitals();
+  renderMetrics();
+  if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
     `${String(index + 1).padStart(2)} ${elements[number].padEnd(2)}  ${result.forces.slice(3 * index, 3 * index + 3).map(value => value.toExponential(7).padStart(14)).join(" ")}`
   ).join("\n");
   draw();
@@ -568,10 +636,16 @@ function updateGeometry(clearCube = true) {
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
+    geometryErrorSpec = undefined;
     detail.textContent = tr("atomCount", {count: model.numbers.length});
     detail.dataset.error = "false";
   } catch (error) {
-    model = undefined; detail.textContent = error.message; detail.dataset.error = "true";
+    model = undefined;
+    geometryErrorSpec = error?.code && translations.zh[error.code]
+      ? {key: error.code, vars: error.vars}
+      : {raw: error.message};
+    detail.textContent = formatLocalizedError(error);
+    detail.dataset.error = "true";
   }
   if (clearCube) selectCube(null);
   showResult(); syncMethod();
@@ -702,7 +776,8 @@ function importSmiles(text) {
 }
 
 function initialize(reuseCompiled = false) {
-  const canReuse = Boolean(reuseCompiled && cachedWasm?.compiledModule && cachedWasm?.glueUrl);
+  const canReuse = Boolean(reuseCompiled && cachedWasm?.compiledModule && cachedWasm?.glueUrl &&
+    (!disableThreads || !/generativeqc_web_mt\.mjs(?:$|[?#])/.test(cachedWasm.glueUrl)));
   ready = false; buttons();
   lastEngineSpec = {state: "loading", key: "engineLoading"};
   updateEngineBadge();
@@ -711,61 +786,106 @@ function initialize(reuseCompiled = false) {
   messageKey(canReuse ? "restartingWorkerReuse" : "startingWorker");
   let current;
   try {
-    const workerUrl = new URL(canReuse ? "./worker.mjs?reuse=1" : "./worker.mjs", import.meta.url);
+    const workerUrl = new URL("./worker.mjs", import.meta.url);
+    if (canReuse) workerUrl.searchParams.set("reuse", "1");
+    if (disableThreads) workerUrl.searchParams.set("threads", "0");
     current = new Worker(workerUrl, {type: "module"});
   } catch (error) {
     showStartupFailure(error.message); return;
   }
   worker = current;
   let timer, stageKey = "stageWorkerStart";
+  let attemptedThreaded = canReuse && /generativeqc_web_mt\.mjs(?:$|[?#])/.test(cachedWasm.glueUrl);
+  const fallbackToSingleThread = () => {
+    if (current !== worker) return;
+    clearTimeout(timer);
+    // Terminating the worker tears down any stalled or leaked nested pthread workers.
+    current.terminate(); worker = undefined;
+    cachedWasm = undefined;
+    disableThreads = true;
+    initialize(false);
+  };
   const failed = reason => {
     if (current !== worker) return;
     clearTimeout(timer);
     current.terminate(); worker = undefined;
     if (canReuse) cachedWasm = undefined;
-    if (active) recordLog(active.job, active.started, "Failed", undefined, reason);
+    const reasonText = typeof reason === "function" ? reason() : reason;
+    if (active) recordLog(active.job, active.started, "Failed", undefined, reasonText);
     active = undefined;
     if (pendingOrbital) {
       pendingOrbital = undefined; byId("orbital-tables").removeAttribute("aria-busy");
-      byId("orbital-status").dataset.error = true;
-      byId("orbital-status").textContent = tr("orbitalWorkerStopped");
+      setOrbitalStatus({key: "orbitalWorkerStopped", error: true});
     }
     showStartupFailure(reason);
   };
   // A slow transfer can continue as long as it is making progress.
   const watch = seconds => {
     clearTimeout(timer);
-    timer = setTimeout(() => failed(tr("stageTimeout", {stage: tr(stageKey)})), seconds * 1000);
+    timer = setTimeout(() => {
+      if (attemptedThreaded && !disableThreads) {
+        fallbackToSingleThread();
+        return;
+      }
+      const timedOutStageKey = stageKey;
+      failed(() => tr("stageTimeout", {stage: tr(timedOutStageKey)}));
+    }, seconds * 1000);
   };
   watch(30);
   current.onmessage = ({data}) => {
     if (current !== worker) return;
+    if (!ready && data.type === "startup-variant") {
+      attemptedThreaded = Boolean(data.threaded);
+      return;
+    }
+    if (!ready && data.type === "mt-fallback") {
+      fallbackToSingleThread();
+      return;
+    }
     if (!ready && data.type === "startup") {
       stageKey = {runtime: "stageRuntime", download: "stageDownload", compile: "stageCompile",
         instantiate: "stageInstantiate"}[data.stage] ?? "stageWorkerStart";
-      const stage = tr(stageKey);
+      const currentStageKey = stageKey;
       watch(data.stage === "compile" || data.stage === "instantiate" ? 60 : 30);
       const downloading = data.stage === "download";
+      const bytes = data.bytes;
+      const total = data.total;
       wasmProgress.hidden = !downloading;
-      let detail = "";
       if (downloading) {
-        const received = (data.bytes / 1048576).toFixed(1);
-        if (data.total) {
+        if (total) {
           // The network stage is not finished until the Worker consumes the stream.
-          const percent = Math.min(99, Math.floor(100 * data.bytes / data.total));
-          wasmProgress.value = percent;
-          detail = tr("stageDownloadPercent", {received, total: (data.total / 1048576).toFixed(1), percent});
+          wasmProgress.value = Math.min(99, Math.floor(100 * bytes / total));
         } else {
           wasmProgress.removeAttribute("value");
-          if (data.bytes) detail = tr("stageDownloadReceived", {received});
         }
       }
-      lastEngineSpec = {state: "loading", key: stageKey};
-      engine.textContent = stage;
-      message(tr("stageProgress", {stage, detail}));
+      lastEngineSpec = {state: "loading", key: currentStageKey};
+      engine.textContent = tr(currentStageKey);
+      messageRender(() => {
+        let detail = "";
+        if (downloading) {
+          const received = (bytes / 1048576).toFixed(1);
+          if (total) {
+            const percent = Math.min(99, Math.floor(100 * bytes / total));
+            detail = tr("stageDownloadPercent", {received, total: (total / 1048576).toFixed(1), percent});
+          } else if (bytes) {
+            detail = tr("stageDownloadReceived", {received});
+          }
+        }
+        return tr("stageProgress", {stage: tr(currentStageKey), detail});
+      });
       return;
     }
-    if (!ready && data.type === "startup-error") { failed(tr("stageFailed", {stage: tr(stageKey), message: data.message})); return; }
+    if (!ready && data.type === "startup-error") {
+      const failedStageKey = stageKey;
+      const errorMessage = data.message;
+      const hintCode = data.hint;
+      failed(() => tr("stageFailed", {
+        stage: tr(failedStageKey),
+        message: errorMessage + (hintCode === "cacheRefresh" ? tr("cacheRefreshHint") : ""),
+      }));
+      return;
+    }
     if (data.type === "ready") {
       clearTimeout(timer);
       wasmThreads = Number.isInteger(data.threads) && data.threads > 0 ? data.threads : 1;
@@ -773,7 +893,7 @@ function initialize(reuseCompiled = false) {
         cachedWasm = {compiledModule: data.compiledModule, glueUrl: data.glueUrl};
       }
       try { loadCatalog(data.catalog); }
-      catch (error) { failed(tr("catalogLoadFailed", {message: error.message})); return; }
+      catch (error) { failed(() => tr("catalogLoadFailed", {message: error.message})); return; }
       ready = true;
       lastEngineSpec = wasmThreads > 1
         ? {state: "ready", key: "engineReadyThreads", vars: {threads: wasmThreads}}
@@ -787,13 +907,12 @@ function initialize(reuseCompiled = false) {
       const {button, label, spin, index} = pendingOrbital;
       pendingOrbital = undefined;
       byId("orbital-tables").removeAttribute("aria-busy");
-      const hint = byId("orbital-status");
       if (data.type === "orbital-error") {
-        hint.textContent = data.message; hint.dataset.error = true; return;
+        setOrbitalStatus({raw: data.message, error: true}); return;
       }
       byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
-      hint.textContent = tr("orbitalShowing", {label, grid: data.volume.sizes.join(" × ")});
+      setOrbitalStatus({key: "orbitalShowing", vars: {label, grid: data.volume.sizes.join(" × ")}});
       selectCube({...data.volume, orbital: {label, spin, index}});
       return;
     }
@@ -827,7 +946,13 @@ function initialize(reuseCompiled = false) {
   };
   current.onerror = event => {
     event.preventDefault();
-    failed(event.message || (ready ? tr("workerStopped") : tr("stageWorkerError", {stage: tr(stageKey)})));
+    if (!ready && attemptedThreaded && !disableThreads) {
+      fallbackToSingleThread();
+      return;
+    }
+    const failedStageKey = stageKey;
+    const wasReady = ready;
+    failed(event.message || (() => wasReady ? tr("workerStopped") : tr("stageWorkerError", {stage: tr(failedStageKey)})));
   };
   if (canReuse) {
     current.postMessage({type: "init", compiledModule: cachedWasm.compiledModule, glueUrl: cachedWasm.glueUrl});
@@ -839,7 +964,8 @@ function showStartupFailure(reason) {
   wasmProgress.hidden = true;
   lastEngineSpec = {state: "error", key: "engineUnavailable"};
   updateEngineBadge();
-  message(reason, true);
+  if (typeof reason === "function") messageRender(reason, true);
+  else message(reason, true);
   retryWasm.hidden = false;
 }
 
@@ -934,7 +1060,10 @@ async function open(input) {
     }
     repairSpin(); persistSession();
     messageKey("openedFile", {name: input.name});
-  } catch (error) { message(error.message, true); }
+  } catch (error) {
+    if (error?.code && translations.zh[error.code]) messageKey(error.code, error.vars, true);
+    else message(error.message, true);
+  }
 }
 
 document.querySelectorAll("[data-preset]").forEach(button => button.addEventListener("click", () => {

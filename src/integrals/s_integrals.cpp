@@ -1332,17 +1332,12 @@ void require_matching_density_fitting_geometry(const core::System& orbital_syste
 
 }  // namespace
 
-std::vector<double> contract_weighted_density_fitting_derivative(
-    const core::System& orbital_system, const core::System& auxiliary_system,
-    std::span<const double> metric_weights, std::span<const double> three_center_weights) {
-  return contract_weighted_range_density_fitting_derivative(
-      orbital_system, auxiliary_system, metric_weights, three_center_weights, 0.0);
-}
+namespace {
 
-std::vector<double> contract_weighted_range_density_fitting_derivative(
+std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
     const core::System& orbital_system, const core::System& auxiliary_system,
     std::span<const double> metric_weights, std::span<const double> three_center_weights,
-    double omega) {
+    double omega, [[maybe_unused]] std::size_t max_extra_doubles) {
   if (!std::isfinite(omega) || omega < 0.0)
     throw std::invalid_argument("DF range omega must be finite and nonnegative");
   require_matching_density_fitting_geometry(orbital_system, auxiliary_system);
@@ -1416,8 +1411,14 @@ std::vector<double> contract_weighted_range_density_fitting_derivative(
   };
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-  const unsigned web_nthreads =
+  unsigned web_nthreads =
       runtime::web_threads::worker_count(std::max(cartesian_naux, cartesian_nbf));
+  // Bound per-worker partial coordinate buffers to the caller's remaining
+  // numeric budget, falling back to serial contraction when they do not fit.
+  if (ncoord > 0) {
+    const std::size_t budget_workers = max_extra_doubles / ncoord;
+    if (budget_workers < web_nthreads) web_nthreads = static_cast<unsigned>(budget_workers);
+  }
   if (web_nthreads > 1U) {
     std::vector<std::vector<double>> partials(web_nthreads, std::vector<double>(ncoord, 0.0));
     runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
@@ -1548,6 +1549,25 @@ std::vector<double> contract_weighted_range_density_fitting_derivative(
   }
   return result;
 }
+
+}  // namespace
+
+std::vector<double> contract_weighted_density_fitting_derivative(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    std::span<const double> metric_weights, std::span<const double> three_center_weights) {
+  return contract_weighted_range_density_fitting_derivative(
+      orbital_system, auxiliary_system, metric_weights, three_center_weights, 0.0);
+}
+
+std::vector<double> contract_weighted_range_density_fitting_derivative(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    std::span<const double> metric_weights, std::span<const double> three_center_weights,
+    double omega) {
+  return contract_weighted_range_density_fitting_derivative_impl(
+      orbital_system, auxiliary_system, metric_weights, three_center_weights, omega,
+      std::numeric_limits<std::size_t>::max());
+}
+
 DensityFittingIntegralData build_density_fitting_integrals(const core::System& orbital_system,
                                                            const core::System& auxiliary_system,
                                                            bool include_derivatives, double omega) {
@@ -1869,8 +1889,8 @@ std::vector<double> contract_weighted_density_fitting_derivative(
   }
   // The canonical entry consumes generated derivatives directly. Preserve its
   // metric-first argument order; this compatibility overload is three-center-first.
-  return contract_weighted_range_density_fitting_derivative(
-      orbital_system, auxiliary_system, metric_weights, three_center_weights, omega);
+  return contract_weighted_range_density_fitting_derivative_impl(
+      orbital_system, auxiliary_system, metric_weights, three_center_weights, omega, remaining);
 }
 
 DensityFittingIntegralData transform_density_fitting_integrals(
@@ -4023,6 +4043,7 @@ std::vector<double> contract_weighted_one_electron_derivative(
         }
     }
   };
+  bool serial_required = true;
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
   const unsigned web_nthreads = runtime::web_threads::worker_count(system.shells.size());
   if (web_nthreads > 1U) {
@@ -4034,11 +4055,24 @@ std::vector<double> contract_weighted_one_electron_derivative(
       }
     });
     for (const auto& local : partials) contracted = contracted + local;
-  } else
+    const bool threaded_finite =
+        std::isfinite(contracted.value) &&
+        std::all_of(contracted.derivative.begin(), contracted.derivative.end(),
+                    [](double value) { return std::isfinite(value); });
+    if (threaded_finite) {
+      serial_required = false;
+    } else {
+      // Different grouping across workers can overflow cancelling large weights;
+      // retry in deterministic serial row order before failing.
+      contracted = Jet(0.0, ncoord);
+    }
+  }
 #endif
+  if (serial_required) {
     for (std::size_t si = 0; si < system.shells.size(); ++si) {
       accumulate_shell_row(si, contracted);
     }
+  }
   if (include_nuclear_repulsion)
     for (std::size_t a = 0; a < system.atoms.size(); ++a)
       for (std::size_t b = 0; b < a; ++b)
