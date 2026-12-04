@@ -2033,9 +2033,16 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
       // Production strict-FP64 through-f (L_max <= 3) J/K values dispatch to
       // the shell-pair Rys quadrature engine when no canonical census,
       // fixed-mask, resident, compensation, or mixed-precision contract applies.
+      // Keep zero-omega SR/LR range exchange on the canonical path because
+      // enqueue_generated_exchange requires strictly positive omega for non-Full range.
+      const bool valid_rys_exchange =
+          !dispatch.canonical_exchange ||
+          direct_exchange_range(spec.exchange) == DirectCoulombRange::Full ||
+          (spec.exchange.present && std::isfinite(spec.exchange.omega) &&
+           spec.exchange.omega > 0.0);
       const bool rys_direct_values =
-          !mixed_j && !mixed_exchange && !fixed && !correction && !resident && !mixed_resident &&
-          !census && !plan->canonical_work_count && plan->generated_exchange &&
+          valid_rys_exchange && !mixed_j && !mixed_exchange && !fixed && !correction && !resident &&
+          !mixed_resident && !census && !plan->canonical_work_count && plan->generated_exchange &&
           plan->generated_exchange->shared && plan->generated_exchange->bounded_value_capability &&
           plan->generated_exchange->shared->batch.direct_maximum_shell_angular <= 3U &&
           direct_rys_values_enabled_env();

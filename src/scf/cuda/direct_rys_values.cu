@@ -742,8 +742,8 @@ __global__ __launch_bounds__(kRysValueThreads, 4) void direct_rys_value_small_ke
               }
             }
           };
-          double* kf_out = full_k_out + spin_off;
-          double* kr_out = range_k_out + spin_off;
+          double* kf_out = want_full_k ? (full_k_out + spin_off) : nullptr;
+          double* kr_out = want_range_k ? (range_k_out + spin_off) : nullptr;
           // K_ac[ia, ic] += sum_{ib,id} v * D[ib, id]
           for (int ia = 0; ia < kNA; ++ia) {
             const std::size_t i = ao_a + ia;
@@ -1283,8 +1283,8 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
           sym_rhf = (__all_sync(0xffffffffU, local_sym) != 0);
         }
         if (sym_rhf) {
-          double* kf_out = full_k_out + spin_off;
-          double* kr_out = range_k_out + spin_off;
+          double* kf_out = want_full_k ? (full_k_out + spin_off) : nullptr;
+          double* kr_out = want_range_k ? (range_k_out + spin_off) : nullptr;
           auto flush_k = [&](double* ko, std::size_t r, std::size_t c, double val) {
             if (val != 0.0) {
               if (half_k) {
@@ -1599,8 +1599,10 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
         }
       }
       __syncthreads();
-      if (s_state == 2) break;
-      if (s_state == 0) continue;
+      const int state = s_state;
+      __syncthreads();
+      if (state == 2) break;
+      if (state == 0) continue;
 
       const std::int32_t raw_c = batch.shell_pair_first[ket_pair];
       const std::int32_t raw_d = batch.shell_pair_second[ket_pair];
@@ -1742,8 +1744,9 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
           }
           __syncthreads();
           const double prefactor = s_prim[5];
-          if (fabs(prefactor) <= prim_tol) continue;
           const bool lr_eq_full = (s_lr_eq_full != 0);
+          __syncthreads();
+          if (fabs(prefactor) <= prim_tol) continue;
           if (is_short && !want_j && !want_full_k && lr_eq_full) continue;
 
           const double p = s_prim[0], q = s_prim[1], inv_pq = s_prim[2];
@@ -2355,8 +2358,8 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
           sym_rhf = (__all_sync(sw_mask, local_sym) != 0);
         }
         if (sym_rhf) {
-          double* kf_out = full_k_out + spin_off;
-          double* kr_out = range_k_out + spin_off;
+          double* kf_out = want_full_k ? (full_k_out + spin_off) : nullptr;
+          double* kr_out = want_range_k ? (range_k_out + spin_off) : nullptr;
           auto flush_k = [&](double* ko, std::size_t r, std::size_t c, double val) {
             if (val != 0.0) {
               if (half_k) {

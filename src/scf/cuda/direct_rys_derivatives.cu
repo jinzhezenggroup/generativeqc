@@ -1418,8 +1418,10 @@ __global__ __launch_bounds__(kRysForceThreads, 3) void direct_rys_force_cta_kern
         }
       }
       __syncthreads();
-      if (s_state == 2) break;
-      if (s_state == 0) continue;
+      const int state = s_state;
+      __syncthreads();
+      if (state == 2) break;
+      if (state == 0) continue;
 
       const std::int32_t raw_c = batch.shell_pair_first[ket_pair];
       const std::int32_t raw_d = batch.shell_pair_second[ket_pair];
@@ -1560,8 +1562,9 @@ __global__ __launch_bounds__(kRysForceThreads, 3) void direct_rys_force_cta_kern
           }
           __syncthreads();
           const double prefactor = s_prim[5];
-          if (prefactor == 0.0) continue;
           const bool lr_eq_full = (s_lr_eq_full != 0);
+          __syncthreads();
+          if (prefactor == 0.0) continue;
 
           const double p = s_prim[0], q = s_prim[1], inv_pq = s_prim[2];
           const double inv_2p = s_prim[3], inv_2q = s_prim[4];

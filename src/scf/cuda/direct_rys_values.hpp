@@ -37,7 +37,9 @@ struct DirectRysValueLaunch {
   // already handled by another owner (e.g. AOT s/p/d kernels).
   std::uint64_t skip_class_mask{};
   std::uint64_t present_class_mask{};
-  // Device work counters [55] (caller-owned, zeroed by launcher).
+  // Optional caller-owned device scratch word (`class_heads[0]` is cleared and used only as a
+  // density-symmetry flag during restricted exchange dispatch; otherwise untouched and never a
+  // Rys work census).
   std::uint32_t* class_heads{};
 };
 

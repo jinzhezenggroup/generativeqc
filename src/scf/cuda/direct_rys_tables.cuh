@@ -8530,13 +8530,16 @@ __device__ __forceinline__ void direct_rys_roots_lr(double argument, double rho,
   }
 }
 
-/** Exact algebraic test: when theta*T exceeds the Gauss-Hermite cutoff,
- * LR and Full Rys roots/weights are bit-identical (SR < 1e-18 * Full). */
+/** Asymptotic Gauss-Hermite cutoff approximation: when theta*T exceeds the
+ * large-argument cutoff, the table evaluator uses its asymptotic Gauss-Hermite
+ * branch and LR roots/weights match Full within FP64 tolerance (note: higher
+ * Boys moments carry a small O(1e-16) short-range tail near the threshold,
+ * so this is an asymptotic approximation rather than exact bit-identity). */
 template <int NRoots>
 __device__ __forceinline__ bool direct_rys_lr_equals_full(double argument, double rho,
                                                           double omega) {
   if constexpr (NRoots == 1) {
-    // For nroots=1, erfc(sqrt(theta*T)) < 1e-18 when theta*T > 42.
+    // For nroots=1, erfc(sqrt(theta*T)) is below FP64 machine epsilon for theta*T > 42.
     const double omega2 = omega * omega;
     return (omega2 / (rho + omega2)) * argument > 42.0;
   } else {

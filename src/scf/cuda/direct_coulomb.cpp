@@ -1039,7 +1039,6 @@ static cudaError_t enqueue_generated_full_range_energy_derivatives(
       req.exchange_coefficient = exchange_coefficient;
       req.skip_class_mask = 0ULL;
       req.present_class_mask = shared.class_mask;
-      req.class_heads = p.heads;
       error = launch_direct_rys_derivatives(req);
       if (error != cudaSuccess) return error;
     } else if (p.angular_force_opt_in) {
@@ -1201,7 +1200,6 @@ static cudaError_t enqueue_generated_long_range_force(GeneratedExchangePlan& p, 
     req.omega = omega;
     req.skip_class_mask = 0ULL;
     req.present_class_mask = shared.class_mask;
-    req.class_heads = p.heads;
     return launch_direct_rys_derivatives(req);
   }
   if (p.angular_force_opt_in)
@@ -1282,7 +1280,6 @@ cudaError_t consume_generated_rsh_energy_derivatives(GeneratedExchangePlan& p, b
     req.omega = omega;
     req.skip_class_mask = 0ULL;
     req.present_class_mask = shared.class_mask;
-    req.class_heads = p.heads;
     error = launch_direct_rys_derivatives(req);
   } else {
     // General RSH retains its qualified fused source traversal and three slots.

@@ -47,8 +47,6 @@ struct DirectRysForceLaunch {
   // Canonical quartet class bitmasks [0..54].
   std::uint64_t skip_class_mask{};
   std::uint64_t present_class_mask{};
-  // Device work counters [55] (caller-owned, zeroed by launcher).
-  std::uint32_t* class_heads{};
 };
 
 cudaError_t launch_direct_rys_derivatives(const DirectRysForceLaunch& req);
