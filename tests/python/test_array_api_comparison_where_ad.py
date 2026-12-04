@@ -219,14 +219,14 @@ def test_invalid_options_domains_and_legacy_gates_before_compilation(
     for options in ({}, {"allow_external_mask_where": True}):
         with pytest.raises(ValueError, match="Boolean"):
             xp.jvp(function, (np.ones(2),), (np.ones(2),), **options)
-    with pytest.raises(ValueError, match="reference or CPU"):
-        xp.jvp(
-            function,
-            (np.ones(2),),
-            (np.ones(2),),
-            backend="cuda",
-            allow_comparison_where=True,
-        )
+    cuda_grad = xp.grad(
+        lambda x: xp.sum(function(x)), backend="cuda", allow_comparison_where=True
+    )
+    try:
+        lowered = cuda_grad.lower(np.ones(2, dtype=np.float32))
+        assert any(node.op == "where" for node in lowered.live_nodes)
+    finally:
+        cuda_grad.close()
     with pytest.raises(ValueError, match="float64"):
         xp.jvp(
             function,
@@ -488,14 +488,12 @@ def test_typed_comparison_views_nested_with_external_selector(
         pullback.close()
 
 
-@pytest.mark.parametrize("domain", ("float32", "scientific"))
-def test_disconnected_requested_input_domain_remains_checked(domain: str) -> None:
+def test_disconnected_requested_input_domain_remains_checked() -> None:
     from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
-    indices = (Index("a", IndexSpace("ao", "ao", 2)),) if domain == "scientific" else ()
     spec = TensorSpec(
-        indices,
-        dtype="float64" if domain == "scientific" else "float32",
+        (Index("a", IndexSpace("ao", "ao", 2)),),
+        dtype="float64",
         role="parameter",
         differentiable=True,
     )
@@ -505,12 +503,24 @@ def test_disconnected_requested_input_domain_remains_checked(domain: str) -> Non
     x = np.array([-1.0, 2.0])
     z = np.ones(spec.shape, dtype=spec.dtype)
     try:
-        with pytest.raises(ValueError, match="generic|float64"):
+        with pytest.raises(ValueError, match="generic"):
             xp.jvp(source, (x, z), (None, np.ones_like(z)), allow_comparison_where=True)
-        with pytest.raises(ValueError, match="generic|float64"):
+        with pytest.raises(ValueError, match="generic"):
             xp.vjp(source, x, z, argnums=(1,), allow_comparison_where=True)
     finally:
         source.close()
+    # Generic float32 disconnected inputs now succeed in reference/CUDA mode.
+    f32_source = xp.compile(lambda x, z: xp.where(x > 0, x * x, x), backend="reference")
+    try:
+        _, tangent = xp.jvp(
+            f32_source,
+            (x.astype(np.float32), np.ones((), dtype=np.float32)),
+            (None, np.ones((), dtype=np.float32)),
+            allow_comparison_where=True,
+        )
+        np.testing.assert_array_equal(tangent, np.zeros(2, dtype=np.float32))
+    finally:
+        f32_source.close()
 
 
 def test_pure_real_derivative_identity_is_unchanged() -> None:

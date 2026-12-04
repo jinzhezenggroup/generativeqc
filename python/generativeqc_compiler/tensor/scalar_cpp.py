@@ -13,7 +13,7 @@ import typing
 from fractions import Fraction
 from math import isfinite
 
-from .ir import TRANSCENDENTALS, Node
+from .ir import BINARY_TRANSCENDENTALS, TRANSCENDENTALS, Node
 from .optimize import prepare_for_backend
 from .program import Program, _topological
 
@@ -21,11 +21,13 @@ SCALAR_CPP_PRIMITIVES = frozenset(
     {
         "input",
         "constant",
+        "stop_gradient",
         "add",
         "multiply",
         "divide",
         "scaled_bilinear",
         *TRANSCENDENTALS,
+        *BINARY_TRANSCENDENTALS,
     }
 )
 
@@ -375,6 +377,9 @@ def emit_scalar_cpp(
                 raise ValueError("scalar constant must contain exactly one value")
             lines.append(f"  const {scalar_type} {name} = {literal(values[0])};")
             continue
+        if node.op == "stop_gradient":
+            lines.append(f"  const {scalar_type} {name} = {ref(node.inputs[0])};")
+            continue
         if node.op == "add":
             terms = list(zip(node.inputs, attrs["coefficients"], strict=True))
             if simplify_bounded:
@@ -484,7 +489,10 @@ def emit_scalar_cpp(
                     lines.append(f"  if (!({child} > 0.0)) return false;")
                 expression = f"std::pow({child}, {literal(attrs['exponent'])})"
             else:
-                expression = f"std::exp({child})"
+                expression = f"std::{node.op}({child})"
+            lines.append(f"  const {scalar_type} {name} = {expression};")
+        elif node.op == "atan2":
+            expression = f"std::atan2({ref(node.inputs[0])}, {ref(node.inputs[1])})"
             lines.append(f"  const {scalar_type} {name} = {expression};")
         else:
             raise AssertionError(node.op)

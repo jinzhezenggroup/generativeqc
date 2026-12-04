@@ -198,6 +198,12 @@ def _evaluate(
         return _require(namespace, "reshape")(value, node.spec.shape)
     if op == "cast":
         return _require(namespace, "astype")(operands[0], dtype, copy=True)
+    if op == "stop_gradient":
+        return operands[0]
+    if op in ("logical_and", "logical_or"):
+        return _require(namespace, op)(operands[0], operands[1])
+    if op == "logical_not":
+        return _require(namespace, "logical_not")(operands[0])
     if op == "add":
         result = _require(namespace, "zeros")(
             node.spec.shape, dtype=dtype, **_placed_kwargs(device)
@@ -220,7 +226,7 @@ def _evaluate(
             op,
             "range-safe frexp/ldexp residual arithmetic has no declared portable lowering",
         )
-    if op in ("exp", "log", "sqrt", "power"):
+    if op in ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"):
         value = operands[0]
         if op in ("log", "power") and _truth(_require(namespace, "any")(value <= 0)):
             raise ValueError(f"tensor {op} domain requires strictly positive input")
@@ -231,6 +237,8 @@ def _evaluate(
                 value, _scalar(namespace, attrs["exponent"], node.spec.dtype, device)
             )
         return _require(namespace, op)(value)
+    if op == "atan2":
+        return _require(namespace, "atan2")(operands[0], operands[1])
     if op == "einsum":
         einsum = getattr(namespace, "einsum", None)
         if not callable(einsum):

@@ -178,8 +178,12 @@ def test_default_and_invalid_opt_in_fail_before_toolchain(
     for flag in (1, None, "yes", np.bool_(True)):
         with pytest.raises(TypeError, match="must be Boolean"):
             transform(energy, allow_external_mask_where=flag)
-    with pytest.raises(ValueError, match="reference or CPU"):
-        transform(energy, backend="cuda", allow_external_mask_where=True)
+    cuda_derivative = transform(energy, backend="cuda", allow_external_mask_where=True)
+    try:
+        lowered = cuda_derivative.lower(x, y, mask)
+        assert any(node.op == "where" for node in lowered.live_nodes)
+    finally:
+        cuda_derivative.close()
     for dtype in (np.float32,):
         derivative = transform(
             energy, argnums=(0, 1), cache=tmp_path, allow_external_mask_where=True

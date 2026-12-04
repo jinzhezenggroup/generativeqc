@@ -31,6 +31,7 @@ from .interpreter import _evaluate, evaluate_nodes
 from .ir import (
     BOOLEAN_VIEWS,
     COMPARISONS,
+    LOGICAL_OPS,
     Node,
     _execution_power_exponent,
     concat_ranges,
@@ -187,7 +188,9 @@ def capabilities() -> dict:
         "schema_version": AD_VERSION,
         "rule_version": AD_RULE_VERSION,
         "primitives": sorted(AD_PRIMITIVES),
-        "non_differentiable_primitives": sorted(COMPARISONS | {"where"}),
+        "non_differentiable_primitives": sorted(
+            COMPARISONS | LOGICAL_OPS | {"where", "runtime_indexed_max"}
+        ),
         "reference_comparison_where": {
             "version": 1,
             "domain": "finite generic float32/float64",
@@ -238,7 +241,7 @@ def _validate_reference_context(
     for node in live:
         spec = node.spec
         if (
-            spec.dtype not in ("bool", "float32", "float64")
+            spec.dtype not in ("bool", "int64", "float32", "float64")
             or spec.representation != "general"
             or spec.symmetries
             or any(
@@ -251,6 +254,10 @@ def _validate_reference_context(
             raise ValueError(
                 "external-mask reference AD requires generic real/Boolean arrays"
             )
+        if spec.dtype == "int64":
+            if node.op != "input":
+                raise ValueError("int64 TensorIR controls must be read-only inputs")
+            continue
         if spec.dtype == "bool":
             if node.op in ("input", "constant") or (
                 allow_comparison_where and node.op in COMPARISONS
@@ -259,6 +266,11 @@ def _validate_reference_context(
             elif node.op in BOOLEAN_VIEWS and node.inputs[0] in external:
                 external.add(node)
                 used.add(node.inputs[0])
+            elif node.op in LOGICAL_OPS and all(
+                operand in external for operand in node.inputs
+            ):
+                external.add(node)
+                used.update(node.inputs)
             else:
                 raise ValueError(error + "; where requires an external Boolean mask")
         elif node.op == "where":
@@ -281,9 +293,10 @@ def _real_derivative_nodes(program: Program) -> set[Node]:
     pending = list(program.outputs.values())
     while pending:
         node = pending.pop()
-        if node.spec.dtype != "bool" and node not in needed:
+        if node.spec.dtype not in ("bool", "int64") and node not in needed:
             needed.add(node)
-            pending.extend(node.inputs)
+            if node.op != "stop_gradient":
+                pending.extend(node.inputs)
     return needed
 
 
@@ -420,6 +433,14 @@ def _transcendental_partial(
     x = values[0]
     if node.op == "exp":
         return np.exp(x) * weight
+    if node.op == "sin":
+        return np.cos(x) * weight
+    if node.op == "cos":
+        return -np.sin(x) * weight
+    if node.op == "tanh":
+        y = np.tanh(x)
+        one = np.dtype(node.spec.dtype).type(1)
+        return (one - y * y) * weight
     if node.op == "log":
         # Divide the seed directly: forming 1/x first overflows on subnormals.
         return weight / x
@@ -448,6 +469,36 @@ def _vjp_transcendental(
     node: Node, values: typing.Any, bar: typing.Any
 ) -> list[np.ndarray]:
     return [_transcendental_partial(node, values, bar)]
+
+
+def _atan2_normalized(
+    y: np.ndarray, x: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Scale-safe normalization for atan2 derivatives avoiding x^2+y^2 overflow/underflow."""
+    if np.any((x == 0) & (y == 0)):
+        raise ValueError("tensor atan2 derivative requires nonzero radius")
+    scale = np.maximum(np.abs(x), np.abs(y))
+    u = x / scale
+    v = y / scale
+    norm_sq = u * u + v * v
+    return u, v, scale, norm_sq
+
+
+def _jvp_atan2(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
+    y, x = values
+    dy, dx = tangents
+    u, v, scale, norm_sq = _atan2_normalized(y, x)
+    return scaled_bilinear_value(dy, u, dx, v, scale, norm_sq)
+
+
+def _vjp_atan2(node: Node, values: typing.Any, bar: typing.Any) -> list[np.ndarray]:
+    y, x = values
+    u, v, scale, norm_sq = _atan2_normalized(y, x)
+    zero = np.zeros_like(bar)
+    return [
+        scaled_bilinear_value(bar, u, zero, zero, scale, norm_sq),
+        scaled_bilinear_value(zero, zero, bar, v, scale, norm_sq),
+    ]
 
 
 def _jvp_cast(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
@@ -637,13 +688,23 @@ def _jvp_scaled_bilinear(
     return result
 
 
+def _jvp_stop_gradient(
+    node: Node, values: typing.Any, tangents: typing.Any
+) -> np.ndarray:
+    return _zeros(node.spec)
+
+
 _JVP_RULES = {
     "cast": _jvp_cast,
+    "stop_gradient": _jvp_stop_gradient,
     "add": _jvp_add,
     "multiply": _jvp_multiply,
     "divide": _jvp_divide,
     "scaled_bilinear": _jvp_scaled_bilinear,
-    **dict.fromkeys(("exp", "log", "sqrt", "power"), _jvp_transcendental),
+    **dict.fromkeys(
+        ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"), _jvp_transcendental
+    ),
+    "atan2": _jvp_atan2,
     "einsum": _jvp_einsum,
     "transpose": _jvp_transpose,
     "reshape": _jvp_reshape,
@@ -901,13 +962,23 @@ def _vjp_broadcast(node: Node, values: typing.Any, bar: typing.Any) -> list[np.n
     return [summed.transpose(tuple(np.argsort(order)))]
 
 
+def _vjp_stop_gradient(
+    node: Node, values: typing.Any, bar: typing.Any
+) -> list[np.ndarray]:
+    return [_zeros(node.inputs[0].spec)]
+
+
 _VJP_RULES = {
     "cast": _vjp_cast,
+    "stop_gradient": _vjp_stop_gradient,
     "add": _vjp_add,
     "multiply": _vjp_multiply,
     "divide": _vjp_divide,
     "scaled_bilinear": _vjp_scaled_bilinear,
-    **dict.fromkeys(("exp", "log", "sqrt", "power"), _vjp_transcendental),
+    **dict.fromkeys(
+        ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"), _vjp_transcendental
+    ),
+    "atan2": _vjp_atan2,
     "einsum": _vjp_einsum,
     "transpose": _vjp_transpose,
     "reshape": _vjp_reshape,
@@ -962,12 +1033,14 @@ def _jvp_arrays(
         if node.op == "input":
             result[node] = tangents.get(node.attrs["name"], _zeros(node.spec))
             continue
-        if node.op == "constant":
+        if node.op in ("constant", "stop_gradient"):
             result[node] = _zeros(node.spec)
             continue
         operands = [values[operand] for operand in node.inputs]
         operand_tangents = [
-            result[operand] for operand in node.inputs if operand.spec.dtype != "bool"
+            result[operand]
+            for operand in node.inputs
+            if operand.spec.dtype not in ("bool", "int64")
         ]
         try:
             with np.errstate(divide="raise", invalid="raise", over="raise"):
@@ -1009,7 +1082,11 @@ def _vjp_arrays(
                 operand in relevant for operand in node.inputs
             ):
                 relevant.add(node)
-    bars = {node: _zeros(node.spec) for node in live if node.spec.dtype != "bool"}
+    bars = {
+        node: _zeros(node.spec)
+        for node in live
+        if node.spec.dtype not in ("bool", "int64")
+    }
     for name, cotangent in cotangents.items():
         bars[program.outputs[name]] += cotangent
     for node in reversed(live):

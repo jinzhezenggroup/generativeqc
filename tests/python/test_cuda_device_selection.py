@@ -212,11 +212,11 @@ def test_array_api_compiles_for_detected_or_explicit_target(
 
 
 @pytest.mark.parametrize("explicit", [None, "sm_90"])
-@pytest.mark.parametrize("operation", ["where", "comparison"])
+@pytest.mark.parametrize("case", ["int64_only", "over_node_budget"])
 def test_unsupported_ir_is_rejected_before_device_discovery(
-    monkeypatch: pytest.MonkeyPatch, explicit: str | None, operation: str
+    monkeypatch: pytest.MonkeyPatch, explicit: str | None, case: str
 ) -> None:
-    """Unsupported CUDA IR must fail even when no driver is available."""
+    """Unsupported or over-budget CUDA IR must fail even when no driver is available."""
     from generativeqc_compiler.tensor import cuda_execute
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
@@ -225,12 +225,22 @@ def test_unsupported_ir_is_rejected_before_device_discovery(
     monkeypatch.setattr(_cuda_device, "device_architecture", forbidden)
     monkeypatch.setattr(profiles, "find_nvcc", forbidden)
     monkeypatch.setattr(cuda_execute, "PreparedCuda", forbidden)
-    function = (
-        (lambda values: xp.where(values > 0, values, 0))
-        if operation == "where"
-        else (lambda values: values > 0)
-    )
-    compiled = xp.compile(function, backend="cuda", cuda_arch=explicit)
-    with pytest.raises(ValueError, match="where" if operation == "where" else "bool"):
-        compiled(np.ones(2))
-    compiled.close()
+    if case == "int64_only":
+        compiled = xp.compile(lambda values: values, backend="cuda", cuda_arch=explicit)
+        try:
+            with pytest.raises(ValueError, match="floating"):
+                compiled(np.asarray([1, 2], dtype=np.int64))
+        finally:
+            compiled.close()
+    else:
+        compiled = xp.compile(
+            lambda values: xp.where(values > 0, values, 0),
+            backend="cuda",
+            cuda_arch=explicit,
+            max_nodes=1,
+        )
+        try:
+            with pytest.raises(ValueError, match="node budget"):
+                compiled(np.ones(2))
+        finally:
+            compiled.close()

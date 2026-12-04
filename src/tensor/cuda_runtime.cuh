@@ -177,6 +177,54 @@ __device__ inline float quotient(float a, float b, int* error, int node) {
   }
   return finite(__fdiv_rn(a, b), error, node);
 }
+template <class T>
+static __global__ void check_finite(const T* values, I count, int* error, int node) {
+  for (I i = I(blockIdx.x) * blockDim.x + threadIdx.x; i < count; i += I(blockDim.x) * gridDim.x) {
+    (void)finite(values[i], error, node);
+  }
+}
+__device__ inline void atomic_add_real(float* address, float value) {
+  auto* addr_as_i = reinterpret_cast<int*>(address);
+  int old = *addr_as_i, assumed;
+  do {
+    assumed = old;
+    float updated = __fadd_rn(__int_as_float(assumed), value);
+    old = atomicCAS(addr_as_i, assumed, __float_as_int(updated));
+  } while (assumed != old);
+}
+__device__ inline void atomic_add_real(double* address, double value) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 600
+  auto* addr_as_ull = reinterpret_cast<unsigned long long*>(address);
+  unsigned long long old = *addr_as_ull, assumed;
+  do {
+    assumed = old;
+    double updated = __dadd_rn(__longlong_as_double(static_cast<long long>(assumed)), value);
+    old = atomicCAS(addr_as_ull, assumed,
+                    static_cast<unsigned long long>(__double_as_longlong(updated)));
+  } while (assumed != old);
+#else
+  atomicAdd(address, value);
+#endif
+}
+__device__ inline void atomic_max_real(float* address, float value) {
+  auto* addr_as_i = reinterpret_cast<int*>(address);
+  int old = *addr_as_i, assumed;
+  do {
+    assumed = old;
+    if (__int_as_float(assumed) >= value) break;
+    old = atomicCAS(addr_as_i, assumed, __float_as_int(value));
+  } while (assumed != old);
+}
+__device__ inline void atomic_max_real(double* address, double value) {
+  auto* addr_as_ull = reinterpret_cast<unsigned long long*>(address);
+  unsigned long long old = *addr_as_ull, assumed;
+  do {
+    assumed = old;
+    if (__longlong_as_double(static_cast<long long>(assumed)) >= value) break;
+    old = atomicCAS(addr_as_ull, assumed,
+                    static_cast<unsigned long long>(__double_as_longlong(value)));
+  } while (assumed != old);
+}
 inline unsigned blocks(I count, int threads) {
   // A grid-stride loop bounds the grid, including on older CUDA devices.
   return static_cast<unsigned>(std::min<I>((count + threads - 1) / threads, 65535));

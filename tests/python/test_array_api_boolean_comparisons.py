@@ -413,8 +413,8 @@ def test_optimizer_cse_and_backend_gates() -> None:
             prepare_for_backend(program, backend)
     _, resources = emit_cpu(program)
     assert resources["typed_bytes"] == 1
-    with pytest.raises(ValueError, match="does not support bool data or comparisons"):
-        plan_cuda(program, cuda_target_info("sm_80"))
+    cuda_plan = plan_cuda(program, cuda_target_info("sm_80"))
+    assert cuda_plan.precision == "fp64"
 
     mixed = Program({"real": x, "predicate": ir.compare("equal", x, x)})
     for backend in ("cpu", "cuda", "portable", "scalar"):

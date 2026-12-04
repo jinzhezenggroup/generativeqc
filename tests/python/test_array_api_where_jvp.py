@@ -185,39 +185,49 @@ def test_selected_direction_bits_survive_public_combination(
     )
 
 
-@pytest.mark.parametrize("domain", ("float32", "scientific"))
-def test_requested_disconnected_input_domains_reject(backend: str, domain: str) -> None:
-    dtype = np.float32 if domain == "float32" else np.float64
-    specs = {}
-    if domain == "scientific":
-        specs["unused"] = xp.TensorSpec(
+def test_requested_disconnected_input_domains_reject(backend: str) -> None:
+    specs = {
+        "unused": xp.TensorSpec(
             (xp.Index("p", xp.IndexSpace("ao", "ao", 3)),), role="input"
         )
+    }
     source = xp.compile(
         lambda x, unused, mask: xp.where(mask, x, x * x), backend=backend, specs=specs
     )
     try:
-        with pytest.raises(ValueError, match="float64|generic"):
+        with pytest.raises(ValueError, match="generic"):
             xp.jvp(
                 source,
-                (np.ones(2), np.ones(3, dtype=dtype), np.ones(2, dtype=bool)),
-                (None, np.ones(3, dtype=dtype), None),
+                (np.ones(2), np.ones(3), np.ones(2, dtype=bool)),
+                (None, np.ones(3), None),
                 allow_external_mask_where=True,
             )
     finally:
         source.close()
+    # Generic float32 disconnected input is pruned by DCE and succeeds on both backends.
+    f32_source = xp.compile(
+        lambda x, unused, mask: xp.where(mask, x, x * x), backend=backend
+    )
+    try:
+        _, tangent = xp.jvp(
+            f32_source,
+            (np.ones(2), np.ones(3, dtype=np.float32), np.ones(2, dtype=bool)),
+            (None, np.ones(3, dtype=np.float32), None),
+            allow_external_mask_where=True,
+        )
+        np.testing.assert_array_equal(tangent, np.zeros(2))
+    finally:
+        f32_source.close()
 
 
-@pytest.mark.parametrize("domain", ("float32", "scientific"))
-def test_canonical_generation_closes_disconnected_admission_hole(domain: str) -> None:
+def test_canonical_generation_closes_disconnected_admission_hole() -> None:
     from generativeqc_compiler.tensor import linearize
 
-    specs = {}
-    dtype = np.float32 if domain == "float32" else np.float64
-    if domain == "scientific":
-        specs["unused"] = xp.TensorSpec(
+    specs = {
+        "unused": xp.TensorSpec(
             (xp.Index("p", xp.IndexSpace("ao", "ao", 3)),), role="input"
         )
+    }
     source = xp.compile(
         lambda mask, x, unused: xp.where(mask, x, x * x),
         backend="reference",
@@ -225,10 +235,8 @@ def test_canonical_generation_closes_disconnected_admission_hole(domain: str) ->
         differentiable=("unused",),
     )
     try:
-        program = source.lower(
-            np.ones(2, dtype=bool), np.ones(2), np.ones(3, dtype=dtype)
-        )
-        with pytest.raises(ValueError, match="float64|generic"):
+        program = source.lower(np.ones(2, dtype=bool), np.ones(2), np.ones(3))
+        with pytest.raises(ValueError, match="generic"):
             linearize(program, ("unused",), allow_external_mask_where=True)
     finally:
         source.close()
@@ -254,14 +262,6 @@ def test_default_and_invalid_admission_before_toolchain(
     for flag in (1, None, "true", np.bool_(True)):
         with pytest.raises(TypeError, match="must be Boolean"):
             xp.jvp(function, primals, directions, allow_external_mask_where=flag)
-    with pytest.raises(ValueError, match="reference or CPU"):
-        xp.jvp(
-            function,
-            primals,
-            directions,
-            backend="cuda",
-            allow_external_mask_where=True,
-        )
     with pytest.raises(ValueError, match="at least one"):
         xp.jvp(function, primals, (None, None, None), allow_external_mask_where=True)
     for invalid in (

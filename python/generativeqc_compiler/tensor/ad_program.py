@@ -35,16 +35,19 @@ from types import MappingProxyType
 
 from .ir import (
     COMPARISONS,
+    LOGICAL_OPS,
     TRANSCENDENTALS,
     Node,
     _execution_power_exponent,
     add,
+    atan2,
     broadcast,
     cast,
     compare,
     concat,
     concat_ranges,
     constant,
+    cos,
     divide,
     einsum,
     exp,
@@ -52,19 +55,26 @@ from .ir import (
     indexed_gather,
     input_tensor,
     log,
+    logical_and,
+    logical_not,
+    logical_or,
     multiply,
     power,
     reduce_sum,
     reshape,
     runtime_cartesian_scatter_add,
     runtime_cartesian_select,
+    runtime_indexed_max,
     runtime_indexed_scatter_add,
     runtime_indexed_select,
     scaled_bilinear,
     scatter_add,
     segment_sum,
+    sin,
     slice_tensor,
     sqrt,
+    stop_gradient,
+    tanh,
     transpose,
     where,
 )
@@ -242,6 +252,22 @@ def _transcendental_partial(node: Node, weight: Node) -> Node:
     x = node.inputs[0]
     if node.op == "exp":
         return multiply(node, weight)
+    if node.op == "sin":
+        return multiply(cos(x), weight)
+    if node.op == "cos":
+        return add(multiply(sin(x), weight), coefficients=(-1,))
+    if node.op == "tanh":
+        scalar_one = constant(
+            (1,),
+            TensorSpec((), dtype=node.spec.dtype, role="constant"),
+        )
+        one = (
+            scalar_one
+            if not node.spec.indices
+            else broadcast(scalar_one, node.spec.indices, ())
+        )
+        slope = add(one, multiply(node, node), coefficients=(1, -1))
+        return multiply(slope, weight)
     if node.op == "sqrt":
         # Keeps sqrt's primal check and rejects the singular derivative at zero.
         return divide(weight, add(node, coefficients=(2,)))
@@ -296,6 +322,36 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
             dy,
             denominator,
             denominator,
+        )
+    if node.op == "atan2":
+        y, x = node.inputs
+        dy, dx = operand_tangents
+        if dy is None and dx is None:
+            return None
+        # Use theta = atan2(y, x) so r = x*cos(theta) + y*sin(theta) avoids
+        # intermediate x^2 + y^2 overflow/underflow while still rejecting (0, 0).
+        cos_t, sin_t = cos(node), sin(node)
+        radius = add(multiply(x, cos_t), multiply(y, sin_t))
+        one = broadcast(
+            constant(
+                1,
+                TensorSpec(
+                    dtype=node.spec.dtype,
+                    representation=node.spec.representation,
+                    role="constant",
+                ),
+            ),
+            node.spec.indices,
+            (),
+        )
+        zero = _zero_like(node)
+        return scaled_bilinear(
+            zero if dy is None else dy,
+            cos_t,
+            zero if dx is None else dx,
+            sin_t,
+            radius,
+            one,
         )
     if node.op == "scaled_bilinear":
         return _combine(
@@ -391,6 +447,8 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
         )
     if node.op == "reduce":
         return reduce_sum(tangent, node.attrs["axes"])
+    if node.op == "stop_gradient":
+        return None
     if node.op == "broadcast":
         return broadcast(tangent, node.spec.indices, node.attrs["axes"])
     raise ValueError(f"no demand-driven JVP rule for primitive: {node.op}")
@@ -530,6 +588,27 @@ def _vjp_graph(
             divide(bar, denominator) if active[0] else None,
             denominator_bar,
         ]
+    if node.op == "atan2":
+        y, x = node.inputs
+        cos_t, sin_t = cos(node), sin(node)
+        radius = add(multiply(x, cos_t), multiply(y, sin_t))
+        one = broadcast(
+            constant(
+                1,
+                TensorSpec(
+                    dtype=node.spec.dtype,
+                    representation=node.spec.representation,
+                    role="constant",
+                ),
+            ),
+            node.spec.indices,
+            (),
+        )
+        zero = _zero_like(bar)
+        return [
+            scaled_bilinear(bar, cos_t, zero, zero, radius, one) if active[0] else None,
+            scaled_bilinear(zero, zero, bar, sin_t, radius, one) if active[1] else None,
+        ]
     if node.op == "scaled_bilinear":
         return [
             _scaled_partial(node, bar, index) if needed else None
@@ -557,6 +636,8 @@ def _vjp_graph(
             if index not in reduced
         ]
         return [broadcast(bar, node.inputs[0].spec.indices, tuple(axes))]
+    if node.op == "stop_gradient":
+        return [None]
     if node.op == "broadcast":
         axes = node.attrs["axes"]
         kept = set(axes)
@@ -731,6 +812,8 @@ def _descendants_of(program: Program, roots: typing.Any) -> set[Node]:
     roots = set(roots)
     users = {}
     for node in program.nodes:
+        if node.op == "stop_gradient":
+            continue
         for operand in node.inputs:
             users.setdefault(operand, set()).add(node)
     reachable, pending = set(), list(roots)
@@ -753,16 +836,33 @@ def _rebuild_node(node: Node, inputs: typing.Any) -> Node:
         )
     if node.op == "cast":
         return cast(inputs[0], node.spec.dtype)
+    if node.op == "stop_gradient":
+        return stop_gradient(inputs[0])
     if node.op in COMPARISONS:
         return compare(node.op, *inputs)
+    if node.op in LOGICAL_OPS:
+        return {
+            "logical_and": logical_and,
+            "logical_or": logical_or,
+            "logical_not": logical_not,
+        }[node.op](*inputs)
     if node.op == "where":
         return where(*inputs)
     if node.op == "multiply":
         return multiply(*inputs)
     if node.op == "divide":
         return divide(*inputs)
-    if node.op in ("exp", "log", "sqrt"):
-        return {"exp": exp, "log": log, "sqrt": sqrt}[node.op](*inputs)
+    if node.op in ("exp", "log", "sqrt", "sin", "cos", "tanh"):
+        return {
+            "exp": exp,
+            "log": log,
+            "sqrt": sqrt,
+            "sin": sin,
+            "cos": cos,
+            "tanh": tanh,
+        }[node.op](*inputs)
+    if node.op == "atan2":
+        return atan2(*inputs)
     if node.op == "power":
         return power(inputs[0], _coefficient(node.attrs["exponent"]))
     if node.op == "scaled_bilinear":
@@ -810,6 +910,12 @@ def _rebuild_node(node: Node, inputs: typing.Any) -> Node:
             inputs[0],
             tuple(zip(node.attrs["axes"], inputs[1:], strict=True)),
             node.spec.indices,
+        )
+    if node.op == "runtime_indexed_max":
+        return runtime_indexed_max(
+            inputs[0],
+            inputs[1],
+            tuple(zip(node.attrs["axes"], inputs[2:], strict=True)),
         )
     if node.op == "runtime_cartesian_select":
         return runtime_cartesian_select(
@@ -993,10 +1099,19 @@ def _dense_symmetry_adjoint(bar: Node, spec: TensorSpec) -> Node:
 def _external_mask_validation(values: typing.Iterable[Node]) -> Node:
     """Retain eager domains without summing potentially huge finite values."""
     guards = []
+    target_dtype: str | None = None
     for value in values:
+        if target_dtype is None:
+            target_dtype = value.spec.dtype
         zero = _zero_like(value)
-        guards.append(reduce_sum(zero, tuple(range(len(zero.spec.indices)))))
-    validation = _combine([constant(1, TensorSpec(role="constant")), *guards])
+        reduced = reduce_sum(zero, tuple(range(len(zero.spec.indices))))
+        if reduced.spec.dtype != target_dtype:
+            reduced = cast(reduced, target_dtype)
+        guards.append(reduced)
+    dtype = "float64" if target_dtype is None else target_dtype
+    validation = _combine(
+        [constant(1, TensorSpec(dtype=dtype, role="constant")), *guards]
+    )
     assert validation is not None
     return validation
 
@@ -1010,13 +1125,15 @@ def _external_mask_zero_forward(program: Program) -> list[Node]:
     for node in program.live_nodes:
         if node not in needed:
             continue
-        if node.op in ("input", "constant"):
+        if node.op in ("input", "constant", "stop_gradient"):
             tangent = _zero_like(node)
         elif node.op == "where":
             condition, left, right = node.inputs
             tangent = where(condition, tangents[left], tangents[right])
         else:
-            tangent = _jvp_graph(node, [tangents[operand] for operand in node.inputs])
+            tangent = _jvp_graph(
+                node, [tangents.get(operand) for operand in node.inputs]
+            )
             if tangent is None:
                 raise ValueError(
                     "external-mask validation requires real forward values"
@@ -1037,8 +1154,10 @@ def _validate_external_mask_inputs(
     """Qualify requested real inputs even when disconnected from primal outputs."""
     from .autodiff import _validate_reference_context
 
-    if any(node.spec.dtype != "float64" for node in inputs.values()):
-        raise ValueError(f"generated external-mask {mode} requires float64 real arrays")
+    if any(node.spec.dtype not in ("float32", "float64") for node in inputs.values()):
+        raise ValueError(
+            f"generated external-mask {mode} requires float32 or float64 real arrays"
+        )
     _validate_reference_context(
         Program(
             {
@@ -1105,9 +1224,12 @@ def linearize(
             program, allow_comparison_where=allow_comparison_where
         )
         if any(
-            node.spec.dtype not in ("bool", "float64") for node in program.live_nodes
+            node.spec.dtype not in ("bool", "int64", "float32", "float64")
+            for node in program.live_nodes
         ):
-            raise ValueError("generated external-mask JVP requires float64 real arrays")
+            raise ValueError(
+                "generated external-mask JVP requires float32 or float64 real arrays"
+            )
         if packed or any(key.startswith("precision_") for key in program.provenance):
             raise ValueError(
                 "generated external-mask JVP does not admit packed or precision policies"
@@ -1145,23 +1267,34 @@ def linearize(
                 f"generated tangent name collides with input/output: {generated}"
             )
         tangent_nodes[name] = _derivative_input(node, generated)
-    derivative_nodes = needed
     if external_where:
         from .autodiff import _real_derivative_nodes
 
         derivative_nodes = _real_derivative_nodes(program)
+    else:
+        # Stop forward tangent traversal at stop_gradient boundaries while keeping
+        # stopped primal ancestors alive in the generated forward graph.
+        derivative_nodes = set()
+        pending_diff = list(selected_outputs.values())
+        while pending_diff:
+            current = pending_diff.pop()
+            if current in derivative_nodes:
+                continue
+            derivative_nodes.add(current)
+            if current.op != "stop_gradient":
+                pending_diff.extend(current.inputs)
     tangents: dict[Node, Node | None] = {}
     generated_nodes = []
     for node in program.nodes:
         if node not in needed:
             continue
-        if external_where and node not in derivative_nodes:
+        if node not in derivative_nodes:
             continue
         if node.op == "input":
             tangent = tangent_nodes.get(node.attrs["name"])
             if external_where and tangent is None:
                 tangent = _zero_like(node)
-        elif node.op == "constant":
+        elif node.op in ("constant", "stop_gradient"):
             tangent = _zero_like(node) if external_where else None
         elif external_where and node.op == "where":
             condition, left, right = node.inputs
@@ -1170,7 +1303,9 @@ def linearize(
                 raise ValueError("external-mask JVP requires real branch tangents")
             tangent = where(condition, left_tangent, right_tangent)
         else:
-            tangent = _jvp_graph(node, [tangents[operand] for operand in node.inputs])
+            tangent = _jvp_graph(
+                node, [tangents.get(operand) for operand in node.inputs]
+            )
         tangents[node] = tangent
         if tangent is not None:
             generated_nodes.append(tangent)
@@ -1203,7 +1338,12 @@ def linearize(
         if external_where:
             if validation is None:
                 raise ValueError("external-mask JVP requires live-domain validation")
-            tangent = multiply(tangent, broadcast(validation, tangent.spec.indices, ()))
+            scale = (
+                validation
+                if validation.spec.dtype == tangent.spec.dtype
+                else cast(validation, tangent.spec.dtype)
+            )
+            tangent = multiply(tangent, broadcast(scale, tangent.spec.indices, ()))
             generated_nodes.append(tangent)
         derivative_name = f"{TANGENT_PREFIX}{name}"
         derivative_outputs[derivative_name] = tangent
@@ -1321,9 +1461,12 @@ def transpose_program(
             program, allow_comparison_where=allow_comparison_where
         )
         if any(
-            node.spec.dtype not in ("bool", "float64") for node in program.live_nodes
+            node.spec.dtype not in ("bool", "int64", "float32", "float64")
+            for node in program.live_nodes
         ):
-            raise ValueError("generated external-mask VJP requires float64 real arrays")
+            raise ValueError(
+                "generated external-mask VJP requires float32 or float64 real arrays"
+            )
         if packed or any(key.startswith("precision_") for key in program.provenance):
             raise ValueError(
                 "generated external-mask VJP does not admit packed or precision policies"
@@ -1424,7 +1567,12 @@ def transpose_program(
             generated_nodes.append(bar)
         if external_where:
             assert validation is not None
-            bar = multiply(bar, broadcast(validation, bar.spec.indices, ()))
+            scale = (
+                validation
+                if validation.spec.dtype == bar.spec.dtype
+                else cast(validation, bar.spec.dtype)
+            )
+            bar = multiply(bar, broadcast(scale, bar.spec.indices, ()))
             generated_nodes.append(bar)
         derivative_name = f"{COTANGENT_PREFIX}{name}"
         derivative_outputs[derivative_name] = bar

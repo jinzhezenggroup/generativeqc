@@ -24,6 +24,10 @@ _OPERATION_GROUPS: dict[str, tuple[str, ...]] = {
         "exp",
         "log",
         "sqrt",
+        "sin",
+        "cos",
+        "tanh",
+        "atan2",
         "square",
         "reciprocal",
     ),
@@ -34,6 +38,11 @@ _OPERATION_GROUPS: dict[str, tuple[str, ...]] = {
         "greater_equal",
         "less",
         "less_equal",
+    ),
+    "boolean-logic": (
+        "logical_and",
+        "logical_or",
+        "logical_not",
     ),
     "array-creation": (
         "zeros",
@@ -109,6 +118,9 @@ SUPPORTED_FUNCTIONS = frozenset(
         "greater_equal",
         "less",
         "less_equal",
+        "logical_and",
+        "logical_or",
+        "logical_not",
         "astype",
         "zeros",
         "ones",
@@ -125,6 +137,10 @@ SUPPORTED_FUNCTIONS = frozenset(
         "exp",
         "log",
         "sqrt",
+        "sin",
+        "cos",
+        "tanh",
+        "atan2",
         "square",
         "reciprocal",
         "sum",
@@ -172,6 +188,7 @@ _OPERATION_DTYPES: dict[str, str] = {
     "real-selection": "bool condition; float32|float64 branches",
     "real-elementwise": "float32|float64",
     "real-comparison": "float32|float64 -> bool",
+    "boolean-logic": "bool -> bool",
     "array-creation": "bool|float32|float64 (operation-specific admission)",
     "dtype-conversion": "float32|float64",
     "real-reduction": "float32|float64",
@@ -185,6 +202,7 @@ _AD_STATUS: dict[str, str] = {
     "real-selection": "fixed-external-mask-reference-AD; explicit-comparison-selector-opt-in; generated-fp64-first-order-opt-in",
     "real-elementwise": "TensorIR-rule-if-explicitly-differentiable",
     "real-comparison": "non-differentiable",
+    "boolean-logic": "non-differentiable",
     "array-creation": "constant-no-input-adjoint",
     "dtype-conversion": "TensorIR-rule-if-explicitly-differentiable",
     "real-reduction": "TensorIR-rule-if-explicitly-differentiable",
@@ -368,6 +386,9 @@ _NATIVE_CPU_OPERATIONS = frozenset(
         "greater_equal",
         "less",
         "less_equal",
+        "logical_and",
+        "logical_or",
+        "logical_not",
         "subtract",
         "multiply",
         "divide",
@@ -377,6 +398,10 @@ _NATIVE_CPU_OPERATIONS = frozenset(
         "exp",
         "log",
         "sqrt",
+        "sin",
+        "cos",
+        "tanh",
+        "atan2",
         "square",
         "reciprocal",
         "zeros",
@@ -468,7 +493,9 @@ def _operation_matrix() -> dict[str, dict[str, object]]:
             "ad": _AD_STATUS[category],
             "native_cpu": name in _NATIVE_CPU_OPERATIONS,
             "native_cpu_dtypes": (
-                ("bool", "float64")
+                ("bool",)
+                if category == "boolean-logic" and name in _NATIVE_CPU_OPERATIONS
+                else ("bool", "float64")
                 if name in _NATIVE_CPU_BOOLEAN_OPERATIONS
                 else ("float64",)
                 if name in _NATIVE_CPU_OPERATIONS
