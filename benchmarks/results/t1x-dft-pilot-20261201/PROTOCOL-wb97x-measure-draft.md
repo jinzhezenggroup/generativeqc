@@ -127,3 +127,13 @@ Poll only small status and exit receipts. Record other project qz
 activity during the window and include any overlap in the results.
 Start route replay, bulk result transfer and CPU analysis after both
 timed Jobs finish.
+
+## Reporting and pre-launch commitments (added 2026-12-04 after peer check)
+
+1. **Report everything.** This is the first ωB97X measurement on the measure block. Both J/K treatments, both grid levels, all four ratios with their intervals and all chains are reported under the registered estimator, whatever the values. Level 3 is the primary condition. The tune-block PASS of goal round 1 was the condition for starting this measurement. It is not a prediction of the measure-block result. If a measure-block ratio has a 95% lower bound at or below 1, that is reported as it is. Any later optimization followed by a re-measurement of the same block keeps this round, and the README names the later run as a second measurement. Whether to re-measure is the user's decision.
+2. **Caps.** The DF energy cap of 4e-8 Eh comes from the one exact-LR tune structure (`t1x:C6H12O/rxn5941:1941`, engine difference 1.687e-8 Eh). The candidate cap from the 274 fitted pairs of the baseline round, which could not be frozen, was 3e-8 Eh. Both values are reported.
+3. **Binary identity.** Before timing starts, each Job checks that three sources agree on the library SHA-256 (`b70a24a6…`) and the native source identity (`1bf369e6…`): the shared build copy, the campaign config and the build receipt. On a mismatch the Job does not time.
+4. **GPU4PySCF.** PyPI (`gpu4pyscf-cuda12x`) was checked on the submission day. If it lists a release newer than 1.9.3, that is recorded, and the measurement still uses 1.9.3, because the gates and caps were frozen on it. The day-of-submission check is recorded in the pre-launch record.
+5. **Acceptance C tests.** `tests/python/test_wb97x_df_cuda_forces.py` and `tests/python/test_libxc_range_cuda.py` at `589b5c13e` are byte-identical to `7f27810b9`. Their SHA-256 values begin `fc72408e` and `18dafc5d`.
+6. **Quiet period.** While the two Jobs run, no session of this project runs builds, GPU jobs or bulk shared-disk I/O on the platform. The pilot session tells the paper session and the HORM session when the Jobs actually start and when they end. Activity by the user's own Codex sessions and by njzjz-bot is not known and is described as unknown.
+7. **Extension and replay.** If the extension rule triggers, it is reported first and nothing is submitted. The post-hoc route replay is untimed, and its card-hours are reported.
