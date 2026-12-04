@@ -193,7 +193,13 @@ required seal deliberately invalidate older unsealed manifests without changing
 the CUDA ABI or generated scientific source.
 Use repeated `--profile` arguments to `tools/audit_stationary_aot_package.py`
 when auditing a deliberately restricted package; both domains remain mandatory
-for each declared profile, so missing files cannot silently reduce the audit.
+for each declared legacy profile, so missing files cannot silently reduce the
+audit. Native-only automatic Libxc profiles (`libxc_*`), which execute only
+through the shared native library and are excluded from the legacy Python
+stationary DSO bundle, are audited against `--native-library` (and the generated
+native registry / automatic XC CUDA shards when auditing a CMake build tree,
+plus `cuobjdump` target-architecture ELF symbols when verifying
+`--require-native-cubin`).
 
 The explicit hardware gate is `tests/python/test_stationary_aot_cuda.py`.
 Set `GENERATIVEQC_STATIONARY_AOT_CUDA_TEST=1` inside a finite Slurm allocation
