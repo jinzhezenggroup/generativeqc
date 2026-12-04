@@ -67,7 +67,15 @@ VIEWS = frozenset(("transpose", "reshape", "slice", "broadcast"))
 BIJECTIVE_VIEWS = frozenset(("transpose", "reshape"))
 ELEMENTWISE = (
     frozenset(
-        ("add", "multiply", "divide", "scaled_bilinear", "where", "stop_gradient")
+        (
+            "add",
+            "multiply",
+            "divide",
+            "scaled_bilinear",
+            "where",
+            "stop_gradient",
+            "cast",
+        )
     )
     | TRANSCENDENTALS
     | BINARY_TRANSCENDENTALS
@@ -763,6 +771,7 @@ def _streaming_reduction_virtuals(
                 "constant",
                 "runtime_indexed_scatter_add",
                 "runtime_indexed_max",
+                "runtime_cartesian_scatter_add",
             ):
                 continue
             if not any(index.domain in reduced_domains for index in child.spec.indices):
@@ -931,6 +940,7 @@ def plan_cuda(
     # back to virtual views + bounded packed panels if materializing them would
     # exceed max_bytes.
     direct_gemm_view_groups: list[tuple[int, frozenset[int]]] = []
+    virtualizable_view_ops = VIEWS | frozenset(("concat", "gather", "indexed_gather"))
     if schedule.views and schedule.direct_gemm:
         for i, (node, operands) in enumerate(nodes):
             if i in mixed_accumulation_steps or i in streaming_virtuals:
@@ -946,7 +956,8 @@ def plan_cuda(
                 group = frozenset(
                     child
                     for child in operands
-                    if nodes[child][0].op in VIEWS and child not in streaming_virtuals
+                    if nodes[child][0].op in virtualizable_view_ops
+                    and child not in streaming_virtuals
                 )
                 if group:
                     group_bytes = sum(
@@ -959,69 +970,129 @@ def plan_cuda(
         direct_gemm_view_groups.sort(key=lambda item: item[0], reverse=True)
 
     def _build_plan(direct_gemm_view_operands: frozenset[int]) -> TensorPlan:
-        def _single_complete_consumer(step_index: int) -> bool:
-            """Check whether an elementwise producer is visited exactly once.
-
-            Walks through single-user bijective views (reshape/transpose) that will
-            be virtualized so arithmetic never fuses past a slice (which can drop
-            overflow/zero-divisor checks) or a broadcast (which duplicates work).
-            """
-            cur = step_index
-            remaining_hops = 8
-            while remaining_hops > 0:
-                if len(users[cur]) != 1:
-                    return False
-                consumer = next(iter(users[cur]))
-                consumer_node, consumer_operands = nodes[consumer]
-                if consumer_node.op in ELEMENTWISE:
-                    return consumer_operands.count(cur) == 1
-                if consumer_node.op == "concat":
-                    return consumer_operands.count(cur) == 1
-                if consumer_node.op in BIJECTIVE_VIEWS:
-                    # If the bijective view stays materialized, fusing into its
-                    # kernel evaluates every producer element exactly once.
-                    will_be_virtual = (
-                        schedule.views
-                        and consumer not in pinned
-                        and consumer not in direct_gemm_view_operands
-                    )
-                    if not will_be_virtual:
-                        return True
-                    cur = consumer
-                    remaining_hops -= 1
-                    continue
+        def _can_virtualize_view(step_index: int) -> bool:
+            if (
+                not schedule.views
+                or step_index in pinned
+                or step_index in direct_gemm_view_operands
+            ):
                 return False
+            node = nodes[step_index][0]
+            if node.op in VIEWS:
+                return True
+            if node.op in ("gather", "indexed_gather"):
+                return len(users[step_index]) == 1
+            if node.op == "concat":
+                return len(users[step_index]) == 1 or len(node.inputs) <= 4
+            # Keep scatter_add materialized: inlining multiple sibling
+            # contiguous scatter_add guards (e.g. t == 0 and t == 1) into one
+            # consumer kernel triggers an NVCC 12.9.1 cicc GVN miscompilation
+            # that hoists (z >> k) << 3 -> z << (3 - k) across branches.
             return False
 
-        virtual, depths = [], []
+        cheap_recompute_ops = (
+            frozenset(("add", "multiply", "where", "stop_gradient", "cast"))
+            | COMPARISONS
+            | LOGICAL_OPS
+        )
+
+        def _complete_consumer_step(
+            step_index: int,
+            remaining_hops: int = 16,
+            *,
+            single_read: bool = False,
+        ) -> bool:
+            """Return True if every element of step_index is visited by its consumers.
+
+            Walks through virtualized bijective views (reshape/transpose),
+            single-occurrence concat spans, and injective scatter_add steps so
+            arithmetic never fuses past a slice (which can drop overflow or
+            zero-divisor checks) or a broadcast (which duplicates work).
+            """
+            if remaining_hops <= 0 or not users[step_index]:
+                return False
+            for consumer in users[step_index]:
+                consumer_node, consumer_operands = nodes[consumer]
+                if consumer_node.op in ELEMENTWISE:
+                    if single_read and consumer_operands.count(step_index) != 1:
+                        return False
+                    continue
+                if consumer_node.op == "reduce":
+                    continue
+                if consumer_node.op == "scatter_add":
+                    if not _can_virtualize_view(consumer):
+                        continue
+                    if not _complete_consumer_step(
+                        consumer, remaining_hops - 1, single_read=single_read
+                    ):
+                        return False
+                    continue
+                if consumer_node.op == "concat":
+                    if consumer_operands.count(step_index) != 1:
+                        return False
+                    if not _can_virtualize_view(consumer):
+                        continue
+                    if not _complete_consumer_step(
+                        consumer, remaining_hops - 1, single_read=single_read
+                    ):
+                        return False
+                    continue
+                if consumer_node.op in BIJECTIVE_VIEWS:
+                    if not _can_virtualize_view(consumer):
+                        continue
+                    if not _complete_consumer_step(
+                        consumer, remaining_hops - 1, single_read=single_read
+                    ):
+                        return False
+                    continue
+                return False
+            return True
+
+        def _single_complete_consumer(step_index: int) -> bool:
+            """Check whether an elementwise producer is visited exactly once."""
+            if len(users[step_index]) != 1:
+                return False
+            return _complete_consumer_step(step_index, 16, single_read=True)
+
+        virtual, depths, expr_costs = [], [], []
         for i, (node, operands) in enumerate(nodes):
-            # Only complete, single-read consumers can fuse arithmetic:
+            # Only complete, single-read consumers can fuse arbitrary arithmetic:
             # slicing away an overflow/zero divisor would change error semantics,
-            # and broadcasting would duplicate arithmetic work. Bijective views
-            # (reshape/transpose) and single-occurrence concat spans visit every
-            # element of the producer exactly once.
-            fuse = (
+            # and broadcasting would duplicate arithmetic work. Cheap shallow ops
+            # (comparisons, logicals, small add/mul/where/cast) with materialized
+            # operands may also inline into a small bounded set of complete
+            # consumers to avoid global-memory round-trips and tiny launches.
+            # Track dynamic inline expression tree size (expr_cost) so diamond DAGs
+            # never trigger exponential recomputation.
+            depth = 1 + max((depths[c] for c in operands), default=0)
+            expr_cost = 1 + sum(expr_costs[c] for c in operands if virtual[c])
+            fuse_single = (
                 schedule.fuse
                 and node.op in ELEMENTWISE
                 and _single_complete_consumer(i)
             )
-            depth = 1 + max((depths[c] for c in operands), default=0)
+            max_cheap_users = 8 if node.op in (COMPARISONS | LOGICAL_OPS) else 3
+            fuse_cheap_multi = (
+                schedule.fuse
+                and not fuse_single
+                and node.op in cheap_recompute_ops
+                and len(operands) <= 3
+                and expr_cost <= 4
+                and 1 < len(users[i]) <= max_cheap_users
+                and _complete_consumer_step(i, 16)
+            )
+            fuse = fuse_single or fuse_cheap_multi
             is_virtual = i not in pinned and (
                 i in streaming_virtuals
                 or (
-                    depth <= 8
-                    and (
-                        (
-                            schedule.views
-                            and node.op in VIEWS
-                            and i not in direct_gemm_view_operands
-                        )
-                        or fuse
-                    )
+                    depth <= 16
+                    and expr_cost <= 16
+                    and (_can_virtualize_view(i) or fuse)
                 )
             )
             virtual.append(is_virtual)
             depths.append(depth if is_virtual else 0)
+            expr_costs.append(expr_cost if is_virtual else 0)
         # A packed GEMM whose operand is streamed must repack that producer for
         # every panel. Keep the bounded streaming producer in the generated
         # reduction instead of multiplying its work by the panel count.

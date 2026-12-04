@@ -189,6 +189,22 @@ def _canonicalize_algebra(node: Node) -> Node:
 
 def _canonicalize_view(node: Node) -> Node:
     """Collapse representation-only chains without changing arithmetic order."""
+    if node.op == "concat":
+        axis = node.attrs["axis"]
+        if any(
+            child.op == "concat" and child.attrs["axis"] == axis
+            for child in node.inputs
+        ):
+            flattened: list[Node] = []
+            for child in node.inputs:
+                if child.op == "concat" and child.attrs["axis"] == axis:
+                    flattened.extend(child.inputs)
+                else:
+                    flattened.append(child)
+            from .ir import MAX_CONCAT_INPUTS
+
+            if len(flattened) <= MAX_CONCAT_INPUTS:
+                return Node("concat", tuple(flattened), node.spec, (("axis", axis),))
     if len(node.inputs) != 1:
         return node
     value = node.inputs[0]
@@ -227,19 +243,24 @@ def _canonicalize_view(node: Node) -> Node:
         full = tuple((0, index.extent) for index in value.spec.indices)
         if node.attrs["ranges"] == full:
             return value
-    if (
-        node.op == "gather"
-        and value.op == "gather"
-        and node.attrs["axis"] == value.attrs["axis"]
-    ):
-        inner = value.attrs["positions"]
-        positions = tuple(inner[index] for index in node.attrs["positions"])
-        return Node(
-            "gather",
-            (value.inputs[0],),
-            node.spec,
-            (("axis", node.attrs["axis"]), ("positions", positions)),
-        )
+    if node.op == "gather":
+        axis = node.attrs["axis"]
+        positions = node.attrs["positions"]
+        if value.op == "gather" and value.attrs["axis"] == axis:
+            inner = value.attrs["positions"]
+            positions = tuple(inner[index] for index in positions)
+            return _canonicalize_view(
+                Node(
+                    "gather",
+                    (value.inputs[0],),
+                    node.spec,
+                    (("axis", axis), ("positions", positions)),
+                )
+            )
+        if positions == tuple(range(value.spec.indices[axis].extent)):
+            if node.spec == value.spec:
+                return value
+            return Node("reshape", (value,), node.spec)
     if node.op == "broadcast":
         axes = node.attrs["axes"]
         if (

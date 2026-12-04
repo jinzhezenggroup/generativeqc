@@ -537,16 +537,21 @@ def _vjp_einsum(
 
 
 def _slice_vjp_node(node: Node, bar: Node, *, max_elements: int) -> Node:
-    """Adjoint of a unit-step contiguous slice, one axis at a time."""
+    """Adjoint of a unit-step contiguous slice, skipping unsliced identity axes."""
     del max_elements  # scatter_add is structural and allocates no incidence matrix.
     result = bar
+    target_indices = node.inputs[0].spec.indices
     for axis, (start, stop) in enumerate(node.attrs["ranges"]):
+        if start == 0 and stop == target_indices[axis].extent:
+            continue
         result = scatter_add(
             result,
             axis,
             tuple(range(start, stop)),
-            node.inputs[0].spec.indices[axis],
+            target_indices[axis],
         )
+    if result.spec.indices != target_indices:
+        result = reshape(result, target_indices)
     return result
 
 
