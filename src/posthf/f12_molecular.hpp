@@ -168,6 +168,7 @@ struct PreparedMolecularF12State {
   std::size_t scf_iterations{0};
   std::size_t aux_tile_count_jk{1};
   std::size_t aux_tile_count_corr{1};
+  bool used_inverse_cholesky_whitening{false};
 
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
@@ -314,6 +315,7 @@ struct PreparedMolecularUhfF12State {
   std::size_t n_aux_jk{0};
   std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
+  bool used_inverse_cholesky_whitening{false};
 
   std::vector<double> mo_coefficients_obs_alpha;  // [n_obs_ao, n_mo_obs]
   std::vector<double> mo_coefficients_obs_beta;   // [n_obs_ao, n_mo_obs]

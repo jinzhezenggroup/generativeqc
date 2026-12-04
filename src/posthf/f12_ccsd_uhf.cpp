@@ -28,20 +28,52 @@
 namespace generativeqc::f12 {
 namespace {
 
+struct CompensatedDouble {
+  double hi{0.0};
+  double lo{0.0};
+};
+
+inline void dd_add(CompensatedDouble& acc, double b) noexcept {
+  const double s = acc.hi + b;
+  const double v = s - acc.hi;
+  const double e = (acc.hi - (s - v)) + (b - v);
+  const double t = acc.lo + e;
+  const double hi = s + t;
+  acc.lo = (s - hi) + t;
+  acc.hi = hi;
+}
+
+inline void dd_fma(CompensatedDouble& acc, double a, double b) noexcept {
+  const double p = a * b;
+  const double err = std::fma(a, b, -p);
+  dd_add(acc, p);
+  dd_add(acc, err);
+}
+
 thread_local const tensor::CpuLinalgPlan* g_uccsd_linalg_plan = nullptr;
+thread_local bool g_uccsd_use_compensated_pair_gemm = false;
 
 class ScopedUccsdLinalgPlan {
  public:
-  explicit ScopedUccsdLinalgPlan(const tensor::CpuLinalgPlan& plan) noexcept
-      : previous_(g_uccsd_linalg_plan) {
+  explicit ScopedUccsdLinalgPlan(const tensor::CpuLinalgPlan& plan,
+                                 bool use_compensated_pair_gemm = false) noexcept
+      : previous_(g_uccsd_linalg_plan), previous_compensated_(g_uccsd_use_compensated_pair_gemm) {
     g_uccsd_linalg_plan = &plan;
+    g_uccsd_use_compensated_pair_gemm = use_compensated_pair_gemm;
   }
-  ~ScopedUccsdLinalgPlan() noexcept { g_uccsd_linalg_plan = previous_; }
+  ~ScopedUccsdLinalgPlan() noexcept {
+    g_uccsd_linalg_plan = previous_;
+    g_uccsd_use_compensated_pair_gemm = previous_compensated_;
+  }
+  void set_compensated_pair_gemm(bool enable) noexcept {
+    g_uccsd_use_compensated_pair_gemm = enable;
+  }
   ScopedUccsdLinalgPlan(const ScopedUccsdLinalgPlan&) = delete;
   ScopedUccsdLinalgPlan& operator=(const ScopedUccsdLinalgPlan&) = delete;
 
  private:
   const tensor::CpuLinalgPlan* previous_;
+  bool previous_compensated_;
 };
 
 void dispatch_uccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
@@ -65,6 +97,54 @@ void dispatch_uccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t 
         acc += av * bv;
       }
       c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * acc;
+    }
+  }
+}
+
+void dispatch_uccsd_pair_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
+                              std::size_t k, double alpha, const double* a, std::size_t lda,
+                              const double* b, std::size_t ldb, double beta, double* c,
+                              std::size_t ldc) {
+  if (!g_uccsd_use_compensated_pair_gemm) {
+    dispatch_uccsd_gemm(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    return;
+  }
+  std::vector<double> a_buf;
+  const double* a_rows = a;
+  std::size_t a_stride = lda;
+  if (trans_a) {
+    a_buf.resize(m * k);
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t p = 0; p < k; ++p) {
+        a_buf[i * k + p] = a[p * lda + i];
+      }
+    }
+    a_rows = a_buf.data();
+    a_stride = k;
+  }
+  std::vector<double> b_buf;
+  const double* b_rows = b;
+  std::size_t b_stride = ldb;
+  if (!trans_b) {
+    b_buf.resize(n * k);
+    for (std::size_t j = 0; j < n; ++j) {
+      for (std::size_t p = 0; p < k; ++p) {
+        b_buf[j * k + p] = b[p * ldb + j];
+      }
+    }
+    b_rows = b_buf.data();
+    b_stride = k;
+  }
+  for (std::size_t i = 0; i < m; ++i) {
+    const double* ar = a_rows + i * a_stride;
+    for (std::size_t j = 0; j < n; ++j) {
+      const double* br = b_rows + j * b_stride;
+      CompensatedDouble acc{};
+      for (std::size_t p = 0; p < k; ++p) {
+        dd_fma(acc, ar[p], br[p]);
+      }
+      const double sum = acc.hi + acc.lo;
+      c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * sum;
     }
   }
 }
@@ -3588,6 +3668,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   const auto session = MolecularUhfF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
                                                             compute_forces, mp2_opts);
   const auto& state = session.state();
+  scoped_plan.set_compensated_pair_gemm(state.used_inverse_cholesky_whitening);
   const std::size_t oa = state.n_occ_alpha;
   const std::size_t ob = state.n_occ_beta;
   const std::size_t va = state.n_vir_alpha;
@@ -3946,8 +4027,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           sin.raw_f12_squared_j = rfs_occ[j].data();
           sin.select_i = sel_i.data();
           sin.select_j = sel_j.data();
-          const auto sout = same_aot::run_mp2_f12_same_spin_cpu(
-              o, v, n_cabs, n_aux, sin, ss_arena.data(), ss_arena.size(), &dispatch_uccsd_gemm);
+          const auto sout =
+              same_aot::run_mp2_f12_same_spin_cpu(o, v, n_cabs, n_aux, sin, ss_arena.data(),
+                                                  ss_arena.size(), &dispatch_uccsd_pair_gemm);
           total_work += same_aot::mp2_f12_same_spin_contraction_work(o, v, n_cabs, n_aux);
           const double ef = sout.pair_energy[0];
           mp2_f12_energy += ef;
@@ -3979,7 +4061,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               vin.select_i = sin.select_i;
               vin.select_j = sin.select_j;
               const auto vout = same_aot::run_mp2_f12_same_spin_vjp_cpu(
-                  o, v, n_cabs, n_aux, vin, ss_arena.data(), ss_arena.size(), &dispatch_uccsd_gemm);
+                  o, v, n_cabs, n_aux, vin, ss_arena.data(), ss_arena.size(),
+                  &dispatch_uccsd_pair_gemm);
               total_work += same_aot::mp2_f12_same_spin_vjp_contraction_work(o, v, n_cabs, n_aux);
               add_vec(is_alpha ? dst.bar_fock_alpha : dst.bar_fock_beta, vout.bar_fock);
               add_vec(is_alpha ? dst.bar_exchange_alpha : dst.bar_exchange_beta, vout.bar_exchange);
@@ -4116,7 +4199,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           oin.select_j = sel_j.data();
           const auto oout =
               opp_aot::run_mp2_f12_opp_spin_cpu(oa, ob, n_mo, n_ri, n_aux, oin, opp_arena.data(),
-                                                opp_arena.size(), &dispatch_uccsd_gemm);
+                                                opp_arena.size(), &dispatch_uccsd_pair_gemm);
           total_work += opp_aot::mp2_f12_opp_spin_contraction_work(oa, ob, n_mo, n_ri, n_aux);
           const double ef = oout.pair_energy[0];
           mp2_f12_energy += ef;
@@ -4152,7 +4235,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               vin.select_j = oin.select_j;
               const auto vout = opp_aot::run_mp2_f12_opp_spin_vjp_cpu(
                   oa, ob, n_mo, n_ri, n_aux, vin, opp_arena.data(), opp_arena.size(),
-                  &dispatch_uccsd_gemm);
+                  &dispatch_uccsd_pair_gemm);
               total_work +=
                   opp_aot::mp2_f12_opp_spin_vjp_contraction_work(oa, ob, n_mo, n_ri, n_aux);
               add_vec(dst.bar_cross_overlap, vout.bar_cross_overlap);
@@ -4638,7 +4721,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               vin.select_i = sel_i.data();
               vin.select_j = sel_j.data();
               const auto vout = same_aot::run_mp2_f12_same_spin_vjp_cpu(
-                  o, v, n_cabs, n_aux, vin, ss_arena.data(), ss_arena.size(), &dispatch_uccsd_gemm);
+                  o, v, n_cabs, n_aux, vin, ss_arena.data(), ss_arena.size(),
+                  &dispatch_uccsd_pair_gemm);
               add_vec(is_alpha ? triples_cot->bar_fock_alpha : triples_cot->bar_fock_beta,
                       vout.bar_fock);
               add_vec(is_alpha ? triples_cot->bar_exchange_alpha : triples_cot->bar_exchange_beta,
@@ -4727,7 +4811,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               vin.select_j = sel_j.data();
               const auto vout = opp_aot::run_mp2_f12_opp_spin_vjp_cpu(
                   oa, ob, n_mo, n_ri, n_aux, vin, opp_arena.data(), opp_arena.size(),
-                  &dispatch_uccsd_gemm);
+                  &dispatch_uccsd_pair_gemm);
               add_vec(triples_cot->bar_cross_overlap, vout.bar_cross_overlap);
               add_vec(triples_cot->bar_fock_alpha, vout.bar_fock_alpha);
               add_vec(triples_cot->bar_fock_beta, vout.bar_fock_beta);

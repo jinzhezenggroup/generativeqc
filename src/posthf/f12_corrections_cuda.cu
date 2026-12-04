@@ -199,117 +199,53 @@ bool solve_diis_system_host(std::vector<double> a, std::vector<double>& b, std::
   return true;
 }
 
-struct MetricSpectralGpu {
-  std::size_t naux{0};
-  std::vector<double> values;
-  std::vector<double> vectors;
-  std::vector<double> inv_sqrt;
-  std::vector<bool> kept;
-};
-
-MetricSpectralGpu build_metric_spectral_gpu(const std::vector<double>& metric, std::size_t naux,
-                                            double rel_threshold,
-                                            const tensor::CpuLinalgPlan& plan) {
-  std::vector<double> sym(naux * naux, 0.0);
-  for (std::size_t i = 0; i < naux; ++i) {
-    for (std::size_t j = 0; j < naux; ++j) {
-      sym[i * naux + j] = 0.5 * (metric[i * naux + j] + metric[j * naux + i]);
-    }
+integrals::DensityFittingMetricFactor build_metric_spectral_gpu(const std::vector<double>& metric,
+                                                                std::size_t naux,
+                                                                double rel_threshold,
+                                                                bool retain_eigenpairs,
+                                                                const tensor::CpuLinalgPlan& plan) {
+  if (naux == 0) {
+    throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
   }
-  auto eig = tensor::cpu_symmetric_eigen(std::move(sym), naux, plan);
-  double max_ev = 0.0;
-  for (double v : eig.values) max_ev = std::max(max_ev, v);
-  if (!std::isfinite(max_ev) || max_ev <= 0.0) {
-    throw std::runtime_error("DF Coulomb metric has no positive eigenvalues");
+  // Share the exact #3529 RI whitener contract with CPU f12_corrections.cpp:
+  // in the full-rank RI regime (<= 1e-10), try symmetric J^{-1/2} first, verify
+  // ||W J W^T - I||_max <= 2e-7, retry ill-conditioned full-rank SPD metrics via
+  // inverse Cholesky W = L^{-1} at cutoff = 1e-12, and fail closed on truly
+  // rank-deficient metrics; above 1e-10, preserve explicit spectral truncation.
+  if (rel_threshold <= 1.0e-10) {
+    return integrals::factor_density_fitting_metric_ri_whitener(
+        metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
+        /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
   }
-  const double cutoff = std::max(1.0e-15, rel_threshold * max_ev);
-  MetricSpectralGpu info;
-  info.naux = naux;
-  info.values = std::move(eig.values);
-  info.vectors = std::move(eig.vectors);
-  info.kept.assign(naux, false);
-  info.inv_sqrt.assign(naux * naux, 0.0);
-  std::size_t kept_count = 0;
-  for (std::size_t k = 0; k < naux; ++k) {
-    if (info.values[k] <= cutoff) continue;
-    info.kept[k] = true;
-    ++kept_count;
-    const double w = 1.0 / std::sqrt(info.values[k]);
-    for (std::size_t i = 0; i < naux; ++i) {
-      const double uik = info.vectors[i * naux + k] * w;
-      for (std::size_t j = 0; j < naux; ++j) {
-        info.inv_sqrt[i * naux + j] += uik * info.vectors[j * naux + k];
-      }
-    }
-  }
-  if (kept_count == 0) {
-    throw std::runtime_error(
-        "DF Coulomb metric retained zero auxiliary modes above metric_relative_threshold");
-  }
-  return info;
+  return integrals::factor_density_fitting_metric(metric, naux, rel_threshold);
 }
 
 void accumulate_df_b_derivative_gpu(const core::System& obs_system,
                                     const core::System& df_aux_system,
                                     const std::vector<double>& y_b,
                                     const std::vector<double>& raw_a,
-                                    const MetricSpectralGpu& j_spec, std::size_t nbf,
+                                    const std::vector<double>& metric,
+                                    const integrals::DensityFittingMetricFactor& j_spec,
+                                    double metric_relative_threshold, std::size_t nbf,
                                     std::vector<double>& grad, const tensor::CpuLinalgPlan& plan) {
-  const std::size_t naux = j_spec.naux;
+  const std::size_t naux = j_spec.dimension;
   const std::size_t nbf_sq = nbf * nbf;
 
+  // bar_A[Q, mu, nu] = (W^T Y_B)[Q, mu, nu] (W = L^{-1} is lower-triangular on Cholesky retry).
   std::vector<double> bar_a(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, nbf_sq, naux, j_spec.inv_sqrt.data(), y_b.data(), bar_a.data(),
-                   1.0, 0.0, plan);
+  tensor::cpu_gemm(j_spec.used_inverse_cholesky ? 'T' : 'N', 'N', naux, nbf_sq, naux,
+                   j_spec.inverse_square_root.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
 
   std::vector<double> bar_w(naux * naux, 0.0);
   tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
                    plan);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = p + 1; q < naux; ++q) {
-      const double sym = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
-      bar_w[p * naux + q] = sym;
-      bar_w[q * naux + p] = sym;
-    }
-  }
-  std::vector<double> tmp(naux * naux, 0.0), w_eig(naux * naux, 0.0);
-  tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.vectors.data(), bar_w.data(), tmp.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.vectors.data(), w_eig.data(), 1.0,
-                   0.0, plan);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      double coeff = 0.0;
-      if (j_spec.kept[p] && j_spec.kept[q]) {
-        const double lp = j_spec.values[p];
-        const double lq = j_spec.values[q];
-        const double fp = 1.0 / std::sqrt(lp);
-        const double fq = 1.0 / std::sqrt(lq);
-        const double diff = lp - lq;
-        coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
-                    ? ((fp - fq) / diff)
-                    : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
-      } else if (j_spec.kept[p] != j_spec.kept[q]) {
-        const double lp = j_spec.values[p];
-        const double lq = j_spec.values[q];
-        const double diff = lp - lq;
-        const double scale = std::max({std::abs(lp), std::abs(lq), 1.0e-15});
-        if (std::abs(diff) <= 1.0e-12 * scale) {
-          throw std::runtime_error(
-              "DF Coulomb metric derivative is ill-conditioned across metric_relative_threshold");
-        }
-        const double fp = j_spec.kept[p] ? (1.0 / std::sqrt(lp)) : 0.0;
-        const double fq = j_spec.kept[q] ? (1.0 / std::sqrt(lq)) : 0.0;
-        coeff = (fp - fq) / diff;
-      }
-      w_eig[p * naux + q] *= coeff;
-    }
-  }
-  std::vector<double> bar_j(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, j_spec.vectors.data(), w_eig.data(), tmp.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), j_spec.vectors.data(), bar_j.data(), 1.0,
-                   0.0, plan);
+  const auto bar_j =
+      (j_spec.effective_rank == naux && j_spec.response_valid &&
+       (j_spec.used_inverse_cholesky || !j_spec.eigenvalues.empty()))
+          ? integrals::density_fitting_ri_whitener_response(j_spec, bar_w, plan)
+          : integrals::density_fitting_metric_response(
+                metric, j_spec.inverse_square_root, bar_w, naux, metric_relative_threshold,
+                tensor::SymmetricMatrixFunction::inverse_sqrt);
 
   std::vector<double> bar_a_ao_aux(nbf_sq * naux, 0.0);
   for (std::size_t q = 0; q < naux; ++q) {
@@ -462,6 +398,7 @@ struct GpuDfRhfState {
   std::size_t n_occ{0};
   std::size_t naux{0};
   std::size_t scf_iterations{0};
+  double metric_relative_threshold{1.0e-10};
   std::vector<double> c_mo;
   std::vector<double> eps;
   std::vector<double> d_hf;
@@ -474,8 +411,8 @@ struct GpuDfRhfState {
 GpuDfRhfState solve_closed_shell_df_rhf_cuda(
     const tensor::CudaDenseOperations& handle, cudaStream_t stream, const core::System& obs_system,
     const core::System& df_aux_system, const integrals::DensityFittingIntegralData& df,
-    const MetricSpectralGpu& j_spec, const CorrDeviceBuffer<double>& d_b_ao, std::size_t nbf,
-    double nuclear_repulsion, const std::vector<double>& nuclear_repulsion_deriv,
+    const integrals::DensityFittingMetricFactor& j_spec, const CorrDeviceBuffer<double>& d_b_ao,
+    std::size_t nbf, double nuclear_repulsion, const std::vector<double>& nuclear_repulsion_deriv,
     const std::vector<double>& overlap, const std::vector<double>& overlap_deriv,
     const std::vector<double>& hcore, const std::vector<double>& hcore_deriv,
     const F12CorrectionOptions& options) {
@@ -729,6 +666,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
   out.n_occ = n_occ;
   out.naux = naux;
   out.scf_iterations = scf_iters;
+  out.metric_relative_threshold = options.metric_relative_threshold;
   out.c_mo = std::move(c_mo);
   out.eps = std::move(eps);
   out.d_hf = std::move(d_hf);
@@ -771,8 +709,8 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
       double* yp = y_hf.data() + p * nbf_sq;
       for (std::size_t k = 0; k < nbf_sq; ++k) yp[k] = coeff * out.d_hf[k] - 2.0 * yp[k];
     }
-    accumulate_df_b_derivative_gpu(obs_system, df_aux_system, y_hf, df.three_center, j_spec, nbf,
-                                   grad, plan);
+    accumulate_df_b_derivative_gpu(obs_system, df_aux_system, y_hf, df.three_center, df.metric,
+                                   j_spec, options.metric_relative_threshold, nbf, grad, plan);
     out.hf_forces.resize(ncoord);
     for (std::size_t c = 0; c < ncoord; ++c) out.hf_forces[c] = -grad[c];
   }
@@ -789,10 +727,10 @@ struct GpuDfMp2CorrResult {
 GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
     const tensor::CudaDenseOperations& handle, cudaStream_t stream, const core::System& obs_system,
     const core::System& df_aux_system, const GpuDfRhfState& ref,
-    const integrals::DensityFittingIntegralData& df, const MetricSpectralGpu& j_spec,
-    const CorrDeviceBuffer<double>& d_b_ao, const std::vector<double>& overlap_deriv,
-    const std::vector<double>& hcore_deriv, std::size_t n_frozen, bool compute_forces,
-    const tensor::CpuLinalgPlan& plan) {
+    const integrals::DensityFittingIntegralData& df,
+    const integrals::DensityFittingMetricFactor& j_spec, const CorrDeviceBuffer<double>& d_b_ao,
+    const std::vector<double>& overlap_deriv, const std::vector<double>& hcore_deriv,
+    std::size_t n_frozen, bool compute_forces, const tensor::CpuLinalgPlan& plan) {
   if (n_frozen >= ref.n_occ) {
     throw std::invalid_argument("n_frozen must be strictly less than n_occ");
   }
@@ -1107,8 +1045,8 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
       }
     }
   }
-  accumulate_df_b_derivative_gpu(obs_system, df_aux_system, y_mp2, df.three_center, j_spec, nbf,
-                                 grad, plan);
+  accumulate_df_b_derivative_gpu(obs_system, df_aux_system, y_mp2, df.three_center, df.metric,
+                                 j_spec, ref.metric_relative_threshold, nbf, grad, plan);
 
   res.corr_forces.resize(ncoord);
   for (std::size_t c = 0; c < ncoord; ++c) res.corr_forces[c] = -grad[c];
@@ -1145,11 +1083,12 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
           integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
       const std::size_t nbf = one_e.nbf;
       const std::size_t naux = df.naux;
-      const auto j_spec = build_metric_spectral_gpu(
-          df.metric, naux, options.metric_relative_threshold, options.linalg_plan);
+      const auto j_spec =
+          build_metric_spectral_gpu(df.metric, naux, options.metric_relative_threshold,
+                                    options.compute_forces, options.linalg_plan);
 
-      // Build whitened B_ao = J^{-1/2} A^T on GPU in one CudaDenseOperations product.
-      const auto d_jinv = upload_host_vec(j_spec.inv_sqrt, stream);
+      // Build whitened B_ao = W A^T on GPU in one CudaDenseOperations product.
+      const auto d_jinv = upload_host_vec(j_spec.inverse_square_root, stream);
       const auto d_raw_a = upload_host_vec(df.three_center, stream);
       CorrDeviceBuffer<double> d_b_ao(naux * nbf * nbf);
       gpu_rm_gemm(ops, false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,
@@ -1251,10 +1190,11 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
           integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
       const std::size_t nbf = x2c.nbf;
       const std::size_t naux = df.naux;
-      const auto j_spec = build_metric_spectral_gpu(
-          df.metric, naux, options.metric_relative_threshold, options.linalg_plan);
+      const auto j_spec =
+          build_metric_spectral_gpu(df.metric, naux, options.metric_relative_threshold,
+                                    options.compute_forces, options.linalg_plan);
 
-      const auto d_jinv = upload_host_vec(j_spec.inv_sqrt, stream);
+      const auto d_jinv = upload_host_vec(j_spec.inverse_square_root, stream);
       const auto d_raw_a = upload_host_vec(df.three_center, stream);
       CorrDeviceBuffer<double> d_b_ao(naux * nbf * nbf);
       gpu_rm_gemm(ops, false, true, naux, nbf * nbf, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,

@@ -191,12 +191,14 @@ unsigned ecp_radial_tile(std::size_t aos, std::size_t nodes, unsigned radial, un
 void run(const core::System& system, unsigned radial, unsigned polar, bool derivatives,
          cudaStream_t stream, EcpData* export_result, double* hcore, const double* density,
          double* forces, bool convergence = false, double derivative_scale = 1.0,
-         const double* beta_density = nullptr, std::span<double> gradient = {}) {
+         const double* beta_density = nullptr, std::span<double> gradient = {},
+         bool allow_cartesian_g_for_spherical_parent = false) {
   const auto n = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, n, derivatives);
-  const unsigned max_orbital_angular = is_qualified_small_core_mdf_ecp_system(system)
-                                           ? std::min(4U, generated::ecp_max_orbital_angular)
-                                           : std::min(3U, generated::ecp_max_orbital_angular);
+  const unsigned max_orbital_angular =
+      (is_qualified_small_core_mdf_ecp_system(system) || allow_cartesian_g_for_spherical_parent)
+          ? std::min(4U, generated::ecp_max_orbital_angular)
+          : std::min(3U, generated::ecp_max_orbital_angular);
   std::vector<AO> aos;
   std::vector<Primitive> primitives;
   for (const auto& shell : system.shells) {
@@ -409,7 +411,8 @@ generativeqc_status ecp_gradient_cuda(int device, const core::System& system, vo
 
 generativeqc_status ecp_integrals_cuda(int device, const core::System& system, unsigned radial,
                                        unsigned polar, bool derivatives, EcpData& output,
-                                       std::string& detail, bool convergence) {
+                                       std::string& detail, bool convergence,
+                                       bool allow_cartesian_g_for_spherical_parent) {
   try {
     if (!convergence) {
       const auto status = validate_ecp_cuda_grid(radial, polar, detail);
@@ -418,7 +421,7 @@ generativeqc_status ecp_integrals_cuda(int device, const core::System& system, u
     DeviceGuard device_guard;
     check(cudaSetDevice(device));
     run(system, radial, polar, derivatives, nullptr, &output, nullptr, nullptr, nullptr,
-        convergence);
+        convergence, 1.0, nullptr, {}, allow_cartesian_g_for_spherical_parent);
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return map_ecp_exception(detail);
@@ -439,5 +442,8 @@ generativeqc_status add_ecp_cuda(int device, const core::System& system, void* s
   } catch (...) {
     return map_ecp_exception(detail);
   }
+}
+bool is_qualified_spherical_g_ecp_cuda_system(const core::System& system) {
+  return is_qualified_small_core_mdf_ecp_system(system);
 }
 }  // namespace generativeqc::integrals

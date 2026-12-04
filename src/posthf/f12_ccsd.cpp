@@ -36,20 +36,49 @@ namespace detail {
 
 namespace {
 
+struct CompensatedDouble {
+  double hi{0.0};
+  double lo{0.0};
+};
+
+inline void dd_add(CompensatedDouble& acc, double b) noexcept {
+  const double s = acc.hi + b;
+  const double v = s - acc.hi;
+  const double e = (acc.hi - (s - v)) + (b - v);
+  const double t = acc.lo + e;
+  const double hi = s + t;
+  acc.lo = (s - hi) + t;
+  acc.hi = hi;
+}
+
+inline void dd_fma(CompensatedDouble& acc, double a, double b) noexcept {
+  const double p = a * b;
+  const double err = std::fma(a, b, -p);
+  dd_add(acc, p);
+  dd_add(acc, err);
+}
+
 thread_local const tensor::CpuLinalgPlan* g_ccsd_linalg_plan = nullptr;
+thread_local bool g_ccsd_use_compensated_pair_gemm = false;
 
 class ScopedCcsdLinalgPlan {
  public:
-  explicit ScopedCcsdLinalgPlan(const tensor::CpuLinalgPlan& plan) noexcept
-      : previous_(g_ccsd_linalg_plan) {
+  explicit ScopedCcsdLinalgPlan(const tensor::CpuLinalgPlan& plan,
+                                bool use_compensated_pair_gemm = false) noexcept
+      : previous_(g_ccsd_linalg_plan), previous_compensated_(g_ccsd_use_compensated_pair_gemm) {
     g_ccsd_linalg_plan = &plan;
+    g_ccsd_use_compensated_pair_gemm = use_compensated_pair_gemm;
   }
-  ~ScopedCcsdLinalgPlan() noexcept { g_ccsd_linalg_plan = previous_; }
+  ~ScopedCcsdLinalgPlan() noexcept {
+    g_ccsd_linalg_plan = previous_;
+    g_ccsd_use_compensated_pair_gemm = previous_compensated_;
+  }
   ScopedCcsdLinalgPlan(const ScopedCcsdLinalgPlan&) = delete;
   ScopedCcsdLinalgPlan& operator=(const ScopedCcsdLinalgPlan&) = delete;
 
  private:
   const tensor::CpuLinalgPlan* previous_;
+  bool previous_compensated_;
 };
 
 void dispatch_ccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
@@ -73,6 +102,57 @@ void dispatch_ccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n
         acc += av * bv;
       }
       c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * acc;
+    }
+  }
+}
+
+// Compensated GEMM for robust-DF F12 pair / extended-Fock contractions under
+// ill-conditioned inverse-Cholesky RI metrics (cond(J) ~ 1e10), leaving O(N^6)
+// CCSD contractions on the standard fast BLAS path.
+void dispatch_ccsd_pair_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
+                             std::size_t k, double alpha, const double* a, std::size_t lda,
+                             const double* b, std::size_t ldb, double beta, double* c,
+                             std::size_t ldc) {
+  if (!g_ccsd_use_compensated_pair_gemm) {
+    dispatch_ccsd_gemm(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    return;
+  }
+  std::vector<double> a_buf;
+  const double* a_rows = a;
+  std::size_t a_stride = lda;
+  if (trans_a) {
+    a_buf.resize(m * k);
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t p = 0; p < k; ++p) {
+        a_buf[i * k + p] = a[p * lda + i];
+      }
+    }
+    a_rows = a_buf.data();
+    a_stride = k;
+  }
+  std::vector<double> b_buf;
+  const double* b_rows = b;
+  std::size_t b_stride = ldb;
+  if (!trans_b) {
+    b_buf.resize(n * k);
+    for (std::size_t j = 0; j < n; ++j) {
+      for (std::size_t p = 0; p < k; ++p) {
+        b_buf[j * k + p] = b[p * ldb + j];
+      }
+    }
+    b_rows = b_buf.data();
+    b_stride = k;
+  }
+  for (std::size_t i = 0; i < m; ++i) {
+    const double* ar = a_rows + i * a_stride;
+    for (std::size_t j = 0; j < n; ++j) {
+      const double* br = b_rows + j * b_stride;
+      CompensatedDouble acc{};
+      for (std::size_t p = 0; p < k; ++p) {
+        dd_fma(acc, ar[p], br[p]);
+      }
+      const double sum = acc.hi + acc.lo;
+      c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * sum;
     }
   }
 }
@@ -901,7 +981,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const std::size_t n_aux_jk = state.n_aux_jk;
   const auto& plan = options.mp2_f12.linalg_plan;
 
-  ScopedCcsdLinalgPlan scoped_plan(plan);
+  ScopedCcsdLinalgPlan scoped_plan(plan, state.used_inverse_cholesky_whitening);
   std::size_t total_work = 0;
 
   // 2. Extended DF Fock and CABS singles on the shared RI frame.
@@ -912,8 +992,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   fock_in.fit = state.fit_occ.data();
   fock_in.hcore = state.hcore_ri.data();
   fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
-  const auto fock_out = cabs_aot::run_extended_df_fock_cpu(
-      n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(), fock_arena.size(), &dispatch_ccsd_gemm);
+  const auto fock_out =
+      cabs_aot::run_extended_df_fock_cpu(n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(),
+                                         fock_arena.size(), &dispatch_ccsd_pair_gemm);
   std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
   validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
@@ -1035,7 +1116,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         vin.raw_coulomb_right = raw_right.data();
         const auto vout =
             vtile_aot::run_cc_f12_v_tile_cpu(n_mo, n_aux, left, right, vin, vtile_arena.data(),
-                                             vtile_arena.size(), &dispatch_ccsd_gemm);
+                                             vtile_arena.size(), &dispatch_ccsd_pair_gemm);
         total_work += vtile_aot::cc_f12_v_tile_contraction_work(n_mo, n_aux, left, right);
         for (std::size_t al = 0; al < left; ++al) {
           for (std::size_t bl = 0; bl < right; ++bl) {
@@ -1087,7 +1168,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
     const auto dout =
         pair_aot::run_mp2_f12_diag_cpu(n_occ, n_vir, n_cabs, n_aux, din, pair_arena.data(),
-                                       pair_arena.size(), &dispatch_ccsd_gemm);
+                                       pair_arena.size(), &dispatch_ccsd_pair_gemm);
     const double e_f12_ii = dout.pair_energy[0];
     mp2_f12_energy += e_f12_ii;
     e_f12_occ[i] += e_f12_ii;
@@ -1157,7 +1238,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         dv.select_i = din.select_i;
         const auto dvo =
             pair_aot::run_mp2_f12_diag_vjp_cpu(n_occ, n_vir, n_cabs, n_aux, dv, pair_arena.data(),
-                                               pair_arena.size(), &dispatch_ccsd_gemm);
+                                               pair_arena.size(), &dispatch_ccsd_pair_gemm);
         total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
         add_vec(mp2_f12_cot->bar_fock, dvo.bar_fock);
         add_vec(mp2_f12_cot->bar_exchange, dvo.bar_exchange);
@@ -1206,7 +1287,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
       const auto oout =
           pair_aot::run_mp2_f12_offdiag_cpu(n_occ, n_vir, n_cabs, n_aux, oin, pair_arena.data(),
-                                            pair_arena.size(), &dispatch_ccsd_gemm);
+                                            pair_arena.size(), &dispatch_ccsd_pair_gemm);
       const double e_f12_ij = oout.pair_energy[0];
       mp2_f12_energy += e_f12_ij;
       e_f12_occ[i] += 0.5 * e_f12_ij;
@@ -1290,7 +1371,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           ov_in.select_j = oin.select_j;
           const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
               n_occ, n_vir, n_cabs, n_aux, ov_in, pair_arena.data(), pair_arena.size(),
-              &dispatch_ccsd_gemm);
+              &dispatch_ccsd_pair_gemm);
           total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
           add_vec(mp2_f12_cot->bar_fock, ovo.bar_fock);
           add_vec(mp2_f12_cot->bar_exchange, ovo.bar_exchange);
@@ -2003,7 +2084,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             din.select_i = select_i.data();
             const auto dout =
                 pair_aot::run_mp2_f12_diag_cpu(n_occ, n_vir, n_cabs, n_aux, din, pair_arena.data(),
-                                               pair_arena.size(), &dispatch_ccsd_gemm);
+                                               pair_arena.size(), &dispatch_ccsd_pair_gemm);
             std::vector<double> bar_g(vv, 0.0);
             for (std::size_t a = 0; a < n_vir; ++a) {
               for (std::size_t b = 0; b < n_vir; ++b) {
@@ -2036,7 +2117,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             dv.select_i = din.select_i;
             const auto dvo = pair_aot::run_mp2_f12_diag_vjp_cpu(
                 n_occ, n_vir, n_cabs, n_aux, dv, pair_arena.data(), pair_arena.size(),
-                &dispatch_ccsd_gemm);
+                &dispatch_ccsd_pair_gemm);
             add_vec(triples_cot->bar_fock, dvo.bar_fock);
             add_vec(triples_cot->bar_exchange, dvo.bar_exchange);
             add_occ_slice(triples_cot->bar_fit_corr, i, dvo.bar_fit_i);
@@ -2079,7 +2160,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               oin.select_j = select_j.data();
               const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(
                   n_occ, n_vir, n_cabs, n_aux, oin, pair_arena.data(), pair_arena.size(),
-                  &dispatch_ccsd_gemm);
+                  &dispatch_ccsd_pair_gemm);
               std::fill(bar_g.begin(), bar_g.end(), 0.0);
               for (std::size_t a = 0; a < n_vir; ++a) {
                 for (std::size_t b = 0; b < n_vir; ++b) {
@@ -2119,7 +2200,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               ov_in.select_j = oin.select_j;
               const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
                   n_occ, n_vir, n_cabs, n_aux, ov_in, pair_arena.data(), pair_arena.size(),
-                  &dispatch_ccsd_gemm);
+                  &dispatch_ccsd_pair_gemm);
               add_vec(triples_cot->bar_fock, ovo.bar_fock);
               add_vec(triples_cot->bar_exchange, ovo.bar_exchange);
               add_occ_slice(triples_cot->bar_fit_corr, i, ovo.bar_fit_i);

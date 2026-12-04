@@ -73,6 +73,20 @@ std::vector<double> density_fitting_full_rank_inverse_response(
     const DensityFittingMetricFactor& factor, const std::vector<double>& bar_j_inv,
     const tensor::CpuLinalgPlan& plan = {});
 
+/** Exact full-rank metric derivative pullback through the RI whitener W (#3529):
+ * given cotangent `bar_w` w.r.t. W (row-major [dimension, dimension]), returns
+ * symmetric `bar_j` w.r.t. the Coulomb metric J = (W^T W)^{-1}.
+ * - When `factor.used_inverse_cholesky` is true (W = L^{-1}, L L^T = J), evaluates
+ *   the exact inverse-Cholesky pullback `bar_J = W^T K W` with
+ *   `K_{ij} = K_{ji} = -0.5 * (bar_W W^T)_{ij}` for `i >= j`.
+ * - When `factor.used_inverse_cholesky` is false (symmetric W = J^{-1/2}), requires
+ *   retained eigenpairs (`retain_eigenpairs = true`) and evaluates the exact full-rank
+ *   Daleckii-Krein pullback in that eigenbasis.
+ */
+std::vector<double> density_fitting_ri_whitener_response(const DensityFittingMetricFactor& factor,
+                                                         const std::vector<double>& bar_w,
+                                                         const tensor::CpuLinalgPlan& plan = {});
+
 /** Validate a supplied spectral value and apply its fixed-branch response.
  * Retained/discarded cross terms and unresolved rank crossings follow the
  * shared symmetric-matrix VJP contract. The eigensolver stays deterministic. */
