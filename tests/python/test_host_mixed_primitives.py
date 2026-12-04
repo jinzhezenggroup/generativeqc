@@ -45,8 +45,8 @@ def native(tmp_path_factory: Any, required_native_cxx: Any) -> Any:
         "  if fullname.split('.')[0] in {'generativeqc', 'pyscf', 'cupy', 'torch'}:\n"
         "   raise RuntimeError('forbidden build-time dependency: ' + fullname)\n"
         "sys.meta_path.insert(0, Guard())\n"
-        f"sys.argv = ['generator', '--output', {str(source)!r}]\n"
-        f"runpy.run_path({str(ROOT / 'tools/generate_one_electron_mixed.py')!r}, run_name='__main__')\n"
+        f"sys.argv = ['generator', 'one_electron_mixed', '--output', {str(source)!r}]\n"
+        f"runpy.run_path({str(ROOT / 'tools/codegen.py')!r}, run_name='__main__')\n"
     )
     subprocess.run(
         [sys.executable, "-I", "-c", script],
