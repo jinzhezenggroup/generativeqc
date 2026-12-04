@@ -72,9 +72,9 @@ DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream
 std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
   std::vector<double> host(count, 0.0);
   if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost,
-                               stream),
-               "cudaMemcpyAsync D2H");
+    check_cuda(
+        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync D2H");
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
   }
   return host;
@@ -128,8 +128,8 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
     for (std::size_t b = a; b < n_vir; ++b) {
       const double vf =
           (a == b) ? (0.6 + 0.2 * std::cos(static_cast<double>(a + 1))) : (0.03 * std::sin(a + b));
-      const double vw =
-          (a == b) ? (0.5 + 0.3 * std::sin(static_cast<double>(a + 2))) : (0.02 * std::cos(a + 2 * b));
+      const double vw = (a == b) ? (0.5 + 0.3 * std::sin(static_cast<double>(a + 2)))
+                                 : (0.02 * std::cos(a + 2 * b));
       f_sp[a * n_vir + b] = f_sp[b * n_vir + a] = vf;
       w_pno[a * n_vir + b] = w_pno[b * n_vir + a] = vw;
     }
@@ -203,12 +203,12 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
 
   // 4. Combine filter VJP.
   {
-    cpu_aot::smooth_spatial_combine_filter_vjp_Inputs ci{
-        bar_w_eff.data(), f_sp.data(), w_pair.data(), w_pno.data()};
+    cpu_aot::smooth_spatial_combine_filter_vjp_Inputs ci{bar_w_eff.data(), f_sp.data(),
+                                                         w_pair.data(), w_pno.data()};
     const auto co = cpu_aot::run_smooth_spatial_combine_filter_vjp_cpu(
         n_ao, n_vir, ci, cpu_arena.data(), cpu_arena.size());
-    cuda_aot::smooth_spatial_combine_filter_vjp_Inputs gi{
-        d_bweff.data(), d_fsp.data(), d_wpair.data(), d_wpno.data()};
+    cuda_aot::smooth_spatial_combine_filter_vjp_Inputs gi{d_bweff.data(), d_fsp.data(),
+                                                          d_wpair.data(), d_wpno.data()};
     const auto go = cuda_aot::run_smooth_spatial_combine_filter_vjp_cuda(
         n_ao, n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
     max_err = std::max(max_err, max_abs_diff(co.bar_f_sp, download(go.bar_f_sp, vv, stream)));

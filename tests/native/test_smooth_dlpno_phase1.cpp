@@ -26,13 +26,13 @@ using generativeqc::core::BasisRepresentation;
 using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
 using generativeqc::core::System;
+using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::quintic_smoothstep;
+using generativeqc::local_cc::quintic_smoothstep_deriv;
 using generativeqc::local_cc::SmoothPnoCcsdOptions;
 using generativeqc::local_cc::SmoothPnoCcsdResult;
 using generativeqc::local_cc::SmoothPnoMode;
 using generativeqc::local_cc::SmoothPnoPreset;
-using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
-using generativeqc::local_cc::quintic_smoothstep;
-using generativeqc::local_cc::quintic_smoothstep_deriv;
 
 constexpr double kAngstromToBohr = 1.8897261246257702;
 
@@ -116,14 +116,18 @@ void add_h_cc_pvdz_ri(System& sys, std::uint32_t atom) {
 
 // Compact minimal-ish polarized basis for super-fast full-3N FD unit tests (e.g. H2O/H2).
 void add_o_small_obs(System& sys, std::uint32_t atom) {
-  add_shell(sys, atom, 0, {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}});
-  add_shell(sys, atom, 0, {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}, {0.380389, 0.70011547}});
-  add_shell(sys, atom, 1, {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}, {0.380389, 0.39195739}});
+  add_shell(sys, atom, 0,
+            {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}, {0.380389, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}, {0.380389, 0.39195739}});
   add_shell(sys, atom, 1, {{0.25, 1.0}});
 }
 
 void add_h_small_obs(System& sys, std::uint32_t atom) {
-  add_shell(sys, atom, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.1688554, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.1688554, 0.44463454}});
   add_shell(sys, atom, 0, {{0.12, 1.0}});
   add_shell(sys, atom, 1, {{0.75, 1.0}});
 }
@@ -182,10 +186,12 @@ std::pair<System, System> build_system_pair(const std::vector<Atom>& atoms, bool
     }
   }
   std::string detail;
-  require(generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "obs validate_and_normalize failed: " + detail);
-  require(generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "aux validate_and_normalize failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "obs validate_and_normalize failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "aux validate_and_normalize failed: " + detail);
   return {std::move(obs), std::move(aux)};
 }
 
@@ -293,8 +299,8 @@ double max_force_fd_error(const std::string& label, const System& obs, const Sys
     max_tot = std::max(max_tot, std::abs(res.total_forces[c] - fd.total));
   }
   std::cout << "[INFO] " << label << " E_tot=" << std::defaultfloat << std::setprecision(12)
-            << res.total_energy << " E_corr=" << res.corr_energy
-            << " iters=(" << res.ccsd_iterations << "," << res.lambda_iterations << ")"
+            << res.total_energy << " E_corr=" << res.corr_energy << " iters=("
+            << res.ccsd_iterations << "," << res.lambda_iterations << ")"
             << " fd_err(HF=" << std::scientific << std::setprecision(3) << max_hf
             << ", corr=" << max_corr << ", tot=" << max_tot << ") Eh/bohr" << std::defaultfloat
             << "\n";
@@ -311,11 +317,10 @@ void test_smoothstep_properties() {
   require(quintic_smoothstep_deriv(2.0, 1.0, 2.0) == 0.0, "df/dn at n_hi must be 0");
   const double n = 1.37;
   const double h = 1.0e-4;
-  const double fd = (quintic_smoothstep(n - 2.0 * h, 1.0, 2.0) -
-                     8.0 * quintic_smoothstep(n - h, 1.0, 2.0) +
-                     8.0 * quintic_smoothstep(n + h, 1.0, 2.0) -
-                     quintic_smoothstep(n + 2.0 * h, 1.0, 2.0)) /
-                    (12.0 * h);
+  const double fd =
+      (quintic_smoothstep(n - 2.0 * h, 1.0, 2.0) - 8.0 * quintic_smoothstep(n - h, 1.0, 2.0) +
+       8.0 * quintic_smoothstep(n + h, 1.0, 2.0) - quintic_smoothstep(n + 2.0 * h, 1.0, 2.0)) /
+      (12.0 * h);
   require(std::abs(quintic_smoothstep_deriv(n, 1.0, 2.0) - fd) < 1.0e-11,
           "quintic smoothstep derivative FD mismatch");
   std::cout << "[PASS] quintic_smoothstep endpoints and derivative\n";
@@ -330,8 +335,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
     SmoothPnoCcsdOptions opts{};
     opts.mode = SmoothPnoMode::FullCanonical;
     opts.localize_occupied = false;
-    const double err = max_force_fd_error("H2O-small FullCanonical (canonical occ)", obs, aux, opts,
-                                          {0, 4, 8});
+    const double err =
+        max_force_fd_error("H2O-small FullCanonical (canonical occ)", obs, aux, opts, {0, 4, 8});
     require(err < 1.0e-7, "H2O canonical DF-RCCSD FD force mismatch");
   }
 
@@ -358,7 +363,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
   }
 
   // 3. SmoothQuintic with a window deliberately bisecting H2O's PNO spectrum (tests full chain:
-  //    weighted singles + weighted doubles + Fréchet dW/dD + pair density VJP + MP2 VJP + CPL + CPHF!).
+  //    weighted singles + weighted doubles + Fréchet dW/dD + pair density VJP + MP2 VJP + CPL +
+  //    CPHF!).
   {
     // First inspect spectrum to pick an interior band bracketing active PNO occupations.
     SmoothPnoCcsdOptions probe_opts{};
@@ -394,9 +400,9 @@ void test_h2o_canonical_and_smooth_pno_forces() {
       max_abl_err = std::max(max_abl_err, std::abs(res_abl.total_forces[c] - fd.total));
     }
     std::cout << "[INFO] H2O-small SmoothQuintic (interior band, PM+CPL+Frechet) E_tot="
-              << std::setprecision(12) << res_exact.total_energy << " E_corr="
-              << res_exact.corr_energy << " fd_err(HF=" << std::setprecision(3) << max_hf
-              << ", corr=" << max_corr << ", tot=" << max_tot << ") Eh/bohr\n";
+              << std::setprecision(12) << res_exact.total_energy
+              << " E_corr=" << res_exact.corr_energy << " fd_err(HF=" << std::setprecision(3)
+              << max_hf << ", corr=" << max_corr << ", tot=" << max_tot << ") Eh/bohr\n";
     require(max_tot < 1.0e-7, "H2O SmoothQuintic analytic force FD error >= 1e-7");
     std::cout << "[INFO] H2O-small SmoothQuintic ablation (omit dW/dD) max_fd_err=" << max_abl_err
               << " Eh/bohr\n";
@@ -411,9 +417,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
     const auto r_off = compute_smooth_pno_ccsd_cpu(obs, aux, off_opts);
     require(std::abs(r_off.local_cc_increment_energy) < 1.0e-12,
             "All-off SmoothQuintic must have zero CC increment");
-    const double err_off =
-        max_force_fd_error("H2O-small SmoothQuintic all-off (MP2 limit)", obs, aux, off_opts,
-                           {0, 4, 8});
+    const double err_off = max_force_fd_error("H2O-small SmoothQuintic all-off (MP2 limit)", obs,
+                                              aux, off_opts, {0, 4, 8});
     require(err_off < 1.0e-7, "All-off SmoothQuintic MP2 limit FD error >= 1e-7");
 
     // 3d. All-on limit (n_hi strictly below every pair eigenvalue, including numerical zeros):
@@ -434,7 +439,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
             "All-on SmoothQuintic must match FullCanonical energy");
     double max_on_fdiff = 0.0;
     for (std::size_t c = 0; c < 9; ++c) {
-      max_on_fdiff = std::max(max_on_fdiff, std::abs(r_on.total_forces[c] - r_full.total_forces[c]));
+      max_on_fdiff =
+          std::max(max_on_fdiff, std::abs(r_on.total_forces[c] - r_full.total_forces[c]));
     }
     require(max_on_fdiff < 1.0e-9, "All-on SmoothQuintic must match FullCanonical forces");
   }
@@ -443,7 +449,8 @@ void test_h2o_canonical_and_smooth_pno_forces() {
 
 void test_separated_fragments_size_consistency() {
   // Fragment A: asymmetric H2O with active PNO transition band.
-  // Fragment B: H2 displaced 5000 bohr away along Z (suppresses global DF residual-charge 1/R tail).
+  // Fragment B: H2 displaced 5000 bohr away along Z (suppresses global DF residual-charge 1/R
+  // tail).
   const auto atoms_a = make_h2o_asymmetric_atoms();
   const std::vector<Atom> atoms_b = {
       Atom{1, {0.0, 0.0, 5000.0}},
@@ -472,10 +479,8 @@ void test_separated_fragments_size_consistency() {
   double max_fa_corr_diff = 0.0;
   double max_fa_tot_diff = 0.0;
   for (std::size_t c = 0; c < 9; ++c) {
-    max_fa_corr_diff =
-        std::max(max_fa_corr_diff, std::abs(rab.corr_forces[c] - ra.corr_forces[c]));
-    max_fa_tot_diff =
-        std::max(max_fa_tot_diff, std::abs(rab.total_forces[c] - ra.total_forces[c]));
+    max_fa_corr_diff = std::max(max_fa_corr_diff, std::abs(rab.corr_forces[c] - ra.corr_forces[c]));
+    max_fa_tot_diff = std::max(max_fa_tot_diff, std::abs(rab.total_forces[c] - ra.total_forces[c]));
   }
   double interfrag_z = 0.0;
   double interfrag_corr_z = 0.0;
@@ -499,8 +504,8 @@ void test_separated_fragments_size_consistency() {
 }
 
 void test_water_dimer_cc_pvdz_crossing() {
-  // Scan water dimer along O...O across the discovery crossing (delta_oo in [-0.04, +0.12] Angstrom).
-  // Verify PNO rank crossing on the inter-monomer pair, compare all 4 modes, and check
+  // Scan water dimer along O...O across the discovery crossing (delta_oo in [-0.04, +0.12]
+  // Angstrom). Verify PNO rank crossing on the inter-monomer pair, compare all 4 modes, and check
   // all 18 Cartesian analytic forces inside the transition band against 4-point Richardson FD!
   SmoothPnoCcsdOptions opts{};
   opts.mode = SmoothPnoMode::SmoothQuintic;
@@ -541,7 +546,8 @@ void test_water_dimer_cc_pvdz_crossing() {
   require(observed_rank_change, "Water dimer O...O scan did not observe a hard PNO rank crossing");
   require(found_crossing_point, "Water dimer O...O scan did not hit interior smooth band");
 
-  // Compare all 4 modes at crossing_delta and check ALL 18 Cartesian forces vs 4-point Richardson FD!
+  // Compare all 4 modes at crossing_delta and check ALL 18 Cartesian forces vs 4-point Richardson
+  // FD!
   const auto [obs_c, aux_c] = build_system_pair(make_water_dimer_atoms(crossing_delta), true);
   std::vector<std::size_t> all18(18);
   for (std::size_t c = 0; c < 18; ++c) {
@@ -645,8 +651,7 @@ void test_water_dimer_cc_pvdz_crossing() {
   // (keeps CTest well under its 240s budget); set GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD=1 to run
   // 4-point Richardson FD across all 18 Cartesian coordinates.
   const bool full_18 = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD") != nullptr;
-  const std::vector<std::size_t> fd_coords =
-      full_18 ? all18 : std::vector<std::size_t>{0, 14};
+  const std::vector<std::size_t> fd_coords = full_18 ? all18 : std::vector<std::size_t>{0, 14};
   double max_hf = 0.0, max_corr = 0.0, max_tot = 0.0;
   for (std::size_t c : fd_coords) {
     const auto fd = richardson_fd_force(obs_c, aux_c, c, 4.0e-4, opts);
@@ -655,9 +660,9 @@ void test_water_dimer_cc_pvdz_crossing() {
     max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - fd.total));
   }
   std::cout << "[INFO] Water dimer cc-pVDZ SmoothQuintic ("
-            << (full_18 ? "all 18 forces" : "cross-monomer FD") << ") fd_err(HF="
-            << std::scientific << std::setprecision(3) << max_hf << ", corr=" << max_corr
-            << ", tot=" << max_tot << ") Eh/bohr" << std::defaultfloat << "\n";
+            << (full_18 ? "all 18 forces" : "cross-monomer FD") << ") fd_err(HF=" << std::scientific
+            << std::setprecision(3) << max_hf << ", corr=" << max_corr << ", tot=" << max_tot
+            << ") Eh/bohr" << std::defaultfloat << "\n";
   require(max_tot < 1.0e-6, "Water dimer SmoothQuintic FD force error >= 1e-6 Eh/bohr");
   std::cout << "[PASS] Water dimer cc-pVDZ PNO crossing & analytic forces (max_err="
             << std::scientific << std::setprecision(3) << max_tot << " Eh/bohr)"

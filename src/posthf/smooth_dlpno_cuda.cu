@@ -73,9 +73,9 @@ DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream
 std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
   std::vector<double> host(count, 0.0);
   if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost,
-                               stream),
-               "cudaMemcpyAsync D2H");
+    check_cuda(
+        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync D2H");
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
   }
   return host;
@@ -189,12 +189,12 @@ double verify_smooth_pno_cuda_kernels_device(cublasHandle_t handle, cudaStream_t
 
   // 3. Weighted residual primal.
   {
-    cpu_aot::smooth_pno_weighted_residual_Inputs ci{
-        filt.data(), kappa.data(), r_ccsd.data(), t.data(), t0.data()};
+    cpu_aot::smooth_pno_weighted_residual_Inputs ci{filt.data(), kappa.data(), r_ccsd.data(),
+                                                    t.data(), t0.data()};
     const auto co = cpu_aot::run_smooth_pno_weighted_residual_cpu(n_vir, ci, cpu_arena.data(),
                                                                   cpu_arena.size());
-    cuda_aot::smooth_pno_weighted_residual_Inputs gi{
-        d_f.data(), d_kap.data(), d_r.data(), d_t.data(), d_t0.data()};
+    cuda_aot::smooth_pno_weighted_residual_Inputs gi{d_f.data(), d_kap.data(), d_r.data(),
+                                                     d_t.data(), d_t0.data()};
     const auto go = cuda_aot::run_smooth_pno_weighted_residual_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
     max_err = std::max(max_err, max_abs_diff(co.residual, download(go.residual, vv, stream)));
@@ -202,12 +202,12 @@ double verify_smooth_pno_cuda_kernels_device(cublasHandle_t handle, cudaStream_t
 
   // 4. Weighted residual VJP.
   {
-    cpu_aot::smooth_pno_weighted_residual_vjp_Inputs ci{
-        bar_res.data(), filt.data(), kappa.data(), r_ccsd.data(), t.data(), t0.data()};
+    cpu_aot::smooth_pno_weighted_residual_vjp_Inputs ci{bar_res.data(), filt.data(), kappa.data(),
+                                                        r_ccsd.data(),  t.data(),    t0.data()};
     const auto co = cpu_aot::run_smooth_pno_weighted_residual_vjp_cpu(n_vir, ci, cpu_arena.data(),
                                                                       cpu_arena.size());
-    cuda_aot::smooth_pno_weighted_residual_vjp_Inputs gi{
-        d_br.data(), d_f.data(), d_kap.data(), d_r.data(), d_t.data(), d_t0.data()};
+    cuda_aot::smooth_pno_weighted_residual_vjp_Inputs gi{d_br.data(), d_f.data(), d_kap.data(),
+                                                         d_r.data(),  d_t.data(), d_t0.data()};
     const auto go = cuda_aot::run_smooth_pno_weighted_residual_vjp_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
     max_err = std::max(max_err, max_abs_diff(co.bar_filter, download(go.bar_filter, vv, stream)));
