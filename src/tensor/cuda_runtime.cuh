@@ -169,9 +169,7 @@ static __global__ void check_finite(const T* values, I count, int* error, int no
     (void)finite(values[i], error, node);
   }
 }
-__device__ inline void atomic_add_real(float* address, float value) {
-  atomicAdd(address, value);
-}
+__device__ inline void atomic_add_real(float* address, float value) { atomicAdd(address, value); }
 __device__ inline void atomic_add_real(double* address, double value) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 600
   auto* addr_as_ull = reinterpret_cast<unsigned long long*>(address);
