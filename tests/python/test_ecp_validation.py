@@ -149,6 +149,37 @@ def test_mixed_all_electron_atom_obeys_the_same_orbital_boundary() -> None:
                 resolve_ecp(basis, atoms)
 
 
+def test_small_core_br_i_ecp_admits_spherical_g_and_rejects_cartesian() -> None:
+    """Small-core Br (ECP10MDF) and I (ECP28MDF) admit spherical g shells (#3529)."""
+    for z_heavy, ncore in ((35, 10), (53, 28)):
+        heavy = ElementBasis(
+            z_heavy,
+            (
+                BasisShell(0, ("1.2",), (("1",),)),
+                BasisShell(4, ("1.4",), (("1",),)),
+            ),
+            ecp_core_electrons=ncore,
+            ecp_data=json.dumps(
+                [potential(angular_momentum=[4]), potential(angular_momentum=[3])]
+            ),
+        )
+        hydrogen = ElementBasis(1, (BasisShell(0, ("0.7",), (("1",),)),))
+        atoms = (Atom(z_heavy, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 2.7)))
+        spherical = BasisSet(
+            f"small-core-Z{z_heavy}-spherical-g",
+            (heavy, hydrogen),
+            BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+            "spherical",
+        )
+        cores, terms = resolve_ecp(spherical, atoms)
+        assert cores == (ncore, 0)
+        assert len(terms) == 2
+
+        cartesian = replace(spherical, representation="cartesian")
+        with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
+            resolve_ecp(cartesian, atoms)
+
+
 def test_resolve_ecp_raises_not_implemented_for_missing_element_in_mixed_basis() -> (
     None
 ):

@@ -23,7 +23,7 @@ struct AO {
   const core::Shell* shell;
   int primitive_offset{}, primitive_count{}, term_count{};
   double x, y, z;
-  Component components[3];
+  Component components[molecule::kMaximumAuxiliaryAoExpansionTerms];
 };
 
 struct Jet {
@@ -43,8 +43,9 @@ inline std::vector<AO> orbitals(const core::System& system) {
     const auto& position = system.atoms[shell.atom_index].position;
     const auto expansions =
         molecule::ao_expansions(shell.angular_momentum, system.basis_representation);
-    if (std::any_of(expansions.begin(), expansions.end(),
-                    [](const auto& expansion) { return expansion.size() > 3; }))
+    if (std::any_of(expansions.begin(), expansions.end(), [](const auto& expansion) {
+          return expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms;
+        }))
       throw std::invalid_argument("ECP AO expansion exceeds validated domain");
     for (const auto& expansion : expansions) {
       AO ao{&shell,

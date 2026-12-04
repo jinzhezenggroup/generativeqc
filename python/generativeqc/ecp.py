@@ -22,11 +22,30 @@ from generativeqc_compiler.integral.ecp_policy import (
 from .basis import BasisSet, validate_ecp_data
 from .elements import checked_integer
 
+_SMALL_CORE_HALIDE_ECP_ELECTRONS = {35: 10, 53: 28}
+
+
+def _small_core_halide_ecp_spherical_g(basis: typing.Any, atoms: typing.Any) -> bool:
+    """Return True when every ECP atom is small-core Br/I in a spherical basis (#3529)."""
+    if not isinstance(basis, BasisSet) or basis.representation != "spherical":
+        return False
+    has_ecp = False
+    for atom in atoms:
+        element = basis.by_element.get(atom.atomic_number)
+        core = element.ecp_core_electrons if element else 0
+        if not core:
+            continue
+        if _SMALL_CORE_HALIDE_ECP_ELECTRONS.get(atom.atomic_number) != core:
+            return False
+        has_ecp = True
+    return has_ecp
+
 
 def resolve_ecp(basis: typing.Any, atoms: typing.Any) -> typing.Any:
     """Resolve immutable source records to atom-mapped scalar residual terms."""
     cores, terms = [], []
     metadata = basis.by_element if isinstance(basis, BasisSet) else {}
+    max_orbital_angular = 4 if _small_core_halide_ecp_spherical_g(basis, atoms) else 3
     for atom_index, atom in enumerate(atoms):
         element = metadata.get(atom.atomic_number)
         core = element.ecp_core_electrons if element else 0
@@ -47,8 +66,12 @@ def resolve_ecp(basis: typing.Any, atoms: typing.Any) -> typing.Any:
             raise NotImplementedError(
                 "ECP local channel must be s/p/d/f/g; projectors at most f"
             )
-        if any(s.angular_momentum > 3 for s in element.shells):
-            raise NotImplementedError("ECP execution supports orbital s/p/d/f shells")
+        if any(s.angular_momentum > max_orbital_angular for s in element.shells):
+            raise NotImplementedError(
+                "ECP execution supports orbital s/p/d/f/g shells for spherical small-core Br/I ECPs"
+                if max_orbital_angular == 4
+                else "ECP execution supports orbital s/p/d/f shells"
+            )
         for potential in potentials:
             if set(potential) - {
                 "ecp_type",
@@ -92,9 +115,11 @@ def resolve_ecp(basis: typing.Any, atoms: typing.Any) -> typing.Any:
                 raise NotImplementedError(
                     f"basis {basis.name!r} has no element Z={atom.atomic_number}"
                 )
-            if any(s.angular_momentum > 3 for s in element.shells):
+            if any(s.angular_momentum > max_orbital_angular for s in element.shells):
                 raise NotImplementedError(
-                    "ECP execution supports orbital s/p/d/f shells"
+                    "ECP execution supports orbital s/p/d/f/g shells for spherical small-core Br/I ECPs"
+                    if max_orbital_angular == 4
+                    else "ECP execution supports orbital s/p/d/f shells"
                 )
     return tuple(cores), tuple(terms)
 

@@ -140,6 +140,10 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3205_3202_tests
                        tests/native/test_f12_3205_3202.cpp)
     set_tests_properties(generativeqc_f12_3205_3202_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3529_tests
+                       tests/native/test_f12_3529.cpp
+                       LIBRARIES CUDA::cudart)
+    set_tests_properties(generativeqc_f12_3529_tests PROPERTIES TIMEOUT 240)
   else()
     generativeqc_native_test(generativeqc_f12_runtime_tests
                        tests/native/test_f12_runtime.cpp)
@@ -153,6 +157,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3205_3202_tests
                        tests/native/test_f12_3205_3202.cpp)
     set_tests_properties(generativeqc_f12_3205_3202_tests PROPERTIES TIMEOUT 240)
+    generativeqc_native_test(generativeqc_f12_3529_tests
+                       tests/native/test_f12_3529.cpp)
+    set_tests_properties(generativeqc_f12_3529_tests PROPERTIES TIMEOUT 240)
   endif()
   if(GENERATIVEQC_ENABLE_CUDA)
     if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")

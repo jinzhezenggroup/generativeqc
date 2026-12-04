@@ -25,7 +25,7 @@ struct Component {
 struct AO {
   int atom, primitive_offset, primitive_count, term_count;
   double x, y, z;
-  Component components[3];
+  Component components[molecule::kMaximumAuxiliaryAoExpansionTerms];
 };
 struct Four {
   double v[4];
@@ -203,7 +203,7 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     for (const auto& p : shell.primitives) primitives.push_back({p.exponent, p.coefficient});
     for (const auto& expansion :
          molecule::ao_expansions(shell.angular_momentum, system.basis_representation)) {
-      if (expansion.size() > 3)
+      if (expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms)
         throw std::invalid_argument("ECP AO expansion exceeds validated domain");
       AO ao{static_cast<int>(shell.atom_index),
             static_cast<int>(offset),
@@ -339,7 +339,7 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
       throw std::overflow_error("ECP primitive offsets exceed the generated index type");
     for (const auto& expansion :
          molecule::ao_expansions(shell.angular_momentum, system.basis_representation))
-      if (expansion.size() > 3)
+      if (expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms)
         throw std::invalid_argument("ECP AO expansion exceeds validated domain");
   }
   const auto ao_bytes =
