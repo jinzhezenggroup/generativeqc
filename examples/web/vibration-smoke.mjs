@@ -50,6 +50,16 @@ const warm = equilibrium.thermo;
 const cold = execute(wasm, {...equilibriumHydrogen, vibrationTemperature: 100}).vibrations.thermo;
 assert.equal(cold.zpeKJMol, warm.zpeKJMol);
 assert.ok(warm.internalKJMol > cold.internalKJMol && warm.entropyJMolK > cold.entropyJMolK);
+assert.ok(Number.isFinite(warm.enthalpyCorrectionKJMol) && Number.isFinite(warm.gibbsCorrectionKJMol));
+assert.ok(warm.enthalpyCorrectionKJMol > warm.internalKJMol);
+assert.ok(warm.totalEntropyJMolK > warm.entropyJMolK);
+assert.ok(warm.gibbsCorrectionKJMol < warm.enthalpyCorrectionKJMol);
+// Reusing precomputed central forces after optimization produces the same equilibrium mode.
+const optH2 = execute(wasm, {...hydrogen, optimize: true, vibrationTemperature: 450});
+assert.equal(optH2.vibrations.stationary, true);
+assert.ok(Math.abs(optH2.vibrations.maxForceEhBohr - optH2.residual) < 1e-12);
+assert.equal(optH2.vibrations.modes.length, 1);
+assert.ok(Math.abs(optH2.vibrations.modes[0].frequencyCm1 - 5480.768238) < 5.0);
 assert.equal(checkModes({...hydrogen, coordinates: [0, 0, 0, 2.2, 0, 0]}, [-1593.419032], 5, [1.008, 1.008]).thermo, null);
 assert.equal(checkModes({...hydrogen, numbers: [2], coordinates: [0, 0, 0]}, [], 3, [4.0026]).thermo.zpeKJMol, 0);
 const pbe = execute(wasm, {...water, method: "pbe-rks", grid: 3, vibrationTemperature: 298.15});

@@ -1,5 +1,14 @@
-/engine/*
-  Cache-Control: public, max-age=31536000, immutable, no-transform
-  Content-Type: application/octet-stream
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/*.mjs
+  Cache-Control: no-cache
+/style.css
+  Cache-Control: no-cache
 /engine-manifest.json
   Cache-Control: no-cache
+/engine/*
+  Cache-Control: public, max-age=31536000, immutable, no-transform
+/engine/*/part-*
+  Content-Type: application/octet-stream

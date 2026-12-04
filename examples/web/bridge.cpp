@@ -30,6 +30,26 @@ constexpr double bohr_per_angstrom = 1.8897261259077822;
 std::string last_error;
 std::string last_diagnostics;
 
+struct SolverOverrides {
+  unsigned max_scf_iterations = 0;
+  double energy_tolerance = 0.0;
+  double density_tolerance = 0.0;
+  unsigned max_opt_steps = 60;
+};
+SolverOverrides solver_overrides;
+
+struct CentralForceSnapshot {
+  std::string method;
+  std::string basis;
+  int charge = 0;
+  unsigned multiplicity = 0;
+  unsigned grid_level = 0;
+  std::vector<int> numbers;
+  std::vector<double> coordinates_bohr;
+  std::vector<double> forces;
+};
+std::optional<CentralForceSnapshot> last_central_forces;
+
 namespace named_ks = generativeqc::methods::named_ks;
 namespace native_methods = generativeqc::methods::generated;
 namespace orbital_preview = generativeqc::scf::orbital_preview;
@@ -42,6 +62,11 @@ EM_JS(void, publish_job_progress, (int phase, unsigned count), {
 
 void forward_job_progress(job_progress::Phase phase, std::size_t count) noexcept {
   publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
+}
+
+void forward_vibration_scf_progress(job_progress::Phase phase, std::size_t count) noexcept {
+  if (phase == job_progress::Phase::ScfIteration)
+    publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
 }
 
 // The legacy DFT enums have conservative, energy-only static metadata. Use
@@ -330,10 +355,19 @@ class Model {
       options.energy_tolerance = 1e-10;
       options.density_tolerance = 1e-8;
     }
+    if (solver_overrides.max_scf_iterations > 0)
+      options.max_iterations = solver_overrides.max_scf_iterations;
+    if (solver_overrides.energy_tolerance > 0.0)
+      options.energy_tolerance = solver_overrides.energy_tolerance;
+    if (solver_overrides.density_tolerance > 0.0)
+      options.density_tolerance = solver_overrides.density_tolerance;
     if (!capture_outputs) {
       options.energy_tolerance = std::min(options.energy_tolerance, 1e-11);
       options.density_tolerance = std::min(options.density_tolerance, 1e-9);
     }
+    const auto family = generativeqc::method_capabilities(options.method).family;
+    const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
+                            family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
     std::optional<generativeqc::System> auxiliary_system;
     if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
       if (!auxiliary_)
@@ -344,7 +378,13 @@ class Model {
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
     } else if (auxiliary_) {
-      throw std::invalid_argument("Auxiliary basis data is only used for DF-CCSD(T).");
+      if (!mean_field || xtb)
+        throw std::invalid_argument(
+            "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
+      auxiliary_system.emplace(context_, atoms_, auxiliary_->descriptor(), charge_, multiplicity_,
+                               auxiliary_->representation);
+      options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+      options.density_fitting_auxiliary_basis = auxiliary_system->get();
     }
     generativeqc::KsGrid grid;
     grid.radial_points = grid_level_;
@@ -358,9 +398,6 @@ class Model {
           "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
           "calculation.");
     if (!capture_outputs) return calculation.execute(properties);
-    const auto family = generativeqc::method_capabilities(options.method).family;
-    const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
-                            family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
     last_orbitals.reset();
     orbital_preview::Capture capture(mean_field ? save_orbitals : nullptr);
     job_progress::report(job_progress::Phase::Electronic);
@@ -400,6 +437,7 @@ int guarded(Job job, bool clear_result = true) noexcept {
     if (clear_result) {
       last_diagnostics.clear();
       last_orbitals.reset();
+      last_central_forces.reset();
     }
     job();
     return 0;
@@ -408,7 +446,10 @@ int guarded(Job job, bool clear_result = true) noexcept {
   } catch (...) {
     last_error = "Unexpected native calculation error.";
   }
-  if (clear_result) last_orbitals.reset();
+  if (clear_result) {
+    last_orbitals.reset();
+    last_central_forces.reset();
+  }
   return 1;
 }
 
@@ -489,6 +530,21 @@ extern "C" const char* gqc_web_catalog() {
   return catalog.c_str();
 }
 
+/** Configure optional per-job solver and optimizer overrides (0 restores defaults). */
+extern "C" void gqc_web_set_options(unsigned max_scf_iterations, double energy_tolerance,
+                                    double density_tolerance, unsigned max_opt_steps) {
+  solver_overrides.max_scf_iterations = std::min(max_scf_iterations, 2000u);
+  solver_overrides.energy_tolerance =
+      (std::isfinite(energy_tolerance) && energy_tolerance > 0.0 && energy_tolerance < 1.0)
+          ? energy_tolerance
+          : 0.0;
+  solver_overrides.density_tolerance =
+      (std::isfinite(density_tolerance) && density_tolerance > 0.0 && density_tolerance < 1.0)
+          ? density_tolerance
+          : 0.0;
+  solver_overrides.max_opt_steps = max_opt_steps > 0 ? std::min(max_opt_steps, 500u) : 60u;
+}
+
 /** Wire units: input Å, output Hartree and Hartree/Bohr. Pointers are Worker-owned. */
 extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count, int charge,
                            unsigned multiplicity, const char* method, const char* basis,
@@ -503,7 +559,17 @@ extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count
     summary[0] = result.energy;
     summary[1] = result.iterations;
     summary[2] = result.density_rms;
-    if (result.forces) std::ranges::copy(*result.forces, forces);
+    if (result.forces) {
+      std::ranges::copy(*result.forces, forces);
+      last_central_forces = CentralForceSnapshot{method,
+                                                 basis,
+                                                 charge,
+                                                 multiplicity,
+                                                 grid_level,
+                                                 {numbers, numbers + count},
+                                                 model.coordinates,
+                                                 *result.forces};
+    }
   });
 }
 
@@ -518,7 +584,7 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                 {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
     generativeqc::geometry::Options options;
-    options.max_steps = 60;
+    options.max_steps = solver_overrides.max_opt_steps;
     std::vector<double> final_forces;
     std::ostringstream evaluations;
     evaluations << std::setprecision(17);
@@ -531,8 +597,11 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
           final_forces = *evaluation.forces;
           if (comma) evaluations << ',';
           comma = true;
-          evaluations << '[' << evaluation.energy << ','
-                      << generativeqc::geometry::maximum_atomic_norm(final_forces) << ']';
+          evaluations << '[';
+          number(evaluations, evaluation.energy);
+          evaluations << ',';
+          number(evaluations, generativeqc::geometry::maximum_atomic_norm(final_forces));
+          evaluations << ']';
           return generativeqc::geometry::EnergyForces{evaluation.energy,
                                                       std::move(*evaluation.forces)};
         });
@@ -542,6 +611,14 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     std::ranges::transform(result.coordinates, optimized_xyz,
                            [](double value) { return value / bohr_per_angstrom; });
     std::ranges::copy(final_forces, optimized_xyz + result.coordinates.size());
+    last_central_forces = CentralForceSnapshot{method,
+                                               basis,
+                                               charge,
+                                               multiplicity,
+                                               grid_level,
+                                               {numbers, numbers + count},
+                                               result.coordinates,
+                                               final_forces};
     last_diagnostics.pop_back();
     last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]}";
   });
@@ -556,9 +633,26 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
                                   unsigned auxiliary_size, double temperature) {
   return guarded(
       [&] {
-        job_progress::Capture suppress_displaced_scf(nullptr);
+        job_progress::Capture forward_scf(forward_vibration_scf_progress);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+        std::span<const double> precomputed_central;
+        if (last_central_forces && last_central_forces->method == method &&
+            last_central_forces->basis == basis && last_central_forces->charge == charge &&
+            last_central_forces->multiplicity == multiplicity &&
+            last_central_forces->grid_level == grid_level &&
+            last_central_forces->numbers.size() == count &&
+            std::equal(numbers, numbers + count, last_central_forces->numbers.begin()) &&
+            last_central_forces->coordinates_bohr.size() == model.coordinates.size()) {
+          bool same_geometry = true;
+          for (std::size_t i = 0; i < model.coordinates.size(); ++i) {
+            if (std::abs(model.coordinates[i] - last_central_forces->coordinates_bohr[i]) > 1e-11) {
+              same_geometry = false;
+              break;
+            }
+          }
+          if (same_geometry) precomputed_central = last_central_forces->forces;
+        }
         std::ostringstream diagnostic;
         diagnostic << std::setprecision(17);
         web_vibrations::write_modes(
@@ -571,7 +665,8 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
             },
             [](std::size_t completed) {
               forward_job_progress(job_progress::Phase::Vibrations, completed);
-            });
+            },
+            precomputed_central, multiplicity);
         last_diagnostics = diagnostic.str();
       },
       false);

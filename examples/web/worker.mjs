@@ -29,7 +29,7 @@ async function compilePackage(manifest) {
     progress("download", received, total);
   };
   try {
-    const {stream, decodedBytes} = await loadWasmPackage(manifest, (bytes, expected) => {
+    const {stream, decodedBytes, glueUrl} = await loadWasmPackage(manifest, (bytes, expected) => {
       received = bytes; total = expected;
       const delay = 250 - (performance.now() - last);
       if (delay <= 0) publish();
@@ -44,10 +44,10 @@ async function compilePackage(manifest) {
       },
       flush() { if (decoded !== decodedBytes) throw new Error("WASM 解压大小不符。"); },
     }));
-    if (typeof WebAssembly.compileStreaming === "function") {
-      return await WebAssembly.compileStreaming(new Response(checked, {headers: {"Content-Type": "application/wasm"}}));
-    }
-    return await WebAssembly.compile(await new Response(checked).arrayBuffer());
+    const compiled = typeof WebAssembly.compileStreaming === "function"
+      ? await WebAssembly.compileStreaming(new Response(checked, {headers: {"Content-Type": "application/wasm"}}))
+      : await WebAssembly.compile(await new Response(checked).arrayBuffer());
+    return {compiled, glueUrl};
   } catch (error) {
     // compileStreaming can mask the precise stream failure.
     throw transferError ?? error;
@@ -64,6 +64,7 @@ async function compile() {
   if (manifest.ok) return compilePackage(await manifest.json());
   // The unbundled CMake output intentionally has no manifest.
   if (manifest.status !== 404) throw new Error(`WASM 清单 HTTP ${manifest.status}`);
+  const glueUrl = new URL("./generativeqc_web.mjs", import.meta.url).href;
   const response = await fetch(new URL("./generativeqc_web.wasm", import.meta.url), {cache: "no-cache"});
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (response.body && typeof TransformStream === "function" && typeof WebAssembly.compileStreaming === "function") {
@@ -110,21 +111,21 @@ async function compile() {
       flush() { stopProgress(); progress("compile", bytes); },
     }));
     try {
-      return await WebAssembly.compileStreaming(new Response(stream, {headers: {"Content-Type": "application/wasm"}}));
+      const compiled = await WebAssembly.compileStreaming(new Response(stream, {headers: {"Content-Type": "application/wasm"}}));
+      return {compiled, glueUrl};
     } finally {
       stopProgress();
     }
   }
   const binary = await response.arrayBuffer();
   progress("compile", binary.byteLength);
-  return WebAssembly.compile(binary);
+  return {compiled: await WebAssembly.compile(binary), glueUrl};
 }
 
-/** Emscripten wires its normal imports and receives the already compiled module. */
-async function initialize() {
+/** Instantiate Emscripten using either a freshly compiled or cached WebAssembly.Module. */
+async function instantiate(compiled, glueUrl) {
   progress("runtime");
-  const {default: createModule} = await import("./generativeqc_web.mjs");
-  const compiled = await compile();
+  const {default: createModule} = await import(glueUrl);
   progress("instantiate");
   return createModule({instantiateWasm(imports, receiveInstance) {
     const instance = new WebAssembly.Instance(compiled, imports);
@@ -133,17 +134,49 @@ async function initialize() {
   }});
 }
 
+function publishReady(instance, compiled, glueUrl) {
+  const catalog = readCatalog(instance);
+  try {
+    self.postMessage({type: "ready", catalog, compiledModule: compiled, glueUrl});
+  } catch {
+    // Some environments disallow structured cloning of WebAssembly.Module.
+    self.postMessage({type: "ready", catalog});
+  }
+}
+
 let module;
-try {
-  module = await initialize();
-  self.postMessage({type: "ready", catalog: readCatalog(module)});
-} catch (error) {
-  self.postMessage({type: "startup-error", message: error.message});
+const waitForInit = new URL(import.meta.url).searchParams.get("reuse") === "1";
+
+async function bootFresh() {
+  try {
+    const {compiled, glueUrl} = await compile();
+    module = await instantiate(compiled, glueUrl);
+    publishReady(module, compiled, glueUrl);
+  } catch (error) {
+    self.postMessage({type: "startup-error", message: error.message});
+  }
+}
+
+if (!waitForInit) {
+  await bootFresh();
 }
 
 // A single Worker serializes jobs; cancellation terminates its native instance.
 let orbitalSource;
 self.onmessage = async ({data}) => {
+  if (data.type === "init") {
+    try {
+      if (data.compiledModule instanceof WebAssembly.Module && typeof data.glueUrl === "string") {
+        module = await instantiate(data.compiledModule, data.glueUrl);
+        publishReady(module, data.compiledModule, data.glueUrl);
+      } else {
+        await bootFresh();
+      }
+    } catch (error) {
+      self.postMessage({type: "startup-error", message: error.message});
+    }
+    return;
+  }
   if (data.type === "orbital") {
     try {
       if (orbitalSource?.id !== data.jobId) throw new Error("该计算的轨道已失效，请重新运行。");
@@ -163,7 +196,7 @@ self.onmessage = async ({data}) => {
       const basis = await loadFittingBasis(data.job.auxiliaryBasis);
       data.job.auxiliaryData = packBasis(basis, data.job.numbers).data;
     }
-    if (data.job.integralScratch !== false && !data.job.optimize &&
+    if (data.job.integralScratch !== false && !data.job.optimize && !data.job.auxiliaryBasis &&
         data.job.vibrationTemperature === undefined && data.job.method !== "gfn2-xtb") {
       scratch = await openEriScratch();
       module.eriScratch = scratch;
