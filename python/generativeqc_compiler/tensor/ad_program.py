@@ -326,16 +326,33 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
     if node.op == "atan2":
         y, x = node.inputs
         dy, dx = operand_tangents
-        numerator = _combine(
-            [
-                None if dy is None else multiply(dy, x),
-                None if dx is None else add(multiply(dx, y), coefficients=(-1,)),
-            ]
-        )
-        if numerator is None:
+        if dy is None and dx is None:
             return None
-        denom = add(multiply(x, x), multiply(y, y))
-        return divide(numerator, denom)
+        # Use theta = atan2(y, x) so r = x*cos(theta) + y*sin(theta) avoids
+        # intermediate x^2 + y^2 overflow/underflow while still rejecting (0, 0).
+        cos_t, sin_t = cos(node), sin(node)
+        radius = add(multiply(x, cos_t), multiply(y, sin_t))
+        one = broadcast(
+            constant(
+                1,
+                TensorSpec(
+                    dtype=node.spec.dtype,
+                    representation=node.spec.representation,
+                    role="constant",
+                ),
+            ),
+            node.spec.indices,
+            (),
+        )
+        zero = _zero_like(node)
+        return scaled_bilinear(
+            zero if dy is None else dy,
+            cos_t,
+            zero if dx is None else dx,
+            sin_t,
+            radius,
+            one,
+        )
     if node.op == "scaled_bilinear":
         return _combine(
             _scaled_partial(node, tangent, index)
@@ -573,12 +590,24 @@ def _vjp_graph(
         ]
     if node.op == "atan2":
         y, x = node.inputs
-        denom = add(multiply(x, x), multiply(y, y))
+        cos_t, sin_t = cos(node), sin(node)
+        radius = add(multiply(x, cos_t), multiply(y, sin_t))
+        one = broadcast(
+            constant(
+                1,
+                TensorSpec(
+                    dtype=node.spec.dtype,
+                    representation=node.spec.representation,
+                    role="constant",
+                ),
+            ),
+            node.spec.indices,
+            (),
+        )
+        zero = _zero_like(bar)
         return [
-            divide(multiply(bar, x), denom) if active[0] else None,
-            add(divide(multiply(bar, y), denom), coefficients=(-1,))
-            if active[1]
-            else None,
+            scaled_bilinear(bar, cos_t, zero, zero, radius, one) if active[0] else None,
+            scaled_bilinear(zero, zero, bar, sin_t, radius, one) if active[1] else None,
         ]
     if node.op == "scaled_bilinear":
         return [
@@ -1238,17 +1267,28 @@ def linearize(
                 f"generated tangent name collides with input/output: {generated}"
             )
         tangent_nodes[name] = _derivative_input(node, generated)
-    derivative_nodes = needed
     if external_where:
         from .autodiff import _real_derivative_nodes
 
         derivative_nodes = _real_derivative_nodes(program)
+    else:
+        # Stop forward tangent traversal at stop_gradient boundaries while keeping
+        # stopped primal ancestors alive in the generated forward graph.
+        derivative_nodes = set()
+        pending_diff = list(selected_outputs.values())
+        while pending_diff:
+            current = pending_diff.pop()
+            if current in derivative_nodes:
+                continue
+            derivative_nodes.add(current)
+            if current.op != "stop_gradient":
+                pending_diff.extend(current.inputs)
     tangents: dict[Node, Node | None] = {}
     generated_nodes = []
     for node in program.nodes:
         if node not in needed:
             continue
-        if external_where and node not in derivative_nodes:
+        if node not in derivative_nodes:
             continue
         if node.op == "input":
             tangent = tangent_nodes.get(node.attrs["name"])

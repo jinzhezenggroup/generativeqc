@@ -471,21 +471,34 @@ def _vjp_transcendental(
     return [_transcendental_partial(node, values, bar)]
 
 
+def _atan2_normalized(
+    y: np.ndarray, x: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Scale-safe normalization for atan2 derivatives avoiding x^2+y^2 overflow/underflow."""
+    if np.any((x == 0) & (y == 0)):
+        raise ValueError("tensor atan2 derivative requires nonzero radius")
+    scale = np.maximum(np.abs(x), np.abs(y))
+    u = x / scale
+    v = y / scale
+    norm_sq = u * u + v * v
+    return u, v, scale, norm_sq
+
+
 def _jvp_atan2(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
     y, x = values
     dy, dx = tangents
-    denom = x * x + y * y
-    if np.any(denom == 0):
-        raise ValueError("tensor atan2 derivative requires nonzero radius")
-    return (dy * x - dx * y) / denom
+    u, v, scale, norm_sq = _atan2_normalized(y, x)
+    return scaled_bilinear_value(dy, u, dx, v, scale, norm_sq)
 
 
 def _vjp_atan2(node: Node, values: typing.Any, bar: typing.Any) -> list[np.ndarray]:
     y, x = values
-    denom = x * x + y * y
-    if np.any(denom == 0):
-        raise ValueError("tensor atan2 derivative requires nonzero radius")
-    return [(bar * x) / denom, -(bar * y) / denom]
+    u, v, scale, norm_sq = _atan2_normalized(y, x)
+    zero = np.zeros_like(bar)
+    return [
+        scaled_bilinear_value(bar, u, zero, zero, scale, norm_sq),
+        scaled_bilinear_value(zero, zero, bar, v, scale, norm_sq),
+    ]
 
 
 def _jvp_cast(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:

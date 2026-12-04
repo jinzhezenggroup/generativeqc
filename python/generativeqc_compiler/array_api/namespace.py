@@ -203,10 +203,10 @@ def eye(
         raise TypeError("eye k must be an integer")
     if n_rows * cols > _MAX_STATIC_GATHER_POSITIONS:
         raise ValueError("symbolic eye exceeds the static element budget")
-    if dtype == "bool":
-        values: tuple[object, ...] = tuple(
-            (col - row == k) for row in range(n_rows) for col in range(cols)
-        )
+    if n_rows == 0 or cols == 0:
+        values: tuple[object, ...] = ()
+    elif dtype == "bool":
+        values = tuple((col - row == k) for row in range(n_rows) for col in range(cols))
     else:
         values = tuple(
             1 if (col - row == k) else 0 for row in range(n_rows) for col in range(cols)

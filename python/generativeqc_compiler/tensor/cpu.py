@@ -382,6 +382,15 @@ def _emit_prepared_cpu(
                     lines.append(
                         f"std::fill_n(p + {offsets[node]}ULL, {node.spec.size * node.spec.itemsize}ULL, static_cast<unsigned char>(0));"
                     )
+            # Validate all runtime index maps unconditionally so empty non-indexed
+            # dimensions cannot skip out-of-range index checks.
+            for axis, mapping in zip(a["axes"], maps, strict=True):
+                lines += [
+                    f"for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
+                    f"const I runtime_check = {read(mapping, 'idx_pos')};",
+                    f"if (runtime_check < 0 || runtime_check >= {shape[axis]}LL) return false;",
+                    "}",
+                ]
             selected = {}
             loop_body = []
             for ordinal, (axis, mapping) in enumerate(
@@ -466,6 +475,13 @@ def _emit_prepared_cpu(
             source_node = node.inputs[0]
             maps = node.inputs[1:]
             source_shape = source_node.spec.shape
+            for axis, mapping in zip(a["axes"], maps, strict=True):
+                lines += [
+                    f"for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
+                    f"const I runtime_check = {read(mapping, 'idx_pos')};",
+                    f"if (runtime_check < 0 || runtime_check >= {source_shape[axis]}LL) return false;",
+                    "}",
+                ]
             selected = {}
             for ordinal, (axis, mapping) in enumerate(
                 zip(a["axes"], maps, strict=True)

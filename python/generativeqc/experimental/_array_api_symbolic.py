@@ -612,6 +612,11 @@ def scatter_add(
     if idx.dtype != np.dtype("int64") or idx.ndim != 1:
         raise TypeError("scatter_add indices must be a one-dimensional int64 array")
     pos = _namespace._axis(axis, dst.ndim, "scatter_add")
+    expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
+    if src.shape != expected_shape:
+        raise ValueError(
+            f"scatter_add updates shape {src.shape} must match {expected_shape}"
+        )
     if np.any(idx < 0) or np.any(idx >= dst.shape[pos]):
         raise ValueError("scatter_add coordinate is outside its target axis")
     dtype = np.result_type(dst.dtype, src.dtype)
@@ -638,6 +643,11 @@ def scatter_max(
     if idx.dtype != np.dtype("int64") or idx.ndim != 1:
         raise TypeError("scatter_max indices must be a one-dimensional int64 array")
     pos = _namespace._axis(axis, dst.ndim, "scatter_max")
+    expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
+    if src.shape != expected_shape:
+        raise ValueError(
+            f"scatter_max updates shape {src.shape} must match {expected_shape}"
+        )
     if np.any(idx < 0) or np.any(idx >= dst.shape[pos]):
         raise ValueError("scatter_max coordinate is outside its target axis")
     dtype = np.result_type(dst.dtype, src.dtype)

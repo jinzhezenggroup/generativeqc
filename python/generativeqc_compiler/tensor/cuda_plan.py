@@ -757,7 +757,12 @@ def _streaming_reduction_virtuals(
             seen_edges.add(edge)
             parent = nodes[parent_index][0]
             child, child_operands = nodes[child_index]
-            if child.op in ("input", "constant"):
+            if child.op in (
+                "input",
+                "constant",
+                "runtime_indexed_scatter_add",
+                "runtime_indexed_max",
+            ):
                 continue
             if not any(index.domain in reduced_domains for index in child.spec.indices):
                 continue

@@ -328,3 +328,115 @@ def test_runtime_take_and_scatter_add_nonzero_axis_vjp() -> None:
         np.testing.assert_allclose(gx, 2.0 * x * counts[None, :])
     finally:
         vg.close()
+
+
+def test_review_edge_cases() -> None:
+    from generativeqc_compiler.array_api import namespace as ns
+    from generativeqc_compiler.tensor import add, reduce_sum
+    from generativeqc_compiler.tensor.ad_program import linearize
+    from generativeqc_compiler.tensor.autodiff import jvp, vjp
+    from generativeqc_compiler.tensor.interpreter import execute
+
+    # 1. Empty eye with huge row dimension must not iterate rows.
+    empty_eye = ns.eye(10**9, 0, dtype="float64")
+    assert empty_eye.shape == (10**9, 0)
+
+    # 2. Scale-safe atan2 derivatives in runtime AD (FP32 1e20 / 1e-30) and
+    #    generated ad_program (FP64 1e200) without intermediate overflow/underflow.
+    idx = Index("n", IndexSpace("n", "batch", 2))
+    y32 = input_tensor(
+        "y", TensorSpec((idx,), dtype="float32", role="parameter", differentiable=True)
+    )
+    x32 = input_tensor(
+        "x", TensorSpec((idx,), dtype="float32", role="parameter", differentiable=True)
+    )
+    prog32 = Program({"out": atan2(y32, x32)})
+    vals32 = {
+        "y": np.array([1e20, 0.0], dtype=np.float32),
+        "x": np.array([1e20, 1e-30], dtype=np.float32),
+    }
+    tang32 = {
+        "y": np.array([1.0, 1.0], dtype=np.float32),
+        "x": np.array([0.0, 0.0], dtype=np.float32),
+    }
+    jvp32 = jvp(prog32, vals32, tang32)
+    np.testing.assert_allclose(jvp32.output_tangents["out"], [5e-21, 1e30], rtol=1e-5)
+    vjp32 = vjp(prog32, vals32, {"out": np.ones(2, dtype=np.float32)})
+    np.testing.assert_allclose(vjp32.input_cotangents["y"], [5e-21, 1e30], rtol=1e-5)
+    np.testing.assert_allclose(vjp32.input_cotangents["x"], [-5e-21, 0.0], rtol=1e-5)
+
+    y64 = input_tensor(
+        "y", TensorSpec((idx,), dtype="float64", role="parameter", differentiable=True)
+    )
+    x64 = input_tensor(
+        "x", TensorSpec((idx,), dtype="float64", role="parameter", differentiable=True)
+    )
+    prog64 = Program({"out": atan2(y64, x64)})
+    lin64 = linearize(prog64, ("y", "x"))
+    rev64 = transpose_program(prog64, ("out",), inputs=("y", "x"))
+    big_vals = {
+        "y": np.array([1e200, 1.0], dtype=np.float64),
+        "x": np.array([1e200, 1.0], dtype=np.float64),
+    }
+    lin_out = execute(
+        lin64.program,
+        {
+            **big_vals,
+            "d_y": np.array([1.0, 1.0], dtype=np.float64),
+            "d_x": np.array([0.0, 0.0], dtype=np.float64),
+        },
+    )
+    np.testing.assert_allclose(lin_out.outputs["d_out"], [5e-201, 0.5], rtol=1e-12)
+    rev_out = execute(
+        rev64.program, {**big_vals, "bar_out": np.ones(2, dtype=np.float64)}
+    )
+    np.testing.assert_allclose(rev_out.outputs["bar_y"], [5e-201, 0.5], rtol=1e-12)
+    np.testing.assert_allclose(rev_out.outputs["bar_x"], [-5e-201, -0.5], rtol=1e-12)
+
+    # 3. Ordinary linearize must stop at stop_gradient wrapping non-differentiable ops.
+    n_idx = Index("n", IndexSpace("n", "batch", 3))
+    c_idx = Index("c", IndexSpace("c", "batch", 2))
+    x_node = input_tensor(
+        "x", TensorSpec((n_idx, c_idx), role="parameter", differentiable=True)
+    )
+    map_node = input_tensor("idx", TensorSpec((n_idx,), dtype="int64", role="input"))
+    stopped_prog = Program(
+        {
+            "out": add(
+                x_node,
+                stop_gradient(runtime_indexed_max(x_node, x_node, ((0, map_node),))),
+            )
+        }
+    )
+    stopped_lin = linearize(stopped_prog, ("x",))
+    res_lin = execute(
+        stopped_lin.program,
+        {
+            "x": np.ones((3, 2)),
+            "idx": np.array([0, 1, 2], dtype=np.int64),
+            "d_x": np.full((3, 2), 2.5),
+        },
+    )
+    np.testing.assert_allclose(res_lin.outputs["d_out"], np.full((3, 2), 2.5))
+
+    # 4. Streaming reduction must keep runtime scatter materialized on CUDA.
+    s_out = runtime_indexed_scatter_add(x_node, ((0, map_node),), (n_idx, c_idx))
+    red_prog = Program({"out": reduce_sum(s_out, (1,))})
+    plan = plan_cuda(
+        red_prog,
+        cuda_target_info("sm_80"),
+        schedule=TensorSchedule(stream_reductions=True, views=True, fuse=True),
+    )
+    assert not next(
+        step for step in plan.steps if step.node.op == "runtime_indexed_scatter_add"
+    ).virtual
+    assert "atomic_add_real" in emit_cuda(plan)
+
+    # 5. Eager scatter_add/scatter_max must reject broadcast-only update shapes.
+    target = np.zeros((3, 2), dtype=np.float64)
+    indices = np.array([0, 2], dtype=np.int64)
+    bad_updates = np.ones((2, 1), dtype=np.float64)
+    with pytest.raises(ValueError, match="updates shape"):
+        xp.scatter_add(target, indices, bad_updates)
+    with pytest.raises(ValueError, match="updates shape"):
+        xp.scatter_max(target, indices, bad_updates)
