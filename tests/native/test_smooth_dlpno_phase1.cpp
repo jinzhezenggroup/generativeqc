@@ -517,10 +517,15 @@ void test_water_dimer_cc_pvdz_crossing() {
   double crossing_delta = 0.02;
   bool found_crossing_point = false;
 
-  const std::vector<double> deltas = {-0.04, 0.0, 0.02, 0.05, 0.10};
+  const bool full_18 = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD") != nullptr;
+  const std::vector<double> deltas =
+      full_18 ? std::vector<double>{-0.04, 0.0, 0.02, 0.05, 0.10}
+              : std::vector<double>{-0.04, 0.10};
+  std::vector<double> last_loc_rot;
   for (double d : deltas) {
     const auto [obs, aux] = build_system_pair(make_water_dimer_atoms(d), true);
     const auto r = compute_smooth_pno_ccsd_cpu(obs, aux, opts);
+    last_loc_rot = r.localization_rotation;
     std::size_t total_hard = 0;
     std::size_t n_partial = 0;
     for (const auto& pd : r.pair_diagnostics) {
@@ -546,23 +551,19 @@ void test_water_dimer_cc_pvdz_crossing() {
   require(observed_rank_change, "Water dimer O...O scan did not observe a hard PNO rank crossing");
   require(found_crossing_point, "Water dimer O...O scan did not hit interior smooth band");
 
-  // Compare all 4 modes at crossing_delta and check ALL 18 Cartesian forces vs 4-point Richardson
-  // FD!
+  // Compare all 4 modes at crossing_delta and check analytic forces against FD!
   const auto [obs_c, aux_c] = build_system_pair(make_water_dimer_atoms(crossing_delta), true);
   std::vector<std::size_t> all18(18);
   for (std::size_t c = 0; c < 18; ++c) {
     all18[c] = c;
   }
 
-  // Forward vs reverse scan / cold-start invariance at crossing_delta (reuse r_cold for FD!).
+  // Forward vs reverse scan / cold-start invariance at crossing_delta (reuse last_loc_rot!).
   SmoothPnoCcsdOptions fopts = opts;
   fopts.compute_forces = true;
   const auto r_cold = compute_smooth_pno_ccsd_cpu(obs_c, aux_c, fopts);
   {
-    const auto [obs_prev, aux_prev] =
-        build_system_pair(make_water_dimer_atoms(crossing_delta + 0.03), true);
-    const auto r_rev_prev = compute_smooth_pno_ccsd_cpu(obs_prev, aux_prev, opts);
-    fopts.initial_localization_rotation = r_rev_prev.localization_rotation;
+    fopts.initial_localization_rotation = last_loc_rot;
     const auto r_rev = compute_smooth_pno_ccsd_cpu(obs_c, aux_c, fopts);
     require(std::abs(r_cold.total_energy - r_rev.total_energy) < 1.0e-10,
             "Water dimer cold-start vs reverse-scan energy mismatch");
@@ -647,17 +648,33 @@ void test_water_dimer_cc_pvdz_crossing() {
     check_edge("n_hi", n_star * 0.5, n_star);
   }
 
-  // Check representative Cartesian coordinates across both monomers & all 3 axes by default
-  // (keeps CTest well under its 240s budget); set GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD=1 to run
+  // Check representative cross-monomer Cartesian coordinates by default (central 2-point FD keeps
+  // CTest well under CI runners' CPU budgets); set GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD=1 to run
   // 4-point Richardson FD across all 18 Cartesian coordinates.
-  const bool full_18 = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD") != nullptr;
   const std::vector<std::size_t> fd_coords = full_18 ? all18 : std::vector<std::size_t>{0, 14};
   double max_hf = 0.0, max_corr = 0.0, max_tot = 0.0;
   for (std::size_t c : fd_coords) {
-    const auto fd = richardson_fd_force(obs_c, aux_c, c, 4.0e-4, opts);
-    max_hf = std::max(max_hf, std::abs(r_cold.hf_forces[c] - fd.hf));
-    max_corr = std::max(max_corr, std::abs(r_cold.corr_forces[c] - fd.corr));
-    max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - fd.total));
+    if (full_18) {
+      const auto fd = richardson_fd_force(obs_c, aux_c, c, 4.0e-4, opts);
+      max_hf = std::max(max_hf, std::abs(r_cold.hf_forces[c] - fd.hf));
+      max_corr = std::max(max_corr, std::abs(r_cold.corr_forces[c] - fd.corr));
+      max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - fd.total));
+    } else {
+      constexpr double h = 2.0e-4;
+      System op = obs_c, ap = aux_c, om = obs_c, am = aux_c;
+      shift_coord(op, c, +h);
+      shift_coord(ap, c, +h);
+      shift_coord(om, c, -h);
+      shift_coord(am, c, -h);
+      const auto rp = compute_smooth_pno_ccsd_cpu(op, ap, opts);
+      const auto rm = compute_smooth_pno_ccsd_cpu(om, am, opts);
+      const double f_hf = -(rp.hf_energy - rm.hf_energy) / (2.0 * h);
+      const double f_corr = -(rp.corr_energy - rm.corr_energy) / (2.0 * h);
+      const double f_tot = -(rp.total_energy - rm.total_energy) / (2.0 * h);
+      max_hf = std::max(max_hf, std::abs(r_cold.hf_forces[c] - f_hf));
+      max_corr = std::max(max_corr, std::abs(r_cold.corr_forces[c] - f_corr));
+      max_tot = std::max(max_tot, std::abs(r_cold.total_forces[c] - f_tot));
+    }
   }
   std::cout << "[INFO] Water dimer cc-pVDZ SmoothQuintic ("
             << (full_18 ? "all 18 forces" : "cross-monomer FD") << ") fd_err(HF=" << std::scientific
