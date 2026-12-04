@@ -25,25 +25,114 @@
 namespace generativeqc::f12 {
 namespace {
 
+struct CompensatedDouble {
+  double hi{0.0};
+  double lo{0.0};
+};
+
+inline void dd_add(CompensatedDouble& acc, double b) noexcept {
+  const double s = acc.hi + b;
+  const double v = s - acc.hi;
+  const double e = (acc.hi - (s - v)) + (b - v);
+  const double t = acc.lo + e;
+  const double hi = s + t;
+  acc.lo = (s - hi) + t;
+  acc.hi = hi;
+}
+
+inline void dd_fma(CompensatedDouble& acc, double a, double b) noexcept {
+  const double p = a * b;
+  const double err = std::fma(a, b, -p);
+  dd_add(acc, p);
+  dd_add(acc, err);
+}
+
+tensor::CpuSymmetricEigenResult symmetric_eigen_precise(std::vector<double> matrix, std::size_t n,
+                                                        const tensor::CpuLinalgPlan& plan) {
+  if (tensor::resolve_cpu_linalg_provider(plan, true) == tensor::CpuLinalgProvider::scalar) {
+    double scale = 0.0;
+    for (double v : matrix) scale = std::max(scale, std::abs(v));
+    if (scale > 0.0 && std::isfinite(scale)) {
+      tensor::CpuLinalgPlan scalar_plan = plan;
+      scalar_plan.provider = tensor::CpuLinalgProvider::scalar;
+      const double cap = std::max(4.0 * std::numeric_limits<double>::epsilon() * scale, 1.0e-300);
+      return tensor::cpu_symmetric_eigen(std::move(matrix), n, scalar_plan, cap);
+    }
+  }
+  return tensor::cpu_symmetric_eigen(std::move(matrix), n, plan);
+}
+
 thread_local const tensor::CpuLinalgPlan* g_mol_linalg_plan = nullptr;
+thread_local bool g_mol_use_compensated_gemm = false;
 
 class ScopedMolLinalgPlan {
  public:
-  explicit ScopedMolLinalgPlan(const tensor::CpuLinalgPlan& plan) noexcept
-      : previous_(g_mol_linalg_plan) {
+  explicit ScopedMolLinalgPlan(const tensor::CpuLinalgPlan& plan,
+                               bool use_compensated_gemm = false) noexcept
+      : previous_(g_mol_linalg_plan), previous_compensated_(g_mol_use_compensated_gemm) {
     g_mol_linalg_plan = &plan;
+    g_mol_use_compensated_gemm = use_compensated_gemm;
   }
-  ~ScopedMolLinalgPlan() noexcept { g_mol_linalg_plan = previous_; }
+  ~ScopedMolLinalgPlan() noexcept {
+    g_mol_linalg_plan = previous_;
+    g_mol_use_compensated_gemm = previous_compensated_;
+  }
   ScopedMolLinalgPlan(const ScopedMolLinalgPlan&) = delete;
   ScopedMolLinalgPlan& operator=(const ScopedMolLinalgPlan&) = delete;
 
  private:
   const tensor::CpuLinalgPlan* previous_;
+  bool previous_compensated_;
 };
 
+// Under ill-conditioned inverse-Cholesky RI metrics (cond(J) ~ 1e10), fitted Coulomb
+// amplitudes reach O(1e4..1e5) and robust DF F12 pair contractions cancel O(1e8..1e10)
+// down to O(1). Portable double-double accumulation avoids O(1e-10 Ha) uncompensated
+// scalar-GEMM rounding noise without affecting normal well-conditioned metrics.
 void dispatch_mol_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
                        double alpha, const double* a, std::size_t lda, const double* b,
                        std::size_t ldb, double beta, double* c, std::size_t ldc) {
+  if (g_mol_use_compensated_gemm) {
+    std::vector<double> a_buf;
+    const double* a_rows = a;
+    std::size_t a_stride = lda;
+    if (trans_a) {
+      a_buf.resize(m * k);
+      for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t p = 0; p < k; ++p) {
+          a_buf[i * k + p] = a[p * lda + i];
+        }
+      }
+      a_rows = a_buf.data();
+      a_stride = k;
+    }
+    std::vector<double> b_buf;
+    const double* b_rows = b;
+    std::size_t b_stride = ldb;
+    if (!trans_b) {
+      b_buf.resize(n * k);
+      for (std::size_t j = 0; j < n; ++j) {
+        for (std::size_t p = 0; p < k; ++p) {
+          b_buf[j * k + p] = b[p * ldb + j];
+        }
+      }
+      b_rows = b_buf.data();
+      b_stride = k;
+    }
+    for (std::size_t i = 0; i < m; ++i) {
+      const double* ar = a_rows + i * a_stride;
+      for (std::size_t j = 0; j < n; ++j) {
+        const double* br = b_rows + j * b_stride;
+        CompensatedDouble acc{};
+        for (std::size_t p = 0; p < k; ++p) {
+          dd_fma(acc, ar[p], br[p]);
+        }
+        const double sum = acc.hi + acc.lo;
+        c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * sum;
+      }
+    }
+    return;
+  }
   const std::size_t expected_lda = trans_a ? m : k;
   const std::size_t expected_ldb = trans_b ? k : n;
   if (lda == expected_lda && ldb == expected_ldb && ldc == n) {
@@ -251,8 +340,26 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
                                               /*retain_eigenpairs=*/false, options.linalg_plan);
     const std::size_t nbf_sq = nbf * nbf;
     std::vector<double> b_tensor(naux * nbf_sq, 0.0);
-    tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
-                     df.three_center.data(), b_tensor.data(), 1.0, 0.0, options.linalg_plan);
+    if (metric_factor.used_inverse_cholesky) {
+      const double* w = metric_factor.inverse_square_root.data();
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* wp = w + p * naux;
+        double* dst = b_tensor.data() + p * nbf_sq;
+        for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
+          const double* tc = df.three_center.data() + mn * naux;
+          CompensatedDouble acc{};
+          for (std::size_t q = 0; q <= p; ++q) {
+            if (wp[q] != 0.0) {
+              dd_fma(acc, wp[q], tc[q]);
+            }
+          }
+          dst[mn] = acc.hi + acc.lo;
+        }
+      }
+    } else {
+      tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
+                       df.three_center.data(), b_tensor.data(), 1.0, 0.0, options.linalg_plan);
+    }
     b_mo.assign(naux * n_mo * n_mo, 0.0);
     std::vector<double> half(nbf * n_mo, 0.0);
     for (std::size_t p = 0; p < naux; ++p) {
@@ -841,7 +948,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     }
   }
 
-  bundle.cabs_eig = tensor::cpu_symmetric_eigen(std::move(s_perp), n_cabs_ao, options.linalg_plan);
+  bundle.cabs_eig = symmetric_eigen_precise(std::move(s_perp), n_cabs_ao, options.linalg_plan);
   for (std::size_t k = 0; k < n_cabs_ao; ++k) {
     if (bundle.cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
       bundle.kept_cabs.push_back(k);
@@ -1061,6 +1168,8 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   state.scf_iterations = bundle.rhf.iterations;
   state.aux_tile_count_jk = bundle.jk_aux_tiles.size();
   state.aux_tile_count_corr = bundle.corr_aux_tiles.size();
+  state.used_inverse_cholesky_whitening = bundle.coul_metric_jk.used_inverse_cholesky ||
+                                          bundle.coul_metric_corr().used_inverse_cholesky;
   state.mo_coefficients_obs = bundle.rhf.mo_coefficients;
   state.obs_overlap = bundle.rhf.one_e.overlap;
   state.orbital_energies_obs = bundle.rhf.orbital_energies;
@@ -1433,7 +1542,9 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   const std::size_t n_mo_obs = bundle.n_mo_obs;
   const std::size_t ncoord = bundle.ncoord;
 
-  ScopedMolLinalgPlan scoped_plan(plan);
+  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
+                               bundle.coul_metric_corr().used_inverse_cholesky;
+  ScopedMolLinalgPlan scoped_plan(plan, use_compensated);
   namespace cabs_aot = generativeqc::f12::cabs_generated;
   namespace fit_aot = generativeqc::f12::coulomb_fit_aot;
 
@@ -2335,7 +2446,7 @@ bool cabs_overlap_cotangent_needs_ozaki_cpu(std::span<const double> overlap_ri,
       s_oo[i * n_obs_ao + j] = 0.5 * (overlap_ri[i * n_ri_ao + j] + overlap_ri[j * n_ri_ao + i]);
     }
   }
-  const auto eig = tensor::cpu_symmetric_eigen(std::move(s_oo), n_obs_ao, plan);
+  const auto eig = symmetric_eigen_precise(std::move(s_oo), n_obs_ao, plan);
   if (eig.values.empty()) return true;
   const double l_min = eig.values.front();
   const double l_max = eig.values.back();
@@ -2548,7 +2659,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   const std::size_t n_aux = state.n_aux;
   const std::size_t n_aux_jk = state.n_aux_jk;
 
-  ScopedMolLinalgPlan scoped_plan(options.linalg_plan);
+  const bool use_compensated = bundle.coul_metric_jk.used_inverse_cholesky ||
+                               bundle.coul_metric_corr().used_inverse_cholesky;
+  ScopedMolLinalgPlan scoped_plan(options.linalg_plan, use_compensated);
 
   // 1. Extended DF Fock and exchange in RI space via build-time AOT kernel.
   namespace cabs_aot = generativeqc::f12::cabs_generated;
