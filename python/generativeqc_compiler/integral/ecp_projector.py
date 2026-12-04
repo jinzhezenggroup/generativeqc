@@ -456,11 +456,14 @@ def emit_ecp_quadrature_cpp(
         "    const Jet* pa, const Jet* pb, bool derivatives, double (&parts)[2][Fields]) {",
         "  for (int part=0; part<2; ++part)",
         "    for (int d=0; d<Fields; ++d) parts[part][d]=0;",
-        "  for (int q=0; q<nq; ++q) {",
-        "    if constexpr (Fields == 43)",
-        "      ecp_second_pair(va[q].v, vb[q].v, potential[0]*sphere[q].weight, parts[0]);",
-        "    else ecp_pair(va[q].v, vb[q].v, potential[0]*sphere[q].weight, derivatives, parts[0]);",
-        "  }",
+        # A zero local radial potential adds only signed zeros for finite AO jets, so
+        # skipping the angular loop preserves every bit (Stuttgart Br/I locals are zero).
+        "  if (potential[0] != 0)",
+        "    for (int q=0; q<nq; ++q) {",
+        "      if constexpr (Fields == 43)",
+        "        ecp_second_pair(va[q].v, vb[q].v, potential[0]*sphere[q].weight, parts[0]);",
+        "      else ecp_pair(va[q].v, vb[q].v, potential[0]*sphere[q].weight, derivatives, parts[0]);",
+        "    }",
     ]
     # Emit the projector multiplicities from the operator channel convention;
     # each l contains 2*l+1 orthonormal real harmonics, beginning at l*l.

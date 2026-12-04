@@ -2,6 +2,7 @@
 #define GENERATIVEQC_INTEGRALS_X2C_1E_HPP
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 #include "core/types.hpp"
@@ -86,7 +87,32 @@ struct X2c1eState {
   std::vector<double> hcore_x2c;
   /** Exact analytic nuclear derivatives dh^{X2C}/dR [ncoord, nbf, nbf]. */
   std::vector<double> hcore_x2c_derivative;
+
+  /** Compute Δh_SR = h^{X2C} - h^{NR} [nbf, nbf] (identical scalar ECP cancels out). */
+  [[nodiscard]] std::vector<double> hcore_delta() const {
+    std::vector<double> delta(hcore_x2c.size(), 0.0);
+    for (std::size_t k = 0; k < delta.size() && k < hcore_nonrel.size(); ++k) {
+      delta[k] = hcore_x2c[k] - hcore_nonrel[k];
+    }
+    return delta;
+  }
+
+  /** Approximate host bytes retained by this X2c1eState (#3531). */
+  [[nodiscard]] std::size_t retained_bytes() const noexcept {
+    return sizeof(double) *
+           (nuclear_repulsion_derivative.size() + overlap.size() + overlap_derivative.size() +
+            hcore_nonrel.size() + hcore_nonrel_derivative.size() + hcore_x2c.size() +
+            hcore_x2c_derivative.size());
+  }
 };
+
+/** Contract a symmetric public-AO weight matrix `weight_ao` `[nbf, nbf]` against the
+ * retained `X2c1eState`'s relativistic delta-hcore derivative `d/dR Tr(W * (h^{X2C} - h^{NR}))`
+ * (`[ncoord]`), returning zero when `hcore_x2c_derivative` is identical to
+ * `hcore_nonrel_derivative`.
+ */
+[[nodiscard]] std::vector<double> contract_weighted_x2c1e_delta_hcore_derivative(
+    const X2c1eState& state, std::span<const double> weight_ao);
 
 /** Build spin-free X2C-1e or DLU-X2C-1e one-electron Hamiltonian and optional
  * exact analytic nuclear derivatives (#3205).
