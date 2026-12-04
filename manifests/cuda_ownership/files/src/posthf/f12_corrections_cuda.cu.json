@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_corrections_cuda.cu",
+  "reason": "Device staging, CudaStackGrowthScope, CudaContractionContext 4 MiB cuBLAS pool, and batched cuBLAS / resident MINRES runtime orchestration for CUDA DF-MP2 ΔCV and spin-free X2C-1e ΔSR; zero handwritten scientific CUDA kernels.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

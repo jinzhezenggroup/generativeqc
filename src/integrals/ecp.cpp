@@ -7,6 +7,7 @@
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp_gaussian.hpp"
 #include "integrals/ecp_grid_cpu.hpp"
+#include "integrals/ecp_workers.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_usage.hpp"
@@ -41,38 +42,77 @@ EcpData ecp_integrals(const core::System& system, unsigned radial, unsigned angu
   radii.reserve(radial);
   sphere.reserve(runtime::size_mul(2 * angular, angular));
   ecp_quadrature(radial, angular, radii, sphere);
-  // A radial layer is still the lifetime boundary. Share its potentials and
-  // projected AO jets across every pair, independently of radial grid length.
-  ecp_grid_cpu::Scratch scratch{
-      std::vector<ecp_grid_cpu::Jet>(runtime::size_mul(n, sphere.size())),
-      std::vector<ecp_grid_cpu::Jet>(runtime::size_mul(n, projector_count))};
+  // A radial layer is still the lifetime boundary. Partition radial layers with
+  // deterministic fixed-stride interleaving across bounded CPU workers so decaying
+  // radial ECP potentials are load-balanced while preserving bitwise determinism via
+  // independent per-thread accumulators reduced in ascending thread order (#3531).
+  const unsigned nthreads = detail::resolve_ecp_worker_count(radii.size());
+  std::vector<std::vector<double>> local_buf(nthreads);
+  std::vector<std::vector<double>> nonlocal_buf(nthreads);
+  std::vector<std::vector<double>> local_deriv_buf(nthreads);
+  std::vector<std::vector<double>> nonlocal_deriv_buf(nthreads);
+  if (nthreads > 1U) {
+    for (unsigned tid = 0; tid < nthreads; ++tid) {
+      local_buf[tid].assign(size, 0.0);
+      nonlocal_buf[tid].assign(size, 0.0);
+      if (derivatives) {
+        local_deriv_buf[tid].assign(derivative_elements, 0.0);
+        nonlocal_deriv_buf[tid].assign(derivative_elements, 0.0);
+      }
+    }
+  }
   runtime::sample_cpu_capacity(runtime::vector_capacities(
-      out.local, out.nonlocal, out.local_derivative, out.nonlocal_derivative, aos, radii, sphere,
-      scratch.values, scratch.projections));
+      out.local, out.nonlocal, out.local_derivative, out.nonlocal_derivative, aos, radii, sphere));
   for (std::size_t center = 0; center < system.atoms.size(); ++center) {
     if (!system.atoms[center].ecp_core) continue;
-    for (const auto& radial_point : radii) {
-      ecp_grid_cpu::layer(
-          system, aos, radial_point, sphere, center, derivatives, scratch,
-          [&](std::size_t a, std::size_t b, const double (&parts)[2][10]) {
-            for (unsigned part = 0; part < 2; ++part) {
-              const auto& v = parts[part];
-              auto& matrix = part == 0 ? out.local : out.nonlocal;
-              auto& gradient = part == 0 ? out.local_derivative : out.nonlocal_derivative;
-              for (unsigned transpose = 0; transpose < (a == b ? 1U : 2U); ++transpose) {
-                const auto item = transpose ? b * n + a : a * n + b;
-                matrix[item] += v[0];
-                if (derivatives)
-                  for (unsigned d = 0; d < 3; ++d) {
-                    gradient[(std::size_t{aos[a].shell->atom_index} * 3 + d) * size + item] +=
-                        v[d + 1];
-                    gradient[(std::size_t{aos[b].shell->atom_index} * 3 + d) * size + item] +=
-                        v[d + 4];
-                    gradient[(center * 3 + d) * size + item] += v[d + 7];
-                  }
+    detail::run_ecp_workers(nthreads, [&](unsigned tid, const std::atomic<bool>& cancelled) {
+      const auto part = detail::strided_radial_partition(radii.size(), nthreads, tid);
+      if (part.empty()) return;
+      ecp_grid_cpu::Scratch scratch{
+          std::vector<ecp_grid_cpu::Jet>(runtime::size_mul(n, sphere.size())),
+          std::vector<ecp_grid_cpu::Jet>(runtime::size_mul(n, projector_count))};
+      auto& loc = (nthreads == 1U) ? out.local : local_buf[tid];
+      auto& nloc = (nthreads == 1U) ? out.nonlocal : nonlocal_buf[tid];
+      auto& loc_d = (nthreads == 1U) ? out.local_derivative : local_deriv_buf[tid];
+      auto& nloc_d = (nthreads == 1U) ? out.nonlocal_derivative : nonlocal_deriv_buf[tid];
+      for (std::size_t ridx = part.start; ridx < part.end; ridx += part.step) {
+        if (cancelled.load(std::memory_order_acquire)) break;
+        ecp_grid_cpu::layer(
+            system, aos, radii[ridx], sphere, center, derivatives, scratch,
+            [&](std::size_t a, std::size_t b, const double (&parts)[2][10]) {
+              for (unsigned part_idx = 0; part_idx < 2; ++part_idx) {
+                const auto& v = parts[part_idx];
+                auto& matrix = part_idx == 0 ? loc : nloc;
+                auto& gradient = part_idx == 0 ? loc_d : nloc_d;
+                for (unsigned transpose = 0; transpose < (a == b ? 1U : 2U); ++transpose) {
+                  const auto item = transpose ? b * n + a : a * n + b;
+                  matrix[item] += v[0];
+                  if (derivatives)
+                    for (unsigned d = 0; d < 3; ++d) {
+                      gradient[(std::size_t{aos[a].shell->atom_index} * 3 + d) * size + item] +=
+                          v[d + 1];
+                      gradient[(std::size_t{aos[b].shell->atom_index} * 3 + d) * size + item] +=
+                          v[d + 4];
+                      gradient[(center * 3 + d) * size + item] += v[d + 7];
+                    }
+                }
               }
-            }
-          });
+            });
+      }
+    });
+  }
+  if (nthreads > 1U) {
+    for (unsigned tid = 0; tid < nthreads; ++tid) {
+      for (std::size_t i = 0; i < size; ++i) {
+        out.local[i] += local_buf[tid][i];
+        out.nonlocal[i] += nonlocal_buf[tid][i];
+      }
+      if (derivatives) {
+        for (std::size_t i = 0; i < derivative_elements; ++i) {
+          out.local_derivative[i] += local_deriv_buf[tid][i];
+          out.nonlocal_derivative[i] += nonlocal_deriv_buf[tid][i];
+        }
+      }
     }
   }
   return out;

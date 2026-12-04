@@ -750,4 +750,28 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
   return state;
 }
 
+std::vector<double> contract_weighted_x2c1e_delta_hcore_derivative(
+    const X2c1eState& state, std::span<const double> weight_ao) {
+  const std::size_t nbf_sq = state.nbf * state.nbf;
+  if (state.nbf == 0 || weight_ao.size() != nbf_sq) {
+    throw std::invalid_argument("X2C-1e weighted derivative contract weight_ao size mismatch");
+  }
+  if (state.ncoord == 0 || state.hcore_x2c_derivative.size() != state.ncoord * nbf_sq ||
+      state.hcore_nonrel_derivative.size() != state.ncoord * nbf_sq) {
+    throw std::invalid_argument(
+        "X2C-1e retained state does not contain analytic nuclear derivatives");
+  }
+  std::vector<double> grad(state.ncoord, 0.0);
+  for (std::size_t c = 0; c < state.ncoord; ++c) {
+    const double* dh_x2c = state.hcore_x2c_derivative.data() + c * nbf_sq;
+    const double* dh_nr = state.hcore_nonrel_derivative.data() + c * nbf_sq;
+    double acc = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      acc += weight_ao[k] * (dh_x2c[k] - dh_nr[k]);
+    }
+    grad[c] = acc;
+  }
+  return grad;
+}
+
 }  // namespace generativeqc::integrals

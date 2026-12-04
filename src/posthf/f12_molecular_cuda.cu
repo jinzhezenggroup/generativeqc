@@ -14,6 +14,7 @@
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
 
 namespace generativeqc::f12 {
@@ -329,6 +330,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.contraction_work = total_work;
   result.mo_coefficients_obs = state.mo_coefficients_obs;
   result.obs_overlap = state.obs_overlap;
+  result.aux_tile_count_jk = state.aux_tile_count_jk;
+  result.aux_tile_count_corr = state.aux_tile_count_corr;
   result.orbital_energies_obs = state.orbital_energies_obs;
   result.homo_energy = state.homo_energy;
   result.lumo_energy = state.lumo_energy;
@@ -344,6 +347,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     result.mp2_ordinary_forces = cpu_forces.mp2_ordinary_forces;
     result.f12_correction_forces = cpu_forces.f12_correction_forces;
     result.total_forces = cpu_forces.total_forces;
+    result.used_ozaki_cabs_cotangent = cpu_forces.used_ozaki_cabs_cotangent;
   }
   return result;
 }
@@ -353,13 +357,20 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda_device(
     const core::System& df_aux_system, int device_id, const MolecularDfMp2F12Options& options) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CUDA device scope"); };
   runtime::CudaDeviceScope device_scope(device_id, cuda_throw);
+  // Reclaim any launch-time per-thread CUDA stack growth above entry/lease floors
+  // after all F12 device work drains on this device (#3531).
+  runtime::CudaStackGrowthScope stack_growth;
+  static_cast<void>(stack_growth.begin());
 
   cudaStream_t stream = nullptr;
   check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
              "cudaStreamCreateWithFlags");
   try {
     tensor::CudaContractionContext blas_ctx;
-    if (!blas_ctx.prepare(stream) || blas_ctx.handle() == nullptr) {
+    // Bind a budgeted 4 MiB cuBLAS workspace pool (with automatic 0-byte fallback
+    // on allocation pressure) to avoid split-K serialization (#3531).
+    if (!blas_ctx.prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
+        blas_ctx.handle() == nullptr) {
       throw std::runtime_error("failed to prepare CUDA contraction context for DF-MP2-F12");
     }
     const auto result = compute_molecular_df_mp2_f12_cuda(obs_system, cabs_system, df_aux_system,

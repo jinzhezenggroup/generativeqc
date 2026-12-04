@@ -10,6 +10,11 @@
 #include "molecule/basis.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
+#if GENERATIVEQC_HAS_CUDA
+#include <cuda_runtime_api.h>
+
+#include "runtime/cuda_stack_lease.hpp"
+#endif
 #include "scf/cuda/df_source_domain.hpp"
 #include "scf/cuda/df_spin_domain.hpp"
 #include "scf/cuda/rhf_policy.hpp"
@@ -24,6 +29,33 @@
 namespace generativeqc::scf {
 namespace {
 constexpr std::size_t kDefaultDeviceBudget = 256U * 1024U * 1024U;
+
+generativeqc_status build_cuda_one_electron_integrals_bounded_stack(
+    int device, const core::System& system, integrals::IntegralData& output, std::string& detail,
+    bool include_derivatives, bool include_nuclear_derivatives) {
+#if GENERATIVEQC_HAS_CUDA
+  if (include_derivatives && device >= 0) {
+    // Explicit 1e derivative export launches high-frame Dual kernels; reclaim launch-time
+    // per-thread stack backing above entry/lease floors immediately on scope exit (#3531).
+    int previous_device = -1;
+    const bool restore_device =
+        cudaGetDevice(&previous_device) == cudaSuccess && previous_device != device;
+    if (cudaSetDevice(device) == cudaSuccess) {
+      generativeqc_status status = GENERATIVEQC_STATUS_SUCCESS;
+      {
+        runtime::CudaStackGrowthScope stack_growth;
+        static_cast<void>(stack_growth.begin());
+        status = build_cuda_one_electron_integrals(
+            device, system, output, detail, include_derivatives, include_nuclear_derivatives);
+      }
+      if (restore_device) static_cast<void>(cudaSetDevice(previous_device));
+      return status;
+    }
+  }
+#endif
+  return build_cuda_one_electron_integrals(device, system, output, detail, include_derivatives,
+                                           include_nuclear_derivatives);
+}
 
 bool has_full_range_exact_values(const FockBuildSpec& spec) {
   return (spec.coulomb.present && spec.coulomb.approximation == FockApproximation::Exact) ||
@@ -448,8 +480,8 @@ struct PreparedFockPlan::Impl {
       const bool export_derivatives =
           derivatives && !(has_df && !has_exact && strategy.spec.derivative_order == 0 &&
                            retained_fitted_derivative_order != 0);
-      checked(build_cuda_one_electron_integrals(device, system, cartesian, detail,
-                                                export_derivatives, export_derivatives),
+      checked(build_cuda_one_electron_integrals_bounded_stack(
+                  device, system, cartesian, detail, export_derivatives, export_derivatives),
               detail);
       auto ints = integrals::transform_integrals(cartesian, system);
       if (has_df)
@@ -830,8 +862,8 @@ void PreparedFockPlan::ensure_one_electron_derivatives() const {
   runtime::df_progress::Scope export_trace("deferred_one_electron_derivatives");
   integrals::IntegralData cartesian;
   std::string detail;
-  checked(build_cuda_one_electron_integrals(impl_->device_id, impl_->orbital, cartesian, detail,
-                                            true, true),
+  checked(build_cuda_one_electron_integrals_bounded_stack(impl_->device_id, impl_->orbital,
+                                                          cartesian, detail, true, true),
           detail);
   auto derivatives = integrals::transform_integrals(cartesian, impl_->orbital);
   if (derivatives.nbf != one.nbf || derivatives.ncoord != coordinates ||

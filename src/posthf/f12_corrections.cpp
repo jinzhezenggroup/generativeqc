@@ -16,6 +16,7 @@
 #include "f12/generated_f12_tplus_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "response/resident_minres.hpp"
 #include "response/solve.hpp"
 
 namespace generativeqc::f12 {
@@ -332,6 +333,7 @@ struct ConvergedDfRhfReference {
   std::size_t n_mo{0};
   std::size_t n_occ{0};
   std::size_t naux{0};
+  std::size_t scf_iterations{0};
   std::vector<double> c_mo;  // [nbf, n_mo]
   std::vector<double> eps;   // [n_mo]
   std::vector<double> d_hf;  // [nbf, nbf] = C_occ C_occ^T (spin-orbital density, trace = n_occ)
@@ -512,6 +514,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
         c_occ = std::move(c_occ_cand);
         d_hf = std::move(d_cand);
         ref.hf_energy = energy;
+        ref.scf_iterations = iter;
         converged = true;
         break;
       }
@@ -653,7 +656,8 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
     const core::System& obs_system, const core::System& df_aux_system,
     const ConvergedDfRhfReference& ref, const integrals::DensityFittingIntegralData& df,
     const std::vector<double>& overlap_deriv, const std::vector<double>& hcore_deriv,
-    std::size_t n_frozen, bool compute_forces, const tensor::CpuLinalgPlan& plan) {
+    std::size_t n_frozen, bool compute_forces, bool use_minres_cphf,
+    const tensor::CpuLinalgPlan& plan) {
   if (n_frozen >= ref.n_occ) {
     throw std::invalid_argument("n_frozen must be strictly less than n_occ");
   }
@@ -926,23 +930,110 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
       },
       response::LinearResponseSymmetry::Symmetric};
 
-  response::GmresOptions gmres_options{};
-  gmres_options.relative_tolerance = 1.0e-12;
-  gmres_options.absolute_tolerance = 1.0e-14;
-  gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
-  gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
-  const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
-  const auto response_result =
-      response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
-  if (!response_result.converged()) {
-    throw std::runtime_error(
-        std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
-        response::gmres_status_name(response_result.status));
+  std::vector<double> z_solution(n_ov, 0.0);
+  if (use_minres_cphf && n_ov > 0) {
+    // Host resident backend for Paige-Saunders preconditioned MINRES (#3531) with
+    // gap_floor = 1e-2 preconditioner and explicit post-solve true residual check.
+    class HostCphfMinresBackend final : public response::ResidentKrylovBackend {
+     public:
+      HostCphfMinresBackend(
+          std::size_t dim, std::span<const double> diag,
+          std::function<void(std::span<const double>, std::span<double>)> apply_fn)
+          : dim_(dim),
+            slots_(response::kMinresVectorSlots, std::vector<double>(dim, 0.0)),
+            inv_diag_(dim, 0.0),
+            apply_fn_(std::move(apply_fn)) {
+        for (std::size_t i = 0; i < dim; ++i) {
+          inv_diag_[i] = 1.0 / std::max(std::abs(diag[i]), 1.0e-2);
+        }
+      }
+      std::size_t dimension() const noexcept override { return dim_; }
+      std::size_t vector_slots() const noexcept override { return slots_.size(); }
+      std::size_t owned_resident_bytes() const noexcept override {
+        return (slots_.size() + 1) * dim_ * sizeof(double);
+      }
+      void upload(std::size_t slot, std::span<const double> values) override {
+        std::copy(values.begin(), values.end(), slots_[slot].begin());
+      }
+      void download(std::size_t slot, std::span<double> values) override {
+        std::copy(slots_[slot].begin(), slots_[slot].end(), values.begin());
+      }
+      void zero(std::size_t slot) override {
+        std::fill(slots_[slot].begin(), slots_[slot].end(), 0.0);
+      }
+      void copy(std::size_t dst, std::size_t src) override { slots_[dst] = slots_[src]; }
+      void scale(std::size_t slot, double alpha) override {
+        for (double& v : slots_[slot]) v *= alpha;
+      }
+      void axpy(std::size_t dst, double alpha, std::size_t src) override {
+        for (std::size_t i = 0; i < dim_; ++i) slots_[dst][i] += alpha * slots_[src][i];
+      }
+      double dot(std::size_t left, std::size_t right) override {
+        return vec_dot(slots_[left], slots_[right]);
+      }
+      double norm(std::size_t slot) override {
+        return std::sqrt(vec_dot(slots_[slot], slots_[slot]));
+      }
+      void apply(std::size_t dst, std::size_t src) override { apply_fn_(slots_[src], slots_[dst]); }
+      bool has_right_preconditioner() const noexcept override { return true; }
+      void precondition(std::size_t dst, std::size_t src) override {
+        for (std::size_t i = 0; i < dim_; ++i) slots_[dst][i] = inv_diag_[i] * slots_[src][i];
+      }
+
+     private:
+      std::size_t dim_;
+      std::vector<std::vector<double>> slots_;
+      std::vector<double> inv_diag_;
+      std::function<void(std::span<const double>, std::span<double>)> apply_fn_;
+    };
+
+    HostCphfMinresBackend backend(n_ov, diag_precond, cphf_problem.apply());
+    response::MinresOptions minres_opts{};
+    minres_opts.rtol = 1.0e-12;
+    minres_opts.max_iterations = std::max<std::size_t>(128, 4 * n_ov);
+    const auto minres_res = response::solve_minres_resident(backend, rhs_z, minres_opts);
+    const double true_res = response::minres_true_residual(backend, 2);
+    const double rhs_norm = backend.norm(1);
+    if (minres_res.converged() && std::isfinite(true_res) &&
+        true_res <= 1.0e-9 * std::max(1.0, rhs_norm)) {
+      backend.download(0, z_solution);
+    } else {
+      // Bounded fallback to restarted GMRES if MINRES encounters severe indefiniteness.
+      response::GmresOptions gmres_options{};
+      gmres_options.relative_tolerance = 1.0e-12;
+      gmres_options.absolute_tolerance = 1.0e-14;
+      gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
+      gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
+      const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
+      const auto response_result =
+          response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
+      if (!response_result.converged()) {
+        throw std::runtime_error(
+            std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
+            response::gmres_status_name(response_result.status));
+      }
+      z_solution.assign(response_result.solution.begin(), response_result.solution.end());
+    }
+  } else {
+    response::GmresOptions gmres_options{};
+    gmres_options.relative_tolerance = 1.0e-12;
+    gmres_options.absolute_tolerance = 1.0e-14;
+    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
+    gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
+    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
+    const auto response_result =
+        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
+    if (!response_result.converged()) {
+      throw std::runtime_error(
+          std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
+          response::gmres_status_name(response_result.status));
+    }
+    z_solution.assign(response_result.solution.begin(), response_result.solution.end());
   }
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t a = 0; a < n_vir; ++a) {
       // Z_{ia} multiplies dF^{skel}_{ia} once; symmetric P^(2)_{ia} = P^(2)_{ai} = 0.5 * Z_{ia}.
-      const double val = 0.5 * response_result.solution[i * n_vir + a];
+      const double val = 0.5 * z_solution[i * n_vir + a];
       p2[i * n_mo + (n_occ + a)] = val;
       p2[(n_occ + a) * n_mo + i] = val;
     }
@@ -1990,7 +2081,8 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
 
   const auto val = evaluate_frozen_core_df_mp2_corr(
       obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
-      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+      options.n_frozen_valence, options.compute_forces, options.use_minres_cphf,
+      options.linalg_plan);
   // When valence and core-valence frozen counts coincide (e.g. Na/Mg/Al with Z <= 13
   // 1s-only frozen core), ΔCV vanishes identically without redundant MP2/CPHF work (#3529).
   const auto cv = (options.n_frozen_cv == options.n_frozen_valence)
@@ -1998,7 +2090,7 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
                       : evaluate_frozen_core_df_mp2_corr(
                             obs_system, df_aux_system, ref, df, one_e.overlap_derivative,
                             one_e.hcore_derivative, options.n_frozen_cv, options.compute_forces,
-                            options.linalg_plan);
+                            options.use_minres_cphf, options.linalg_plan);
 
   DeltaCvResult out;
   out.hf_energy = ref.hf_energy;
@@ -2028,9 +2120,20 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
 DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
                                           const core::System& df_aux_system,
                                           const F12CorrectionOptions& options) {
-  auto x2c_opts = options.x2c;
-  x2c_opts.linalg_plan = options.linalg_plan;
-  const auto x2c = integrals::build_x2c_1e_state(obs_system, options.compute_forces, x2c_opts);
+  integrals::X2c1eState owned_x2c;
+  const integrals::X2c1eState* x2c_ptr = options.retained_x2c_state;
+  if (x2c_ptr == nullptr) {
+    auto x2c_opts = options.x2c;
+    x2c_opts.linalg_plan = options.linalg_plan;
+    owned_x2c = integrals::build_x2c_1e_state(obs_system, options.compute_forces, x2c_opts);
+    x2c_ptr = &owned_x2c;
+  } else if (options.compute_forces && x2c_ptr->hcore_x2c_derivative.empty()) {
+    throw std::invalid_argument(
+        "retained X2c1eState passed to ΔSR with compute_forces=true lacks nuclear derivatives");
+  }
+  const integrals::X2c1eState& x2c = *x2c_ptr;
+  // Build DF values only; nuclear force contractions stream directly through
+  // contract_weighted_density_fitting_derivative without materializing dA/dR.
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system,
                                                              /*include_derivatives=*/false, 0.0);
   if (options.unrestricted || obs_system.multiplicity != 1) {
@@ -2073,23 +2176,36 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
     return out;
   }
 
-  // Each Hamiltonian (nonrelativistic vs spin-free X2C-1e/DLU-X2C-1e) converges its own
-  // DF-RHF orbitals while retaining identical scalar ECPs on heavy atoms (#3205).
+  // Converge nonrelativistic DF-RHF first, then warm-start the spin-free X2C-1e/DLU-X2C-1e
+  // DF-RHF solve from the converged NR density (with safe cold fallback, #3531).
   const auto ref_nr = solve_closed_shell_df_rhf_with_hcore(
       obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
       x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_nonrel,
       x2c.hcore_nonrel_derivative, options);
-  const auto ref_x2c = solve_closed_shell_df_rhf_with_hcore(
-      obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
-      x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
-      x2c.hcore_x2c_derivative, options);
+  F12CorrectionOptions x2c_scf_opts = options;
+  x2c_scf_opts.initial_density = ref_nr.d_hf;
+  ConvergedDfRhfReference ref_x2c;
+  try {
+    ref_x2c = solve_closed_shell_df_rhf_with_hcore(
+        obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+        x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+        x2c.hcore_x2c_derivative, x2c_scf_opts);
+  } catch (const std::runtime_error&) {
+    x2c_scf_opts.initial_density.clear();
+    ref_x2c = solve_closed_shell_df_rhf_with_hcore(
+        obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+        x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+        x2c.hcore_x2c_derivative, x2c_scf_opts);
+  }
 
   const auto mp2_nr = evaluate_frozen_core_df_mp2_corr(
       obs_system, df_aux_system, ref_nr, df, x2c.overlap_derivative, x2c.hcore_nonrel_derivative,
-      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+      options.n_frozen_valence, options.compute_forces, options.use_minres_cphf,
+      options.linalg_plan);
   const auto mp2_x2c = evaluate_frozen_core_df_mp2_corr(
       obs_system, df_aux_system, ref_x2c, df, x2c.overlap_derivative, x2c.hcore_x2c_derivative,
-      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+      options.n_frozen_valence, options.compute_forces, options.use_minres_cphf,
+      options.linalg_plan);
 
   DeltaSrResult out;
   out.is_unrestricted = false;
@@ -2100,6 +2216,8 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
   out.mp2_x2c_energy = mp2_x2c.corr_energy;
   out.delta_sr_mp2_corr_energy = mp2_x2c.corr_energy - mp2_nr.corr_energy;
   out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
+  out.scf_iterations_nonrel = ref_nr.scf_iterations;
+  out.scf_iterations_x2c = ref_x2c.scf_iterations;
 
   if (options.compute_forces) {
     const std::size_t ncoord = ref_nr.hf_forces.size();
