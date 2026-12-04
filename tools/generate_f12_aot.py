@@ -21,6 +21,10 @@ from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_v_tile_aot_cpu,
     emit_ccsd_f12_v_tile_aot_cuda,
 )
+from generativeqc_compiler.cc.smooth_pno import (
+    emit_smooth_pno_aot_cpu,
+    emit_smooth_pno_aot_cuda,
+)
 from generativeqc_compiler.cc.tf12_kohn import (
     emit_kohn_tf12_aot_cpu,
     emit_kohn_tf12_aot_cuda,
@@ -79,6 +83,7 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_tf12_kohn_cpu.hpp", emit_kohn_tf12_aot_cpu),
     ("generated_f12_ordinary_df_factors_cpu.hpp", emit_ordinary_df_factors_aot_cpu),
     ("generated_f12_focal_combine_cpu.hpp", emit_focal_linear_combine_aot_cpu),
+    ("generated_smooth_pno_cpu.hpp", emit_smooth_pno_aot_cpu),
 )
 
 CUDA_HEADERS: tuple[HeaderSpec, ...] = (
@@ -102,6 +107,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_tf12_kohn_cuda.cuh", emit_kohn_tf12_aot_cuda),
     ("generated_f12_ordinary_df_factors_cuda.cuh", emit_ordinary_df_factors_aot_cuda),
     ("generated_f12_focal_combine_cuda.cuh", emit_focal_linear_combine_aot_cuda),
+    ("generated_smooth_pno_cuda.cuh", emit_smooth_pno_aot_cuda),
 )
 
 
