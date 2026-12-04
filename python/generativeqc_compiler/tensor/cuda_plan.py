@@ -842,6 +842,7 @@ def plan_cuda(
         allow_cuda_boolean=has_boolean,
         allow_cuda_where=has_boolean,
     )
+    program_precision(program)
     checked_size(max_bytes, "tensor byte budget")
     checked_size(library_bytes, "library workspace")
     checked_size(provider_bytes, "provider allowance")
