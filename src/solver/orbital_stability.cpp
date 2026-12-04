@@ -905,8 +905,16 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
   const std::size_t nbf = one_e.nbf;
   const std::size_t naux = df.naux;
   const std::size_t nbf_sq = nbf * nbf;
+  // Use the #3529 RI inverse-Cholesky whitener in the full-rank regime (<= 1e-10) so DF-UHF
+  // SCF matches the ill-conditioned F12 RI panels while preserving explicit truncation (> 1e-10).
   const auto metric_factor =
-      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
+      (options.metric_relative_threshold <= 1.0e-10)
+          ? integrals::factor_density_fitting_metric_ri_whitener(
+                df.metric, naux, options.metric_relative_threshold,
+                /*retry_relative_threshold=*/1.0e-12, /*residual_tolerance=*/2.0e-7,
+                /*retain_eigenpairs=*/false, options.linalg_plan)
+          : integrals::factor_density_fitting_metric(df.metric, naux,
+                                                     options.metric_relative_threshold);
 
   // Symmetric overlap orthogonalizer S^{-1/2} for physical commutator checks,
   // and canonical orthogonalizer X for SCF diagonalization.
@@ -1344,8 +1352,17 @@ DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbi
   const std::size_t nbf = one_e.nbf;
   const std::size_t naux = df.naux;
   const std::size_t nbf_sq = nbf * nbf;
+  // Use the #3529 RI inverse-Cholesky whitener in the full-rank regime (<= 1e-10) so DF-RHF
+  // SCF stays stationary with the ill-conditioned F12 RI panels while preserving explicit
+  // spectral truncation (> 1e-10).
   const auto metric_factor =
-      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
+      (options.metric_relative_threshold <= 1.0e-10)
+          ? integrals::factor_density_fitting_metric_ri_whitener(
+                df.metric, naux, options.metric_relative_threshold,
+                /*retry_relative_threshold=*/1.0e-12, /*residual_tolerance=*/2.0e-7,
+                /*retain_eigenpairs=*/false, options.linalg_plan)
+          : integrals::factor_density_fitting_metric(df.metric, naux,
+                                                     options.metric_relative_threshold);
 
   const auto sym_inv_sqrt =
       symmetric_overlap_inv_sqrt(one_e.overlap, nbf, 1.0e-10, options.linalg_plan);

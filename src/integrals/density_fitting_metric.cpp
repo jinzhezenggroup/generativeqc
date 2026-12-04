@@ -523,4 +523,99 @@ std::vector<double> density_fitting_full_rank_inverse_response(
   return bar_j;
 }
 
+std::vector<double> density_fitting_ri_whitener_response(const DensityFittingMetricFactor& factor,
+                                                         const std::vector<double>& bar_w,
+                                                         const tensor::CpuLinalgPlan& plan) {
+  const std::size_t n = factor.dimension;
+  const auto elements = checked_matrix_elements(n, "DF whitener response dimension is invalid");
+  if (factor.effective_rank != n || factor.inverse_square_root.size() != elements ||
+      bar_w.size() != elements) {
+    throw std::invalid_argument(
+        "full-rank DF whitener response requires matching full-rank factor");
+  }
+  require_finite(factor.inverse_square_root, "DF whitener response requires finite whitener");
+  require_finite(bar_w, "DF whitener response requires finite cotangent");
+
+  std::vector<double> bar_j(elements, 0.0);
+  if (factor.used_inverse_cholesky) {
+    // Exact inverse-Cholesky derivative pullback (#3529):
+    // W = L^{-1}, L L^T = J => dW = -S W where S = L^{-1} dL = tril_{1/2}(W dJ W^T).
+    // tr(bar_W^T dW) = -tr((bar_W W^T)^T S) = tr(bar_J^T dJ),
+    // with M = bar_W W^T, K_{ij} = K_{ji} = -0.5 * M_{ij} (i >= j), bar_J = W^T K W.
+    std::vector<double> m_mat(elements, 0.0);
+    tensor::cpu_gemm('N', 'T', n, n, n, bar_w.data(), factor.inverse_square_root.data(),
+                     m_mat.data(), 1.0, 0.0, plan);
+    std::vector<double> k_mat(elements, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+      k_mat[i * n + i] = -0.5 * m_mat[i * n + i];
+      for (std::size_t j = 0; j < i; ++j) {
+        const double v = -0.5 * m_mat[i * n + j];
+        k_mat[i * n + j] = v;
+        k_mat[j * n + i] = v;
+      }
+    }
+    std::vector<double> tmp(elements, 0.0);
+    tensor::cpu_gemm('T', 'N', n, n, n, factor.inverse_square_root.data(), k_mat.data(), tmp.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), factor.inverse_square_root.data(), bar_j.data(),
+                     1.0, 0.0, plan);
+  } else {
+    if (factor.eigenvalues.size() != n || factor.eigenvectors.size() != elements) {
+      throw std::invalid_argument(
+          "symmetric DF whitener response requires retained eigenpairs on factor");
+    }
+    require_finite(factor.eigenvalues, "DF whitener response requires finite eigenvalues");
+    require_finite(factor.eigenvectors, "DF whitener response requires finite eigenvectors");
+    std::vector<double> sym_bar(elements, 0.0);
+    for (std::size_t p = 0; p < n; ++p) {
+      sym_bar[p * n + p] = bar_w[p * n + p];
+      for (std::size_t q = p + 1; q < n; ++q) {
+        const double s = std::midpoint(bar_w[p * n + q], bar_w[q * n + p]);
+        sym_bar[p * n + q] = s;
+        sym_bar[q * n + p] = s;
+      }
+    }
+    // Pull symmetric bar_W through J^{-1/2} via Daleckii-Krein in the retained eigenbasis of J:
+    // d(J^{-1/2}) = U [ ((l_p^{-1/2} - l_q^{-1/2}) / (l_p - l_q)) * (U^T dJ U)_pq ] U^T.
+    std::vector<double> tmp(elements, 0.0);
+    std::vector<double> w_eig(elements, 0.0);
+    tensor::cpu_gemm('T', 'N', n, n, n, factor.eigenvectors.data(), sym_bar.data(), tmp.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), factor.eigenvectors.data(), w_eig.data(), 1.0,
+                     0.0, plan);
+    for (std::size_t p = 0; p < n; ++p) {
+      const double lp = factor.eigenvalues[p];
+      if (!(lp > 0.0)) {
+        throw std::invalid_argument("symmetric DF whitener response requires positive eigenvalues");
+      }
+      const double fp = 1.0 / std::sqrt(lp);
+      for (std::size_t q = 0; q < n; ++q) {
+        const double lq = factor.eigenvalues[q];
+        if (!(lq > 0.0)) {
+          throw std::invalid_argument(
+              "symmetric DF whitener response requires positive eigenvalues");
+        }
+        const double fq = 1.0 / std::sqrt(lq);
+        const double diff = lp - lq;
+        const double coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
+                                 ? ((fp - fq) / diff)
+                                 : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
+        w_eig[p * n + q] *= coeff;
+      }
+    }
+    tensor::cpu_gemm('N', 'N', n, n, n, factor.eigenvectors.data(), w_eig.data(), tmp.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('N', 'T', n, n, n, tmp.data(), factor.eigenvectors.data(), bar_j.data(), 1.0,
+                     0.0, plan);
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double s = std::midpoint(bar_j[i * n + j], bar_j[j * n + i]);
+      bar_j[i * n + j] = s;
+      bar_j[j * n + i] = s;
+    }
+  }
+  return bar_j;
+}
+
 }  // namespace generativeqc::integrals

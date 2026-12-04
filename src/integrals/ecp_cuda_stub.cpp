@@ -20,7 +20,8 @@ generativeqc_status unavailable(std::string& detail, std::string_view operation)
 }  // namespace
 
 generativeqc_status ecp_integrals_cuda(int, const core::System&, unsigned radial, unsigned polar,
-                                       bool, EcpData&, std::string& detail, bool convergence) {
+                                       bool, EcpData&, std::string& detail, bool convergence,
+                                       bool) {
   if (!convergence) {
     const auto status = validate_ecp_cuda_grid(radial, polar, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;

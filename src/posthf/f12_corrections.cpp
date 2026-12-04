@@ -177,19 +177,10 @@ double vec_dot(std::span<const double> a, std::span<const double> b) {
   return acc;
 }
 
-struct MetricSpectralInfo {
-  std::size_t naux{0};
-  std::vector<double> values;
-  std::vector<double> vectors;   // [naux, naux], columns are eigenvectors
-  std::vector<double> inv_sqrt;  // [naux, naux]: symmetric J^{-1/2} or lower-triangular L^{-1}
-  std::vector<bool> kept;
-  bool used_inverse_cholesky{false};
-  double whitening_residual{0.0};
-};
-
-MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std::size_t naux,
-                                         double rel_threshold, bool retain_eigenpairs,
-                                         const tensor::CpuLinalgPlan& plan) {
+integrals::DensityFittingMetricFactor build_metric_spectral(const std::vector<double>& metric,
+                                                            std::size_t naux, double rel_threshold,
+                                                            bool retain_eigenpairs,
+                                                            const tensor::CpuLinalgPlan& plan) {
   if (naux == 0) {
     throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
   }
@@ -199,118 +190,34 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
   // at cutoff = 1e-12 while remaining fail-closed on truly rank-deficient metrics.
   // When forces are requested and symmetric whitening succeeds, reuse the exact same
   // eigenpairs returned by the whitener (no duplicate eigensolve; none stored for Cholesky).
-  auto factor = integrals::factor_density_fitting_metric_ri_whitener(
+  return integrals::factor_density_fitting_metric_ri_whitener(
       metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
       /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
-
-  MetricSpectralInfo info;
-  info.naux = naux;
-  info.inv_sqrt = std::move(factor.inverse_square_root);
-  info.kept.assign(naux, true);
-  info.used_inverse_cholesky = factor.used_inverse_cholesky;
-  info.whitening_residual = factor.whitening_residual;
-  if (!info.used_inverse_cholesky && retain_eigenpairs) {
-    info.values = std::move(factor.eigenvalues);
-    info.vectors = std::move(factor.eigenvectors);
-  }
-  return info;
 }
 
 // Accumulate exact nuclear derivative of `sum_{P, mu, nu} y_b[P, mu, nu] * dB[P, mu, nu]`
-// where B = W A^T, via either exact symmetric Daleckii-Krein (W = J^{-1/2}) or exact
-// inverse-Cholesky pullback (W = L^{-1}, bar_A = W^T Y_B, bar_J = W^T K W where
-// K = -sym(tril_{1/2}(Y_B B^T))), streaming directly through the weighted DF derivative owner.
+// where B = W A^T, via the shared full-rank RI whitener pullback (symmetric Daleckii-Krein
+// for W = J^{-1/2} or exact inverse-Cholesky pullback for W = L^{-1}), streaming directly
+// through the weighted DF derivative owner.
 void accumulate_df_b_derivative(const core::System& obs_system, const core::System& df_aux_system,
                                 const std::vector<double>& y_b, const std::vector<double>& raw_a,
-                                const MetricSpectralInfo& j_spec, std::size_t nbf,
-                                std::vector<double>& grad, const tensor::CpuLinalgPlan& plan) {
-  const std::size_t naux = j_spec.naux;
+                                const integrals::DensityFittingMetricFactor& j_spec,
+                                std::size_t nbf, std::vector<double>& grad,
+                                const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = j_spec.dimension;
   const std::size_t nbf_sq = nbf * nbf;
 
   // 1. bar_A[Q, mu, nu] = sum_P W[P, Q] * y_b[P, mu, nu] = (W^T Y_B)[Q, mu, nu].
   std::vector<double> bar_a(naux * nbf_sq, 0.0);
   tensor::cpu_gemm(j_spec.used_inverse_cholesky ? 'T' : 'N', 'N', naux, nbf_sq, naux,
-                   j_spec.inv_sqrt.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
+                   j_spec.inverse_square_root.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
 
   // 2. bar_W[P, Q] = sum_{mu, nu} y_b[P, mu, nu] * raw_a[mu, nu, Q].
   std::vector<double> bar_w(naux * naux, 0.0);
   tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
                    plan);
 
-  std::vector<double> bar_j(naux * naux, 0.0);
-  if (j_spec.used_inverse_cholesky) {
-    // Exact inverse-Cholesky derivative pullback (#3529):
-    // W = L^{-1}, L L^T = J => dW = -S W where S = L^{-1} dL = tril_{1/2}(W dJ W^T).
-    // tr(bar_W^T dW) = -tr((bar_W W^T)^T S) = tr(bar_J^T dJ),
-    // with M = bar_W W^T = Y_B B^T, K_{ij} = K_{ji} = -0.5 * M_{ij} (i >= j), bar_J = W^T K W.
-    std::vector<double> m_mat(naux * naux, 0.0);
-    tensor::cpu_gemm('N', 'T', naux, naux, naux, bar_w.data(), j_spec.inv_sqrt.data(), m_mat.data(),
-                     1.0, 0.0, plan);
-    std::vector<double> k_mat(naux * naux, 0.0);
-    for (std::size_t i = 0; i < naux; ++i) {
-      k_mat[i * naux + i] = -0.5 * m_mat[i * naux + i];
-      for (std::size_t j = 0; j < i; ++j) {
-        const double v = -0.5 * m_mat[i * naux + j];
-        k_mat[i * naux + j] = v;
-        k_mat[j * naux + i] = v;
-      }
-    }
-    std::vector<double> tmp(naux * naux, 0.0);
-    tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.inv_sqrt.data(), k_mat.data(), tmp.data(),
-                     1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.inv_sqrt.data(), bar_j.data(),
-                     1.0, 0.0, plan);
-  } else {
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = p + 1; q < naux; ++q) {
-        const double sym = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
-        bar_w[p * naux + q] = sym;
-        bar_w[q * naux + p] = sym;
-      }
-    }
-
-    // Pull bar_W through J^{-1/2} via Daleckii-Krein in the eigenbasis of J:
-    // d(J^{-1/2}) = U [ ((l_p^{-1/2} - l_q^{-1/2}) / (l_p - l_q)) * (U^T dJ U)_pq ] U^T.
-    std::vector<double> tmp(naux * naux, 0.0);
-    std::vector<double> w_eig(naux * naux, 0.0);
-    tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.vectors.data(), bar_w.data(), tmp.data(),
-                     1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.vectors.data(), w_eig.data(),
-                     1.0, 0.0, plan);
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        double coeff = 0.0;
-        if (j_spec.kept[p] && j_spec.kept[q]) {
-          const double lp = j_spec.values[p];
-          const double lq = j_spec.values[q];
-          const double fp = 1.0 / std::sqrt(lp);
-          const double fq = 1.0 / std::sqrt(lq);
-          const double diff = lp - lq;
-          coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
-                      ? ((fp - fq) / diff)
-                      : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
-        } else if (j_spec.kept[p] != j_spec.kept[q]) {
-          const double lp = j_spec.values[p];
-          const double lq = j_spec.values[q];
-          const double diff = lp - lq;
-          const double scale = std::max({std::abs(lp), std::abs(lq), 1.0e-15});
-          if (std::abs(diff) <= 1.0e-12 * scale) {
-            throw std::runtime_error(
-                "DF Coulomb metric derivative is ill-conditioned: near-degenerate eigenvalue pair "
-                "straddles metric_relative_threshold");
-          }
-          const double fp = j_spec.kept[p] ? (1.0 / std::sqrt(lp)) : 0.0;
-          const double fq = j_spec.kept[q] ? (1.0 / std::sqrt(lq)) : 0.0;
-          coeff = (fp - fq) / diff;
-        }
-        w_eig[p * naux + q] *= coeff;
-      }
-    }
-    tensor::cpu_gemm('N', 'N', naux, naux, naux, j_spec.vectors.data(), w_eig.data(), tmp.data(),
-                     1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), j_spec.vectors.data(), bar_j.data(),
-                     1.0, 0.0, plan);
-  }
+  const auto bar_j = integrals::density_fitting_ri_whitener_response(j_spec, bar_w, plan);
 
   // 3. Transpose bar_A from [Q, mu*nu] to public three-center layout [mu*nu, Q] and contract
   //    directly through the weighted DF derivative owner (no coordinate-major dA/dR tensor).
@@ -340,7 +247,7 @@ struct ConvergedDfRhfReference {
   std::vector<double> d_hf;  // [nbf, nbf] = C_occ C_occ^T (spin-orbital density, trace = n_occ)
   std::vector<double> b_ao;  // [naux, nbf * nbf]
   std::vector<double> b_mo;  // [naux, n_mo * n_mo]
-  MetricSpectralInfo j_spec;
+  integrals::DensityFittingMetricFactor j_spec;
   std::vector<double> hf_forces;  // [ncoord], -dE_HF/dR
 };
 
@@ -404,8 +311,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   }
 
   ref.b_ao.assign(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, ref.j_spec.inv_sqrt.data(), df.three_center.data(),
-                   ref.b_ao.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, ref.j_spec.inverse_square_root.data(),
+                   df.three_center.data(), ref.b_ao.data(), 1.0, 0.0, plan);
 
   auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
                        std::vector<double>& eps) {
@@ -695,8 +602,9 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
     const std::size_t arena_elems =
         mp2::ordinary_df_aot::ordinary_df_factors_arena_elements(nbf, n_frozen, n_occ, naux);
     std::vector<double> arena(arena_elems, 0.0);
-    mp2::ordinary_df_aot::ordinary_df_factors_Inputs inp{
-        ao_coulomb_aux_major.data(), ref.c_mo.data(), zero_bar.data(), ref.j_spec.inv_sqrt.data()};
+    mp2::ordinary_df_aot::ordinary_df_factors_Inputs inp{ao_coulomb_aux_major.data(),
+                                                         ref.c_mo.data(), zero_bar.data(),
+                                                         ref.j_spec.inverse_square_root.data()};
     const auto aot_out = mp2::ordinary_df_aot::run_ordinary_df_factors_cpu(
         nbf, n_frozen, n_occ, naux, inp, arena.data(), arena.size(), dispatch_corr_gemm);
     std::copy(aot_out.B, aot_out.B + naux * n_act * n_vir, b_ov.begin());
@@ -1178,7 +1086,7 @@ struct ConvergedDfUhfReference {
   std::vector<double> b_ao;        // [naux, nbf * nbf]
   std::vector<double> b_mo_alpha;  // [naux, n_mo * n_mo]
   std::vector<double> b_mo_beta;   // [naux, n_mo * n_mo]
-  MetricSpectralInfo j_spec;
+  integrals::DensityFittingMetricFactor j_spec;
   std::vector<double> hf_forces;  // [ncoord], -dE_HF/dR
 };
 
@@ -1244,8 +1152,8 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
   }
 
   ref.b_ao.assign(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, ref.j_spec.inv_sqrt.data(), df.three_center.data(),
-                   ref.b_ao.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, ref.j_spec.inverse_square_root.data(),
+                   df.three_center.data(), ref.b_ao.data(), 1.0, 0.0, plan);
 
   auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
                        std::vector<double>& eps) {

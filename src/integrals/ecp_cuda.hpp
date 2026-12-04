@@ -35,9 +35,13 @@ inline generativeqc_status validate_ecp_cuda_grid(unsigned radial, unsigned pola
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 // Host export for independent validation and existing host-visible consumers.
+// `allow_cartesian_g_for_spherical_parent` is restricted to internal one-electron
+// Cartesian staging whose public parent system already passed
+// `is_qualified_small_core_mdf_ecp_system` (#3529); direct Cartesian g calls remain fail-closed.
 generativeqc_status ecp_integrals_cuda(int device, const core::System& system, unsigned radial,
                                        unsigned polar, bool derivatives, EcpData& output,
-                                       std::string& detail, bool convergence = false);
+                                       std::string& detail, bool convergence = false,
+                                       bool allow_cartesian_g_for_spherical_parent = false);
 // Production device consumer: add values to hcore and/or -D:dV to forces.
 // Pointers and stream are borrowed; no host integral or density staging.
 generativeqc_status add_ecp_cuda(int device, const core::System& system, void* stream,

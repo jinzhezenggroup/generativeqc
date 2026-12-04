@@ -3009,10 +3009,8 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
   unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
   unpack_jets(hcore, out.hcore, out.hcore_derivative, out.ncoord);
   if (include_eri && include_derivatives) unpack_jets(eri, out.eri, out.eri_derivative, out.ncoord);
-  if (!system.ecp_terms.empty()) {
-    auto cartesian = system;
-    cartesian.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
-    add_ecp(checked_ecp_integrals(cartesian, include_derivatives), out.hcore, out.hcore_derivative);
+  if (!system.ecp_terms.empty() && !spherical_output) {
+    add_ecp(checked_ecp_integrals(system, include_derivatives), out.hcore, out.hcore_derivative);
   }
   if (spherical_output) {
     IntegralData spherical;
@@ -3049,6 +3047,12 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
       if (include_eri)
         spherical.eri_derivative.insert(spherical.eri_derivative.end(), eri_derivative.begin(),
                                         eri_derivative.end());
+    }
+    if (!system.ecp_terms.empty()) {
+      // Evaluate spherical ECP directly on the public spherical system so qualified Br/I
+      // spherical-g MDF ECPs (#3529) stay admitted while Cartesian g ECPs remain fail-closed.
+      add_ecp(checked_ecp_integrals(system, include_derivatives), spherical.hcore,
+              spherical.hcore_derivative);
     }
     spherical.nuclear_repulsion = out.nuclear_repulsion;
     spherical.nuclear_repulsion_derivative = std::move(out.nuclear_repulsion_derivative);
@@ -3221,14 +3225,12 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
     molecule::add_nuclear_repulsion_gradient(system, out.nuclear_repulsion_derivative);
   }
 
-  if (!system.ecp_terms.empty()) {
-    auto cartesian = system;
-    cartesian.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+  if (!system.ecp_terms.empty() && !spherical_output) {
     out.ecp.assign(n2, 0.0);
     if (include_derivatives) {
       out.ecp_derivative.assign(out.ncoord * n2, 0.0);
     }
-    add_ecp(checked_ecp_integrals(cartesian, include_derivatives), out.ecp, out.ecp_derivative);
+    add_ecp(checked_ecp_integrals(system, include_derivatives), out.ecp, out.ecp_derivative);
   }
 
   if (spherical_output) {
@@ -3261,7 +3263,14 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
     transform_deriv(out.kinetic_derivative, spherical.kinetic_derivative);
     transform_deriv(out.nuclear_derivative, spherical.nuclear_derivative);
     transform_deriv(out.pvp_derivative, spherical.pvp_derivative);
-    transform_deriv(out.ecp_derivative, spherical.ecp_derivative);
+    if (!system.ecp_terms.empty()) {
+      spherical.ecp.assign(sph_n2, 0.0);
+      if (include_derivatives) {
+        spherical.ecp_derivative.assign(spherical.ncoord * sph_n2, 0.0);
+      }
+      add_ecp(checked_ecp_integrals(system, include_derivatives), spherical.ecp,
+              spherical.ecp_derivative);
+    }
     return spherical;
   }
   return out;

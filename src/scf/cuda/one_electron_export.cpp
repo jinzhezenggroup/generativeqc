@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "integrals/ecp_cuda.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -277,8 +278,10 @@ generativeqc_status build_cuda_one_electron_integrals_impl(
   release();
   if (!system.ecp_terms.empty()) {
     integrals::EcpData ecp;
-    const auto status = integrals::ecp_integrals_cuda(device_id, cartesian_system, 160, 32,
-                                                      include_derivatives, ecp, detail, true);
+    const bool qualified_spherical_g = integrals::is_qualified_small_core_mdf_ecp_system(system);
+    const auto status =
+        integrals::ecp_integrals_cuda(device_id, cartesian_system, 160, 32, include_derivatives,
+                                      ecp, detail, true, qualified_spherical_g);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     integrals::add_ecp(ecp, output.hcore, output.hcore_derivative);
   }

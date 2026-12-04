@@ -83,6 +83,106 @@ void validate_matching_atoms(const core::System& a, const core::System& b, const
   }
 }
 
+// Factor an F12 Coulomb metric (#3529): in the full-rank RI regime (threshold <= 1e-10),
+// use the shared RI whitener with inverse-Cholesky retry (cutoff = 1e-12, residual <= 2e-7)
+// and fail-closed rank-deficiency rejection; when a caller explicitly requests spectral
+// truncation (> 1e-10), preserve truncated symmetric J^{-1/2}.
+integrals::DensityFittingMetricFactor factor_f12_coulomb_metric(const std::vector<double>& metric,
+                                                                std::size_t naux,
+                                                                double metric_relative_threshold,
+                                                                bool retain_eigenpairs,
+                                                                const tensor::CpuLinalgPlan& plan) {
+  if (metric_relative_threshold <= 1.0e-10) {
+    return integrals::factor_density_fitting_metric_ri_whitener(
+        metric, naux, metric_relative_threshold, /*retry_relative_threshold=*/1.0e-12,
+        /*residual_tolerance=*/2.0e-7, retain_eigenpairs, plan);
+  }
+  return integrals::factor_density_fitting_metric(metric, naux, metric_relative_threshold);
+}
+
+// Apply J^{-1} = W^T W (or truncated J^+ = W^T W) in factored form `out = W^T (W rhs)`
+// so ill-conditioned RI metrics (cond(J) ~ 1e10..4e10) never square cond(W) into J^{-1}.
+void apply_coulomb_metric_inverse(const integrals::DensityFittingMetricFactor& factor,
+                                  const double* rhs, std::size_t cols, double* out, double alpha,
+                                  double beta, const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = factor.dimension;
+  if (cols == 0) return;
+  std::vector<double> whitened(naux * cols, 0.0);
+  if (cols == 1) {
+    tensor::cpu_gemv('N', naux, naux, factor.inverse_square_root.data(), rhs, whitened.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemv('T', naux, naux, factor.inverse_square_root.data(), whitened.data(), out,
+                     alpha, beta, plan);
+  } else {
+    tensor::cpu_gemm('N', 'N', naux, cols, naux, factor.inverse_square_root.data(), rhs,
+                     whitened.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', naux, cols, naux, factor.inverse_square_root.data(), whitened.data(),
+                     out, alpha, beta, plan);
+  }
+}
+
+std::vector<double> coulomb_metric_inverse_pullback(
+    const std::vector<double>& metric, const integrals::DensityFittingMetricFactor& factor,
+    const std::vector<double>& bar_j_inv, double metric_relative_threshold,
+    const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = factor.dimension;
+  if (factor.effective_rank == naux) {
+    return integrals::density_fitting_full_rank_inverse_response(factor, bar_j_inv, plan);
+  }
+  std::vector<double> j_inv(naux * naux, 0.0);
+  tensor::cpu_gemm('T', 'N', naux, naux, naux, factor.inverse_square_root.data(),
+                   factor.inverse_square_root.data(), j_inv.data(), 1.0, 0.0, plan);
+  return integrals::density_fitting_metric_response(metric, j_inv, bar_j_inv, naux,
+                                                    metric_relative_threshold,
+                                                    tensor::SymmetricMatrixFunction::pseudoinverse);
+}
+
+std::vector<double> coulomb_metric_whitener_pullback(
+    const std::vector<double>& metric, const integrals::DensityFittingMetricFactor& factor,
+    const std::vector<double>& bar_w, double metric_relative_threshold,
+    const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = factor.dimension;
+  if (factor.effective_rank == naux &&
+      (factor.used_inverse_cholesky || !factor.eigenvalues.empty())) {
+    return integrals::density_fitting_ri_whitener_response(factor, bar_w, plan);
+  }
+  return integrals::density_fitting_metric_response(metric, factor.inverse_square_root, bar_w, naux,
+                                                    metric_relative_threshold,
+                                                    tensor::SymmetricMatrixFunction::inverse_sqrt);
+}
+
+// Factored inverse-Cholesky whitener pullback directly from M = bar_B * B^T (where B = W * raw),
+// keeping M O(1) before applying W^T K W and avoiding both cond(W) amplification of bar_W * W^T
+// and O(cond(J)) cancellation from forming (W^T bar_B) * (W^T B)^T.
+std::vector<double> coulomb_metric_cholesky_gram_pullback(
+    const integrals::DensityFittingMetricFactor& factor, const std::vector<double>& m_mat,
+    const tensor::CpuLinalgPlan& plan) {
+  const std::size_t n = factor.dimension;
+  std::vector<double> k_mat(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    k_mat[i * n + i] = -0.5 * m_mat[i * n + i];
+    for (std::size_t j = 0; j < i; ++j) {
+      const double v = -0.5 * m_mat[i * n + j];
+      k_mat[i * n + j] = v;
+      k_mat[j * n + i] = v;
+    }
+  }
+  std::vector<double> tmp(n * n, 0.0);
+  std::vector<double> bar_j(n * n, 0.0);
+  tensor::cpu_gemm('T', 'N', n, n, n, factor.inverse_square_root.data(), k_mat.data(), tmp.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), factor.inverse_square_root.data(), bar_j.data(),
+                   1.0, 0.0, plan);
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double s = std::midpoint(bar_j[i * n + j], bar_j[j * n + i]);
+      bar_j[i * n + j] = s;
+      bar_j[j * n + i] = s;
+    }
+  }
+  return bar_j;
+}
+
 struct DfRhfResult {
   double total_energy{0.0};
   std::size_t n_occ{0};
@@ -118,7 +218,7 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   scf_opts.metric_relative_threshold = options.metric_relative_threshold;
   scf_opts.scf_energy_tolerance = options.scf_energy_tolerance;
   scf_opts.scf_orthonormal_commutator_tolerance =
-      std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
+      std::min(1.0e-8, std::max(1.0e-11, options.scf_density_tolerance));
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;
@@ -147,8 +247,8 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   if (include_derivatives) {
     df = integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
     naux = df.naux;
-    metric_factor = integrals::factor_density_fitting_metric(df.metric, naux,
-                                                             options.metric_relative_threshold);
+    metric_factor = factor_f12_coulomb_metric(df.metric, naux, options.metric_relative_threshold,
+                                              /*retain_eigenpairs=*/false, options.linalg_plan);
     const std::size_t nbf_sq = nbf * nbf;
     std::vector<double> b_tensor(naux * nbf_sq, 0.0);
     tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
@@ -814,8 +914,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     bundle.df_coul_jk =
         integrals::build_density_fitting_integrals(ri_system, jk_aux_system, false, 0.0);
     n_aux_jk = bundle.df_coul_jk.naux;
-    bundle.coul_metric_jk = integrals::factor_density_fitting_metric(
-        bundle.df_coul_jk.metric, n_aux_jk, options.metric_relative_threshold);
+    bundle.coul_metric_jk = factor_f12_coulomb_metric(bundle.df_coul_jk.metric, n_aux_jk,
+                                                      options.metric_relative_threshold,
+                                                      include_derivatives, options.linalg_plan);
     raw_coulomb_all.assign(n_aux_jk * n_ri * n_ri, 0.0);
     for (std::size_t p = 0; p < n_aux_jk; ++p) {
       for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
@@ -836,8 +937,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     bundle.df_coul_jk.nbf = n_ri_ao;
     bundle.df_coul_jk.naux = n_aux_jk;
     bundle.df_coul_jk.metric = std::move(metric_only.metric);
-    bundle.coul_metric_jk = integrals::factor_density_fitting_metric(
-        bundle.df_coul_jk.metric, n_aux_jk, options.metric_relative_threshold);
+    bundle.coul_metric_jk = factor_f12_coulomb_metric(bundle.df_coul_jk.metric, n_aux_jk,
+                                                      options.metric_relative_threshold,
+                                                      include_derivatives, options.linalg_plan);
     raw_coulomb_all.assign(n_aux_jk * n_ri * n_ri, 0.0);
     for (const auto& tile : bundle.jk_aux_tiles) {
       const auto sub_aux = make_aux_tile_system(jk_aux_system, tile);
@@ -859,12 +961,6 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     }
   }
 
-  std::vector<double> j_inv_jk(n_aux_jk * n_aux_jk, 0.0);
-  tensor::cpu_gemm('T', 'N', n_aux_jk, n_aux_jk, n_aux_jk,
-                   bundle.coul_metric_jk.inverse_square_root.data(),
-                   bundle.coul_metric_jk.inverse_square_root.data(), j_inv_jk.data(), 1.0, 0.0,
-                   options.linalg_plan);
-
   bundle.raw_coulomb_jk_occ.assign(n_aux_jk * n_occ * n_ri, 0.0);
   for (std::size_t p = 0; p < n_aux_jk; ++p) {
     for (std::size_t i = 0; i < n_occ; ++i) {
@@ -873,9 +969,8 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     }
   }
   std::vector<double> fit_occ_jk(n_aux_jk * n_occ * n_ri, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux_jk, n_occ * n_ri, n_aux_jk, j_inv_jk.data(),
-                   bundle.raw_coulomb_jk_occ.data(), fit_occ_jk.data(), 1.0, 0.0,
-                   options.linalg_plan);
+  apply_coulomb_metric_inverse(bundle.coul_metric_jk, bundle.raw_coulomb_jk_occ.data(),
+                               n_occ * n_ri, fit_occ_jk.data(), 1.0, 0.0, options.linalg_plan);
 
   // Correlation Coulomb fit (shared with JK when separate_jk is false).
   std::size_t n_aux = n_aux_jk;
@@ -923,13 +1018,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
         }
       }
     }
-    bundle.coul_metric_corr_storage = integrals::factor_density_fitting_metric(
-        bundle.df_coul_corr_storage.metric, n_aux, options.metric_relative_threshold);
-    std::vector<double> j_inv_corr(n_aux * n_aux, 0.0);
-    tensor::cpu_gemm('T', 'N', n_aux, n_aux, n_aux,
-                     bundle.coul_metric_corr_storage.inverse_square_root.data(),
-                     bundle.coul_metric_corr_storage.inverse_square_root.data(), j_inv_corr.data(),
-                     1.0, 0.0, options.linalg_plan);
+    bundle.coul_metric_corr_storage = factor_f12_coulomb_metric(
+        bundle.df_coul_corr_storage.metric, n_aux, options.metric_relative_threshold,
+        include_derivatives, options.linalg_plan);
     bundle.raw_coulomb_corr_occ.assign(n_aux * n_occ * n_ri, 0.0);
     for (std::size_t p = 0; p < n_aux; ++p) {
       for (std::size_t i = 0; i < n_occ; ++i) {
@@ -938,9 +1029,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
       }
     }
     std::vector<double> fit_occ_corr(n_aux * n_occ * n_ri, 0.0);
-    tensor::cpu_gemm('N', 'N', n_aux, n_occ * n_ri, n_aux, j_inv_corr.data(),
-                     bundle.raw_coulomb_corr_occ.data(), fit_occ_corr.data(), 1.0, 0.0,
-                     options.linalg_plan);
+    apply_coulomb_metric_inverse(bundle.coul_metric_corr_storage,
+                                 bundle.raw_coulomb_corr_occ.data(), n_occ * n_ri,
+                                 fit_occ_corr.data(), 1.0, 0.0, options.linalg_plan);
     fit_by_occ.assign(n_occ, std::vector<double>(n_aux * n_ri, 0.0));
     for (std::size_t p = 0; p < n_aux; ++p) {
       for (std::size_t i = 0; i < n_occ; ++i) {
@@ -1093,19 +1184,14 @@ std::vector<double> compute_df_rhf_forces(const DfRhfResult& rhf, const core::Sy
   tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, c_occ_eps.data(), c_occ.data(), w_ao.data(), 1.0, 0.0,
                    plan);
 
-  // Truncated Coulomb metric inverse J^+ = W^T W [naux, naux].
-  std::vector<double> j_inv(naux * naux, 0.0);
-  tensor::cpu_gemm('T', 'N', naux, naux, naux, rhf.metric_factor.inverse_square_root.data(),
-                   rhf.metric_factor.inverse_square_root.data(), j_inv.data(), 1.0, 0.0, plan);
-
-  // Coulomb raw vector t(D)[A] = Tr(D * (..|A)) and fitted vector c(D) = J^+ t(D).
+  // Coulomb raw vector t(D)[A] = Tr(D * (..|A)) and fitted vector c(D) = W^T (W t(D)).
   std::vector<double> t_d(naux, 0.0);
   tensor::cpu_gemv('T', nbf_sq, naux, rhf.df.three_center.data(), d_ao.data(), t_d.data(), 1.0, 0.0,
                    plan);
   std::vector<double> c_d(naux, 0.0);
-  tensor::cpu_gemv('N', naux, naux, j_inv.data(), t_d.data(), c_d.data(), 1.0, 0.0, plan);
+  apply_coulomb_metric_inverse(rhf.metric_factor, t_d.data(), 1, c_d.data(), 1.0, 0.0, plan);
 
-  // Exchange half-transformed AO-occ 3-center integrals T_occ[A, mu, i] and F_occ = J^+ T_occ.
+  // Exchange half-transformed AO-occ 3-center integrals T_occ[A, mu, i] and F_occ = W^T (W T_occ).
   std::vector<double> t_occ(naux * nbf * n_occ, 0.0);
   std::vector<double> ao_slice(nbf_sq, 0.0);
   for (std::size_t a = 0; a < naux; ++a) {
@@ -1118,8 +1204,8 @@ std::vector<double> compute_df_rhf_forces(const DfRhfResult& rhf, const core::Sy
                      t_occ.data() + a * nbf * n_occ, 1.0, 0.0, plan);
   }
   std::vector<double> f_occ(naux * nbf * n_occ, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, nbf * n_occ, naux, j_inv.data(), t_occ.data(), f_occ.data(), 1.0,
-                   0.0, plan);
+  apply_coulomb_metric_inverse(rhf.metric_factor, t_occ.data(), nbf * n_occ, f_occ.data(), 1.0, 0.0,
+                               plan);
 
   // Build AO-pair weights for d(mu nu|A)/dR and raw J^+ cotangent bar_j_inv for dJ_{AB}/dR.
   // E_HF = E_nuc + 2 Tr(D h) + 2 t(D)^T J^+ t(D) - sum_{i,j} T_oo[.,i,j]^T J^+ T_oo[.,i,j].
@@ -1143,19 +1229,32 @@ std::vector<double> compute_df_rhf_forces(const DfRhfResult& rhf, const core::Sy
       w_3c[mn * naux + a] = 4.0 * c_d[a] * d_ao[mn] - 2.0 * k_ao_slice[mn];
     }
   }
-  // Exact cutoff-aware metric pullback via shared symmetric_matrix_function_vjp:
-  //   bar_j_inv[A, B] = 2 t(D)_A t(D)_B - sum_{i,j} T_oo[A,i,j] T_oo[B,i,j].
-  std::vector<double> bar_j_inv(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, t_oo.data(), t_oo.data(), bar_j_inv.data(),
-                   -1.0, 0.0, plan);
-  for (std::size_t a = 0; a < naux; ++a) {
-    for (std::size_t b = 0; b < naux; ++b) {
-      bar_j_inv[a * naux + b] += 2.0 * t_d[a] * t_d[b];
+  // Metric pullback:
+  // When full-rank, assemble w_metric directly from the already-fitted O(1) vectors c_d = J^{-1}
+  // t_d and f_oo = J^{-1} t_oo (w_metric = -2 c_d c_d^T + f_oo f_oo^T) so FP64 rounding in t_d
+  // t_d^T / t_oo t_oo^T is never amplified by cond(J)^2 on ill-conditioned Al RI metrics (#3529).
+  // For explicitly truncated metrics (effective_rank < naux), use the cutoff-aware spectral VJP.
+  std::vector<double> w_metric(naux * naux, 0.0);
+  if (rhf.metric_factor.effective_rank == naux) {
+    tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, f_oo.data(), f_oo.data(), w_metric.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        w_metric[a * naux + b] -= 2.0 * c_d[a] * c_d[b];
+      }
     }
+  } else {
+    std::vector<double> bar_j_inv(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, n_occ * n_occ, t_oo.data(), t_oo.data(),
+                     bar_j_inv.data(), -1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        bar_j_inv[a * naux + b] += 2.0 * t_d[a] * t_d[b];
+      }
+    }
+    w_metric = coulomb_metric_inverse_pullback(rhf.df.metric, rhf.metric_factor, bar_j_inv,
+                                               rhf.metric_relative_threshold, plan);
   }
-  const auto w_metric = integrals::density_fitting_metric_response(
-      rhf.df.metric, j_inv, bar_j_inv, naux, rhf.metric_relative_threshold,
-      tensor::SymmetricMatrixFunction::pseudoinverse);
 
   const auto df_grad = integrals::contract_weighted_density_fitting_derivative(
       obs_system, jk_aux_system, w_metric, w_3c);
@@ -1222,18 +1321,14 @@ void accumulate_rhf_skeleton_fock_gradient(const DfRhfResult& rhf, const core::S
   tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, c_occ.data(), c_occ.data(), d_ao.data(), 1.0, 0.0,
                    plan);
 
-  std::vector<double> j_inv(naux * naux, 0.0);
-  tensor::cpu_gemm('T', 'N', naux, naux, naux, rhf.metric_factor.inverse_square_root.data(),
-                   rhf.metric_factor.inverse_square_root.data(), j_inv.data(), 1.0, 0.0, plan);
-
   std::vector<double> t_d(naux, 0.0), t_p(naux, 0.0);
   tensor::cpu_gemv('T', nbf_sq, naux, rhf.df.three_center.data(), d_ao.data(), t_d.data(), 1.0, 0.0,
                    plan);
   tensor::cpu_gemv('T', nbf_sq, naux, rhf.df.three_center.data(), p_ao.data(), t_p.data(), 1.0, 0.0,
                    plan);
   std::vector<double> c_d(naux, 0.0), c_p(naux, 0.0);
-  tensor::cpu_gemv('N', naux, naux, j_inv.data(), t_d.data(), c_d.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemv('N', naux, naux, j_inv.data(), t_p.data(), c_p.data(), 1.0, 0.0, plan);
+  apply_coulomb_metric_inverse(rhf.metric_factor, t_d.data(), 1, c_d.data(), 1.0, 0.0, plan);
+  apply_coulomb_metric_inverse(rhf.metric_factor, t_p.data(), 1, c_p.data(), 1.0, 0.0, plan);
 
   // Exchange response: -Tr(P * dK(D)) where K(D)_{mu nu} = sum_{A,B,i} T_{A,mu i} J^+_{AB}
   // T_{B,nu i}.
@@ -1249,8 +1344,8 @@ void accumulate_rhf_skeleton_fock_gradient(const DfRhfResult& rhf, const core::S
                      t_occ.data() + a * nbf * n_occ, 1.0, 0.0, plan);
   }
   std::vector<double> f_occ(naux * nbf * n_occ, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, nbf * n_occ, naux, j_inv.data(), t_occ.data(), f_occ.data(), 1.0,
-                   0.0, plan);
+  apply_coulomb_metric_inverse(rhf.metric_factor, t_occ.data(), nbf * n_occ, f_occ.data(), 1.0, 0.0,
+                               plan);
   std::vector<double> pf_occ(naux * nbf * n_occ, 0.0);
   std::vector<double> pt_occ(naux * nbf * n_occ, 0.0);
   for (std::size_t a = 0; a < naux; ++a) {
@@ -1273,19 +1368,36 @@ void accumulate_rhf_skeleton_fock_gradient(const DfRhfResult& rhf, const core::S
       }
     }
   }
-  // Exact cutoff-aware metric pullback:
-  //   bar_j_inv[A, B] = 2 t(P)_A t(D)_B - sum_{mu,i} (P T_occ)[A,mu,i] T_occ[B,mu,i].
-  std::vector<double> bar_j_inv(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, pt_occ.data(), t_occ.data(), bar_j_inv.data(),
-                   -1.0, 0.0, plan);
-  for (std::size_t a = 0; a < naux; ++a) {
-    for (std::size_t b = 0; b < naux; ++b) {
-      bar_j_inv[a * naux + b] += 2.0 * t_p[a] * t_d[b];
+  // Metric pullback:
+  // When full-rank, assemble w_metric directly from fitted c_d, c_p, f_occ, and
+  // f_p_occ = J^{-1} pt_occ to avoid cond(J)^2 rounding amplification on ill-conditioned RI
+  // metrics (#3529). For truncated metrics, use the cutoff-aware spectral VJP.
+  std::vector<double> w_metric(naux * naux, 0.0);
+  if (rhf.metric_factor.effective_rank == naux) {
+    std::vector<double> f_p_occ(naux * nbf * n_occ, 0.0);
+    apply_coulomb_metric_inverse(rhf.metric_factor, pt_occ.data(), nbf * n_occ, f_p_occ.data(), 1.0,
+                                 0.0, plan);
+    std::vector<double> ex_w(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, f_p_occ.data(), f_occ.data(), ex_w.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        w_metric[a * naux + b] =
+            0.5 * (ex_w[a * naux + b] + ex_w[b * naux + a]) - (c_p[a] * c_d[b] + c_d[a] * c_p[b]);
+      }
     }
+  } else {
+    std::vector<double> bar_j_inv(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, nbf * n_occ, pt_occ.data(), t_occ.data(),
+                     bar_j_inv.data(), -1.0, 0.0, plan);
+    for (std::size_t a = 0; a < naux; ++a) {
+      for (std::size_t b = 0; b < naux; ++b) {
+        bar_j_inv[a * naux + b] += 2.0 * t_p[a] * t_d[b];
+      }
+    }
+    w_metric = coulomb_metric_inverse_pullback(rhf.df.metric, rhf.metric_factor, bar_j_inv,
+                                               rhf.metric_relative_threshold, plan);
   }
-  const auto w_metric = integrals::density_fitting_metric_response(
-      rhf.df.metric, j_inv, bar_j_inv, naux, rhf.metric_relative_threshold,
-      tensor::SymmetricMatrixFunction::pseudoinverse);
 
   const auto df_grad = integrals::contract_weighted_density_fitting_derivative(
       obs_system, jk_aux_system, w_metric, w_3c);
@@ -1632,30 +1744,51 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
     if (has_bar_b_mo) {
       tensor::cpu_gemm('T', 'N', n_aux, obs_mo_sq, n_aux, metric_corr.inverse_square_root.data(),
                        cot.bar_b_mo_corr.data(), bar_raw_obs_total.data(), 1.0, 1.0, plan);
-      std::vector<double> bar_w(n_aux * n_aux, 0.0);
-      tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, cot.bar_b_mo_corr.data(),
-                       bundle.raw_coul_obs.data(), bar_w.data(), 1.0, 0.0, plan);
-      const auto dm = integrals::density_fitting_metric_response(
-          bundle.df_coul_corr().metric, metric_corr.inverse_square_root, bar_w, n_aux,
-          bundle.metric_relative_threshold, tensor::SymmetricMatrixFunction::inverse_sqrt);
+      std::vector<double> dm;
+      if (metric_corr.used_inverse_cholesky) {
+        std::vector<double> m_mat(n_aux * n_aux, 0.0);
+        tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, cot.bar_b_mo_corr.data(),
+                         bundle.b_mo_corr.data(), m_mat.data(), 1.0, 0.0, plan);
+        dm = coulomb_metric_cholesky_gram_pullback(metric_corr, m_mat, plan);
+      } else {
+        std::vector<double> bar_w(n_aux * n_aux, 0.0);
+        tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, cot.bar_b_mo_corr.data(),
+                         bundle.raw_coul_obs.data(), bar_w.data(), 1.0, 0.0, plan);
+        dm = coulomb_metric_whitener_pullback(bundle.df_coul_corr().metric, metric_corr, bar_w,
+                                              bundle.metric_relative_threshold, plan);
+      }
       for (std::size_t k = 0; k < bar_metric_corr.size(); ++k) {
         bar_metric_corr[k] += dm[k];
       }
     }
     if (has_bar_fit_obs) {
-      std::vector<double> j_inv(n_aux * n_aux, 0.0);
-      tensor::cpu_gemm('T', 'N', n_aux, n_aux, n_aux, metric_corr.inverse_square_root.data(),
-                       metric_corr.inverse_square_root.data(), j_inv.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('N', 'N', n_aux, obs_mo_sq, n_aux, j_inv.data(), cot.bar_fit_coul_obs.data(),
-                       bar_raw_obs_total.data(), 1.0, 1.0, plan);
-      std::vector<double> bar_j_inv(n_aux * n_aux, 0.0);
-      tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, cot.bar_fit_coul_obs.data(),
-                       bundle.raw_coul_obs.data(), bar_j_inv.data(), 1.0, 0.0, plan);
-      const auto dm = integrals::density_fitting_metric_response(
-          bundle.df_coul_corr().metric, j_inv, bar_j_inv, n_aux, bundle.metric_relative_threshold,
-          tensor::SymmetricMatrixFunction::pseudoinverse);
-      for (std::size_t k = 0; k < bar_metric_corr.size(); ++k) {
-        bar_metric_corr[k] += dm[k];
+      if (metric_corr.effective_rank == n_aux) {
+        std::vector<double> bar_raw_fit(n_aux * obs_mo_sq, 0.0);
+        apply_coulomb_metric_inverse(metric_corr, cot.bar_fit_coul_obs.data(), obs_mo_sq,
+                                     bar_raw_fit.data(), 1.0, 0.0, plan);
+        for (std::size_t k = 0; k < bar_raw_obs_total.size(); ++k) {
+          bar_raw_obs_total[k] += bar_raw_fit[k];
+        }
+        std::vector<double> w_fit(n_aux * n_aux, 0.0);
+        tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, bar_raw_fit.data(),
+                         bundle.fit_coul_obs.data(), w_fit.data(), 1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_aux; ++a) {
+          for (std::size_t b = 0; b < n_aux; ++b) {
+            bar_metric_corr[a * n_aux + b] -= 0.5 * (w_fit[a * n_aux + b] + w_fit[b * n_aux + a]);
+          }
+        }
+      } else {
+        apply_coulomb_metric_inverse(metric_corr, cot.bar_fit_coul_obs.data(), obs_mo_sq,
+                                     bar_raw_obs_total.data(), 1.0, 1.0, plan);
+        std::vector<double> bar_j_inv(n_aux * n_aux, 0.0);
+        tensor::cpu_gemm('N', 'T', n_aux, n_aux, obs_mo_sq, cot.bar_fit_coul_obs.data(),
+                         bundle.raw_coul_obs.data(), bar_j_inv.data(), 1.0, 0.0, plan);
+        const auto dm =
+            coulomb_metric_inverse_pullback(bundle.df_coul_corr().metric, metric_corr, bar_j_inv,
+                                            bundle.metric_relative_threshold, plan);
+        for (std::size_t k = 0; k < bar_metric_corr.size(); ++k) {
+          bar_metric_corr[k] += dm[k];
+        }
       }
     }
   }
