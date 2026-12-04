@@ -24,6 +24,26 @@
 
 namespace generativeqc::scf::cuda_execution {
 
+/**
+ * Out-of-line cold Dual3 Cartesian-source fallback for high angular orders.
+ *
+ * Orders 7..11 normally execute through contracted_direct_shared_response_gradient
+ * (already __noinline__). Keeping the Dual3 shell-class switch out-of-line for
+ * AngularOrder >= 7 prevents NVCC from duplicating the 32-48 KiB Dual3 scratch
+ * frame across every (Unrestricted, Mode, RadialOperator) kernel instantiation
+ * and avoids imposing cold fallback register and stack pressure on hot paths.
+ */
+template <unsigned AngularOrder>
+__device__ inline __noinline__ Dual3 evaluate_high_order_direct_force_cartesian_dual3(
+    unsigned shell_class, const DeviceBatch& batch, std::int32_t system, std::int32_t i,
+    std::int32_t j, std::int32_t k, std::int32_t l, std::int64_t derivative_coordinate,
+    generativeqc::integrals::CoulombRange range = generativeqc::integrals::CoulombRange::Full,
+    double omega = 0.0) {
+  static_assert(AngularOrder >= 7U && AngularOrder < detail::kDirectQuartetAngularOrderCount);
+  return dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
+      shell_class, batch, system, i, j, k, l, derivative_coordinate, range, omega);
+}
+
 template <bool Unrestricted, unsigned AngularOrder, bool SeparateSources = false,
           bool SpatialReuse = false>
 __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_scaled(
@@ -180,11 +200,9 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_scal
         derivative[1] = explicit_unique_gradient[center][1];
         derivative[2] = explicit_unique_gradient[center][2];
       } else {
-        const Dual3 evaluated =
-            dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
-                shell_class, batch, system, static_cast<std::int32_t>(i),
-                static_cast<std::int32_t>(j), static_cast<std::int32_t>(k),
-                static_cast<std::int32_t>(l), coordinate);
+        const Dual3 evaluated = evaluate_high_order_direct_force_cartesian_dual3<AngularOrder>(
+            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
+            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate);
         derivative[0] = evaluated.derivative_x;
         derivative[1] = evaluated.derivative_y;
         derivative[2] = evaluated.derivative_z;
@@ -361,9 +379,15 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rang
               static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate, PackagedRange,
               packaged_omega);
     } else {
-      derivative = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
-          shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
-          static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate, range, omega);
+      if constexpr (AngularOrder >= 7U) {
+        derivative = evaluate_high_order_direct_force_cartesian_dual3<AngularOrder>(
+            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
+            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate, range, omega);
+      } else {
+        derivative = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
+            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
+            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate, range, omega);
+      }
     }
     const double contributions[1][3] = {{
         coefficient * derivative.derivative_x,
@@ -537,16 +561,31 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rsh_
         full.derivative_y = explicit_unique_gradient[center][1];
         full.derivative_z = explicit_unique_gradient[center][2];
       } else {
-        full = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
-            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
-            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate);
+        if constexpr (AngularOrder >= 7U) {
+          full = evaluate_high_order_direct_force_cartesian_dual3<AngularOrder>(
+              shell_class, batch, system, static_cast<std::int32_t>(i),
+              static_cast<std::int32_t>(j), static_cast<std::int32_t>(k),
+              static_cast<std::int32_t>(l), coordinate);
+        } else {
+          full = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
+              shell_class, batch, system, static_cast<std::int32_t>(i),
+              static_cast<std::int32_t>(j), static_cast<std::int32_t>(k),
+              static_cast<std::int32_t>(l), coordinate);
+        }
       }
     }
     if (want_long) {
-      long_range = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
-          shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
-          static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate,
-          generativeqc::integrals::CoulombRange::Long, omega);
+      if constexpr (AngularOrder >= 7U) {
+        long_range = evaluate_high_order_direct_force_cartesian_dual3<AngularOrder>(
+            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
+            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate,
+            generativeqc::integrals::CoulombRange::Long, omega);
+      } else {
+        long_range = dispatch_contracted_eri_cartesian_source_shell_class<AngularOrder, Dual3>(
+            shell_class, batch, system, static_cast<std::int32_t>(i), static_cast<std::int32_t>(j),
+            static_cast<std::int32_t>(k), static_cast<std::int32_t>(l), coordinate,
+            generativeqc::integrals::CoulombRange::Long, omega);
+      }
     }
     const double full_value[3] = {
         full.derivative_x,

@@ -406,24 +406,63 @@ class _CalculatorNativeMixin:
             return "cuda"
         return self._device_name
 
+    def _is_spherical_all_electron_basis(self) -> bool:
+        """Return whether the bound orbital basis is all-electron real-spherical."""
+        basis = self._basis
+        if isinstance(basis, BasisSet):
+            if basis.representation != "spherical":
+                return False
+            return all(
+                not element.ecp_core_electrons and not element.ecp_data
+                for element in basis.elements
+            )
+        return self._representation_name == "spherical"
+
     def _full_df_basis_consumer(
         self, operator: str, derivative_order: int = 0
     ) -> str | None:
-        """Admit only the closed-shell Coulomb full-DF operator closure, not ERIs."""
+        """Admit qualified Coulomb full-DF operator closures through g/h, not ERIs.
+
+        Closed-shell full-DF MP2/DF-RCCSD(T) admits orbital g and auxiliary h for
+        both values and first derivatives. Unrestricted all-electron real-spherical
+        CUDA DF-UHF (#3203) admits values and first derivatives; full-DF UMP2
+        admits energies through orbital g / auxiliary h while keeping forces
+        bounded through orbital f (matching ``ump2_force.cpp``).
+        """
         if (
-            self._device_name == "cuda"
-            and self._density_fitting_mode == _native.DENSITY_FITTING_FULL_CUDA
-            and self._auxiliary_basis is not None
-            and self._method in (_native.METHOD_MP2, _native.METHOD_DF_RCCSD_T)
-            and derivative_order in (0, 1)
-            and operator
-            in (
+            getattr(self, "_device_name", None) != "cuda"
+            or getattr(self, "_auxiliary_basis", None) is None
+            or operator
+            not in (
                 "overlap",
                 "kinetic",
                 "nuclear_attraction",
                 "df_metric",
                 "df_three_center",
             )
+        ):
+            return None
+        df_mode = getattr(self, "_density_fitting_mode", None)
+        method = getattr(self, "_method", None)
+        if (
+            df_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and method in (_native.METHOD_MP2, _native.METHOD_DF_RCCSD_T)
+            and derivative_order in (0, 1)
+        ):
+            return "full_df"
+        if (
+            df_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and method == _native.METHOD_UMP2
+            and derivative_order == 0
+            and self._is_spherical_all_electron_basis()
+        ):
+            return "full_df"
+        if (
+            df_mode in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+            and method == _native.METHOD_UHF
+            and derivative_order in (0, 1)
+            and hasattr(self._library, "generativeqc_scf_auxiliary_system_create_v1")
+            and self._is_spherical_all_electron_basis()
         ):
             return "full_df"
         return None
@@ -777,11 +816,15 @@ class _CalculatorNativeMixin:
             None
             if auxiliary_consumer is None
             else (
-                _native.AUXILIARY_ROLE_CORRELATION
-                if auxiliary_consumer in ("correlation_df", "full_df")
+                _native.AUXILIARY_ROLE_SCF
+                if auxiliary_consumer == "scf_df"
+                or (
+                    auxiliary_consumer == "full_df"
+                    and self._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+                )
                 else (
-                    _native.AUXILIARY_ROLE_SCF
-                    if auxiliary_consumer == "scf_df"
+                    _native.AUXILIARY_ROLE_CORRELATION
+                    if auxiliary_consumer in ("correlation_df", "full_df")
                     else _native.AUXILIARY_ROLE_KS
                 )
             )
@@ -943,11 +986,15 @@ class _CalculatorNativeMixin:
         if auxiliary_consumer:
             create_system = getattr(
                 self._library,
-                "generativeqc_correlation_auxiliary_system_create_v1"
-                if auxiliary_consumer in ("correlation_df", "full_df")
+                "generativeqc_scf_auxiliary_system_create_v1"
+                if auxiliary_consumer == "scf_df"
+                or (
+                    auxiliary_consumer == "full_df"
+                    and self._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+                )
                 else (
-                    "generativeqc_scf_auxiliary_system_create_v1"
-                    if auxiliary_consumer == "scf_df"
+                    "generativeqc_correlation_auxiliary_system_create_v1"
+                    if auxiliary_consumer in ("correlation_df", "full_df")
                     else "generativeqc_ks_auxiliary_system_create_v1"
                 ),
                 None,

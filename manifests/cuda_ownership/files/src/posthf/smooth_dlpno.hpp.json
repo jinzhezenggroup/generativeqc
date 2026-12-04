@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno.hpp",
+  "reason": "Declares closed-shell Smooth PNO DF-CCSD host orchestration and borrowed-handle CUDA AOT parity verifier.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

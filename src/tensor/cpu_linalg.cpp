@@ -167,15 +167,195 @@ std::size_t checked_matrix_elements(std::size_t rows, std::size_t columns) {
 
 void scalar_gemm(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k, const double* a,
                  const double* b, double* c, double alpha, double beta) {
-  for (std::size_t i = 0; i < m; ++i) {
-    for (std::size_t j = 0; j < n; ++j) {
-      double sum = 0.0;
-      for (std::size_t p = 0; p < k; ++p) {
-        const double av = ta ? a[p * m + i] : a[i * k + p];
-        const double bv = tb ? b[j * k + p] : b[p * n + j];
-        sum += av * bv;
+  // Initialize/scale C up front (avoiding 0.0 * NaN when beta == 0.0) so the
+  // specialized (ta, tb) kernels below use L1-blocked, contiguous,
+  // auto-vectorizable inner loops without per-element transpose branches.
+  const std::size_t mn = m * n;
+  if (beta == 0.0) {
+    std::fill_n(c, mn, 0.0);
+  } else if (beta != 1.0) {
+    for (std::size_t idx = 0; idx < mn; ++idx) c[idx] *= beta;
+  }
+  if (alpha == 0.0 || k == 0 || mn == 0) return;
+
+  constexpr std::size_t kBlockN = 128;
+  constexpr std::size_t kBlockK = 64;
+
+  if (!ta && !tb) {
+    for (std::size_t j0 = 0; j0 < n; j0 += kBlockN) {
+      const std::size_t jn = std::min(kBlockN, n - j0);
+      for (std::size_t p0 = 0; p0 < k; p0 += kBlockK) {
+        const std::size_t pk = std::min(kBlockK, k - p0);
+        std::size_t i = 0;
+        for (; i + 4 <= m; i += 4) {
+          double* __restrict__ c0 = c + (i + 0) * n + j0;
+          double* __restrict__ c1 = c + (i + 1) * n + j0;
+          double* __restrict__ c2 = c + (i + 2) * n + j0;
+          double* __restrict__ c3 = c + (i + 3) * n + j0;
+          const double* __restrict__ a0 = a + (i + 0) * k + p0;
+          const double* __restrict__ a1 = a + (i + 1) * k + p0;
+          const double* __restrict__ a2 = a + (i + 2) * k + p0;
+          const double* __restrict__ a3 = a + (i + 3) * k + p0;
+          for (std::size_t p = 0; p < pk; ++p) {
+            const double v0 = alpha * a0[p];
+            const double v1 = alpha * a1[p];
+            const double v2 = alpha * a2[p];
+            const double v3 = alpha * a3[p];
+            const double* __restrict__ bp = b + (p0 + p) * n + j0;
+            for (std::size_t j = 0; j < jn; ++j) {
+              const double bv = bp[j];
+              c0[j] += v0 * bv;
+              c1[j] += v1 * bv;
+              c2[j] += v2 * bv;
+              c3[j] += v3 * bv;
+            }
+          }
+        }
+        for (; i < m; ++i) {
+          double* __restrict__ ci = c + i * n + j0;
+          const double* __restrict__ ai = a + i * k + p0;
+          for (std::size_t p = 0; p < pk; ++p) {
+            const double aip = alpha * ai[p];
+            if (aip == 0.0) continue;
+            const double* __restrict__ bp = b + (p0 + p) * n + j0;
+            for (std::size_t j = 0; j < jn; ++j) ci[j] += aip * bp[j];
+          }
+        }
       }
-      c[i * n + j] = beta == 0.0 ? alpha * sum : alpha * sum + beta * c[i * n + j];
+    }
+  } else if (ta && !tb) {
+    for (std::size_t j0 = 0; j0 < n; j0 += kBlockN) {
+      const std::size_t jn = std::min(kBlockN, n - j0);
+      for (std::size_t p0 = 0; p0 < k; p0 += kBlockK) {
+        const std::size_t pk = std::min(kBlockK, k - p0);
+        std::size_t i = 0;
+        for (; i + 4 <= m; i += 4) {
+          double* __restrict__ c0 = c + (i + 0) * n + j0;
+          double* __restrict__ c1 = c + (i + 1) * n + j0;
+          double* __restrict__ c2 = c + (i + 2) * n + j0;
+          double* __restrict__ c3 = c + (i + 3) * n + j0;
+          for (std::size_t p = 0; p < pk; ++p) {
+            const double* __restrict__ ap = a + (p0 + p) * m + i;
+            const double v0 = alpha * ap[0];
+            const double v1 = alpha * ap[1];
+            const double v2 = alpha * ap[2];
+            const double v3 = alpha * ap[3];
+            const double* __restrict__ bp = b + (p0 + p) * n + j0;
+            for (std::size_t j = 0; j < jn; ++j) {
+              const double bv = bp[j];
+              c0[j] += v0 * bv;
+              c1[j] += v1 * bv;
+              c2[j] += v2 * bv;
+              c3[j] += v3 * bv;
+            }
+          }
+        }
+        for (; i < m; ++i) {
+          double* __restrict__ ci = c + i * n + j0;
+          for (std::size_t p = 0; p < pk; ++p) {
+            const double api = alpha * a[(p0 + p) * m + i];
+            if (api == 0.0) continue;
+            const double* __restrict__ bp = b + (p0 + p) * n + j0;
+            for (std::size_t j = 0; j < jn; ++j) ci[j] += api * bp[j];
+          }
+        }
+      }
+    }
+  } else if (!ta && tb) {
+    // 4x4 register-tiled (N, T) GEMM: loads each A/B row once per 4x4 output tile,
+    // cutting memory traffic 4x vs 4x1.
+    std::size_t i = 0;
+    for (; i + 4 <= m; i += 4) {
+      double* __restrict__ c0 = c + (i + 0) * n;
+      double* __restrict__ c1 = c + (i + 1) * n;
+      double* __restrict__ c2 = c + (i + 2) * n;
+      double* __restrict__ c3 = c + (i + 3) * n;
+      const double* __restrict__ a0 = a + (i + 0) * k;
+      const double* __restrict__ a1 = a + (i + 1) * k;
+      const double* __restrict__ a2 = a + (i + 2) * k;
+      const double* __restrict__ a3 = a + (i + 3) * k;
+      std::size_t j = 0;
+      for (; j + 4 <= n; j += 4) {
+        const double* __restrict__ b0 = b + (j + 0) * k;
+        const double* __restrict__ b1 = b + (j + 1) * k;
+        const double* __restrict__ b2 = b + (j + 2) * k;
+        const double* __restrict__ b3 = b + (j + 3) * k;
+        double s00 = 0.0, s01 = 0.0, s02 = 0.0, s03 = 0.0;
+        double s10 = 0.0, s11 = 0.0, s12 = 0.0, s13 = 0.0;
+        double s20 = 0.0, s21 = 0.0, s22 = 0.0, s23 = 0.0;
+        double s30 = 0.0, s31 = 0.0, s32 = 0.0, s33 = 0.0;
+        for (std::size_t p = 0; p < k; ++p) {
+          const double va0 = a0[p], va1 = a1[p], va2 = a2[p], va3 = a3[p];
+          const double vb0 = b0[p], vb1 = b1[p], vb2 = b2[p], vb3 = b3[p];
+          s00 += va0 * vb0;
+          s01 += va0 * vb1;
+          s02 += va0 * vb2;
+          s03 += va0 * vb3;
+          s10 += va1 * vb0;
+          s11 += va1 * vb1;
+          s12 += va1 * vb2;
+          s13 += va1 * vb3;
+          s20 += va2 * vb0;
+          s21 += va2 * vb1;
+          s22 += va2 * vb2;
+          s23 += va2 * vb3;
+          s30 += va3 * vb0;
+          s31 += va3 * vb1;
+          s32 += va3 * vb2;
+          s33 += va3 * vb3;
+        }
+        c0[j + 0] += alpha * s00;
+        c0[j + 1] += alpha * s01;
+        c0[j + 2] += alpha * s02;
+        c0[j + 3] += alpha * s03;
+        c1[j + 0] += alpha * s10;
+        c1[j + 1] += alpha * s11;
+        c1[j + 2] += alpha * s12;
+        c1[j + 3] += alpha * s13;
+        c2[j + 0] += alpha * s20;
+        c2[j + 1] += alpha * s21;
+        c2[j + 2] += alpha * s22;
+        c2[j + 3] += alpha * s23;
+        c3[j + 0] += alpha * s30;
+        c3[j + 1] += alpha * s31;
+        c3[j + 2] += alpha * s32;
+        c3[j + 3] += alpha * s33;
+      }
+      for (; j < n; ++j) {
+        const double* __restrict__ bj = b + j * k;
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        for (std::size_t p = 0; p < k; ++p) {
+          const double bv = bj[p];
+          s0 += a0[p] * bv;
+          s1 += a1[p] * bv;
+          s2 += a2[p] * bv;
+          s3 += a3[p] * bv;
+        }
+        c0[j] += alpha * s0;
+        c1[j] += alpha * s1;
+        c2[j] += alpha * s2;
+        c3[j] += alpha * s3;
+      }
+    }
+    for (; i < m; ++i) {
+      double* __restrict__ ci = c + i * n;
+      const double* __restrict__ ai = a + i * k;
+      for (std::size_t j = 0; j < n; ++j) {
+        const double* __restrict__ bj = b + j * k;
+        double sum = 0.0;
+        for (std::size_t p = 0; p < k; ++p) sum += ai[p] * bj[p];
+        ci[j] += alpha * sum;
+      }
+    }
+  } else {
+    for (std::size_t i = 0; i < m; ++i) {
+      double* __restrict__ ci = c + i * n;
+      for (std::size_t j = 0; j < n; ++j) {
+        const double* __restrict__ bj = b + j * k;
+        double sum = 0.0;
+        for (std::size_t p = 0; p < k; ++p) sum += a[p * m + i] * bj[p];
+        ci[j] += alpha * sum;
+      }
     }
   }
 }
