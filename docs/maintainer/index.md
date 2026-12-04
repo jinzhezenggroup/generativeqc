@@ -54,7 +54,6 @@ evidence_retention
 :caption: Runtime ownership and capacity
 
 cuda_ownership
-../cuda_ownership/README
 resource_planning
 ks_resource_plans
 generated_cuda_host_api
