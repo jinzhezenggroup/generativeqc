@@ -27,7 +27,7 @@ fi
 "$qualification_nvcc" --version > "$qualification_build/nvcc-version.txt"
 "$qualification_cxx" --version > "$qualification_build/cxx-version.txt"
 export CCACHE_BASEDIR="$qualification_root"
-"$qualification_python" "$qualification_root/tools/generate_matrix_product_cuda.py" \
+"$qualification_python" "$qualification_root/tools/codegen.py" matrix_product_cuda \
   --output "$qualification_build/generated_matrix_product_lowering.hpp"
 qualification_includes=(-I"$qualification_build" -I"$qualification_root/src" -I"$qualification_root/include" -I"$qualification_cuda/include")
 for qualification_unit in matrix_library runtime_support; do
@@ -56,7 +56,7 @@ done
 ldd "$qualification_build/matrix-qualification" > "$qualification_build/ldd.txt"
 git -C "$qualification_root" rev-parse HEAD > "$qualification_build/source-head.txt"
 git -C "$qualification_root" ls-files --stage -- src include cmake CMakeLists.txt python/generativeqc_compiler \
-  tools/generate_matrix_product_cuda.py \
+  tools/codegen.py \
   benchmarks/ks_matrix_provider_qualification.py tests/native/test_ks_matrix_provider_cuda.cu \
   tools/qualify_ks_matrix_provider.sh > "$qualification_build/source-blobs-modes.txt"
 git -C "$qualification_root" status --porcelain --untracked-files=no > "$qualification_build/source-status.txt"

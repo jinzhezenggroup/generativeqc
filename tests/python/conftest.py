@@ -264,13 +264,20 @@ def generated_classical_headers(tmp_path_factory: pytest.TempPathFactory) -> Pat
     """Materialize production scalar headers for probes built outside CMake."""
     root = Path(__file__).resolve().parents[2]
     directory = tmp_path_factory.mktemp("generated-classical-headers")
-    for name in ("nuclear_repulsion", "dispersion_scalar", "gcp_scalar"):
+    for name, generator_cmd in (
+        ("nuclear_repulsion", [str(root / "tools" / "generate_nuclear_repulsion.py")]),
+        (
+            "dispersion_scalar",
+            [str(root / "tools" / "codegen.py"), "dispersion_scalar"],
+        ),
+        ("gcp_scalar", [str(root / "tools" / "codegen.py"), "gcp_scalar"]),
+    ):
         subprocess.run(
             [
                 sys.executable,
                 "-I",
                 "-S",
-                str(root / "tools" / f"generate_{name}.py"),
+                *generator_cmd,
                 "--output",
                 str(directory / f"generated_{name}.hpp"),
             ],

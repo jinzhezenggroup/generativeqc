@@ -68,6 +68,14 @@ struct F12FocalRequest {
   /** Shared numerical/linalg options. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-6};
+  /** Project the converged primary-slot occupied subspace onto higher-cardinal, CCSD,
+   * ΔCV, and ΔSR slots to lock all slots onto the same electronic root (#3528). */
+  bool cross_basis_warm_start{true};
+  /** Enforce internal RHF->RHF stability verification and downhill restarts (#3528). */
+  bool enforce_internal_stability{true};
+  /** Optional read-only RHF->UHF external stability diagnostic on the primary slot (#3528). */
+  bool check_external_stability{false};
+  scf::UhfStabilityOptions stability_options{};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -88,6 +96,79 @@ struct F12FocalSlotContinuityState {
   std::size_t n_obs_ao{0};
   std::vector<double> mo_coefficients_obs;
   std::vector<double> mo_coefficients_obs_beta;
+};
+
+/** Zero-iteration reference and correlated diagnostics aggregated by the focal driver (#3528). */
+struct F12FocalDiagnostics {
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  double s_squared{0.0};
+  double spin_contamination{0.0};
+  std::optional<double> t1_diagnostic;
+  std::optional<double> d1_diagnostic;
+  std::optional<double> max_abs_t1;
+  std::optional<double> max_abs_t2;
+  std::size_t primary_stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> primary_internal_stability;
+  std::optional<scf::UhfStabilityResult> primary_external_stability;
+};
+
+/** Input metrics for size-intensive zero-reference focal sanity gates A/B/C/D (#3528). */
+struct F12FocalSanityGateInput {
+  std::size_t n_valence_electrons{0};
+  int charge{0};
+  std::optional<double> hf_d;
+  std::optional<double> hf_t;
+  std::optional<double> hf_q;
+  std::optional<double> hf_cabs_d;
+  std::optional<double> hf_cabs_t;
+  std::optional<double> hf_cabs_q;
+  std::optional<double> mp2_f12_d;
+  std::optional<double> mp2_f12_t;
+  std::optional<double> mp2_f12_q;
+  std::optional<double> cc_inc_d;
+  std::optional<double> cc_inc_t;
+  std::optional<double> ord_t_d;
+  std::optional<double> ord_t_t;
+  std::optional<double> hf_ord_d;
+  std::optional<double> hf_ord_t;
+  std::optional<double> homo_energy;
+  std::optional<double> s_squared;
+  std::optional<double> spin_contamination;
+  std::optional<double> t1_diagnostic;
+  std::optional<double> d1_diagnostic;
+  std::optional<double> max_abs_t1;
+  std::optional<double> max_abs_t2;
+  std::optional<bool> external_stable;
+  std::optional<double> external_lowest_eigenvalue;
+};
+
+/** Structured size-intensive zero-reference sanity gate report (Gates A/B/C/D, #3528). */
+struct F12FocalSanityGateReport {
+  bool passed{true};
+  bool quarantined{false};
+  bool hf_unbound_anion{false};
+  std::size_t n_valence_electrons{0};
+  std::vector<std::string> quarantine_reasons;
+  std::vector<std::string> warnings;
+  std::vector<std::string> gate_a_hard_flags;
+  std::vector<std::string> gate_a_warnings;
+  std::vector<std::string> gate_b_hard_flags;
+  std::vector<std::string> gate_b_warnings;
+  std::vector<std::string> gate_c_hard_flags;
+  std::vector<std::string> gate_c_warnings;
+  std::vector<std::string> gate_d_warnings;
+};
+
+/** Result of cross-basis occupied-subspace density projection (#3528). */
+struct CrossBasisProjectionResult {
+  /** Target AO spin-orbital density `D = C_occ C_occ^T` `[n_dst_ao, n_dst_ao]` (trace(D S)=n_occ).
+   */
+  std::vector<double> density;
+  /** Target orthonormal occupied MO coefficients `[n_dst_ao, n_occ]`. */
+  std::vector<double> mo_occ_dst;
+  double min_singular_value{0.0};
+  double projection_residual{0.0};
 };
 
 /** Complete result of a native componentwise F12 focal-point transaction (#3206, #3530). */
@@ -112,6 +193,9 @@ struct F12FocalResult {
   std::vector<double> primary_mo_coefficients_obs_beta;
   /** Continuity state for every F12 slot contributing to this focal result (#3206). */
   std::vector<F12FocalSlotContinuityState> slot_continuity_states;
+  /** Zero-iteration reference/CCSD diagnostics and size-intensive sanity gate report (#3528). */
+  F12FocalDiagnostics diagnostics;
+  F12FocalSanityGateReport sanity_report;
 };
 
 /** Same-root continuity diagnostic between reference and displaced geometries (#3206). */
@@ -128,6 +212,22 @@ struct F12FocalRichardsonFdResult {
   double min_observed_singular_value{1.0};
   std::size_t displacement_evaluations{0};
 };
+
+/** Project a converged occupied subspace onto a different AO basis at the same geometry (#3528).
+ *
+ * Computes the metric-projected occupied span `C_proj = S_dst^{-1} S_cross C_occ_src`,
+ * Lowdin-orthonormalizes it in the `S_dst` metric (`G = C_proj^T S_dst C_proj`), and forms
+ * the idempotent AO spin-orbital density `D_dst = C_occ_dst C_occ_dst^T` satisfying
+ * `tr(D_dst S_dst) = n_occ` and `D_dst S_dst D_dst = D_dst`.
+ */
+[[nodiscard]] CrossBasisProjectionResult project_occupied_subspace_density_cpu(
+    const core::System& obs_src, const std::vector<double>& c_mo_src, std::size_t n_occ,
+    const core::System& obs_dst, const tensor::CpuLinalgPlan& plan = {});
+
+/** Evaluate size-intensive zero-reference focal sanity gates A/B/C/D and soft anion check (#3528).
+ */
+[[nodiscard]] F12FocalSanityGateReport evaluate_f12_focal_sanity_gates(
+    const F12FocalSanityGateInput& input);
 
 /** Verify occupied-subspace SVD overlap and CABS rank continuity across a geometry step. */
 [[nodiscard]] SameRootDiagnostic check_same_root_continuity_cpu(

@@ -30,6 +30,9 @@ struct F12CorrectionOptions {
   bool compute_forces{true};
   /** Use open-shell DF-UHF / DF-UMP2 (auto-enabled when obs_system.multiplicity != 1). */
   bool unrestricted{false};
+  /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[nbf, nbf]` (trace = `n_occ`)
+   * for cross-basis occupied-subspace continuation (#3528). */
+  std::vector<double> initial_density{};
   /** Spin-free X2C-1e / DLU-X2C-1e configuration (used by ΔSR). */
   integrals::X2c1eOptions x2c{};
   /** Host linear algebra plan (OpenBLAS / scalar). */

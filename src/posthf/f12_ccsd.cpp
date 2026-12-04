@@ -914,7 +914,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
   const auto fock_out = cabs_aot::run_extended_df_fock_cpu(
       n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(), fock_arena.size(), &dispatch_ccsd_gemm);
-  const std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
   total_work += cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
@@ -2143,7 +2144,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   }
 
-  // 7. Amplitude diagnostics & 16-slot telemetry buffer.
+  // 7. Amplitude diagnostics & 16-slot telemetry buffer (#3528, #3530).
   double t1_diag = 0.0, d1_diag = 0.0, max_t1 = 0.0, max_t2 = 0.0;
   compute_rhf_amplitude_diagnostics(n_occ, n_vir, t1, t2, plan, t1_diag, d1_diag, max_t1, max_t2);
 
@@ -2184,6 +2185,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.triples_telemetry[15] = max_t2;
   res.mo_coefficients_obs = state.mo_coefficients_obs;
   res.obs_overlap = state.obs_overlap;
+  res.homo_energy = state.homo_energy;
+  res.lumo_energy = state.lumo_energy;
 
   // 8. Analytic nuclear forces via F12b Lambda-equations, AOT ladder/V-tile pullbacks, and CPHF!
   if (compute_forces) {

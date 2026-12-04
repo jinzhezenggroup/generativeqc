@@ -253,6 +253,53 @@ void provider_and_reference() {
     rejected = true;
   }
   require(rejected, "overflowing reference validation was accepted");
+
+  // #3528 MO-space Pulay + scale-relative AO guard on ill-conditioned diffuse overlap
+  // (cond(S)=1e7): A 2e-8 AO drift in the near-null direction u1 u1^T produces ~2e-20 MO Pulay
+  // drift and passes, whereas a real MO-space Pulay perturbation (2e-6 along u0 u0^T) must still be
+  // rejected.
+  {
+    const double s_small = 1.0e-7;
+    const double s_a = 1.0 + 0.5 * s_small;
+    const double s_b = 1.0 - 0.5 * s_small;
+    // S has eigenvalues 2 (along u0 = [1,1]/sqrt(2)) and s_small (along u1 = [1,-1]/sqrt(2)).
+    // Normalized columns of C satisfying C^T S C = I are c0 * [1,1] and c1 * [1,-1]:
+    //   S*col0 = 2*c0*[1,1] => 4*c0^2 = 1 => c0 = 0.5
+    //   S*col1 = s_small*c1*[1,-1] => 2*s_small*c1^2 = 1 => c1 = 1/sqrt(2*s_small).
+    const double c0 = 0.5;
+    const double c1 = 1.0 / std::sqrt(2.0 * s_small);
+    generativeqc::scf::PhysicalReference ill = ref;
+    ill.nbf = 2;
+    ill.nocc = 1;
+    ill.overlap = {s_a, s_b, s_b, s_a};
+    ill.coefficients = {c0, c1, c0, -c1};
+    ill.orbital_energies = {-60.0, 1.0};
+    // D = 2 * C_occ C_occ^T = 0.5 * [[1, 1], [1, 1]] (tr(D S) = 2 * nocc = 2).
+    ill.density = {0.5, 0.5, 0.5, 0.5};
+    // F = (S C) diag(-60, 1) (S C)^T:
+    //   S*col0 = [1, 1] => -60 * [[1,1],[1,1]]
+    //   S*col1 = sqrt(s_small/2) * [1, -1] => +0.5*s_small * [[1,-1],[-1,1]].
+    const double f_a = -60.0 + 0.5 * s_small;
+    const double f_b = -60.0 - 0.5 * s_small;
+    ill.fock = {f_a, f_b, f_b, f_a};
+    ill.hcore = ill.fock;
+    // W_expected = 2 * (-60) * C_occ C_occ^T = -30 * [[1,1],[1,1]].
+    const double w0 = -30.0;
+    const double pert = 2.0e-8;
+    ill.weighted_density = {w0 + pert, w0 - pert, w0 - pert, w0 + pert};
+    generativeqc::scf::validate_physical_reference(ill);
+
+    // Real MO-space Pulay perturbation (along u0 u0^T) must still fail closed.
+    auto bad_pulay = ill;
+    bad_pulay.weighted_density = {w0 + 2.0e-6, w0 + 2.0e-6, w0 + 2.0e-6, w0 + 2.0e-6};
+    bool pulay_rejected = false;
+    try {
+      generativeqc::scf::validate_physical_reference(bad_pulay);
+    } catch (const std::exception&) {
+      pulay_rejected = true;
+    }
+    require(pulay_rejected, "real MO-space Pulay perturbation must be rejected");
+  }
   const auto plan = provider.plan({2, 2, 2, 2});
   require(plan.allocation_bytes == 0 && plan.device_bytes == 0,
           "CPU provider must not claim GPU allocations");

@@ -24,7 +24,7 @@ class Block(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in ('generativeqc', 'cupy', 'torch', 'pyscf'):
             raise AssertionError('runtime imported during source generation: ' + fullname)
 sys.meta_path.insert(0, Block())
-sys.argv = [sys.argv[1], '--output', sys.argv[2]]
+sys.argv = [sys.argv[1], 'cuda_gmres', '--output', sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
     output = tmp_path / "kernels.cuh"
@@ -33,7 +33,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             sys.executable,
             "-c",
             script,
-            str(root / "tools/generate_cuda_gmres.py"),
+            str(root / "tools/codegen.py"),
             str(output),
         ],
         check=True,

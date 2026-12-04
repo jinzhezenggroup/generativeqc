@@ -438,8 +438,32 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   };
 
   std::vector<double> c_mo, eps, c_occ, d_hf;
-  diag_fock(hcore, c_mo, eps);
-  build_d(c_mo, c_occ, d_hf);
+  if (!options.initial_density.empty()) {
+    if (options.initial_density.size() != nbf_sq) {
+      throw std::invalid_argument("F12 correction warm-start initial_density size mismatch");
+    }
+    // Build initial Fock matrix directly from the supplied AO spin-orbital density D
+    // (trace(D S) = n_occ), then diagonalize to obtain an orthonormal starting determinant.
+    std::vector<double> aux0(naux, 0.0), j0(nbf_sq, 0.0), k0(nbf_sq, 0.0), tmp0(nbf_sq, 0.0);
+    tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), options.initial_density.data(),
+                     aux0.data(), 2.0, 0.0, plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, ref.b_ao.data(), aux0.data(), j0.data(), 1.0, 0.0, plan);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = ref.b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density.data(), tmp0.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp0.data(), bp, k0.data(), 1.0, 1.0, plan);
+    }
+    std::vector<double> f0(nbf_sq, 0.0);
+    for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+      f0[idx] = hcore[idx] + j0[idx] - k0[idx];
+    }
+    diag_fock(f0, c_mo, eps);
+    build_d(c_mo, c_occ, d_hf);
+  } else {
+    diag_fock(hcore, c_mo, eps);
+    build_d(c_mo, c_occ, d_hf);
+  }
 
   constexpr std::size_t kMaxDiis = 8;
   std::vector<std::vector<double>> diis_f, diis_e;

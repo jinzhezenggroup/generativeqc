@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -81,49 +82,6 @@ void validate_matching_atoms(const core::System& a, const core::System& b, const
   }
 }
 
-bool solve_linear_system_pivoted(std::vector<double> a, std::vector<double>& b, std::size_t n) {
-  for (std::size_t col = 0; col < n; ++col) {
-    std::size_t pivot = col;
-    double best = std::abs(a[col * n + col]);
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double candidate = std::abs(a[row * n + col]);
-      if (candidate > best) {
-        best = candidate;
-        pivot = row;
-      }
-    }
-    if (!std::isfinite(best) || best < 1e-14) {
-      return false;
-    }
-    if (pivot != col) {
-      for (std::size_t j = col; j < n; ++j) {
-        std::swap(a[col * n + j], a[pivot * n + j]);
-      }
-      std::swap(b[col], b[pivot]);
-    }
-    const double diag = a[col * n + col];
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double factor = a[row * n + col] / diag;
-      a[row * n + col] = 0.0;
-      for (std::size_t j = col + 1; j < n; ++j) {
-        a[row * n + j] -= factor * a[col * n + j];
-      }
-      b[row] -= factor * b[col];
-    }
-  }
-  for (std::size_t row = n; row-- > 0;) {
-    double sum = b[row];
-    for (std::size_t j = row + 1; j < n; ++j) {
-      sum -= a[row * n + j] * b[j];
-    }
-    b[row] = sum / a[row * n + row];
-    if (!std::isfinite(b[row])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 struct DfRhfResult {
   double total_energy{0.0};
   std::size_t n_occ{0};
@@ -131,7 +89,12 @@ struct DfRhfResult {
   std::size_t nbf{0};
   std::size_t naux{0};
   std::size_t iterations{0};
+  std::size_t stability_restarts{0};
   double metric_relative_threshold{1.0e-10};
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::optional<scf::UhfStabilityResult> external_stability;
   std::vector<double> mo_coefficients;  // [n_obs, n_mo], row-major
   std::vector<double> orbital_energies;
   std::vector<double> b_mo;  // [naux, n_mo, n_mo] whitened JK DF tensor in OBS MO basis
@@ -147,259 +110,84 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
     throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                               "DF-MP2-F12 currently requires closed-shell multiplicity=1");
   }
-  int ionic_sum = 0;
-  for (const auto& atom : obs_system.atoms) {
-    ionic_sum += atom.ionic_charge();
+  // Delegate closed-shell DF-RHF SCF (plus optional cross-basis density warm-start,
+  // internal RHF->RHF stability verification with damped-DIIS downhill restarts, and
+  // read-only RHF->UHF external stability diagnostic) to the single native stability solver.
+  scf::DfRhfStabilitySolveOptions scf_opts{};
+  scf_opts.metric_relative_threshold = options.metric_relative_threshold;
+  scf_opts.scf_energy_tolerance = options.scf_energy_tolerance;
+  scf_opts.scf_orthonormal_commutator_tolerance =
+      std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance));
+  scf_opts.scf_max_iterations = options.scf_max_iterations;
+  scf_opts.check_internal_stability = options.enforce_internal_stability;
+  scf_opts.follow_instability = options.enforce_internal_stability;
+  scf_opts.check_external_stability = options.check_external_stability;
+  if (!options.initial_density.empty()) {
+    scf_opts.initial_density = &options.initial_density;
   }
-  const int n_electrons =
-      obs_system.electron_count > 0 ? obs_system.electron_count : (ionic_sum - obs_system.charge);
-  if (n_electrons <= 0 || (n_electrons % 2) != 0) {
-    throw std::invalid_argument("closed-shell DF-MP2-F12 requires a positive even electron count");
-  }
-  const std::size_t n_occ = static_cast<std::size_t>(n_electrons / 2);
+  scf_opts.stability = options.stability_options;
+  scf_opts.stability.linalg_plan = options.linalg_plan;
+  scf_opts.linalg_plan = options.linalg_plan;
 
-  auto one_e = integrals::build_integrals(obs_system, include_derivatives, false);
-  // Values-only DF integrals; nuclear derivatives are contracted directly without materializing
-  // coordinate-major DF derivative tensors.
-  auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
-  const std::size_t nbf = one_e.nbf;
-  const std::size_t naux = df.naux;
-  auto metric_factor =
-      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
-
-  // Build canonical orthogonalizer X = U_S * s^{-1/2} for OBS.
-  const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, options.linalg_plan);
-  std::vector<std::size_t> kept;
-  for (std::size_t k = 0; k < nbf; ++k) {
-    if (s_eig.values[k] > 1.0e-10) {
-      kept.push_back(k);
-    }
-  }
-  const std::size_t n_mo = kept.size();
+  const auto solved = scf::run_df_rhf_with_stability_cpu(obs_system, df_aux_system, scf_opts);
+  const std::size_t n_occ = solved.n_occ;
+  const std::size_t n_mo = solved.n_mo;
+  const std::size_t nbf = solved.nbf;
   if (n_mo <= n_occ) {
     throw std::invalid_argument(
         "OBS has insufficient linearly independent orbitals for virtual space");
   }
-  std::vector<double> ortho(nbf * n_mo, 0.0);
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t col = 0; col < n_mo; ++col) {
-      const std::size_t k = kept[col];
-      ortho[mu * n_mo + col] = s_eig.vectors[mu * nbf + k] / std::sqrt(s_eig.values[k]);
-    }
-  }
 
-  // Form whitened three-center tensor B[P, mu, nu] = sum_Q W[P, Q] * (mu nu | Q).
-  const std::size_t nbf_sq = nbf * nbf;
-  std::vector<double> b_tensor(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
-                   df.three_center.data(), b_tensor.data(), 1.0, 0.0, options.linalg_plan);
-
-  auto diagonalize_fock = [&](const std::vector<double>& fock, std::vector<double>& c_mo,
-                              std::vector<double>& eps) {
-    std::vector<double> tmp(nbf * n_mo, 0.0);
-    std::vector<double> f_ortho(n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, fock.data(), ortho.data(), tmp.data(), 1.0, 0.0,
-                     options.linalg_plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), f_ortho.data(), 1.0, 0.0,
-                     options.linalg_plan);
-    for (std::size_t i = 0; i < n_mo; ++i) {
-      for (std::size_t j = i + 1; j < n_mo; ++j) {
-        const double sym = 0.5 * (f_ortho[i * n_mo + j] + f_ortho[j * n_mo + i]);
-        f_ortho[i * n_mo + j] = sym;
-        f_ortho[j * n_mo + i] = sym;
-      }
-    }
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(f_ortho), n_mo, options.linalg_plan);
-    eps = eig.values;
-    c_mo.assign(nbf * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c_mo.data(), 1.0,
-                     0.0, options.linalg_plan);
-  };
-
-  std::vector<double> c_mo;
-  std::vector<double> eps;
-  diagonalize_fock(one_e.hcore, c_mo, eps);
-
-  auto build_density = [&](const std::vector<double>& c, std::vector<double>& c_occ,
-                           std::vector<double>& d) {
-    c_occ.assign(nbf * n_occ, 0.0);
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        c_occ[mu * n_occ + i] = c[mu * n_mo + i];
-      }
-    }
-    d.assign(nbf_sq, 0.0);
-    tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, c_occ.data(), c_occ.data(), d.data(), 1.0, 0.0,
-                     options.linalg_plan);
-  };
-
-  std::vector<double> c_occ;
-  std::vector<double> density;
-  build_density(c_mo, c_occ, density);
-
-  constexpr std::size_t kMaxDiis = 8;
-  std::vector<std::vector<double>> diis_focks;
-  std::vector<std::vector<double>> diis_errors;
-
-  std::vector<double> aux_vec(naux, 0.0);
-  std::vector<double> coulomb(nbf_sq, 0.0);
-  std::vector<double> exchange(nbf_sq, 0.0);
-  std::vector<double> half_k(nbf * n_occ, 0.0);
-  std::vector<double> fock(nbf_sq, 0.0);
-  std::vector<double> tmp_fd(nbf_sq, 0.0);
-  std::vector<double> fds(nbf_sq, 0.0);
-  std::vector<double> comm(nbf_sq, 0.0);
-  std::vector<double> comm_x(nbf * n_mo, 0.0);
-  std::vector<double> err_mo(n_mo * n_mo, 0.0);
-
-  double prev_energy = std::numeric_limits<double>::quiet_NaN();
-  bool converged = false;
-  std::size_t iter_done = 0;
-
-  for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
-    // J[mu, nu] = sum_P B[P, mu, nu] * (2 * sum_{rs} B[P, r, s] D[r, s]).
-    tensor::cpu_gemv('N', naux, nbf_sq, b_tensor.data(), density.data(), aux_vec.data(), 2.0, 0.0,
-                     options.linalg_plan);
-    tensor::cpu_gemv('T', naux, nbf_sq, b_tensor.data(), aux_vec.data(), coulomb.data(), 1.0, 0.0,
-                     options.linalg_plan);
-
-    // K[mu, nu] = sum_P (B_P * C_occ) * (B_P * C_occ)^T.
-    std::fill(exchange.begin(), exchange.end(), 0.0);
-    for (std::size_t p = 0; p < naux; ++p) {
-      const double* bp = b_tensor.data() + p * nbf_sq;
-      tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, bp, c_occ.data(), half_k.data(), 1.0, 0.0,
-                       options.linalg_plan);
-      tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, half_k.data(), half_k.data(), exchange.data(),
-                       1.0, 1.0, options.linalg_plan);
-    }
-
-    double elec_energy = 0.0;
-    for (std::size_t k = 0; k < nbf_sq; ++k) {
-      fock[k] = one_e.hcore[k] + coulomb[k] - exchange[k];
-      elec_energy += density[k] * (one_e.hcore[k] + fock[k]);
-    }
-    const double total_energy = one_e.nuclear_repulsion + elec_energy;
-
-    // Orbital gradient commutator e = X^T (F D S - S D F) X.
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fock.data(), density.data(), tmp_fd.data(), 1.0, 0.0,
-                     options.linalg_plan);
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp_fd.data(), one_e.overlap.data(), fds.data(), 1.0,
-                     0.0, options.linalg_plan);
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t j = 0; j < nbf; ++j) {
-        comm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
-      }
-    }
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, comm.data(), ortho.data(), comm_x.data(), 1.0, 0.0,
-                     options.linalg_plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), comm_x.data(), err_mo.data(), 1.0,
-                     0.0, options.linalg_plan);
-
-    double max_grad = 0.0;
-    for (double v : err_mo) {
-      max_grad = std::max(max_grad, std::abs(v));
-    }
-
-    // Pulay DIIS extrapolation.
-    if (diis_focks.size() == kMaxDiis) {
-      diis_focks.erase(diis_focks.begin());
-      diis_errors.erase(diis_errors.begin());
-    }
-    diis_focks.push_back(fock);
-    diis_errors.push_back(err_mo);
-
-    std::vector<double> fock_extrap = fock;
-    if (diis_focks.size() >= 2) {
-      const std::size_t m = diis_focks.size();
-      const std::size_t dim = m + 1;
-      std::vector<double> bmat(dim * dim, 0.0);
-      std::vector<double> rhs(dim, 0.0);
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = i; j < m; ++j) {
-          double dot = 0.0;
-          for (std::size_t k = 0; k < err_mo.size(); ++k) {
-            dot += diis_errors[i][k] * diis_errors[j][k];
-          }
-          bmat[i * dim + j] = dot;
-          bmat[j * dim + i] = dot;
-        }
-        bmat[i * dim + m] = -1.0;
-        bmat[m * dim + i] = -1.0;
-      }
-      rhs[m] = -1.0;
-      if (solve_linear_system_pivoted(bmat, rhs, dim)) {
-        std::fill(fock_extrap.begin(), fock_extrap.end(), 0.0);
-        for (std::size_t i = 0; i < m; ++i) {
-          const double w = rhs[i];
-          for (std::size_t k = 0; k < nbf_sq; ++k) {
-            fock_extrap[k] += w * diis_focks[i][k];
-          }
-        }
-      }
-    }
-
-    const std::vector<double> prev_density = density;
-    diagonalize_fock(fock_extrap, c_mo, eps);
-    build_density(c_mo, c_occ, density);
-
-    double diff_sq = 0.0;
-    for (std::size_t k = 0; k < nbf_sq; ++k) {
-      const double d = density[k] - prev_density[k];
-      diff_sq += d * d;
-    }
-    const double density_rms = std::sqrt(diff_sq / static_cast<double>(nbf_sq));
-    const double delta_e = std::isfinite(prev_energy) ? std::abs(total_energy - prev_energy) : 1.0;
-    prev_energy = total_energy;
-    iter_done = iter;
-
-    // Keep energy-only acceptance at the historical 1e-8 gate; tighten to a scalar-safe
-    // 1e-9 floor only when nuclear derivatives are requested for CCSD-F12b force accuracy.
-    const double grad_tol = include_derivatives
-                                ? std::min(1.0e-8, std::max(1.0e-9, options.scf_density_tolerance))
-                                : 1.0e-8;
-    if (iter > 1 && delta_e < options.scf_energy_tolerance &&
-        density_rms < options.scf_density_tolerance && max_grad < grad_tol) {
-      // Final canonical diagonalization of the un-extrapolated physical Fock matrix.
-      diagonalize_fock(fock, c_mo, eps);
-      converged = true;
-      break;
-    }
-  }
-
-  if (!converged) {
-    throw std::runtime_error("closed-shell DF-RHF failed to converge within scf_max_iterations");
-  }
-
+  auto one_e = integrals::build_integrals(obs_system, include_derivatives, false);
+  std::size_t naux = 0;
   std::vector<double> b_mo;
+  integrals::DensityFittingIntegralData df;
+  integrals::DensityFittingMetricFactor metric_factor;
   if (include_derivatives) {
+    df = integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+    naux = df.naux;
+    metric_factor = integrals::factor_density_fitting_metric(df.metric, naux,
+                                                             options.metric_relative_threshold);
+    const std::size_t nbf_sq = nbf * nbf;
+    std::vector<double> b_tensor(naux * nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
+                     df.three_center.data(), b_tensor.data(), 1.0, 0.0, options.linalg_plan);
     b_mo.assign(naux * n_mo * n_mo, 0.0);
     std::vector<double> half(nbf * n_mo, 0.0);
     for (std::size_t p = 0; p < naux; ++p) {
       const double* bp = b_tensor.data() + p * nbf_sq;
-      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, c_mo.data(), half.data(), 1.0, 0.0,
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, solved.c_mo.data(), half.data(), 1.0, 0.0,
                        options.linalg_plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, c_mo.data(), half.data(),
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, solved.c_mo.data(), half.data(),
                        b_mo.data() + p * n_mo * n_mo, 1.0, 0.0, options.linalg_plan);
     }
   }
 
   DfRhfResult out;
-  out.total_energy = prev_energy;
+  out.total_energy = solved.total_energy;
   out.n_occ = n_occ;
   out.n_mo = n_mo;
   out.nbf = nbf;
   out.naux = naux;
-  out.iterations = iter_done;
+  out.iterations = solved.scf_iterations;
+  out.stability_restarts = solved.stability_restarts;
   out.metric_relative_threshold = options.metric_relative_threshold;
-  out.mo_coefficients = std::move(c_mo);
-  out.orbital_energies = std::move(eps);
+  out.homo_energy = solved.homo_energy;
+  out.lumo_energy = solved.lumo_energy;
+  if (options.enforce_internal_stability) {
+    out.internal_stability = solved.internal_stability;
+  }
+  if (solved.external_stability_checked) {
+    out.external_stability = solved.external_stability;
+  }
+  out.mo_coefficients = solved.c_mo;
+  out.orbital_energies = solved.eps;
   out.b_mo = std::move(b_mo);
   if (include_derivatives) {
     out.one_e = std::move(one_e);
     out.df = std::move(df);
     out.metric_factor = std::move(metric_factor);
   } else {
-    // Energy-only runs need only the OBS overlap copy (for PreparedMolecularF12State::obs_overlap).
     out.one_e.nbf = one_e.nbf;
     out.one_e.overlap = std::move(one_e.overlap);
   }
@@ -796,6 +584,12 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   state.scf_iterations = bundle.rhf.iterations;
   state.mo_coefficients_obs = bundle.rhf.mo_coefficients;
   state.obs_overlap = bundle.rhf.one_e.overlap;
+  state.orbital_energies_obs = bundle.rhf.orbital_energies;
+  state.homo_energy = bundle.rhf.homo_energy;
+  state.lumo_energy = bundle.rhf.lumo_energy;
+  state.stability_restarts = bundle.rhf.stability_restarts;
+  state.internal_stability = bundle.rhf.internal_stability;
+  state.external_stability = bundle.rhf.external_stability;
   state.hcore_ri = std::move(hcore_ri);
   state.raw_coulomb_all = std::move(raw_coulomb_all);
   state.fit_occ = std::move(fit_occ_jk);
@@ -1861,6 +1655,67 @@ std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12
   return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc);
 }
 
+void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
+                                                  std::size_t n_occ,
+                                                  std::span<const double> obs_orbital_energies) {
+  if (n_ri == 0 || n_ri > std::numeric_limits<std::size_t>::max() / n_ri ||
+      fock_ri.size() != n_ri * n_ri || obs_orbital_energies.size() > n_ri ||
+      n_occ > obs_orbital_energies.size()) {
+    throw std::invalid_argument("extended DF Fock validation received inconsistent dimensions");
+  }
+  double scale = 1.0;
+  for (double eps : obs_orbital_energies) {
+    if (!std::isfinite(eps)) {
+      throw std::invalid_argument("OBS orbital energies must be finite for extended Fock check");
+    }
+    scale = std::max(scale, std::abs(eps));
+  }
+  // Scale-aware tolerance accommodates large diffuse orbital-energy spans while keeping
+  // occupied-row consistency anchored to a tight 2e-8 Eh bound (#3528).
+  const double fock_tol = 2.0e-8 + 2.0e-10 * scale;
+  for (double v : fock_ri) {
+    if (!std::isfinite(v)) {
+      throw std::runtime_error("physical extended DF Fock contains non-finite entries");
+    }
+  }
+  double max_skew = 0.0;
+  for (std::size_t p = 0; p < n_ri; ++p) {
+    for (std::size_t q = p + 1; q < n_ri; ++q) {
+      const double a = fock_ri[p * n_ri + q];
+      const double b = fock_ri[q * n_ri + p];
+      max_skew = std::max(max_skew, std::abs(a - b));
+    }
+  }
+  if (!std::isfinite(max_skew) || max_skew > fock_tol) {
+    throw std::runtime_error("physical extended DF Fock is asymmetric: max skew " +
+                             std::to_string(max_skew) + " Eh");
+  }
+  for (std::size_t p = 0; p < n_ri; ++p) {
+    for (std::size_t q = p + 1; q < n_ri; ++q) {
+      const double sym = std::midpoint(fock_ri[p * n_ri + q], fock_ri[q * n_ri + p]);
+      fock_ri[p * n_ri + q] = sym;
+      fock_ri[q * n_ri + p] = sym;
+    }
+  }
+  const std::size_t n_mo = obs_orbital_energies.size();
+  double max_obs_err = 0.0;
+  double max_occ_err = 0.0;
+  for (std::size_t p = 0; p < n_mo; ++p) {
+    for (std::size_t q = 0; q < n_mo; ++q) {
+      const double expected = (p == q) ? obs_orbital_energies[p] : 0.0;
+      const double err = std::abs(fock_ri[p * n_ri + q] - expected);
+      max_obs_err = std::max(max_obs_err, err);
+      if (p < n_occ || q < n_occ) {
+        max_occ_err = std::max(max_occ_err, err);
+      }
+    }
+  }
+  if (!std::isfinite(max_obs_err) || max_occ_err > 2.0e-8 || max_obs_err > fock_tol) {
+    throw std::runtime_error("extended DF Fock does not reproduce canonical SCF reference: occ=" +
+                             std::to_string(max_occ_err) + " all=" + std::to_string(max_obs_err));
+  }
+}
+
 PreparedMolecularF12State prepare_molecular_df_mp2_f12(const core::System& obs_system,
                                                        const core::System& cabs_system,
                                                        const core::System& df_aux_system,
@@ -1900,7 +1755,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
   const auto fock_out = cabs_aot::run_extended_df_fock_cpu(
       n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(), fock_arena.size(), &dispatch_mol_gemm);
-  const std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
@@ -2198,6 +2054,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   result.cabs_max_residual = cabs_max_res;
   result.mo_coefficients_obs = state.mo_coefficients_obs;
   result.obs_overlap = state.obs_overlap;
+  result.orbital_energies_obs = state.orbital_energies_obs;
+  result.homo_energy = state.homo_energy;
+  result.lumo_energy = state.lumo_energy;
+  result.stability_restarts = state.stability_restarts;
+  result.internal_stability = state.internal_stability;
+  result.external_stability = state.external_stability;
 
   if (options.compute_forces) {
     result.hf_forces = compute_df_rhf_forces(bundle.rhf, bundle.obs_system, bundle.jk_aux_system,

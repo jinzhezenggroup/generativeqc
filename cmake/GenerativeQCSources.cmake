@@ -396,7 +396,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/scf/density_factor.cpp
       src/scf/df_response_weights.cpp
       src/scf/fock_build.cpp
-      src/scf/orbital_stability.cpp
+      src/solver/orbital_stability.cpp
       src/scf/fock_provider.cpp
       src/scf/fock_execution.cpp
       src/scf/stationary_integral_gradient.cpp
