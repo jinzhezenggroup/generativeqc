@@ -56,6 +56,60 @@ F12FocalRequest shifted_request(const F12FocalRequest& base, std::size_t coord, 
   return req;
 }
 
+void validate_same_ordered_geometry(const core::System& ref, const core::System& candidate,
+                                    const char* label) {
+  if (candidate.atoms.size() != ref.atoms.size() || ref.atoms.empty()) {
+    throw std::invalid_argument(std::string("focal slot atom count mismatch for ") + label);
+  }
+  for (std::size_t i = 0; i < ref.atoms.size(); ++i) {
+    if (candidate.atoms[i].atomic_number != ref.atoms[i].atomic_number) {
+      throw std::invalid_argument(std::string("focal slot atomic ordering/species mismatch for ") +
+                                  label);
+    }
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      const double a = ref.atoms[i].position[axis];
+      const double b = candidate.atoms[i].position[axis];
+      if (!std::isfinite(a) || !std::isfinite(b) || std::abs(a - b) > 1.0e-12) {
+        throw std::invalid_argument(std::string("focal slot geometry mismatch for ") + label);
+      }
+    }
+  }
+}
+
+void validate_f12_slot_geometry(const core::System& ref, const F12BasisSlot& slot,
+                                const char* label) {
+  validate_same_ordered_geometry(ref, slot.obs_system, label);
+  validate_same_ordered_geometry(ref, slot.cabs_system, label);
+  validate_same_ordered_geometry(ref, slot.df_aux_system, label);
+  if (slot.df_jk_aux_system.has_value()) {
+    validate_same_ordered_geometry(ref, *slot.df_jk_aux_system, label);
+  }
+}
+
+void validate_focal_request_geometry(const F12FocalRequest& request) {
+  const core::System& ref = request.primary_slot.obs_system;
+  if (ref.atoms.empty()) {
+    throw std::invalid_argument("F12 focal transaction requires a non-empty molecule");
+  }
+  validate_f12_slot_geometry(ref, request.primary_slot, "primary_slot");
+  if (request.high_cardinal_slot.has_value()) {
+    validate_f12_slot_geometry(ref, *request.high_cardinal_slot, "high_cardinal_slot");
+  }
+  if (request.ccsd_slot.has_value()) {
+    validate_f12_slot_geometry(ref, *request.ccsd_slot, "ccsd_slot");
+  }
+  if (request.delta_cv_slot.has_value()) {
+    validate_same_ordered_geometry(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
+    validate_same_ordered_geometry(ref, request.delta_cv_slot->df_aux_system,
+                                   "delta_cv_slot.df_aux");
+  }
+  if (request.delta_sr_slot.has_value()) {
+    validate_same_ordered_geometry(ref, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
+    validate_same_ordered_geometry(ref, request.delta_sr_slot->df_aux_system,
+                                   "delta_sr_slot.df_aux");
+  }
+}
+
 MolecularDfMp2F12Options make_mp2_options(const F12BasisSlot& slot, const F12FocalRequest& req,
                                           bool compute_forces) {
   MolecularDfMp2F12Options opts{};
@@ -141,9 +195,7 @@ SameRootDiagnostic check_same_root_continuity_cpu(
 }
 
 F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
-  if (request.primary_slot.obs_system.atoms.empty()) {
-    throw std::invalid_argument("F12 focal transaction requires a non-empty molecule");
-  }
+  validate_focal_request_geometry(request);
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
     throw std::invalid_argument(
         "Köhn (T)-F12 is energy-only; use evaluate_focal_richardson_fd_forces_cpu (#3202/#3206)");
@@ -169,6 +221,36 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
         F12FocalComponentRecord{std::move(name), weight, energy, std::move(forces)});
   };
 
+  // Validate CBS parameters up front before launching expensive slot calculations.
+  double w_hf_hi = 0.0, w_hf_low = 1.0, w_corr_hi = 0.0, w_corr_low = 1.0;
+  if (request.high_cardinal_slot.has_value()) {
+    const auto& hi = *request.high_cardinal_slot;
+    if (request.primary_slot.cardinal <= 0 || hi.cardinal <= request.primary_slot.cardinal) {
+      throw std::invalid_argument(
+          "two-point CBS extrapolation requires 0 < primary_slot.cardinal < "
+          "high_cardinal_slot.cardinal");
+    }
+    if (!std::isfinite(request.hf_cbs_alpha) || request.hf_cbs_alpha <= 0.0 ||
+        !std::isfinite(request.corr_cbs_exponent) || request.corr_cbs_exponent <= 0.0) {
+      throw std::invalid_argument("CBS extrapolation parameters must be finite and positive");
+    }
+    // Exact linear CBS weights (w_low + w_hi = 1) using cancellation-/overflow-free expm1:
+    //   HF+CABS: exp(-alpha * n) -> w_hi = 1 / (1 - exp(-alpha*(n2 - n1)))
+    //   Corr:    n^{-p}          -> w_hi = 1 / (1 - (n1 / n2)^p)
+    const double n1 = static_cast<double>(request.primary_slot.cardinal);
+    const double n2 = static_cast<double>(hi.cardinal);
+    const double hf_denom = -std::expm1(-request.hf_cbs_alpha * (n2 - n1));
+    const double corr_denom = -std::expm1(request.corr_cbs_exponent * std::log(n1 / n2));
+    w_hf_hi = 1.0 / hf_denom;
+    w_hf_low = 1.0 - w_hf_hi;
+    w_corr_hi = 1.0 / corr_denom;
+    w_corr_low = 1.0 - w_corr_hi;
+    if (!std::isfinite(w_hf_hi) || !std::isfinite(w_hf_low) || !std::isfinite(w_corr_hi) ||
+        !std::isfinite(w_corr_low)) {
+      throw std::invalid_argument("CBS extrapolation produced non-finite weights");
+    }
+  }
+
   // 1. Primary (or lower-cardinal) HF+CABS & MP2-F12 slot.
   const auto low_opts = make_mp2_options(request.primary_slot, request, request.compute_forces);
   const auto low_res = compute_molecular_df_mp2_f12_cpu(
@@ -179,8 +261,14 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   out.primary_n_cabs = low_res.n_cabs;
   out.primary_n_obs_ao = low_res.n_obs_ao;
   out.primary_mo_coefficients_obs = low_res.mo_coefficients_obs;
+  out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+      "primary", low_res.n_occ, low_res.n_cabs, low_res.n_obs_ao, low_res.mo_coefficients_obs});
 
-  auto sum_forces = [&](const std::vector<double>& a, const std::vector<double>& b) {
+  auto sum_forces = [&](const std::vector<double>& a, const std::vector<double>& b,
+                        const char* label) {
+    if (request.compute_forces && (a.size() != n_coords || b.size() != n_coords)) {
+      throw std::runtime_error(std::string("focal force vector length mismatch for ") + label);
+    }
     std::vector<double> s(n_coords, 0.0);
     if (request.compute_forces) {
       for (std::size_t c = 0; c < n_coords; ++c) {
@@ -192,8 +280,10 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
 
   const double low_hf_cabs_e = low_res.hf_energy + low_res.cabs_singles_energy;
   const double low_mp2_f12_e = low_res.mp2_ordinary_energy + low_res.f12_correction_energy;
-  const auto low_hf_cabs_f = sum_forces(low_res.hf_forces, low_res.cabs_singles_forces);
-  const auto low_mp2_f12_f = sum_forces(low_res.mp2_ordinary_forces, low_res.f12_correction_forces);
+  const auto low_hf_cabs_f =
+      sum_forces(low_res.hf_forces, low_res.cabs_singles_forces, "primary hf+cabs");
+  const auto low_mp2_f12_f =
+      sum_forces(low_res.mp2_ordinary_forces, low_res.f12_correction_forces, "primary mp2+f12");
 
   if (!request.high_cardinal_slot.has_value()) {
     push_component("hf_cabs", 1.0, low_hf_cabs_e, low_hf_cabs_f);
@@ -202,38 +292,19 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     out.mp2_f12_corr_energy = low_mp2_f12_e;
   } else {
     const auto& hi = *request.high_cardinal_slot;
-    if (hi.cardinal <= request.primary_slot.cardinal) {
-      throw std::invalid_argument(
-          "two-point CBS extrapolation requires high_cardinal_slot.cardinal > "
-          "primary_slot.cardinal");
-    }
-    if (!std::isfinite(request.hf_cbs_alpha) || request.hf_cbs_alpha <= 0.0 ||
-        !std::isfinite(request.corr_cbs_exponent) || request.corr_cbs_exponent <= 0.0) {
-      throw std::invalid_argument("CBS extrapolation parameters must be finite and positive");
-    }
     const auto hi_opts = make_mp2_options(hi, request, request.compute_forces);
     const auto hi_res =
         compute_molecular_df_mp2_f12_cpu(hi.obs_system, hi.cabs_system, hi.df_aux_system, hi_opts);
     out.contraction_work += hi_res.contraction_work;
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        "high_cardinal", hi_res.n_occ, hi_res.n_cabs, hi_res.n_obs_ao, hi_res.mo_coefficients_obs});
 
     const double hi_hf_cabs_e = hi_res.hf_energy + hi_res.cabs_singles_energy;
     const double hi_mp2_f12_e = hi_res.mp2_ordinary_energy + hi_res.f12_correction_energy;
-    const auto hi_hf_cabs_f = sum_forces(hi_res.hf_forces, hi_res.cabs_singles_forces);
-    const auto hi_mp2_f12_f = sum_forces(hi_res.mp2_ordinary_forces, hi_res.f12_correction_forces);
-
-    // Exact linear CBS weights (w_low + w_hi = 1):
-    //   HF+CABS: exp(-alpha * n) -> w_hi = e^{alpha n2} / (e^{alpha n2} - e^{alpha n1}), w_low = 1
-    //   - w_hi Corr:    n^{-p}          -> w_hi = n2^p / (n2^p - n1^p), w_low = 1 - w_hi
-    const double n1 = static_cast<double>(request.primary_slot.cardinal);
-    const double n2 = static_cast<double>(hi.cardinal);
-    const double exp_ratio = std::exp(-request.hf_cbs_alpha * (n2 - n1));
-    const double w_hf_hi = 1.0 / (1.0 - exp_ratio);
-    const double w_hf_low = 1.0 - w_hf_hi;
-
-    const double p1 = std::pow(n1, request.corr_cbs_exponent);
-    const double p2 = std::pow(n2, request.corr_cbs_exponent);
-    const double w_corr_hi = p2 / (p2 - p1);
-    const double w_corr_low = 1.0 - w_corr_hi;
+    const auto hi_hf_cabs_f =
+        sum_forces(hi_res.hf_forces, hi_res.cabs_singles_forces, "high_cardinal hf+cabs");
+    const auto hi_mp2_f12_f = sum_forces(hi_res.mp2_ordinary_forces, hi_res.f12_correction_forces,
+                                         "high_cardinal mp2+f12");
 
     push_component("hf_cabs_low", w_hf_low, low_hf_cabs_e, low_hf_cabs_f);
     push_component("hf_cabs_high", w_hf_hi, hi_hf_cabs_e, hi_hf_cabs_f);
@@ -255,6 +326,8 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     out.contraction_work += cc_res.contraction_work;
     out.delta_ccsd_f12b_energy = cc_res.delta_ccsd_f12b_energy;
     out.triples_energy = cc_res.triples_energy;
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        "ccsd", cc_res.n_occ, cc_res.n_cabs, cc_res.n_obs_ao, cc_res.mo_coefficients_obs});
     push_component("delta_ccsd_f12b", 1.0, cc_res.delta_ccsd_f12b_energy, {});
     if (request.triples_model != F12TriplesModel::None) {
       push_component("triples", 1.0, cc_res.triples_energy, {});
@@ -324,12 +397,33 @@ F12FocalRichardsonFdResult evaluate_focal_richardson_fd_forces_cpu(
   auto eval_disp = [&](std::size_t coord, double delta) -> double {
     const auto dreq = shifted_request(request, coord, delta);
     const auto dres = execute_f12_focal_cpu(dreq);
-    const auto diag = check_same_root_continuity_cpu(
-        request.primary_slot.obs_system, ref.primary_mo_coefficients_obs, ref.primary_n_occ,
-        ref.primary_n_cabs, dreq.primary_slot.obs_system, dres.primary_mo_coefficients_obs,
-        dres.primary_n_cabs, min_sigma_threshold, true, request.linalg_plan);
-    out.min_observed_singular_value =
-        std::min(out.min_observed_singular_value, diag.min_occupied_singular_value);
+    if (dres.slot_continuity_states.size() != ref.slot_continuity_states.size()) {
+      throw std::runtime_error("same-root continuity slot count mismatch across displacement");
+    }
+    auto obs_for_slot = [](const F12FocalRequest& req,
+                           const std::string& slot_name) -> const core::System& {
+      if (slot_name == "primary") return req.primary_slot.obs_system;
+      if (slot_name == "high_cardinal" && req.high_cardinal_slot.has_value()) {
+        return req.high_cardinal_slot->obs_system;
+      }
+      if (slot_name == "ccsd" && req.ccsd_slot.has_value()) {
+        return req.ccsd_slot->obs_system;
+      }
+      throw std::runtime_error("unknown focal continuity slot: " + slot_name);
+    };
+    for (std::size_t s = 0; s < ref.slot_continuity_states.size(); ++s) {
+      const auto& rs = ref.slot_continuity_states[s];
+      const auto& ds = dres.slot_continuity_states[s];
+      if (rs.slot_name != ds.slot_name || rs.n_occ != ds.n_occ) {
+        throw std::runtime_error("same-root continuity slot metadata mismatch for " + rs.slot_name);
+      }
+      const auto diag = check_same_root_continuity_cpu(
+          obs_for_slot(request, rs.slot_name), rs.mo_coefficients_obs, rs.n_occ, rs.n_cabs,
+          obs_for_slot(dreq, ds.slot_name), ds.mo_coefficients_obs, ds.n_cabs, min_sigma_threshold,
+          true, request.linalg_plan);
+      out.min_observed_singular_value =
+          std::min(out.min_observed_singular_value, diag.min_occupied_singular_value);
+    }
     out.displacement_evaluations += 1;
     return dres.total_energy;
   };

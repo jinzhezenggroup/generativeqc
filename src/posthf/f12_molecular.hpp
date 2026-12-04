@@ -72,10 +72,11 @@ struct MolecularDfMp2F12Result {
  * All arrays are row-major FP64 in the orthonormal extended RI frame
  * `[occ | vir | cabs]` (size `n_ri = n_occ + n_vir + n_cabs`):
  * - `hcore_ri`: `[n_ri, n_ri]`
- * - `raw_coulomb_all`: `[n_aux, n_ri, n_ri]`
- * - `fit_occ`: `[n_aux, n_occ, n_ri]` (for `extended_df_fock`)
+ * - `raw_coulomb_all`: `[n_aux_jk, n_ri, n_ri]` (JK auxiliary basis)
+ * - `fit_occ`: `[n_aux_jk, n_occ, n_ri]` (JK auxiliary basis, for `extended_df_fock`)
  * - `fit_by_occ[i]` and `raw_*_by_occ[i]`: `[n_aux, n_ri]` per occupied orbital `i`
- * - `metric_*`: `[n_aux, n_aux]`
+ *   (correlation auxiliary basis)
+ * - `metric_*`: `[n_aux, n_aux]` (correlation auxiliary basis)
  */
 struct PreparedMolecularF12State {
   double hf_energy{0.0};

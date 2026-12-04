@@ -326,6 +326,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   if (options.compute_forces) {
     const auto cpu_forces =
         compute_molecular_df_mp2_f12_cpu(obs_system, cabs_system, df_aux_system, options);
+    result.contraction_work += cpu_forces.contraction_work;
     result.hf_forces = cpu_forces.hf_forces;
     result.cabs_singles_forces = cpu_forces.cabs_singles_forces;
     result.mp2_ordinary_forces = cpu_forces.mp2_ordinary_forces;

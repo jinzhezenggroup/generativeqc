@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -193,6 +194,29 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
     generativeqc::api::set_detail_nothrow(&context->last_detail,
                                           "DF-MP2-F12 force_count must equal 3 * natoms");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  // Reject any overlapping non-NULL output force buffers before running or writing outputs.
+  {
+    const std::array<double*, 5> force_buffers{total_forces, hf_forces, cabs_singles_forces,
+                                               mp2_ordinary_forces, f12_correction_forces};
+    const std::uintptr_t byte_len =
+        static_cast<std::uintptr_t>(expected_coords) * static_cast<std::uintptr_t>(sizeof(double));
+    for (std::size_t i = 0; i < force_buffers.size(); ++i) {
+      if (force_buffers[i] == nullptr) continue;
+      const auto a_begin = reinterpret_cast<std::uintptr_t>(force_buffers[i]);
+      const auto a_end = a_begin + byte_len;
+      for (std::size_t j = i + 1; j < force_buffers.size(); ++j) {
+        if (force_buffers[j] == nullptr) continue;
+        const auto b_begin = reinterpret_cast<std::uintptr_t>(force_buffers[j]);
+        const auto b_end = b_begin + byte_len;
+        if (a_begin < b_end && b_begin < a_end) {
+          generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                                "DF-MP2-F12 force output buffers must be disjoint");
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+      }
+    }
   }
 
   try {

@@ -282,6 +282,17 @@ DensityFittingIntegralData build_f12_density_fitting_integrals(
     const core::System& orbital_system, const core::System& auxiliary_system, GeminalProduct op,
     const FittedSlater& left, const FittedSlater& right, bool include_derivatives = false);
 
+/** Directly contract public-basis F12 geminal DF weights with analytic nuclear derivatives.
+ *
+ * Pulls public Cartesian/spherical weights back to Cartesian integral components and evaluates
+ * each nonzero pair/triple with local center-only Jets (at most 6 or 9 tangent slots), so no
+ * coordinate-major metric or three-center derivative tensor is ever allocated.
+ */
+std::vector<double> contract_weighted_f12_density_fitting_derivative(
+    const core::System& orbital_system, const core::System& auxiliary_system, GeminalProduct op,
+    const FittedSlater& left, const FittedSlater& right, std::span<const double> metric_weights,
+    std::span<const double> three_center_weights);
+
 /** Contract public-basis DF derivative weights directly into nuclear coordinates.
  *
  * metric_weights and three_center_weights use the same public AO layouts as

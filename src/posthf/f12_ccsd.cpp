@@ -148,10 +148,14 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   if (options.ladder_aux_tile == 0 || options.v_tile_size == 0) {
     throw std::invalid_argument("CCSD-F12b tile sizes must be strictly positive");
   }
-  if (options.mp2_f12.compute_forces &&
-      options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+  if (options.mp2_f12.compute_forces) {
+    if (options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+      throw std::invalid_argument(
+          "Köhn (T)-F12 is energy-only and cannot be paired with analytic forces (#3202)");
+    }
     throw std::invalid_argument(
-        "Köhn (T)-F12 is energy-only and cannot be paired with analytic forces (#3202)");
+        "direct DF-CCSD-F12b analytic forces are not yet supported; set compute_forces=false "
+        "or use evaluate_focal_richardson_fd_forces_cpu (#3201/#3206)");
   }
 
   // 1. Prepare shared closed-shell DF-RHF, CABS+ RI frame, and F12 DF tensors.
@@ -796,15 +800,48 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
     }
 
-    // Jacobi amplitude step + Pulay DIIS acceleration.
-    std::vector<double> step(ov + oo * vv, 0.0);
+    // Compute residual norm and correlation energy on the CURRENT (t1, t2) amplitudes before
+    // applying the Jacobi/DIIS step, so final_res_norm always corresponds to the exact amplitudes
+    // used for the returned correlation and triples energies.
     double res_sq = 0.0;
+    for (double r : r1) {
+      res_sq += r * r;
+    }
+    for (double r : r2) {
+      res_sq += r * r;
+    }
+    double e_cc_conv = 0.0;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const double tau_ab =
+                t2[(i * n_occ + j) * vv + a * n_vir + b] + t1[i * n_vir + a] * t1[j * n_vir + b];
+            const double tau_ba =
+                t2[(i * n_occ + j) * vv + b * n_vir + a] + t1[i * n_vir + b] * t1[j * n_vir + a];
+            e_cc_conv +=
+                (2.0 * tau_ab - tau_ba) * bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
+          }
+        }
+      }
+    }
+
+    final_res_norm = std::sqrt(res_sq / static_cast<double>(ov + oo * vv));
+    const double delta_e = std::isfinite(prev_cc_e) ? std::abs(e_cc_conv - prev_cc_e) : 1.0;
+    prev_cc_e = e_cc_conv;
+    iters_done = iter;
+
+    if (final_res_norm < options.amplitude_tolerance && delta_e < options.energy_tolerance) {
+      converged = true;
+      break;
+    }
+
+    // Jacobi amplitude step + Pulay DIIS acceleration for the next iteration.
+    std::vector<double> step(ov + oo * vv, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_vir; ++a) {
         const std::size_t ia = i * n_vir + a;
-        const double r = r1[ia];
-        res_sq += r * r;
-        const double dt = r / (eps_occ[i] - eps_vir[a]);
+        const double dt = r1[ia] / (eps_occ[i] - eps_vir[a]);
         t1[ia] += dt;
         step[ia] = dt;
       }
@@ -814,9 +851,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t b = 0; b < n_vir; ++b) {
             const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
-            const double r = r2[ijab];
-            res_sq += r * r;
-            const double dt = r / (eps_occ[i] + eps_occ[j] - eps_vir[a] - eps_vir[b]);
+            const double dt = r2[ijab] / (eps_occ[i] + eps_occ[j] - eps_vir[a] - eps_vir[b]);
             t2[ijab] += dt;
             step[ov + ijab] = dt;
           }
@@ -873,33 +908,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           }
         }
       }
-    }
-
-    // Evaluate CCSD conventional correlation energy on current (t1, t2).
-    double e_cc_conv = 0.0;
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t j = 0; j < n_occ; ++j) {
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            const double tau_ab =
-                t2[(i * n_occ + j) * vv + a * n_vir + b] + t1[i * n_vir + a] * t1[j * n_vir + b];
-            const double tau_ba =
-                t2[(i * n_occ + j) * vv + b * n_vir + a] + t1[i * n_vir + b] * t1[j * n_vir + a];
-            e_cc_conv +=
-                (2.0 * tau_ab - tau_ba) * bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
-          }
-        }
-      }
-    }
-
-    final_res_norm = std::sqrt(res_sq / static_cast<double>(ov + oo * vv));
-    const double delta_e = std::isfinite(prev_cc_e) ? std::abs(e_cc_conv - prev_cc_e) : 1.0;
-    prev_cc_e = e_cc_conv;
-    iters_done = iter;
-
-    if (final_res_norm < options.amplitude_tolerance && delta_e < options.energy_tolerance) {
-      converged = true;
-      break;
     }
   }
   if (!converged) {

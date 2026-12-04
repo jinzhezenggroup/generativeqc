@@ -41,8 +41,10 @@ struct RelativisticOneElectronData {
  * - `dlu = true`: Diagonal Local approximation to the Unitary decoupling transformation
  *   (Peng, Middendorf, Weigend, Reiher, J. Chem. Phys. 138, 184105 (2013)). Atomic
  *   decoupling blocks (X_A, R_A) are built from isolated all-electron atoms; atoms carrying
- *   a scalar ECP retain identity blocks (X_A = 0, R_A = I) so mixed DLU + scalar-ECP
- *   calculations keep identical ECPs on both nonrelativistic and relativistic sides.
+ *   a scalar ECP use kinetic operator block `X_A = I`, `p·V·p` operator block `X_W,A = 0`,
+ *   and renormalization `R_A = I`. This reproduces `T + V` on the scalar-ECP diagonal block
+ *   before adding the residual ECP, keeping identical ECPs on both nonrelativistic and
+ *   relativistic sides without double-counting relativistic core effects.
  * - `dlu = false`: Full molecular spin-free X2C-1e decoupling matching PySCF `sfx2c1e()`,
  *   with exact Cheng-Gauss analytic nuclear derivatives of X and R.
  * - `uncontract = true`: Decontract shells (deduplicating identical exponents per atom/l)

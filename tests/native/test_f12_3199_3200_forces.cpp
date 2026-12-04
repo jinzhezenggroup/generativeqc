@@ -87,21 +87,32 @@ void verify_molecule_forces(const std::string& label, const generativeqc::core::
                             const generativeqc::core::System& cabs,
                             const generativeqc::core::System& aux,
                             const generativeqc::core::System* jk_aux,
-                            const std::vector<std::size_t>& coords, double h, double tol) {
+                            const std::vector<std::size_t>& coords, double h, double tol,
+                            double metric_relative_threshold = 1.0e-10) {
   generativeqc::f12::MolecularDfMp2F12Options opts{};
   opts.slater_beta = 1.0;
+  opts.metric_relative_threshold = metric_relative_threshold;
   opts.compute_forces = true;
   opts.df_jk_aux_system = jk_aux;
   const auto res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, opts);
 
+  auto checked_err = [&](double ana, double fd_val, const char* comp, std::size_t coord) {
+    const double err = std::abs(ana - fd_val);
+    require(std::isfinite(ana) && std::isfinite(fd_val) && std::isfinite(err),
+            label + " non-finite force error for " + comp + " at coord " + std::to_string(coord));
+    return err;
+  };
+
   double max_hf = 0.0, max_cabs = 0.0, max_mp2 = 0.0, max_f12 = 0.0, max_tot = 0.0;
   for (std::size_t coord : coords) {
     const auto fd = richardson_fd_force(obs, cabs, aux, jk_aux, coord, h, opts);
-    max_hf = std::max(max_hf, std::abs(res.hf_forces[coord] - fd.hf));
-    max_cabs = std::max(max_cabs, std::abs(res.cabs_singles_forces[coord] - fd.cabs));
-    max_mp2 = std::max(max_mp2, std::abs(res.mp2_ordinary_forces[coord] - fd.mp2));
-    max_f12 = std::max(max_f12, std::abs(res.f12_correction_forces[coord] - fd.f12));
-    max_tot = std::max(max_tot, std::abs(res.total_forces[coord] - fd.total));
+    max_hf = std::max(max_hf, checked_err(res.hf_forces[coord], fd.hf, "HF", coord));
+    max_cabs =
+        std::max(max_cabs, checked_err(res.cabs_singles_forces[coord], fd.cabs, "CABS", coord));
+    max_mp2 = std::max(max_mp2, checked_err(res.mp2_ordinary_forces[coord], fd.mp2, "MP2", coord));
+    max_f12 =
+        std::max(max_f12, checked_err(res.f12_correction_forces[coord], fd.f12, "F12", coord));
+    max_tot = std::max(max_tot, checked_err(res.total_forces[coord], fd.total, "TOT", coord));
   }
   std::cout << "[INFO] " << label << " force FD max_err: HF=" << max_hf << " CABS=" << max_cabs
             << " MP2=" << max_mp2 << " F12=" << max_f12 << " TOT=" << max_tot << " Eh/bohr\n";
@@ -184,6 +195,10 @@ void test_lih_separate_jk_and_corr_df_forces() {
                          {0, 1, 2, 3, 4, 5}, 5.0e-4, 1.0e-8);
   verify_molecule_forces("#3199/#3200 LiH (separate JK + corr DF aux)", obs, cabs, corr_aux,
                          &jk_aux, {2, 5}, 5.0e-4, 1.0e-8);
+  // Deliberately high relative metric cutoff discarding positive auxiliary eigenvalues to verify
+  // the cutoff-aware Daleckii-Krein metric subspace rotation pullback on all force components.
+  verify_molecule_forces("#3199/#3200 LiH (truncated Coulomb metric)", obs, cabs, corr_aux, nullptr,
+                         {2, 5}, 5.0e-4, 1.0e-8, 0.05);
 }
 
 void test_hbr_ecp_f12_forces() {

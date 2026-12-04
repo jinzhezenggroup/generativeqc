@@ -77,6 +77,15 @@ struct F12FocalComponentRecord {
   std::vector<double> forces;
 };
 
+/** Per-slot occupied MO and CABS rank record for same-root displacement validation (#3206). */
+struct F12FocalSlotContinuityState {
+  std::string slot_name;
+  std::size_t n_occ{0};
+  std::size_t n_cabs{0};
+  std::size_t n_obs_ao{0};
+  std::vector<double> mo_coefficients_obs;
+};
+
 /** Complete result of a native componentwise F12 focal-point transaction (#3206). */
 struct F12FocalResult {
   double total_energy{0.0};
@@ -94,6 +103,8 @@ struct F12FocalResult {
   std::size_t primary_n_cabs{0};
   std::size_t primary_n_obs_ao{0};
   std::vector<double> primary_mo_coefficients_obs;
+  /** Continuity state for every F12 slot contributing to this focal result (#3206). */
+  std::vector<F12FocalSlotContinuityState> slot_continuity_states;
 };
 
 /** Same-root continuity diagnostic between reference and displaced geometries (#3206). */

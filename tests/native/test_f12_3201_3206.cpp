@@ -129,22 +129,30 @@ void test_3201_df_ccsd_pyscf_oracle_and_f12b() {
   require(std::abs(res_t.mp2_ordinary_energy - mp2_ref.mp2_ordinary_energy) < 1.0e-12 &&
               std::abs(res_t.mp2_f12_correction_energy - mp2_ref.f12_correction_energy) < 1.0e-12,
           "CCSD-F12b must reuse identical MP2-F12 reference/CABS/DF energies");
-  require(std::abs(res_t.ccsd_f12b_corr_energy - conv.ccsd_conventional_corr_energy) > 1.0e-3,
+  require(res_t.ccsd_f12b_corr_energy - conv.ccsd_conventional_corr_energy < -1.0e-3,
           "CCSD-F12b must produce substantial F12 correlation lowering over bare CCSD");
   require(std::abs(res_tp.triples_energy - res_t.triples_energy) > 1.0e-7,
           "(T+) must differ from conventional (T) via F12/MP2 scaling");
   require(std::abs(res_kohn.triples_energy - res_t.triples_energy) > 1.0e-9,
           "Köhn (T)-F12 must include nonzero virtual-CABS coupling");
 
-  // Guard: Köhn (T)-F12 with analytic forces requested must fail closed.
-  f12b_opts.mp2_f12.compute_forces = true;
-  bool threw_kohn_force = false;
-  try {
-    (void)generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, f12b_opts);
-  } catch (const std::invalid_argument&) {
-    threw_kohn_force = true;
+  // Guard: direct DF-CCSD-F12b entry point must reject analytic force requests for every
+  // unsupported triples mode (including None and Köhn (T)-F12).
+  for (auto tm :
+       {generativeqc::f12::F12TriplesModel::None, generativeqc::f12::F12TriplesModel::ConventionalT,
+        generativeqc::f12::F12TriplesModel::TPlus,
+        generativeqc::f12::F12TriplesModel::KohnTf12EnergyOnly}) {
+    auto force_opts = f12b_opts;
+    force_opts.triples_model = tm;
+    force_opts.mp2_f12.compute_forces = true;
+    bool threw_force = false;
+    try {
+      (void)generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, force_opts);
+    } catch (const std::invalid_argument&) {
+      threw_force = true;
+    }
+    require(threw_force, "DF-CCSD-F12b must reject unsupported analytic force requests");
   }
-  require(threw_kohn_force, "Köhn (T)-F12 must reject analytic force requests");
 
   std::cout << "[PASS] #3201/#3202 H2O DF-CCSD-F12b E_corr=" << res_t.ccsd_f12b_corr_energy
             << " Δ(CCSD-F12b - MP2-F12)=" << res_t.delta_ccsd_f12b_energy
@@ -179,7 +187,11 @@ void test_3206_focal_cbs_analytic_forces_and_same_root_fd() {
       generativeqc::f12::evaluate_focal_richardson_fd_forces_cpu(req, {2, 4, 5}, 5.0e-4, 0.99);
   double max_err = 0.0;
   for (std::size_t coord : {std::size_t{2}, std::size_t{4}, std::size_t{5}}) {
-    max_err = std::max(max_err, std::abs(ana.total_forces[coord] - fd.forces[coord]));
+    const double err = std::abs(ana.total_forces[coord] - fd.forces[coord]);
+    require(std::isfinite(ana.total_forces[coord]) && std::isfinite(fd.forces[coord]) &&
+                std::isfinite(err),
+            "Focal CBS + ΔCV + ΔSR force comparison encountered non-finite value");
+    max_err = std::max(max_err, err);
   }
   require(max_err < 1.0e-8,
           "Focal CBS + ΔCV + ΔSR analytic force FD mismatch: " + std::to_string(max_err));
@@ -203,6 +215,31 @@ void test_3206_focal_cbs_analytic_forces_and_same_root_fd() {
     threw_analytic_kohn = true;
   }
   require(threw_analytic_kohn, "Focal transaction must reject analytic forces with Köhn (T)-F12");
+
+  // Guard: mismatched ordered geometry across slots must be rejected before running any slot.
+  {
+    auto bad_geom = req;
+    bad_geom.compute_forces = false;
+    bad_geom.high_cardinal_slot->obs_system.atoms[0].position[2] += 0.25;
+    bool threw_geom = false;
+    try {
+      (void)generativeqc::f12::execute_f12_focal_cpu(bad_geom);
+    } catch (const std::invalid_argument&) {
+      threw_geom = true;
+    }
+    require(threw_geom, "Focal transaction must reject mismatched slot geometry");
+
+    auto bad_card = req;
+    bad_card.compute_forces = false;
+    bad_card.primary_slot.cardinal = -2;
+    bool threw_card = false;
+    try {
+      (void)generativeqc::f12::execute_f12_focal_cpu(bad_card);
+    } catch (const std::invalid_argument&) {
+      threw_card = true;
+    }
+    require(threw_card, "Focal transaction must reject nonpositive primary CBS cardinal");
+  }
 
   cc_req.compute_forces = false;
   const auto cc_fd =
@@ -323,6 +360,20 @@ void test_c_api_f12_forces_v1() {
                                             cabs_f.data(), mp2_f.data(),
                                             f12_f.data()) == GENERATIVEQC_STATUS_SUCCESS,
           "generativeqc_df_mp2_f12_forces_v1 failed");
+
+  // Guard: overlapping non-NULL force output buffers must be rejected before writing outputs.
+  const double sentinel_e = -999.0;
+  out.total_energy = sentinel_e;
+  tot_f[0] = 123.0;
+  require(
+      generativeqc_df_mp2_f12_forces_v1(ctx, &desc, 6, &out, tot_f.data(), tot_f.data(), nullptr,
+                                        nullptr, nullptr) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+          out.total_energy == sentinel_e && tot_f[0] == 123.0,
+      "C API must reject overlapping force output buffers without modifying outputs");
+  require(generativeqc_df_mp2_f12_forces_v1(ctx, &desc, 6, &out, tot_f.data(), hf_f.data(),
+                                            cabs_f.data(), mp2_f.data(),
+                                            f12_f.data()) == GENERATIVEQC_STATUS_SUCCESS,
+          "generativeqc_df_mp2_f12_forces_v1 failed on disjoint buffers");
 
   // Verify translational invariance sum_A F_A = 0 and component additivity.
   for (std::size_t axis = 0; axis < 3; ++axis) {

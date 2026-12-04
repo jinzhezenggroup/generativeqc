@@ -121,11 +121,13 @@ generativeqc_f12_focal_combine_v1(size_t component_count, size_t coord_count, co
  * and total forces (-dE/dR, Hartree/Bohr).
  * @inputs Validated context, current-ABI descriptor with matching OBS, CABS, and DF
  * auxiliary systems, current-ABI energy/diagnostic output struct, non-NULL total_forces
- * buffer of length force_count == 3 * natoms, and optional component force buffers.
+ * buffer of length force_count == 3 * natoms, and optional component force buffers. All
+ * non-NULL force output buffers must refer to disjoint force_count-double ranges.
  * @outputs Atomically writes energies, diagnostics, total_forces, and any non-NULL
  * per-component force arrays.
- * @errors INVALID_ARGUMENT for NULL/inconsistent inputs or wrong force_count;
- * ABI_MISMATCH for incompatible headers; NOT_IMPLEMENTED for unsupported backend.
+ * @errors INVALID_ARGUMENT for NULL/inconsistent inputs, overlapping force buffers, or
+ * wrong force_count; ABI_MISMATCH for incompatible headers; NOT_IMPLEMENTED for
+ * unsupported backend.
  * @lifetime Borrows all inputs and caller-owned output buffers for the synchronous call.
  * @execution Synchronous and serialized by the supplied context lock. Zero Python execution.
  * @units Energies are Hartree, forces are Hartree/Bohr, slater_beta is bohr^-1.
