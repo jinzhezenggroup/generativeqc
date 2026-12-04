@@ -120,9 +120,9 @@ struct SmoothPnoCcsdResult {
   double local_cc_increment_energy{0.0};
   double corr_energy{0.0};
   double total_energy{0.0};
-  std::vector<double> hf_forces;          // [3*natoms] when compute_forces == true
-  std::vector<double> corr_forces;        // [3*natoms] when compute_forces == true
-  std::vector<double> total_forces;       // [3*natoms] when compute_forces == true
+  std::vector<double> hf_forces;     // [3*natoms] when compute_forces == true
+  std::vector<double> corr_forces;   // [3*natoms] when compute_forces == true
+  std::vector<double> total_forces;  // [3*natoms] when compute_forces == true
   std::size_t n_occ{0};
   std::size_t n_vir{0};
   std::size_t n_aux{0};
