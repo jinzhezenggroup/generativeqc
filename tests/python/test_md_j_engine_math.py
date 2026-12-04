@@ -584,7 +584,8 @@ def test_generation_is_standalone_deterministic_and_preserves_unchanged_output(
     output = tmp_path / "generated_md_j_engine.cuh"
     command = [
         sys.executable,
-        str(ROOT / "tools/generate_md_j_engine.py"),
+        str(ROOT / "tools/codegen.py"),
+        "md_j_engine",
         "--output",
         str(output),
     ]

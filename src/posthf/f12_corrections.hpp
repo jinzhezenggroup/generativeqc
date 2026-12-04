@@ -29,7 +29,7 @@ struct F12CorrectionOptions {
   /** Whether to compute exact analytic Cartesian nuclear forces (-dE/dR). */
   bool compute_forces{true};
   /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[nbf, nbf]` (trace = `n_occ`)
-   * for cross-basis or NR->SR continuation (#3531). */
+   * for cross-basis or NR->SR occupied-subspace continuation (#3528, #3531). */
   std::vector<double> initial_density{};
   /** Use Paige-Saunders preconditioned MINRES (`solve_minres_resident`, gap floor 1e-2) for
    * symmetric RHF CPHF Z-vector solves instead of restarted GMRES (#3531). */

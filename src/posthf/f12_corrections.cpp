@@ -444,7 +444,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
     if (options.initial_density.size() != nbf_sq) {
       throw std::invalid_argument("F12 correction warm-start initial_density size mismatch");
     }
-    // Build initial Fock matrix from warm-start spin-orbital density D (trace(D S) = n_occ).
+    // Build initial Fock matrix directly from the supplied AO spin-orbital density D
+    // (trace(D S) = n_occ), then diagonalize to obtain an orthonormal starting determinant.
     std::vector<double> aux0(naux, 0.0), j0(nbf_sq, 0.0), k0(nbf_sq, 0.0), tmp0(nbf_sq, 0.0);
     tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), options.initial_density.data(),
                      aux0.data(), 2.0, 0.0, plan);

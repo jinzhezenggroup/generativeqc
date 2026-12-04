@@ -5,7 +5,7 @@ It compares all-electron, restricted closed-shell CCSD(T) total energies and
 complete Cartesian forces at the cc-pVDZ correction basis. It uses the exact
 QM7 C1–C7 geometries and three neutral polar controls (water, ammonia and
 formaldehyde) from the
-[previous CBS campaign](../cbs-h100-5090-7109b3d2-20261106).
+[previous CBS campaign](https://github.com/jinzhezenggroup/generativeqc/tree/d3d19fe42ee38680e3f7e39f08c911b32defacb8/benchmarks/results/cbs-h100-5090-7109b3d2-20261106) (archived at `d3d19fe42`).
 The benchmark measures single-basis CCSD(T) endpoints. The CBS extrapolation
 and MP2 components are outside this experiment.
 

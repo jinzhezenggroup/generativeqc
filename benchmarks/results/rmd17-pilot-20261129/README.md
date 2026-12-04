@@ -200,7 +200,7 @@ Across 500 common QC-passed structures, maximum differences were about
 2.76e-10 Eh and 8.34e-6 Eh/Bohr. GenerativeQC led on eight molecules by
 1.26× (paracetamol) to 2.82× (ethanol) end to end; GPU4PySCF led by 6% on
 aspirin and 8% on azobenzene. See the [v2 analysis](v2/measure-v2-analysis.json)
-and [dataset projection](../../rmd17_dataset_projection.md).
+and [dataset projection](https://github.com/jinzhezenggroup/generativeqc/blob/b0b2b9caee6f1df40b73684f32c72c63e4a32237/benchmarks/rmd17_dataset_projection.md) (archived at `b0b2b9cae`).
 
 ## Deviations from the published labels
 
