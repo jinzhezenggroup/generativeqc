@@ -1,0 +1,151 @@
+#ifndef GENERATIVEQC_POSTHF_SMOOTH_DLPNO_FOCAL_HPP
+#define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_FOCAL_HPP
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/types.hpp"
+#include "posthf/f12_focal.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
+#include "posthf/smooth_dlpno_uhf.hpp"
+#include "tensor/cpu_linalg.hpp"
+
+namespace generativeqc::local_cc {
+
+/** Selectable local perturbative triples model for Smooth DLPNO focal-point recipes. */
+enum class SmoothFocalTriplesModel {
+  None = 0,
+  /** Semicanonical local (T0). */
+  LocalT0 = 1,
+  /** Iterative local (T1) with full off-diagonal localized occupied Fock couplings. */
+  LocalT1 = 2,
+  /** Kállay (T+) scaling built explicitly on top of the local (T0) parent and matched
+   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  LocalT0Plus = 3,
+  /** Kállay (T+) scaling built explicitly on top of the local (T1) parent and matched
+   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  LocalT1Plus = 4,
+};
+
+/** One basis-set slot (OBS + optional CABS + DF auxiliary + optional JK auxiliary) at cardinal n.
+ */
+struct SmoothDlpnoFocalSlot {
+  core::System obs_system;
+  std::optional<core::System> cabs_system;
+  core::System df_aux_system;
+  std::optional<core::System> df_jk_aux_system;
+  /** Basis cardinal number (e.g. 2=DZ, 3=TZ, 4=QZ) used for CBS extrapolation weights. */
+  int cardinal{3};
+  /** Slater geminal exponent beta in bohr^-1 (used when enable_f12 && cabs_system present). */
+  double slater_beta{1.0};
+};
+
+/** Unified public request for Smooth DLPNO-F12 / UHF / ECP multi-cardinal focal-point energy
+ * and exact analytic Cartesian nuclear forces (-dE/dR). */
+struct SmoothDlpnoFocalRequest {
+  /** Primary (or lower-cardinal) basis slot for HF[+CABS] and local MP2[-F12]. */
+  SmoothDlpnoFocalSlot primary_slot;
+  /** Optional higher-cardinal basis slot for two-point CBS extrapolation of HF[+CABS]
+   * (`exp(-alpha * n)`) and local MP2[-F12] (`n^{-p}`). */
+  std::optional<SmoothDlpnoFocalSlot> high_cardinal_slot;
+  /** Exponential CBS parameter alpha for HF[+CABS] extrapolation (default 1.63). */
+  double hf_cbs_alpha{1.63};
+  /** Power-law CBS exponent p for correlation extrapolation (default 3.0). */
+  double corr_cbs_exponent{3.0};
+
+  /** Optional dedicated slot for local CC increment and local triples (defaults to primary_slot).
+   */
+  std::optional<SmoothDlpnoFocalSlot> ccsd_slot;
+  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of local CC + triples. */
+  std::optional<SmoothDlpnoFocalSlot> high_ccsd_slot;
+
+  /** Enable matched CABS singles + F12/3C(FIX) geminal correction when cabs_system is supplied. */
+  bool enable_f12{true};
+  /** Include local CCSD increment (set false for standalone local MP2[-F12] focal recipes). */
+  bool include_ccsd{true};
+  /** Local perturbative triples / (T+) model. */
+  SmoothFocalTriplesModel triples_model{SmoothFocalTriplesModel::None};
+
+  /** Closed-shell Smooth DLPNO spatial + PNO + triples options (used when closed-shell &
+   * !force_uhf). */
+  SmoothLocalTriplesOptions rhf_options{};
+  /** Open-shell Smooth DLPNO UHF options (used when multiplicity > 1 or force_uhf == true). */
+  SmoothUhfDlpnoOptions uhf_options{};
+  /** Force open-shell UHF route even for multiplicity == 1. */
+  bool force_uhf{false};
+
+  /** Optional additive core-valence correction slot (ΔCV). */
+  std::optional<f12::F12AdditiveSlot> delta_cv_slot;
+  /** Optional additive scalar-relativistic X2C-1e/DLU correction slot (ΔSR, closed-shell). */
+  std::optional<f12::F12AdditiveSlot> delta_sr_slot;
+
+  /** Compute exact analytic Cartesian nuclear forces (-dE/dR, Eh/bohr). */
+  bool compute_forces{false};
+  /** Shared F12 metric and CABS+ thresholds. */
+  double metric_relative_threshold{1.0e-10};
+  double cabs_eigenvalue_threshold{1.0e-6};
+  tensor::CpuLinalgPlan linalg_plan{};
+};
+
+/** Per-component energy, weight, and analytic force record emitted by the focal driver. */
+struct SmoothDlpnoFocalComponent {
+  std::string name;
+  double weight{1.0};
+  double energy{0.0};
+  std::vector<double> forces;
+};
+
+/** Solver and selector provenance recorded with every focal evaluation. */
+struct SmoothDlpnoFocalProvenance {
+  bool is_open_shell_uhf{false};
+  bool f12_active{false};
+  bool cbs_hf_mp2_active{false};
+  bool cbs_ccsd_active{false};
+  bool has_ecp{false};
+  SmoothFocalTriplesModel triples_model{SmoothFocalTriplesModel::None};
+  SmoothTriplesModel triples_parent_model{SmoothTriplesModel::None};
+  double tplus_scale_factor{1.0};
+  double tplus_cotangent_mp2{0.0};
+  double tplus_cotangent_f12{0.0};
+  double tplus_cotangent_triples{0.0};
+  std::size_t contraction_work{0};
+};
+
+/** Complete result of a unified Smooth DLPNO focal-point evaluation (energy-only or E+F). */
+struct SmoothDlpnoFocalResult {
+  double hf_cabs_energy{0.0};
+  double local_mp2_f12_energy{0.0};
+  double local_cc_increment_energy{0.0};
+  double local_triples_energy{0.0};
+  double delta_cv_energy{0.0};
+  double delta_sr_energy{0.0};
+  double total_energy{0.0};
+
+  // Relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr, length 3*natoms when computed):
+  std::vector<double> hf_cabs_forces;
+  std::vector<double> local_mp2_f12_forces;
+  std::vector<double> local_cc_increment_forces;
+  std::vector<double> local_triples_forces;
+  std::vector<double> delta_cv_forces;
+  std::vector<double> delta_sr_forces;
+  std::vector<double> total_forces;
+
+  std::vector<SmoothDlpnoFocalComponent> components;
+  SmoothDlpnoFocalProvenance provenance{};
+};
+
+/** Execute the unified public Smooth DLPNO focal-point route (energy + optional analytic forces).
+ */
+[[nodiscard]] SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(
+    const SmoothDlpnoFocalRequest& request);
+
+/** Matching strict energy-only public Smooth DLPNO focal-point endpoint (identical energies and
+ * provenance, forces omitted). Used for independent energy-only finite-difference qualification. */
+[[nodiscard]] SmoothDlpnoFocalResult execute_smooth_dlpno_focal_energy_cpu(
+    const SmoothDlpnoFocalRequest& request);
+
+}  // namespace generativeqc::local_cc
+
+#endif  // GENERATIVEQC_POSTHF_SMOOTH_DLPNO_FOCAL_HPP

@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_uhf.hpp",
+  "reason": "Declares open-shell UHF Smooth DLPNO local MP2/CCSD/(T0)/(T1) + ECP orchestration and borrowed-handle CUDA AOT parity verifier.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

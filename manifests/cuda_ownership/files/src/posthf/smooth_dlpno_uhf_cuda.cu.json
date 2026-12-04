@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_uhf_cuda.cu",
+  "reason": "Device arena staging, stream synchronization, and nonfinite audit wrapper invoking build-time generated Smooth UHF PNO CUDA/cuBLAS AOT headers; contains no hand-written scientific kernels.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
