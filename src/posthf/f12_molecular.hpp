@@ -2,9 +2,12 @@
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
 #include <cstddef>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "core/types.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
@@ -13,6 +16,34 @@
 #endif
 
 namespace generativeqc::f12 {
+
+/** Typed host-RAM capacity error raised before panel construction when a tight
+ * `host_budget_mib` cannot accommodate even a single auxiliary shell tile (#3531).
+ */
+class HostBudgetCapacityError : public generativeqc::Error {
+ public:
+  HostBudgetCapacityError(std::string phase, std::size_t required_bytes, std::size_t allowed_bytes)
+      : generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                            "F12 host budget exceeded in " + phase + ": required " +
+                                std::to_string(required_bytes) + " bytes > allowed " +
+                                std::to_string(allowed_bytes) + " bytes"),
+        phase_(std::move(phase)),
+        required_bytes_(required_bytes),
+        allowed_bytes_(allowed_bytes) {}
+
+  [[nodiscard]] const std::string& phase() const noexcept { return phase_; }
+  [[nodiscard]] std::size_t required_bytes() const noexcept { return required_bytes_; }
+  [[nodiscard]] std::size_t allowed_bytes() const noexcept { return allowed_bytes_; }
+
+ private:
+  std::string phase_;
+  std::size_t required_bytes_{0};
+  std::size_t allowed_bytes_{0};
+};
+
+/** Default Ozaki-4 gating thresholds for full-rank CABS overlap cotangent (#3531). */
+inline constexpr double kOzakiCabsFrameColNormThreshold = 2.0e3;
+inline constexpr double kOzakiCabsOverlapCondThreshold = 1.0e6;
 
 /** Configuration for an end-to-end native closed-shell DF-MP2-F12/3C(FIX) calculation. */
 struct MolecularDfMp2F12Options {
@@ -34,6 +65,18 @@ struct MolecularDfMp2F12Options {
   /** Optional separate JK density-fitting auxiliary system for DF-RHF and extended DF Fock
    * (#3200). When null, `df_aux_system` is used for both JK and correlation DF fits. */
   const core::System* df_jk_aux_system{nullptr};
+  /** Optional hard host-RAM ceiling in MiB for adaptive auxiliary row tiling (#3531).
+   * Zero leaves panels untiled; positive values apply a 4/5 headroom ceiling, automatically
+   * tile whole auxiliary shells when needed, and fail closed with HostBudgetCapacityError if
+   * even the widest single auxiliary shell cannot fit. */
+  std::size_t host_budget_mib{0};
+  /** Optional explicit cap on auxiliary functions per panel tile (0 = auto from host_budget_mib).
+   */
+  std::size_t max_aux_tile_rows{0};
+  /** Condition-gating thresholds for compensated Ozaki-4 full-rank CABS overlap cotangent (#3531).
+   */
+  double ozaki_cabs_frame_col_norm_threshold{kOzakiCabsFrameColNormThreshold};
+  double ozaki_cabs_overlap_cond_threshold{kOzakiCabsOverlapCondThreshold};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -65,6 +108,10 @@ struct MolecularDfMp2F12Result {
    * overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
+  /** Adaptive auxiliary row tiling and Ozaki-4 CABS cotangent dispatch telemetry (#3531). */
+  std::size_t aux_tile_count_jk{1};
+  std::size_t aux_tile_count_corr{1};
+  bool used_ozaki_cabs_cotangent{false};
 };
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
@@ -88,6 +135,8 @@ struct PreparedMolecularF12State {
   std::size_t n_aux_jk{0};
   std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
+  std::size_t aux_tile_count_jk{1};
+  std::size_t aux_tile_count_corr{1};
 
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
@@ -108,6 +157,27 @@ struct PreparedMolecularF12State {
   std::vector<double> metric_f12_over_coulomb;
   std::vector<double> metric_double_commutator;
 };
+
+/** Return true when a full-rank CABS overlap cotangent exceeds the frame column norm
+ * (`col_norm_threshold`) or OBS overlap condition number (`cond_threshold`) gates and
+ * requires compensated Ozaki-4 / double-double arithmetic (#3531).
+ */
+[[nodiscard]] bool cabs_overlap_cotangent_needs_ozaki_cpu(
+    std::span<const double> overlap_ri, std::size_t n_obs_ao, std::size_t n_ri_ao,
+    std::span<const double> cabs_frame, std::size_t n_cabs,
+    double col_norm_threshold = kOzakiCabsFrameColNormThreshold,
+    double cond_threshold = kOzakiCabsOverlapCondThreshold, const tensor::CpuLinalgPlan& plan = {});
+
+/** Compute the full-rank CABS overlap cotangent `bar_S = -sym(O bar_C C^T) - 0.5 C sym(C^T bar_C)
+ * C^T` with condition-gated dispatch between fast FP64 BLAS and compensated Ozaki-4 double-double
+ * (#3531).
+ */
+[[nodiscard]] std::vector<double> compute_full_rank_cabs_overlap_cotangent_cpu(
+    std::span<const double> overlap_ri, std::size_t n_obs_ao, std::size_t n_ri_ao,
+    std::span<const double> cabs_frame, std::span<const double> cabs_frame_bar, std::size_t n_cabs,
+    double col_norm_threshold = kOzakiCabsFrameColNormThreshold,
+    double cond_threshold = kOzakiCabsOverlapCondThreshold, bool* used_ozaki_out = nullptr,
+    const tensor::CpuLinalgPlan& plan = {});
 
 /** Prepare the closed-shell DF-RHF reference, CABS+ frame, and MO-transformed F12 DF tensors. */
 [[nodiscard]] PreparedMolecularF12State prepare_molecular_df_mp2_f12(

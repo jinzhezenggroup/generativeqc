@@ -28,6 +28,14 @@ struct F12CorrectionOptions {
   std::size_t scf_max_iterations{128};
   /** Whether to compute exact analytic Cartesian nuclear forces (-dE/dR). */
   bool compute_forces{true};
+  /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[nbf, nbf]` (trace = `n_occ`)
+   * for cross-basis or NR->SR continuation (#3531). */
+  std::vector<double> initial_density{};
+  /** Use Paige-Saunders preconditioned MINRES (`solve_minres_resident`, gap floor 1e-2) for
+   * symmetric RHF CPHF Z-vector solves instead of restarted GMRES (#3531). */
+  bool use_minres_cphf{true};
+  /** Optional retained `X2c1eState` reused directly by ΔSR without rebuilding X2C-1e (#3531). */
+  const integrals::X2c1eState* retained_x2c_state{nullptr};
   /** Spin-free X2C-1e / DLU-X2C-1e configuration (used by ΔSR). */
   integrals::X2c1eOptions x2c{};
   /** Host linear algebra plan (OpenBLAS / scalar). */
@@ -73,6 +81,9 @@ struct DeltaSrResult {
   std::vector<double> total_nonrel_forces;
   /** Relativistic X2C-1e total DF-MP2 forces [3 * n_atoms]. */
   std::vector<double> total_x2c_forces;
+  /** SCF iteration counts for NR and warm-started X2C references (#3531). */
+  std::size_t scf_iterations_nonrel{0};
+  std::size_t scf_iterations_x2c{0};
 };
 
 /** Evaluate #3205 same-determinant DF-MP2 core-valence energy and analytic nuclear forces. */
@@ -81,11 +92,29 @@ struct DeltaSrResult {
                                                         const F12CorrectionOptions& options = {});
 
 /** Evaluate #3205 spin-free X2C-1e / DLU-X2C-1e scalar-relativistic ΔSR energy and
- * analytic nuclear forces at DF-HF and total DF-MP2 levels.
+ * analytic nuclear forces at DF-HF and total DF-MP2 levels (with NR->SR warm-start).
  */
 [[nodiscard]] DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
                                                         const core::System& df_aux_system,
                                                         const F12CorrectionOptions& options = {});
+
+#if GENERATIVEQC_HAS_CUDA
+/** Evaluate device-resident CUDA DF-MP2 ΔCV energy and analytic nuclear forces using
+ * budgeted 4 MiB cuBLAS workspace pools, CudaStackGrowthScope, and device-resident
+ * preconditioned MINRES CPHF with bounded CPU fallback (#3531).
+ */
+[[nodiscard]] DeltaCvResult compute_delta_cv_df_mp2_cuda_device(
+    const core::System& obs_system, const core::System& df_aux_system, int device_id,
+    const F12CorrectionOptions& options = {});
+
+/** Evaluate device-resident CUDA spin-free X2C-1e / DLU-X2C-1e ΔSR energy and analytic
+ * nuclear forces with retained X2c1eState reuse, NR->SR density warm-start, budgeted 4 MiB
+ * cuBLAS pools, CudaStackGrowthScope, and device-resident MINRES CPHF (#3531).
+ */
+[[nodiscard]] DeltaSrResult compute_delta_sr_df_mp2_cuda_device(
+    const core::System& obs_system, const core::System& df_aux_system, int device_id,
+    const F12CorrectionOptions& options = {});
+#endif
 
 /** Evaluate #3202 Kállay (T+) energy and exact cotangents using build-time AOT kernels.
  *
