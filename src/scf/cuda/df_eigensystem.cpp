@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <new>
@@ -54,13 +55,36 @@ struct StreamDrain {
   }
 };
 
-bool symmetric_finite(const std::vector<double>& matrix, std::size_t n) {
-  if (matrix.size() != n * n || !finite_values(matrix)) return false;
+bool symmetric_finite(const std::vector<double>& matrix, std::size_t n, const char* label = nullptr,
+                      std::string* reason = nullptr) {
+  if (matrix.size() != n * n) {
+    if (reason && label) {
+      *reason = std::string(label) + " size=" + std::to_string(matrix.size()) +
+                " expected=" + std::to_string(n * n);
+    }
+    return false;
+  }
+  if (!finite_values(matrix)) {
+    if (reason && label) *reason = std::string(label) + " contains nonfinite entries";
+    return false;
+  }
   for (std::size_t i = 0; i < n; ++i)
-    for (std::size_t j = i + 1; j < n; ++j)
-      if (std::abs(matrix[i * n + j] - matrix[j * n + i]) >
-          1e-12 * std::max({1.0, std::abs(matrix[i * n + j]), std::abs(matrix[j * n + i])}))
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double a = matrix[i * n + j];
+      const double b = matrix[j * n + i];
+      const double diff = std::abs(a - b);
+      const double limit = 1e-12 * std::max({1.0, std::abs(a), std::abs(b)});
+      if (diff > limit) {
+        if (reason && label) {
+          char buf[256];
+          std::snprintf(buf, sizeof(buf),
+                        "%s is asymmetric at (%zu,%zu): diff=%.3e > tol=%.3e (a=%.6e, b=%.6e)",
+                        label, i, j, diff, limit, a, b);
+          *reason = buf;
+        }
         return false;
+      }
+    }
   return true;
 }
 
@@ -229,9 +253,12 @@ generativeqc_status solve_cuda_density_fitting_eigen(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   const auto n = plan->nbf;
-  if (!symmetric_finite(matrix, n) ||
-      (overlap && (!symmetric_finite(*overlap, n) || !symmetric_finite(*orthogonalizer, n)))) {
-    detail = "ordinary CUDA DF eigensolve requires finite symmetric AO inputs";
+  std::string input_reason;
+  if (!symmetric_finite(matrix, n, "matrix", &input_reason) ||
+      (overlap && (!symmetric_finite(*overlap, n, "overlap", &input_reason) ||
+                   !symmetric_finite(*orthogonalizer, n, "orthogonalizer", &input_reason)))) {
+    detail =
+        "ordinary CUDA DF eigensolve requires finite symmetric AO inputs (" + input_reason + ")";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   auto error = cudaSetDevice(plan->device_id);
@@ -325,10 +352,14 @@ generativeqc_status solve_cuda_density_fitting_eigen_resident(
   namespace trace = runtime::cuda_trace;
   frame = {};
   detail.clear();
+  std::string input_reason;
   if (!plan || !matrix || plan->nbf == 0 ||
       plan->nbf > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-      !symmetric_finite(orthogonalizer, plan->nbf)) {
-    detail = "invalid resident CUDA DF eigensolver plan or orthogonalizer";
+      !symmetric_finite(orthogonalizer, plan->nbf, "orthogonalizer", &input_reason)) {
+    detail =
+        input_reason.empty()
+            ? "invalid resident CUDA DF eigensolver plan or orthogonalizer"
+            : "invalid resident CUDA DF eigensolver plan or orthogonalizer (" + input_reason + ")";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   const auto n = plan->nbf;

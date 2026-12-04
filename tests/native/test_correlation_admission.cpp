@@ -11,6 +11,7 @@
 #include "core/work_budget.hpp"
 #include "hf/df_reference_status.hpp"
 #include "hf/reference.hpp"
+#include "methods/unrestricted_df.hpp"
 #include "scf/fock_symmetry.hpp"
 
 namespace {
@@ -139,6 +140,35 @@ void fock_symmetry() {
     }
   }
 }
+
+void unrestricted_df_energy_capacity() {
+  generativeqc::core::System orbital;
+  orbital.atoms = {{8, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 1.8}}};
+  orbital.shells = {{0, 0, {{1.0, 1.0}}}, {0, 4, {{0.8, 1.0}}}, {1, 0, {{0.5, 1.0}}}};
+  orbital.charge = 0;
+  orbital.multiplicity = 2;
+  orbital.electron_count = 9;
+  orbital.basis_representation = generativeqc::core::kSphericalBasis;
+
+  generativeqc::core::System aux;
+  aux.atoms = orbital.atoms;
+  aux.shells = {{0, 0, {{1.0, 1.0}}}, {0, 5, {{0.7, 1.0}}}, {1, 0, {{0.5, 1.0}}}};
+  aux.charge = 0;
+  aux.multiplicity = 1;
+  aux.electron_count = 0;
+  aux.basis_representation = generativeqc::core::kSphericalBasis;
+
+  // Energy-only unrestricted full-DF reference capacity must not inflate by
+  // 1 + 3 * natoms derivative coordinate blocks (#3168).
+  generativeqc::methods::detail::UnrestrictedFitting fitting;
+  fitting.auxiliary = aux;
+  fitting.full_reference = true;
+  fitting.budget = 64ULL << 30;
+  const auto energy_bytes = fitting.reference_capacity(orbital, 8, false);
+  const auto force_bytes = fitting.reference_capacity(orbital, 8, true);
+  require(energy_bytes < force_bytes,
+          "energy-only unrestricted DF reference_capacity was not smaller than force capacity");
+}
 }  // namespace
 
 int main() {
@@ -146,6 +176,7 @@ int main() {
     work_admission();
     reference_status();
     fock_symmetry();
+    unrestricted_df_energy_capacity();
     std::cout << "correlation admission/status contracts passed\n";
     return 0;
   } catch (const std::exception& error) {

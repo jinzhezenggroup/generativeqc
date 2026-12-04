@@ -12,6 +12,7 @@
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "scf/fock_prepared.hpp"
+#include "scf/fock_symmetry.hpp"
 #include "scf/gradient/hf_gradient.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/reference/mean_field.hpp"
@@ -337,7 +338,11 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
                   2.0, plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
     density = *initial_density;
   }
-  Diis diis(options.diis_history);
+  const bool cuda_df =
+      plan.strategy().backend == FockBackend::Cuda &&
+      (plan.strategy().spec.coulomb.approximation == FockApproximation::DensityFitted ||
+       plan.strategy().spec.exchange.approximation == FockApproximation::DensityFitted);
+  Diis diis(options.diis_history, cuda_df);
   const auto generation = new_scf_generation(options);
   unsigned proposal_failures = 0;
 
@@ -364,6 +369,7 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
         ++result.fock_builds;
         Matrix fock =
             assemble_fock(plan.strategy(), ints.hcore, incremental_jk.build(current_density)).alpha;
+        if (cuda_df) preserve_fock_symmetry(fock, n);
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         const double energy =
             electronic_energy(current_density, ints.hcore, fock) + ints.nuclear_repulsion;
@@ -452,7 +458,11 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
                   1.0, plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
     std::tie(alpha_density, beta_density) = split_spin_matrices(*initial_density, n * n);
   }
-  Diis diis(options.diis_history);
+  const bool cuda_df =
+      plan.strategy().backend == FockBackend::Cuda &&
+      (plan.strategy().spec.coulomb.approximation == FockApproximation::DensityFitted ||
+       plan.strategy().spec.exchange.approximation == FockApproximation::DensityFitted);
+  Diis diis(options.diis_history, cuda_df);
   const auto generation = new_scf_generation(options);
   unsigned proposal_failures = 0;
 
@@ -486,6 +496,10 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         auto alpha_fock = std::move(fock.alpha);
         auto beta_fock = std::move(fock.beta);
+        if (cuda_df) {
+          preserve_fock_symmetry(alpha_fock, n);
+          preserve_fock_symmetry(beta_fock, n);
+        }
         ++result.fock_builds;
         const double energy =
             uhf_electronic_energy(state.alpha, state.beta, ints.hcore, alpha_fock, beta_fock) +
