@@ -346,6 +346,9 @@ def emit_cpu_function(
     dimension_names: tuple[str, ...] = ("o", "v"),
 ) -> str:
     """Emit a complete runtime-shaped native CPU evaluator function."""
+    dtypes = {node.spec.dtype for node in program.live_nodes} - {"int64"}
+    if not dtypes <= {"float64"}:
+        raise ValueError("native CPU schedules require uniform float64 storage")
     names = prepare_program_indices(program)
     if (reuse_plan is None) != (reuse_phase is None):
         raise ValueError("reuse emission requires both a plan and phase")

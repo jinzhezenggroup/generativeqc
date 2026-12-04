@@ -14,16 +14,24 @@ from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_mixed_precision import (
     DF_CC_WARMUP_QUALIFICATION,
     auxiliary_warmup_program,
+    resolve_warmup_precision_schedule,
 )
-from generativeqc_compiler.tensor import describe_precision, execute
+from generativeqc_compiler.tensor import Program, describe_precision, execute
 from generativeqc_compiler.tensor.native_dynamic import (
     arena_plan as _arena_plan,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     cross_size_arena_candidate,
+    validate_dynamic_precision_schedule,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as _ordered_batch_accumulation,
 )
 from test_df_cc_native_solver import _case, _run, _stream
 from test_df_cc_native_solver import solver_probe as _solver_probe
@@ -31,6 +39,9 @@ from test_df_cc_native_solver import solver_probe as _solver_probe
 from tools.generate_df_ccsd_hoisted import (
     batched_auxiliary_program,
     mixed_auxiliary_program,
+)
+from tools.generate_df_ccsd_hoisted import (
+    cuda_header as hoisted_cuda_header,
 )
 
 solver_probe = _solver_probe
@@ -99,6 +110,124 @@ def test_native_mixed_emission_is_typed_and_pedantic() -> None:
     assert "runtime::PrecisionDtype::Fp32" in source
     assert "const double*" not in source
     assert "__dmul_rn" not in source
+
+
+def test_hoisted_cuda_header_publishes_verified_precision_schedule_identities() -> None:
+    """Generated DF-CCSD CUDA header must bind directly to PrecisionSchedule identity."""
+    program = mixed_auxiliary_program()
+    schedule = resolve_warmup_precision_schedule(
+        program, expected_qualification=DF_CC_WARMUP_QUALIFICATION
+    )
+    header = hoisted_cuda_header()
+    assert f'mixed_auxiliary_equation_hash="{program.logical_hash}"' in header
+    assert (
+        f'mixed_auxiliary_source_equation_hash="{batched_auxiliary_program().logical_hash}"'
+        in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_schedule_identity="{schedule.identity}"' in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_request_identity="{schedule.request_identity}"'
+        in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_qualification="{DF_CC_WARMUP_QUALIFICATION}"'
+        in header
+    )
+
+
+def test_dynamic_emitters_reject_unqualified_or_tampered_fp32_programs() -> None:
+    """Dynamic CUDA/CPU lowering and arena planning must fail closed on FP32 bypasses."""
+    qualified = mixed_auxiliary_program()
+    assert (
+        validate_dynamic_precision_schedule(qualified).identity
+        == describe_precision(qualified).identity
+    )
+
+    # Dynamic CPU lowering only supports uniform float64 storage.
+    with pytest.raises(ValueError, match="uniform float64 storage"):
+        _cpu_function(
+            qualified,
+            "illegal_fp32_cpu",
+            "MixedAuxiliaryOutputs",
+            batch_dim=True,
+            output_fields=tuple(qualified.outputs),
+        )
+
+    # Stripping the tensor.precision request must fail closed everywhere.
+    stripped = Program(
+        qualified.outputs,
+        provenance={
+            "fp64_source_equation": qualified.provenance["fp64_source_equation"],
+            "native_precision_boundary": DF_CC_WARMUP_QUALIFICATION,
+        },
+    )
+    with pytest.raises(ValueError, match="request identity"):
+        _arena_plan(stripped)
+    with pytest.raises(ValueError, match="request identity"):
+        _cuda_program(
+            stripped,
+            "unqualified",
+            "MixedAuxiliaryOutputs",
+            input_overrides={
+                node.attrs["name"]: "s." + node.attrs["name"]
+                for node in stripped.live_nodes
+                if node.op == "input"
+            },
+            state_type="MixedAuxiliaryCudaState",
+            arena_field="auxiliary_arena",
+            batch_dim=True,
+            output_fields=tuple(stripped.outputs),
+        )
+    with pytest.raises(ValueError, match="request identity"):
+        _ordered_batch_accumulation(
+            stripped,
+            "unqualified",
+            "MixedAuxiliaryCudaState",
+            "MixedAuxiliaryOutputs",
+            "s.q",
+        )
+
+    # Removing fp64_source_equation provenance on externally narrowed inputs must fail.
+    no_source = Program(
+        qualified.outputs,
+        provenance={
+            key: value
+            for key, value in qualified.provenance.items()
+            if key != "fp64_source_equation"
+        },
+    )
+    with pytest.raises(ValueError, match="fp64_source_equation"):
+        validate_dynamic_precision_schedule(no_source)
+
+    # Mismatched native_precision_boundary label must fail closed.
+    bad_boundary = Program(
+        qualified.outputs,
+        provenance={
+            **qualified.provenance,
+            "native_precision_boundary": "df-ccsd/unqualified-other-v1",
+        },
+    )
+    with pytest.raises(ValueError, match="native_precision_boundary"):
+        validate_dynamic_precision_schedule(bad_boundary)
+
+    # Tampering with precision_request_identity must fail closed via describe_precision.
+    tampered = Program(
+        qualified.outputs,
+        provenance={
+            **qualified.provenance,
+            "precision_request_identity": "0" * 64,
+        },
+    )
+    with pytest.raises(ValueError, match="identity mismatch"):
+        validate_dynamic_precision_schedule(tampered)
+
+    # Expected qualification mismatch in resolve_warmup_precision_schedule fails closed.
+    with pytest.raises(ValueError, match="expected DF warmup qualification"):
+        resolve_warmup_precision_schedule(
+            qualified, expected_qualification="df-lambda/fp32-auxiliary-warmup-v1"
+        )
 
 
 @pytest.mark.skipif(

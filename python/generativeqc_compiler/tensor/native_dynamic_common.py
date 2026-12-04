@@ -17,6 +17,7 @@ from .cuda_gemm import gemm_contract
 from .materialization import plan_materializations
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend
+from .precision import PrecisionSchedule, describe_precision
 from .program import Program
 
 if typing.TYPE_CHECKING:
@@ -344,20 +345,98 @@ def cross_size_arena_candidate(enabled: bool = True) -> typing.Iterator[None]:
         _cross_size_arena.reset(token)
 
 
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def validate_dynamic_precision_schedule(program: Program) -> PrecisionSchedule:
+    """Resolve and enforce fail-closed precision contracts for dynamic lowering.
+
+    Uniform FP64 programs return their resolved ``PrecisionSchedule`` directly.
+    Any dynamic program carrying reduced-precision (``float32``) storage must
+    originate from ``tensor.precision.lower_precision`` with an intact request
+    identity, ``strict_audit_dtype == "float64"``, controller-owned audit,
+    explicit qualification for every live reduced-precision computation, and
+    (when inputs are externally narrowed at a native staging boundary) a
+    distinct 64-hex ``fp64_source_equation`` paired with a matching
+    ``native_precision_boundary`` qualification.
+    """
+    dtypes = {node.spec.dtype for node in program.live_nodes} - {"int64"}
+    if len(dtypes) != 1 or not dtypes <= {"float32", "float64"}:
+        raise ValueError("native dynamic schedules require uniform floating storage")
+    schedule = describe_precision(program)
+    if dtypes == {"float64"}:
+        return schedule
+    if schedule.request_identity is None:
+        raise ValueError(
+            "native FP32 schedules require a lowered tensor.precision request identity"
+        )
+    if schedule.strict_audit_dtype != "float64":
+        raise ValueError(
+            "native FP32 schedules must retain float64 strict audit ownership"
+        )
+    if schedule.audit_owner != "method-controller":
+        raise ValueError(
+            "native FP32 schedules must retain method-controller audit ownership"
+        )
+    qualified_values = dict(schedule.qualification_scope)
+    names = program.debug_names
+    unqualified = [
+        names[node]
+        for node in program.live_nodes
+        if node.spec.dtype == "float32"
+        and node.op not in ("input", "constant", "cast")
+        and not qualified_values.get(names[node])
+    ]
+    if unqualified:
+        raise ValueError(
+            "native FP32 schedules require explicit precision qualification for every "
+            f"computed value (missing: {', '.join(unqualified[:4])})"
+        )
+    if any(
+        node.op == "input" and node.spec.dtype == "float32"
+        for node in program.live_nodes
+    ):
+        fp64_source = program.provenance.get("fp64_source_equation")
+        if not _is_sha256_hex(fp64_source) or fp64_source == program.logical_hash:
+            raise ValueError(
+                "externally narrowed native FP32 schedules require a distinct "
+                "fp64_source_equation provenance hash"
+            )
+        boundary = program.provenance.get("native_precision_boundary")
+        if not isinstance(boundary, str) or not boundary:
+            raise ValueError(
+                "externally narrowed native FP32 schedules require a "
+                "native_precision_boundary provenance label"
+            )
+        qualifications = {
+            qualification for _, qualification in schedule.qualification_scope
+        }
+        if qualifications != {boundary}:
+            raise ValueError(
+                "native_precision_boundary must match every precision qualification "
+                "in the lowered schedule"
+            )
+    return schedule
+
+
 def arena_plan(
     program: Program, *, retained_nodes: tuple[typing.Any, ...] = ()
 ) -> SymbolicArenaPlan:
     """Bind runtime extents to the shared TensorIR symbolic storage schedule."""
+    dtypes = {node.spec.dtype for node in program.live_nodes} - {"int64"}
+    if dtypes and dtypes != {"float64"}:
+        validate_dynamic_precision_schedule(program)
     return plan_symbolic_arena(
         program,
         dimension_symbol=dim_expr,
         execution_nodes=execution_nodes(program),
         retained_nodes=retained_nodes,
-        **(
-            {"storage_dtype": "float32"}
-            if all(node.spec.dtype == "float32" for node in program.live_nodes)
-            else {}
-        ),
+        **({"storage_dtype": "float32"} if dtypes == {"float32"} else {}),
         cross_size_reuse=cross_size_arena_selected(),
     )
 
