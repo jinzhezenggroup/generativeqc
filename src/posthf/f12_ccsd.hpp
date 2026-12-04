@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_F12_CCSD_HPP
 #define GENERATIVEQC_POSTHF_F12_CCSD_HPP
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -45,7 +46,8 @@ struct MolecularDfCcsdF12Options {
   std::size_t v_tile_size{16};
 };
 
-/** Complete energy breakdown and diagnostics of a native DF-CCSD-F12b calculation (#3201). */
+/** Complete energy breakdown, optional analytic nuclear forces, and diagnostics of a native
+ * DF-CCSD-F12b calculation (#3201, #3530) for closed-shell RHF or open-shell UHF. */
 struct MolecularDfCcsdF12Result {
   double hf_energy{0.0};
   double cabs_singles_energy{0.0};
@@ -59,23 +61,57 @@ struct MolecularDfCcsdF12Result {
   double conventional_triples_energy{0.0};
   double triples_energy{0.0};
   double total_energy{0.0};
+  bool is_unrestricted{false};
   std::size_t n_occ{0};
   std::size_t n_vir{0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
+  std::size_t n_vir_alpha{0};
+  std::size_t n_vir_beta{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_obs_ao{0};
   std::size_t ccsd_iterations{0};
   double final_residual_norm{0.0};
   std::size_t contraction_work{0};
-  /** Reference OBS MO coefficients and overlap for same-root displacement checks (#3206). */
+  /** Amplitude diagnostics (Lee-Taylor T1, Janssen-Nielsen D1, max|t1|, max|t2|). */
+  double t1_diagnostic{0.0};
+  double d1_diagnostic{0.0};
+  double max_abs_t1{0.0};
+  double max_abs_t2{0.0};
+  /** 16-slot spin-blocked triples execution telemetry buffer (#3530):
+   * slots 0..9 sector/contraction telemetry, 10..11 reverse/split3 flags,
+   * slots 12..15 trailing T1, D1, max|t1|, max|t2| diagnostics. */
+  std::array<double, 16> triples_telemetry{};
+  /** Analytic Cartesian nuclear forces (-dE/dR, Eh/bohr, length 3*natoms) when compute_forces=true.
+   */
+  std::vector<double> hf_forces;
+  std::vector<double> cabs_singles_forces;
+  std::vector<double> mp2_ordinary_forces;
+  std::vector<double> mp2_f12_correction_forces;
+  std::vector<double> delta_ccsd_f12b_forces;
+  std::vector<double> triples_forces;
+  std::vector<double> total_forces;
+  /** Reference OBS MO coefficients (alpha for UHF) and overlap for same-root checks (#3206). */
   std::vector<double> mo_coefficients_obs;
+  /** Reference beta OBS MO coefficients for UHF (empty for RHF). */
+  std::vector<double> mo_coefficients_obs_beta;
   std::vector<double> obs_overlap;
+  /** Zero-iteration reference frontier orbital energies (#3528). */
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
 };
 
-/** Execute native closed-shell DF-CCSD-F12b (and optional (T)/(T+)/Köhn (T)-F12) on CPU.
+/** Execute native closed-shell RHF or open-shell UHF DF-CCSD-F12b (and optional (T)/(T+)/
+ * energy-only RHF Köhn (T)-F12) with optional analytic nuclear forces on CPU (#3201, #3530).
  *
- * When `options.enable_f12 == false`, reduces exactly to conventional closed-shell
- * DF-RCCSD (and conventional `(T)` when requested). Never allocates a dense O(V^4) ERI tensor.
+ * Automatically dispatches to open-shell UHF when `obs_system.multiplicity != 1` or
+ * `options.mp2_f12.unrestricted == true`. `F12TriplesModel::KohnTf12EnergyOnly` is available
+ * only for energy-only RHF calculations (rejected when `options.mp2_f12.unrestricted == true`,
+ * `obs_system.multiplicity != 1`, or `options.compute_forces == true`). When
+ * `options.enable_f12 == false`, reduces exactly to conventional DF-RCCSD / DF-UCCSD (and
+ * conventional `(T)` when `(T)` or `(T+)` is requested). Never allocates a dense O(V^4) ERI
+ * tensor in primal, Lambda, or nuclear-gradient pullback stages.
  */
 [[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     const core::System& obs_system, const core::System& cabs_system,

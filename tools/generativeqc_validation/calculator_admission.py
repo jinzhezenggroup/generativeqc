@@ -9,8 +9,15 @@ part of the public contract.
 import ast
 
 
-def force_admission_owner(source: str) -> ast.FunctionDef:
-    """Find the unique force-admission owner reachable from Calculator.__init__."""
+def force_admission_owner(
+    source: str, *, extra_sources: tuple[str, ...] = ()
+) -> ast.FunctionDef:
+    """Find the unique force-admission owner reachable from Calculator.__init__.
+
+    When Calculator delegates private helpers to sibling mixin classes, pass
+    their source strings via ``extra_sources`` so constructor-reachable helper
+    methods defined on those mixins are included in the call graph.
+    """
     classes = [
         node
         for node in ast.parse(source).body
@@ -18,7 +25,18 @@ def force_admission_owner(source: str) -> ast.FunctionDef:
     ]
     if len(classes) != 1:
         raise RuntimeError("public Calculator owner is missing or ambiguous")
+    base_names = {base.id for base in classes[0].bases if isinstance(base, ast.Name)}
     methods: dict[str, ast.FunctionDef] = {}
+    for extra in extra_sources:
+        for node in ast.parse(extra).body:
+            if isinstance(node, ast.ClassDef) and node.name in base_names:
+                for member in node.body:
+                    if isinstance(member, ast.FunctionDef):
+                        if member.name in methods:
+                            raise RuntimeError(
+                                "public Calculator mixin method is ambiguous"
+                            )
+                        methods[member.name] = member
     for node in classes[0].body:
         if isinstance(node, ast.FunctionDef):
             if node.name in methods:

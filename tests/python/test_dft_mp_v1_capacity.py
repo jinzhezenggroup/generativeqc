@@ -37,6 +37,7 @@ SPD_CONTRACT_FILES = (
 )
 PUBLIC_ROUTE_FILES = (
     "python/generativeqc/calculator.py",
+    "python/generativeqc/_calculator_execution.py",
     "python/generativeqc/batch.py",
 )
 GRID_CONTRACT_FILES = (
@@ -102,7 +103,13 @@ def current_python_owner_identity(
             force_admission_owner,
         )
 
-        node = force_admission_owner(source)
+        execution_path = ROOT / "python/generativeqc/_calculator_execution.py"
+        if relative == "python/generativeqc/calculator.py" and execution_path.is_file():
+            execution_source = execution_path.read_text()
+            node = force_admission_owner(source, extra_sources=(execution_source,))
+            source = execution_source
+        else:
+            node = force_admission_owner(source)
     else:
         node = next(
             node
@@ -430,7 +437,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             "python/generativeqc/basis.py", "shells_for", owner="BasisSet"
         )
     )
-    calculator_source = (ROOT / "python/generativeqc/calculator.py").read_text()
+    calculator_source = (ROOT / "python/generativeqc/_calculator_native.py").read_text()
     calculator_functions = {
         node.name: node
         for node in ast.walk(ast.parse(calculator_source))
@@ -1952,13 +1959,13 @@ def test_memory_bounds_fail_closed_when_production_definition_moves(
             "shells_for basis lowering contract changed",
         ),
         (
-            "python/generativeqc/calculator.py",
+            "python/generativeqc/_calculator_native.py",
             "            )\n            if isinstance(selected_basis, BasisSet)",
             "            )[:1]\n            if isinstance(selected_basis, BasisSet)",
             "_shells_for_atoms basis lowering contract changed",
         ),
         (
-            "python/generativeqc/calculator.py",
+            "python/generativeqc/_calculator_native.py",
             "shells = self._shells_for_atoms(atoms, basis)",
             "shells = self._shells_for_atoms(atoms, basis)[:1]",
             "_create_native_system basis lowering contract changed",
@@ -1979,6 +1986,7 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
             "python/generativeqc/_model_resolution.py",
             "python/generativeqc/basis.py",
             "python/generativeqc/calculator.py",
+            "python/generativeqc/_calculator_native.py",
         ),
     )
     target = tmp_path / relative
@@ -2036,7 +2044,11 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
             ),
             "consumer=None",
         ),
-        ("_basis_for_atoms", "require_basis(", "(lambda *args, **kwargs: None)("),
+        (
+            "_basis_for_atoms",
+            "_calc_mod().require_basis(",
+            "(lambda *args, **kwargs: None)(",
+        ),
         (
             "_create_native_system",
             "shells = self._shells_for_atoms(atoms, basis)",
@@ -2092,8 +2104,8 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
 def test_calculator_basis_semantics_reject_changed_admission_and_descriptors(
     tmp_path: Path, owner: str, old: str, new: str
 ) -> None:
-    relative = "python/generativeqc/calculator.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_calculator_native.py"
+    copy_contract_files(tmp_path, ("python/generativeqc/calculator.py", relative))
     target = tmp_path / relative
     source = target.read_text()
     node = next(
@@ -2120,8 +2132,8 @@ def test_calculator_basis_semantics_accept_refactors_without_native_loading(
 
     monkeypatch.setattr(_native, "load_library", forbidden)
     monkeypatch.setattr(ctypes, "CDLL", forbidden)
-    relative = "python/generativeqc/calculator.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_calculator_native.py"
+    copy_contract_files(tmp_path, ("python/generativeqc/calculator.py", relative))
     original = qualify_capacity._calculator_basis_contract(tmp_path)
     target = tmp_path / relative
     source = target.read_text()
@@ -2648,7 +2660,7 @@ def test_public_capability_fails_closed_when_complete_predicate_moves(
     # Prove the current route is admitted before mutating one guard. Otherwise
     # an unrelated stale source fingerprint could conceal lost guard coverage.
     qualify_capacity._source_public_route(tmp_path)
-    target = tmp_path / "python/generativeqc/calculator.py"
+    target = tmp_path / "python/generativeqc/_calculator_execution.py"
     source = target.read_text(encoding="utf-8")
     assignment = next(
         node
@@ -2679,7 +2691,7 @@ def test_force_promotion_reports_provenance_and_checks_published_capability(
     before = qualify_capacity._source_public_route(tmp_path)
     monkeypatch.setattr(route, "ROOT", tmp_path)
     assert route._promoted(precision=route._native.PRECISION_FP64, method="PBE0")
-    target = tmp_path / "python/generativeqc/calculator.py"
+    target = tmp_path / "python/generativeqc/_calculator_execution.py"
     source = target.read_text(encoding="utf-8")
     old = "and self._method in _method_manifest.NATIVE_DFT_METHOD_IDS"
     assert old in source
@@ -5058,7 +5070,7 @@ def test_hybrid_predicate_reordering_changes_only_report_provenance(
 
     copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
     before = qualify_capacity._source_public_route(tmp_path)
-    path = tmp_path / "python/generativeqc/calculator.py"
+    path = tmp_path / "python/generativeqc/_calculator_execution.py"
     source, assignments, _ = route._nodes()
     predicate = assignments["cuda_hybrid_force"]
     original = ast.get_source_segment(source, predicate)

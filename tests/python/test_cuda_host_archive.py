@@ -343,3 +343,63 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/selection.txt" "${{selected}}")
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert (tmp_path / "build/selection.txt").read_text() == "original"
+
+
+@pytest.mark.parametrize(
+    ("mode", "cuda_version", "expected_flag", "expect_error"),
+    [
+        ("size", "12.9.86", "-Xfatbin=--compress-mode=size", None),
+        ("balance", "12.9.86", "-Xfatbin=--compress-mode=balance", None),
+        ("speed", "12.9.86", "-Xfatbin=--compress-mode=speed", None),
+        ("legacy", "12.9.86", "-Xfatbin=-compress-all", None),
+        ("legacy", "12.3.0", "-Xfatbin=-compress-all", None),
+        ("size", "12.3.0", None, "requires CUDA 12.4 or newer"),
+        ("bogus", "12.9.86", None, "Invalid GENERATIVEQC_CUDA_FATBIN_COMPRESS_MODE"),
+    ],
+)
+def test_cuda_compression_mode_selection(
+    tmp_path: Path,
+    native_cxx: Any,
+    mode: str,
+    cuda_version: str,
+    expected_flag: str | None,
+    expect_error: str | None,
+) -> None:
+    """Validate modern zstd/balance/speed and legacy fatbin compression modes."""
+    (tmp_path / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.24)
+project(CompressionModeProbe LANGUAGES CXX)
+set(CMAKE_CUDA_COMPILER_ID NVIDIA)
+set(CMAKE_CUDA_COMPILER_VERSION "{cuda_version}")
+set(GENERATIVEQC_COMPRESS_CUDA_FATBINS ON)
+set(GENERATIVEQC_CUDA_FATBIN_COMPRESS_MODE "{mode}")
+include("{ROOT / "cmake/GenerativeQCCudaCompression.cmake"}")
+generativeqc_configure_cuda_compression()
+get_directory_property(compile_opts COMPILE_OPTIONS)
+get_directory_property(link_opts LINK_OPTIONS)
+file(WRITE "${{CMAKE_BINARY_DIR}}/flags.txt" "${{compile_opts}}\\n${{link_opts}}\\n")
+""")
+    result = subprocess.run(
+        [
+            "cmake",
+            "-S",
+            str(tmp_path),
+            "-B",
+            str(tmp_path / "build"),
+            f"-DCMAKE_CXX_COMPILER={native_cxx.compiler}",
+            f"-DCMAKE_CXX_COMPILER_LAUNCHER={native_cxx.cache}",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if expect_error is not None:
+        assert result.returncode != 0
+        assert expect_error in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        flags = (tmp_path / "build/flags.txt").read_text()
+        assert expected_flag is not None
+        assert f"$<$<COMPILE_LANGUAGE:CUDA>:{expected_flag}>" in flags
+        assert f"$<DEVICE_LINK:{expected_flag}>" in flags

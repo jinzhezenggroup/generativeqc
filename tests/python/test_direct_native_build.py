@@ -79,6 +79,11 @@ def test_direct_device_link_preserves_architecture_request(
         "CMakeFiles/generativeqc_direct_angular_force.dir/"
         "src/scf/cuda/direct_angular_force.cu.o"
     )
+    for af_part in ("combined_u", "separate_r", "separate_u"):
+        assert "-rdc=true" not in command(
+            "CMakeFiles/generativeqc_direct_angular_force.dir/"
+            f"generated/direct_angular_force_{af_part}.cu.o"
+        )
     host = command("CMakeFiles/generativeqc.dir/src/scf/cuda_rhf.cpp.o")
     assert nvcc not in host
     assert "-rdc=true" not in host
@@ -86,13 +91,32 @@ def test_direct_device_link_preserves_architecture_request(
         assert "GENERATIVEQC_CUDA_PROFILE_ARCHITECTURE" not in host
     else:
         assert f"GENERATIVEQC_CUDA_PROFILE_ARCHITECTURE={architecture}" in host
-    force_sources = ("direct_force_class_domains", "direct_bounded_fallback")
+    force_sources = (
+        "direct_force_class_domains",
+        "direct_bounded_fallback",
+        "direct_jk_kernels",
+    )
+    partitioned_generated = (
+        "direct_force_fallback_kernels",
+        "direct_bounded_range_force_kernels",
+        "direct_bounded_angular_force_full_sources_kernels",
+        "direct_bounded_angular_force_full_kernels",
+        "direct_bounded_angular_force_long_kernels",
+        "direct_bounded_fock_kernels",
+        "direct_jk_materialized_fp64_kernels",
+        "direct_jk_materialized_mixed_kernels",
+        "direct_jk_canonical_fp64_kernels",
+        "direct_jk_canonical_rsh_kernels",
+        "direct_jk_canonical_mixed_kernels",
+        "direct_jk_derivatives_kernels",
+        "direct_jk_core_kernels",
+    )
     if linked:
-        force = command(
-            "CMakeFiles/generativeqc_direct_native.dir/"
-            "generated/direct_force_fallback_kernels.cu.o"
-        )
-        assert "-rdc=true" in force
+        for generated_tu in partitioned_generated:
+            tu_cmd = command(
+                f"CMakeFiles/generativeqc_direct_native.dir/generated/{generated_tu}.cu.o"
+            )
+            assert "-rdc=true" in tu_cmd
         targets = subprocess.check_output(
             ["ninja", "-C", str(tmp_path), "-t", "targets", "all"], text=True
         ).splitlines()

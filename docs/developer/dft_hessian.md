@@ -1084,7 +1084,7 @@ physical minus sign for a unit positive point charge. Its independent third
 center is the attracting nucleus, not an AO center. Both nuclear-motion legs
 use independent mathematical slots, including at coincident centers.
 
-`tools/generate_one_electron_mixed.py` lowers exact Hermite/Coulomb factors of
+`tools/codegen.py one_electron_mixed` lowers exact Hermite/Coulomb factors of
 the existing one-electron DAG with the shared scalar AD and Coulomb derivative
 algebra. Generation is build-time only. Common-origin coordinates and motion
 legs preserve exact rigid-translation zeros. Execution uses fixed-size stack

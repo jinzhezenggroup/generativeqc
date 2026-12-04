@@ -45,7 +45,9 @@ class NativeCliPackageTests(unittest.TestCase):
         }
         self.build_metadata.write_text(json.dumps(self.configuration))
 
-    def build(self, destination: str, release: bool = False) -> Path:
+    def build(
+        self, destination: str, release: bool = False, strip: bool = False
+    ) -> Path:
         return package_native_cli(
             prefix=self.prefix,
             source_root=self.source,
@@ -54,6 +56,7 @@ class NativeCliPackageTests(unittest.TestCase):
             commit="1234567890abcdef" * 2 + "12345678",
             release=release,
             source_date_epoch=1000000000,
+            strip=strip,
         )
 
     def test_package_contains_one_cli_not_static_archives(self) -> None:
@@ -128,6 +131,23 @@ class NativeCliPackageTests(unittest.TestCase):
         first = self.build("dist1")
         second = self.build("dist2")
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_strip_option_strips_staged_copy_deterministically(self) -> None:
+        if shutil.which("strip") is None:
+            self.skipTest("strip executable is required")
+        original = (self.prefix / "bin" / "generativeqc").read_bytes()
+        first = self.build("dist-strip-1", strip=True)
+        second = self.build("dist-strip-2", strip=True)
+        # Installed prefix binary must never be mutated in place.
+        self.assertEqual((self.prefix / "bin" / "generativeqc").read_bytes(), original)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        with tarfile.open(first, "r:gz") as bundle:
+            root = first.name.removesuffix(".tar.gz")
+            metadata = json.load(bundle.extractfile(f"{root}/build-metadata.json"))
+            self.assertTrue(metadata["stripped"])
+            staged = bundle.extractfile(f"{root}/bin/generativeqc").read()
+            self.assertTrue(staged.startswith(b"\x7fELF"))
+            self.assertLessEqual(len(staged), len(original))
 
     def test_requires_elf_executable(self) -> None:
         (self.prefix / "bin" / "generativeqc").write_text("#!/bin/sh\nexit 0\n")

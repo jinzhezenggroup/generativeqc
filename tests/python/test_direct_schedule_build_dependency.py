@@ -42,14 +42,15 @@ endforeach()
 set(GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER
     "${{CMAKE_BINARY_DIR}}/generated/generated_direct_resident_psss_schedule.cuh")
 add_custom_command(OUTPUT "${{GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}}"
-  COMMAND "{sys.executable}" "{ROOT / "tools/generate_direct_resident_schedule.py"}"
+  COMMAND "{sys.executable}" "{ROOT / "tools/codegen.py"}" direct_resident_schedule
           --output "${{GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}}")
 add_library(probe STATIC probe.cpp)
 generativeqc_configure_cuda_backend(probe)
 # Keep the production target/dependency graph, but compile only a host header consumer.
 get_target_property(device_sources generativeqc_direct_native SOURCES)
 set_source_files_properties(${{device_sources}} PROPERTIES HEADER_FILE_ONLY TRUE)
-set_source_files_properties(src/scf/cuda/direct_angular_force.cu PROPERTIES HEADER_FILE_ONLY TRUE)
+get_target_property(angular_sources generativeqc_direct_angular_force SOURCES)
+set_source_files_properties(${{angular_sources}} PROPERTIES HEADER_FILE_ONLY TRUE)
 set_target_properties(generativeqc_direct_angular_force PROPERTIES LINKER_LANGUAGE CXX)
 target_sources(generativeqc_direct_native PRIVATE probe.cpp)
 ''')

@@ -136,14 +136,11 @@ void test_3201_df_ccsd_pyscf_oracle_and_f12b() {
   require(std::abs(res_kohn.triples_energy - res_t.triples_energy) > 1.0e-9,
           "Köhn (T)-F12 must include nonzero virtual-CABS coupling");
 
-  // Guard: direct DF-CCSD-F12b entry point must reject analytic force requests for every
-  // unsupported triples mode (including None and Köhn (T)-F12).
-  for (auto tm :
-       {generativeqc::f12::F12TriplesModel::None, generativeqc::f12::F12TriplesModel::ConventionalT,
-        generativeqc::f12::F12TriplesModel::TPlus,
-        generativeqc::f12::F12TriplesModel::KohnTf12EnergyOnly}) {
+  // Guard: Köhn (T)-F12 remains explicitly energy-only (#3202, #3530), while None, ConventionalT,
+  // and TPlus now support exact analytic nuclear forces (#3530).
+  {
     auto force_opts = f12b_opts;
-    force_opts.triples_model = tm;
+    force_opts.triples_model = generativeqc::f12::F12TriplesModel::KohnTf12EnergyOnly;
     force_opts.mp2_f12.compute_forces = true;
     bool threw_force = false;
     try {
@@ -151,7 +148,7 @@ void test_3201_df_ccsd_pyscf_oracle_and_f12b() {
     } catch (const std::invalid_argument&) {
       threw_force = true;
     }
-    require(threw_force, "DF-CCSD-F12b must reject unsupported analytic force requests");
+    require(threw_force, "DF-CCSD-F12b must reject analytic force requests for Köhn (T)-F12");
   }
 
   std::cout << "[PASS] #3201/#3202 H2O DF-CCSD-F12b E_corr=" << res_t.ccsd_f12b_corr_energy

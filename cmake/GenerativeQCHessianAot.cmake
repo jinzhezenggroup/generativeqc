@@ -99,9 +99,9 @@ function(generativeqc_add_hessian_aot target inventory)
     COMMENT "Generating explicit native Hessian AD leaf registry")
   set(_gmres "${CMAKE_CURRENT_BINARY_DIR}/generated/response/cuda_gmres_kernels.cuh")
   generativeqc_register_generated_sources(
-    OUTPUTS "${_gmres}" GENERATOR "${PROJECT_SOURCE_DIR}/tools/generate_cuda_gmres.py"
+    OUTPUTS "${_gmres}" GENERATOR "${PROJECT_SOURCE_DIR}/tools/codegen.py"
     DEPENDS "${PROJECT_SOURCE_DIR}/src/response/cuda_gmres.hpp"
-    ARGS --output "${_gmres}"
+    ARGS cuda_gmres --output "${_gmres}"
     COMMENT "Generating numerically device-only native GMRES kernels")
   set(_cpks "${CMAKE_CURRENT_BINARY_DIR}/generated/response/ks_cpks_maps.cuh")
   generativeqc_register_generated_sources(
