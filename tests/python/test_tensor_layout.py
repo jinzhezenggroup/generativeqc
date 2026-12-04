@@ -316,11 +316,15 @@ def gemm_producer_case(
         )
         result = einsum("ibj,bjl->bil", value, operand("z", "bjl", dims))
     else:
-        value = einsum("ik,kj->ji", operand("x", "ik", dims), operand("y", "kj", dims))
+        # Interleaved batch axis on the intermediate requires layout permutation
+        # for direct GEMM (neither direct-* nor direct-swap-* matches C-order).
+        value = einsum(
+            "bik,bkj->ibj", operand("x", "bik", dims), operand("y", "bkj", dims)
+        )
         result = einsum(
-            "ji,il->" + ("lj" if packed_consumer else "jl"),
+            "ibj,bjl->" + ("ilb" if packed_consumer else "bil"),
             value,
-            operand("z", "il", dims),
+            operand("z", "bjl", dims),
         )
     program = Program({"out": result})
     rng = np.random.default_rng(951)
@@ -346,9 +350,7 @@ def test_gemm_output_layout_can_propagate_forward_and_backward(
     step = next(s for s in plan.steps if s.node is producer)
     assert not step.layout.is_c_contiguous
     assert step.gemm == ("packed" if packed_producer else "direct-NN")
-    assert plan.steps[-1].gemm == (
-        "packed" if packed_consumer else "direct-NN" if packed_producer else "direct-TN"
-    )
+    assert plan.steps[-1].gemm == ("packed" if packed_consumer else "direct-NN")
     assert plan.layout_decision.selected_cost < baseline.layout_decision.selected_cost
     assert emit_cuda(plan)
 
@@ -467,8 +469,10 @@ def test_same_producer_in_both_operand_slots_requires_one_compatible_layout() ->
 def grouped_output_case() -> typing.Any:
     from test_tensor_cuda_gemm import node_for
 
+    # Interleaved free axes (i, a, j, b) require layout permutation to form
+    # contiguous (m, n) or (n, m) matrix groups.
     value = node_for(
-        "abef,ijef->ijab", {"a": 3, "b": 2, "e": 3, "f": 2, "i": 2, "j": 3}
+        "abef,ijef->iajb", {"a": 3, "b": 2, "e": 3, "f": 2, "i": 2, "j": 3}
     )
     program = Program({"out": add(value, value)})
     rng = np.random.default_rng(509)
@@ -485,7 +489,7 @@ def test_grouped_mnk_labels_preserve_physical_order() -> None:
     plan = plan_cuda(program, TARGET, schedule=TensorSchedule(layouts=True))
     step = next(s for s in plan.steps if s.node is value)
     assert step.gemm == "direct-NT"
-    assert step.layout.order == (2, 3, 0, 1)
+    assert step.layout.order == (1, 3, 0, 2)
     assert plan.panel_bytes == 0
 
 
