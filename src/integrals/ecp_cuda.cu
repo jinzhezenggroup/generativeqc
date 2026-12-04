@@ -443,4 +443,7 @@ generativeqc_status add_ecp_cuda(int device, const core::System& system, void* s
     return map_ecp_exception(detail);
   }
 }
+bool is_qualified_spherical_g_ecp_cuda_system(const core::System& system) {
+  return is_qualified_small_core_mdf_ecp_system(system);
+}
 }  // namespace generativeqc::integrals

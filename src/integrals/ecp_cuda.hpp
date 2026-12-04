@@ -35,9 +35,13 @@ inline generativeqc_status validate_ecp_cuda_grid(unsigned radial, unsigned pola
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 // Host export for independent validation and existing host-visible consumers.
+// `is_qualified_spherical_g_ecp_cuda_system` exposes the small-core MDF spherical-g
+// admission predicate through the `integrals/ecp_cuda.hpp` boundary so SCF CUDA
+// one-electron staging does not depend directly on `integrals/ecp_f12_catalog.hpp`.
+bool is_qualified_spherical_g_ecp_cuda_system(const core::System& system);
 // `allow_cartesian_g_for_spherical_parent` is restricted to internal one-electron
 // Cartesian staging whose public parent system already passed
-// `is_qualified_small_core_mdf_ecp_system` (#3529); direct Cartesian g calls remain fail-closed.
+// `is_qualified_spherical_g_ecp_cuda_system` (#3529); direct Cartesian g calls remain fail-closed.
 generativeqc_status ecp_integrals_cuda(int device, const core::System& system, unsigned radial,
                                        unsigned polar, bool derivatives, EcpData& output,
                                        std::string& detail, bool convergence = false,
