@@ -164,6 +164,10 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_phase1.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
     set_tests_properties(generativeqc_smooth_dlpno_phase1_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_phase2_tests
+                       tests/native/test_smooth_dlpno_phase2.cpp
+                       LIBRARIES CUDA::cudart CUDA::cublas)
+    set_tests_properties(generativeqc_smooth_dlpno_phase2_tests PROPERTIES TIMEOUT 300)
   else()
     generativeqc_native_test(generativeqc_f12_runtime_tests
                        tests/native/test_f12_runtime.cpp)
@@ -198,6 +202,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_phase1_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_phase2_tests
+                       tests/native/test_smooth_dlpno_phase2.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_phase2_tests PROPERTIES TIMEOUT 300)
   endif()
   if(GENERATIVEQC_ENABLE_CUDA)
     if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")
