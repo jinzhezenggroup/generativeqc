@@ -1630,111 +1630,241 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
   const auto& points = grid.points();
   const auto& weights = grid.weights();
   const auto& owners = grid.owners();
-  for (std::size_t begin = 0; begin < grid.point_count(); begin += tile_points) {
-    const std::size_t count = std::min(tile_points, grid.point_count() - begin);
-    ao.resize(host_xc_ao_tile_elements(n, count, 2));
-    sample_owned();
-    basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, ao.data(), ao.size());
-    for (std::size_t local = 0; local < count; ++local) {
-      const std::size_t point = begin + local;
-      const auto owner = static_cast<std::size_t>(owners[point]);
-      if (owner >= atoms) throw std::invalid_argument("invalid stationary PBE grid owner");
-      std::array<const double*, 10> jet{};
-      for (std::size_t j = 0; j < jet.size(); ++j) jet[j] = ao.data() + (j * count + local) * n;
-      const std::array<const double*, 3> first{jet[1], jet[2], jet[3]};
-      double rho[2]{}, grad_rho[2][3]{}, tau[2]{};
-      for (std::size_t spin = 0; spin < density.size(); ++spin) {
-        const auto features =
-            rks_features(jet[0], first, n, density[spin], nullptr, meta ? 15U : 7U);
-        const double occupation = density.size() == 1 ? 0.5 : 1.0;
-        rho[spin] = occupation * features[0];
-        tau[spin] = occupation * features[4];
-        for (unsigned axis = 0; axis < 3; ++axis)
-          grad_rho[spin][axis] = occupation * features[axis + 1];
-      }
-      if (density.size() == 1) {
-        rho[1] = rho[0];
-        tau[1] = tau[0];
-        for (unsigned axis = 0; axis < 3; ++axis) grad_rho[1][axis] = grad_rho[0][axis];
-      }
-      const auto xc = [&]() -> SemilocalPointValue {
-        if (meta) return meta(rho, grad_rho, tau);
-        if (b3lyp) return evaluate_b3lyp_point(rho, grad_rho);
-        const auto generated =
-            evaluate_generated_pbe_point(rho, grad_rho, exchange_scale, correlation_scale);
-        if (!generated.valid) throw std::runtime_error("nonfinite stationary PBE response");
-        SemilocalPointValue response{};
-        response.energy = generated.energy;
-        for (unsigned spin = 0; spin < 2; ++spin) {
-          response.rho[spin] = generated.rho[spin];
-          for (unsigned axis = 0; axis < 3; ++axis)
-            response.gradient[spin][axis] = generated.gradient[spin][axis];
-        }
-        return response;
-      }();
-      if (!std::isfinite(xc.energy)) throw std::runtime_error("nonfinite stationary XC energy");
-      for (unsigned spin = 0; spin < 2; ++spin) {
-        if (!std::isfinite(xc.rho[spin]) || !std::isfinite(xc.kinetic[spin]))
-          throw std::runtime_error("nonfinite stationary XC feature response");
-        for (double component : xc.gradient[spin])
-          if (!std::isfinite(component))
-            throw std::runtime_error("nonfinite stationary XC gradient response");
-      }
-      const double weight = weights[point];
-      result.energy += weight * xc.energy;
-      weight_sensitivity[point] = xc.energy;
-
-      // The grid point follows owner O. At fixed global quadrature index,
-      // d(phi_mu)/dR_A = (delta_{A,O} - delta_{A,center(mu)}) grad_r(phi_mu).
-      // Differentiating grad_r(rho) additionally requires Hessian AO jets.
-      for (std::size_t spin = 0; spin < density.size(); ++spin) {
-        const double occupation = density.size() == 1 ? 0.5 : 1.0;
-        const auto& matrix = density[spin];
-        std::fill(density_phi.begin(), density_phi.end(), 0.0);
-        std::fill(density_jet.begin(), density_jet.end(), 0.0);
-        for (std::size_t mu = 0; mu < n; ++mu)
-          for (std::size_t nu = 0; nu < n; ++nu) {
-            const double d = occupation * matrix[mu * n + nu];
-            density_phi[mu] += d * jet[0][nu];
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  const std::size_t npoints = grid.point_count();
+  const std::size_t num_tiles = (npoints + tile_points - 1) / tile_points;
+  const unsigned web_nthreads = runtime::web_threads::worker_count(num_tiles);
+  if (web_nthreads > 1U) {
+    struct ThreadXcGradAccum {
+      double energy{0.0};
+      std::vector<double> gradient;
+      std::vector<double> components;
+    };
+    std::vector<ThreadXcGradAccum> accums(web_nthreads);
+    for (auto& acc : accums) {
+      acc.gradient.assign(ncoord, 0.0);
+      if (split) acc.components.assign(runtime::size_mul(3, ncoord), 0.0);
+    }
+    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+      auto& acc = accums[tid];
+      std::vector<double> local_ao, local_density_phi(n), local_density_jet(3 * n);
+      for (std::size_t tile = tid; tile < num_tiles; tile += active) {
+        const std::size_t begin = tile * tile_points;
+        const std::size_t count = std::min(tile_points, npoints - begin);
+        local_ao.resize(host_xc_ao_tile_elements(n, count, 2));
+        basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, local_ao.data(), local_ao.size());
+        for (std::size_t local = 0; local < count; ++local) {
+          const std::size_t point = begin + local;
+          const auto owner = static_cast<std::size_t>(owners[point]);
+          if (owner >= atoms) throw std::invalid_argument("invalid stationary PBE grid owner");
+          std::array<const double*, 10> jet{};
+          for (std::size_t j = 0; j < jet.size(); ++j)
+            jet[j] = local_ao.data() + (j * count + local) * n;
+          const std::array<const double*, 3> first{jet[1], jet[2], jet[3]};
+          double rho[2]{}, grad_rho[2][3]{}, tau[2]{};
+          for (std::size_t spin = 0; spin < density.size(); ++spin) {
+            const auto features =
+                rks_features(jet[0], first, n, density[spin], nullptr, meta ? 15U : 7U);
+            const double occupation = density.size() == 1 ? 0.5 : 1.0;
+            rho[spin] = occupation * features[0];
+            tau[spin] = occupation * features[4];
             for (unsigned axis = 0; axis < 3; ++axis)
-              density_jet[3 * mu + axis] += d * jet[axis + 1][nu];
+              grad_rho[spin][axis] = occupation * features[axis + 1];
           }
-        const unsigned repeats = density.size() == 1 ? 2U : 1U;
-        for (unsigned duplicate = 0; duplicate < repeats; ++duplicate) {
-          const unsigned physical_spin =
-              density.size() == 1 ? duplicate : static_cast<unsigned>(spin);
-          for (std::size_t mu = 0; mu < n; ++mu) {
-            const auto center = static_cast<std::size_t>(basis.packed[ao_record_start + 16 * mu]);
-            if (center >= atoms) throw std::invalid_argument("invalid stationary PBE AO center");
-            if (center == owner && !split) continue;
-            for (unsigned axis = 0; axis < 3; ++axis) {
-              double derivative = 2.0 * xc.rho[physical_spin] * jet[axis + 1][mu] * density_phi[mu];
-              for (unsigned k = 0; k < 3; ++k) {
-                derivative += 2.0 * xc.gradient[physical_spin][k] *
-                              (jet[hessian[axis][k]][mu] * density_phi[mu] +
-                               jet[axis + 1][mu] * density_jet[3 * mu + k]);
-                // kinetic is vtau/2; the two symmetric density legs cancel
-                // tau's 1/2, leaving vtau times Hessian(phi_mu) D grad(phi_nu).
-                derivative += 2.0 * xc.kinetic[physical_spin] * jet[hessian[axis][k]][mu] *
-                              density_jet[3 * mu + k];
+          if (density.size() == 1) {
+            rho[1] = rho[0];
+            tau[1] = tau[0];
+            for (unsigned axis = 0; axis < 3; ++axis) grad_rho[1][axis] = grad_rho[0][axis];
+          }
+          const auto xc = [&]() -> SemilocalPointValue {
+            if (meta) return meta(rho, grad_rho, tau);
+            if (b3lyp) return evaluate_b3lyp_point(rho, grad_rho);
+            const auto generated =
+                evaluate_generated_pbe_point(rho, grad_rho, exchange_scale, correlation_scale);
+            if (!generated.valid) throw std::runtime_error("nonfinite stationary PBE response");
+            SemilocalPointValue response{};
+            response.energy = generated.energy;
+            for (unsigned spin = 0; spin < 2; ++spin) {
+              response.rho[spin] = generated.rho[spin];
+              for (unsigned axis = 0; axis < 3; ++axis)
+                response.gradient[spin][axis] = generated.gradient[spin][axis];
+            }
+            return response;
+          }();
+          if (!std::isfinite(xc.energy)) throw std::runtime_error("nonfinite stationary XC energy");
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            if (!std::isfinite(xc.rho[spin]) || !std::isfinite(xc.kinetic[spin]))
+              throw std::runtime_error("nonfinite stationary XC feature response");
+            for (double component : xc.gradient[spin])
+              if (!std::isfinite(component))
+                throw std::runtime_error("nonfinite stationary XC gradient response");
+          }
+          const double weight = weights[point];
+          acc.energy += weight * xc.energy;
+          weight_sensitivity[point] = xc.energy;
+          for (std::size_t spin = 0; spin < density.size(); ++spin) {
+            const double occupation = density.size() == 1 ? 0.5 : 1.0;
+            const auto& matrix = density[spin];
+            std::fill(local_density_phi.begin(), local_density_phi.end(), 0.0);
+            std::fill(local_density_jet.begin(), local_density_jet.end(), 0.0);
+            for (std::size_t mu = 0; mu < n; ++mu)
+              for (std::size_t nu = 0; nu < n; ++nu) {
+                const double d = occupation * matrix[mu * n + nu];
+                local_density_phi[mu] += d * jet[0][nu];
+                for (unsigned axis = 0; axis < 3; ++axis)
+                  local_density_jet[3 * mu + axis] += d * jet[axis + 1][nu];
               }
-              const double contribution = weight * derivative;
-              // Co-translated terms cancel in the total, but each independent
-              // source must still publish its own term, including owner AOs.
-              if (split) {
-                result.components[3 * center + axis] -= contribution;
-                result.components[ncoord + 3 * owner + axis] += contribution;
+            const unsigned repeats = density.size() == 1 ? 2U : 1U;
+            for (unsigned duplicate = 0; duplicate < repeats; ++duplicate) {
+              const unsigned physical_spin =
+                  density.size() == 1 ? duplicate : static_cast<unsigned>(spin);
+              for (std::size_t mu = 0; mu < n; ++mu) {
+                const auto center =
+                    static_cast<std::size_t>(basis.packed[ao_record_start + 16 * mu]);
+                if (center >= atoms)
+                  throw std::invalid_argument("invalid stationary PBE AO center");
+                if (center == owner && !split) continue;
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                  double derivative =
+                      2.0 * xc.rho[physical_spin] * jet[axis + 1][mu] * local_density_phi[mu];
+                  for (unsigned k = 0; k < 3; ++k) {
+                    derivative += 2.0 * xc.gradient[physical_spin][k] *
+                                  (jet[hessian[axis][k]][mu] * local_density_phi[mu] +
+                                   jet[axis + 1][mu] * local_density_jet[3 * mu + k]);
+                    derivative += 2.0 * xc.kinetic[physical_spin] * jet[hessian[axis][k]][mu] *
+                                  local_density_jet[3 * mu + k];
+                  }
+                  const double contribution = weight * derivative;
+                  if (split) {
+                    acc.components[3 * center + axis] -= contribution;
+                    acc.components[ncoord + 3 * owner + axis] += contribution;
+                  }
+                  if (center != owner) {
+                    acc.gradient[3 * owner + axis] += contribution;
+                    acc.gradient[3 * center + axis] -= contribution;
+                  }
+                }
               }
-              if (center != owner) {
-                result.gradient[3 * owner + axis] += contribution;
-                result.gradient[3 * center + axis] -= contribution;
+            }
+          }
+        }
+      }
+    });
+    for (const auto& acc : accums) {
+      result.energy += acc.energy;
+      for (std::size_t i = 0; i < ncoord; ++i) result.gradient[i] += acc.gradient[i];
+      if (split)
+        for (std::size_t i = 0; i < result.components.size(); ++i)
+          result.components[i] += acc.components[i];
+    }
+  } else
+#endif
+    for (std::size_t begin = 0; begin < grid.point_count(); begin += tile_points) {
+      const std::size_t count = std::min(tile_points, grid.point_count() - begin);
+      ao.resize(host_xc_ao_tile_elements(n, count, 2));
+      sample_owned();
+      basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, ao.data(), ao.size());
+      for (std::size_t local = 0; local < count; ++local) {
+        const std::size_t point = begin + local;
+        const auto owner = static_cast<std::size_t>(owners[point]);
+        if (owner >= atoms) throw std::invalid_argument("invalid stationary PBE grid owner");
+        std::array<const double*, 10> jet{};
+        for (std::size_t j = 0; j < jet.size(); ++j) jet[j] = ao.data() + (j * count + local) * n;
+        const std::array<const double*, 3> first{jet[1], jet[2], jet[3]};
+        double rho[2]{}, grad_rho[2][3]{}, tau[2]{};
+        for (std::size_t spin = 0; spin < density.size(); ++spin) {
+          const auto features =
+              rks_features(jet[0], first, n, density[spin], nullptr, meta ? 15U : 7U);
+          const double occupation = density.size() == 1 ? 0.5 : 1.0;
+          rho[spin] = occupation * features[0];
+          tau[spin] = occupation * features[4];
+          for (unsigned axis = 0; axis < 3; ++axis)
+            grad_rho[spin][axis] = occupation * features[axis + 1];
+        }
+        if (density.size() == 1) {
+          rho[1] = rho[0];
+          tau[1] = tau[0];
+          for (unsigned axis = 0; axis < 3; ++axis) grad_rho[1][axis] = grad_rho[0][axis];
+        }
+        const auto xc = [&]() -> SemilocalPointValue {
+          if (meta) return meta(rho, grad_rho, tau);
+          if (b3lyp) return evaluate_b3lyp_point(rho, grad_rho);
+          const auto generated =
+              evaluate_generated_pbe_point(rho, grad_rho, exchange_scale, correlation_scale);
+          if (!generated.valid) throw std::runtime_error("nonfinite stationary PBE response");
+          SemilocalPointValue response{};
+          response.energy = generated.energy;
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            response.rho[spin] = generated.rho[spin];
+            for (unsigned axis = 0; axis < 3; ++axis)
+              response.gradient[spin][axis] = generated.gradient[spin][axis];
+          }
+          return response;
+        }();
+        if (!std::isfinite(xc.energy)) throw std::runtime_error("nonfinite stationary XC energy");
+        for (unsigned spin = 0; spin < 2; ++spin) {
+          if (!std::isfinite(xc.rho[spin]) || !std::isfinite(xc.kinetic[spin]))
+            throw std::runtime_error("nonfinite stationary XC feature response");
+          for (double component : xc.gradient[spin])
+            if (!std::isfinite(component))
+              throw std::runtime_error("nonfinite stationary XC gradient response");
+        }
+        const double weight = weights[point];
+        result.energy += weight * xc.energy;
+        weight_sensitivity[point] = xc.energy;
+
+        // The grid point follows owner O. At fixed global quadrature index,
+        // d(phi_mu)/dR_A = (delta_{A,O} - delta_{A,center(mu)}) grad_r(phi_mu).
+        // Differentiating grad_r(rho) additionally requires Hessian AO jets.
+        for (std::size_t spin = 0; spin < density.size(); ++spin) {
+          const double occupation = density.size() == 1 ? 0.5 : 1.0;
+          const auto& matrix = density[spin];
+          std::fill(density_phi.begin(), density_phi.end(), 0.0);
+          std::fill(density_jet.begin(), density_jet.end(), 0.0);
+          for (std::size_t mu = 0; mu < n; ++mu)
+            for (std::size_t nu = 0; nu < n; ++nu) {
+              const double d = occupation * matrix[mu * n + nu];
+              density_phi[mu] += d * jet[0][nu];
+              for (unsigned axis = 0; axis < 3; ++axis)
+                density_jet[3 * mu + axis] += d * jet[axis + 1][nu];
+            }
+          const unsigned repeats = density.size() == 1 ? 2U : 1U;
+          for (unsigned duplicate = 0; duplicate < repeats; ++duplicate) {
+            const unsigned physical_spin =
+                density.size() == 1 ? duplicate : static_cast<unsigned>(spin);
+            for (std::size_t mu = 0; mu < n; ++mu) {
+              const auto center = static_cast<std::size_t>(basis.packed[ao_record_start + 16 * mu]);
+              if (center >= atoms) throw std::invalid_argument("invalid stationary PBE AO center");
+              if (center == owner && !split) continue;
+              for (unsigned axis = 0; axis < 3; ++axis) {
+                double derivative =
+                    2.0 * xc.rho[physical_spin] * jet[axis + 1][mu] * density_phi[mu];
+                for (unsigned k = 0; k < 3; ++k) {
+                  derivative += 2.0 * xc.gradient[physical_spin][k] *
+                                (jet[hessian[axis][k]][mu] * density_phi[mu] +
+                                 jet[axis + 1][mu] * density_jet[3 * mu + k]);
+                  // kinetic is vtau/2; the two symmetric density legs cancel
+                  // tau's 1/2, leaving vtau times Hessian(phi_mu) D grad(phi_nu).
+                  derivative += 2.0 * xc.kinetic[physical_spin] * jet[hessian[axis][k]][mu] *
+                                density_jet[3 * mu + k];
+                }
+                const double contribution = weight * derivative;
+                // Co-translated terms cancel in the total, but each independent
+                // source must still publish its own term, including owner AOs.
+                if (split) {
+                  result.components[3 * center + axis] -= contribution;
+                  result.components[ncoord + 3 * owner + axis] += contribution;
+                }
+                if (center != owner) {
+                  result.gradient[3 * owner + axis] += contribution;
+                  result.gradient[3 * center + axis] -= contribution;
+                }
               }
             }
           }
         }
       }
     }
-  }
   const auto partition = [&] {
     runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
         result.gradient, result.components, weight_sensitivity, ao, density_phi, density_jet));

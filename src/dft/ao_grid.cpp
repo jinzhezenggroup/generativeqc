@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <stdexcept>
 
 #include "dft/generated_ao_axis.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -110,92 +112,112 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
   constexpr std::size_t maximum_components = 10;
   const auto evaluate_jets = [&]<std::size_t JetCount>() {
     constexpr unsigned Order = JetCount == 1 ? 0 : JetCount == 4 ? 1 : JetCount == 10 ? 2 : 3;
-    for (std::size_t group_begin = 0; group_begin < count;) {
-      std::array<const double*, maximum_components> records{};
-      const auto* first_record = aos + 16 * (ao_ids ? ao_ids[group_begin] : ao_begin + group_begin);
-      std::size_t components = 0;
-      while (components < maximum_components && group_begin + components < count) {
-        const auto selected = group_begin + components;
-        const auto* record = aos + 16 * (ao_ids ? ao_ids[selected] : ao_begin + selected);
-        if (record[0] != first_record[0] || record[1] != first_record[1] ||
-            record[2] != first_record[2])
-          break;
-        records[components++] = record;
-      }
-      std::array<std::array<bool, 4>, 3> needed{};
-      std::array<AoGridComponent, maximum_components> expansions;
-      for (std::size_t component = 0; component < components; ++component) {
-        const auto* record = records[component];
-        auto& expansion = expansions[component];
-        expansion.term_count = static_cast<unsigned>(record[3]);
-        for (unsigned term = 0; term < expansion.term_count; ++term) {
-          auto& decoded = expansion.terms[term];
-          decoded.weight = record[7 + 4 * term];
-          for (unsigned axis = 0; axis < 3; ++axis) {
-            decoded.angular[axis] = static_cast<unsigned>(record[4 + 4 * term + axis]);
-            needed[axis][decoded.angular[axis]] = true;
-          }
+    const auto run_range = [&](std::size_t pt_begin, std::size_t pt_end) {
+      for (std::size_t group_begin = 0; group_begin < count;) {
+        std::array<const double*, maximum_components> records{};
+        const auto* first_record =
+            aos + 16 * (ao_ids ? ao_ids[group_begin] : ao_begin + group_begin);
+        std::size_t components = 0;
+        while (components < maximum_components && group_begin + components < count) {
+          const auto selected = group_begin + components;
+          const auto* record = aos + 16 * (ao_ids ? ao_ids[selected] : ao_begin + selected);
+          if (record[0] != first_record[0] || record[1] != first_record[1] ||
+              record[2] != first_record[2])
+            break;
+          records[components++] = record;
         }
-      }
-      const auto atom = static_cast<std::size_t>(first_record[0]);
-      const auto first = static_cast<std::size_t>(first_record[1]);
-      const auto end = first + static_cast<std::size_t>(first_record[2]);
-      for (std::size_t point = 0; point < npoint; ++point) {
-        std::array<double, 3> r{};
-        double r2 = 0;
-        for (unsigned k = 0; k < 3; ++k) {
-          r[k] = points[3 * point + k] - packed[3 * atom + k];
-          r2 += r[k] * r[k];
-        }
-
-        std::array<std::array<double, JetCount>, maximum_components> values{};
-        std::array<std::array<std::array<double, Order + 1>, 4>, 3> powers;
-        bool have_point_powers = false;
-        for (auto p = first; p < end; ++p) {
-          const double alpha = primitives[2 * p];
-          const double radial = primitives[2 * p + 1] * std::exp(-alpha * r2);
-          // Exact exponential underflow contributes zero, without evaluating
-          // potentially overflowing far-field polynomial factors.
-          if (radial == 0) continue;
-          // Zero-order factors depend on the point, not on the exponent.
-          // Compute them once, but only if some primitive has nonzero radial weight.
-          if (!have_point_powers) {
-            for (unsigned axis = 0; axis < 3; ++axis)
-              for (unsigned angular = 0; angular <= 3; ++angular)
-                if (needed[axis][angular])
-                  powers[axis][angular][0] = differentiated_power(angular, 0, 0.0, r[axis]);
-            have_point_powers = true;
-          }
-          for (unsigned axis = 0; axis < 3; ++axis)
-            for (unsigned angular = 0; angular <= 3; ++angular)
-              if (needed[axis][angular])
-                for (unsigned derivative = 1; derivative <= Order; ++derivative)
-                  powers[axis][angular][derivative] =
-                      differentiated_power(angular, derivative, alpha, r[axis]);
-          for (std::size_t component = 0; component < components; ++component) {
-            const auto& expansion = expansions[component];
-            auto& jet_values = values[component];
-            for (unsigned term = 0; term < expansion.term_count; ++term) {
-              const auto& decoded = expansion.terms[term];
-              const double weighted_radial = radial * decoded.weight;
-              const auto& x_powers = powers[0][decoded.angular[0]];
-              const auto& y_powers = powers[1][decoded.angular[1]];
-              const auto& z_powers = powers[2][decoded.angular[2]];
-              generated_ao::accumulate_spatial_jets(weighted_radial, x_powers, y_powers, z_powers,
-                                                    jet_values);
+        std::array<std::array<bool, 4>, 3> needed{};
+        std::array<AoGridComponent, maximum_components> expansions;
+        for (std::size_t component = 0; component < components; ++component) {
+          const auto* record = records[component];
+          auto& expansion = expansions[component];
+          expansion.term_count = static_cast<unsigned>(record[3]);
+          for (unsigned term = 0; term < expansion.term_count; ++term) {
+            auto& decoded = expansion.terms[term];
+            decoded.weight = record[7 + 4 * term];
+            for (unsigned axis = 0; axis < 3; ++axis) {
+              decoded.angular[axis] = static_cast<unsigned>(record[4 + 4 * term + axis]);
+              needed[axis][decoded.angular[axis]] = true;
             }
           }
         }
-
-        for (std::size_t component = 0; component < components; ++component)
-          for (std::size_t jet = 0; jet < JetCount; ++jet) {
-            const double value = values[component][jet];
-            if (!std::isfinite(value)) throw std::runtime_error("nonfinite AO jet result");
-            output[(jet * npoint + point) * count + group_begin + component] = value;
+        const auto atom = static_cast<std::size_t>(first_record[0]);
+        const auto first = static_cast<std::size_t>(first_record[1]);
+        const auto end = first + static_cast<std::size_t>(first_record[2]);
+        for (std::size_t point = pt_begin; point < pt_end; ++point) {
+          std::array<double, 3> r{};
+          double r2 = 0;
+          for (unsigned k = 0; k < 3; ++k) {
+            r[k] = points[3 * point + k] - packed[3 * atom + k];
+            r2 += r[k] * r[k];
           }
+
+          std::array<std::array<double, JetCount>, maximum_components> values{};
+          std::array<std::array<std::array<double, Order + 1>, 4>, 3> powers;
+          bool have_point_powers = false;
+          for (auto p = first; p < end; ++p) {
+            const double alpha = primitives[2 * p];
+            const double radial = primitives[2 * p + 1] * std::exp(-alpha * r2);
+            // Exact exponential underflow contributes zero, without evaluating
+            // potentially overflowing far-field polynomial factors.
+            if (radial == 0) continue;
+            // Zero-order factors depend on the point, not on the exponent.
+            // Compute them once, but only if some primitive has nonzero radial weight.
+            if (!have_point_powers) {
+              for (unsigned axis = 0; axis < 3; ++axis)
+                for (unsigned angular = 0; angular <= 3; ++angular)
+                  if (needed[axis][angular])
+                    powers[axis][angular][0] = differentiated_power(angular, 0, 0.0, r[axis]);
+              have_point_powers = true;
+            }
+            for (unsigned axis = 0; axis < 3; ++axis)
+              for (unsigned angular = 0; angular <= 3; ++angular)
+                if (needed[axis][angular])
+                  for (unsigned derivative = 1; derivative <= Order; ++derivative)
+                    powers[axis][angular][derivative] =
+                        differentiated_power(angular, derivative, alpha, r[axis]);
+            for (std::size_t component = 0; component < components; ++component) {
+              const auto& expansion = expansions[component];
+              auto& jet_values = values[component];
+              for (unsigned term = 0; term < expansion.term_count; ++term) {
+                const auto& decoded = expansion.terms[term];
+                const double weighted_radial = radial * decoded.weight;
+                const auto& x_powers = powers[0][decoded.angular[0]];
+                const auto& y_powers = powers[1][decoded.angular[1]];
+                const auto& z_powers = powers[2][decoded.angular[2]];
+                generated_ao::accumulate_spatial_jets(weighted_radial, x_powers, y_powers, z_powers,
+                                                      jet_values);
+              }
+            }
+          }
+
+          for (std::size_t component = 0; component < components; ++component)
+            for (std::size_t jet = 0; jet < JetCount; ++jet) {
+              const double value = values[component][jet];
+              if (!std::isfinite(value)) throw std::runtime_error("nonfinite AO jet result");
+              output[(jet * npoint + point) * count + group_begin + component] = value;
+            }
+        }
+        group_begin += components;
       }
-      group_begin += components;
+    };
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    constexpr std::size_t kAoTile = 256;
+    const std::size_t num_tiles = (npoint + kAoTile - 1) / kAoTile;
+    const unsigned web_nthreads =
+        npoint >= 512 ? runtime::web_threads::worker_count(num_tiles) : 1U;
+    if (web_nthreads > 1U) {
+      runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+        for (std::size_t tile = tid; tile < num_tiles; tile += active) {
+          const std::size_t begin = tile * kAoTile;
+          const std::size_t end = std::min(begin + kAoTile, npoint);
+          run_range(begin, end);
+        }
+      });
+      return;
     }
+#endif
+    run_range(0, npoint);
   };
   switch (order) {
     case 0:
