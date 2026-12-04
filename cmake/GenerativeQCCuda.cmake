@@ -134,8 +134,33 @@ macro(generativeqc_configure_cuda_backend target)
   # NVCC 12.9 needs whole-program compilation to propagate those ceilings into
   # retained callees, including for PTX JIT. Keep this owner outside device
   # linking even when the caller enables whole-library separable compilation.
+  set(_generativeqc_direct_angular_force_sources
+    src/scf/cuda/direct_angular_force.cu)
+  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
+    # Partition the four disjoint (Unrestricted, DirectForceOutputMode)
+    # whole-program instantiations into separate CUDA_SEPARABLE_COMPILATION=OFF
+    # TUs while retaining src/scf/cuda/direct_angular_force.cu as the
+    # Combined+Restricted owner. Guard with NOT CMAKE_SCRIPT_MODE_FILE because
+    # set_source_files_properties() and file(GENERATE ...) are not scriptable
+    # under cmake -P graph inspection tests.
+    set_source_files_properties(src/scf/cuda/direct_angular_force.cu PROPERTIES
+      COMPILE_DEFINITIONS "GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R=1")
+    foreach(_af_spec IN ITEMS
+      "combined_u:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U"
+      "separate_r:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R"
+      "separate_u:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U")
+      string(REPLACE ":" ";" _af_pair "${_af_spec}")
+      list(GET _af_pair 0 _af_name)
+      list(GET _af_pair 1 _af_macro)
+      set(_af_source
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_angular_force_${_af_name}.cu")
+      file(GENERATE OUTPUT "${_af_source}" CONTENT
+        "#define ${_af_macro} 1\n#include \"scf/cuda/direct_angular_force.cu\"\n")
+      list(APPEND _generativeqc_direct_angular_force_sources "${_af_source}")
+    endforeach()
+  endif()
   add_library(generativeqc_direct_angular_force OBJECT
-    src/scf/cuda/direct_angular_force.cu
+    ${_generativeqc_direct_angular_force_sources}
     "${GENERATIVEQC_WEIGHTED_ERI_HEADER}"
     "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
     "${GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER}"
@@ -207,16 +232,67 @@ macro(generativeqc_configure_cuda_backend target)
       "${_generativeqc_direct_tensor_fock_source}")
     # The bounded and class-domain force launchers retain the same high-order
     # gradient callees. Share their compilation, not the separate angular-force
-    # owner's whole-program launch-bound policy.
+    # owner's whole-program launch-bound policy, while splitting out the
+    # independent fixed-order angular-force and bounded-Fock families to cap
+    # peak ptxas memory and expose parallel compilation across cores.
     set(_generativeqc_direct_force_fallback_source
       "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_force_fallback_kernels.cu")
     file(GENERATE OUTPUT "${_generativeqc_direct_force_fallback_source}" CONTENT
-      "#include \"scf/cuda/direct_force_class_domains.cu\"\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_FORCE 1\n#include \"scf/cuda/direct_force_class_domains.cu\"\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+    set(_generativeqc_direct_bounded_range_force_source
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_bounded_range_force_kernels.cu")
+    file(GENERATE OUTPUT "${_generativeqc_direct_bounded_range_force_source}" CONTENT
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_RANGE_FORCE 1\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+    set(_generativeqc_direct_bounded_angular_force_full_sources_source
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_bounded_angular_force_full_sources_kernels.cu")
+    file(GENERATE OUTPUT "${_generativeqc_direct_bounded_angular_force_full_sources_source}" CONTENT
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL_SOURCES 1\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+    set(_generativeqc_direct_bounded_angular_force_full_source
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_bounded_angular_force_full_kernels.cu")
+    file(GENERATE OUTPUT "${_generativeqc_direct_bounded_angular_force_full_source}" CONTENT
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_FULL 1\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+    set(_generativeqc_direct_bounded_angular_force_long_source
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_bounded_angular_force_long_kernels.cu")
+    file(GENERATE OUTPUT "${_generativeqc_direct_bounded_angular_force_long_source}" CONTENT
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_ANGULAR_FORCE_LONG 1\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
+    set(_generativeqc_direct_bounded_fock_source
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_bounded_fock_kernels.cu")
+    file(GENERATE OUTPUT "${_generativeqc_direct_bounded_fock_source}" CONTENT
+      "#define GENERATIVEQC_DIRECT_BOUNDED_PART_FOCK 1\n#include \"scf/cuda/direct_bounded_fallback.cu\"\n")
     list(REMOVE_ITEM GENERATIVEQC_DIRECT_NATIVE_SOURCES
       src/scf/cuda/direct_force_class_domains.cu
       src/scf/cuda/direct_bounded_fallback.cu)
     list(APPEND GENERATIVEQC_DIRECT_NATIVE_SOURCES
-      "${_generativeqc_direct_force_fallback_source}")
+      "${_generativeqc_direct_force_fallback_source}"
+      "${_generativeqc_direct_bounded_range_force_source}"
+      "${_generativeqc_direct_bounded_angular_force_full_sources_source}"
+      "${_generativeqc_direct_bounded_angular_force_full_source}"
+      "${_generativeqc_direct_bounded_angular_force_long_source}"
+      "${_generativeqc_direct_bounded_fock_source}")
+    # Partition the 268-kernel direct_jk_kernels.cu monolith by kernel family
+    # under NVCC separable compilation. Device linking coalesces shared weak
+    # device symbols into one archive cubin while cutting peak ptxas RSS and
+    # wall compile time across parallel workers.
+    set(_generativeqc_direct_jk_partitions
+      "materialized_fp64:GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_FP64"
+      "materialized_mixed:GENERATIVEQC_DIRECT_JK_PART_MATERIALIZED_MIXED"
+      "canonical_fp64:GENERATIVEQC_DIRECT_JK_PART_CANONICAL_FP64"
+      "canonical_rsh:GENERATIVEQC_DIRECT_JK_PART_CANONICAL_RSH"
+      "canonical_mixed:GENERATIVEQC_DIRECT_JK_PART_CANONICAL_MIXED"
+      "derivatives:GENERATIVEQC_DIRECT_JK_PART_DERIVATIVES"
+      "core:GENERATIVEQC_DIRECT_JK_PART_CORE")
+    list(REMOVE_ITEM GENERATIVEQC_DIRECT_NATIVE_SOURCES
+      src/scf/cuda/direct_jk_kernels.cu)
+    foreach(_part_spec IN LISTS _generativeqc_direct_jk_partitions)
+      string(REPLACE ":" ";" _part_pair "${_part_spec}")
+      list(GET _part_pair 0 _part_name)
+      list(GET _part_pair 1 _part_macro)
+      set(_part_source
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_jk_${_part_name}_kernels.cu")
+      file(GENERATE OUTPUT "${_part_source}" CONTENT
+        "#define ${_part_macro} 1\n#include \"scf/cuda/direct_jk_kernels.cu\"\n")
+      list(APPEND GENERATIVEQC_DIRECT_NATIVE_SOURCES "${_part_source}")
+    endforeach()
     add_library(generativeqc_direct_native STATIC ${GENERATIVEQC_DIRECT_NATIVE_SOURCES}
                 "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
                 "${GENERATIVEQC_WEIGHTED_ERI_HEADER}"

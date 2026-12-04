@@ -54,6 +54,14 @@ from generativeqc_compiler.mp2.f12_molecular_pair import (
     emit_molecular_pair_aot_cpu,
     emit_molecular_pair_aot_cuda,
 )
+from generativeqc_compiler.mp2.f12_opposite_spin import (
+    emit_opposite_spin_pair_aot_cpu,
+    emit_opposite_spin_pair_aot_cuda,
+)
+from generativeqc_compiler.mp2.f12_unrestricted import (
+    emit_same_spin_pair_aot_cpu,
+    emit_same_spin_pair_aot_cuda,
+)
 from generativeqc_compiler.mp2.ordinary_df_factors import (
     emit_ordinary_df_factors_aot_cpu,
     emit_ordinary_df_factors_aot_cuda,
@@ -65,6 +73,14 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_cabs_singles_cpu.hpp", emit_cabs_singles_aot_cpu),
     ("generated_f12_coulomb_fit_cpu.hpp", emit_coulomb_fit_response_aot_cpu),
     ("generated_f12_mp2_molecular_pair_cpu.hpp", emit_molecular_pair_aot_cpu),
+    (
+        "generated_f12_mp2_same_spin_cpu.hpp",
+        lambda: emit_same_spin_pair_aot_cpu(with_df=True),
+    ),
+    (
+        "generated_f12_mp2_opp_spin_cpu.hpp",
+        lambda: emit_opposite_spin_pair_aot_cpu(with_df=True),
+    ),
     ("generated_f12_ccsd_v_tile_cpu.hpp", emit_ccsd_f12_v_tile_aot_cpu),
     ("generated_f12_ucc_df_ladder_cpu.hpp", emit_uccsd_df_virtual_ladder_aot_cpu),
     ("generated_f12_tplus_cpu.hpp", emit_tplus_aot_cpu),
@@ -79,6 +95,14 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_cabs_singles_cuda.cuh", emit_cabs_singles_aot_cuda),
     ("generated_f12_coulomb_fit_cuda.cuh", emit_coulomb_fit_response_aot_cuda),
     ("generated_f12_mp2_molecular_pair_cuda.cuh", emit_molecular_pair_aot_cuda),
+    (
+        "generated_f12_mp2_same_spin_cuda.cuh",
+        lambda: emit_same_spin_pair_aot_cuda(with_df=True),
+    ),
+    (
+        "generated_f12_mp2_opp_spin_cuda.cuh",
+        lambda: emit_opposite_spin_pair_aot_cuda(with_df=True),
+    ),
     ("generated_f12_ccsd_v_tile_cuda.cuh", emit_ccsd_f12_v_tile_aot_cuda),
     ("generated_f12_ucc_df_ladder_cuda.cuh", emit_uccsd_df_virtual_ladder_aot_cuda),
     (

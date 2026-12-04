@@ -38,13 +38,13 @@ macro(generativeqc_register_host_generated_sources target)
     NAME generativeqc_direct_resident_psss_schedule_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_resident_schedule.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_resident_schedule.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/cuda_schedule.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/shell_spec.py"
-    ARGS --output "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
+    ARGS direct_resident_schedule --output "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
     COMMENT "Generating compiler-owned Direct-HF resident-PSSS schedule")
 
   generativeqc_register_named_ks_catalog(${target})
@@ -76,24 +76,24 @@ macro(generativeqc_register_host_generated_sources target)
   generativeqc_register_generated_sources(
     NAME generativeqc_gcp_scalar_codegen
     TARGET ${target}
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_gcp_scalar.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gcp_scalar.hpp"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/gcp_scalar.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/expr.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/scalar_c.py"
-    ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gcp_scalar.hpp"
+    ARGS gcp_scalar --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gcp_scalar.hpp"
     COMMENT "Generating shared gCP Slater-overlap energies and automatic derivatives")
   generativeqc_register_generated_sources(
     NAME generativeqc_dispersion_scalar_codegen
     TARGET ${target}
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_dispersion_scalar.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_dispersion_scalar.hpp"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/dispersion_scalar.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/expr.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/scalar_c.py"
-    ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_dispersion_scalar.hpp"
+    ARGS dispersion_scalar --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_dispersion_scalar.hpp"
     COMMENT "Generating shared dispersion scalar energies and automatic derivatives")
   if(TARGET generativeqc_gfn2_cuda)
     add_dependencies(generativeqc_gfn2_cuda generativeqc_dispersion_scalar_codegen)
@@ -122,7 +122,7 @@ macro(generativeqc_register_host_generated_sources target)
   generativeqc_register_generated_sources(
     NAME generativeqc_matrix_product_codegen
     TARGET ${target}
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_matrix_product_cuda.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_matrix_product_lowering.hpp"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/matrix_product.py"
@@ -136,7 +136,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/native_lowering.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_provider.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_contract.py"
-    ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_matrix_product_lowering.hpp"
+    ARGS matrix_product_cuda --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_matrix_product_lowering.hpp"
     COMMENT "Generating canonical matrix-product lowering portfolios")
   set(_generativeqc_history_dependencies
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ordered_history.py"
@@ -321,13 +321,13 @@ macro(generativeqc_register_host_generated_sources target)
       NAME generativeqc_cpu_force_reduction_codegen
       TARGET ${target}
       ADD_TO_TARGET
-      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cpu_force_reduction.py"
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
       OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
       DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cpu_reduction.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cpu.py"
-      ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
+      ARGS cpu_force_reduction --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
       COMPILE_OPTIONS
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math>"
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
@@ -397,12 +397,12 @@ macro(generativeqc_register_host_generated_sources target)
   generativeqc_register_generated_sources(
     NAME generativeqc_df_exchange_schedule_codegen
     TARGET ${target}
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_exchange_schedule.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DF_EXCHANGE_SCHEDULE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_exchange_schedule.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_occupied_gram_cuda.py"
-    ARGS --output "${GENERATIVEQC_DF_EXCHANGE_SCHEDULE_HEADER}"
+    ARGS df_exchange_schedule --output "${GENERATIVEQC_DF_EXCHANGE_SCHEDULE_HEADER}"
     COMMENT "Generating compiler-owned DF source-reuse schedule")
 
   generativeqc_register_generated_sources(
@@ -457,12 +457,12 @@ macro(generativeqc_register_host_generated_sources target)
   generativeqc_register_generated_sources(
     NAME generativeqc_d4_derivative_codegen
     TARGET ${target}
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_d4_derivative.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_D4_DERIVATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/d4_derivative.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/provenance.py"
-    ARGS --output "${GENERATIVEQC_D4_DERIVATIVE_HEADER}"
+    ARGS d4_derivative --output "${GENERATIVEQC_D4_DERIVATIVE_HEADER}"
     COMMENT "Generating compiler-owned D4 EEQ derivative lowering")
 
   set(GENERATIVEQC_D3_DATA_HEADER
@@ -632,10 +632,10 @@ macro(generativeqc_register_host_generated_sources target)
     generativeqc_register_generated_sources(
       NAME generativeqc_integral_ad_codegen
       TARGET ${target}
-      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_integral_ad.py"
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
       OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_integral_ad.cuh"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/rhf_integral_ad.py"
-      ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_integral_ad.cuh"
+      ARGS integral_ad --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_integral_ad.cuh"
       COMMENT "Generating explicit-integral HF CUDA contractions")
     set(GENERATIVEQC_SCF_DENSITY_CUDA_HEADER
         "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_scf_density_cuda.cuh")
@@ -654,7 +654,7 @@ macro(generativeqc_register_host_generated_sources target)
     generativeqc_register_generated_sources(
       NAME generativeqc_scf_density_cuda_codegen
       TARGET ${target}
-      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_scf_density_cuda.py"
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
       OUTPUTS "${GENERATIVEQC_SCF_DENSITY_CUDA_HEADER}"
       DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
@@ -662,7 +662,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf_cuda.py"
-      ARGS --output "${GENERATIVEQC_SCF_DENSITY_CUDA_HEADER}"
+      ARGS scf_density_cuda --output "${GENERATIVEQC_SCF_DENSITY_CUDA_HEADER}"
       COMMENT "Generating compiler-owned CUDA SCF density kernel")
   endif()
 
@@ -876,11 +876,11 @@ macro(generativeqc_register_host_generated_sources target)
     NAME generativeqc_df_mo_source_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_mo_source.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DF_MO_SOURCE_HEADER}"
     DEPENDS ${GENERATIVEQC_DF_MO_SOURCE_INPUTS}
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_mo_source.py"
-    ARGS --output "${GENERATIVEQC_DF_MO_SOURCE_HEADER}")
+    ARGS df_mo_source --output "${GENERATIVEQC_DF_MO_SOURCE_HEADER}")
 
   set(GENERATIVEQC_RCCSD_CPU_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_rccsd_cpu.hpp")
@@ -1039,6 +1039,8 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_cabs_singles_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_coulomb_fit_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_opp_spin_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cpu.hpp"
@@ -1096,9 +1098,9 @@ macro(generativeqc_register_cuda_generated_sources target)
   generativeqc_register_generated_sources(
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_matrix_function_cuda.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_MATRIX_FUNCTION_HEADER}"
-    ARGS --output "${GENERATIVEQC_MATRIX_FUNCTION_HEADER}")
+    ARGS matrix_function_cuda --output "${GENERATIVEQC_MATRIX_FUNCTION_HEADER}")
 
   set(GENERATIVEQC_DF_HF_RESPONSE_CUDA_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_hf_response.cuh")
@@ -1295,9 +1297,9 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_cosx_contraction_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cosx_contractions.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_COSX_CONTRACTION_HEADER}"
-    ARGS --output "${GENERATIVEQC_COSX_CONTRACTION_HEADER}"
+    ARGS cosx_contractions --output "${GENERATIVEQC_COSX_CONTRACTION_HEADER}"
     COMMENT "Generating semantic COSX matrix contraction sites")
 
   set(GENERATIVEQC_COSX_DERIVATIVE_CONTRACTION_HEADER
@@ -1376,12 +1378,12 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_high_order_pair_gradient_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_pair_gradient.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_pair_gradient_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/coulomb_recurrence_cuda.py"
-    ARGS --output "${GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER}"
+    ARGS direct_pair_gradient --output "${GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER}"
     COMMENT "Generating compiler-owned Direct-HF high-order pair-gradient helper")
 
   set(GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER
@@ -1390,7 +1392,7 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_source_contraction_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_source_contraction.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_source_contraction_cuda.py"
@@ -1399,7 +1401,7 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_density_gradient_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/md_j_engine_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_pair_materialized_cuda.py"
-    ARGS --output "${GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER}"
+    ARGS direct_source_contraction --output "${GENERATIVEQC_DIRECT_SOURCE_CONTRACTION_HEADER}"
     COMMENT "Generating compiler-owned Direct-HF source-contraction helper")
 
   set(GENERATIVEQC_MD_J_ENGINE_HEADER
@@ -1408,11 +1410,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_md_j_engine_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_md_j_engine.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_MD_J_ENGINE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/md_j_engine_cuda.py"
-    ARGS --output "${GENERATIVEQC_MD_J_ENGINE_HEADER}"
+    ARGS md_j_engine --output "${GENERATIVEQC_MD_J_ENGINE_HEADER}"
     COMMENT "Generating compact reference-aligned MD Coulomb engine")
 
   set(GENERATIVEQC_DF_MD_J_HEADER
@@ -1421,12 +1423,12 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_df_md_j_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_md_j.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DF_MD_J_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/df_md_j_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/md_j_engine_cuda.py"
-    ARGS --output "${GENERATIVEQC_DF_MD_J_HEADER}"
+    ARGS df_md_j --output "${GENERATIVEQC_DF_MD_J_HEADER}"
     COMMENT "Generating compiler-owned DF Hermite charge/J contractions")
 
   set(GENERATIVEQC_MD_J_RECIPROCAL_HEADER
@@ -1435,11 +1437,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_md_j_reciprocal_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_md_j_reciprocal.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_MD_J_RECIPROCAL_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/md_j_reciprocal_cuda.py"
-    ARGS --output "${GENERATIVEQC_MD_J_RECIPROCAL_HEADER}"
+    ARGS md_j_reciprocal --output "${GENERATIVEQC_MD_J_RECIPROCAL_HEADER}"
     COMMENT "Generating compiler-owned reciprocal MD Coulomb consumer")
 
   set(GENERATIVEQC_DERIVATIVE_SHELL_AOT_HEADER
@@ -1487,11 +1489,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_recurrence_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_recurrence.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS ${GENERATIVEQC_DIRECT_RECURRENCE_HEADERS}
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_recurrence_cuda.py"
-    ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    ARGS direct_recurrence --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMENT "Generating compiler-owned Direct-HF primitive recurrence support")
 
   set(GENERATIVEQC_DIRECT_PAIR_SUPPORT_HEADERS
@@ -1502,11 +1504,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_pair_support_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_pair_support.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS ${GENERATIVEQC_DIRECT_PAIR_SUPPORT_HEADERS}
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_pair_support_cuda.py"
-    ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    ARGS direct_pair_support --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMENT "Generating compiler-owned Direct-HF pair/Hermite support")
 
   set(GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER
@@ -1515,11 +1517,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_order2_shell_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_order2_shell.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_order2_shell_cuda.py"
-    ARGS --output "${GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER}"
+    ARGS direct_order2_shell --output "${GENERATIVEQC_DIRECT_ORDER2_SHELL_HEADER}"
     COMMENT "Generating compiler-owned Direct-HF order-two shell contraction")
 
   set(GENERATIVEQC_DIRECT_CARTESIAN_CONTRACTION_HEADERS
@@ -1530,11 +1532,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_cartesian_contraction_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_cartesian_contraction.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS ${GENERATIVEQC_DIRECT_CARTESIAN_CONTRACTION_HEADERS}
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_cartesian_contraction_cuda.py"
-    ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    ARGS direct_cartesian_contraction --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMENT "Generating compiler-owned Direct-HF Cartesian/contraction support")
 
   set(GENERATIVEQC_DIRECT_PAIR_CACHE_HEADER
@@ -1543,11 +1545,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     NAME generativeqc_direct_pair_cache_codegen
     TARGET ${target}
     ADD_TO_TARGET
-    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_direct_pair_cache.py"
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${GENERATIVEQC_DIRECT_PAIR_CACHE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_pair_cache_cuda.py"
-    ARGS --output "${GENERATIVEQC_DIRECT_PAIR_CACHE_HEADER}"
+    ARGS direct_pair_cache --output "${GENERATIVEQC_DIRECT_PAIR_CACHE_HEADER}"
     COMMENT "Generating compiler-owned Direct-HF primitive-pair cache geometry")
 
   set(GENERATIVEQC_B3LYP_CUDA_HEADER
@@ -1905,6 +1907,8 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_cabs_singles_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_coulomb_fit_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_opp_spin_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tplus_cuda.cuh"

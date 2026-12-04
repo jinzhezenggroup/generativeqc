@@ -1,4 +1,4 @@
-"""Internal HF/correlated-method boundary; no registered MP2/CC product yet."""
+"""Internal HF/correlated-method validation and reference helpers."""
 
 from .conventions import MOBlock, ovov_to_ijab
 from .reference import ReferenceSnapshot

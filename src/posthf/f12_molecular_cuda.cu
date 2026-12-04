@@ -113,6 +113,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   if (handle == nullptr) {
     throw std::invalid_argument("compute_molecular_df_mp2_f12_cuda requires a non-null handle");
   }
+  if (options.unrestricted || obs_system.multiplicity != 1) {
+    throw std::invalid_argument(
+        "compute_molecular_df_mp2_f12_cuda supports only restricted closed-shell references");
+  }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
   const std::size_t n_vir = state.n_vir;
@@ -156,6 +160,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
     sync_guard.disarm();
   }
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri_host, n_ri, n_occ,
+                                               state.orbital_energies_obs);
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
@@ -323,6 +329,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.contraction_work = total_work;
   result.mo_coefficients_obs = state.mo_coefficients_obs;
   result.obs_overlap = state.obs_overlap;
+  result.orbital_energies_obs = state.orbital_energies_obs;
+  result.homo_energy = state.homo_energy;
+  result.lumo_energy = state.lumo_energy;
+  result.stability_restarts = state.stability_restarts;
+  result.internal_stability = state.internal_stability;
+  result.external_stability = state.external_stability;
   if (options.compute_forces) {
     const auto cpu_forces =
         compute_molecular_df_mp2_f12_cpu(obs_system, cabs_system, df_aux_system, options);
