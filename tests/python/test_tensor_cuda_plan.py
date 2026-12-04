@@ -695,3 +695,36 @@ def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views
         schedule=TensorSchedule(views=True, fuse=True),
     )
     assert not next(s for s in cut_plan.steps if s.node is s_sq).virtual
+
+    # Repeated elementwise operand through a virtual reshape must NOT fuse sq,
+    # because evaluating sq through both operands of multiply(flat, flat) would
+    # duplicate arithmetic work.
+    dup_ew_out = multiply(s_2d, s_2d)
+    dup_ew_plan = plan_cuda(
+        Program({"out": dup_ew_out}),
+        TARGET,
+        schedule=TensorSchedule(views=True, fuse=True),
+    )
+    assert not next(s for s in dup_ew_plan.steps if s.node is s_sq).virtual
+
+    # Oversized broadcast views feeding a direct-eligible GEMM must stay virtual
+    # when materializing them would exceed max_bytes, allowing bounded packed
+    # panels to admit the plan instead of failing the fixed-budget check.
+    from generativeqc_compiler.tensor import broadcast
+
+    bi = Index("bi", IndexSpace("bi", "batch", 2))
+    bk = Index("bk", IndexSpace("bk", "batch", 10_000_000))
+    bj = Index("bj", IndexSpace("bj", "batch", 2))
+    sa = input_tensor("sa", TensorSpec((), role="input"))
+    sb = input_tensor("sb", TensorSpec((), role="input"))
+    ba = broadcast(sa, (bi, bk), ())
+    bb = broadcast(sb, (bk, bj), ())
+    big_plan = plan_cuda(
+        Program({"out": einsum("ik,kj->ij", ba, bb)}),
+        TARGET,
+        schedule=TensorSchedule(views=True, direct_gemm=True),
+    )
+    assert next(s for s in big_plan.steps if s.node is ba).virtual
+    assert next(s for s in big_plan.steps if s.node is bb).virtual
+    assert big_plan.steps[-1].gemm == "packed"
+    assert big_plan.peak_bytes <= big_plan.max_bytes

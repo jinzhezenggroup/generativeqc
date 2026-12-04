@@ -892,8 +892,11 @@ def plan_cuda(
     )
     # Materializing a view operand of a direct-eligible GEMM (e.g. a slice or
     # batched broadcast feeding cuBLAS) avoids demoting the entire contraction
-    # to the tiled host-loop packed path when views=True is enabled.
-    direct_gemm_view_operands: set[int] = set()
+    # to the tiled host-loop packed path when views=True is enabled. Group by
+    # contraction so oversized view operands (e.g. large broadcasts) can fall
+    # back to virtual views + bounded packed panels if materializing them would
+    # exceed max_bytes.
+    direct_gemm_view_groups: list[tuple[int, frozenset[int]]] = []
     if schedule.views and schedule.direct_gemm:
         for i, (node, operands) in enumerate(nodes):
             if i in mixed_accumulation_steps or i in streaming_virtuals:
@@ -906,277 +909,313 @@ def plan_cuda(
                 for idx in (*operands, i)
             )
             if direct_gemm_kind(g, c_layouts) is not None:
-                for child in operands:
-                    if nodes[child][0].op in VIEWS and child not in streaming_virtuals:
-                        direct_gemm_view_operands.add(child)
-
-    def _single_complete_consumer(step_index: int) -> bool:
-        """Check whether an elementwise producer is visited exactly once.
-
-        Walks through single-user bijective views (reshape/transpose) that will
-        be virtualized so arithmetic never fuses past a slice (which can drop
-        overflow/zero-divisor checks) or a broadcast (which duplicates work).
-        """
-        cur = step_index
-        remaining_hops = 8
-        while remaining_hops > 0:
-            if len(users[cur]) != 1:
-                return False
-            consumer = next(iter(users[cur]))
-            consumer_node, consumer_operands = nodes[consumer]
-            if consumer_node.op in ELEMENTWISE:
-                return True
-            if consumer_node.op == "concat":
-                return consumer_operands.count(cur) == 1
-            if consumer_node.op in BIJECTIVE_VIEWS:
-                # If the bijective view stays materialized, fusing into its
-                # kernel evaluates every producer element exactly once.
-                will_be_virtual = (
-                    schedule.views
-                    and consumer not in pinned
-                    and consumer not in direct_gemm_view_operands
+                group = frozenset(
+                    child
+                    for child in operands
+                    if nodes[child][0].op in VIEWS and child not in streaming_virtuals
                 )
-                if not will_be_virtual:
-                    return True
-                cur = consumer
-                remaining_hops -= 1
-                continue
-            return False
-        return False
-
-    virtual, depths = [], []
-    for i, (node, operands) in enumerate(nodes):
-        # Only complete, single-read consumers can fuse arithmetic:
-        # slicing away an overflow/zero divisor would change error semantics,
-        # and broadcasting would duplicate arithmetic work. Bijective views
-        # (reshape/transpose) and single-occurrence concat spans visit every
-        # element of the producer exactly once.
-        fuse = schedule.fuse and node.op in ELEMENTWISE and _single_complete_consumer(i)
-        depth = 1 + max((depths[c] for c in operands), default=0)
-        is_virtual = i not in pinned and (
-            i in streaming_virtuals
-            or (
-                depth <= 8
-                and (
-                    (
-                        schedule.views
-                        and node.op in VIEWS
-                        and i not in direct_gemm_view_operands
+                if group:
+                    group_bytes = sum(
+                        aligned(
+                            nodes[child][0].spec.size * nodes[child][0].spec.itemsize
+                        )
+                        for child in group
                     )
-                    or fuse
-                )
-            )
-        )
-        virtual.append(is_virtual)
-        depths.append(depth if is_virtual else 0)
-    # A packed GEMM whose operand is streamed must repack that producer for
-    # every panel. Keep the bounded streaming producer in the generated
-    # reduction instead of multiplying its work by the panel count.
-    streamed_gemm_steps = frozenset(
-        i
-        for i, (node, operands) in enumerate(nodes)
-        if schedule.streamed_gemm_reduction
-        and node.op == "einsum"
-        and any(virtual[child] for child in operands)
-    )
-    disabled_gemm_steps = mixed_accumulation_steps | streamed_gemm_steps
-    reads = []
-    last = [len(nodes) if i in pinned else i for i in range(len(nodes))]
-    for i, (_, operands) in enumerate(nodes):
-        leaves = set()
-        for child in operands:
-            leaves.update(reads[child] if virtual[child] else (child,))
-        reads.append(leaves)
-        if not virtual[i]:
-            for child in leaves:
-                last[child] = max(last[child], i)
-    offsets, active, free, capacity = {}, {}, [], 0
-    tables = []
-    for i, (node, _) in enumerate(nodes):
-        count = _index_table_length(node)
-        if count is not None:
-            tables.append((i, capacity))
-            capacity = checked_size(
-                capacity + aligned(count * 8),
-                "index table bytes",
-            )
-    steps, flops, traffic = [], 0, 0
-    for i, (node, operands) in enumerate(nodes):
-        for child in tuple(active):
-            if last[child] < i:
-                free.append(active.pop(child))
-        free.sort()
-        merged = []
-        for offset, size in free:
-            if merged and merged[-1][0] + merged[-1][1] == offset:
-                begin, before = merged.pop()
-                merged.append((begin, before + size))
-            else:
-                merged.append((offset, size))
-        free = merged
-        donated_from = None
-        if virtual[i]:
-            offsets[i] = -1
-        else:
-            size = aligned(node.spec.size * node.spec.itemsize)
-            if (
-                schedule.inplace_donation
-                and size
+                    direct_gemm_view_groups.append((group_bytes, group))
+        direct_gemm_view_groups.sort(key=lambda item: item[0], reverse=True)
+
+    def _build_plan(direct_gemm_view_operands: frozenset[int]) -> TensorPlan:
+        def _single_complete_consumer(step_index: int) -> bool:
+            """Check whether an elementwise producer is visited exactly once.
+
+            Walks through single-user bijective views (reshape/transpose) that will
+            be virtualized so arithmetic never fuses past a slice (which can drop
+            overflow/zero-divisor checks) or a broadcast (which duplicates work).
+            """
+            cur = step_index
+            remaining_hops = 8
+            while remaining_hops > 0:
+                if len(users[cur]) != 1:
+                    return False
+                consumer = next(iter(users[cur]))
+                consumer_node, consumer_operands = nodes[consumer]
+                if consumer_node.op in ELEMENTWISE:
+                    return consumer_operands.count(cur) == 1
+                if consumer_node.op == "concat":
+                    return consumer_operands.count(cur) == 1
+                if consumer_node.op in BIJECTIVE_VIEWS:
+                    # If the bijective view stays materialized, fusing into its
+                    # kernel evaluates every producer element exactly once.
+                    will_be_virtual = (
+                        schedule.views
+                        and consumer not in pinned
+                        and consumer not in direct_gemm_view_operands
+                    )
+                    if not will_be_virtual:
+                        return True
+                    cur = consumer
+                    remaining_hops -= 1
+                    continue
+                return False
+            return False
+
+        virtual, depths = [], []
+        for i, (node, operands) in enumerate(nodes):
+            # Only complete, single-read consumers can fuse arithmetic:
+            # slicing away an overflow/zero divisor would change error semantics,
+            # and broadcasting would duplicate arithmetic work. Bijective views
+            # (reshape/transpose) and single-occurrence concat spans visit every
+            # element of the producer exactly once.
+            fuse = (
+                schedule.fuse
                 and node.op in ELEMENTWISE
-                and all(not virtual[child] for child in operands)
-            ):
-                for child in operands:
-                    child_node = nodes[child][0]
-                    if (
-                        child in active
-                        and child not in pinned
-                        and last[child] == i
-                        and child_node.spec.shape == node.spec.shape
-                        and child_node.spec.dtype == node.spec.dtype
-                        and active[child][1] == size
-                    ):
-                        donated_from = child
-                        break
-            if donated_from is not None:
-                start, donated_size = active.pop(donated_from)
-                if donated_size != size:  # pragma: no cover - guarded above
-                    raise AssertionError("in-place donation capacity mismatch")
-            else:
-                fitting = [
-                    (length, start, j)
-                    for j, (start, length) in enumerate(free)
-                    if length >= size
-                ]
-                if fitting and size:
-                    length, start, j = min(fitting)
-                    free.pop(j)
-                    if length > size:
-                        free.append((start + size, length - size))
-                else:
-                    start = capacity
-                    capacity = checked_size(capacity + size, "tensor arena bytes")
-            offsets[i] = start
-            if size:
-                active[i] = (start, size)
-            if node.op == "concat":
-                # The join copies one logical input per output; a repeated
-                # operand must count once per occurrence, not per arena slot.
-                traffic += 2 * node.spec.size * node.spec.itemsize
-            else:
-                traffic += node.spec.size * node.spec.itemsize + sum(
-                    nodes[c][0].spec.size * nodes[c][0].spec.itemsize for c in reads[i]
+                and _single_complete_consumer(i)
+            )
+            depth = 1 + max((depths[c] for c in operands), default=0)
+            is_virtual = i not in pinned and (
+                i in streaming_virtuals
+                or (
+                    depth <= 8
+                    and (
+                        (
+                            schedule.views
+                            and node.op in VIEWS
+                            and i not in direct_gemm_view_operands
+                        )
+                        or fuse
+                    )
                 )
-        g = gemm_contract(node)
-        # Library admission depends on GEMM eligibility, not physical order.
-        # The bounded layout pass assigns the final packed/direct kind below.
-        kind = (
-            "packed"
-            if g is not None and not virtual[i] and i not in disabled_gemm_steps
-            else "none"
-        )
-        flops += _logical_node_flops(node)
-        steps.append(
-            Step(
-                node,
-                operands,
-                virtual[i],
-                offsets[i],
-                last[i],
-                kind,
-                None
-                if virtual[i]
-                else DenseLayout(node.spec.shape, alignment=ALIGNMENT),
-                donated_from,
             )
+            virtual.append(is_virtual)
+            depths.append(depth if is_virtual else 0)
+        # A packed GEMM whose operand is streamed must repack that producer for
+        # every panel. Keep the bounded streaming producer in the generated
+        # reduction instead of multiplying its work by the panel count.
+        streamed_gemm_steps = frozenset(
+            i
+            for i, (node, operands) in enumerate(nodes)
+            if schedule.streamed_gemm_reduction
+            and node.op == "einsum"
+            and any(virtual[child] for child in operands)
         )
-    static_host_bytes = checked_size(
-        sum(
-            step.node.spec.size * step.node.spec.itemsize
-            for step in steps
-            if step.node.op == "constant"
-        )
-        + sum((_index_table_length(step.node) or 0) * 8 for step in steps),
-        "static host tensor bytes",
-    )
-    input_host_bytes = sum(
-        nodes[i][0].spec.size * nodes[i][0].spec.itemsize for i in inputs
-    )
-    output_host_bytes = sum(
-        nodes[i][0].spec.size * nodes[i][0].spec.itemsize for _, i in outputs
-    )
-    host = checked_size(
-        input_host_bytes
-        + (VALIDATION_BYTES if inputs else 0)
-        + max(output_host_bytes, static_host_bytes),
-        "host tensor bytes",
-    )
-    needs_blas = any(
-        s.gemm != "none" and s.node.spec.size and _require_gemm(s.node).k for s in steps
-    )
-    if needs_blas and provider_bytes < MIN_PROVIDER_BYTES:
-        raise ValueError("cuBLAS plans require at least a 96 MiB provider allowance")
-    library_bytes = library_bytes if needs_blas else 0
-    provider_bytes = provider_bytes if needs_blas else 0
-    fixed = checked_size(
-        capacity
-        + host
-        + library_bytes
-        + provider_bytes
-        + aligned(reservations.total)
-        + ALIGNMENT,
-        "fixed tensor bytes",
-    )
-    tile = [schedule.tile_m, schedule.tile_n, schedule.tile_k]
-    while True:
-        selected = replace(
-            schedule, **dict(zip(("tile_m", "tile_n", "tile_k"), tile, strict=True))
-        )
-        layouts, kinds, layout_decision = select_layouts(
-            nodes,
-            virtual,
-            pinned,
-            selected,
-            alignment=ALIGNMENT,
-            disabled_gemm=disabled_gemm_steps,
-        )
-        steps = [
-            replace(s, layout=layouts[i], gemm=kinds[i]) for i, s in enumerate(steps)
-        ]
-        panel = aligned(
-            max(
-                (
-                    _require_gemm(s.node).panel_bytes(*tile)
-                    for s in steps
-                    if s.gemm == "packed"
-                ),
-                default=0,
+        disabled_gemm_steps = mixed_accumulation_steps | streamed_gemm_steps
+        reads = []
+        last = [len(nodes) if i in pinned else i for i in range(len(nodes))]
+        for i, (_, operands) in enumerate(nodes):
+            leaves = set()
+            for child in operands:
+                leaves.update(reads[child] if virtual[child] else (child,))
+            reads.append(leaves)
+            if not virtual[i]:
+                for child in leaves:
+                    last[child] = max(last[child], i)
+        offsets, active, free, capacity = {}, {}, [], 0
+        tables = []
+        for i, (node, _) in enumerate(nodes):
+            count = _index_table_length(node)
+            if count is not None:
+                tables.append((i, capacity))
+                capacity = checked_size(
+                    capacity + aligned(count * 8),
+                    "index table bytes",
+                )
+        steps, flops, traffic = [], 0, 0
+        for i, (node, operands) in enumerate(nodes):
+            for child in tuple(active):
+                if last[child] < i:
+                    free.append(active.pop(child))
+            free.sort()
+            merged = []
+            for offset, size in free:
+                if merged and merged[-1][0] + merged[-1][1] == offset:
+                    begin, before = merged.pop()
+                    merged.append((begin, before + size))
+                else:
+                    merged.append((offset, size))
+            free = merged
+            donated_from = None
+            if virtual[i]:
+                offsets[i] = -1
+            else:
+                size = aligned(node.spec.size * node.spec.itemsize)
+                if (
+                    schedule.inplace_donation
+                    and size
+                    and node.op in ELEMENTWISE
+                    and all(not virtual[child] for child in operands)
+                ):
+                    for child in operands:
+                        child_node = nodes[child][0]
+                        if (
+                            child in active
+                            and child not in pinned
+                            and last[child] == i
+                            and child_node.spec.shape == node.spec.shape
+                            and child_node.spec.dtype == node.spec.dtype
+                            and active[child][1] == size
+                        ):
+                            donated_from = child
+                            break
+                if donated_from is not None:
+                    start, donated_size = active.pop(donated_from)
+                    if donated_size != size:  # pragma: no cover - guarded above
+                        raise AssertionError("in-place donation capacity mismatch")
+                else:
+                    fitting = [
+                        (length, start, j)
+                        for j, (start, length) in enumerate(free)
+                        if length >= size
+                    ]
+                    if fitting and size:
+                        length, start, j = min(fitting)
+                        free.pop(j)
+                        if length > size:
+                            free.append((start + size, length - size))
+                    else:
+                        start = capacity
+                        capacity = checked_size(capacity + size, "tensor arena bytes")
+                offsets[i] = start
+                if size:
+                    active[i] = (start, size)
+                if node.op == "concat":
+                    # The join copies one logical input per output; a repeated
+                    # operand must count once per occurrence, not per arena slot.
+                    traffic += 2 * node.spec.size * node.spec.itemsize
+                else:
+                    traffic += node.spec.size * node.spec.itemsize + sum(
+                        nodes[c][0].spec.size * nodes[c][0].spec.itemsize
+                        for c in reads[i]
+                    )
+            g = gemm_contract(node)
+            # Library admission depends on GEMM eligibility, not physical order.
+            # The bounded layout pass assigns the final packed/direct kind below.
+            kind = (
+                "packed"
+                if g is not None and not virtual[i] and i not in disabled_gemm_steps
+                else "none"
             )
+            flops += _logical_node_flops(node)
+            steps.append(
+                Step(
+                    node,
+                    operands,
+                    virtual[i],
+                    offsets[i],
+                    last[i],
+                    kind,
+                    None
+                    if virtual[i]
+                    else DenseLayout(node.spec.shape, alignment=ALIGNMENT),
+                    donated_from,
+                )
+            )
+        static_host_bytes = checked_size(
+            sum(
+                step.node.spec.size * step.node.spec.itemsize
+                for step in steps
+                if step.node.op == "constant"
+            )
+            + sum((_index_table_length(step.node) or 0) * 8 for step in steps),
+            "static host tensor bytes",
         )
-        checked_size(fixed + panel, "tensor peak bytes")
-        if fixed + panel <= max_bytes:
-            break
-        if max(tile) == 1 or fixed > max_bytes:
+        input_host_bytes = sum(
+            nodes[i][0].spec.size * nodes[i][0].spec.itemsize for i in inputs
+        )
+        output_host_bytes = sum(
+            nodes[i][0].spec.size * nodes[i][0].spec.itemsize for _, i in outputs
+        )
+        host = checked_size(
+            input_host_bytes
+            + (VALIDATION_BYTES if inputs else 0)
+            + max(output_host_bytes, static_host_bytes),
+            "host tensor bytes",
+        )
+        needs_blas = any(
+            s.gemm != "none" and s.node.spec.size and _require_gemm(s.node).k
+            for s in steps
+        )
+        if needs_blas and provider_bytes < MIN_PROVIDER_BYTES:
             raise ValueError(
-                f"infeasible tensor byte budget: at least {fixed + aligned(max((_require_gemm(s.node).panel_bytes(1, 1, 1) for s in steps if s.gemm == 'packed'), default=0))} bytes required, budget {max_bytes}"
+                "cuBLAS plans require at least a 96 MiB provider allowance"
             )
-        axis = max(range(3), key=lambda k: tile[k])
-        tile[axis] = max(1, tile[axis] // 2)
-    return TensorPlan(
-        program,
-        target,
-        selected,
-        tuple(steps),
-        inputs,
-        outputs,
-        tuple(tables),
-        reservations,
-        max_bytes,
-        capacity,
-        panel,
-        library_bytes,
-        provider_bytes,
-        host,
-        flops,
-        traffic,
-        layout_decision,
-    )
+        active_library_bytes = library_bytes if needs_blas else 0
+        active_provider_bytes = provider_bytes if needs_blas else 0
+        fixed = checked_size(
+            capacity
+            + host
+            + active_library_bytes
+            + active_provider_bytes
+            + aligned(reservations.total)
+            + ALIGNMENT,
+            "fixed tensor bytes",
+        )
+        tile = [schedule.tile_m, schedule.tile_n, schedule.tile_k]
+        while True:
+            selected = replace(
+                schedule, **dict(zip(("tile_m", "tile_n", "tile_k"), tile, strict=True))
+            )
+            layouts, kinds, layout_decision = select_layouts(
+                nodes,
+                virtual,
+                pinned,
+                selected,
+                alignment=ALIGNMENT,
+                disabled_gemm=disabled_gemm_steps,
+            )
+            steps = [
+                replace(s, layout=layouts[i], gemm=kinds[i])
+                for i, s in enumerate(steps)
+            ]
+            panel = aligned(
+                max(
+                    (
+                        _require_gemm(s.node).panel_bytes(*tile)
+                        for s in steps
+                        if s.gemm == "packed"
+                    ),
+                    default=0,
+                )
+            )
+            checked_size(fixed + panel, "tensor peak bytes")
+            if fixed + panel <= max_bytes:
+                break
+            if max(tile) == 1 or fixed > max_bytes:
+                raise ValueError(
+                    f"infeasible tensor byte budget: at least {fixed + aligned(max((_require_gemm(s.node).panel_bytes(1, 1, 1) for s in steps if s.gemm == 'packed'), default=0))} bytes required, budget {max_bytes}"
+                )
+            axis = max(range(3), key=lambda k: tile[k])
+            tile[axis] = max(1, tile[axis] // 2)
+        return TensorPlan(
+            program,
+            target,
+            selected,
+            tuple(steps),
+            inputs,
+            outputs,
+            tuple(tables),
+            reservations,
+            max_bytes,
+            capacity,
+            panel,
+            active_library_bytes,
+            active_provider_bytes,
+            host,
+            flops,
+            traffic,
+            layout_decision,
+        )
+
+    remaining_groups = list(direct_gemm_view_groups)
+    while True:
+        active_direct_views = frozenset().union(*(g for _, g in remaining_groups))
+        try:
+            return _build_plan(active_direct_views)
+        except ValueError as exc:
+            if not remaining_groups or (
+                "infeasible tensor byte budget" not in str(exc)
+                and "tensor arena bytes" not in str(exc)
+                and "fixed tensor bytes" not in str(exc)
+                and "tensor peak bytes" not in str(exc)
+            ):
+                raise
+            remaining_groups.pop(0)
