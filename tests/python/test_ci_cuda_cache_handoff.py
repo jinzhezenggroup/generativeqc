@@ -1,25 +1,19 @@
-"""Trusted same-run cache deltas accelerate, but never replace, qualification."""
+"""Disjoint fast/release CUDA caches run in parallel without cross-job handoff."""
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text()
-UPLOAD = "Hand fast CUDA cache misses to the master CLI"
-DOWNLOAD = "Restore this run's master fast CUDA cache delta"
-BOUND = "Bound the master fast CUDA cache handoff"
-SEED = "Seed fast CUDA CI objects in the shared cache"
 
 
 def _job(workflow: str, name: str) -> str:
@@ -34,238 +28,70 @@ def _step(job: str, name: str) -> str:
     return job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
 
 
-def _evaluate(node: ast.AST) -> str | bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bool)):
-        return node.value
-    if isinstance(node, ast.Compare) and len(node.ops) == 1:
-        equal = _evaluate(node.left) == _evaluate(node.comparators[0])
-        if isinstance(node.ops[0], ast.Eq):
-            return equal
-        if isinstance(node.ops[0], ast.NotEq):
-            return not equal
-    if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
-        result = _evaluate(node.values[0])
-        for value in node.values[1:]:
-            if (isinstance(node.op, ast.And) and result) or (
-                isinstance(node.op, ast.Or) and not result
-            ):
-                result = _evaluate(value)
-        return result
-    raise AssertionError(f"Unsupported condition: {ast.dump(node)}")
-
-
-def _expression(expression: str, context: dict[str, str]) -> str | bool:
-    expression = expression.removeprefix("${{").removesuffix("}}").strip()
-    for key, value in context.items():
-        expression = expression.replace(key, repr(value))
-    expression = expression.replace("&&", " and ").replace("||", " or ")
-    return _evaluate(ast.parse(expression, mode="eval").body)
-
-
 def _field(section: str, key: str) -> str:
     match = re.search(rf"^\s*{re.escape(key)}: (.+)$", section, re.MULTILINE)
     assert match, f"Missing {key}"
     return match[1]
 
 
-def _assert_transport(workflow: str) -> None:
-    producer = _job(workflow, "cuda-compile")
-    consumer = _job(workflow, "native-cli-artifact")
-    compile_step = _step(producer, "Compile production CUDA and runtime CTest")
-    prerequisite = _step(producer, "Compile production CUDA prerequisite archive")
-    upload = _step(producer, UPLOAD)
-    bound = _step(producer, BOUND)
-    download = _step(consumer, DOWNLOAD)
-    seed = _step(consumer, SEED)
-    assert 'CCACHE_NORESHARE: "true"' in compile_step
-    assert "continue-on-error" not in compile_step
-    assert "--target generativeqc_cuda_runtime_tests --parallel 3" in compile_step
-    assert 'CCACHE_NORESHARE: "true"' in prerequisite
-    assert "continue-on-error" not in prerequisite
-    for step, minutes in ((bound, 1), (upload, 2), (download, 2)):
-        assert _field(step, "continue-on-error") == "true"
-        assert _field(step, "timeout-minutes") == str(minutes)
-        assert "always()" not in _field(step, "if")
-    assert '--trim-dir "$delta" --trim-max-size 2GiB' in bound
-    assert 'delta="$RUNNER_TEMP/cuda-ccache-handoff"' in bound
-    assert "retention-days: 1" in upload and "compression-level: 0" in upload
-    assert (
-        "cuda-ccache-handoff-${{ github.run_id }}-${{ github.run_attempt }}" in upload
-    )
-    assert "path: ${{ runner.temp }}/cuda-ccache-handoff" in upload
-    assert "~/.cache/ccache" not in upload and "overwrite:" not in upload
-    assert "needs: cuda-compile" in consumer
-    assert "needs.cuda-compile.result == 'success'" in consumer
-    assert (
-        "fast_cache_artifact_id: ${{ steps.master_fast_ccache_upload.outputs.artifact-id }}"
-        in producer
-    )
-    assert "needs.cuda-compile.outputs.fast_cache_artifact_id" in consumer
-    assert "needs.cuda-compile.outputs.fast_cache_run_attempt" in consumer
-    assert (
-        "fast_cache_run_attempt: ${{ steps.master_fast_ccache_upload.outcome == 'success' && github.run_attempt || '' }}"
-        in producer
-    )
-    # No token/run/repository override: download-artifact defaults to this run.
-    fields = re.findall(r"^          ([\w-]+):", download, re.MULTILINE)
-    assert fields == ["artifact-ids", "path"]
-    assert "artifact-ids: ${{ env.FAST_CUDA_CACHE_ARTIFACT_ID }}" in download
-    assert (
-        producer.index("Check Fock and proposal preflight without a GPU")
-        < (producer.index(BOUND))
-        < producer.index(UPLOAD)
-    )
-    assert (
-        consumer.index("Restore shared Linux CUDA ccache")
-        < consumer.index(DOWNLOAD)
-        < consumer.index(SEED)
-        < consumer.index("Build monolithic C++ CUDA CLI (release or fast PR)")
-    )
-    for forbidden in ("CCACHE_SLOPPINESS", "CCACHE_REMOTE_ONLY", "CCACHE_RESHARE:"):
-        assert forbidden not in prerequisite + compile_step + seed
+def _assert_disjoint_parallel_caches(workflow: str) -> None:
+    fast = _job(workflow, "cuda-compile")
+    cli = _job(workflow, "native-cli-artifact")
+    release = _job(workflow, "native-cli-release")
+    prerequisite = _step(fast, "Compile production CUDA prerequisite archive")
+    compile_step = _step(fast, "Compile production CUDA and runtime CTest")
+    cli_build = _step(cli, "Build monolithic C++ CUDA CLI (release or fast PR)")
 
-    events = (
-        ("push", "refs/heads/master"),
-        ("push", "refs/heads/feature"),
-        ("push", "refs/tags/v1.0.0"),
-        ("pull_request", "refs/heads/master"),
-        ("merge_group", "refs/heads/master"),
-        ("workflow_dispatch", "refs/heads/master"),
-        ("schedule", "refs/heads/master"),
-    )
-    for event, ref in events:
-        trusted = event == "push" and ref == "refs/heads/master"
-        context = {
-            "github.event_name": event,
-            "github.ref": ref,
-            "github.run_attempt": "2",
-            "steps.prose_scope.outcome": "success",
-            "steps.prose_scope.outputs.scope": "full",
-            # This master-handoff matrix has no prepared PR-only store.
-            "steps.pr_fast_ccache.outputs.key": "",
-            "format('file://{0}/cuda-ccache-handoff', runner.temp)": "file:///tmp/delta",
-        }
-        assert (
-            bool(_expression(_field(compile_step, "CCACHE_REMOTE_STORAGE"), context))
-            == trusted
-        )
-        assert (
-            bool(_expression(_field(prerequisite, "CCACHE_REMOTE_STORAGE"), context))
-            == trusted
-        )
-        assert _expression(_field(bound, "if"), context) == trusted
-        for available in ("", "true", "false"):
-            context["steps.master_fast_ccache.outputs.available"] = available
-            assert _expression(_field(upload, "if"), context) == (
-                trusted and available == "true"
-            )
-        for tier in ("skip", "fast", "release"):
-            for artifact_id in ("", "12345"):
-                for attempt in ("", "1", "2"):
-                    context.update(
-                        {
-                            "steps.cli_scope.outputs.tier": tier,
-                            "env.FAST_CUDA_CACHE_ARTIFACT_ID": artifact_id,
-                            "env.FAST_CUDA_CACHE_RUN_ATTEMPT": attempt,
-                        }
-                    )
-                    assert _expression(_field(download, "if"), context) == (
-                        trusted
-                        and tier != "skip"
-                        and bool(artifact_id)
-                        and attempt == "2"
-                    )
-    for outcome in ("success", "failure", "cancelled", "skipped", ""):
-        remote = _expression(
-            _field(seed, "CCACHE_REMOTE_STORAGE"),
-            {
-                "steps.master_fast_ccache_download.outcome": outcome,
-                "format('file://{0}/cuda-ccache-handoff read-only', runner.temp)": "file:///tmp/delta read-only",
-            },
-        )
-        assert remote == ("file:///tmp/delta read-only" if outcome == "success" else "")
-    # Transport has no authority over the mandatory build conditions.
-    assert "master_fast_ccache_download" not in _field(seed, "if")
-    assert "continue-on-error" not in seed
-    build = _step(consumer, "Build monolithic C++ CUDA CLI (release or fast PR)")
-    assert _field(build, "if") == "steps.cli_scope.outputs.tier != 'skip'"
-    assert "continue-on-error" not in build
+    # Disjoint caches eliminate cross-job artifact handoff and fast seeding in CLI.
+    assert "cuda-ccache-handoff" not in fast
+    assert "cuda-ccache-handoff" not in cli
+    assert "Seed fast CUDA CI objects in the shared cache" not in cli
+    assert "needs: merge_queue_liveness" in fast
+    assert "needs: merge_queue_liveness" in cli
+    assert "needs: [cuda-compile, native-cli-artifact]" in release
+    assert "needs.cuda-compile.result == 'success'" in release
+    assert "needs.native-cli-artifact.result == 'success'" in release
+
+    # Fast and release producers use disjoint 3G zstd-level-6 caches and install nvprune.
+    for job in (fast, cli):
+        assert "CCACHE_MAXSIZE: 3G" in job
+        assert 'CCACHE_COMPRESSIONLEVEL: "6"' in job
+        assert "cuda-nvprune-12-9" in job
+        assert "/usr/local/cuda-12.9/bin/nvprune --version" in job
+
+    assert "ccache-linux-cuda-fast-v1-12.9-sm120-" in fast
+    assert "cuda-ccache-fast-master-12.9-sm120-v1" in fast
+    assert "steps.cli_scope.outputs.tier == 'fast' && 'fast' || 'release'" in cli
+    assert "cuda-ccache-master-12.9-sm120-v3" in cli
+
+    for step in (prerequisite, compile_step, cli_build):
+        assert 'CCACHE_NORESHARE: "true"' in step
+        assert "continue-on-error" not in step
+        for forbidden in ("CCACHE_SLOPPINESS", "CCACHE_REMOTE_ONLY", "CCACHE_RESHARE:"):
+            assert forbidden not in step
 
 
-def test_master_delta_transport_keeps_exact_run_trust_and_required_builds() -> None:
-    _assert_transport(WORKFLOW)
+def test_disjoint_parallel_cuda_caches_preserve_isolation_and_release_gates() -> None:
+    _assert_disjoint_parallel_caches(WORKFLOW)
 
 
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        ("github.event_name == 'push' && ", ""),
-        ("github.ref == 'refs/heads/master' && ", ""),
-        (" && env.FAST_CUDA_CACHE_ARTIFACT_ID != ''", ""),
-        (" && env.FAST_CUDA_CACHE_RUN_ATTEMPT == github.run_attempt", ""),
-        (" read-only", ""),
+        ("CCACHE_MAXSIZE: 3G", "CCACHE_MAXSIZE: 5G"),
+        ('CCACHE_COMPRESSIONLEVEL: "6"', 'CCACHE_COMPRESSIONLEVEL: "1"'),
+        ("cuda-nvprune-12-9", "cuda-nvcc-12-9"),
+        ("needs: [cuda-compile, native-cli-artifact]", "needs: native-cli-artifact"),
         ('CCACHE_NORESHARE: "true"', 'CCACHE_RESHARE: "true"'),
-        ("--trim-max-size 2GiB", "--trim-max-size 0"),
-        ("artifact-ids: ${{ env.FAST_CUDA_CACHE_ARTIFACT_ID }}", "name: latest-cache"),
     ],
-    ids=[
-        "event",
-        "master-ref",
-        "artifact-id",
-        "attempt",
-        "read-only",
-        "no-reshare",
-        "size-bound",
-        "no-name-lookup",
-    ],
+    ids=["cache-cap", "compression", "nvprune", "release-gate", "no-reshare"],
 )
-def test_transport_controls_reject_weakened_variants(before: str, after: str) -> None:
-    assert before in WORKFLOW
-    with pytest.raises((AssertionError, SyntaxError)):
-        _assert_transport(WORKFLOW.replace(before, after))
-
-
-@pytest.mark.parametrize("exists", [False, True])
-def test_missing_or_present_delta_is_bounded_without_touching_local_cache(
-    tmp_path: Path, exists: bool
+def test_disjoint_cuda_cache_controls_reject_regressions(
+    before: str, after: str
 ) -> None:
-    delta = tmp_path / "cuda-ccache-handoff"
-    if exists:
-        delta.mkdir()
-        (delta / "fixture").write_text("cached compiler result")
-    binaries = tmp_path / "bin"
-    binaries.mkdir()
-    calls = tmp_path / "calls"
-    fake = binaries / "ccache"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CALLS"\n')
-    fake.chmod(0o755)
-    output = tmp_path / "output"
-    output.touch()
-    script = textwrap.dedent(
-        _step(_job(WORKFLOW, "cuda-compile"), BOUND).split("        run: |\n", 1)[1]
-    )
-    subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", script],
-        env={
-            **os.environ,
-            "RUNNER_TEMP": str(tmp_path),
-            "GITHUB_OUTPUT": str(output),
-            "CALLS": str(calls),
-            "PATH": f"{binaries}:{os.environ['PATH']}",
-        },
-        check=True,
-        capture_output=True,
-        timeout=5,
-    )
-    assert output.read_text() == ("available=true\n" if exists else "")
-    assert calls.exists() is exists
-    if exists:
-        assert calls.read_text().splitlines() == [
-            "--trim-dir",
-            str(delta),
-            "--trim-max-size",
-            "2GiB",
-        ]
+    assert before in WORKFLOW
+    with pytest.raises(AssertionError):
+        _assert_disjoint_parallel_caches(WORKFLOW.replace(before, after))
 
 
 def test_real_cache_delta_reuses_only_matching_inputs_and_stays_read_only(

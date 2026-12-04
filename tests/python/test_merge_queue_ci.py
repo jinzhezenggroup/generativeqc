@@ -279,8 +279,13 @@ def test_wheels_refresh_default_branch_cache_on_every_master_push() -> None:
     triggers = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
     push = triggers.split("  push:\n", 1)[1]
     push = re.split(r"^  [a-z_]+:", push, maxsplit=1, flags=re.MULTILINE)[0]
-    # No paths filter: source/compiler changes must also refresh master wheels.
-    assert push.strip() == "branches: [master]"
+    # No restrictive `paths:` allowlist: every source, compiler, CMake, or
+    # packaging change must refresh master wheels; only non-packaged prose,
+    # notes, and Python-test-only paths may appear in `paths-ignore:`.
+    assert "branches: [master]" in push
+    assert "\n    paths:" not in push
+    ignored = set(re.findall(r'^\s*-\s*"([^"]+)"', push, flags=re.MULTILINE))
+    assert ignored <= {"docs/**", "**.md", ".agents/**", "tests/python/**"}
 
 
 def test_wheels_coalesce_only_pending_runs_in_the_matching_scope() -> None:

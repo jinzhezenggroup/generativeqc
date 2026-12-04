@@ -20,6 +20,14 @@ fi
 # exclusion local to the install so subsequent toolkit operations are unchanged.
 dnf --disablerepo='cuda*' install -y openssl-devel libarchive-devel
 
+# Optional binary-size optimization: install nvprune so CMake prunes resolved
+# relocatable device ELF images from device-linked static archives. Never let
+# transient NVIDIA repository metadata failures block a wheel build.
+if ! command -v nvprune >/dev/null 2>&1 && [[ ! -x "${CUDA_HOME:-/usr/local/cuda}/bin/nvprune" ]]; then
+  dnf install -y cuda-nvprune-12-9 || \
+    echo "::notice::Optional cuda-nvprune-12-9 unavailable; retaining unpruned CUDA archives"
+fi
+
 # Keep the reviewed LP64 provider alive beyond PEP 517's temporary build
 # environment. auditwheel must resolve the shim's DT_NEEDED edge during repair.
 provider_env="$project_dir/build/wheel-openblas-provider"

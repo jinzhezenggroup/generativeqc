@@ -79,18 +79,28 @@ def _assert_cold_budget(workflow: str) -> None:
         "test_packaging.py::test_wheel_grid_compiler_links_without_checkout_or_device"
         in radial
     )
-    # Only the isolated, bounded PR miss store may publish here. The shared
-    # snapshot still requires complete downstream CLI qualification.
+    # PRs may only publish their isolated, bounded miss store. Master push owns
+    # the fast-CUDA shared cache namespace (disjoint from release CLI).
     saves = [
         part for part in job.split("      - name: ") if "actions/cache/save@" in part
     ]
-    assert len(saves) == 1
-    save = saves[0]
+    pr_saves = [part for part in saves if "steps.pr_fast_ccache.outputs.path" in part]
+    master_saves = [part for part in saves if part not in pr_saves]
+    assert len(pr_saves) == 1
+    assert len(master_saves) == 2
+    save = pr_saves[0]
     assert "path: ${{ steps.pr_fast_ccache.outputs.path }}" in save
     assert "key: ${{ steps.pr_fast_ccache.outputs.key }}" in save
     assert "~/.cache/ccache" not in save
     assert "continue-on-error: true" in save
     assert _minutes(save) == 2
+    for master_save in master_saves:
+        assert (
+            "github.event_name == 'push' && github.ref == 'refs/heads/master'"
+            in master_save
+        )
+        assert "continue-on-error: true" in master_save
+        assert "steps.cuda_ccache.outputs.cache-primary-key" in master_save
     for event in ("pull_request", "push", "merge_group", "pull_request_target"):
         for outcome in ("success", "failure", "cancelled", "skipped", ""):
             for available in ("true", "false", ""):
