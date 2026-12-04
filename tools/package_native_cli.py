@@ -74,7 +74,9 @@ def _dynamic_dependencies(executable: Path) -> list[str]:
     return sorted(set(re.findall(r"Shared library: \[([^\]]+)\]", dynamic)))
 
 
-def _copy_runtime_tree(prefix: Path, staging: Path) -> list[str]:
+def _copy_runtime_tree(
+    prefix: Path, staging: Path, *, strip: bool = False
+) -> list[str]:
     executable = prefix / "bin" / "generativeqc"
     if not executable.is_file():
         raise ValueError(f"Expected an installed Linux ELF CLI at {executable}")
@@ -85,7 +87,18 @@ def _copy_runtime_tree(prefix: Path, staging: Path) -> list[str]:
     dependencies = _dynamic_dependencies(executable)
     if any(name.startswith("libgenerativeqc.so") for name in dependencies):
         raise ValueError("Distribution CLI still requires the GenerativeQC shared core")
-    shutil.copy2(executable, staging / "bin" / "generativeqc")
+    staged_executable = staging / "bin" / "generativeqc"
+    shutil.copy2(executable, staged_executable)
+    if strip:
+        # Strip only unneeded host symbol/debug tables on the staged copy,
+        # preserving SHF_ALLOC CUDA fatbin/registration sections and keeping
+        # the installed prefix binary intact.
+        subprocess.run(
+            ["strip", "--strip-unneeded", str(staged_executable)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     # The CLI has no Python stationary-force loader. A standalone .so in the
     # native distribution is either an unintended Python-only AOT build or a
@@ -147,6 +160,7 @@ def package_native_cli(
     commit: str,
     release: bool,
     source_date_epoch: int,
+    strip: bool = False,
 ) -> Path:
     """Package an installed CUDA CLI using its CMake-recorded build targets."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -169,7 +183,7 @@ def package_native_cli(
     if staging.exists():
         shutil.rmtree(staging)
     (staging / "bin").mkdir(parents=True)
-    dependencies = _copy_runtime_tree(prefix, staging)
+    dependencies = _copy_runtime_tree(prefix, staging, strip=strip)
 
     for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(source_root / notice, staging / notice)
@@ -181,6 +195,7 @@ def package_native_cli(
         "cuda_toolkit": toolkit,
         "cuda_architectures": architectures,
         "core_linkage": "static",
+        "stripped": strip,
         "generativeqc_shared_core_required": False,
         "separately_packaged_aot_plugins": False,
         "elf_needed": dependencies,
@@ -237,6 +252,11 @@ def main() -> None:
     parser.add_argument("--commit", required=True)
     parser.add_argument("--source-date-epoch", type=int, required=True)
     parser.add_argument("--release", action="store_true")
+    parser.add_argument(
+        "--strip",
+        action="store_true",
+        help="Run strip --strip-unneeded on the staged CLI binary before archiving",
+    )
     args = parser.parse_args()
     output = package_native_cli(
         prefix=args.prefix,
@@ -246,6 +266,7 @@ def main() -> None:
         commit=args.commit,
         release=args.release,
         source_date_epoch=args.source_date_epoch,
+        strip=args.strip,
     )
     print(f"Prepared {output} and {output.parent / 'SHA256SUMS'}")
 
