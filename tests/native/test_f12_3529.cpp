@@ -62,7 +62,7 @@ generativeqc::core::System make_normalized_system(std::vector<generativeqc::core
   return sys;
 }
 
-void test_item1_br_i_ecp_spherical_g_and_uhf_admission() {
+bool test_item1_br_i_ecp_spherical_g_and_uhf_admission() {
   using namespace generativeqc::scf;
   using namespace generativeqc::scf::cuda_execution;
 
@@ -219,13 +219,20 @@ void test_item1_br_i_ecp_spherical_g_and_uhf_admission() {
       const auto gpu = generativeqc::scf::run_uhf_density_fitting_cuda(obs0, aux0, opts, 0);
       require(cpu.converged && gpu.converged, label + " DF-UHF must converge on CPU and CUDA");
       require_near(gpu.energy, cpu.energy, 1.0e-10, label + " CUDA vs CPU energy");
-      for (std::size_t c = 0; c < 6; ++c) {
+      require(
+          cpu.forces.size() == 3 * obs0.atoms.size() && gpu.forces.size() == 3 * obs0.atoms.size(),
+          label + " DF-UHF force vector length must equal 3 * natoms");
+      for (std::size_t c = 0; c < 3 * obs0.atoms.size(); ++c) {
         require_near(gpu.forces[c], cpu.forces[c], 1.0e-8, label + " CUDA vs CPU force");
       }
       std::cout << "[PASS] #3529 item 1 CUDA: " << label << " spherical-g/h E=" << gpu.energy
                 << " Ha, |E_gpu-E_cpu|=" << std::abs(gpu.energy - cpu.energy) << "\n";
     }
+    return false;
   }
+  return true;
+#else
+  return false;
 #endif
 }
 
@@ -405,20 +412,55 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
   require(max_j_fd < 1.0e-9, "full-rank J^{-1} response FD error: " + std::to_string(max_j_fd));
   require(std::isfinite(bar_j[0]), "ill-conditioned J^{-1} response must be finite");
 
-  // Zero primary threshold uses min(0.0, retry_relative_threshold) = 0.0 with 1e-15 floor.
+  // Unified fail-closed floor: min_ev <= retry_relative_threshold * max_ev is rejected even
+  // when relative_threshold is 0.0, while an explicit lower retry floor admits the mode.
   const std::vector<double> m_zero_thresh{1.0, 0.0, 0.0, std::ldexp(1.0, -46)};
-  const auto f_zero = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
-      m_zero_thresh, 2, 0.0, 1.0e-12, 2.0e-7);
-  require(f_zero.used_inverse_cholesky && f_zero.whitening_residual <= 2.0e-7,
-          "zero primary threshold retry must respect 1e-15 floor");
+  bool floor_rejected = false;
+  try {
+    (void)generativeqc::integrals::factor_density_fitting_metric_ri_whitener(m_zero_thresh, 2, 0.0,
+                                                                             1.0e-12, 2.0e-7);
+  } catch (const std::runtime_error&) {
+    floor_rejected = true;
+  }
+  require(floor_rejected, "mode below 1e-12 * lambda_max must fail closed even at threshold 0");
+  const auto f_explicit_floor = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_zero_thresh, 2, 0.0, 1.0e-15, 2.0e-7);
+  require(f_explicit_floor.effective_rank == 2 && f_explicit_floor.whitening_residual <= 2.0e-7,
+          "explicit 1e-15 retry floor must admit strictly positive mode above 1e-15");
 
-  // Overflow-safe symmetrization in full-rank inverse response for extreme finite cotangents.
+  // Strict sub-ulp whitening residual guard: J = [9] has W = fl(1/3) with exact residual ~1.11e-16
+  // and must be rejected at tolerance 1e-17, while J = [1] has exact residual 0 and passes.
+  bool nine_rejected = false;
+  try {
+    (void)generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        std::vector<double>{9.0}, 1, 1.0e-10, 1.0e-12, 1.0e-17);
+  } catch (const std::runtime_error&) {
+    nine_rejected = true;
+  }
+  require(nine_rejected, "J=[9] must fail strict residual_tolerance=1e-17");
+  const auto f_unit = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      std::vector<double>{1.0}, 1, 1.0e-10, 1.0e-12, 1.0e-17);
+  require(f_unit.whitening_residual == 0.0, "J=[1] must satisfy residual_tolerance=1e-17");
+
+  // Overflow-safe symmetrization and range-safe intermediate products in full-rank inverse
+  // response.
   const auto f_scalar = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
       std::vector<double>{4.0}, 1, 1.0e-10, 1.0e-12, 2.0e-7);
   const auto bar_extreme = generativeqc::integrals::density_fitting_full_rank_inverse_response(
       f_scalar, std::vector<double>{std::numeric_limits<double>::max()});
   require(bar_extreme.size() == 1 && std::isfinite(bar_extreme[0]),
           "extreme finite cotangent pullback must not overflow during symmetrization");
+  const double half_max = 0.5 * std::numeric_limits<double>::max();
+  const auto f_two_mode = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      std::vector<double>{std::ldexp(1.0, -10), 0.0, 0.0, std::ldexp(1.0, 10)}, 2, 1.0e-10, 1.0e-12,
+      2.0e-7);
+  const auto bar_two_mode = generativeqc::integrals::density_fitting_full_rank_inverse_response(
+      f_two_mode, std::vector<double>{0.0, half_max, half_max, 0.0});
+  require(bar_two_mode.size() == 4 && bar_two_mode[0] == 0.0 && bar_two_mode[3] == 0.0 &&
+              std::isfinite(bar_two_mode[1]) && std::isfinite(bar_two_mode[2]) &&
+              std::abs(bar_two_mode[1] + half_max) <= 1.0e-14 * half_max &&
+              std::abs(bar_two_mode[2] + half_max) <= 1.0e-14 * half_max,
+          "two-mode extreme inverse response must avoid intermediate GEMM overflow");
 
   // Truly rank-deficient metric must fail closed.
   const auto m_rank_def = build_sym(1.0e-14, 1.0e-4, 1.0);
@@ -582,6 +624,8 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     require_near(res0.mp2_valence_energy, c.ref_val, 1.0e-7, c.name + " E_MP2_val vs PySCF");
     require_near(res0.mp2_cv_energy, c.ref_cv, 1.0e-7, c.name + " E_MP2_cv vs PySCF");
     require_near(res0.delta_cv_energy, c.ref_cv - c.ref_val, 1.0e-7, c.name + " dCV vs PySCF");
+    require(res0.delta_cv_forces.size() == 3 * obs.atoms.size(),
+            c.name + " ΔCV force vector length must equal 3 * natoms");
 
     // Two-step Richardson FD forces (h and 2h, h = 5e-4 bohr).
     opts.compute_forces = false;
@@ -770,10 +814,14 @@ void test_item4_shallow_semicore_z13_and_l5_ri_pairing() {
 
 int main() {
   try {
-    test_item1_br_i_ecp_spherical_g_and_uhf_admission();
+    const bool cuda_skipped = test_item1_br_i_ecp_spherical_g_and_uhf_admission();
     test_item2_huckel_zero_primitive_pruning();
     test_item3_inverse_cholesky_ri_whitening_and_al_oracles();
     test_item4_shallow_semicore_z13_and_l5_ri_pairing();
+    if (cuda_skipped) {
+      std::cout << "[SKIP] #3529 CUDA DF-UHF parity skipped: no CUDA device available\n";
+      return 77;
+    }
     std::cout << "ALL #3529 TESTS PASSED\n";
     return 0;
   } catch (const std::exception& exc) {
