@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from generativeqc_compiler.common.paths import asset_path, cached_file_hash
-from generativeqc_compiler.common.provenance import canonical_hash
+from generativeqc_compiler.common.paths import asset_path
+from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 
 from . import _generated_split_hybrids, libxc_bulk
 from ._generated_libxc_methods import LIBXC_METHODS
@@ -280,8 +280,8 @@ class FunctionalSpec:
                 "derivative_orders": [0, 1],
                 "energy": "hartree/bohr^3; e_xc=(rho_a+rho_b)*epsilon_xc",
                 "license": "MPL-2.0",
-                "source_manifest_sha256": cached_file_hash(libxc_bulk.CATALOG_PATH),
-                "expression_source_sha256": cached_file_hash(generated_path),
+                "source_manifest_sha256": file_hash(libxc_bulk.CATALOG_PATH),
+                "expression_source_sha256": file_hash(generated_path),
                 "expression_provenance": {
                     "kind": "libxc-split-global-hybrid",
                     "method": identifier,
@@ -310,8 +310,8 @@ class FunctionalSpec:
                 "derivative_orders": [0, 1, 2],
                 "energy": "hartree/bohr^3; e_xc=(rho_a+rho_b)*epsilon_xc",
                 "license": "MPL-2.0",
-                "source_manifest_sha256": cached_file_hash(libxc_bulk.CATALOG_PATH),
-                "expression_source_sha256": cached_file_hash(Path(libxc_bulk.__file__)),
+                "source_manifest_sha256": file_hash(libxc_bulk.CATALOG_PATH),
+                "expression_source_sha256": file_hash(Path(libxc_bulk.__file__)),
                 "expression_provenance": {
                     "kind": "libxc-bulk-pointwise",
                     "bulk_semantics": libxc_bulk.BULK_SEMANTICS,
@@ -384,10 +384,10 @@ class FunctionalSpec:
             "derivative_orders": [0, 1, 2],
             "energy": "hartree/bohr^3; e_xc=(rho_a+rho_b)*epsilon_xc",
             "license": "MPL-2.0",
-            "source_manifest_sha256": cached_file_hash(
+            "source_manifest_sha256": file_hash(
                 asset_path(f"manifests/libxc/7.0.0/{manifest}")
             ),
-            "expression_source_sha256": cached_file_hash(
+            "expression_source_sha256": file_hash(
                 Path(__file__).with_name(expression_source)
             ),
             **(
