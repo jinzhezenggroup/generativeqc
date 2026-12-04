@@ -181,60 +181,44 @@ struct MetricSpectralInfo {
   std::size_t naux{0};
   std::vector<double> values;
   std::vector<double> vectors;   // [naux, naux], columns are eigenvectors
-  std::vector<double> inv_sqrt;  // [naux, naux]
+  std::vector<double> inv_sqrt;  // [naux, naux]: symmetric J^{-1/2} or lower-triangular L^{-1}
   std::vector<bool> kept;
+  bool used_inverse_cholesky{false};
+  double whitening_residual{0.0};
 };
 
 MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std::size_t naux,
-                                         double rel_threshold, const tensor::CpuLinalgPlan& plan) {
-  std::vector<double> sym(naux * naux, 0.0);
-  for (std::size_t i = 0; i < naux; ++i) {
-    for (std::size_t j = 0; j < naux; ++j) {
-      sym[i * naux + j] = 0.5 * (metric[i * naux + j] + metric[j * naux + i]);
-    }
-  }
-  auto eig = tensor::cpu_symmetric_eigen(std::move(sym), naux, plan);
+                                         double rel_threshold, bool retain_eigenpairs) {
   if (naux == 0) {
     throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
   }
-  double max_ev = 0.0;
-  for (double v : eig.values) {
-    max_ev = std::max(max_ev, v);
-  }
-  if (!std::isfinite(max_ev) || max_ev <= 0.0) {
-    throw std::runtime_error("DF Coulomb metric has no positive eigenvalues");
-  }
-  const double cutoff = std::max(1.0e-15, rel_threshold * max_ev);
+  // Use the shared RI whitener (#3529): tries symmetric J^{-1/2} at rel_threshold first,
+  // verifies ||W J W^T - I||_max <= 2e-7, and retries full-rank ill-conditioned SPD
+  // metrics (e.g., Al aug-cc-pwCVTZ-RIFIT, cond(J) ~ 3e10) via inverse Cholesky W = L^{-1}
+  // at cutoff = 1e-12 while remaining fail-closed on truly rank-deficient metrics.
+  // When forces are requested and symmetric whitening succeeds, reuse the exact same
+  // eigenpairs returned by the whitener (no duplicate eigensolve; none stored for Cholesky).
+  auto factor = integrals::factor_density_fitting_metric_ri_whitener(
+      metric, naux, rel_threshold, /*retry_relative_threshold=*/1.0e-12,
+      /*residual_tolerance=*/2.0e-7, retain_eigenpairs);
+
   MetricSpectralInfo info;
   info.naux = naux;
-  info.values = std::move(eig.values);
-  info.vectors = std::move(eig.vectors);
-  info.kept.assign(naux, false);
-  info.inv_sqrt.assign(naux * naux, 0.0);
-  std::size_t kept_count = 0;
-  for (std::size_t k = 0; k < naux; ++k) {
-    if (info.values[k] <= cutoff) continue;
-    info.kept[k] = true;
-    ++kept_count;
-    const double w = 1.0 / std::sqrt(info.values[k]);
-    for (std::size_t i = 0; i < naux; ++i) {
-      const double uik = info.vectors[i * naux + k] * w;
-      for (std::size_t j = 0; j < naux; ++j) {
-        info.inv_sqrt[i * naux + j] += uik * info.vectors[j * naux + k];
-      }
-    }
-  }
-  if (kept_count == 0) {
-    throw std::runtime_error(
-        "DF Coulomb metric retained zero auxiliary modes above metric_relative_threshold");
+  info.inv_sqrt = std::move(factor.inverse_square_root);
+  info.kept.assign(naux, true);
+  info.used_inverse_cholesky = factor.used_inverse_cholesky;
+  info.whitening_residual = factor.whitening_residual;
+  if (!info.used_inverse_cholesky && retain_eigenpairs) {
+    info.values = std::move(factor.eigenvalues);
+    info.vectors = std::move(factor.eigenvectors);
   }
   return info;
 }
 
 // Accumulate exact nuclear derivative of `sum_{P, mu, nu} y_b[P, mu, nu] * dB[P, mu, nu]`
-// where B = J^{-1/2} A^T, via exact Daleckii-Krein metric-power differentiation and direct
-// weighted DF derivative contraction (never materializing the coordinate-major dA/dR tensor):
-//   d/dR sum Y * B = sum (J^{-1/2} Y) * dA + sum bar_J * dJ.
+// where B = W A^T, via either exact symmetric Daleckii-Krein (W = J^{-1/2}) or exact
+// inverse-Cholesky pullback (W = L^{-1}, bar_A = W^T Y_B, bar_J = W^T K W where
+// K = -sym(tril_{1/2}(Y_B B^T))), streaming directly through the weighted DF derivative owner.
 void accumulate_df_b_derivative(const core::System& obs_system, const core::System& df_aux_system,
                                 const std::vector<double>& y_b, const std::vector<double>& raw_a,
                                 const MetricSpectralInfo& j_spec, std::size_t nbf,
@@ -242,65 +226,90 @@ void accumulate_df_b_derivative(const core::System& obs_system, const core::Syst
   const std::size_t naux = j_spec.naux;
   const std::size_t nbf_sq = nbf * nbf;
 
-  // 1. bar_A[Q, mu, nu] = sum_P J^{-1/2}[Q, P] * y_b[P, mu, nu].
+  // 1. bar_A[Q, mu, nu] = sum_P W[P, Q] * y_b[P, mu, nu] = (W^T Y_B)[Q, mu, nu].
   std::vector<double> bar_a(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, nbf_sq, naux, j_spec.inv_sqrt.data(), y_b.data(), bar_a.data(),
-                   1.0, 0.0, plan);
+  tensor::cpu_gemm(j_spec.used_inverse_cholesky ? 'T' : 'N', 'N', naux, nbf_sq, naux,
+                   j_spec.inv_sqrt.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
 
-  // 2. bar_W[P, Q] = sum_{mu, nu} y_b[P, mu, nu] * raw_a[mu, nu, Q], symmetrized.
+  // 2. bar_W[P, Q] = sum_{mu, nu} y_b[P, mu, nu] * raw_a[mu, nu, Q].
   std::vector<double> bar_w(naux * naux, 0.0);
   tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
                    plan);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = p + 1; q < naux; ++q) {
-      const double sym = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
-      bar_w[p * naux + q] = sym;
-      bar_w[q * naux + p] = sym;
-    }
-  }
 
-  // Pull bar_W through J^{-1/2} via Daleckii-Krein in the eigenbasis of J:
-  // d(J^{-1/2}) = U [ ((l_p^{-1/2} - l_q^{-1/2}) / (l_p - l_q)) * (U^T dJ U)_pq ] U^T.
-  std::vector<double> tmp(naux * naux, 0.0);
-  std::vector<double> w_eig(naux * naux, 0.0);
-  tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.vectors.data(), bar_w.data(), tmp.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.vectors.data(), w_eig.data(), 1.0,
-                   0.0, plan);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      double coeff = 0.0;
-      if (j_spec.kept[p] && j_spec.kept[q]) {
-        const double lp = j_spec.values[p];
-        const double lq = j_spec.values[q];
-        const double fp = 1.0 / std::sqrt(lp);
-        const double fq = 1.0 / std::sqrt(lq);
-        const double diff = lp - lq;
-        coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
-                    ? ((fp - fq) / diff)
-                    : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
-      } else if (j_spec.kept[p] != j_spec.kept[q]) {
-        const double lp = j_spec.values[p];
-        const double lq = j_spec.values[q];
-        const double diff = lp - lq;
-        const double scale = std::max({std::abs(lp), std::abs(lq), 1.0e-15});
-        if (std::abs(diff) <= 1.0e-12 * scale) {
-          throw std::runtime_error(
-              "DF Coulomb metric derivative is ill-conditioned: near-degenerate eigenvalue pair "
-              "straddles metric_relative_threshold");
-        }
-        const double fp = j_spec.kept[p] ? (1.0 / std::sqrt(lp)) : 0.0;
-        const double fq = j_spec.kept[q] ? (1.0 / std::sqrt(lq)) : 0.0;
-        coeff = (fp - fq) / diff;
-      }
-      w_eig[p * naux + q] *= coeff;
-    }
-  }
   std::vector<double> bar_j(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, j_spec.vectors.data(), w_eig.data(), tmp.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), j_spec.vectors.data(), bar_j.data(), 1.0,
-                   0.0, plan);
+  if (j_spec.used_inverse_cholesky) {
+    // Exact inverse-Cholesky derivative pullback (#3529):
+    // W = L^{-1}, L L^T = J => dW = -S W where S = L^{-1} dL = tril_{1/2}(W dJ W^T).
+    // tr(bar_W^T dW) = -tr((bar_W W^T)^T S) = tr(bar_J^T dJ),
+    // with M = bar_W W^T = Y_B B^T, K_{ij} = K_{ji} = -0.5 * M_{ij} (i >= j), bar_J = W^T K W.
+    std::vector<double> m_mat(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'T', naux, naux, naux, bar_w.data(), j_spec.inv_sqrt.data(), m_mat.data(),
+                     1.0, 0.0, plan);
+    std::vector<double> k_mat(naux * naux, 0.0);
+    for (std::size_t i = 0; i < naux; ++i) {
+      k_mat[i * naux + i] = -0.5 * m_mat[i * naux + i];
+      for (std::size_t j = 0; j < i; ++j) {
+        const double v = -0.5 * m_mat[i * naux + j];
+        k_mat[i * naux + j] = v;
+        k_mat[j * naux + i] = v;
+      }
+    }
+    std::vector<double> tmp(naux * naux, 0.0);
+    tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.inv_sqrt.data(), k_mat.data(), tmp.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.inv_sqrt.data(), bar_j.data(),
+                     1.0, 0.0, plan);
+  } else {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = p + 1; q < naux; ++q) {
+        const double sym = 0.5 * (bar_w[p * naux + q] + bar_w[q * naux + p]);
+        bar_w[p * naux + q] = sym;
+        bar_w[q * naux + p] = sym;
+      }
+    }
+
+    // Pull bar_W through J^{-1/2} via Daleckii-Krein in the eigenbasis of J:
+    // d(J^{-1/2}) = U [ ((l_p^{-1/2} - l_q^{-1/2}) / (l_p - l_q)) * (U^T dJ U)_pq ] U^T.
+    std::vector<double> tmp(naux * naux, 0.0);
+    std::vector<double> w_eig(naux * naux, 0.0);
+    tensor::cpu_gemm('T', 'N', naux, naux, naux, j_spec.vectors.data(), bar_w.data(), tmp.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp.data(), j_spec.vectors.data(), w_eig.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        double coeff = 0.0;
+        if (j_spec.kept[p] && j_spec.kept[q]) {
+          const double lp = j_spec.values[p];
+          const double lq = j_spec.values[q];
+          const double fp = 1.0 / std::sqrt(lp);
+          const double fq = 1.0 / std::sqrt(lq);
+          const double diff = lp - lq;
+          coeff = (std::abs(diff) > 1.0e-12 * std::max(lp, lq))
+                      ? ((fp - fq) / diff)
+                      : (-0.5 * std::pow(0.5 * (lp + lq), -1.5));
+        } else if (j_spec.kept[p] != j_spec.kept[q]) {
+          const double lp = j_spec.values[p];
+          const double lq = j_spec.values[q];
+          const double diff = lp - lq;
+          const double scale = std::max({std::abs(lp), std::abs(lq), 1.0e-15});
+          if (std::abs(diff) <= 1.0e-12 * scale) {
+            throw std::runtime_error(
+                "DF Coulomb metric derivative is ill-conditioned: near-degenerate eigenvalue pair "
+                "straddles metric_relative_threshold");
+          }
+          const double fp = j_spec.kept[p] ? (1.0 / std::sqrt(lp)) : 0.0;
+          const double fq = j_spec.kept[q] ? (1.0 / std::sqrt(lq)) : 0.0;
+          coeff = (fp - fq) / diff;
+        }
+        w_eig[p * naux + q] *= coeff;
+      }
+    }
+    tensor::cpu_gemm('N', 'N', naux, naux, naux, j_spec.vectors.data(), w_eig.data(), tmp.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), j_spec.vectors.data(), bar_j.data(),
+                     1.0, 0.0, plan);
+  }
 
   // 3. Transpose bar_A from [Q, mu*nu] to public three-center layout [mu*nu, Q] and contract
   //    directly through the weighted DF derivative owner (no coordinate-major dA/dR tensor).
@@ -365,7 +374,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   ref.nbf = nbf;
   ref.n_occ = n_occ;
   ref.naux = naux;
-  ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold, plan);
+  ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold,
+                                     options.compute_forces);
 
   // Build S^{-1/2} for commutator check and canonical orthogonalizer X for SCF.
   const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
@@ -1152,6 +1162,70 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
 
 }  // namespace
 
+std::size_t f12_frozen_core_orbitals_for_atom(int atomic_number, int ecp_core_electrons,
+                                              F12FrozenCorePolicy policy) {
+  if (atomic_number < 1) {
+    throw std::invalid_argument("atomic_number must be positive");
+  }
+  if (ecp_core_electrons < 0 || (ecp_core_electrons % 2) != 0 ||
+      ecp_core_electrons >= atomic_number) {
+    throw std::invalid_argument(
+        "ecp_core_electrons must be a nonnegative even integer strictly less than atomic_number");
+  }
+  if (policy == F12FrozenCorePolicy::AllActive) {
+    return 0;
+  }
+  const int ecp_pairs = ecp_core_electrons / 2;
+  int total_core = 0;
+  if (policy == F12FrozenCorePolicy::CoreValenceActive) {
+    // Deep core only: H..Ne -> 0; Na..Ar -> 1s (1); K..Kr -> 1s2s2p (5); Rb..Xe -> 1s..3d (14).
+    if (atomic_number <= 10) {
+      total_core = 0;
+    } else if (atomic_number <= 18) {
+      total_core = 1;
+    } else if (atomic_number <= 36) {
+      total_core = 5;
+    } else if (atomic_number <= 54) {
+      total_core = 14;
+    } else {
+      throw std::invalid_argument(
+          "f12_frozen_core_orbitals_for_atom supports Z <= 54 (H through Xe)");
+    }
+  } else {
+    // ValenceFrozenCore / ValenceFrozenCoreSpd (#3529):
+    // Unify Na, Mg, Al (Z <= 13) to freeze 1s only (correlating shallow 2s2p semi-core
+    // in the main valence space so ΔCV vanishes identically on Na/Mg/Al).
+    if (atomic_number <= 2) {
+      total_core = 0;
+    } else if (atomic_number <= 13) {
+      total_core = 1;
+    } else if (atomic_number <= 18) {
+      total_core = 5;
+    } else if (atomic_number <= 30) {
+      total_core = 9;
+    } else if (atomic_number <= 36) {
+      total_core = (policy == F12FrozenCorePolicy::ValenceFrozenCoreSpd) ? 14 : 9;
+    } else if (atomic_number <= 48) {
+      total_core = 18;
+    } else if (atomic_number <= 54) {
+      total_core = (policy == F12FrozenCorePolicy::ValenceFrozenCoreSpd) ? 23 : 18;
+    } else {
+      throw std::invalid_argument(
+          "f12_frozen_core_orbitals_for_atom supports Z <= 54 (H through Xe)");
+    }
+  }
+  return total_core > ecp_pairs ? static_cast<std::size_t>(total_core - ecp_pairs) : 0;
+}
+
+std::size_t f12_frozen_core_orbitals_for_system(const core::System& system,
+                                                F12FrozenCorePolicy policy) {
+  std::size_t total = 0;
+  for (const auto& atom : system.atoms) {
+    total += f12_frozen_core_orbitals_for_atom(atom.atomic_number, atom.ecp_core, policy);
+  }
+  return total;
+}
+
 DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
                                           const core::System& df_aux_system,
                                           const F12CorrectionOptions& options) {
@@ -1173,24 +1247,32 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
       obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
       options.n_frozen_valence, options.compute_forces, options.use_minres_cphf,
       options.linalg_plan);
-  const auto cv = evaluate_frozen_core_df_mp2_corr(
-      obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
-      options.n_frozen_cv, options.compute_forces, options.use_minres_cphf, options.linalg_plan);
+  // When valence and core-valence frozen counts coincide (e.g. Na/Mg/Al with Z <= 13
+  // 1s-only frozen core), ΔCV vanishes identically without redundant MP2/CPHF work (#3529).
+  const auto cv = (options.n_frozen_cv == options.n_frozen_valence)
+                      ? val
+                      : evaluate_frozen_core_df_mp2_corr(
+                            obs_system, df_aux_system, ref, df, one_e.overlap_derivative,
+                            one_e.hcore_derivative, options.n_frozen_cv, options.compute_forces,
+                            options.use_minres_cphf, options.linalg_plan);
 
   DeltaCvResult out;
   out.hf_energy = ref.hf_energy;
   out.mp2_valence_energy = val.corr_energy;
   out.mp2_cv_energy = cv.corr_energy;
-  out.delta_cv_energy = cv.corr_energy - val.corr_energy;
+  out.delta_cv_energy =
+      (options.n_frozen_cv == options.n_frozen_valence) ? 0.0 : (cv.corr_energy - val.corr_energy);
   out.n_occ = ref.n_occ;
   out.n_frozen_valence = options.n_frozen_valence;
   out.n_frozen_cv = options.n_frozen_cv;
   if (options.compute_forces) {
     out.mp2_valence_forces = val.corr_forces;
     out.mp2_cv_forces = cv.corr_forces;
-    out.delta_cv_forces.resize(cv.corr_forces.size());
-    for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
-      out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+    out.delta_cv_forces.assign(cv.corr_forces.size(), 0.0);
+    if (options.n_frozen_cv != options.n_frozen_valence) {
+      for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
+        out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+      }
     }
   }
   return out;

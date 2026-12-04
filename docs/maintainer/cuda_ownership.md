@@ -5,10 +5,12 @@ production implementations of the same scientific mathematics. A shorter
 `.cu` file is not, by itself, a scientific retirement, a speedup or a
 reduction in total source work.
 
-The semantic source of truth is the sharded
-[CUDA ownership ledger](../cuda_ownership/README.md) under
-`docs/cuda_ownership/`. The derived current report is generated from this
-ledger and the actual source tree; it is **not** a committed snapshot.
+The semantic source of truth is the sharded CUDA ownership ledger under
+`manifests/cuda_ownership/` (`meta.json`, `generated/<family>.json`,
+`subsystems/<name>.json`, and one `files/<source path>.json` shard per
+CUDA-bearing source file; see `manifests/cuda_ownership/README.md`). The
+derived current report is generated from this ledger and the actual source
+tree; it is **not** a committed snapshot.
 The historical phases and measured deltas are preserved in the
 [retirement provenance note](../../.agents/notes/implemented/architecture/2026-10-09-cuda-retirement-provenance.md),
 not as current baseline numbers on this page.
@@ -59,7 +61,7 @@ source-matched comparison bundles independently for reproducibility.
 The [evidence-retention policy](evidence_retention.md) controls their lifespan.
 
 For Direct-HF retirement classification, the authoritative overlay is
-`docs/cuda_ownership/direct_hf_retirement.json`, kept in sync with the
+`manifests/cuda_ownership/direct_hf_retirement.json`, kept in sync with the
 semantic ledger. Validate it using:
 
 ```bash

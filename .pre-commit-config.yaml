@@ -94,6 +94,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: wheel-jit-assets
+        name: Check wheel JIT force-include asset closure
+        entry: python3 tools/check_wheel_jit_assets.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: native-runtime-ownership
         name: Check Python/native runtime call-path source anchors
         entry: python3 tools/check_native_runtime_ownership.py

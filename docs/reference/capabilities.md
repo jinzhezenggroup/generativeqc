@@ -41,8 +41,8 @@ specific than the stable native ABI registrations.
 
 ## Low-level compiler and backend evidence
 
-`docs/codegen_capabilities.json` records shell/code-generation capability
-evidence. `docs/cuda_ownership/` records CUDA semantic ownership. The generated
+`manifests/codegen_capabilities.json` records shell/code-generation capability
+evidence. `manifests/cuda_ownership/` records CUDA semantic ownership. The generated
 [bulk Libxc import report](../libxc_bulk_import.md) and
 [Maple importer coverage](../libxc_maple_coverage.md) describe importer state.
 

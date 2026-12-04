@@ -330,7 +330,14 @@ def _emit_column_consumer() -> list[str]:
     return lines
 
 
-def emit_ecp_quadrature_cpp() -> typing.Any:
+# Public method and Gaussian integral lowering domains are checked separately;
+# quadrature AO jets cover through g (l <= 4) for qualified small-core Br/I ECPs (#3529).
+ECP_QUADRATURE_MAX_ORBITAL_ANGULAR = 4
+
+
+def emit_ecp_quadrature_cpp(
+    max_orbital_angular: int = ECP_QUADRATURE_MAX_ORBITAL_ANGULAR,
+) -> typing.Any:
     """Emit the validated s/p/d/f projector and powers 0..4 domain.
 
     Type parameters expose only scalar term/node/jet records. They do not
@@ -348,7 +355,7 @@ def emit_ecp_quadrature_cpp() -> typing.Any:
         "#else",
         "#define GENERATIVEQC_ECP_INLINE inline",
         "#endif",
-        emit_ecp_ao_cuda()
+        emit_ecp_ao_cuda(max_orbital_angular)
         .replace("#pragma once\n", "")
         .replace("__device__ inline", "GENERATIVEQC_ECP_INLINE"),
         "namespace generativeqc::generated {",
@@ -356,7 +363,7 @@ def emit_ecp_quadrature_cpp() -> typing.Any:
         *emit_ecp_policy_cpp(),
         f"inline constexpr int ecp_max_projector_angular = {ECP_MAX_PROJECTOR_ANGULAR};",
         f"inline constexpr int ecp_projector_count = {(ECP_MAX_PROJECTOR_ANGULAR + 1) ** 2};",
-        *emit_ecp_grid_cpp(),
+        *emit_ecp_grid_cpp(max_orbital_angular),
         *_emit_ao_consumer(),
         *_emit_ao_consumer(second=True),
         *_emit_weighted_consumer(),

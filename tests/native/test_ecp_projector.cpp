@@ -105,9 +105,9 @@ void check_grid() {
           throw std::runtime_error("generated radial Jacobian/moment failed");
       }
   }
-  for (unsigned x = 0; x <= 3; ++x)
-    for (unsigned y = 0; x + y <= 3; ++y)
-      for (unsigned z = 0; x + y + z <= 3; ++z) {
+  for (unsigned x = 0; x <= ecp_max_orbital_angular; ++x)
+    for (unsigned y = 0; x + y <= ecp_max_orbital_angular; ++y)
+      for (unsigned z = 0; x + y + z <= ecp_max_orbital_angular; ++z) {
         // Gaussian even moments independently recover the normalization ratio.
         long double ratio = 1;
         for (unsigned p : {x, y, z})
@@ -133,7 +133,7 @@ void check_grid() {
   }
   bool rejected = false;
   try {
-    (void)ecp_component_coefficient(1, 1, 2, 1.0);
+    (void)ecp_component_coefficient(1, 1, ecp_max_orbital_angular - 1, 1.0);
   } catch (const std::invalid_argument&) {
     rejected = true;
   }
@@ -223,8 +223,12 @@ void check_ao_consumer() {
               }
             }
           }
-  // g powers must not alias a supported component in the base-4 dispatch key.
-  for (const auto powers : {std::array<unsigned, 3>{0, 0, 4}, {0, 4, 0}, {4, 0, 0}, {2, 1, 1}}) {
+  // Powers above ecp_max_orbital_angular must not alias a supported component in the dispatch key.
+  constexpr unsigned over = generativeqc::generated::ecp_max_orbital_angular + 1;
+  for (const auto powers : {std::array<unsigned, 3>{0, 0, over},
+                            {0, over, 0},
+                            {over, 0, 0},
+                            {2, 1, over > 3 ? over - 3 : 1}}) {
     double jet[4];
     generativeqc::generated::ecp_ao(powers[0], powers[1], powers[2], 0.2, -0.3, 0.4, 0.7, jet);
     for (double value : jet)

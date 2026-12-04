@@ -18,8 +18,8 @@ method catalog from the source checkout.
 | --- | --- |
 | `docs/public_methods.md` | `tools/render_public_methods_doc.py` fills the shell at Sphinx `source-read` from the method manifest and automatic Libxc data. |
 | `docs/reference/api.md` | `tools/render_python_api_doc.py` fills the shell from the public Python modules and docstrings. |
-| `docs/codegen_capabilities.json` | Code-generation validation tooling. |
-| `docs/cuda_ownership/` | CUDA ownership and reporting tools. |
+| `manifests/codegen_capabilities.json` | Code-generation validation tooling. |
+| `manifests/cuda_ownership/` | CUDA ownership and reporting tools. |
 | `docs/libxc_bulk_import.md` and `docs/libxc_maple_coverage.md` | The hashed Libxc importer report and generated importer-coverage snapshot. |
 
 `python/generativeqc/_generated_methods.py` is the runtime loader for the

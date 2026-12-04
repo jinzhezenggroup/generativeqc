@@ -46,9 +46,25 @@ class PreparedCpuRangeExchange:
             "scf/cuda/boys_table.cuh",
         )
         public_header = asset_path("include/generativeqc/generativeqc.h")
-        headers = tuple(asset_path("src/" + name) for name in names) + (
-            public_header,
-            asset_path("include/generativeqc/generated_method_ids.h"),
+        c_api_headers = tuple(
+            asset_path(f"include/generativeqc/c_api/{part}")
+            for part in (
+                "types.h",
+                "scf_dft_types.h",
+                "resources_cbs.h",
+                "response.h",
+                "system_hf.h",
+                "calculation_batch.h",
+                "dispersion_nonlocal.h",
+            )
+        )
+        headers = (
+            tuple(asset_path("src/" + name) for name in names)
+            + c_api_headers
+            + (
+                public_header,
+                asset_path("include/generativeqc/generated_method_ids.h"),
+            )
         )
         artifact = compile_runtime(
             compiler,
