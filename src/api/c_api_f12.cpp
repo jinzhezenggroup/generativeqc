@@ -38,6 +38,12 @@ generativeqc_status generativeqc_df_mp2_f12_energy_v1(
         &context->last_detail, "DF-MP2-F12 requires orbital, CABS, and DF auxiliary systems");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  if (descriptor->orbital_system->data.multiplicity != 1) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail,
+        "generativeqc_df_mp2_f12_energy_v1 is closed-shell only (multiplicity must be 1)");
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
 
   try {
     generativeqc::f12::MolecularDfMp2F12Options options{};
@@ -194,6 +200,12 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
     generativeqc::api::set_detail_nothrow(&context->last_detail,
                                           "DF-MP2-F12 force_count must equal 3 * natoms");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (descriptor->orbital_system->data.multiplicity != 1) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail,
+        "generativeqc_df_mp2_f12_forces_v1 is closed-shell only (multiplicity must be 1)");
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
 
   // Reject any overlapping non-NULL output force buffers before running or writing outputs.
