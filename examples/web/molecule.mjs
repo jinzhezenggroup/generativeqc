@@ -3,26 +3,76 @@ export const elements = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne
   "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu",
   "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr",
   "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"];
-const radii = [0, .31, .28, 1.28, .96, .84, .76, .71, .66, .57, .58, 1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06];
-const radiusOf = number => radii[number] ?? ({35: 1.2, 53: 1.39}[number] || 1.4);
-const colors = {1: "#d8e6df", 6: "#6f8584", 7: "#77acf4", 8: "#ef7667", 9: "#9bd876", 16: "#f4d271", 17: "#9bd876"};
+// Pyykko / Alvarez single-bond covalent radii (Å) for Z = 1..118.
+const radii = [
+  0,
+  .31, .28, 1.28, .96, .84, .76, .71, .66, .57, .58,
+  1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06, 2.03, 1.76,
+  1.70, 1.60, 1.53, 1.39, 1.39, 1.32, 1.26, 1.24, 1.32, 1.22,
+  1.22, 1.20, 1.19, 1.20, 1.20, 1.16, 2.20, 1.95, 1.90, 1.75,
+  1.64, 1.54, 1.47, 1.46, 1.42, 1.39, 1.45, 1.44, 1.42, 1.39,
+  1.39, 1.38, 1.39, 1.40, 2.44, 2.15, 2.07, 2.04, 2.03, 2.01,
+  1.99, 1.98, 1.98, 1.96, 1.94, 1.92, 1.92, 1.89, 1.90, 1.87,
+  1.87, 1.75, 1.70, 1.62, 1.51, 1.44, 1.41, 1.36, 1.36, 1.32,
+  1.45, 1.46, 1.48, 1.40, 1.50, 1.50, 2.60, 2.21, 2.15, 2.06,
+  2.00, 1.96, 1.90, 1.87, 1.80, 1.69, 1.66, 1.68, 1.65, 1.67,
+  1.73, 1.76, 1.61, 1.57, 1.49, 1.43, 1.41, 1.34, 1.29, 1.28,
+  1.21, 1.22, 1.36, 1.43, 1.62, 1.75, 1.65, 1.57,
+];
+const radiusOf = number => radii[number] || 1.4;
+const colors = {
+  1: "#d8e6df", 2: "#a8e6e2", 3: "#c996f2", 4: "#a8e070", 5: "#f5b59d",
+  6: "#6f8584", 7: "#77acf4", 8: "#ef7667", 9: "#9bd876", 10: "#9cd8ef",
+  11: "#b48ef2", 12: "#8ce070", 13: "#bfc7cf", 14: "#d9b796", 15: "#f59d4e",
+  16: "#f4d271", 17: "#9bd876", 18: "#8cd0e8", 19: "#a67de8", 20: "#7cd86a",
+  22: "#b0b8c4", 24: "#8fa8d6", 25: "#b38cd6", 26: "#d9825b", 27: "#e090a0",
+  28: "#78c88c", 29: "#d48a5c", 30: "#8c9ec4", 33: "#bd8ae0", 34: "#f2a84b",
+  35: "#c95b49", 46: "#5e8f9e", 47: "#cfd6de", 50: "#889ca3", 53: "#9f66c4",
+  78: "#c8cbd4", 79: "#f2c95c", 80: "#b8bec8", 82: "#7d8491",
+};
 
-/** Read the standard XYZ count/comment or an unheaded list of coordinate rows. */
+function parseSymbolOrNumber(token) {
+  if (/^\d+$/.test(token)) {
+    const number = Number(token);
+    return number >= 1 && number < elements.length ? number : -1;
+  }
+  return elements.indexOf(token[0].toUpperCase() + token.slice(1).toLowerCase());
+}
+
+function parseFloatToken(token) {
+  return Number(token.replace(/[dD]/, "E"));
+}
+
+/** Read standard XYZ (including atomic numbers, Fortran D exponents, extxyz
+ * trailing columns, or multi-frame first frame) or an unheaded coordinate list. */
 export function parseXYZ(text) {
   const rows = text.trimStart().split(/\r?\n/);
   const hasHeader = /^\d+$/.test(rows[0].trim());
   const expected = hasHeader ? Number(rows[0]) : null;
-  const records = (hasHeader ? rows.slice(2) : rows).filter(row => row.trim());
+  let records;
+  if (hasHeader) {
+    const nonEmpty = rows.slice(2).filter(row => row.trim());
+    if (expected > 0 && nonEmpty.length > expected && /^\d+$/.test(rows[2 + expected]?.trim() ?? "")) {
+      // Multi-frame XYZ trajectory: take the first frame cleanly.
+      records = rows.slice(2, 2 + expected).filter(row => row.trim());
+    } else {
+      records = nonEmpty;
+    }
+  } else {
+    records = rows.filter(row => row.trim());
+  }
   if (!records.length || (hasHeader && records.length !== expected)) {
     throw new Error("XYZ 为空，或原子记录数与标题不符。");
   }
   const numbers = [], coordinates = [];
   for (const [index, row] of records.entries()) {
     const columns = row.trim().split(/\s+/);
-    const [symbol, ...positions] = columns;
-    const number = elements.indexOf(symbol[0].toUpperCase() + symbol.slice(1).toLowerCase());
-    const xyz = positions.map(Number);
-    if (number < 1 || xyz.length !== 3 || xyz.some(value => !Number.isFinite(value))) {
+    if (columns.length < 4) {
+      throw new Error(`第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`);
+    }
+    const number = parseSymbolOrNumber(columns[0]);
+    const xyz = columns.slice(1, 4).map(parseFloatToken);
+    if (number < 1 || xyz.some(value => !Number.isFinite(value))) {
       throw new Error(`第 ${index + 1} 个原子无效；请输入元素符号和三个 Å 坐标。`);
     }
     numbers.push(number);
@@ -42,13 +92,24 @@ export function moleculeView(canvas, onPick, getElement) {
   const context = canvas.getContext("2d");
   let model, forces, surface, yaw = -.23, pitch = -.31, zoom = 1, down;
   let mode = "move", selection = [], hits = [], unproject, preview, frame, retainFrame = false;
+  let backingWidth = 0, backingHeight = 0;
+  const activePointers = new Map();
+  let pinchDistance = null;
+  const clampPitch = value => Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, value));
 
   function draw() {
     const {width, height} = canvas.getBoundingClientRect();
     if (!width || !height) return;
     const scale = Math.min(2, devicePixelRatio);
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    const targetWidth = Math.round(width * scale);
+    const targetHeight = Math.round(height * scale);
+    if (targetWidth !== backingWidth || targetHeight !== backingHeight) {
+      backingWidth = canvas.width = targetWidth;
+      backingHeight = canvas.height = targetHeight;
+    } else {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, backingWidth, backingHeight);
+    }
     context.setTransform(scale, 0, 0, scale, 0, 0);
     const numbers = [...(model?.numbers ?? [])];
     const xyz = numbers.map((_, index) => model.coordinates.slice(index * 3, index * 3 + 3));
@@ -91,10 +152,16 @@ export function moleculeView(canvas, onPick, getElement) {
       for (let left = 0; left < right; ++left) {
         const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
         const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
-        if (distance >= .15 && distance <= cutoff) addLine(projected[left], projected[right], "#a5b7ab", Math.max(3, atomSize(right) * .41));
+        if (distance >= .15 && distance <= cutoff) {
+          addLine(projected[left], projected[right], "#a5b7ab", Math.max(3, (atomSize(left) + atomSize(right)) * .205));
+        }
       }
     }
-    if (selection.length === 2) addLine(projected[selection[0]], projected[selection[1]], "#f2d371", 2);
+    for (let step = 1; step < selection.length; ++step) {
+      if (projected[selection[step - 1]] && projected[selection[step]]) {
+        addLine(projected[selection[step - 1]], projected[selection[step]], "#f2d371", 2);
+      }
+    }
     const maxForce = forces && !preview ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...forces.slice(3 * index, 3 * index + 3))), 0) : 0;
     projected.forEach(([screenX, screenY, z], index) => {
       const number = numbers[index], radius = atomSize(index);
@@ -147,10 +214,23 @@ export function moleculeView(canvas, onPick, getElement) {
     return {index: anchor.index, point, target, moved, dragged};
   }
 
+  function twoPointerDistance() {
+    const [first, second] = [...activePointers.values()];
+    return Math.hypot(first[0] - second[0], first[1] - second[1]);
+  }
+
   canvas.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0 || !unproject) return;
+    if (event.button !== 0 || !unproject) return;
     canvas.setPointerCapture(event.pointerId);
     const start = pointerPosition(event);
+    activePointers.set(event.pointerId, start);
+    if (activePointers.size === 2) {
+      down = preview = undefined;
+      pinchDistance = twoPointerDistance();
+      draw();
+      return;
+    }
+    if (!event.isPrimary || activePointers.size > 1) return;
     const anchor = hits.find(({x, y, radius}) => Math.hypot(x - start[0], y - start[1]) <= radius + 4);
     down = {start, last: start, anchor, pointerId: event.pointerId, projectBack: unproject,
       world: anchor ? unproject(...start, anchor.z) : undefined};
@@ -161,10 +241,23 @@ export function moleculeView(canvas, onPick, getElement) {
     }
   });
   canvas.addEventListener("pointermove", event => {
+    if (activePointers.has(event.pointerId)) {
+      activePointers.set(event.pointerId, pointerPosition(event));
+      if (activePointers.size === 2) {
+        const nextDistance = twoPointerDistance();
+        if (pinchDistance && nextDistance > 0) {
+          zoom = Math.max(.35, Math.min(3, zoom * nextDistance / pinchDistance));
+          pinchDistance = nextDistance;
+          draw();
+        }
+        return;
+      }
+    }
     if (down?.pointerId !== event.pointerId) return;
     if (mode === "rotate" || (mode === "move" && !down.anchor)) {
       const position = pointerPosition(event);
-      yaw += (position[0] - down.last[0]) * .012; pitch += (position[1] - down.last[1]) * .012;
+      yaw += (position[0] - down.last[0]) * .012;
+      pitch = clampPitch(pitch + (position[1] - down.last[1]) * .012);
       down.last = position; draw(); return;
     }
     const {index, point, moved, target, dragged} = gesture(event);
@@ -177,13 +270,22 @@ export function moleculeView(canvas, onPick, getElement) {
     draw();
   });
   canvas.addEventListener("pointerup", event => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) pinchDistance = null;
     if (down?.pointerId !== event.pointerId) return;
     const pick = gesture(event);
     down = preview = undefined;
     if (mode !== "rotate") onPick?.(pick);
     draw();
   });
+  canvas.addEventListener("pointercancel", event => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) pinchDistance = null;
+    if (down?.pointerId === event.pointerId) { down = preview = undefined; draw(); }
+  });
   canvas.addEventListener("lostpointercapture", event => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) pinchDistance = null;
     if (down?.pointerId === event.pointerId) { down = preview = undefined; draw(); }
   });
   canvas.addEventListener("wheel", event => {
@@ -192,7 +294,7 @@ export function moleculeView(canvas, onPick, getElement) {
   canvas.parentElement.addEventListener("keydown", event => {
     const offsets = {ArrowLeft: [-.18, 0], ArrowRight: [.18, 0], ArrowUp: [0, -.18], ArrowDown: [0, .18]};
     if (!offsets[event.key]) return;
-    event.preventDefault(); yaw += offsets[event.key][0]; pitch += offsets[event.key][1]; draw();
+    event.preventDefault(); yaw += offsets[event.key][0]; pitch = clampPitch(pitch + offsets[event.key][1]); draw();
   });
   new ResizeObserver(draw).observe(canvas);
   return {set(input, arrows, volume, picked = []) {

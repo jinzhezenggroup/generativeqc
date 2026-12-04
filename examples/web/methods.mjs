@@ -9,6 +9,36 @@ const nativeSpins = {
 const labels = {hf: "Hartree–Fock", mp2: "MP2", ccsd: "CCSD", "ccsd(t)": "CCSD(T)",
   "df-ccsd(t)": "DF-CCSD(T)", "gfn2-xtb": "GFN2-xTB", "wb97m-v": "ωB97M-V", "r2scan-3c": "r²SCAN-3c"};
 
+const featuredIds = new Set([
+  "pbe", "pbe-d4(bj-eeq-atm)", "b3lyp", "pbe0", "wb97m-v", "r2scan-3c",
+  "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)", "gfn2-xtb",
+]);
+
+/** Categorize methods so popular choices stay near the top while raw LibXC
+ * entries remain searchable without cluttering the primary choices. */
+export function methodCategory(group, entry) {
+  if (featuredIds.has(group.id)) return "featured";
+  if (!group.dft) return "wavefunction";
+  if (entry?.name.startsWith("libxc")) return "libxc";
+  return "dft";
+}
+
+/** Case-insensitive match against method id, display label, or native selector. */
+export function matchesMethodFilter(group, entry, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return group.id.toLowerCase().includes(needle) ||
+    group.label.toLowerCase().includes(needle) ||
+    (entry?.name.toLowerCase().includes(needle) ?? false);
+}
+
+/** Whether optional SCF density fitting (RI/DF) can be toggled by the user. */
+export function supportsScfDf(group, entry) {
+  if (!group || !entry?.cpu || entry.auxiliary || entry.basis) return false;
+  if (group.id === "gfn2-xtb") return false;
+  return group.dft || group.id === "hf";
+}
+
 /** Group the compiled selectors by physical method without inventing missing spin variants. */
 export function groupMethods(entries) {
   const groups = new Map();

@@ -18,7 +18,9 @@ def package(site: Path, output: Path) -> None:
     if output.is_relative_to(site):
         raise ValueError("Pages output must be outside the input site")
     binary = site / "generativeqc_web.wasm"
+    glue = site / "generativeqc_web.mjs"
     size = binary.stat().st_size
+    glue_bytes = glue.read_bytes()
     with binary.open("rb") as source, TemporaryFile() as compressed:
         with gzip.GzipFile(
             fileobj=compressed, mode="wb", compresslevel=6, mtime=0
@@ -27,14 +29,20 @@ def package(site: Path, output: Path) -> None:
         if not 0 < compressed.tell() <= 64 * PART_BYTES:
             raise ValueError("WASM package exceeds the manifest's 64-part limit")
         compressed.seek(0)
-        # Immutable paths must identify the served bytes, not just the
-        # decoded binary: a different zlib build can emit different gzip.
-        version = hashlib.file_digest(compressed, "sha256").hexdigest()
+        # Immutable paths must identify both the served gzip WASM payload and
+        # its paired Emscripten JS glue so deployments never mix versions.
+        hasher = hashlib.sha256()
+        while chunk := compressed.read(1024 * 1024):
+            hasher.update(chunk)
+        hasher.update(b"\0glue\0")
+        hasher.update(glue_bytes)
+        version = hasher.hexdigest()
         compressed.seek(0)
         # A fresh directory avoids including obsolete versions or upload state.
         shutil.copytree(site, output, ignore=shutil.ignore_patterns(binary.name))
         shard_dir = output / "engine" / version
         shard_dir.mkdir(parents=True)
+        (shard_dir / glue.name).write_bytes(glue_bytes)
         parts = []
         while payload := compressed.read(PART_BYTES):
             (shard_dir / f"part-{len(parts):02d}").write_bytes(payload)
@@ -45,6 +53,7 @@ def package(site: Path, output: Path) -> None:
         "version": version,
         "encoding": "gzip",
         "decodedBytes": size,
+        "glue": f"engine/{version}/{glue.name}",
         "parts": parts,
     }
     (output / "engine-manifest.json").write_text(

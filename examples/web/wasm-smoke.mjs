@@ -18,6 +18,8 @@ const geometry = parseXYZ("3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572
 assert.deepEqual(parseXYZ(formatXYZ(geometry.numbers, geometry.coordinates)), geometry);
 assert.throws(() => parseXYZ("2\nMismatched\nH 0 0 0"));
 assert.equal(parseXYZ(Array.from({length: 17}, (_, index) => `C ${index} 0 0`).join("\n")).numbers.length, 17);
+assert.deepEqual(parseXYZ("8 0 0 0\n1 0 0 0.96D0 extra_col").numbers, [8, 1]);
+assert.equal(parseXYZ("2\nf1\nH 0 0 0\nH 0 0 0.74\n2\nf2\nH 0 0 0\nH 0 0 0.80").coordinates[5], 0.74);
 const catalog = readCatalog(wasm);
 const methods = groupMethods(catalog.methods);
 const fullNativeCatalog = process.env.GQC_WEB_FULL_NATIVE_CATALOG === "1";
@@ -67,6 +69,15 @@ const hydrogen = parseXYZ("H 0 0 0\nH 0 0 .74");
 const hydrogenHF = execute(wasm, {...model, ...hydrogen, method: "rhf", basis: "cc-pVDZ", withForces: false,
   basisData: packBasis(presets.get("cc-pvdz"), hydrogen.numbers).data});
 assert.ok(Math.abs(hydrogenHF.energy + 1.1287000935564433) < 1e-8);
+// Optional SCF density fitting and solver options on CPU WASM.
+const scfAux = parseBasis(await readFile(resolve(site, "basis-data/def2-svp-rifit.json"), "utf8"));
+const dfWaterPbe = execute(wasm, {...model, method: "pbe-rks", withForces: false,
+  auxiliaryData: packBasis(scfAux, model.numbers).data,
+  solverOptions: {maxScfIterations: 80, energyTolerance: 1e-9, densityTolerance: 1e-7}});
+assert.ok(Number.isFinite(dfWaterPbe.energy) && Math.abs(dfWaterPbe.energy + 75.2255667) < 2e-2);
+const dfWaterRhf = execute(wasm, {...model, method: "rhf", withForces: false,
+  auxiliaryData: packBasis(scfAux, model.numbers).data});
+assert.ok(Number.isFinite(dfWaterRhf.energy) && Math.abs(dfWaterRhf.energy + 74.9630231) < 2e-2);
 assert.throws(() => execute(wasm, {...model, ...hydrogen, method: "rhf", basisData: new Float64Array([0, 1, 1])}), /Truncated/);
 assert.throws(() => execute(wasm, {...model, ...hydrogen, method: "r2scan-3c-rks",
   basisData: packBasis(presets.get("cc-pvdz"), hydrogen.numbers).data}), /requires its own basis/);

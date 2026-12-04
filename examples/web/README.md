@@ -19,6 +19,7 @@ its license are packaged as same-origin static assets and loaded only on SMILES 
 emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DGENERATIVEQC_BUILD_WEB=ON -DGENERATIVEQC_BUILD_CLI=OFF \
   -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_ENABLE_CUDA=OFF \
+  -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
   -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
 cmake --build build-web --target generativeqc_web generativeqc_web_size
 python -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/web/site
@@ -151,12 +152,16 @@ python examples/web/package-pages.py build-web/examples/web/site dist
 wrangler pages deploy dist --project-name generativeqc --branch master
 ```
 
-The Web workbench Pages workflow builds on published releases, manual dispatch,
-and changes under `examples/web/` or to the workflow on `master`. It always
-uploads a package artifact. Production upload is opt-in via the repository
-variable `CLOUDFLARE_PAGES_DEPLOY=true` and the `CLOUDFLARE_ACCOUNT_ID` and
-`CLOUDFLARE_API_TOKEN` secrets. A manual dispatch on a non-master branch only
-builds an artifact. The manual CLI path does not require these GitHub settings.
+The Web workbench Pages workflow builds and runs Node + Chromium smoke tests on
+pull requests, published releases, manual dispatch, and `master` pushes affecting
+`examples/web/`, web bridge headers, `CMakeLists.txt`, or the workflow itself.
+It always uploads a `generativeqc-pages` artifact. Production deployment on
+`master` and releases runs automatically whenever both `CLOUDFLARE_ACCOUNT_ID`
+and `CLOUDFLARE_API_TOKEN` repository secrets are configured (set repository
+variable `CLOUDFLARE_PAGES_DEPLOY=false` to pause production deploys without
+removing secrets, or `true` to make missing secrets fail the job). A manual
+dispatch on a non-master branch only builds and verifies an artifact. The manual
+CLI path does not require these GitHub settings.
 
 ## Verification
 

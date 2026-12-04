@@ -17,7 +17,19 @@ export function makeJobLog(job, {result, duration, state, error}) {
     `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];
   if (job.grid !== undefined) lines.push(`DFT quadrature level: ${job.grid}`);
   if (job.vibrationTemperature !== undefined) lines.push(`Vibrational analysis temperature: ${job.vibrationTemperature} K`);
-  if (job.auxiliaryBasis) lines.push(`Correlation fitting basis: ${job.auxiliaryBasis} (RHF not fitted)`);
+  if (job.auxiliaryBasis) {
+    lines.push(job.scfDensityFitting
+      ? `SCF density fitting auxiliary basis: ${job.auxiliaryBasis}`
+      : `Correlation fitting basis: ${job.auxiliaryBasis} (RHF not fitted)`);
+  }
+  if (job.solverOptions) {
+    const parts = [];
+    if (job.solverOptions.maxScfIterations) parts.push(`max SCF iterations: ${job.solverOptions.maxScfIterations}`);
+    if (job.solverOptions.energyTolerance) parts.push(`energy tol: ${job.solverOptions.energyTolerance}`);
+    if (job.solverOptions.densityTolerance) parts.push(`density tol: ${job.solverOptions.densityTolerance}`);
+    if (job.solverOptions.maxOptSteps) parts.push(`max opt steps: ${job.solverOptions.maxOptSteps}`);
+    if (parts.length) lines.push(`Solver overrides: ${parts.join(", ")}`);
+  }
   if (job.basisRepresentation) lines.push(`BSE data version: ${job.basisVersion}   AO representation: ${job.basisRepresentation}`);
   lines.push("", "Input orientation (Å)", ...coordinateLines(job.numbers, job.coordinates));
   if (error) lines.push("", `Diagnostic: ${error}`);
@@ -33,10 +45,19 @@ export function makeJobLog(job, {result, duration, state, error}) {
       `Displacement (Bohr): ${stepBohr}   Projected rigid modes: ${rigidCount}`,
       `Raw Hessian asymmetry (Eh/Bohr^2): ${sci(asymmetry)}`,
       ...modes.map(({frequencyCm1}, index) => `  ${index + 1}  ${fixed(Math.abs(frequencyCm1))}${frequencyCm1 < 0 ? "i" : ""} cm^-1`));
-    if (thermo) lines.push(`Vibrational contributions only at ${temperatureK} K`,
-      `ZPE: ${fixed(thermo.zpeKJMol)} kJ/mol   U: ${fixed(thermo.internalKJMol)} kJ/mol   A: ${fixed(thermo.helmholtzKJMol)} kJ/mol`,
-      `S: ${fixed(thermo.entropyJMolK)} J/(mol K)   Cv: ${fixed(thermo.cvJMolK)} J/(mol K)`);
-    else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
+    if (thermo) {
+      lines.push(`Vibrational contributions only at ${temperatureK} K`,
+        `ZPE: ${fixed(thermo.zpeKJMol)} kJ/mol   U: ${fixed(thermo.internalKJMol)} kJ/mol   A: ${fixed(thermo.helmholtzKJMol)} kJ/mol`,
+        `S: ${fixed(thermo.entropyJMolK)} J/(mol K)   Cv: ${fixed(thermo.cvJMolK)} J/(mol K)`);
+      if (Number.isFinite(thermo.enthalpyCorrectionKJMol) && Number.isFinite(thermo.gibbsCorrectionKJMol)) {
+        const kjPerEh = 2625.4996394798254;
+        lines.push(`Ideal-gas RRHO thermochemistry (P = ${thermo.pressurePa} Pa, sigma = ${thermo.symmetryNumber})`,
+          `Trans U: ${fixed(thermo.transInternalKJMol)} kJ/mol   Trans S: ${fixed(thermo.transEntropyJMolK)} J/(mol K)`,
+          `Rot   U: ${fixed(thermo.rotInternalKJMol)} kJ/mol   Rot   S: ${fixed(thermo.rotEntropyJMolK)} J/(mol K)   Elec S: ${fixed(thermo.elecEntropyJMolK)} J/(mol K)`,
+          `Thermal H correction: ${fixed(thermo.enthalpyCorrectionKJMol)} kJ/mol   H (Eh): ${fixed(result.energy + thermo.enthalpyCorrectionKJMol / kjPerEh)}`,
+          `Thermal G correction: ${fixed(thermo.gibbsCorrectionKJMol)} kJ/mol   G (Eh): ${fixed(result.energy + thermo.gibbsCorrectionKJMol / kjPerEh)}`);
+      }
+    } else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
       "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
   const {ks, correlation, geometryEvaluations, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;

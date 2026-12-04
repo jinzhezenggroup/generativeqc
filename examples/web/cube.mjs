@@ -44,21 +44,24 @@ export function parseCube(text) {
   const gridCount = sizes.reduce((product, size) => product * size, 1);
   if (!Number.isInteger(atomCount) || atomCount < 1 || atomCount > lines.length - 7 || originRaw.length < 3 ||
       originRaw.some(value => !Number.isFinite(value)) || (originRaw[3] ?? 1) !== 1 ||
-      axisRows.some(axis => axis.length !== 4 || !axis.every(Number.isFinite) ||
-        Math.sign(axis[0]) !== Math.sign(axisRows[0][0])) ||
+      axisRows.some(axis => axis.length !== 4 || !axis.every(Number.isFinite)) ||
       sizes.some(size => !Number.isInteger(size) || size < 2) || gridCount > limit) {
     throw new Error("Cube 不受支持：需要单字段和最多 35 万个网格点。");
   }
-  const unit = axisRows[0][0] < 0 ? 1 : angstromPerBohr;
-  const origin = originRaw.slice(0, 3).map(value => value * unit);
-  const axes = axisRows.map(axis => axis.slice(1).map(value => value * unit));
+  const allNegativeAxes = axisRows.every(axis => axis[0] < 0);
+  const coordUnit = allNegativeAxes ? 1 : angstromPerBohr;
+  const origin = originRaw.slice(0, 3).map(value => value * coordUnit);
+  const axes = axisRows.map(axis => {
+    const axisUnit = axis[0] < 0 ? 1 : angstromPerBohr;
+    return axis.slice(1).map(value => value * axisUnit);
+  });
   const numbers = [], coordinates = [];
   for (let atom = 0; atom < atomCount; ++atom) {
     const [number, , ...point] = row(6 + atom);
     if (!Number.isInteger(number) || !elements[number] || point.length !== 3 || !point.every(Number.isFinite)) {
       throw new Error("Cube 的原子记录无效。");
     }
-    numbers.push(number); coordinates.push(...point.map(value => value * unit));
+    numbers.push(number); coordinates.push(...point.map(value => value * coordUnit));
   }
   let cursor = 6 + atomCount;
   if (signedAtoms < 0 && (row(cursor++).length !== 2 || row(cursor - 1)[0] !== 1)) {
@@ -76,34 +79,52 @@ export function parseCube(text) {
   return {numbers, coordinates, origin, axes, sizes, values, maximum, minimum};
 }
 
-/** Sample signed isosurface edge crossings; the renderer shows a point preview, not a mesh. */
+/** Sample signed isosurface edge crossings without per-voxel allocations or scan-stride banding. */
 export function surfacePoints(cube, isovalue) {
   const [nx, ny, nz] = cube.sizes;
-  const strides = [ny * nz, nz, 1];
+  const strideX = ny * nz, strideY = nz;
+  const [ox, oy, oz] = cube.origin;
+  const [[ax0, ay0, az0], [ax1, ay1, az1], [ax2, ay2, az2]] = cube.axes;
+  const values = cube.values;
+  const hasNegative = cube.minimum < 0;
+  const maxPoints = 8000;
   const points = [];
-  for (let index = 0; index < cube.values.length; ++index) {
-    const grid = [Math.floor(index / strides[0]), Math.floor(index / nz) % ny, index % nz];
-    const first = cube.values[index];
-    for (let direction = 0; direction < 3; ++direction) {
-      if (grid[direction] === [nx, ny, nz][direction] - 1) continue;
-      const second = cube.values[index + strides[direction]];
-      for (const sign of (cube.minimum < 0 ? [1, -1] : [1])) {
-        const value = isovalue * sign;
-        if ((first < value) === (second < value)) continue;
-        const fraction = (value - first) / (second - first);
-        for (let axis = 0; axis < 3; ++axis) {
-          points.push(cube.origin[axis] + grid[0] * cube.axes[0][axis] + grid[1] * cube.axes[1][axis] +
-            grid[2] * cube.axes[2][axis] + fraction * cube.axes[direction][axis]);
-        }
-        points.push(sign);
+  const emit = (bx, by, bz, dx, dy, dz, first, second) => {
+    if ((first < isovalue) !== (second < isovalue)) {
+      const f = (isovalue - first) / (second - first);
+      points.push(bx + f * dx, by + f * dy, bz + f * dz, 1);
+    }
+    if (hasNegative && (first < -isovalue) !== (second < -isovalue)) {
+      const f = (-isovalue - first) / (second - first);
+      points.push(bx + f * dx, by + f * dy, bz + f * dz, -1);
+    }
+  };
+  let index = 0;
+  for (let ix = 0; ix < nx; ++ix) {
+    const x0 = ox + ix * ax0, y0 = oy + ix * ay0, z0 = oz + ix * az0;
+    for (let iy = 0; iy < ny; ++iy) {
+      const x1 = x0 + iy * ax1, y1 = y0 + iy * ay1, z1 = z0 + iy * az1;
+      for (let iz = 0; iz < nz; ++iz, ++index) {
+        const first = values[index];
+        const bx = x1 + iz * ax2, by = y1 + iz * ay2, bz = z1 + iz * az2;
+        if (ix + 1 < nx) emit(bx, by, bz, ax0, ay0, az0, first, values[index + strideX]);
+        if (iy + 1 < ny) emit(bx, by, bz, ax1, ay1, az1, first, values[index + strideY]);
+        if (iz + 1 < nz) emit(bx, by, bz, ax2, ay2, az2, first, values[index + 1]);
       }
     }
   }
-  const stride = Math.max(1, Math.ceil(points.length / (4 * 8000)));
-  if (stride === 1) return new Float32Array(points);
-  const result = new Float32Array(Math.ceil(points.length / (4 * stride)) * 4);
-  for (let source = 0, target = 0; source < points.length; source += 4 * stride, target += 4) {
-    result.set(points.slice(source, source + 4), target);
+  const totalPoints = points.length / 4;
+  if (totalPoints <= maxPoints) return new Float32Array(points);
+  // Uniform fractional sampling across the full crossing list avoids scan-order
+  // striping and ensures every lobe keeps proportional point density.
+  const result = new Float32Array(maxPoints * 4);
+  for (let sample = 0; sample < maxPoints; ++sample) {
+    const source = Math.floor((sample + 0.5) * totalPoints / maxPoints) * 4;
+    const target = sample * 4;
+    result[target] = points[source];
+    result[target + 1] = points[source + 1];
+    result[target + 2] = points[source + 2];
+    result[target + 3] = points[source + 3];
   }
   return result;
 }
