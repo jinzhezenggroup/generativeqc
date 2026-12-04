@@ -16,6 +16,7 @@
 #include "f12/generated_f12_tplus_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "response/solve.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -192,9 +193,15 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
     }
   }
   auto eig = tensor::cpu_symmetric_eigen(std::move(sym), naux, plan);
+  if (naux == 0) {
+    throw std::invalid_argument("DF Coulomb metric requires non-empty auxiliary basis");
+  }
   double max_ev = 0.0;
   for (double v : eig.values) {
     max_ev = std::max(max_ev, v);
+  }
+  if (!std::isfinite(max_ev) || max_ev <= 0.0) {
+    throw std::runtime_error("DF Coulomb metric has no positive eigenvalues");
   }
   const double cutoff = std::max(1.0e-15, rel_threshold * max_ev);
   MetricSpectralInfo info;
@@ -203,9 +210,11 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
   info.vectors = std::move(eig.vectors);
   info.kept.assign(naux, false);
   info.inv_sqrt.assign(naux * naux, 0.0);
+  std::size_t kept_count = 0;
   for (std::size_t k = 0; k < naux; ++k) {
     if (info.values[k] <= cutoff) continue;
     info.kept[k] = true;
+    ++kept_count;
     const double w = 1.0 / std::sqrt(info.values[k]);
     for (std::size_t i = 0; i < naux; ++i) {
       const double uik = info.vectors[i * naux + k] * w;
@@ -214,19 +223,23 @@ MetricSpectralInfo build_metric_spectral(const std::vector<double>& metric, std:
       }
     }
   }
+  if (kept_count == 0) {
+    throw std::runtime_error(
+        "DF Coulomb metric retained zero auxiliary modes above metric_relative_threshold");
+  }
   return info;
 }
 
 // Accumulate exact nuclear derivative of `sum_{P, mu, nu} y_b[P, mu, nu] * dB[P, mu, nu]`
-// where B = J^{-1/2} A^T, via exact Daleckii-Krein metric-power differentiation:
+// where B = J^{-1/2} A^T, via exact Daleckii-Krein metric-power differentiation and direct
+// weighted DF derivative contraction (never materializing the coordinate-major dA/dR tensor):
 //   d/dR sum Y * B = sum (J^{-1/2} Y) * dA + sum bar_J * dJ.
-void accumulate_df_b_derivative(const std::vector<double>& y_b, const std::vector<double>& raw_a,
-                                const MetricSpectralInfo& j_spec,
-                                const integrals::DensityFittingIntegralData& df,
+void accumulate_df_b_derivative(const core::System& obs_system, const core::System& df_aux_system,
+                                const std::vector<double>& y_b, const std::vector<double>& raw_a,
+                                const MetricSpectralInfo& j_spec, std::size_t nbf,
                                 std::vector<double>& grad, const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = j_spec.naux;
-  const std::size_t nbf_sq = df.nbf * df.nbf;
-  const std::size_t ncoord = df.ncoord;
+  const std::size_t nbf_sq = nbf * nbf;
 
   // 1. bar_A[Q, mu, nu] = sum_P J^{-1/2}[Q, P] * y_b[P, mu, nu].
   std::vector<double> bar_a(naux * nbf_sq, 0.0);
@@ -268,11 +281,16 @@ void accumulate_df_b_derivative(const std::vector<double>& y_b, const std::vecto
       } else if (j_spec.kept[p] != j_spec.kept[q]) {
         const double lp = j_spec.values[p];
         const double lq = j_spec.values[q];
+        const double diff = lp - lq;
+        const double scale = std::max({std::abs(lp), std::abs(lq), 1.0e-15});
+        if (std::abs(diff) <= 1.0e-12 * scale) {
+          throw std::runtime_error(
+              "DF Coulomb metric derivative is ill-conditioned: near-degenerate eigenvalue pair "
+              "straddles metric_relative_threshold");
+        }
         const double fp = j_spec.kept[p] ? (1.0 / std::sqrt(lp)) : 0.0;
         const double fq = j_spec.kept[q] ? (1.0 / std::sqrt(lq)) : 0.0;
-        if (std::abs(lp - lq) > 1.0e-14) {
-          coeff = (fp - fq) / (lp - lq);
-        }
+        coeff = (fp - fq) / diff;
       }
       w_eig[p * naux + q] *= coeff;
     }
@@ -283,20 +301,19 @@ void accumulate_df_b_derivative(const std::vector<double>& y_b, const std::vecto
   tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), j_spec.vectors.data(), bar_j.data(), 1.0,
                    0.0, plan);
 
-  // 3. Contract bar_A with dA[coord, mu*nu, Q] and bar_J with dJ[coord, P, Q].
-  for (std::size_t coord = 0; coord < ncoord; ++coord) {
-    const double* da = df.three_center_derivative.data() + coord * nbf_sq * naux;
-    const double* dj = df.metric_derivative.data() + coord * naux * naux;
-    double acc = 0.0;
+  // 3. Transpose bar_A from [Q, mu*nu] to public three-center layout [mu*nu, Q] and contract
+  //    directly through the weighted DF derivative owner (no coordinate-major dA/dR tensor).
+  std::vector<double> bar_a_ao_aux(nbf_sq * naux, 0.0);
+  for (std::size_t q = 0; q < naux; ++q) {
+    const double* src = bar_a.data() + q * nbf_sq;
     for (std::size_t ij = 0; ij < nbf_sq; ++ij) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        acc += bar_a[q * nbf_sq + ij] * da[ij * naux + q];
-      }
+      bar_a_ao_aux[ij * naux + q] = src[ij];
     }
-    for (std::size_t k = 0; k < naux * naux; ++k) {
-      acc += bar_j[k] * dj[k];
-    }
-    grad[coord] += acc;
+  }
+  const auto df_grad = integrals::contract_weighted_density_fitting_derivative(
+      obs_system, df_aux_system, bar_j, bar_a_ao_aux);
+  for (std::size_t coord = 0; coord < grad.size(); ++coord) {
+    grad[coord] += df_grad[coord];
   }
 }
 
@@ -316,13 +333,17 @@ struct ConvergedDfRhfReference {
 };
 
 ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
-    const core::System& obs_system, const integrals::DensityFittingIntegralData& df,
-    std::size_t nbf, double nuclear_repulsion, const std::vector<double>& nuclear_repulsion_deriv,
-    const std::vector<double>& overlap, const std::vector<double>& overlap_deriv,
-    const std::vector<double>& hcore, const std::vector<double>& hcore_deriv,
-    const F12CorrectionOptions& options) {
+    const core::System& obs_system, const core::System& df_aux_system,
+    const integrals::DensityFittingIntegralData& df, std::size_t nbf, double nuclear_repulsion,
+    const std::vector<double>& nuclear_repulsion_deriv, const std::vector<double>& overlap,
+    const std::vector<double>& overlap_deriv, const std::vector<double>& hcore,
+    const std::vector<double>& hcore_deriv, const F12CorrectionOptions& options) {
   if (obs_system.multiplicity != 1) {
     throw std::invalid_argument("closed-shell DF-MP2 ΔCV/ΔSR driver requires multiplicity=1");
+  }
+  if (!std::isfinite(options.metric_relative_threshold) ||
+      options.metric_relative_threshold < 0.0 || options.metric_relative_threshold >= 1.0) {
+    throw std::invalid_argument("metric_relative_threshold must be finite and in [0, 1)");
   }
   int ionic_sum = 0;
   for (const auto& atom : obs_system.atoms) {
@@ -436,11 +457,25 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
     prev_e = energy;
 
     if (iter > 1 && de < options.scf_energy_tolerance && comm < options.scf_commutator_tolerance) {
-      diag_fock(fock, c_mo, eps);
-      build_d(c_mo, c_occ, d_hf);
-      ref.hf_energy = energy;
-      converged = true;
-      break;
+      std::vector<double> c_cand, eps_cand, c_occ_cand, d_cand;
+      diag_fock(fock, c_cand, eps_cand);
+      build_d(c_cand, c_occ_cand, d_cand);
+      // Verify the stationary density matches the aufbau occupied projector of the Fock matrix
+      // so we never return an energy evaluated on a different occupation than c_mo / d_hf.
+      double max_d_diff = 0.0;
+      for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+        max_d_diff = std::max(max_d_diff, std::abs(d_cand[idx] - d_hf[idx]));
+      }
+      const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+      if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+        c_mo = std::move(c_cand);
+        eps = std::move(eps_cand);
+        c_occ = std::move(c_occ_cand);
+        d_hf = std::move(d_cand);
+        ref.hf_energy = energy;
+        converged = true;
+        break;
+      }
     }
 
     // Orthonormal commutator error vector for diagonal-normalized Pulay DIIS.
@@ -515,7 +550,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
   }
 
   if (options.compute_forces) {
-    const std::size_t ncoord = df.ncoord;
+    const std::size_t ncoord = obs_system.atoms.size() * 3;
     std::vector<double> grad(nuclear_repulsion_deriv.begin(), nuclear_repulsion_deriv.end());
 
     // Energy-weighted density W_hf[mu, nu] = sum_i eps_i C[mu, i] C[nu, i].
@@ -557,7 +592,8 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
         yp[k] = four_q * ref.d_hf[k] - 2.0 * dbd[k];
       }
     }
-    accumulate_df_b_derivative(y_hf, df.three_center, ref.j_spec, df, grad, plan);
+    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, ref.j_spec, nbf,
+                               grad, plan);
 
     ref.hf_forces.resize(ncoord);
     for (std::size_t c = 0; c < ncoord; ++c) {
@@ -574,14 +610,22 @@ struct DfMp2StateResult {
 
 // Evaluate frozen-core closed-shell DF-MP2 correlation energy and exact analytic nuclear forces
 // on a converged DF-RHF reference (including frozen-core occ-occ response and CPHF Z-vector).
-DfMp2StateResult evaluate_frozen_core_df_mp2_corr(const ConvergedDfRhfReference& ref,
-                                                  const integrals::DensityFittingIntegralData& df,
-                                                  const std::vector<double>& overlap_deriv,
-                                                  const std::vector<double>& hcore_deriv,
-                                                  std::size_t n_frozen, bool compute_forces,
-                                                  const tensor::CpuLinalgPlan& plan) {
+DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const ConvergedDfRhfReference& ref, const integrals::DensityFittingIntegralData& df,
+    const std::vector<double>& overlap_deriv, const std::vector<double>& hcore_deriv,
+    std::size_t n_frozen, bool compute_forces, const tensor::CpuLinalgPlan& plan) {
   if (n_frozen >= ref.n_occ) {
     throw std::invalid_argument("n_frozen must be strictly less than n_occ");
+  }
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  if (n_frozen > 0) {
+    const double boundary_gap = ref.eps[n_frozen] - ref.eps[n_frozen - 1];
+    if (!std::isfinite(boundary_gap) || std::abs(boundary_gap) <= kFrozenGapTolerance) {
+      throw std::invalid_argument(
+          "frozen-core boundary splits degenerate or near-degenerate occupied orbitals; "
+          "freeze or activate the entire degenerate shell");
+    }
   }
   const std::size_t nbf = ref.nbf;
   const std::size_t nbf_sq = nbf * nbf;
@@ -726,7 +770,13 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(const ConvergedDfRhfReference&
   //    => P^(2)_{fi} = P^(2)_{if} = M[f, i] / (eps_f - eps_i)!
   for (std::size_t f = 0; f < n_frozen; ++f) {
     for (std::size_t i = n_frozen; i < n_occ; ++i) {
-      const double val = m_mat[f * n_mo + i] / (ref.eps[i] - ref.eps[f]);
+      const double denom = ref.eps[i] - ref.eps[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "frozen-core boundary splits degenerate or near-degenerate occupied orbitals; "
+            "freeze or activate the entire degenerate shell");
+      }
+      const double val = m_mat[f * n_mo + i] / denom;
       p2[f * n_mo + i] = val;
       p2[i * n_mo + f] = val;
     }
@@ -768,42 +818,92 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(const ConvergedDfRhfReference&
     }
   }
 
-  // Assemble exact RHF CPHF Hessian [n_ov, n_ov] and solve via pivoted Gaussian elimination.
-  std::vector<double> cphf_mat(n_ov * n_ov, 0.0);
+  // Solve RHF CPHF Z-vector via the shared native response solver with a matrix-free DF
+  // Hessian-vector action (avoiding O((n_occ * n_vir)^2) dense Hessian materialization).
+  std::vector<double> diag_precond(n_ov, 0.0);
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t a = 0; a < n_vir; ++a) {
-      const std::size_t row = i * n_vir + a;
-      cphf_mat[row * n_ov + row] += (ref.eps[n_occ + a] - ref.eps[i]);
+      const double gap = ref.eps[n_occ + a] - ref.eps[i];
+      if (!std::isfinite(gap) || std::abs(gap) <= 1.0e-12) {
+        throw std::runtime_error("singular HOMO-LUMO gap in DF-MP2 CPHF Z-vector solve");
+      }
+      diag_precond[i * n_vir + a] = gap;
     }
   }
+
+  std::vector<double> b_oo(naux * n_occ * n_occ, 0.0);
+  std::vector<double> b_ov_full(naux * n_occ * n_vir, 0.0);
+  std::vector<double> b_vv(naux * n_vir * n_vir, 0.0);
   for (std::size_t p = 0; p < naux; ++p) {
     const double* bp = ref.b_mo.data() + p * n_mo * n_mo;
+    double* oo_p = b_oo.data() + p * n_occ * n_occ;
+    double* ov_p = b_ov_full.data() + p * n_occ * n_vir;
+    double* vv_p = b_vv.data() + p * n_vir * n_vir;
     for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        const std::size_t row = i * n_vir + a;
-        const double b_ia = bp[i * n_mo + (n_occ + a)];
-        for (std::size_t j = 0; j < n_occ; ++j) {
-          const double b_ij = bp[i * n_mo + j];
-          const std::size_t b_ja_row_base = j * n_mo;
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            const std::size_t col = j * n_vir + b;
-            const double b_jb = bp[b_ja_row_base + (n_occ + b)];
-            const double b_ab = bp[(n_occ + a) * n_mo + (n_occ + b)];
-            const double b_ib = bp[i * n_mo + (n_occ + b)];
-            const double b_ja = bp[b_ja_row_base + (n_occ + a)];
-            cphf_mat[row * n_ov + col] += 4.0 * b_ia * b_jb - b_ij * b_ab - b_ib * b_ja;
-          }
-        }
+      for (std::size_t j = 0; j < n_occ; ++j) oo_p[i * n_occ + j] = bp[i * n_mo + j];
+      for (std::size_t a = 0; a < n_vir; ++a) ov_p[i * n_vir + a] = bp[i * n_mo + (n_occ + a)];
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        vv_p[a * n_vir + b] = bp[(n_occ + a) * n_mo + (n_occ + b)];
       }
     }
   }
-  if (!solve_linear_system(cphf_mat, rhs_z, n_ov)) {
-    throw std::runtime_error("RHF CPHF Z-vector solve failed in DF-MP2 gradient");
+
+  std::vector<double> tmp_ov(n_ov, 0.0);
+  std::vector<double> tmp_oo(n_occ * n_occ, 0.0);
+  response::LinearResponseProblem cphf_problem{
+      n_ov,
+      [&](std::span<const double> x, std::span<double> y) {
+        if (x.size() != n_ov || y.size() != n_ov) {
+          throw std::invalid_argument("DF-MP2 CPHF response vector has the wrong shape");
+        }
+        for (std::size_t idx = 0; idx < n_ov; ++idx) {
+          y[idx] = diag_precond[idx] * x[idx];
+        }
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double* oo_p = b_oo.data() + p * n_occ * n_occ;
+          const double* ov_p = b_ov_full.data() + p * n_occ * n_vir;
+          const double* vv_p = b_vv.data() + p * n_vir * n_vir;
+          double q = 0.0;
+          for (std::size_t idx = 0; idx < n_ov; ++idx) {
+            q += ov_p[idx] * x[idx];
+          }
+          const double four_q = 4.0 * q;
+          for (std::size_t idx = 0; idx < n_ov; ++idx) {
+            y[idx] += four_q * ov_p[idx];
+          }
+          // -sum_{j,b} B^p_{ij} B^p_{ab} x_{jb}
+          tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_occ, oo_p, x.data(), tmp_ov.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_vir, tmp_ov.data(), vv_p, y.data(), -1.0, 1.0,
+                           plan);
+          // -sum_{j,b} B^p_{ib} B^p_{ja} x_{jb}
+          tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, ov_p, x.data(), tmp_oo.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_occ, tmp_oo.data(), ov_p, y.data(), -1.0, 1.0,
+                           plan);
+        }
+      },
+      response::LinearResponseSymmetry::Symmetric};
+
+  response::GmresOptions gmres_options{};
+  gmres_options.relative_tolerance = 1.0e-12;
+  gmres_options.absolute_tolerance = 1.0e-14;
+  gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
+  gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
+  const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
+  const auto response_result =
+      response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
+  if (!response_result.converged()) {
+    throw std::runtime_error(
+        std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
+        response::gmres_status_name(response_result.status));
   }
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t a = 0; a < n_vir; ++a) {
       // Z_{ia} multiplies dF^{skel}_{ia} once; symmetric P^(2)_{ia} = P^(2)_{ai} = 0.5 * Z_{ia}.
-      const double val = 0.5 * rhs_z[i * n_vir + a];
+      const double val = 0.5 * response_result.solution[i * n_vir + a];
       p2[i * n_mo + (n_occ + a)] = val;
       p2[(n_occ + a) * n_mo + i] = val;
     }
@@ -867,7 +967,7 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(const ConvergedDfRhfReference&
   const auto p2_ao = mo_to_ao(p2);
   const auto w2_ao = mo_to_ao(w2_mo);
 
-  const std::size_t ncoord = df.ncoord;
+  const std::size_t ncoord = obs_system.atoms.size() * 3;
   std::vector<double> grad(ncoord, 0.0);
   for (std::size_t c = 0; c < ncoord; ++c) {
     const double* dh = hcore_deriv.data() + c * nbf_sq;
@@ -921,7 +1021,8 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(const ConvergedDfRhfReference&
       }
     }
   }
-  accumulate_df_b_derivative(y_mp2, df.three_center, ref.j_spec, df, grad, plan);
+  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, ref.j_spec, nbf,
+                             grad, plan);
 
   res.corr_forces.resize(ncoord);
   for (std::size_t c = 0; c < ncoord; ++c) {
@@ -939,19 +1040,22 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
     throw std::invalid_argument("ΔCV requires n_frozen_cv <= n_frozen_valence");
   }
   const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
+  // Build DF values only; nuclear force contractions stream directly through
+  // contract_weighted_density_fitting_derivative without materializing dA/dR.
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system,
-                                                             options.compute_forces, 0.0);
+                                                             /*include_derivatives=*/false, 0.0);
   // Converge ONE shared DF-RHF determinant and evaluate both active spaces on it (#3205).
   const auto ref = solve_closed_shell_df_rhf_with_hcore(
-      obs_system, df, one_e.nbf, one_e.nuclear_repulsion, one_e.nuclear_repulsion_derivative,
-      one_e.overlap, one_e.overlap_derivative, one_e.hcore, one_e.hcore_derivative, options);
+      obs_system, df_aux_system, df, one_e.nbf, one_e.nuclear_repulsion,
+      one_e.nuclear_repulsion_derivative, one_e.overlap, one_e.overlap_derivative, one_e.hcore,
+      one_e.hcore_derivative, options);
 
   const auto val = evaluate_frozen_core_df_mp2_corr(
-      ref, df, one_e.overlap_derivative, one_e.hcore_derivative, options.n_frozen_valence,
-      options.compute_forces, options.linalg_plan);
-  const auto cv = evaluate_frozen_core_df_mp2_corr(ref, df, one_e.overlap_derivative,
-                                                   one_e.hcore_derivative, options.n_frozen_cv,
-                                                   options.compute_forces, options.linalg_plan);
+      obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
+      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+  const auto cv = evaluate_frozen_core_df_mp2_corr(
+      obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
+      options.n_frozen_cv, options.compute_forces, options.linalg_plan);
 
   DeltaCvResult out;
   out.hf_energy = ref.hf_energy;
@@ -978,24 +1082,28 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
   auto x2c_opts = options.x2c;
   x2c_opts.linalg_plan = options.linalg_plan;
   const auto x2c = integrals::build_x2c_1e_state(obs_system, options.compute_forces, x2c_opts);
+  // Build DF values only; nuclear force contractions stream directly through
+  // contract_weighted_density_fitting_derivative without materializing dA/dR.
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system,
-                                                             options.compute_forces, 0.0);
+                                                             /*include_derivatives=*/false, 0.0);
 
   // Each Hamiltonian (nonrelativistic vs spin-free X2C-1e/DLU-X2C-1e) converges its own
   // DF-RHF orbitals while retaining identical scalar ECPs on heavy atoms (#3205).
   const auto ref_nr = solve_closed_shell_df_rhf_with_hcore(
-      obs_system, df, x2c.nbf, x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-      x2c.overlap_derivative, x2c.hcore_nonrel, x2c.hcore_nonrel_derivative, options);
+      obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+      x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_nonrel,
+      x2c.hcore_nonrel_derivative, options);
   const auto ref_x2c = solve_closed_shell_df_rhf_with_hcore(
-      obs_system, df, x2c.nbf, x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-      x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, options);
+      obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+      x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+      x2c.hcore_x2c_derivative, options);
 
   const auto mp2_nr = evaluate_frozen_core_df_mp2_corr(
-      ref_nr, df, x2c.overlap_derivative, x2c.hcore_nonrel_derivative, options.n_frozen_valence,
-      options.compute_forces, options.linalg_plan);
+      obs_system, df_aux_system, ref_nr, df, x2c.overlap_derivative, x2c.hcore_nonrel_derivative,
+      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
   const auto mp2_x2c = evaluate_frozen_core_df_mp2_corr(
-      ref_x2c, df, x2c.overlap_derivative, x2c.hcore_x2c_derivative, options.n_frozen_valence,
-      options.compute_forces, options.linalg_plan);
+      obs_system, df_aux_system, ref_x2c, df, x2c.overlap_derivative, x2c.hcore_x2c_derivative,
+      options.n_frozen_valence, options.compute_forces, options.linalg_plan);
 
   DeltaSrResult out;
   out.hf_nonrel_energy = ref_nr.hf_energy;
@@ -1124,6 +1232,13 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
        v_cabs.size() != n_occ * n_occ * n_occ * vv * n_cabs)) {
     throw std::invalid_argument("Köhn (T)-F12 CABS triples block shape mismatch");
   }
+  const auto all_finite = [](std::span<const double> values) {
+    return std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
+  };
+  if (!all_finite(eps_occ) || !all_finite(eps_vir) || (has_cabs_block && !all_finite(eps_cabs))) {
+    throw std::invalid_argument("Köhn (T)-F12 orbital energies must be finite");
+  }
+  constexpr double kTriplesDenomTol = 1.0e-12;
 
   ScopedCorrLinalgPlan guard(linalg_plan);
   KohnTf12EnergyResult out;
@@ -1265,6 +1380,10 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
           for (std::size_t b = 0; b < n_vir; ++b) {
             for (std::size_t c = 0; c < n_vir; ++c) {
               const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[c];
+              if (!std::isfinite(denom) || std::abs(denom) <= kTriplesDenomTol) {
+                throw std::invalid_argument(
+                    "singular or non-finite virtual triples energy denominator in Köhn (T)-F12");
+              }
               const std::size_t abc = (a * n_vir + b) * n_vir + c;
               const std::size_t bca = (b * n_vir + c) * n_vir + a;
               const std::size_t cab = (c * n_vir + a) * n_vir + b;
@@ -1287,8 +1406,12 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
           for (std::size_t a = 0; a < n_vir; ++a) {
             for (std::size_t b = 0; b < n_vir; ++b) {
               for (std::size_t x = 0; x < n_cabs; ++x) {
-                denom_cabs[(a * n_vir + b) * n_cabs + x] =
-                    e_ijk - eps_vir[a] - eps_vir[b] - eps_cabs[x];
+                const double d_cabs = e_ijk - eps_vir[a] - eps_vir[b] - eps_cabs[x];
+                if (!std::isfinite(d_cabs) || std::abs(d_cabs) <= kTriplesDenomTol) {
+                  throw std::invalid_argument(
+                      "singular or non-finite CABS triples energy denominator in Köhn (T)-F12");
+                }
+                denom_cabs[(a * n_vir + b) * n_cabs + x] = d_cabs;
               }
             }
           }

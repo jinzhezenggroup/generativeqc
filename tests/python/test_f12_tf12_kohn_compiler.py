@@ -120,4 +120,18 @@ def test_kohn_tf12_zero_geminal_matches_pyscf_ccsd_t() -> None:
                 )
 
     np.testing.assert_allclose(e_calc, e_pyscf, atol=1e-12, rtol=1e-10)
+
+    # Also cross-check the exact LiH STO-3G PySCF ccsd_t() reference pinned by the native
+    # `compute_kohn_tf12_energy_cpu` test in `tests/native/test_f12_3205_3202.cpp`.
+    lih = gto.M(
+        atom=[("Li", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.015))],
+        basis="sto-3g",
+        unit="Bohr",
+        verbose=0,
+    )
+    lih_mf = scf.RHF(lih).run(conv_tol=1e-13, verbose=0)
+    lih_cc = cc.CCSD(lih_mf).run(conv_tol=1e-13, conv_tol_normt=1e-12, verbose=0)
+    np.testing.assert_allclose(
+        float(lih_cc.ccsd_t()), -8.3934469146367228e-06, atol=1e-12, rtol=1e-10
+    )
     assert pyscf is not None

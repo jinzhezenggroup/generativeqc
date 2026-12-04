@@ -2915,7 +2915,8 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
 }
 
 RelativisticOneElectronData build_relativistic_one_electron_integrals(const core::System& system,
-                                                                      bool include_derivatives) {
+                                                                      bool include_derivatives,
+                                                                      bool include_pvp) {
   const std::vector<AoView> aos = expand_cartesian_aos(system);
   const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
   const std::vector<GlobalAoExpansion> target_aos =
@@ -2942,7 +2943,10 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
   std::vector<Jet> overlap(n2, Jet(0.0, out.ncoord));
   std::vector<Jet> kinetic(n2, Jet(0.0, out.ncoord));
   std::vector<Jet> nuclear(n2, Jet(0.0, out.ncoord));
-  std::vector<Jet> pvp(n2, Jet(0.0, out.ncoord));
+  std::vector<Jet> pvp;
+  if (include_pvp) {
+    pvp.assign(n2, Jet(0.0, out.ncoord));
+  }
 
   // For a Cartesian Gaussian chi(l, alpha), d/dr_g chi = l_g chi(l-e_g) - 2*alpha chi(l+e_g).
   // Since d/dr_g commutes with nuclear coordinate differentiation d/dR_A, applying
@@ -3012,23 +3016,29 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
           const Jet v_prim = production_nuclear_attraction_cartesian(
               pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
               ao_j.shell->atom_index, atom_coordinates, system);
-          const Jet w_prim =
-              eval_pvp_primitive(pi.exponent, a, ao_i.angular, pj.exponent, b, ao_j.angular);
           sij = sij + weight * st.overlap;
           tij = tij + weight * st.kinetic;
           vij = vij + weight * v_prim;
-          wij = wij + weight * w_prim;
+          if (include_pvp) {
+            const Jet w_prim =
+                eval_pvp_primitive(pi.exponent, a, ao_i.angular, pj.exponent, b, ao_j.angular);
+            wij = wij + weight * w_prim;
+          }
         }
       }
       overlap[matrix_index(i, j, n)] = sij;
       kinetic[matrix_index(i, j, n)] = tij;
       nuclear[matrix_index(i, j, n)] = vij;
-      pvp[matrix_index(i, j, n)] = wij;
+      if (include_pvp) {
+        pvp[matrix_index(i, j, n)] = wij;
+      }
       if (i != j) {
         overlap[matrix_index(j, i, n)] = std::move(sij);
         kinetic[matrix_index(j, i, n)] = std::move(tij);
         nuclear[matrix_index(j, i, n)] = std::move(vij);
-        pvp[matrix_index(j, i, n)] = std::move(wij);
+        if (include_pvp) {
+          pvp[matrix_index(j, i, n)] = std::move(wij);
+        }
       }
     }
   }
@@ -3052,7 +3062,9 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
   unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
   unpack_jets(kinetic, out.kinetic, out.kinetic_derivative, out.ncoord);
   unpack_jets(nuclear, out.nuclear, out.nuclear_derivative, out.ncoord);
-  unpack_jets(pvp, out.pvp, out.pvp_derivative, out.ncoord);
+  if (include_pvp) {
+    unpack_jets(pvp, out.pvp, out.pvp_derivative, out.ncoord);
+  }
 
   if (!system.ecp_terms.empty()) {
     auto cartesian = system;
@@ -3073,7 +3085,9 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
     spherical.overlap = transform_matrix(out.overlap.data(), out.nbf, target_aos);
     spherical.kinetic = transform_matrix(out.kinetic.data(), out.nbf, target_aos);
     spherical.nuclear = transform_matrix(out.nuclear.data(), out.nbf, target_aos);
-    spherical.pvp = transform_matrix(out.pvp.data(), out.nbf, target_aos);
+    if (!out.pvp.empty()) {
+      spherical.pvp = transform_matrix(out.pvp.data(), out.nbf, target_aos);
+    }
     if (!out.ecp.empty()) {
       spherical.ecp = transform_matrix(out.ecp.data(), out.nbf, target_aos);
     }

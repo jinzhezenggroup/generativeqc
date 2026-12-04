@@ -120,8 +120,9 @@ struct KohnTf12EnergyResult {
  * Enforces the explicit #3202 contract:
  * - Closed-shell RHF singlet only (`is_closed_shell_singlet = true`); rejects UHF.
  * - Energy-only (`request_forces = false`); rejects explicit (T)-F12 force requests.
- * - Reduces identically to conventional closed-shell RCCSD(T) when the geminal coupling
- *   intermediates `f_virt_cabs` and `c_tilde` vanish (or `n_cabs == 0`).
+ * - Reduces identically to conventional closed-shell RCCSD(T) when both the virtual geminal
+ *   coupling intermediates (`f_virt_cabs`, `c_tilde`) and the CABS triples block (`w_cabs`,
+ *   `v_cabs`) vanish (or `n_cabs == 0`). Both F12 blocks are independently optional.
  *
  * Input layouts (row-major FP64, active occupied `no`, virtual `nv`, CABS `nx`):
  * - `eps_occ`: `[no]`, `eps_vir`: `[nv]`, `eps_cabs`: `[nx]`

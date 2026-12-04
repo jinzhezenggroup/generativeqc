@@ -29,9 +29,12 @@ struct RelativisticOneElectronData {
   std::vector<double> ecp_derivative;
 };
 
-/** Evaluate S, T, V, W = p·V·p (and optional ECP) with exact Jet nuclear derivatives. */
+/** Evaluate S, T, V, optional W = p·V·p, and optional ECP with exact Jet nuclear derivatives.
+ * Passing `include_pvp = false` skips all p·V·p attraction recurrences (used for the public
+ * contracted basis when X2C decoupling operates on the uncontracted working basis).
+ */
 [[nodiscard]] RelativisticOneElectronData build_relativistic_one_electron_integrals(
-    const core::System& system, bool include_derivatives = true);
+    const core::System& system, bool include_derivatives = true, bool include_pvp = true);
 
 /** Configuration for spin-free one-electron X2C / DLU-X2C Hamiltonian construction (#3205).
  *

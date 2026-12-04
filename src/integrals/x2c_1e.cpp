@@ -399,7 +399,10 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
     throw std::invalid_argument("X2C-1e requires finite positive speed_of_light");
   }
 
-  const auto rel_public = build_relativistic_one_electron_integrals(system, include_derivatives);
+  // Omit W and dW from the public basis when decoupling runs in the uncontracted working basis,
+  // avoiding redundant p·V·p nuclear-attraction recurrences on the contracted public basis.
+  const auto rel_public = build_relativistic_one_electron_integrals(
+      system, include_derivatives, /*include_pvp=*/!options.uncontract);
   const std::size_t n_pub = rel_public.nbf;
   const std::size_t n_pub_sq = n_pub * n_pub;
   const std::size_t ncoord = rel_public.ncoord;
@@ -435,9 +438,10 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
   const std::size_t n_u_sq = n_u * n_u;
   state.nbf_decoupled = n_u;
 
-  const auto rel_u = options.uncontract ? build_relativistic_one_electron_integrals(
-                                              work.system, include_derivatives)
-                                        : rel_public;
+  const auto rel_u = options.uncontract
+                         ? build_relativistic_one_electron_integrals(
+                               work.system, include_derivatives, /*include_pvp=*/true)
+                         : rel_public;
 
   const double c = options.speed_of_light;
   const double inv_2c2 = 0.5 / (c * c);
