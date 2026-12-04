@@ -33,6 +33,10 @@ from generativeqc_compiler.cc.smooth_spatial import (
     emit_smooth_spatial_aot_cpu,
     emit_smooth_spatial_aot_cuda,
 )
+from generativeqc_compiler.cc.smooth_uhf_pno import (
+    emit_smooth_uhf_pno_aot_cpu,
+    emit_smooth_uhf_pno_aot_cuda,
+)
 from generativeqc_compiler.cc.tf12_kohn import (
     emit_kohn_tf12_aot_cpu,
     emit_kohn_tf12_aot_cuda,
@@ -78,6 +82,7 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_smooth_pno_cpu.hpp", emit_smooth_pno_aot_cpu),
     ("generated_smooth_spatial_cpu.hpp", emit_smooth_spatial_aot_cpu),
     ("generated_smooth_local_triples_cpu.hpp", emit_smooth_local_triples_aot_cpu),
+    ("generated_smooth_uhf_pno_cpu.hpp", emit_smooth_uhf_pno_aot_cpu),
 )
 
 CUDA_HEADERS: tuple[HeaderSpec, ...] = (
@@ -96,6 +101,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_smooth_pno_cuda.cuh", emit_smooth_pno_aot_cuda),
     ("generated_smooth_spatial_cuda.cuh", emit_smooth_spatial_aot_cuda),
     ("generated_smooth_local_triples_cuda.cuh", emit_smooth_local_triples_aot_cuda),
+    ("generated_smooth_uhf_pno_cuda.cuh", emit_smooth_uhf_pno_aot_cuda),
 )
 
 
