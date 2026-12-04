@@ -34,6 +34,32 @@ struct F12CorrectionOptions {
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
+/** Correlation-space frozen-core policy (#3529, Peterson/Hill cc-pVXZ-F12 & W1-F12).
+ *
+ * Unifies Na, Mg, and Al (Z <= 13) to freeze 1s only (1 spatial orbital) in both
+ * valence spaces so shallow 2s2p semi-core electrons are correlated in the main
+ * valence space and additive ΔCV vanishes identically on pure Na/Mg/Al systems.
+ */
+enum class F12FrozenCorePolicy {
+  AllActive = 0,
+  ValenceFrozenCore = 1,
+  ValenceFrozenCoreSpd = 2,
+  CoreValenceActive = 3,
+};
+
+/** Schema version for the unified Z <= 13 shallow semi-core frozen-core definition (#3529). */
+inline constexpr int kF12FrozenCoreDefinitionVersion = 3;
+
+/** Return the frozen spatial orbital count for a single atom under `policy` (#3529). */
+[[nodiscard]] std::size_t f12_frozen_core_orbitals_for_atom(
+    int atomic_number, int ecp_core_electrons = 0,
+    F12FrozenCorePolicy policy = F12FrozenCorePolicy::ValenceFrozenCoreSpd);
+
+/** Return the total frozen spatial orbital count summed over all atoms in `system` (#3529). */
+[[nodiscard]] std::size_t f12_frozen_core_orbitals_for_system(
+    const core::System& system,
+    F12FrozenCorePolicy policy = F12FrozenCorePolicy::ValenceFrozenCoreSpd);
+
 /** Result of a native #3205 core-valence correction ΔCV = E_MP2(CV) - E_MP2(valence)
  * evaluated on the exact same converged DF-RHF determinant and DF factors.
  */
