@@ -9,9 +9,12 @@
 
 #define __device__
 using I = std::int64_t;
+using cudaStream_t = int;
 
 namespace generativeqc::runtime {
-struct GraphMetrics {};
+struct GraphMetrics {
+  int mode = 0;
+};
 }  // namespace generativeqc::runtime
 
 namespace generativeqc_tensor {
@@ -23,6 +26,10 @@ struct GraphContext : Context {
     generativeqc::runtime::GraphMetrics metrics;
     std::string reason;
   } graph;
+  bool graph_enabled = false;
+  bool dag_ready = false;
+  cudaStream_t dag_streams[3]{};
+  cudaEvent_t dag_events[256]{};
   GraphContext() : Context(sizeof(int), 0) {}
   void prepare(int selected_device, size_t, size_t, size_t bytes, size_t error_offset, size_t,
                size_t, size_t, bool) {

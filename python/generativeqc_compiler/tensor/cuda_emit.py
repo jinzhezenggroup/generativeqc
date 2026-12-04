@@ -418,8 +418,22 @@ return finite({scaled}, error, {i});"""
         axis = a["axis"]
         if not source_shape[axis]:
             return f"return finite({scalar.zero}, error, {i});"
-        table = dict(plan.index_tables)[i]
+        positions = a["positions"]
         target = c[axis]
+        if positions and positions == tuple(
+            range(positions[0], positions[0] + len(positions))
+        ):
+            start, stop = positions[0], positions[0] + len(positions)
+            source = list(c)
+            source[axis] = f"(t - {_integer(start)})"
+            return (
+                f"const I t = {target};\n"
+                f"if (t >= {_integer(start)} && t < {_integer(stop)}) {{\n"
+                f"    return finite({add}({scalar.zero}, {read(child, _flat(source, source_shape), prefix)}), error, {i});\n"
+                "}\n"
+                f"return {scalar.zero};"
+            )
+        table = dict(plan.index_tables)[i]
         target_extent = shape[axis]
         source = list(c)
         source[axis] = "r"
@@ -897,7 +911,13 @@ def _runtime_indexed_scatter_kernels(
     return init_kernel + "\n" + scatter_kernel
 
 
-def _launch(plan: typing.Any, i: typing.Any, prefix: typing.Any = "") -> typing.Any:
+def _launch(
+    plan: typing.Any,
+    i: typing.Any,
+    prefix: typing.Any = "",
+    *,
+    stream_expr: str = "ctx.stream",
+) -> typing.Any:
     step, threads = plan.steps[i], plan.schedule.threads
     node = step.node
     if step.virtual or node.op in ("input", "constant") or not node.spec.size:
@@ -906,41 +926,41 @@ def _launch(plan: typing.Any, i: typing.Any, prefix: typing.Any = "") -> typing.
         if i in group.steps:
             if i != group.steps[0]:
                 return ""
-            return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}shared_kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+            return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}shared_kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
     ty = storage_ctype(node.spec.dtype)
     pointer = f"reinterpret_cast<{ty}*>(p + {step.offset})"
     if _cooperative_reduce(plan, i):
-        return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+        return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({node.spec.size}LL, 1), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
     if step.gemm == "none":
         if node.op == "runtime_indexed_scatter_add":
             source_size = plan.steps[step.inputs[0]].node.spec.size
             parts_launch = [
-                f"ctx.section(profile, metrics.kernel_ms, [&] {{ cuda_check(cudaMemsetAsync({pointer}, 0, {node.spec.size * node.spec.itemsize}ULL, ctx.stream)); }});"
+                f"ctx.section(profile, metrics.kernel_ms, [&] {{ cuda_check(cudaMemsetAsync({pointer}, 0, {node.spec.size * node.spec.itemsize}ULL, {stream_expr})); }});"
             ]
             if source_size:
                 parts_launch.append(
-                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
                 )
                 parts_launch.append(
-                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, {stream_expr}>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
                 )
             return "\n".join(parts_launch)
         if node.op == "runtime_indexed_max":
             source_size = plan.steps[step.inputs[1]].node.spec.size
             parts_launch = [
-                f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}init_kernel_{i}<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+                f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}init_kernel_{i}<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
             ]
             if source_size:
                 parts_launch.append(
-                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({source_size}LL, {threads}), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
                 )
                 parts_launch.append(
-                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
+                    f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, {stream_expr}>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
                 )
             return "\n".join(parts_launch)
         width = plan.schedule.elements_per_thread
         work_items = (node.spec.size + width - 1) // width
-        return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({work_items}LL, {threads}), {threads}, 0, ctx.stream>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+        return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({work_items}LL, {threads}), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
     scalar = scalar_type(node.spec.dtype)
     g = gemm_contract(node)
     if g is None:

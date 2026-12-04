@@ -69,7 +69,10 @@ def cooperative_reduction_eligible(plan: typing.Any, index: int) -> bool:
         and any(plan.steps[child].virtual for child in step.inputs)
     )
     return (
-        plan.schedule.stream_reductions
+        (
+            plan.schedule.stream_reductions
+            or (plan.schedule.fuse and step.node.op == "reduce")
+        )
         and not step.virtual
         and reduction_like
         and plan.target.warp_size == 32
