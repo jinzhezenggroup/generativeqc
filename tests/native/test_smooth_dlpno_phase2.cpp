@@ -24,13 +24,13 @@ using generativeqc::core::Atom;
 using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
 using generativeqc::core::System;
+using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::compute_smooth_spatial_dlpno_cpu;
+using generativeqc::local_cc::resolve_smooth_mp2_window;
 using generativeqc::local_cc::SmoothMp2Mode;
 using generativeqc::local_cc::SmoothMp2Preset;
 using generativeqc::local_cc::SmoothPnoMode;
 using generativeqc::local_cc::SmoothSpatialDlpnoOptions;
-using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
-using generativeqc::local_cc::compute_smooth_spatial_dlpno_cpu;
-using generativeqc::local_cc::resolve_smooth_mp2_window;
 
 constexpr double kAngstromToBohr = 1.8897261246257702;
 
@@ -104,10 +104,12 @@ std::pair<System, System> build_pair(const std::vector<Atom>& atoms) {
     }
   }
   std::string detail;
-  require(generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "obs validate failed: " + detail);
-  require(generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "aux validate failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "obs validate failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "aux validate failed: " + detail);
   return {std::move(obs), std::move(aux)};
 }
 
@@ -182,9 +184,8 @@ void verify_forces_vs_fd(const std::string& label, const System& obs, const Syst
   }
   std::cout << "[INFO] " << label << " E_mp2=" << std::defaultfloat << std::setprecision(10)
             << res.mp2_corr_energy << " E_cc_inc=" << res.local_cc_increment_energy
-            << " fd_err(HF=" << std::scientific << std::setprecision(3) << e_hf
-            << ", MP2=" << e_mp2 << ", CC_inc=" << e_cc << ", TOT=" << e_tot << ") Eh/bohr"
-            << std::defaultfloat << "\n";
+            << " fd_err(HF=" << std::scientific << std::setprecision(3) << e_hf << ", MP2=" << e_mp2
+            << ", CC_inc=" << e_cc << ", TOT=" << e_tot << ") Eh/bohr" << std::defaultfloat << "\n";
   require(e_mp2 < tol && e_cc < tol && e_tot < tol,
           label + " exceeded FD tolerance " + std::to_string(tol));
 }
@@ -235,7 +236,8 @@ void test_presets_and_sparse_dropping_invariance() {
   double df_mp2 = 0.0, df_cc = 0.0, df_tot = 0.0;
   for (std::size_t c = 0; c < r_dense.total_forces.size(); ++c) {
     df_mp2 = std::max(df_mp2, std::abs(r_dense.mp2_forces[c] - r_sparse.mp2_forces[c]));
-    df_cc = std::max(df_cc, std::abs(r_dense.cc_increment_forces[c] - r_sparse.cc_increment_forces[c]));
+    df_cc =
+        std::max(df_cc, std::abs(r_dense.cc_increment_forces[c] - r_sparse.cc_increment_forces[c]));
     df_tot = std::max(df_tot, std::abs(r_dense.total_forces[c] - r_sparse.total_forces[c]));
   }
   std::cout << "[INFO] Zero-weight sparse-dropping invariance: dE=" << std::scientific
@@ -402,8 +404,8 @@ void test_coupled_simultaneous_spatial_and_pno_crossing() {
         spno += d.cc_hard_pno_rank;
       }
       std::cout << "[INFO] H2O+H2 scan R=" << seps[idx] << " bohr: E_tot=" << std::setprecision(10)
-                << r.total_energy << " hard(PAO=" << spao << ", fit=" << sfit
-                << ", pairs=" << spair << ", PNO=" << spno << ")\n";
+                << r.total_energy << " hard(PAO=" << spao << ", fit=" << sfit << ", pairs=" << spair
+                << ", PNO=" << spno << ")\n";
       if (idx == 0) {
         first_pao = spao;
         first_fit = sfit;

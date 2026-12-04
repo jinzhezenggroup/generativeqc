@@ -637,14 +637,10 @@ void accumulate_rhf_skeleton_fock_gradient(const SmoothDfRhfRef& ref,
 // Evaluate exact closed-shell T1-dressed DF-RCCSD residuals R1, R2 in arbitrary (canonical or
 // localized) occupied basis with ZERO O(V^4) ERI tensor allocation (streaming 4-virtual ladder
 // through build-time AOT ucc_df_ladder_primal).
-CcsdResidualCache eval_t1_dressed_ccsd_residual(std::size_t n_occ, std::size_t n_vir,
-                                                std::size_t n_aux, std::size_t ladder_aux_tile,
-                                                const std::vector<double>& t1,
-                                                const std::vector<double>& t2,
-                                                const std::vector<double>& b_loc,
-                                                const std::vector<double>& f_loc,
-                                                const tensor::CpuLinalgPlan& plan,
-                                                std::size_t& work_acc) {
+CcsdResidualCache eval_t1_dressed_ccsd_residual(
+    std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
+    const std::vector<double>& t1, const std::vector<double>& t2, const std::vector<double>& b_loc,
+    const std::vector<double>& f_loc, const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
   const std::size_t n_mo = n_occ + n_vir;
   const std::size_t oo = n_occ * n_occ;
   const std::size_t ov = n_occ * n_vir;
@@ -1056,10 +1052,9 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(std::size_t n_occ, std::size_t n
 // Exact reverse-mode AD of eval_t1_dressed_ccsd_residual using closed-shell BLAS DGEMM.
 CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
     std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
-    const std::vector<double>& t2, const std::vector<double>& b_loc,
-    const CcsdResidualCache& c, const std::vector<double>& bar_r1,
-    const std::vector<double>& bar_r2, bool need_integral_vjp, const tensor::CpuLinalgPlan& plan,
-    std::size_t& work_acc) {
+    const std::vector<double>& t2, const std::vector<double>& b_loc, const CcsdResidualCache& c,
+    const std::vector<double>& bar_r1, const std::vector<double>& bar_r2, bool need_integral_vjp,
+    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
   const std::size_t n_mo = n_occ + n_vir;
   const std::size_t oo = n_occ * n_occ;
   const std::size_t ov = n_occ * n_vir;
@@ -1155,7 +1150,8 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
           }
         }
       }
-      // 4. x[a, ij, d] = sum_c bp[a, c] * t2[c, ij, d]; bar_bp[b, d] += sum_{ij, a} bar_r2[b, ij, a] * x[ij, a, d].
+      // 4. x[a, ij, d] = sum_c bp[a, c] * t2[c, ij, d]; bar_bp[b, d] += sum_{ij, a} bar_r2[b, ij,
+      // a] * x[ij, a, d].
       tensor::cpu_gemm('N', 'N', n_vir, oo * n_vir, n_vir, bp, t2_c_ijd.data(), x_a_ijd.data(), 1.0,
                        0.0, plan);
       for (std::size_t a = 0; a < n_vir; ++a) {
@@ -1356,7 +1352,8 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
         const std::size_t kl = k * n_occ + l;
         for (std::size_t ch = 0; ch < n_vir; ++ch) {
           for (std::size_t d = 0; d < n_vir; ++d) {
-            bar_g_ovov[(k * n_vir + ch) * ov + (l * n_vir + d)] += bg_kl_cd[kl * vv + ch * n_vir + d];
+            bar_g_ovov[(k * n_vir + ch) * ov + (l * n_vir + d)] +=
+                bg_kl_cd[kl * vv + ch * n_vir + d];
           }
         }
       }
@@ -1732,9 +1729,9 @@ std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_
 // solves H_loc * z = r_loc, and accumulates the exact Mulliken operator derivatives into
 // bar_c_obs [nbf, n_mo] (first n_occ cols) and bar_s_ao [nbf, nbf].
 double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<double>& overlap,
-                                const std::vector<double>& bar_u,
-                                const tensor::CpuLinalgPlan& plan, std::vector<double>& bar_c_obs,
-                                std::size_t n_mo, std::vector<double>& bar_s_ao) {
+                                const std::vector<double>& bar_u, const tensor::CpuLinalgPlan& plan,
+                                std::vector<double>& bar_c_obs, std::size_t n_mo,
+                                std::vector<double>& bar_s_ao) {
   const std::size_t n_occ = pm.n_occ;
   const std::size_t n_ao = pm.n_ao;
   const std::size_t n_atoms = pm.n_atoms;
@@ -1780,7 +1777,8 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
       double val = 0.0;
       for (std::size_t a = 0; a < n_atoms; ++a) {
         const double* qa = pm.mulliken_ops_loc.data() + a * oo;
-        // (Q K - K Q)_{p, q} = Q_{p,r} K_{r,q} + Q_{p,s} K_{s,q} - K_{p,r} Q_{r,q} - K_{p,s} Q_{s,q}
+        // (Q K - K Q)_{p, q} = Q_{p,r} K_{r,q} + Q_{p,s} K_{s,q} - K_{p,r} Q_{r,q} - K_{p,s}
+        // Q_{s,q}
         double comm_pq = 0.0;
         if (q == s) comm_pq += qa[p * n_occ + r];
         if (q == r) comm_pq -= qa[p * n_occ + s];
@@ -1808,8 +1806,9 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
 
   // Solve H_loc z = rhs via symmetric eigendecomposition (handles symmetry null modes cleanly).
   const auto eig = tensor::cpu_symmetric_eigen(h_loc, npairs, plan);
-  const double max_eval =
-      eig.values.empty() ? 0.0 : std::max(std::abs(eig.values.front()), std::abs(eig.values.back()));
+  const double max_eval = eig.values.empty()
+                              ? 0.0
+                              : std::max(std::abs(eig.values.front()), std::abs(eig.values.back()));
   const double pinv_cut = std::max(1.0e-12, 1.0e-11 * max_eval);
   std::vector<double> z_vec(npairs, 0.0);
   for (std::size_t k = 0; k < npairs; ++k) {
@@ -1861,7 +1860,8 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
       double diag_acc = 0.0;
       for (std::size_t q = 0; q < n_occ; ++q) {
         if (p == q) continue;
-        bar_qa[p * n_occ + q] = -0.5 * z_mat[p * n_occ + q] * (qa[p * n_occ + p] - qa[q * n_occ + q]);
+        bar_qa[p * n_occ + q] =
+            -0.5 * z_mat[p * n_occ + q] * (qa[p * n_occ + p] - qa[q * n_occ + q]);
         diag_acc -= z_mat[p * n_occ + q] * qa[p * n_occ + q];
       }
       bar_qa[p * n_occ + p] = diag_acc;
@@ -1881,8 +1881,7 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
     for (std::size_t mu = 0; mu < n_ao; ++mu) {
       const bool on_a = (pm.ao_atoms[mu] == static_cast<int>(a));
       for (std::size_t i = 0; i < n_occ; ++i) {
-        ma_l[mu * n_occ + i] =
-            0.5 * ((on_a ? s_l[mu * n_occ + i] : 0.0) + s_pa_l[mu * n_occ + i]);
+        ma_l[mu * n_occ + i] = 0.5 * ((on_a ? s_l[mu * n_occ + i] : 0.0) + s_pa_l[mu * n_occ + i]);
       }
     }
     tensor::cpu_gemm('N', 'N', n_ao, n_occ, n_occ, ma_l.data(), bar_qa.data(), bar_l.data(), 2.0,
@@ -1916,10 +1915,10 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
 }
 
 std::vector<double> assemble_rhf_cphf_and_df_gradient(
-    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can,
-    std::vector<double> bar_c_obs, const std::vector<double>& bar_eps,
-    std::vector<double> bar_s_ao, const std::vector<double>& bar_j_ao_extra,
-    const std::vector<double>& bar_3c_ao_extra, const tensor::CpuLinalgPlan& plan) {
+    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can, std::vector<double> bar_c_obs,
+    const std::vector<double>& bar_eps, std::vector<double> bar_s_ao,
+    const std::vector<double>& bar_j_ao_extra, const std::vector<double>& bar_3c_ao_extra,
+    const tensor::CpuLinalgPlan& plan) {
   const std::size_t nbf = ref.nbf;
   const std::size_t nbf_sq = nbf * nbf;
   const std::size_t n_mo = ref.n_mo;
@@ -2218,13 +2217,10 @@ double quintic_smoothstep_deriv(double n, double n_lo, double n_hi) noexcept {
   return 30.0 * x * x * omx * omx * inv_span;
 }
 
-PipekMezeyResult localize_pipek_mezey_mulliken(const core::System& system,
-                                               const std::vector<double>& c_occ,
-                                               const std::vector<double>& overlap,
-                                               std::size_t n_occ, double tolerance,
-                                               std::size_t max_sweeps,
-                                               const std::vector<double>& initial_rotation,
-                                               const tensor::CpuLinalgPlan& plan) {
+PipekMezeyResult localize_pipek_mezey_mulliken(
+    const core::System& system, const std::vector<double>& c_occ,
+    const std::vector<double>& overlap, std::size_t n_occ, double tolerance, std::size_t max_sweeps,
+    const std::vector<double>& initial_rotation, const tensor::CpuLinalgPlan& plan) {
   if (system.atoms.empty() || n_occ == 0) {
     throw std::invalid_argument("Pipek-Mezey localization requires non-empty system and n_occ > 0");
   }
@@ -2311,7 +2307,8 @@ PipekMezeyResult localize_pipek_mezey_mulliken(const core::System& system,
           b_val += d * e;
           c_val += e * e;
         }
-        if (std::abs(b_val) <= tolerance / (8.0 * static_cast<double>(std::max<std::size_t>(1, n_occ))) &&
+        if (std::abs(b_val) <=
+                tolerance / (8.0 * static_cast<double>(std::max<std::size_t>(1, n_occ))) &&
             a_val >= c_val) {
           continue;
         }
@@ -2441,8 +2438,7 @@ PipekMezeyResult localize_pipek_mezey_mulliken(const core::System& system,
 SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
                                                 const core::System& df_aux_system,
                                                 const SmoothPnoCcsdOptions& options) {
-  const auto [n_lo, n_hi] =
-      resolve_smooth_pno_window(options.preset, options.n_lo, options.n_hi);
+  const auto [n_lo, n_hi] = resolve_smooth_pno_window(options.preset, options.n_lo, options.n_hi);
   if (options.mode == SmoothPnoMode::SmoothQuintic &&
       (!std::isfinite(n_lo) || !std::isfinite(n_hi) || n_hi <= n_lo)) {
     throw std::invalid_argument("SmoothQuintic requires finite n_lo < n_hi");
@@ -2471,7 +2467,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
   const std::size_t ov = n_occ * n_vir;
   const std::size_t vv = n_vir * n_vir;
 
-  // 2. Occupied orbital localization (Pipek-Mezey Mulliken, or identity if localize_occupied=false).
+  // 2. Occupied orbital localization (Pipek-Mezey Mulliken, or identity if
+  // localize_occupied=false).
   std::vector<double> c_occ_can(nbf * n_occ, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     for (std::size_t i = 0; i < n_occ; ++i) {
@@ -2528,7 +2525,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
     }
   }
 
-  // 3. Exact canonical DF-MP2 amplitudes T_can and rotated localized seed T0_ij = sum_{kl} U_ki U_lj T_can[k,l].
+  // 3. Exact canonical DF-MP2 amplitudes T_can and rotated localized seed T0_ij = sum_{kl} U_ki
+  // U_lj T_can[k,l].
   std::vector<double> b_can_ov(naux * ov, 0.0), b_loc_ov(naux * ov, 0.0);
   for (std::size_t p = 0; p < naux; ++p) {
     const double* bc = ref.b_can.data() + p * n_mo * n_mo;
@@ -2563,7 +2561,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
     }
   }
 
-  // Rotate T_can -> T0 in localized occupied basis: T0[i, j, ab] = sum_{kl} U[k, i] U[l, j] T_can[k, l, ab].
+  // Rotate T_can -> T0 in localized occupied basis: T0[i, j, ab] = sum_{kl} U[k, i] U[l, j]
+  // T_can[k, l, ab].
   std::vector<double> t0_half(oo * vv, 0.0), t0(oo * vv, 0.0);
   tensor::cpu_gemm('T', 'N', n_occ, n_occ * vv, n_occ, u_loc.data(), t_can.data(), t0_half.data(),
                    1.0, 0.0, plan);
@@ -2572,7 +2571,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
                      t0.data() + i * n_occ * vv, 1.0, 0.0, plan);
   }
 
-  // 4. Build per-pair PNO densities via build-time AOT smooth_pno_pair_density and spectral filters W_ij.
+  // 4. Build per-pair PNO densities via build-time AOT smooth_pno_pair_density and spectral filters
+  // W_ij.
   namespace pno_aot = generativeqc::cc::smooth_pno_aot;
   const std::size_t pno_arena_sz = std::max({
       pno_aot::smooth_pno_pair_density_arena_elements(n_vir),
@@ -2735,7 +2735,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
           for (std::size_t q = 0; q < n_vir; ++q) {
             const double wq = filter_eigs[ij][q];
             const double m = wp * wq;
-            const double gap = std::max(0.1, pno_vir_diag[ij][p] + pno_vir_diag[ij][q] - f_ii - f_jj);
+            const double gap =
+                std::max(0.1, pno_vir_diag[ij][p] + pno_vir_diag[ij][q] - f_ii - f_jj);
             const double denom = (1.0 - m) * options.kappa + m * gap;
             rot[p * n_vir + q] = -rot[p * n_vir + q] / denom;
           }
@@ -2957,9 +2958,9 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
       std::copy_n(vout.bar_t, vv, bar_t2_direct.data() + ij * vv);
     }
 
-    const auto rvjp = vjp_t1_dressed_ccsd_residual(
-        n_occ, n_vir, naux, options.ladder_aux_tile, t2, b_loc, final_cache, bar_r1_ccsd,
-        bar_r2_ccsd, false, plan, total_work);
+    const auto rvjp = vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, options.ladder_aux_tile, t2,
+                                                   b_loc, final_cache, bar_r1_ccsd, bar_r2_ccsd,
+                                                   false, plan, total_work);
 
     std::vector<double> l_res1(ov, 0.0), l_res2(oo * vv, 0.0);
     double rsq = 0.0;
@@ -3018,7 +3019,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
         for (std::size_t b = 0; b < n_vir; ++b) {
           // F1[i, a] = kappa * t1[i, a] + sum_b W_ii[a, b] * (R1[i, b] - kappa * t1[i, b])
           bar_filters[ii][a * n_vir + b] +=
-              lam1[i * n_vir + a] * (final_cache.r1[i * n_vir + b] - options.kappa * t1[i * n_vir + b]);
+              lam1[i * n_vir + a] *
+              (final_cache.r1[i * n_vir + b] - options.kappa * t1[i * n_vir + b]);
         }
       }
     }
@@ -3067,9 +3069,9 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
   }
 
   // 6e. Pull back CCSD residual + direct E_c(T1, T2) into bar_b_loc and bar_f_loc!
-  const auto full_vjp = vjp_t1_dressed_ccsd_residual(
-      n_occ, n_vir, naux, options.ladder_aux_tile, t2, b_loc, final_cache, bar_r1_ccsd, bar_r2_ccsd,
-      true, plan, total_work);
+  const auto full_vjp =
+      vjp_t1_dressed_ccsd_residual(n_occ, n_vir, naux, options.ladder_aux_tile, t2, b_loc,
+                                   final_cache, bar_r1_ccsd, bar_r2_ccsd, true, plan, total_work);
   std::vector<double> bar_b_loc = full_vjp.bar_b_loc;
   std::vector<double> bar_f_loc = full_vjp.bar_f_loc;
 
@@ -3103,7 +3105,8 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t a = 0; a < n_vir; ++a) {
           const double v = bar_bov[(p * n_occ + i) * n_vir + a];
-          // b_loc[P, i, n_occ+a] was read (symmetric in p, q, so put in upper slot; symmetrized below).
+          // b_loc[P, i, n_occ+a] was read (symmetric in p, q, so put in upper slot; symmetrized
+          // below).
           bbl[i * n_mo + (n_occ + a)] += v;
         }
       }
@@ -3187,15 +3190,15 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
                        bar_t_can.data() + k * n_occ * vv, 1.0, 0.0, plan);
     }
 
-    // Pull back bar_t_can through T_can[k, l, a, b] = can_ovov[ka, lb] / (eps_k + eps_l - eps_a - eps_b).
+    // Pull back bar_t_can through T_can[k, l, a, b] = can_ovov[ka, lb] / (eps_k + eps_l - eps_a -
+    // eps_b).
     std::vector<double> bar_can_ovov(ov * ov, 0.0);
     for (std::size_t k = 0; k < n_occ; ++k) {
       for (std::size_t l = 0; l < n_occ; ++l) {
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t b = 0; b < n_vir; ++b) {
             const double bt = bar_t_can[(k * n_occ + l) * vv + a * n_vir + b];
-            const double denom =
-                ref.eps[k] + ref.eps[l] - ref.eps[n_occ + a] - ref.eps[n_occ + b];
+            const double denom = ref.eps[k] + ref.eps[l] - ref.eps[n_occ + a] - ref.eps[n_occ + b];
             const double inv_d = 1.0 / denom;
             bar_can_ovov[(k * n_vir + a) * ov + (l * n_vir + b)] += bt * inv_d;
             const double bar_den = -bt * t_can[(k * n_occ + l) * vv + a * n_vir + b] * inv_d;

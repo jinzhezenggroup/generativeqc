@@ -99,14 +99,10 @@ struct CcsdResidualVjpResult {
 };
 
 /** Exact closed-shell T1-dressed DF-RCCSD residual (works in arbitrary localized occ basis). */
-CcsdResidualCache eval_t1_dressed_ccsd_residual(std::size_t n_occ, std::size_t n_vir,
-                                                std::size_t n_aux, std::size_t ladder_aux_tile,
-                                                const std::vector<double>& t1,
-                                                const std::vector<double>& t2,
-                                                const std::vector<double>& b_loc,
-                                                const std::vector<double>& f_loc,
-                                                const tensor::CpuLinalgPlan& plan,
-                                                std::size_t& work_acc);
+CcsdResidualCache eval_t1_dressed_ccsd_residual(
+    std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
+    const std::vector<double>& t1, const std::vector<double>& t2, const std::vector<double>& b_loc,
+    const std::vector<double>& f_loc, const tensor::CpuLinalgPlan& plan, std::size_t& work_acc);
 
 /** Exact reverse-mode VJP of eval_t1_dressed_ccsd_residual. */
 CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
@@ -118,8 +114,7 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
 /** Exact degeneracy-safe Frechet VJP of quintic spectral filter W = f(D; n_lo, n_hi). */
 std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_eig,
                                        const std::vector<double>& bar_w, std::size_t n_vir,
-                                       double n_lo, double n_hi,
-                                       const tensor::CpuLinalgPlan& plan);
+                                       double n_lo, double n_hi, const tensor::CpuLinalgPlan& plan);
 
 /** Exact Coupled-Perturbed Pipek-Mezey Localization pullback into bar_c_obs and bar_s_ao. */
 double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<double>& overlap,
@@ -130,10 +125,10 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
 /** Assemble complete correlation gradient (dE_corr/dR) from canonical DF/MO/AO adjoints via
  * Daleckii-Krein J^{-1/2} pullback, direct local-DF J/3c adjoints, and RHF CPHF Z-vector. */
 std::vector<double> assemble_rhf_cphf_and_df_gradient(
-    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can,
-    std::vector<double> bar_c_obs, const std::vector<double>& bar_eps,
-    std::vector<double> bar_s_ao, const std::vector<double>& bar_j_ao_extra,
-    const std::vector<double>& bar_3c_ao_extra, const tensor::CpuLinalgPlan& plan);
+    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can, std::vector<double> bar_c_obs,
+    const std::vector<double>& bar_eps, std::vector<double> bar_s_ao,
+    const std::vector<double>& bar_j_ao_extra, const std::vector<double>& bar_3c_ao_extra,
+    const tensor::CpuLinalgPlan& plan);
 
 /** Converged moving-domain spatial+CCSD state passed to local triples evaluators. */
 struct SmoothTriplesHookInput {
