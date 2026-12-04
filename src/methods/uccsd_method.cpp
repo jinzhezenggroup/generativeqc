@@ -112,6 +112,8 @@ class UccsdPrepared final : public PreparedCalculation {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "unrestricted companions require UCCSD(T)");
     try {
+      const auto reference_capacity =
+          fitting_.reference_capacity(system_, reference_options_.diis_history, compute_forces);
       const auto derivative_capacity = cuda_ && compute_forces
                                            ? posthf::one_electron_response_capacity(system_)
                                            : posthf::source_scratch_bytes;
@@ -120,7 +122,7 @@ class UccsdPrepared final : public PreparedCalculation {
         const auto alpha =
             static_cast<std::size_t>((system_.electron_count + system_.multiplicity - 1) / 2);
         cc::unrestricted_force_capacity(
-            nbf, alpha, system_.electron_count - alpha, options_, triples, reference_capacity_,
+            nbf, alpha, system_.electron_count - alpha, options_, triples, reference_capacity,
             fitting_.auxiliary && !fitting_.full_reference, derivative_capacity);
       }
       const auto started = std::chrono::steady_clock::now();
@@ -155,7 +157,7 @@ class UccsdPrepared final : public PreparedCalculation {
           std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       const auto& reference = *reference_result.unrestricted_reference;
       auto retained_reference_capacity = posthf::checked_add(
-          reference_capacity_, cuda_ ? reference_plan.diagnostic().peak_device_bytes : 0);
+          reference_capacity, cuda_ ? reference_plan.diagnostic().peak_device_bytes : 0);
       reference_result.density.clear();
       reference_result.density.shrink_to_fit();
       scf::PreparedFockInteractionSourceView reference_source(reference_plan);
@@ -439,7 +441,7 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   reference_options.reference_memory_budget_bytes = options.max_bytes;
   auto fitting = unrestricted_fitting(descriptor, auxiliary, options.max_bytes);
   const auto reference_capacity =
-      fitting.reference_capacity(system, reference_options.diis_history);
+      fitting.reference_capacity(system, reference_options.diis_history, false);
   const auto nbf = molecule::ao_count(system);
   const auto alpha =
       static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);

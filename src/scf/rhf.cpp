@@ -877,6 +877,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
       ++result.fock_builds;
       auto fock = data.one_electron.hcore;
       for (std::size_t k = 0; k < fock.size(); ++k) fock[k] += coulomb[k] - .5 * exchange[k];
+      preserve_fock_symmetry(fock, n);
       return solver::PhysicalFockFrame{current, true, {std::move(fock)}};
     };
     auto state = select_cuda_df_final_state(data, orthogonalizer, {density}, {occupied}, options,
@@ -1063,6 +1064,8 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
         alpha[k] += coulomb[k] - alpha_exchange[k];
         beta[k] += coulomb[k] - beta_exchange[k];
       }
+      preserve_fock_symmetry(alpha, n);
+      preserve_fock_symmetry(beta, n);
       ++result.fock_builds;
       return solver::PhysicalFockFrame{current, true, {std::move(alpha), std::move(beta)}};
     };
@@ -2322,7 +2325,7 @@ ScfResult run_rhf_density_fitting_cuda_impl(
   }
   host_trace::Region retry_trace("diis_retry");
   runtime::df_progress::label("seed_generation", "original_caller_density");
-  Diis diis(options.diis_history);
+  Diis diis(options.diis_history, true);
   double previous_energy = std::numeric_limits<double>::infinity();
   for (unsigned iteration = 1; iteration <= options.max_iterations; ++iteration) {
     host_trace::Region retry_iteration("diis_retry_iteration");
@@ -2341,6 +2344,7 @@ ScfResult run_rhf_density_fitting_cuda_impl(
     for (std::size_t element = 0; element < fock.size(); ++element) {
       fock[element] += coulomb[element] - 0.5 * exchange[element];
     }
+    preserve_fock_symmetry(fock, n);
     const double energy = electronic_energy(density, data.one_electron.hcore, fock) +
                           data.one_electron.nuclear_repulsion;
     const Matrix residual = commutator_residual(fock, density, data.one_electron.overlap, n);
@@ -2448,7 +2452,7 @@ ScfResult run_uhf_density_fitting_cuda_impl(const core::System& system,
   }
   host_trace::Region retry_trace("diis_retry");
   runtime::df_progress::label("seed_generation", "original_caller_density");
-  Diis diis(options.diis_history);
+  Diis diis(options.diis_history, true);
   double previous_energy = std::numeric_limits<double>::infinity();
   for (unsigned iteration = 1; iteration <= options.max_iterations; ++iteration) {
     host_trace::Region retry_iteration("diis_retry_iteration");
@@ -2469,6 +2473,8 @@ ScfResult run_uhf_density_fitting_cuda_impl(const core::System& system,
       alpha_fock[element] += coulomb[element] - alpha_exchange[element];
       beta_fock[element] += coulomb[element] - beta_exchange[element];
     }
+    preserve_fock_symmetry(alpha_fock, n);
+    preserve_fock_symmetry(beta_fock, n);
     const double energy = uhf_electronic_energy(alpha_density, beta_density,
                                                 data.one_electron.hcore, alpha_fock, beta_fock) +
                           data.one_electron.nuclear_repulsion;

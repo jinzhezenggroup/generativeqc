@@ -64,9 +64,11 @@ def basis_capability(
     values through g; native Hessian derivatives require their own linked closure.
     ``consumer="scf_df"`` admits full-range CUDA HF/KS fitting auxiliaries through h for
     values and first derivatives, using the bounded six-term nuclear sink.
-    ``consumer="full_df"`` selects closed-shell full-DF one-electron/three-center
+    ``consumer="full_df"`` selects qualified full-DF one-electron/three-center
     orbital values and first derivatives through g, and fitting auxiliaries
-    through h. It does not register conventional ERIs, AO jets or higher orders.
+    through h (closed-shell full-DF values/forces, and all-electron real-spherical
+    open-shell DF-UHF values/forces and full-DF UMP2 energies). It does not
+    register conventional ERIs, AO jets or higher orders.
     These scoped consumers never widen a different reference model's admission.
 
     The report retains the selected ``consumer``, the largest supplied angular

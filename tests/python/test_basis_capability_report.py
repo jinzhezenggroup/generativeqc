@@ -351,3 +351,149 @@ def test_q_and_five_z_requirements_distinguish_hydrogen_and_heavy_atoms(
     expected = heavy_max - (element == "H")
     assert max(shell.angular_momentum for shell in orbital) == expected
     assert max(shell.angular_momentum for shell in auxiliary) == expected + 1
+
+
+@pytest.mark.parametrize(
+    "orbital_max,auxiliary_max,compute_forces,representation,eligible",
+    (
+        (4, 5, False, "spherical", True),
+        (5, 5, False, "spherical", False),
+        (4, 6, False, "spherical", False),
+        (4, 5, True, "spherical", False),
+        (4, 5, False, "cartesian", False),
+    ),
+)
+def test_unrestricted_full_df_ump2_qz_energy_admission_and_guards(
+    orbital_max: int,
+    auxiliary_max: int,
+    compute_forces: bool,
+    representation: str,
+    eligible: bool,
+) -> None:
+    """Open-shell full-DF UMP2 admits all-electron spherical g/h for energy only (#3168)."""
+    orbital, auxiliary = shells(orbital_max), shells(auxiliary_max)
+    calculator = configured_calculator(
+        orbital,
+        auxiliary,
+        method=_native.METHOD_UMP2,
+        fitting=_native.DENSITY_FITTING_FULL_CUDA,
+    )
+    calculator._representation_name = representation
+    report = calculator.basis_capability_report(ATOMS, compute_forces=compute_forces)
+    assert report["eligible"] == eligible
+    if eligible:
+        for check in report["checks"]:
+            assert check["consumer"] == "full_df"
+            assert check["derivative_order"] == 0
+            assert check["max_supported_angular_momentum"] == (
+                5 if check["role"] == "auxiliary" else 4
+            )
+
+
+@pytest.mark.parametrize(
+    "fitting", (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+)
+@pytest.mark.parametrize("compute_forces", (False, True))
+@pytest.mark.parametrize(
+    "representation,linked,eligible",
+    (
+        ("spherical", True, True),
+        ("cartesian", True, False),
+        ("spherical", False, False),
+    ),
+)
+def test_unrestricted_df_uhf_spherical_qz_admission_and_guards(
+    fitting: int,
+    compute_forces: bool,
+    representation: str,
+    linked: bool,
+    eligible: bool,
+) -> None:
+    """All-electron spherical CUDA DF-UHF admits orbital g / auxiliary h (#3168, #3203)."""
+    calculator = configured_calculator(
+        shells(4),
+        shells(5),
+        method=_native.METHOD_UHF,
+        fitting=fitting,
+        linked_scf_auxiliary=linked,
+    )
+    calculator._representation_name = representation
+    report = calculator.basis_capability_report(ATOMS, compute_forces=compute_forces)
+    assert report["eligible"] == eligible
+    if eligible:
+        for check in report["checks"]:
+            assert check["consumer"] == "full_df"
+            assert check["max_supported_angular_momentum"] == (
+                5 if check["role"] == "auxiliary" else 4
+            )
+
+
+def test_unrestricted_full_df_rejects_ecp_orbital_g() -> None:
+    """ECP systems retain the l<=3 guard for unrestricted CUDA DF-UHF/UMP2 (#3168)."""
+    import json
+
+    from generativeqc import BasisProvenance, BasisSet, BasisShell, ElementBasis
+
+    ecp_payload = json.dumps(
+        [
+            {
+                "ecp_type": "scalar_ecp",
+                "angular_momentum": [0],
+                "r_exponents": [0],
+                "gaussian_exponents": ["1.0"],
+                "coefficients": [["1.0"]],
+            }
+        ]
+    )
+    provenance = BasisProvenance(
+        source="test", version="1", license="BSD-3-Clause", checksum="0" * 64
+    )
+    ecp_orbital = BasisSet(
+        name="ecp-g-test",
+        elements=(
+            ElementBasis(
+                atomic_number=35,
+                shells=(
+                    BasisShell(
+                        angular_momentum=4,
+                        exponents=("0.5",),
+                        coefficients=(("1.0",),),
+                    ),
+                ),
+                nuclear_charge=35,
+                ecp_core_electrons=10,
+                ecp_data=ecp_payload,
+            ),
+        ),
+        provenance=provenance,
+        representation="spherical",
+    )
+    aux = BasisSet(
+        name="aux-h-test",
+        elements=(
+            ElementBasis(
+                atomic_number=35,
+                shells=(
+                    BasisShell(
+                        angular_momentum=5,
+                        exponents=("0.5",),
+                        coefficients=(("1.0",),),
+                    ),
+                ),
+                nuclear_charge=35,
+            ),
+        ),
+        provenance=provenance,
+        representation="spherical",
+    )
+    br_atoms = (("Br", (0.0, 0.0, 0.0)),)
+    for method, fitting in (
+        (_native.METHOD_UMP2, _native.DENSITY_FITTING_FULL_CUDA),
+        (_native.METHOD_UHF, _native.DENSITY_FITTING_CUDA),
+    ):
+        calculator = configured_calculator(
+            ecp_orbital, aux, method=method, fitting=fitting
+        )
+        assert not calculator.basis_capability_report(br_atoms, compute_forces=False)[
+            "eligible"
+        ]

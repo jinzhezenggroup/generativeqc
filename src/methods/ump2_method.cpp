@@ -76,11 +76,17 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
     last_.reset();
     if (components & ~kHfComponent)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "UMP2 companions support only UHF");
+    if (compute_forces && std::any_of(system_.shells.begin(), system_.shells.end(),
+                                      [](const auto& shell) { return shell.angular_momentum > 3; }))
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "UMP2 force source supports shells through f");
     if (warm_start_fallback) *warm_start_fallback = false;
     try {
+      const auto reference_capacity =
+          fitting_.reference_capacity(system_, options_.diis_history, compute_forces);
       const auto warm_capacity = warm_reference::reservation_bytes(
           system_, initial_state, retained_warm_state != nullptr, 2);
-      if (warm_capacity >= budget_ || reference_capacity_ > budget_ - warm_capacity)
+      if (warm_capacity >= budget_ || reference_capacity > budget_ - warm_capacity)
         throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                           "UMP2 warm state and UHF reference exceed numeric memory budget");
       const auto phase_budget = budget_ - warm_capacity;
@@ -115,7 +121,7 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
       hf.density.shrink_to_fit();
       scf::PreparedFockInteractionSourceView reference_source(reference_plan);
       auto external_capacity =
-          posthf::checked_add(reference_capacity_, reference_plan.diagnostic().peak_device_bytes);
+          posthf::checked_add(reference_capacity, reference_plan.diagnostic().peak_device_bytes);
       std::optional<posthf::DensityFittedInteractionSource> fitted;
       if (fitting_.auxiliary) {
         if (external_capacity >= phase_budget)
@@ -238,8 +244,10 @@ generativeqc_status validate_ump2_system(generativeqc_method, const core::System
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   if (std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const auto& shell) { return shell.angular_momentum > 3; })) {
-    detail = "UMP2 native conventional source supports shells through f";
+                  [](const auto& shell) { return shell.angular_momentum > 4; })) {
+    detail =
+        "UMP2 orbital metadata supports through g; execution admission is "
+        "reference-specific";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   const auto n = molecule::ao_count(system);
@@ -305,7 +313,20 @@ std::unique_ptr<PreparedCalculation> prepare_ump2_calculation(
   options.export_physical_reference = true;
   options.reference_memory_budget_bytes = budget;
   auto fitting = unrestricted_fitting(descriptor, auxiliary, budget);
-  const auto reference_capacity = fitting.reference_capacity(system, options.diis_history);
+  if (std::any_of(system.shells.begin(), system.shells.end(),
+                  [](const auto& shell) { return shell.angular_momentum > 3; })) {
+    if (context.requested_backend != GENERATIVEQC_BACKEND_CUDA || !fitting.full_reference)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "orbital g UMP2 requires the qualified CUDA full-DF reference");
+    const bool no_ecp_cores = std::all_of(system.atoms.begin(), system.atoms.end(),
+                                          [](const auto& atom) { return atom.ecp_core == 0; });
+    if (system.basis_representation != core::kSphericalBasis || !system.ecp_terms.empty() ||
+        !no_ecp_cores)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "unrestricted orbital g UMP2 requires an all-electron real-spherical "
+                        "basis");
+  }
+  const auto reference_capacity = fitting.reference_capacity(system, options.diis_history, false);
   if (reference_capacity > budget)
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                       "UMP2 complete UHF reference exceeds numeric memory budget");
