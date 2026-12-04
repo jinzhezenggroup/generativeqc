@@ -186,7 +186,7 @@ repair-wheel-command = "bash {package}/python/ci/repair-wheel.sh {dest_dir} {whe
 [tool.coverage.run]
 branch = true
 relative_files = true
-source = ["python/generativeqc"]
+source = ["python/generativeqc", "python/generativeqc_compiler"]
 
 [tool.pytest.ini_options]
 markers = [
@@ -237,12 +237,107 @@ ignore = ["ANN401", "S101", "S603", "S607"]
 "tools/**/*.py" = ["S108"]
 "tools/generativeqc_validation/retention.py" = ["S314"]
 
-# Enforce type-checking errors and warnings for the complete scientific compiler.
+# Enforce type-checking errors and warnings for the scientific compiler and
+# all clean/new modules in the public runtime package. Legacy runtime modules
+# with pre-existing diagnostics are ratcheted in `exclude` so they can be
+# burned down incrementally without letting new runtime code regress.
 [tool.ty.environment]
 root = ["python"]
 
 [tool.ty.src]
-include = ["python/generativeqc_compiler"]
+include = ["python/generativeqc_compiler", "python/generativeqc"]
+exclude = [
+  "python/generativeqc/_api_types.py",
+  "python/generativeqc/_autotune_worker.py",
+  "python/generativeqc/_basis_builtin.py",
+  "python/generativeqc/_basis_native.py",
+  "python/generativeqc/_cbs_plan.py",
+  "python/generativeqc/_cuda_force_resources.py",
+  "python/generativeqc/_cuda_hessian_execution.py",
+  "python/generativeqc/_cuda_hessian_response.py",
+  "python/generativeqc/_cuda_runtime.py",
+  "python/generativeqc/_df_autotune.py",
+  "python/generativeqc/_dft_autotune.py",
+  "python/generativeqc/_dft_gradient.py",
+  "python/generativeqc/_dft_reference.py",
+  "python/generativeqc/_electronic_properties.py",
+  "python/generativeqc/_fleet_projection_native.py",
+  "python/generativeqc/_hf_physical_native.py",
+  "python/generativeqc/_ks_snapshot.py",
+  "python/generativeqc/_model_resolution.py",
+  "python/generativeqc/_molecular_saddle.py",
+  "python/generativeqc/_named_ks.py",
+  "python/generativeqc/_native.py",
+  "python/generativeqc/_native_cpu_hessian.py",
+  "python/generativeqc/_native_hessian.py",
+  "python/generativeqc/_precision_batch.py",
+  "python/generativeqc/_precision_execution.py",
+  "python/generativeqc/_precision_native.py",
+  "python/generativeqc/_precision_work.py",
+  "python/generativeqc/_progressive_native.py",
+  "python/generativeqc/_provider_initialization_lifetime.py",
+  "python/generativeqc/_resident_ao_maps.py",
+  "python/generativeqc/_resident_cpks.py",
+  "python/generativeqc/_scf_defaults_native.py",
+  "python/generativeqc/_spin_root_control.py",
+  "python/generativeqc/_spin_root_native.py",
+  "python/generativeqc/_spin_root_workflow.py",
+  "python/generativeqc/_stationary_cpu.py",
+  "python/generativeqc/_stationary_cuda.py",
+  "python/generativeqc/_stationary_nonlocal_cuda.py",
+  "python/generativeqc/_stationary_range_cpu.py",
+  "python/generativeqc/_stationary_rsh_cpu.py",
+  "python/generativeqc/_system_projection_native.py",
+  "python/generativeqc/accuracy_estimator.py",
+  "python/generativeqc/automatic_artifacts.py",
+  "python/generativeqc/autotune.py",
+  "python/generativeqc/basis.py",
+  "python/generativeqc/batch.py",
+  "python/generativeqc/calculator.py",
+  "python/generativeqc/cbs.py",
+  "python/generativeqc/composite_rks_hessian.py",
+  "python/generativeqc/cuda_composite_hessian.py",
+  "python/generativeqc/df_hessian.py",
+  "python/generativeqc/dispersion.py",
+  "python/generativeqc/ecp.py",
+  "python/generativeqc/ecp_hessian.py",
+  "python/generativeqc/execution_tune.py",
+  "python/generativeqc/experimental/_array_api_autodiff.py",
+  "python/generativeqc/experimental/_array_api_cuda_interop.py",
+  "python/generativeqc/experimental/_array_api_eager.py",
+  "python/generativeqc/experimental/_array_api_molecular.py",
+  "python/generativeqc/experimental/_array_api_symbolic.py",
+  "python/generativeqc/experimental/array_api.py",
+  "python/generativeqc/experimental/integral_autodiff.py",
+  "python/generativeqc/extensions/_tensor_cuda.py",
+  "python/generativeqc/extensions/tensor.py",
+  "python/generativeqc/fock.py",
+  "python/generativeqc/force_aware_numerics.py",
+  "python/generativeqc/force_aware_scf.py",
+  "python/generativeqc/host_resources.py",
+  "python/generativeqc/initial_guess.py",
+  "python/generativeqc/ks.py",
+  "python/generativeqc/precision_policy.py",
+  "python/generativeqc/progressive.py",
+  "python/generativeqc/progressive_controller.py",
+  "python/generativeqc/resources_d3.py",
+  "python/generativeqc/resources_d4.py",
+  "python/generativeqc/resources_df.py",
+  "python/generativeqc/resources_hf.py",
+  "python/generativeqc/resources_hf_df.py",
+  "python/generativeqc/resources_ks.py",
+  "python/generativeqc/resources_native.py",
+  "python/generativeqc/response_operator.py",
+  "python/generativeqc/response_solver.py",
+  "python/generativeqc/rks_hessian.py",
+  "python/generativeqc/rks_hessian_directional.py",
+  "python/generativeqc/rks_hessian_integrals.py",
+  "python/generativeqc/rks_response.py",
+  "python/generativeqc/spin_roots.py",
+  "python/generativeqc/spin_stationary.py",
+  "python/generativeqc/stationary_nuclear.py",
+  "python/generativeqc/torch.py",
+]
 
 [tool.ty.terminal]
 error-on-warning = true
