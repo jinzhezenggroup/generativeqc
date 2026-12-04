@@ -382,6 +382,22 @@ rebalance_paths=(
   tests/python/test_native_stationary_graph_inventory.py
   tests/python/test_host_gga_ordered.py
   tests/python/test_range_separated_df.py
+  # PR #3543 post-#3527 run 47309496043 measured core-a at 22m07s (4653 CPU-s)
+  # and core-c at 19m31s (4013 CPU-s) while ecp-forces finished in 11m09s
+  # (2133 CPU-s) and compiler-heavy in 15m06s (3158 CPU-s). Transfer intact
+  # files while preserving all core modulo slots and zero deselections so all
+  # eight Python shards sit within ~3295-3552 CPU-s (~15-16.5m).
+  tests/python/test_cpu_ityh_range_forces.py
+  tests/python/test_native_cpu_semilocal_hessian.py
+  tests/python/test_df_rys_shell.py
+  tests/python/test_occupied_xc_family_evidence.py
+  tests/python/test_cbs_ecp_native.py
+  tests/python/test_direct_scalar_separable_host.py
+  tests/python/test_host_xc_column.py
+  tests/python/test_pbe_subnormal_ratio.py
+  tests/python/test_native_uks_forces.py
+  tests/python/test_native_ecp_column.py
+  tests/python/test_wb97mv_df_hessian.py
 )
 if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
   # Preserve every other core file's parity while moving WB97M-V.
@@ -763,7 +779,16 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_r1_native_forces.py \
       tests/python/test_stationary_rsh_cpu.py \
       tests/python/test_host_xc_curvature.py \
-      tests/python/test_wb97mv_ecp_hessian.py; do
+      tests/python/test_wb97mv_ecp_hessian.py \
+      tests/python/test_cpu_ityh_range_forces.py \
+      tests/python/test_pbe_subnormal_ratio.py \
+      tests/python/test_native_cpu_semilocal_hessian.py \
+      tests/python/test_df_rys_shell.py \
+      tests/python/test_occupied_xc_family_evidence.py \
+      tests/python/test_cbs_ecp_native.py \
+      tests/python/test_native_uks_forces.py \
+      tests/python/test_native_ecp_column.py \
+      tests/python/test_wb97mv_df_hessian.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
@@ -820,7 +845,9 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_cli_method_catalog_codegen.py \
       tests/python/test_native_stationary_shared_kernels.py \
       tests/python/test_factorized_second.py \
-      tests/python/test_native_stationary_graph_inventory.py; do
+      tests/python/test_native_stationary_graph_inventory.py \
+      tests/python/test_direct_scalar_separable_host.py \
+      tests/python/test_host_xc_column.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

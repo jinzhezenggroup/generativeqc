@@ -79,6 +79,11 @@ def test_direct_device_link_preserves_architecture_request(
         "CMakeFiles/generativeqc_direct_angular_force.dir/"
         "src/scf/cuda/direct_angular_force.cu.o"
     )
+    for af_part in ("combined_u", "separate_r", "separate_u"):
+        assert "-rdc=true" not in command(
+            "CMakeFiles/generativeqc_direct_angular_force.dir/"
+            f"generated/direct_angular_force_{af_part}.cu.o"
+        )
     host = command("CMakeFiles/generativeqc.dir/src/scf/cuda_rhf.cpp.o")
     assert nvcc not in host
     assert "-rdc=true" not in host

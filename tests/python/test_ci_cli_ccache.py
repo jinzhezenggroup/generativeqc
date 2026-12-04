@@ -118,15 +118,18 @@ def test_cli_ci_configures_non_pch_strict_caching_and_preserves_failures(
     assert options["GENERATIVEQC_ENABLE_CXX_PCH"] == "OFF"
     assert options["GENERATIVEQC_COMPILER_CACHE"] == "ccache"
     assert options["GENERATIVEQC_CUDA_FAST_COMPILE"] == fast
+    assert options["GENERATIVEQC_CUDA_COMPILE_JOBS"] == "2"
+    assert options["GENERATIVEQC_AOT_COMPILE_JOBS"] == "2"
     builds = [
         args for tool, args, _ in records if tool == "cmake" and "--build" in args
     ]
-    # An explicit build cap takes precedence over a larger inherited default.
+    # An explicit build cap takes precedence over a larger inherited default,
+    # while Ninja job pools keep heavy CUDA/AOT compiles bounded to 2 jobs.
     # Exercise the shell and real diagnostics wrapper, including failure status.
     assert builds == (
         []
         if failure == "configure"
-        else [["--build", "--preset", preset_name, "--parallel", "2"]]
+        else [["--build", "--preset", preset_name, "--parallel", "4"]]
     )
     trace_config = tmp_path / "trace_config.json"
     if builds:

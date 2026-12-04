@@ -134,8 +134,33 @@ macro(generativeqc_configure_cuda_backend target)
   # NVCC 12.9 needs whole-program compilation to propagate those ceilings into
   # retained callees, including for PTX JIT. Keep this owner outside device
   # linking even when the caller enables whole-library separable compilation.
+  set(_generativeqc_direct_angular_force_sources
+    src/scf/cuda/direct_angular_force.cu)
+  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
+    # Partition the four disjoint (Unrestricted, DirectForceOutputMode)
+    # whole-program instantiations into separate CUDA_SEPARABLE_COMPILATION=OFF
+    # TUs while retaining src/scf/cuda/direct_angular_force.cu as the
+    # Combined+Restricted owner. Guard with NOT CMAKE_SCRIPT_MODE_FILE because
+    # set_source_files_properties() and file(GENERATE ...) are not scriptable
+    # under cmake -P graph inspection tests.
+    set_source_files_properties(src/scf/cuda/direct_angular_force.cu PROPERTIES
+      COMPILE_DEFINITIONS "GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_R=1")
+    foreach(_af_spec IN ITEMS
+      "combined_u:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_COMBINED_U"
+      "separate_r:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_R"
+      "separate_u:GENERATIVEQC_DIRECT_ANGULAR_FORCE_PART_SEPARATE_U")
+      string(REPLACE ":" ";" _af_pair "${_af_spec}")
+      list(GET _af_pair 0 _af_name)
+      list(GET _af_pair 1 _af_macro)
+      set(_af_source
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/direct_angular_force_${_af_name}.cu")
+      file(GENERATE OUTPUT "${_af_source}" CONTENT
+        "#define ${_af_macro} 1\n#include \"scf/cuda/direct_angular_force.cu\"\n")
+      list(APPEND _generativeqc_direct_angular_force_sources "${_af_source}")
+    endforeach()
+  endif()
   add_library(generativeqc_direct_angular_force OBJECT
-    src/scf/cuda/direct_angular_force.cu
+    ${_generativeqc_direct_angular_force_sources}
     "${GENERATIVEQC_WEIGHTED_ERI_HEADER}"
     "${GENERATIVEQC_DIRECT_RESIDENT_PSSS_SCHEDULE_HEADER}"
     "${GENERATIVEQC_DIRECT_HIGH_ORDER_PAIR_GRADIENT_HEADER}"
