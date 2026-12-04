@@ -27,7 +27,8 @@ enum class SmoothTriplesModel {
 
 /** Configuration for closed-shell Smooth DLPNO local (T0) and iterative (T1) energy & forces. */
 struct SmoothLocalTriplesOptions {
-  /** Underlying moving-domain spatial + local MP2 + weighted CCSD options (include_ccsd forced true). */
+  /** Underlying moving-domain spatial + local MP2 + weighted CCSD options (include_ccsd forced
+   * true). */
   SmoothSpatialDlpnoOptions spatial_cc_options{};
 
   /** Selected local perturbative triples model. */
@@ -63,8 +64,8 @@ struct SmoothLocalTriplesResult {
   std::vector<double> hf_forces;            // [3*natoms]
   std::vector<double> mp2_forces;           // [3*natoms]
   std::vector<double> cc_increment_forces;  // [3*natoms]
-  std::vector<double> triples_forces;       // [3*natoms] = -dE_3/dR (relaxed through CCSD+CPL+CPHF!)
-  std::vector<double> total_forces;         // [3*natoms] = hf + mp2 + cc_inc + triples
+  std::vector<double> triples_forces;  // [3*natoms] = -dE_3/dR (relaxed through CCSD+CPL+CPHF!)
+  std::vector<double> total_forces;    // [3*natoms] = hf + mp2 + cc_inc + triples
 
   SmoothTriplesModel model{SmoothTriplesModel::None};
   std::size_t n_occ{0};

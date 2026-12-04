@@ -25,12 +25,12 @@ using generativeqc::core::Atom;
 using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
 using generativeqc::core::System;
+using generativeqc::local_cc::compute_smooth_local_triples_cpu;
 using generativeqc::local_cc::SmoothLocalTriplesOptions;
 using generativeqc::local_cc::SmoothLocalTriplesResult;
 using generativeqc::local_cc::SmoothMp2Mode;
 using generativeqc::local_cc::SmoothPnoMode;
 using generativeqc::local_cc::SmoothTriplesModel;
-using generativeqc::local_cc::compute_smooth_local_triples_cpu;
 
 constexpr double kAngstromToBohr = 1.8897261246257702;
 
@@ -118,10 +118,12 @@ std::pair<System, System> build_system_pair(const std::vector<Atom>& atoms, bool
     }
   }
   std::string detail;
-  require(generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "obs validate failed: " + detail);
-  require(generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
-          "aux validate failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(obs, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "obs validate failed: " + detail);
+  require(
+      generativeqc::molecule::validate_and_normalize(aux, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "aux validate failed: " + detail);
   return {std::move(obs), std::move(aux)};
 }
 
@@ -223,17 +225,16 @@ void test_canonical_invariance_and_t0_vs_t1() {
   const double d_e_inv = std::abs(r_can_t0.triples_energy - r_loc_t1.triples_energy);
   double max_df_inv = 0.0;
   for (std::size_t c = 0; c < r_can_t0.triples_forces.size(); ++c) {
-    max_df_inv = std::max(max_df_inv,
-                          std::abs(r_can_t0.triples_forces[c] - r_loc_t1.triples_forces[c]));
+    max_df_inv =
+        std::max(max_df_inv, std::abs(r_can_t0.triples_forces[c] - r_loc_t1.triples_forces[c]));
   }
   const double d_t0_t1 = std::abs(r_loc_t0.triples_energy - r_loc_t1.triples_energy);
 
   std::cout << std::scientific << std::setprecision(3)
             << "[canonical-invariance] E_can(T0)=" << r_can_t0.triples_energy
-            << " E_loc(T1)=" << r_loc_t1.triples_energy
-            << " E_loc(T0)=" << r_loc_t0.triples_energy << " |dE_inv|=" << d_e_inv
-            << " max|dF_inv|=" << max_df_inv << " |loc(T0)-loc(T1)|=" << d_t0_t1
-            << " t1_iters=" << r_loc_t1.triples_iterations
+            << " E_loc(T1)=" << r_loc_t1.triples_energy << " E_loc(T0)=" << r_loc_t0.triples_energy
+            << " |dE_inv|=" << d_e_inv << " max|dF_inv|=" << max_df_inv
+            << " |loc(T0)-loc(T1)|=" << d_t0_t1 << " t1_iters=" << r_loc_t1.triples_iterations
             << " lam3_iters=" << r_loc_t1.triples_lambda_iterations << "\n";
 
   // Independent PySCF dfccsd.RCCSD.ccsd_t() reference on this exact H2O geometry & basis:
@@ -283,8 +284,8 @@ void test_pure_mp2_endpoint_vanishing() {
     }
     std::cout << "[pure-mp2-endpoint] model="
               << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
-              << " E_mp2=" << res.mp2_corr_energy << " |E_cc_inc|="
-              << std::abs(res.local_cc_increment_energy)
+              << " E_mp2=" << res.mp2_corr_energy
+              << " |E_cc_inc|=" << std::abs(res.local_cc_increment_energy)
               << " |E_3|=" << std::abs(res.triples_energy) << " max|F_3|=" << max_f_t << "\n";
     require(res.mp2_corr_energy < -1.0e-2, "expected nonzero MP2 correlation at pure-MP2 endpoint");
     require(std::abs(res.local_cc_increment_energy) < 1.0e-14 && max_f_cc < 1.0e-13,

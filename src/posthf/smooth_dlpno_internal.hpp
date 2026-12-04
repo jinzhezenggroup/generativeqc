@@ -136,13 +136,13 @@ struct SmoothTriplesHookInput {
   std::size_t n_occ{0};
   std::size_t n_vir{0};
   std::size_t naux{0};
-  const std::vector<double>* d_ao{nullptr};                           // [n_occ, nbf]
-  const std::vector<std::vector<double>>* pair_densities{nullptr};    // [oo][vv]
-  const std::vector<std::vector<double>>* w_eff{nullptr};             // [oo][vv]
-  const std::vector<double>* b_loc{nullptr};                          // [naux, n_mo, n_mo]
-  const std::vector<double>* f_loc{nullptr};                          // [n_mo, n_mo]
-  const std::vector<double>* t1{nullptr};                             // [ov]
-  const std::vector<double>* t2{nullptr};                             // [oo, vv]
+  const std::vector<double>* d_ao{nullptr};                         // [n_occ, nbf]
+  const std::vector<std::vector<double>>* pair_densities{nullptr};  // [oo][vv]
+  const std::vector<std::vector<double>>* w_eff{nullptr};           // [oo][vv]
+  const std::vector<double>* b_loc{nullptr};                        // [naux, n_mo, n_mo]
+  const std::vector<double>* f_loc{nullptr};                        // [n_mo, n_mo]
+  const std::vector<double>* t1{nullptr};                           // [ov]
+  const std::vector<double>* t2{nullptr};                           // [oo, vv]
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
 };
