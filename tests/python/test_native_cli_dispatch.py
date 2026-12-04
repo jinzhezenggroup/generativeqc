@@ -46,9 +46,11 @@ def test_only_python_entrypoint_is_explicit_tuner() -> None:
     assert scripts["generativeqc-tune"] == "generativeqc.tune_cli:main"
     assert not (ROOT / "python/generativeqc/__main__.py").exists()
     assert not (ROOT / "python/generativeqc/_native_cli.py").exists()
-    cmake = (ROOT / "CMakeLists.txt").read_text()
-    assert "SKBUILD_SCRIPTS_DIR" in cmake
-    assert "generativeqc_wheel_launcher" in cmake
+    cli_cmake = (ROOT / "cmake/GenerativeQCCli.cmake").read_text()
+    install_cmake = (ROOT / "cmake/GenerativeQCInstall.cmake").read_text()
+    assert "SKBUILD_SCRIPTS_DIR" in install_cmake
+    assert "generativeqc_wheel_launcher" in cli_cmake
+    assert "generativeqc_wheel_launcher" in install_cmake
 
 
 @pytest.fixture(scope="module")

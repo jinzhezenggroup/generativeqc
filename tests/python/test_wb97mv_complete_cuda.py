@@ -121,12 +121,16 @@ def test_cuda_force_basis_checks_shells_on_each_center(
 
 def test_wb97mv_cuda_force_gate_treats_auto_as_scf_component_policy() -> None:
     """AUTO changes SCF components, not the strict stationary derivative owner."""
-    source = (
+    calculator_source = (
         Path(__file__).resolve().parents[2] / "python/generativeqc/calculator.py"
+    ).read_text(encoding="utf-8")
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "python/generativeqc/_calculator_execution.py"
     ).read_text(encoding="utf-8")
     from tools.generativeqc_validation.calculator_admission import force_admission_owner
 
-    constructor = force_admission_owner(source)
+    constructor = force_admission_owner(calculator_source, extra_sources=(source,))
     assignment = next(
         node
         for node in ast.walk(constructor)

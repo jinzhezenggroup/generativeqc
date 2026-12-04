@@ -45,10 +45,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _nodes() -> tuple[str, dict[str, ast.Assign], ast.If]:
-    source = (ROOT / "python/generativeqc/calculator.py").read_text(encoding="utf-8")
+    calculator_source = (ROOT / "python/generativeqc/calculator.py").read_text(
+        encoding="utf-8"
+    )
+    source = (ROOT / "python/generativeqc/_calculator_execution.py").read_text(
+        encoding="utf-8"
+    )
     from tools.generativeqc_validation.calculator_admission import force_admission_owner
 
-    constructor = force_admission_owner(source)
+    constructor = force_admission_owner(calculator_source, extra_sources=(source,))
     predicate_names = {
         "cpu_direct_semilocal_force",
         "semilocal_force",
@@ -257,10 +262,15 @@ def _promoted(
     # Execute the actual initializer and guarded discovery dependency before
     # evaluating predicates. An absent package is this source-only fixture's
     # explicit default; the guard itself must still enforce backend/precision.
-    source = (ROOT / "python/generativeqc/calculator.py").read_text(encoding="utf-8")
+    calculator_source = (ROOT / "python/generativeqc/calculator.py").read_text(
+        encoding="utf-8"
+    )
+    source = (ROOT / "python/generativeqc/_calculator_execution.py").read_text(
+        encoding="utf-8"
+    )
     from tools.generativeqc_validation.calculator_admission import force_admission_owner
 
-    constructor = force_admission_owner(source)
+    constructor = force_admission_owner(calculator_source, extra_sources=(source,))
     initializer = next(
         node
         for node in constructor.body

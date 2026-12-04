@@ -175,7 +175,8 @@ def _assert_public_mixed_df_gate(
         Calculator._density_fitted_composite_force_eligible, owner
     )
     source = (
-        Path(__file__).resolve().parents[2] / "python/generativeqc/calculator.py"
+        Path(__file__).resolve().parents[2]
+        / "python/generativeqc/_calculator_execution.py"
     ).read_text()
     assignment = next(
         node

@@ -1,0 +1,1676 @@
+"""Internal execution, initialization, and singlepoint helpers for Calculator."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import typing
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from . import _generated_methods as _method_manifest
+from . import _native
+from ._api_types import (
+    Atom,
+    Result,
+)
+from ._result_translation import (
+    read_cc_performance_result as _read_cc_performance_result,
+)
+from ._result_translation import read_correlation_result as _read_correlation_result
+from .basis import BasisSet
+from .initial_guess import read_initial_guess_diagnostic
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+    from types import ModuleType
+
+    from .accuracy import TargetAccuracy
+
+
+def _calc_mod() -> ModuleType:
+    """Resolve calculator module lazily so monkeypatches on calculator globals apply."""
+    from . import calculator
+
+    return calculator
+
+
+_COMPOSITE_METHOD_ALIASES = _method_manifest.COMPOSITE_METHOD_ALIASES
+_HF_METHODS = _method_manifest.HF_METHOD_IDS
+_COUPLED_CLUSTER_METHODS = frozenset(
+    (
+        _native.METHOD_RCCSD,
+        _native.METHOD_RCCSD_T,
+        _native.METHOD_DF_RCCSD_T,
+        _native.METHOD_UCCSD,
+        _native.METHOD_UCCSD_T,
+    )
+)
+_CORRELATED_METHODS = frozenset(
+    (_native.METHOD_MP2, _native.METHOD_UMP2, *_COUPLED_CLUSTER_METHODS)
+)
+
+
+class _CalculatorExecutionMixin:
+    """Execution initialization, property dispatch, and singlepoint helpers."""
+
+    def _initialize_execution(
+        self,
+        *,
+        method: typing.Any,
+        auxiliary_basis: typing.Any,
+        density_fitting_mode: int,
+        device: str,
+        target_accuracy: TargetAccuracy | None,
+        energy_tolerance: float | None,
+        density_tolerance: float | None,
+        intrinsic_df_rccsdt: bool,
+        unrestricted_correlated: bool,
+    ) -> None:
+        """Admit arithmetic, capabilities and guesses without resolving a new model.
+
+        Ordinary calculators and application profiles use the same validation.
+        This construction-only phase allocates no molecular workspace; failed
+        optional arithmetic can therefore retry the immutable resolved model.
+        """
+        from generativeqc_compiler.method import (
+            D4Spec,
+            DispersionCorrectionPrimitive,
+            resolve_method,
+        )
+
+        if self._application_precision_budget is not None:
+            from .force_aware_numerics import TargetErrorBudget
+
+            if not isinstance(self._application_precision_budget, TargetErrorBudget):
+                raise TypeError(
+                    "application precision requires an immutable TargetErrorBudget"
+                )
+            if device != "cuda" or self._method not in (
+                _HF_METHODS | _method_manifest.NATIVE_DFT_METHOD_IDS
+            ):
+                raise NotImplementedError("application precision requires CUDA HF/KS")
+        if (
+            self._method == _native.METHOD_PBE_D4_RKS
+            and self._precision_mode != _native.PRECISION_FP64
+        ):
+            raise NotImplementedError("PBE-D4 currently requires strict FP64")
+        self._ks_options_version = 0
+        if self._application_precision_budget is not None:
+            query = getattr(
+                self._library, "generativeqc_application_precision_version_v2", None
+            )
+            if query is None:
+                raise NotImplementedError(
+                    "native library lacks method precision transport"
+                )
+            query.argtypes, query.restype = [], ctypes.c_uint32
+            if query() != 2:
+                raise NotImplementedError(
+                    "unsupported native method precision transport"
+                )
+        if self._ks_options is not None:
+            query = self._library.generativeqc_ks_options_version
+            query.argtypes, query.restype = [], ctypes.c_uint32
+            self._ks_options_version = query()
+
+            if self._ks_options_version != 1:
+                raise NotImplementedError(
+                    "native library does not support the current semantic KS execution-plan ABI"
+                )
+            if self._ks_options._precision_budget is not None:
+                if self._application_precision_budget is not None:
+                    raise ValueError(
+                        "application precision must have one method/KS transport owner"
+                    )
+                query = getattr(
+                    self._library, "generativeqc_application_precision_version_v1", None
+                )
+                if query is None:
+                    raise NotImplementedError(
+                        "native library lacks application precision transport"
+                    )
+                query.argtypes, query.restype = [], ctypes.c_uint32
+                if query() != 1:
+                    raise NotImplementedError(
+                        "unsupported native application precision transport"
+                    )
+                if self._precision_mode != _native.PRECISION_AUTO:
+                    raise ValueError("application precision transport requires AUTO")
+
+        available = ctypes.c_int32()
+        _native.check(
+            self._library,
+            self._library.generativeqc_method_available(
+                self._method, ctypes.byref(available)
+            ),
+        )
+        if not available.value:
+            raise NotImplementedError(
+                f"method {method!r} is reserved but not implemented"
+            )
+        self._capabilities = _calc_mod()._native_method_capabilities(
+            self._library, self._method_name, self._method
+        )
+        from ._scf_defaults_native import default_controls
+
+        convergence_defaults = default_controls(self)
+        if energy_tolerance is None:
+            self._energy_tolerance = convergence_defaults["energy_tolerance"]
+        if density_tolerance is None:
+            self._density_tolerance = convergence_defaults["density_tolerance"]
+        if self._automatic_libxc_name is not None:
+            self._capabilities = replace(
+                self._capabilities, supported_properties=frozenset({"energy"})
+            )
+        if density_fitting_mode in (
+            _native.DENSITY_FITTING_CORRELATION_CUDA,
+            _native.DENSITY_FITTING_FULL_CUDA,
+        ):
+            self._capabilities = replace(self._capabilities, supports_batch=False)
+        from ._cpu_force_resources import (
+            qualified_basis,
+            qualified_direct_semilocal_context,
+        )
+
+        basis_has_ecp = isinstance(self._basis, BasisSet) and any(
+            element.ecp_core_electrons for element in self._basis.elements
+        )
+        from .ks import (
+            cpu_stationary_all_electron_force_eligible,
+            find_host_range_point,
+            stationary_second_order_eligible,
+        )
+
+        cpu_composed_all_electron_force = (
+            self._device_name == "cpu"
+            and not basis_has_ecp
+            and self._automatic_libxc_name is None
+            and self._ks_options is not None
+            and cpu_stationary_all_electron_force_eligible(
+                self._ks_options.method_ir,
+                dispersion_method_ir=self._dispersion_method_ir,
+            )
+        )
+        if (
+            cpu_composed_all_electron_force
+            and self._ks_options.execution_plan.nonlocal_correlation is not None
+        ):
+            cpu_composed_all_electron_force = (
+                self._basis == "sto-3g"
+                if isinstance(self._basis, str)
+                else all(
+                    shell.angular_momentum <= 1
+                    for element in self._basis.elements
+                    for shell in element.shells
+                )
+            )
+        cpu_direct_semilocal_force = qualified_direct_semilocal_context(self)
+        libxc_point = (
+            find_host_range_point(self._ks_options.execution_plan)
+            if self._device_name == "cuda" and self._ks_options is not None
+            else None
+        )
+        self._cuda_libxc_recipe = libxc_point is not None
+        wb97x_df = (
+            libxc_point is not None
+            and libxc_point.plan.method.identifier == "WB97X"
+            and self._ks_options.method_ir.spin == "unpolarized"
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and self._auxiliary_basis is not None
+            and self._representation_name == "spherical"
+            and self._dispersion_method_ir is None
+        )
+        automatic_cuda_force = False
+        if (
+            (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
+            and self._device_name == "cuda"
+            and self._precision_mode == _native.PRECISION_FP64
+            and (density_fitting_mode == _native.DENSITY_FITTING_NONE or wb97x_df)
+            and self._ks_options.xc_schedule == "device_fused"
+            and not basis_has_ecp
+        ):
+            from .resources_ks import native_cuda_stationary_model_available
+
+            automatic_cuda_force = native_cuda_stationary_model_available(
+                self._library,
+                self._ks_options,
+                precision="fp64",
+                max_iterations=self._max_iterations,
+                diis_history=self._diis_history,
+                energy_tolerance=self._energy_tolerance,
+                density_tolerance=self._density_tolerance,
+                screening_tolerance=self._screening_tolerance,
+                fitted=(
+                    self._density_fitting_memory_budget_bytes,
+                    self._density_fitting_relative_threshold,
+                )
+                if wb97x_df
+                else None,
+            )
+        semilocal_force = (
+            (
+                (self._automatic_libxc_name is None and not self._cuda_libxc_recipe)
+                or cpu_direct_semilocal_force
+                or automatic_cuda_force
+            )
+            and self._ks_options is not None
+            and self._ks_options.coefficients == (1.0, 1.0, 0.0)
+            and not (
+                self._device_name == "cuda"
+                and self._ks_options.execution_plan.nonlocal_correlation is not None
+            )
+            and not (
+                basis_has_ecp
+                and any(
+                    isinstance(primitive, DispersionCorrectionPrimitive)
+                    and isinstance(primitive.specification, D4Spec)
+                    for primitive in (
+                        self._dispersion_method_ir or self._ks_options.method_ir
+                    ).primitives
+                )
+            )
+            and (
+                self._device_name == "cuda"
+                or (
+                    self._device_name == "cpu"
+                    and (qualified_basis(self._basis) or cpu_direct_semilocal_force)
+                )
+            )
+        )
+        from .ks import (
+            cuda_global_hybrid_force_eligible,
+            cuda_mixed_density_fitted_force_eligible,
+            cuda_nonlocal_force_basis_eligible,
+            cuda_range_only_force_basis_eligible,
+            mixed_density_fitted_force_eligible,
+            split_hybrid_df_force_admitted,
+        )
+
+        cuda_hybrid_force = (
+            self._device_name == "cuda"
+            and not basis_has_ecp
+            and self._ks_options is not None
+            and self._ks_options.xc_schedule == "device_fused"
+            and cuda_global_hybrid_force_eligible(self._ks_options.method_ir)
+        )
+        cuda_nonlocal_force = (
+            self._device_name == "cuda"
+            and not self._cuda_libxc_recipe
+            and not basis_has_ecp
+            and self._ks_options is not None
+            and self._ks_options.execution_plan.nonlocal_correlation is not None
+            and self._ks_options.has_range_exchange
+            and cuda_nonlocal_force_basis_eligible(self._basis)
+        )
+        from ._df_precision import fitted_scf_budget_admitted
+
+        fitted_budget = fitted_scf_budget_admitted(
+            self, self._application_precision_budget
+        )
+        fitted_pbe_auto = False
+        if (
+            self._device_name == "cuda"
+            and self._precision_mode == _native.PRECISION_AUTO
+            and density_fitting_mode
+            in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+            and not basis_has_ecp
+            and self._application_precision_budget is None
+            and self._dispersion_method_ir is None
+            and self._automatic_libxc_name is None
+            and self._ks_options is not None
+            and not self._ks_options.uses_host_xc_schedule
+        ):
+            from generativeqc_compiler.method import resolve_method
+
+            fitted_pbe_auto = (
+                self._ks_options.method_ir.identity
+                == resolve_method("PBE", spin="unpolarized").identity
+            )
+        density_fitted_force = (
+            self._compiled_user_xc is None
+            and density_fitting_mode != _native.DENSITY_FITTING_NONE
+            and (self._precision_mode == _native.PRECISION_FP64 or fitted_budget)
+            and not basis_has_ecp
+            and self._automatic_libxc_name is None
+            and self._density_fitted_composite_force_eligible()
+            and self._ks_options is not None
+            and split_hybrid_df_force_admitted(
+                self._ks_options.method_ir,
+                backend=self._device_name,
+                xc_schedule=self._ks_options.xc_schedule,
+            )
+            and (
+                (
+                    self._ks_options.execution_plan.nonlocal_correlation is None
+                    and all(
+                        term.operator == "full-range"
+                        for term in self._ks_options.execution_plan.exchange
+                    )
+                )
+                or (
+                    self._device_name == "cuda"
+                    and self._ks_options.xc_schedule == "device_fused"
+                    and cuda_nonlocal_force_basis_eligible(self._basis)
+                    and (
+                        self._ks_options.execution_plan.nonlocal_correlation is not None
+                        or (
+                            self._precision_mode == _native.PRECISION_FP64
+                            and cuda_range_only_force_basis_eligible(self._basis)
+                        )
+                    )
+                    and cuda_mixed_density_fitted_force_eligible(
+                        self._ks_options.method_ir
+                    )
+                )
+                or (
+                    self._device_name == "cpu"
+                    and mixed_density_fitted_force_eligible(
+                        self._ks_options.method_ir, backend="cpu"
+                    )
+                )
+            )
+            and (self._device_name == "cpu" or self._device_name == "cuda")
+        )
+        if (
+            self._capabilities.family == "density_functional"
+            and (
+                (
+                    density_fitting_mode == _native.DENSITY_FITTING_NONE
+                    and (
+                        semilocal_force
+                        or automatic_cuda_force
+                        or cpu_composed_all_electron_force
+                        or cuda_hybrid_force
+                        or cuda_nonlocal_force
+                    )
+                )
+                or (wb97x_df and automatic_cuda_force)
+                or density_fitted_force
+                or (
+                    self._ks_options is not None
+                    and self._ks_options.exchange_provider == "cosx-v1"
+                )
+            )
+            and not (
+                self._device_name == "cuda"
+                and basis_has_ecp
+                and not qualified_basis(self._basis)
+            )
+            and self._method in _method_manifest.NATIVE_DFT_METHOD_IDS
+        ):
+            # Python public capability layered on the native KS prepared owner
+            # plus the backend's compiled stationary gradient consumer.
+            # Keep the backend-neutral C registry conservative.
+            # ECP promotion admits s/p/d on CPU and s/p on CUDA, in both layouts. The shared
+            # nine-source consumer also enforces shape, byte and work caps;
+            # higher-angular ECP domains remain energy-only.
+            self._capabilities = replace(
+                self._capabilities,
+                supported_properties=self._capabilities.supported_properties
+                | {"forces"},
+            )
+        second_order_basis = self._basis is not None and (
+            isinstance(self._basis, str)
+            or (
+                isinstance(self._basis, BasisSet)
+                and all(
+                    shell.angular_momentum <= 3
+                    for element in self._basis.elements
+                    for shell in element.shells
+                )
+            )
+            or (
+                not isinstance(self._basis, BasisSet)
+                and not isinstance(self._basis, str)
+                and all(shell.angular_momentum <= 3 for shell in self._basis)
+            )
+        )
+        from ._named_ks import matches_catalog_method
+        from .ks import (
+            cuda_pbe_range_stationary_second_order_eligible,
+            cuda_semilocal_stationary_second_order_eligible,
+            full_range_stationary_second_order_eligible,
+        )
+
+        graph = None if self._ks_options is None else self._ks_options.method_ir
+        spin_suffix = (
+            "uks" if graph is not None and graph.spin == "polarized" else "rks"
+        )
+        native_cpu_b3lyp = (
+            self._device_name == "cpu"
+            and graph is not None
+            and (
+                matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"b3lyp-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE,
+                    legacy_identifier="B3LYP",
+                )
+            )
+        )
+        self._composite_rks_second_order = graph is not None and (
+            (
+                self._ks_options.has_nonlocal_correlation
+                and matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"wb97m-v-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE
+                    if device == "cpu"
+                    else _native.BACKEND_CUDA,
+                    legacy_identifier="WB97M-V",
+                )
+            )
+            or (
+                self._device_name == "cpu"
+                and (not basis_has_ecp or native_cpu_b3lyp)
+                and density_fitting_mode == _native.DENSITY_FITTING_NONE
+                and full_range_stationary_second_order_eligible(
+                    self._ks_options.method_ir
+                )
+            )
+        )
+        self._cuda_r2scan_stationary = False
+        self._cuda_pbe_range_stationary = False
+        self._cuda_split_hybrid_stationary: tuple[str, str] | None = None
+        self._cuda_direct_hybrid_energy_plan = False
+        cuda_named_correction = False
+        cuda_intrinsic_pbe_d4 = False
+        if (
+            self._device_name == "cuda"
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._ks_options is not None
+            and not self._ks_options.uses_host_xc_schedule
+            and self._application_precision_budget is None
+            and self._automatic_libxc_name is None
+            and (
+                self._ks_options.grid is None
+                or self._ks_options.grid.partition_iterations == 3
+            )
+        ):
+            from ._named_ks import select_named_program
+            from ._native_hessian import (
+                canonical_cuda_split_hybrid_domain,
+                has_cuda_r2scan_stationary_domain,
+            )
+            from .ks import is_canonical_r2scan_rvv10
+
+            graph = self.method_ir
+            electronic = self._ks_options.method_ir
+            self._cuda_pbe_range_stationary = (
+                self._dispersion_method_ir is None
+                and density_fitting_mode
+                in (
+                    _native.DENSITY_FITTING_NONE,
+                    _native.DENSITY_FITTING_CUDA,
+                )
+                and hasattr(self._library, "generativeqc_resource_ks_cuda_rebuild_v1")
+                and cuda_pbe_range_stationary_second_order_eligible(electronic)
+            )
+            self._cuda_direct_hybrid_energy_plan = (
+                density_fitting_mode == _native.DENSITY_FITTING_NONE
+                and self._dispersion_method_ir is None
+                and bool(self._ks_options.coefficients[2])
+                and cuda_semilocal_stationary_second_order_eligible(electronic)
+            )
+            split_domain = canonical_cuda_split_hybrid_domain(self._library, graph)
+            if (
+                split_domain is not None
+                and self._dispersion_method_ir is None
+                and (
+                    density_fitting_mode == _native.DENSITY_FITTING_NONE
+                    or (
+                        density_fitting_mode == _native.DENSITY_FITTING_CUDA
+                        and self._auxiliary_basis is not None
+                    )
+                )
+            ):
+                self._cuda_split_hybrid_stationary = (graph.identifier, split_domain)
+            variational_available = has_cuda_r2scan_stationary_domain(self._library)
+            canonical_r2scan, canonical_composite = (
+                _calc_mod()._cuda_r2scan_stationary_catalog_matches(
+                    self._library, graph, electronic
+                )
+                if variational_available
+                else (False, False)
+            )
+            if self._dispersion_method_ir is not None and (
+                canonical_r2scan
+                or cuda_semilocal_stationary_second_order_eligible(electronic)
+            ):
+                # The linked endpoint cannot see standalone Python correction
+                # owners. Admit only an exact catalog-backed full graph.
+                cuda_named_correction = (
+                    select_named_program(self._library, graph, _native.BACKEND_CUDA)
+                    is not None
+                )
+            cuda_intrinsic_pbe_d4 = self._method == _native.METHOD_PBE_D4_RKS and (
+                graph.semantic_payload()
+                == resolve_method(
+                    "PBE-D4(BJ-EEQ-ATM)", spin="unpolarized"
+                ).semantic_payload()
+            )
+            self._cuda_r2scan_stationary = (
+                canonical_composite
+                or (
+                    canonical_r2scan
+                    and (self._dispersion_method_ir is None or cuda_named_correction)
+                )
+                or (
+                    variational_available
+                    and self._dispersion_method_ir is None
+                    and is_canonical_r2scan_rvv10(electronic)
+                    and (
+                        self._ks_options.nonlocal_grid is None
+                        or self._ks_options.nonlocal_grid.partition_iterations == 3
+                    )
+                )
+            )
+        self._cuda_intrinsic_pbe_d4 = cuda_intrinsic_pbe_d4
+        self._cuda_named_correction = cuda_named_correction
+        self._cuda_rks_second_order = (
+            self._device_name == "cuda"
+            and self._ks_options is not None
+            and (
+                self._composite_rks_second_order
+                or (
+                    density_fitting_mode
+                    in (
+                        _native.DENSITY_FITTING_NONE,
+                        _native.DENSITY_FITTING_CUDA,
+                        _native.DENSITY_FITTING_AUTO,
+                    )
+                    and (
+                        self._cuda_r2scan_stationary
+                        or self._cuda_pbe_range_stationary
+                        or self._cuda_split_hybrid_stationary is not None
+                        or cuda_intrinsic_pbe_d4
+                        or cuda_semilocal_stationary_second_order_eligible(
+                            self._ks_options.method_ir
+                        )
+                    )
+                )
+            )
+        )
+        # AUTO is only a preconvergence policy. The native Hessian requires
+        # proof of a fresh FP64 Fock from the accepted SCF generation.
+        auto_cuda_second_order = (
+            self._device_name == "cuda"
+            and self._cuda_rks_second_order
+            and self._precision_mode == _native.PRECISION_AUTO
+            and (
+                density_fitting_mode == _native.DENSITY_FITTING_NONE or fitted_pbe_auto
+            )
+            and not basis_has_ecp
+            and self._application_precision_budget is None
+            and self._dispersion_method_ir is None
+            and not cuda_intrinsic_pbe_d4
+            and self._method != _native.METHOD_PBE_D4_RKS
+            and not self._ks_options.uses_host_xc_schedule
+        )
+        stationary_semilocal = self._ks_options is not None and (
+            stationary_second_order_eligible(self._ks_options.method_ir)
+        )
+        # Without a separately qualified composite route, UKS depends on the
+        # native library's exact total-method binding, not a Python name list.
+        native_cpu_exact_uks = (
+            self._device_name == "cpu"
+            and not basis_has_ecp
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._ks_options is not None
+            and self._ks_options.method_ir.spin == "polarized"
+            and not self._composite_rks_second_order
+        )
+        second_order_context = (
+            (self._device_name == "cpu" or self._cuda_rks_second_order)
+            and (
+                self._cuda_rks_second_order
+                or not self._ks_options
+                or not self._ks_options.has_separate_nonlocal_grid
+            )
+            and (
+                not basis_has_ecp
+                or self._composite_rks_second_order
+                or self._cuda_rks_second_order
+            )
+            and (
+                density_fitting_mode == _native.DENSITY_FITTING_NONE
+                or self._composite_rks_second_order
+                or self._cuda_rks_second_order
+            )
+            and (
+                self._precision_mode == _native.PRECISION_FP64 or auto_cuda_second_order
+            )
+            and self._automatic_libxc_name is None
+            and second_order_basis
+            and self._ks_options is not None
+            and (
+                stationary_semilocal
+                or self._composite_rks_second_order
+                or self._cuda_rks_second_order
+                or native_cpu_exact_uks
+            )
+        )
+        # Canonical B3LYP uses the exact linked CPU closure, never a silent JIT
+        # substitute when the installed native package omits that closure.
+        self._native_cpu_second_order = (
+            self._composite_rks_second_order and native_cpu_b3lyp
+        )
+        if (
+            second_order_context
+            and self._device_name == "cpu"
+            and (
+                stationary_semilocal
+                or native_cpu_exact_uks
+                or (
+                    self._composite_rks_second_order
+                    and graph.spin == "unpolarized"
+                    and matches_catalog_method(
+                        self._library,
+                        graph,
+                        "pbe0-rks",
+                        _native.BACKEND_CPU_REFERENCE,
+                        legacy_identifier="PBE0",
+                    )
+                )
+            )
+        ):
+            # Only previously qualified contexts retain a compatibility route
+            # when the package lacks its exact physical binding.
+            from ._native_cpu_hessian import linked_method
+
+            self._native_cpu_second_order = linked_method(
+                self._library, self.method_ir.identity
+            )
+        if (
+            self._compiled_user_xc is not None
+            and self._compiled_user_xc.response_order == 2
+            and self._device_name == "cpu"
+            and self._precision_mode == _native.PRECISION_FP64
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and not basis_has_ecp
+            and self._dispersion_method_ir is None
+        ):
+            from ._native_cpu_hessian import compiled_expression_available
+
+            self._native_cpu_second_order = compiled_expression_available(self._library)
+        self._native_cpu_scalar_only_second_order = self._native_cpu_second_order and (
+            self._composite_rks_second_order
+            or native_cpu_exact_uks
+            or self._compiled_user_xc is not None
+        )
+        self._d3_second_order_spec = None
+        if (
+            self._dispersion_method_ir is not None
+            and self._device_name == "cpu"
+            and self._ks_options is not None
+            and (
+                full_range_stationary_second_order_eligible(self._ks_options.method_ir)
+                or self._native_cpu_second_order
+            )
+        ):
+            from .d3_hessian import second_order_spec
+
+            self._d3_second_order_spec = second_order_spec(self._dispersion_method_ir)
+        # Public second-order endpoints require an admitted native or explicit
+        # composite owner; never fall back to the legacy Cartesian Python RKS
+        # Hessian controller when the linked native owner is absent.
+        public_rks_second_order = (
+            self._compiled_user_xc is not None and self._native_cpu_second_order
+        ) or (
+            second_order_context
+            and (not native_cpu_exact_uks or self._native_cpu_second_order)
+            and (
+                self._dispersion_method_ir is None
+                or self._d3_second_order_spec is not None
+                or self._cuda_r2scan_stationary
+                or cuda_named_correction
+            )
+            and (
+                self._native_cpu_second_order
+                or self._composite_rks_second_order
+                or self._cuda_rks_second_order
+            )
+        )
+        self._cuda_hessian_package_error = None
+        if public_rks_second_order and self._device_name == "cuda":
+            from ._native_hessian import cuda_hessian_bridge
+
+            try:
+                cuda_hessian_bridge(self._library)
+            except NotImplementedError as error:
+                self._cuda_hessian_package_error = str(error)
+        if public_rks_second_order and self._cuda_hessian_package_error is None:
+            self._capabilities = replace(
+                self._capabilities,
+                supported_second_order=frozenset(("hvp", "hessian")),
+            )
+        if (
+            self._method in _COUPLED_CLUSTER_METHODS
+            and not intrinsic_df_rccsdt
+            and not unrestricted_correlated
+        ):
+            if density_fitting_mode != _native.DENSITY_FITTING_NONE:
+                raise NotImplementedError(
+                    "native coupled-cluster density fitting is not implemented"
+                )
+            if auxiliary_basis is not None:
+                raise ValueError(
+                    "conventional coupled-cluster methods do not accept an auxiliary basis"
+                )
+        if self._capabilities.family == "density_functional":
+            if (
+                self._precision_mode == _native.PRECISION_AUTO
+                and self._device_name != "cuda"
+            ):
+                raise NotImplementedError(
+                    "DFT automatic precision currently requires CUDA"
+                )
+            if density_fitting_mode != _native.DENSITY_FITTING_NONE:
+                # DF changes the Hamiltonian. Keep its backend explicit; the
+                # stationary force consumer is admitted only through the
+                # token-bound auxiliary/metric-response provider above.
+                if self._precision_mode != _native.PRECISION_FP64 and not (
+                    fitted_budget or fitted_pbe_auto
+                ):
+                    raise NotImplementedError(
+                        "DFT density fitting requires precision='fp64'"
+                    )
+                if (
+                    density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+                    and device != "cpu"
+                ) or (
+                    density_fitting_mode == _native.DENSITY_FITTING_CUDA
+                    and device != "cuda"
+                ):
+                    raise ValueError(
+                        "DFT density-fitting backend must match device; use 'auto' to follow it"
+                    )
+            if target_accuracy is not None:
+                raise NotImplementedError(
+                    "DFT accuracy-model identities are not implemented yet"
+                )
+
+        restricted = self._method == _native.METHOD_RHF or (
+            self._ks_options is not None
+            and self._ks_options.method_ir.spin == "unpolarized"
+        )
+        if self._automatic_initial_guess:
+            from .initial_guess import (
+                automatic_initial_guess_candidate,
+            )
+
+            candidate, self._native_automatic_initial_guess_kind = (
+                automatic_initial_guess_candidate(
+                    self,
+                    restricted=restricted,
+                    has_ecp=False,
+                )
+            )
+            if candidate is not None:
+                # Unused ECP records do not change the target. CUDA checks actual
+                # atoms in initial_guess_for_systems; CPU resolves each native item.
+                self._initial_guess = candidate
+
+        if self._initial_guess is not None:
+            from .initial_guess import (
+                _initial_guess_precision,
+                require_initial_guess_library,
+            )
+
+            minao = self._initial_guess.kind in ("minao", "huckel")
+            if self._native_automatic_initial_guess_kind is None:
+                # Explicit choices have not passed automatic model admission.
+                backend_ok = self._device_name == "cpu" or (
+                    minao
+                    and self._device_name == "cuda"
+                    and (
+                        self._capabilities.family == "density_functional"
+                        or (
+                            self._initial_guess.kind == "huckel"
+                            and self._method == _native.METHOD_RHF
+                        )
+                    )
+                )
+                if (
+                    not backend_ok
+                    or (
+                        _initial_guess_precision(self)
+                        if minao
+                        else self._precision_mode
+                    )
+                    != _native.PRECISION_FP64
+                    or (
+                        self._density_fitting_mode != _native.DENSITY_FITTING_NONE
+                        and self._initial_guess.kind != "huckel"
+                    )
+                    or not restricted
+                    or (basis_has_ecp and not self._automatic_initial_guess)
+                    or self._capabilities.family
+                    not in ("hartree_fock", "density_functional")
+                ):
+                    raise NotImplementedError(
+                        "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+                        if minao
+                        else "preliminary SCF requires CPU FP64 all-electron restricted exact HF/KS"
+                    )
+            if not self._automatic_initial_guess:
+                require_initial_guess_library(self._library)
+            self._capabilities = replace(
+                self._capabilities,
+                supported_properties=(
+                    self._capabilities.supported_properties
+                    if minao
+                    else frozenset({"energy"})
+                ),
+                supported_second_order=(
+                    self._capabilities.supported_second_order
+                    if self._automatic_initial_guess
+                    else frozenset()
+                ),
+            )
+
+    def _density_fitted_composite_force_eligible(self) -> bool:
+        """Keep DF correction admission separate from fitted electronic forces.
+
+        Only the canonical r2SCAN-3c graph has a qualified, additive D4+gCP
+        gradient owner. The constructor already binds its defining basis;
+        compare the full canonical manifest as well as its public name.
+        Other corrected DF methods remain energy-only until qualified.
+        """
+        # The legacy PBE-D4 selector owns dispersion even though it has no
+        # separate MethodIR correction. Do not send that full graph through
+        # the electronic-only split-hybrid force predicate.
+        if self._method == _native.METHOD_PBE_D4_RKS:
+            return False
+        graph = self._dispersion_method_ir
+        if graph is None:
+            return True
+        if graph.identifier != "R2SCAN-3c":
+            return False
+        from ._named_ks import matches_bound_catalog_manifest
+
+        selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+        return matches_bound_catalog_manifest(
+            self._library, graph, selector, self._backend, legacy_identifier="R2SCAN-3c"
+        )
+
+    def _default_properties(
+        self, *, batch: bool = False, native_forces: bool = False
+    ) -> frozenset[str]:
+        """New bounded CPU forces are opt-in; retain established defaults."""
+        from ._cpu_force_resources import qualified_direct_semilocal_context
+
+        if (
+            self._method
+            in (
+                _native.METHOD_RCCSD,
+                _native.METHOD_UMP2,
+                _native.METHOD_UCCSD,
+                _native.METHOD_UCCSD_T,
+            )
+            or (
+                not batch
+                and self._method == _native.METHOD_MP2
+                and self._density_fitting_mode != _native.DENSITY_FITTING_NONE
+            )
+            or qualified_direct_semilocal_context(self)
+            or self._automatic_libxc_name is not None
+            or self._cuda_libxc_recipe
+            or (
+                self._cpu_packed_eri_maximum_bytes and self._resource_budget is not None
+            )
+        ):
+            return frozenset({"energy"})
+        supported = self._capabilities.supported_properties
+        if (
+            native_forces
+            and self._capabilities.family == "density_functional"
+            and isinstance(self._basis, BasisSet)
+            and any(element.ecp_core_electrons for element in self._basis.elements)
+        ):
+            # ECP method metadata also covers the narrower compatibility owner.
+            # Only the actual prepared provider can extend its default outputs;
+            # this must not widen that Python consumer's angular/resource domain.
+            return supported | {"forces"}
+        return supported
+
+    def _resource_properties(self, properties: typing.Any) -> frozenset[str]:
+        """Validate an output request before building its capacity contract."""
+        if properties is None:
+            return (
+                frozenset({"energy"})
+                if self._cpu_packed_eri_maximum_bytes
+                else self._default_properties()
+            )
+        if isinstance(properties, (str, bytes)):
+            raise TypeError("properties must be an iterable of property names")
+        requested = frozenset(properties)
+        if "energy" not in requested:
+            raise ValueError("properties must include 'energy'")
+        unsupported = requested - self._capabilities.supported_properties
+        if unsupported and not (
+            unsupported == {"forces"}
+            and self._capabilities.family == "density_functional"
+        ):
+            raise ValueError(self._unsupported_properties_message(unsupported))
+        return requested
+
+    def _unsupported_properties_message(self, properties: Iterable[str]) -> str:
+        """Identify physical MethodIR rather than mistaking its carrier for chemistry.
+
+        Prepared owners can reject a narrower derivative domain than the method
+        registry. Include the execution context without claiming a particular
+        missing source or granting force support from conservative metadata.
+        """
+        graph = self.method_ir
+        method = self._method_name if graph is None else graph.identifier
+        context = ""
+        if graph is not None:
+            context = (
+                f" (MethodIR {graph.manifest_identity}; "
+                f"carrier {self._native_method_name!r}; "
+                f"{self._device_name}/{self._representation_name} derivative domain)"
+            )
+        return f"method {method!r}{context} does not support properties: " + ", ".join(
+            sorted(properties)
+        )
+
+    def _checked_rks_second_order_atoms(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        multiplicity: int,
+        endpoint: str,
+    ) -> tuple[Atom, ...]:
+        if (
+            self._ks_options is not None
+            and self._ks_options.has_separate_nonlocal_grid
+            and not self._cuda_rks_second_order
+        ):
+            raise NotImplementedError(
+                "independent XC/VV10 Hessians and HVPs require native CUDA"
+            )
+        if endpoint not in self._capabilities.supported_second_order:
+            if self._cuda_hessian_package_error is not None:
+                raise NotImplementedError(self._cuda_hessian_package_error)
+            graph = self.method_ir
+            method = self._method_name if graph is None else graph.identifier
+            raise NotImplementedError(
+                f"method {method!r} does not expose public {endpoint}; "
+                "qualified domains are CPU Direct all-electron FP64 LDA/PBE RKS "
+                "and linked UKS, including exact linked PBE-D3(BJ), ATM off "
+                "(spherical requires a linked owner); CPU Direct all-electron FP64 "
+                "Cartesian/spherical PBE0 RKS or B3LYP RKS/UKS compositions with "
+                "full-range exchange in (0, 1], optionally with uncut two-body "
+                "D3(BJ); exact linked CPU PBE0 UKS with the same bounds; "
+                "canonical linked CPU B3LYP RKS/UKS also admits scalar "
+                "ECPs; CUDA FP64 LDA/PBE/PBE0/B3LYP RKS/UKS with direct "
+                "or cutoff-separated CUDA DF integrals, with or without scalar ECP; "
+                "CUDA FP64 variational r2SCAN, r2SCAN-3c, r2SCAN+rVV10 "
+                "and qualified catalog D3/D4; opt-in CUDA FP64 "
+                "PBE plus explicit range-separated HF; "
+                "variational M06-2X or MN15 RKS/UKS with orbital shells through f; "
+                "or canonical FP64 WB97M-V RKS/UKS with "
+                "CPU/CUDA, Cartesian/spherical, admitted DF and scalar ECPs"
+            )
+        if multiplicity != 1 and not (
+            (
+                self._composite_rks_second_order
+                or self._cuda_rks_second_order
+                or self._native_cpu_second_order
+            )
+            and self._ks_options.method_ir.spin == "polarized"
+        ):
+            raise NotImplementedError(
+                "RKS requires multiplicity=1; open-shell second order requires "
+                "an admitted polarized graph"
+            )
+        native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
+        if not native_atoms:
+            raise ValueError("at least one atom is required")
+        if self._cuda_split_hybrid_stationary is not None:
+            # The molecular qualification covers spherical polarization; the
+            # native endpoint separately admits the linked derivative leaves.
+            basis_limits = [(None, 3, "orbital", "f")]
+            if self._density_fitting_mode == _native.DENSITY_FITTING_CUDA:
+                basis_limits.append((self._auxiliary_basis, 4, "auxiliary", "g"))
+            for basis, limit, role, label in basis_limits:
+                selected = self._basis_for_atoms(native_atoms, basis)
+                spherical = (
+                    selected.representation == "spherical"
+                    if isinstance(selected, BasisSet)
+                    else self._basis_representation == _native.BASIS_SPHERICAL
+                )
+                if any(
+                    shell.angular_momentum > (limit if spherical else 1)
+                    for shell in self._shells_for_atoms(native_atoms, basis)
+                ):
+                    raise NotImplementedError(
+                        f"CUDA split-hybrid Hessian/HVP requires {role} shells "
+                        f"through {label} "
+                        "(spherical for d and higher)"
+                    )
+        return native_atoms
+
+    def _run_public_rks_second_order(
+        self,
+        atoms: tuple[Atom, ...],
+        *,
+        charge: int,
+        multiplicity: int,
+        operation: typing.Callable[[typing.Any], typing.Any],
+        cache: typing.Any = ".artifacts",
+        output_budget_bytes: int | None = None,
+        grid_budget_bytes: int = 128 << 20,
+        max_nonlocal_pairs: int = 16_777_216,
+    ) -> typing.Any:
+        import time
+        from types import MappingProxyType
+
+        from generativeqc_compiler.dft import NativeAO
+
+        from .composite_rks_hessian import CompositeRKSResponse
+
+        if not self._composite_rks_second_order or self._device_name == "cuda":
+            raise NotImplementedError(
+                "public second-order execution requires a linked native CPU/CUDA owner "
+                "or an admitted CPU composite second-order model"
+            )
+        started = time.perf_counter()
+        if type(grid_budget_bytes) is not int or grid_budget_bytes < 1:
+            raise ValueError("grid_budget_bytes must be a positive integer")
+        if type(max_nonlocal_pairs) is not int or max_nonlocal_pairs < 1:
+            raise ValueError("max_nonlocal_pairs must be a positive integer")
+        factory = CompositeRKSResponse.from_native
+        options = {
+            "grid_budget_bytes": grid_budget_bytes,
+            "max_nonlocal_pairs": max_nonlocal_pairs,
+        }
+
+        with self.prepare_batch(
+            [atoms],
+            charges=[charge],
+            multiplicities=[multiplicity],
+            warm_start=False,
+        ) as batch:
+            primal = batch.execute(strict=True, properties=("energy",)).items[0]
+            with (
+                NativeAO(
+                    atoms,
+                    basis=self._basis,
+                    representation=self._representation_name,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                ) as basis,
+                factory(batch, basis, **options) as operator,
+            ):
+                result = operation(operator)
+                result = replace(
+                    result,
+                    _diagnostics=MappingProxyType(
+                        {
+                            **result.diagnostics,
+                            "geometry_identity": operator.state.identity.geometry_identity,
+                            "electronic_method_identity": self._ks_options.method_ir.identity,
+                            "total_method_identity": self.method_ir.identity,
+                            "total_method_manifest_identity": self.method_ir.manifest_identity,
+                            "scf_density_sha256": hashlib.sha256(
+                                np.asarray(operator.state.density, dtype="<f8").tobytes(
+                                    order="C"
+                                )
+                            ).hexdigest(),
+                            "scf_density_shape": tuple(operator.state.density.shape),
+                            "scf_occupied_orbitals": tuple(
+                                int(np.count_nonzero(occupations))
+                                for occupations in operator.state.occupations
+                            ),
+                            "scf_physical_residual": operator.state.physical_residual,
+                            "scf_basis_identity": operator.state.identity.basis_identity,
+                            "scf_grid_identity": operator.state.identity.grid_identity,
+                            "scf_grid_sha256": _calc_mod()._scf_grid_fingerprint(
+                                operator.state.grid
+                            ),
+                            "scf_grid_point_count": len(operator.state.grid.points),
+                        }
+                    ),
+                )
+        del operator, basis, batch
+        primal_diagnostics = {
+            "scf_energy": primal.energy
+            - (0 if primal.dispersion is None else primal.dispersion.energy),
+            "total_energy": primal.energy,
+            "dispersion_energy": 0
+            if primal.dispersion is None
+            else primal.dispersion.energy,
+            "scf_iterations": primal.iterations,
+            "scf_fock_builds": primal.fock_builds,
+            "scf_executed_backend": primal.executed_backend,
+        }
+        del primal
+        if self._d3_second_order_spec is not None:
+            from .d3_hessian import compose_second_order
+
+            result = compose_second_order(
+                result,
+                self._dispersion_method_ir,
+                atoms,
+                cache=cache,
+                max_workspace_bytes=self._dispersion_memory_budget_bytes,
+                output_budget_bytes=output_budget_bytes,
+            )
+        if self._composite_rks_second_order:
+            result = replace(
+                result,
+                _diagnostics=MappingProxyType(
+                    {
+                        **result.diagnostics,
+                        "public_calculator_endpoint": True,
+                        **primal_diagnostics,
+                        "endpoint_seconds": time.perf_counter() - started,
+                    }
+                ),
+            )
+        return result
+
+    def _singlepoint(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        charge: int = 0,
+        multiplicity: int = 1,
+        properties: Iterable[str] | None = None,
+        component_methods: tuple[str, ...] = (),
+        component_outputs: dict[str, Result] | None = None,
+    ) -> Result:
+        """Execute under the retained context's transaction lock, when present."""
+        intent = getattr(self, "_provider_initialization_intent", None)
+        if intent is not None:
+            from ._provider_initialization_lifetime import require_no_pending_owner
+
+            require_no_pending_owner()
+        default_properties = properties is None
+        if default_properties:
+            properties = self._default_properties()
+        if isinstance(properties, (str, bytes)):
+            raise TypeError("properties must be an iterable of property names")
+        try:
+            requested_properties = frozenset(properties)
+        except TypeError as error:
+            raise TypeError(
+                "properties must contain hashable property names"
+            ) from error
+        supported_properties = self._capabilities.supported_properties
+        if not requested_properties or "energy" not in requested_properties:
+            raise ValueError("properties must include 'energy'")
+        from ._electronic_properties import PROPERTY_NAMES, DensityCapture
+
+        electronic_properties = requested_properties & PROPERTY_NAMES
+        unknown_properties = (
+            requested_properties - {"energy", "forces"} - PROPERTY_NAMES
+        )
+        if unknown_properties:
+            raise ValueError(
+                self._unsupported_properties_message(
+                    repr(name) for name in unknown_properties
+                )
+            )
+        unsupported_properties = (
+            requested_properties - supported_properties - PROPERTY_NAMES
+        )
+        # DFT forces are admitted by the prepared context after the actual
+        # basis, operators and linked derivative providers are known.
+        if unsupported_properties and not (
+            unsupported_properties == {"forces"}
+            and self._capabilities.family == "density_functional"
+        ):
+            raise ValueError(
+                self._unsupported_properties_message(unsupported_properties)
+            )
+        compute_forces = "forces" in requested_properties
+        native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
+        if not native_atoms:
+            raise ValueError("at least one atom is required")
+        density_capture = (
+            DensityCapture(
+                self, native_atoms, charge, multiplicity, requested_properties
+            )
+            if electronic_properties
+            else None
+        )
+        self._preflight_hf_basis(native_atoms, compute_forces=compute_forces)
+        resource_plan = None
+        # A CPU KS singlepoint already uses PreparedBatch. Pass the requested
+        # outputs to that owner instead of revalidating its own plan as external.
+        batch_admits_cpu_ks = (
+            self._resource_budget is not None
+            and self._device_name == "cpu"
+            and self._capabilities.family == "density_functional"
+            and (
+                self._dispersion_method_ir is None
+                or compute_forces
+                or self._direct_cpu_native_d4()
+                or self._direct_cpu_native_d3()
+                or self._density_fitting_mode
+                in (
+                    _native.DENSITY_FITTING_CPU_REFERENCE,
+                    _native.DENSITY_FITTING_AUTO,
+                )
+                or self._cpu_r2scan3c_catalog_binding() is not None
+            )
+            and requested_properties <= {"energy", "forces"}
+        )
+        if (
+            not batch_admits_cpu_ks
+            and self._resource_budget is not None
+            and (
+                self._dispersion_method_ir is None
+                or (self._device_name == "cpu" and compute_forces)
+            )
+        ):
+            resource_plan = self.estimate_resources(
+                [native_atoms],
+                charges=[charge],
+                multiplicities=[multiplicity],
+                properties=requested_properties,
+            ).require_feasible()
+        if self._dispersion_method_ir is not None or (
+            self._capabilities.family == "density_functional"
+        ):
+            # For ordinary CPU KS and CPU force requests, the owner plans the
+            # electronic and any correction work together for the requested outputs.
+            # Reuse the prepared-batch owner because the stationary snapshot ABI
+            # is intentionally tied to a live native owner.  This avoids a second
+            # scientific implementation in the single-system path. Energy-only
+            # uses the same SCF owner and physical convergence gates. An explicit
+            # energy-only request does not promise a canonical derivative export.
+            with self.prepare_batch(
+                [native_atoms],
+                charges=[charge],
+                multiplicities=[multiplicity],
+                warm_start=False,
+                ks_export=not (
+                    not default_properties
+                    and requested_properties == {"energy"}
+                    and self._device_name == "cpu"
+                    and self._capabilities.family == "density_functional"
+                ),
+                resource_plan=resource_plan,
+                _resource_properties=requested_properties
+                if batch_admits_cpu_ks
+                else None,
+            ) as batch:
+                execution_properties = requested_properties - PROPERTY_NAMES
+                if (
+                    default_properties
+                    and self._capabilities.family == "density_functional"
+                ):
+                    execution_properties = self._default_properties(
+                        native_forces=batch._native_dft_force_eligible()
+                    )
+                item = batch.execute(
+                    strict=True, properties=execution_properties
+                ).items[0]
+                electronic_outputs = (
+                    density_capture.from_batch(batch)
+                    if density_capture is not None
+                    else {}
+                )
+                return Result(
+                    energy=item.energy,
+                    forces=item.forces,
+                    converged=item.converged,
+                    iterations=item.iterations,
+                    energy_change=item.energy_change,
+                    density_rms=item.density_rms,
+                    executed_backend=item.executed_backend,
+                    basis_metadata=item.basis_metadata,
+                    accuracy=item.accuracy,
+                    resource_diagnostics=batch.resource_diagnostics,
+                    precision=item.precision,
+                    physical_residual_rms=item.physical_residual_rms,
+                    ks_diagnostic=item.ks_diagnostic,
+                    exchange_provider=item.exchange_provider,
+                    initial_guess=item.initial_guess,
+                    ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
+                    dispersion=item.dispersion,
+                    **electronic_outputs,
+                )
+        effective_ks_options = self._effective_ks_options(
+            (native_atoms,),
+            charges=(charge,),
+            multiplicities=(multiplicity,),
+        )
+        if getattr(self, "_provider_initialization_intent", None) is not None and (
+            multiplicity != 1 or resource_plan is not None
+        ):
+            raise NotImplementedError(
+                "provider intent does not admit unrestricted or ledger execution"
+            )
+        provider_transaction = None
+        if intent is not None:
+            from ._provider_initialization_lifetime import begin
+
+            provider_transaction = begin(self._library, self._singlepoint_context)
+            context = provider_transaction.context
+        elif self._singlepoint_context is not None:
+            context = self._singlepoint_context.get(self._context_descriptor())
+        else:
+            context = ctypes.c_void_p()
+            _native.check(
+                self._library,
+                self._library.generativeqc_context_create(
+                    ctypes.byref(self._context_descriptor()), ctypes.byref(context)
+                ),
+            )
+        system = ctypes.c_void_p()
+        auxiliary_system = ctypes.c_void_p()
+        calculation = ctypes.c_void_p()
+        ledger = None
+        resource_prepare = None
+        resource_diagnostics = None
+        primary_error: BaseException | None = None
+        if provider_transaction is not None:
+            provider_transaction.calculation = calculation
+        try:
+            if provider_transaction is not None:
+                context = provider_transaction.open_context(self._context_descriptor())
+            if (
+                resource_plan is not None
+                and resource_plan.requests[0].identity.backend == "cuda"
+            ):
+                from .resources_native import NativeDeviceLedger
+
+                ledger = NativeDeviceLedger(
+                    self._library,
+                    resource_plan,
+                    owner=resource_plan.requests[0].name,
+                    prepared_kind="calculation",
+                )
+                resource_prepare = ledger.prepared_call
+            system = self._create_native_system(
+                context, native_atoms, charge, multiplicity
+            )
+            if provider_transaction is not None:
+                provider_transaction.system = system
+            if self._auxiliary_basis is not None:
+                auxiliary_system = self._create_native_system(
+                    context,
+                    native_atoms,
+                    charge,
+                    multiplicity,
+                    self._auxiliary_basis,
+                )
+                if provider_transaction is not None:
+                    provider_transaction.auxiliary_system = auxiliary_system
+            method_descriptor = self._method_descriptor(
+                auxiliary_system if auxiliary_system.value else None,
+                resource_plan=resource_plan,
+                ks_options=effective_ks_options,
+                systems=(native_atoms,),
+            )
+
+            def prepare() -> typing.Any:
+                intent = getattr(self, "_provider_initialization_intent", None)
+                if intent is not None:
+                    from ._provider_initialization_native import (
+                        prepare as prepare_intent,
+                    )
+
+                    return prepare_intent(
+                        self._library,
+                        context,
+                        system,
+                        ctypes.byref(method_descriptor),
+                        ctypes.byref(calculation),
+                        intent,
+                    )
+                if resource_prepare is not None:
+                    return resource_prepare(
+                        context,
+                        system,
+                        ctypes.byref(method_descriptor),
+                        ledger.handle,
+                        ctypes.byref(calculation),
+                    )
+                return self._library.generativeqc_calculation_prepare(
+                    context,
+                    system,
+                    ctypes.byref(method_descriptor),
+                    ctypes.byref(calculation),
+                )
+
+            if resource_plan is None:
+                _native.check(self._library, prepare(), context=context)
+            else:
+                from .resources_native import check_resource_status, observe_method_call
+
+                status, resource_diagnostics = observe_method_call(
+                    self._library,
+                    resource_plan,
+                    ledger,
+                    prepare,
+                    owner=resource_plan.requests[0].name,
+                    phase="preparation",
+                    native_managed=resource_prepare is not None,
+                )
+                if status != _native.STATUS_SUCCESS:
+                    check_resource_status(self._library, status, resource_diagnostics)
+            force_storage = (
+                (ctypes.c_double * (3 * len(native_atoms)))()
+                if compute_forces
+                else None
+            )
+            result_descriptor = _native.ResultDescriptor(
+                ctypes.sizeof(_native.ResultDescriptor),
+                _native.ABI_VERSION,
+                0.0,
+                force_storage,
+                len(force_storage) if force_storage is not None else 0,
+                0,
+                0.0,
+                0.0,
+                0,
+                _native.BACKEND_CPU_REFERENCE,
+            )
+            component_buffers = {
+                method: (ctypes.c_double * (3 * len(native_atoms)))()
+                if compute_forces
+                else None
+                for method in component_methods
+            }
+            component_descriptors = {
+                method: _native.ResultDescriptor(
+                    ctypes.sizeof(_native.ResultDescriptor),
+                    _native.ABI_VERSION,
+                    0.0,
+                    buffer,
+                    len(buffer) if buffer is not None else 0,
+                    0,
+                    0.0,
+                    0.0,
+                    0,
+                    _native.BACKEND_CPU_REFERENCE,
+                )
+                for method, buffer in component_buffers.items()
+            }
+
+            def execute() -> int:
+                if density_capture is not None:
+                    return density_capture.execute(calculation, result_descriptor)
+                if not component_methods:
+                    return self._library.generativeqc_calculation_execute(
+                        calculation, ctypes.byref(result_descriptor)
+                    )
+                unrestricted = self._method_name in ("ump2", "uccsd(t)")
+                hf_method = "uhf" if unrestricted else "rhf"
+                mp2_method = "ump2" if unrestricted else "mp2"
+                return self._library.generativeqc_calculation_execute_components_v1(
+                    calculation,
+                    ctypes.byref(result_descriptor),
+                    ctypes.byref(component_descriptors[hf_method])
+                    if hf_method in component_descriptors
+                    else None,
+                    ctypes.byref(component_descriptors[mp2_method])
+                    if mp2_method in component_descriptors
+                    else None,
+                )
+
+            if resource_plan is None:
+                status = execute()
+            else:
+                status, resource_diagnostics = observe_method_call(
+                    self._library,
+                    resource_plan,
+                    ledger,
+                    execute,
+                    owner=resource_plan.requests[0].name,
+                    previous=resource_diagnostics,
+                    native_managed=resource_prepare is not None,
+                )
+            try:
+                if resource_diagnostics is None:
+                    _native.check(self._library, status, context=context)
+                else:
+                    from .resources_native import check_resource_status
+
+                    check_resource_status(self._library, status, resource_diagnostics)
+            except (RuntimeError, MemoryError) as error:
+                # The ordinary checker already attaches the context detail.
+                if resource_diagnostics is not None:
+                    detail = self._library.generativeqc_context_get_last_detail(context)
+                    if detail:
+                        error.args = (f"{error}: {detail.decode('utf-8')}",)
+                raise
+            forces = (
+                np.ctypeslib.as_array(force_storage).copy().reshape(-1, 3)
+                if force_storage is not None
+                else None
+            )
+            correlation = (
+                _read_correlation_result(self._library, calculation, context=context)
+                if self._method in _CORRELATED_METHODS
+                else None
+            )
+            cc_performance = (
+                _read_cc_performance_result(self._library, calculation, context=context)
+                if self._method in _COUPLED_CLUSTER_METHODS
+                else None
+            )
+            physical_residual_rms = None
+            scf_diag = _native.ScfDiagnostic(
+                ctypes.sizeof(_native.ScfDiagnostic), _native.ABI_VERSION
+            )
+            scf_status = self._library.generativeqc_calculation_get_scf_diagnostic(
+                calculation, ctypes.byref(scf_diag)
+            )
+            if scf_status != _native.STATUS_NOT_IMPLEMENTED:
+                _native.check(self._library, scf_status, context=context)
+                physical_residual_rms = scf_diag.physical_residual_rms
+            backend = (
+                "cuda"
+                if result_descriptor.executed_backend == _native.BACKEND_CUDA
+                else "cpu_reference"
+            )
+            ks_diagnostic = None
+            ks_transport_diagnostic = None
+            if self._ks_options is not None:
+                from .ks_diagnostics import (
+                    read_ks_diagnostic,
+                    read_ks_transport_diagnostic,
+                )
+
+                ks_diagnostic = read_ks_diagnostic(
+                    self._library,
+                    calculation,
+                    expected_domain=self._ks_options.scf_domain,
+                )
+                ks_transport_diagnostic = read_ks_transport_diagnostic(
+                    self._library, calculation
+                )
+            native_result = Result(
+                **(
+                    density_capture.analyze(context, system)
+                    if density_capture is not None
+                    else {}
+                ),
+                energy=result_descriptor.energy,
+                forces=forces,
+                converged=bool(result_descriptor.converged),
+                iterations=result_descriptor.iterations,
+                energy_change=result_descriptor.energy_change,
+                density_rms=result_descriptor.density_rms,
+                executed_backend=backend,
+                resource_diagnostics=resource_diagnostics,
+                precision=self._precision_report(calculation),
+                incremental_direct_jk=self._incremental_direct_jk_diagnostic(
+                    calculation
+                ),
+                basis_metadata=self.basis_metadata(
+                    native_atoms, charge=charge, multiplicity=multiplicity
+                ),
+                accuracy=self._accuracy_assessment(
+                    native_atoms,
+                    charge,
+                    multiplicity,
+                    bool(result_descriptor.converged),
+                ),
+                correlation=correlation,
+                cc_performance=cc_performance,
+                physical_residual_rms=physical_residual_rms,
+                ks_diagnostic=ks_diagnostic,
+                exchange_provider=self._ks_options.exchange_provider
+                if self._ks_options
+                else None,
+                initial_guess=read_initial_guess_diagnostic(self._library, calculation),
+                ks_transport_diagnostic=ks_transport_diagnostic,
+            )
+            if component_outputs is not None:
+                for method, descriptor in component_descriptors.items():
+                    buffer = component_buffers[method]
+                    component_outputs[method] = Result(
+                        energy=descriptor.energy,
+                        forces=np.ctypeslib.as_array(buffer)
+                        .reshape(len(native_atoms), 3)
+                        .copy()
+                        if buffer is not None
+                        else None,
+                        converged=bool(descriptor.converged),
+                        iterations=descriptor.iterations,
+                        energy_change=descriptor.energy_change,
+                        density_rms=descriptor.density_rms,
+                        executed_backend="cuda"
+                        if descriptor.executed_backend == _native.BACKEND_CUDA
+                        else "cpu_reference",
+                        correlation=_read_correlation_result(
+                            self._library,
+                            calculation,
+                            context=context,
+                            mp2_component=True,
+                        )
+                        if method in ("mp2", "ump2")
+                        else None,
+                    )
+            return native_result
+        except BaseException as error:
+            primary_error = error
+            raise
+        finally:
+            if provider_transaction is not None:
+                provider_transaction.budget_lease = ledger
+                provider_transaction.close_preserving_primary(primary_error)
+            else:
+                if calculation.value:
+                    self._library.generativeqc_calculation_destroy(calculation)
+                if system.value:
+                    self._library.generativeqc_system_destroy(system)
+                if auxiliary_system.value:
+                    self._library.generativeqc_system_destroy(auxiliary_system)
+                if self._singlepoint_context is None:
+                    self._library.generativeqc_context_destroy(context)
+                if ledger is not None:
+                    ledger.close()

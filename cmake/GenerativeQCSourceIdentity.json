@@ -47,6 +47,8 @@
   ],
   "files": [
     "CMakeLists.txt",
+    "cmake/GenerativeQCCli.cmake",
+    "cmake/GenerativeQCInstall.cmake",
     "cmake/GenerativeQCCuda.cmake",
     "cmake/GenerativeQCCudaArchive.cmake",
     "cmake/GenerativeQCCudaCompression.cmake",
