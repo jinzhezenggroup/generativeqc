@@ -1593,6 +1593,13 @@ def emit_grid_source(
             asset_path("src/runtime/execution_precision.hpp"),
             asset_path("src/runtime/allocation_measurement.hpp"),
             asset_path("src/tensor/metrics.hpp"),
+            asset_path("include/generativeqc/c_api/types.h"),
+            asset_path("include/generativeqc/c_api/scf_dft_types.h"),
+            asset_path("include/generativeqc/c_api/resources_cbs.h"),
+            asset_path("include/generativeqc/c_api/response.h"),
+            asset_path("include/generativeqc/c_api/system_hf.h"),
+            asset_path("include/generativeqc/c_api/calculation_batch.h"),
+            asset_path("include/generativeqc/c_api/dispersion_nonlocal.h"),
             asset_path("include/generativeqc/generativeqc.h"),
         ),
     )
