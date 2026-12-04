@@ -52,6 +52,24 @@ def test_native_arena_adoption_does_not_claim_cross_method_qualification() -> No
     assert "benchmark-qualified" not in cells.values()
 
 
+def test_precision_placement_adoption_only_promotes_cuda_ccsdt() -> None:
+    group = next(
+        group for group in _payload()["groups"] if group["id"] == "precision-placement"
+    )
+    cells = {
+        (method, backend): row["status"]
+        for row in group["adoption"]
+        for method in row["methods"]
+        for backend in row["backends"]
+    }
+    assert cells["CCSD(T)", "cuda"] == "production"
+    assert cells["CCSD(T)", "cpu"] == "represented"
+    for backend in ("cpu", "cuda"):
+        for method in ("HF", "DFT", "MP2"):
+            assert cells[method, backend] == "represented"
+    assert "benchmark-qualified" not in cells.values()
+
+
 def test_repository_ledger_is_complete() -> None:
     assert ledger.validate(_payload()) == {
         "groups": 8,

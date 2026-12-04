@@ -13,6 +13,7 @@ from generativeqc_compiler.cc.df_lambda_reduction import (
 from generativeqc_compiler.cc.df_mixed_precision import (
     DF_LAMBDA_WARMUP_QUALIFICATION,
     lambda_auxiliary_warmup_program,
+    resolve_warmup_precision_schedule,
 )
 from generativeqc_compiler.tensor import execute
 from test_df_cc_lambda import case, run
@@ -80,17 +81,36 @@ def test_generated_auxiliary_has_distinct_precision_and_ordered_widening() -> No
     from tools.generate_df_lambda import (
         cuda_header,
         cuda_source,
+        matrix_programs,
         mixed_auxiliary_accumulation,
         mixed_auxiliary_program,
     )
 
     program = mixed_auxiliary_program()
+    schedule = resolve_warmup_precision_schedule(
+        program, expected_qualification=DF_LAMBDA_WARMUP_QUALIFICATION
+    )
     assert (
         program.provenance["native_precision_boundary"]
         == DF_LAMBDA_WARMUP_QUALIFICATION
     )
     header = cuda_header()
     assert program.logical_hash in header
+    assert (
+        f'mixed_auxiliary_source_equation_hash="{matrix_programs()["staged_auxiliary"].logical_hash}"'
+        in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_schedule_identity="{schedule.identity}"' in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_request_identity="{schedule.request_identity}"'
+        in header
+    )
+    assert (
+        f'mixed_auxiliary_precision_qualification="{DF_LAMBDA_WARMUP_QUALIFICATION}"'
+        in header
+    )
     assert "struct MixedAuxiliaryCudaState" in header
     generated = cuda_source()
     body = generated.split("MixedAuxiliaryOutputs run_mixed_auxiliary(", 1)[1]

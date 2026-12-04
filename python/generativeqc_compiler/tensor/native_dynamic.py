@@ -41,6 +41,7 @@ from .native_dynamic_common import (
     scaled_bilinear_cpp,
     size_expr,
     uses_occupied_pairs,
+    validate_dynamic_precision_schedule,
 )
 from .native_dynamic_cpu import (
     emit_cpu_function,
@@ -99,4 +100,5 @@ __all__ = [
     "scaled_bilinear_cpp",
     "size_expr",
     "uses_occupied_pairs",
+    "validate_dynamic_precision_schedule",
 ]

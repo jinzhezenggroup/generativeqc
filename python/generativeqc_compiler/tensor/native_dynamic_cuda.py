@@ -35,6 +35,7 @@ from .native_dynamic_common import (
     runtime_constant,
     size_expr,
     uses_occupied_pairs,
+    validate_dynamic_precision_schedule,
 )
 from .native_lowering import contraction_initializer
 
@@ -66,6 +67,11 @@ def emit_ordered_batch_accumulation(
     """
     fields = fields or {key: key for key in program.outputs}
     source_program = program if source_program is None else source_program
+    # Enforce compiler-owned PrecisionSchedule contracts before emitting
+    # ordered FP32 -> FP64 widening accumulation.
+    validate_dynamic_precision_schedule(program)
+    if source_program is not program:
+        validate_dynamic_precision_schedule(source_program)
     element_offsets = {} if element_offsets is None else element_offsets
     if set(element_offsets) - set(fields):
         raise ValueError("ordered accumulation has an unknown output offset")
@@ -632,10 +638,14 @@ def emit_cuda_program(
     """Emit every scheduled CUDA launch, optionally reusing locally owned kernels."""
     if kernel_pool is not None and (not emit_kernels or kernel_prefix is not None):
         raise ValueError("shared kernels require locally emitted kernel ownership")
-    dtypes = {node.spec.dtype for node in program.live_nodes} - {"int64"}
-    if len(dtypes) != 1 or not dtypes <= {"float32", "float64"}:
-        raise ValueError("native CUDA schedules require uniform floating storage")
-    scalar_type = "float" if dtypes == {"float32"} else "double"
+    # Enforce compiler-owned PrecisionSchedule admission before emitting any
+    # CUDA kernel or cuBLAS GEMM dispatch (especially FP32 warmup schedules).
+    schedule = validate_dynamic_precision_schedule(program)
+    scalar_type = (
+        "float"
+        if any(value.storage_dtype == "float32" for value in schedule.values)
+        else "double"
+    )
     names = prepare_program_indices(program)
     if (reuse_plan is None) != (reuse_phase is None):
         raise ValueError("reuse emission requires both a plan and phase")
