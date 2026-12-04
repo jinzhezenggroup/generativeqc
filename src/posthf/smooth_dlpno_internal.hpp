@@ -1,0 +1,140 @@
+#ifndef GENERATIVEQC_POSTHF_SMOOTH_DLPNO_INTERNAL_HPP
+#define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_INTERNAL_HPP
+
+#include <cstddef>
+#include <vector>
+
+#include "integrals/density_fitting_metric.hpp"
+#include "integrals/s_integrals.hpp"
+#include "posthf/smooth_dlpno.hpp"
+
+namespace generativeqc::local_cc::detail {
+
+/** Shared RAII thread-local CPU BLAS plan binder for AOT GEMM callbacks. */
+class ScopedSmoothPlan {
+ public:
+  explicit ScopedSmoothPlan(const tensor::CpuLinalgPlan& plan) noexcept;
+  ~ScopedSmoothPlan() noexcept;
+  ScopedSmoothPlan(const ScopedSmoothPlan&) = delete;
+  ScopedSmoothPlan& operator=(const ScopedSmoothPlan&) = delete;
+
+ private:
+  const tensor::CpuLinalgPlan* previous_;
+};
+
+/** Build-time AOT GEMM callback using the active ScopedSmoothPlan. */
+void dispatch_smooth_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
+                          double alpha, const double* a, std::size_t lda, const double* b,
+                          std::size_t ldb, double beta, double* c, std::size_t ldc);
+
+/** Symmetric-equilibrated Pulay DIIS extrapolation for coupled amplitude/Lambda vectors. */
+bool extrapolate_pulay_diis(std::vector<std::vector<double>>& vecs,
+                            std::vector<std::vector<double>>& errs, std::vector<double>& out_1,
+                            std::vector<double>& out_2, std::size_t n1, std::size_t n2);
+
+/** Closed-shell DF-RHF reference with cached symmetric J and S eigendecompositions. */
+struct SmoothDfRhfRef {
+  double total_energy{0.0};
+  std::size_t nbf{0};
+  std::size_t n_mo{0};
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t naux{0};
+  std::size_t iterations{0};
+  std::vector<double> c_mo;      // [nbf, n_mo]
+  std::vector<double> eps;       // [n_mo]
+  std::vector<double> b_can;     // [naux, n_mo, n_mo]
+  std::vector<double> j_inv;     // [naux, naux]
+  std::vector<double> w_metric;  // symmetric J^{-1/2} [naux, naux]
+  tensor::CpuSymmetricEigenResult j_eig;
+  std::vector<std::size_t> j_kept;
+  tensor::CpuSymmetricEigenResult s_eig;
+  integrals::IntegralData one_e;
+  integrals::DensityFittingIntegralData df;
+};
+
+/** Converge closed-shell DF-RHF reference with cached J^{-1/2} and S eigensystems. */
+SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System& aux_system,
+                              bool include_derivatives, const SmoothPnoCcsdOptions& opts);
+
+/** Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k in kept}
+ * (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv, returns symmetric bar_J including all
+ * retained-discarded subspace couplings. */
+std::vector<double> pullback_truncated_metric_inverse(const SmoothDfRhfRef& ref,
+                                                      const std::vector<double>& bar_j_inv,
+                                                      const tensor::CpuLinalgPlan& plan);
+
+/** Analytic Cartesian nuclear forces (-dE_HF/dR) for closed-shell DF-RHF. */
+std::vector<double> compute_df_rhf_forces(const SmoothDfRhfRef& ref,
+                                          const tensor::CpuLinalgPlan& plan);
+
+/** Cached intermediates of one T1-dressed DF-RCCSD residual evaluation. */
+struct CcsdResidualCache {
+  std::vector<double> h_eff;   // [n_mo, n_mo]
+  std::vector<double> l_bra;   // [n_mo, n_mo]
+  std::vector<double> l_ket;   // [n_mo, n_mo]
+  std::vector<double> b_t;     // [naux, n_mo, n_mo]
+  std::vector<double> f_t;     // [n_mo, n_mo]
+  std::vector<double> bt_oo;   // [naux, oo]
+  std::vector<double> bt_ov;   // [naux, ov]
+  std::vector<double> bt_vo;   // [naux, ov]
+  std::vector<double> bt_vv;   // [naux, vv]
+  std::vector<double> g_ovov;  // [ov, ov]
+  std::vector<double> g_vovo;  // [ov, ov]
+  std::vector<double> g_voov;  // [ov, ov]
+  std::vector<double> g_vvoo;  // [vv, oo]
+  std::vector<double> g_oooo;  // [oo, oo]
+  std::vector<double> g_ooov;  // [oo, ov]
+  std::vector<double> g_vvov;  // [vv, ov]
+  std::vector<double> u2;      // [oo, vv]
+  std::vector<double> f_vv;    // [vv]
+  std::vector<double> f_oo;    // [oo]
+  std::vector<double> w_oooo;  // [oo, oo]
+  std::vector<double> w1;      // [ov, ov]
+  std::vector<double> w2;      // [ov, ov]
+  std::vector<double> r1;      // [ov]
+  std::vector<double> r2;      // [oo, vv]
+};
+
+struct CcsdResidualVjpResult {
+  std::vector<double> bar_t1;     // [ov]
+  std::vector<double> bar_t2;     // [oo, vv]
+  std::vector<double> bar_b_loc;  // [naux, n_mo, n_mo] when need_integral_vjp
+  std::vector<double> bar_f_loc;  // [n_mo, n_mo] when need_integral_vjp
+};
+
+/** Exact closed-shell T1-dressed DF-RCCSD residual (works in arbitrary localized occ basis). */
+CcsdResidualCache eval_t1_dressed_ccsd_residual(
+    std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
+    const std::vector<double>& t1, const std::vector<double>& t2, const std::vector<double>& b_loc,
+    const std::vector<double>& f_loc, const tensor::CpuLinalgPlan& plan, std::size_t& work_acc);
+
+/** Exact reverse-mode VJP of eval_t1_dressed_ccsd_residual. */
+CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
+    std::size_t n_occ, std::size_t n_vir, std::size_t n_aux, std::size_t ladder_aux_tile,
+    const std::vector<double>& t2, const std::vector<double>& b_loc, const CcsdResidualCache& c,
+    const std::vector<double>& bar_r1, const std::vector<double>& bar_r2, bool need_integral_vjp,
+    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc);
+
+/** Exact degeneracy-safe Frechet VJP of quintic spectral filter W = f(D; n_lo, n_hi). */
+std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_eig,
+                                       const std::vector<double>& bar_w, std::size_t n_vir,
+                                       double n_lo, double n_hi, const tensor::CpuLinalgPlan& plan);
+
+/** Exact Coupled-Perturbed Pipek-Mezey Localization pullback into bar_c_obs and bar_s_ao. */
+double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<double>& overlap,
+                                const std::vector<double>& bar_u, const tensor::CpuLinalgPlan& plan,
+                                std::vector<double>& bar_c_obs, std::size_t n_mo,
+                                std::vector<double>& bar_s_ao);
+
+/** Assemble complete correlation gradient (dE_corr/dR) from canonical DF/MO/AO adjoints via
+ * Daleckii-Krein J^{-1/2} pullback, direct local-DF J/3c adjoints, and RHF CPHF Z-vector. */
+std::vector<double> assemble_rhf_cphf_and_df_gradient(
+    const SmoothDfRhfRef& ref, const std::vector<double>& bar_b_can, std::vector<double> bar_c_obs,
+    const std::vector<double>& bar_eps, std::vector<double> bar_s_ao,
+    const std::vector<double>& bar_j_ao_extra, const std::vector<double>& bar_3c_ao_extra,
+    const tensor::CpuLinalgPlan& plan);
+
+}  // namespace generativeqc::local_cc::detail
+
+#endif  // GENERATIVEQC_POSTHF_SMOOTH_DLPNO_INTERNAL_HPP

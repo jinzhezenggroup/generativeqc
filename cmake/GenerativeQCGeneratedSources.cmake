@@ -1047,13 +1047,15 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tf12_kohn_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cpu.hpp"
-      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cpu.hpp")
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_spatial_cpu.hpp")
   file(GLOB GENERATIVEQC_F12_AOT_GENERATOR_INPUTS CONFIGURE_DEPENDS
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_pno.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_spatial.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/tf12_kohn.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/tplus.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_df_virtual_ladder.py"
@@ -1913,7 +1915,8 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_tf12_kohn_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ordinary_df_factors_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cuda.cuh"
-      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cuda.cuh")
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_spatial_cuda.cuh")
   generativeqc_register_generated_sources(
     NAME generativeqc_f12_cuda_aot_codegen
     TARGET ${target}
