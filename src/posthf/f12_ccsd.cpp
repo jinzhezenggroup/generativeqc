@@ -186,7 +186,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
   const auto fock_out = cabs_aot::run_extended_df_fock_cpu(
       n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(), fock_arena.size(), &dispatch_ccsd_gemm);
-  const std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
   total_work += cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
@@ -1115,6 +1116,38 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   }
 
+  // Zero-iteration multireference amplitude diagnostics from converged (t1, t2) (#3528).
+  // Lee-Taylor T1 for closed-shell RHF: ||T1_spinorb||_F / sqrt(2*n_occ) = ||t1||_F / sqrt(n_occ).
+  // Janssen-Nielsen D1: largest singular value sigma_max(t1) = sqrt(lambda_max(t1 t1^T)).
+  double t1_sq_sum = 0.0;
+  double max_abs_t1 = 0.0;
+  for (double v : t1) {
+    t1_sq_sum += v * v;
+    max_abs_t1 = std::max(max_abs_t1, std::abs(v));
+  }
+  double max_abs_t2 = 0.0;
+  for (double v : t2) {
+    max_abs_t2 = std::max(max_abs_t2, std::abs(v));
+  }
+  const double t1_diag = (n_occ > 0) ? std::sqrt(t1_sq_sum / static_cast<double>(n_occ)) : 0.0;
+  double d1_diag = 0.0;
+  if (n_occ > 0 && n_vir > 0) {
+    std::vector<double> t1_gram(n_occ * n_occ, 0.0);
+    tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, t1.data(), t1.data(), t1_gram.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = i + 1; j < n_occ; ++j) {
+        const double sym = 0.5 * (t1_gram[i * n_occ + j] + t1_gram[j * n_occ + i]);
+        t1_gram[i * n_occ + j] = sym;
+        t1_gram[j * n_occ + i] = sym;
+      }
+    }
+    const auto eig_t1 = tensor::cpu_symmetric_eigen(std::move(t1_gram), n_occ, plan);
+    if (!eig_t1.values.empty()) {
+      d1_diag = std::sqrt(std::max(0.0, eig_t1.values.back()));
+    }
+  }
+
   MolecularDfCcsdF12Result res;
   res.hf_energy = state.hf_energy;
   res.cabs_singles_energy = options.enable_f12 ? cabs.energy : 0.0;
@@ -1137,6 +1170,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.contraction_work = total_work;
   res.mo_coefficients_obs = state.mo_coefficients_obs;
   res.obs_overlap = state.obs_overlap;
+  res.homo_energy = state.homo_energy;
+  res.lumo_energy = state.lumo_energy;
+  res.t1_diagnostic = t1_diag;
+  res.d1_diagnostic = d1_diag;
+  res.max_abs_t1 = max_abs_t1;
+  res.max_abs_t2 = max_abs_t2;
   return res;
 }
 

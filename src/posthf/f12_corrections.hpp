@@ -28,6 +28,9 @@ struct F12CorrectionOptions {
   std::size_t scf_max_iterations{128};
   /** Whether to compute exact analytic Cartesian nuclear forces (-dE/dR). */
   bool compute_forces{true};
+  /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[nbf, nbf]` (trace = `n_occ`)
+   * for cross-basis occupied-subspace continuation (#3528). */
+  std::vector<double> initial_density{};
   /** Spin-free X2C-1e / DLU-X2C-1e configuration (used by ΔSR). */
   integrals::X2c1eOptions x2c{};
   /** Host linear algebra plan (OpenBLAS / scalar). */
