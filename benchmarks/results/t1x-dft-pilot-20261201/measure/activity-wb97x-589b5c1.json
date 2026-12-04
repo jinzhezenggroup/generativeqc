@@ -1,0 +1,135 @@
+{
+  "quiet_window_utc": {
+    "start": "2026-12-04T07:32:02Z",
+    "finish_platform": "2026-12-04T15:51:11Z",
+    "finish_worker": "2026-12-04T15:50:57Z"
+  },
+  "scan_sources": {
+    "window_ledgers": {
+      "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/diag-memjump-20261203/windows.txt": 14,
+      "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/fix-memjump-20261203/windows.txt": 117,
+      "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/windows.txt": 39
+    },
+    "window_snapshot": "window-ledgers.txt",
+    "job_queries": [
+      "job-list-t1x.json",
+      "job-list-horm.json"
+    ],
+    "job_statuses": "activity-job-status.json",
+    "notebook_listing": "notebook-list.txt",
+    "notebook_events": "notebook-events.json"
+  },
+  "known_compute_or_bulk_shared_io_overlaps": [],
+  "unpaired_ledger_lines": [],
+  "notebook_listing_project_rows": [
+    {
+      "line": 3,
+      "text": "gqc-dft-t1x-wb97x-1203             STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-12-03 02:29:40 "
+    },
+    {
+      "line": 4,
+      "text": "gqc-dft-t1x-1201                   STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-12-01 07:34:05 "
+    },
+    {
+      "line": 5,
+      "text": "gqc-omol25-diag-1129               STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-28 20:02:31 "
+    },
+    {
+      "line": 6,
+      "text": "gqc-horm-hess-dev-1129             STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-28 20:00:09 "
+    },
+    {
+      "line": 9,
+      "text": "gqc-h100-wbdf-debug-1111-v1        STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-10 23:33:24 "
+    },
+    {
+      "line": 12,
+      "text": "gqc-h100-hf-xy-dev-1106-v1         STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-06 05:25:09 "
+    },
+    {
+      "line": 13,
+      "text": "gqc-h100-wb-replay-dev-1106-v1     STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-06 04:26:53 "
+    },
+    {
+      "line": 14,
+      "text": "gqc-h100-cold-replay-dev-1106-v3   STOPPED   CQ-NexChem                  分布式训练空间   1x H100    20 CPU    2026-11-06 03:09:58 "
+    },
+    {
+      "line": 16,
+      "text": "gqc-h100-current-1102              STOPPED   原子级化学反应基座模型2.0   分布式训练空间   1x H100    20 CPU    2026-11-02 18:21:06 "
+    },
+    {
+      "line": 18,
+      "text": "vibeqc-h100-resident-1026-pub      STOPPED   公共科研项目                分布式训练空间   1x H100    20 CPU    2026-10-25 22:16:17 "
+    },
+    {
+      "line": 36,
+      "text": "vibeqc-resident-149b-20260917      STOPPED   原子级化学反应基座模型2.0   分布式训练空间   1x H200    20 CPU    2026-09-16 19:31:30 "
+    },
+    {
+      "line": 37,
+      "text": "vibeqc-mp2-b-20260909              STOPPED   原子级化学反应基座模型2.0   分布式训练空间   1x H100    10 CPU    2026-09-09 06:14:58 "
+    },
+    {
+      "line": 38,
+      "text": "vibeqc-mp2-b-20260908              STOPPED   原子级化学反应基座模型2.0   分布式训练空间   1x H100    20 CPU    2026-09-08 04:21:51 "
+    }
+  ],
+  "notebooks_running_at_quiet_start": [
+    {
+      "name": "gqc-dft-t1x-wb97x-1203",
+      "node": "qb-prod-gpu013",
+      "idle_after_utc": "2026-12-04T07:13:00Z",
+      "last_gpu_window": {
+        "path": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/wb97x-20261203/windows.txt",
+        "line": 39,
+        "text": "2026-12-04T06:50:06Z\t2026-12-04T06:59:56Z\tqb-prod-gpu013\tgoal-round-1-route-replay\t0"
+      },
+      "prior_placement": [
+        {
+          "utc": "2026-12-04T00:44:50Z",
+          "source": "notebook-events.json:data.items[6]",
+          "message": "Successfully assigned cq-nex-chem/gqc-dft-t1x-wb97x-1203--ec385d472c98-ux7o2en4yp to qb-prod-gpu013"
+        }
+      ],
+      "lifecycle_overlap": [
+        {
+          "utc": "2026-12-04T10:16:08Z",
+          "source": "notebook-events.json:data.items[14]",
+          "message": "stop and save Notebook <redacted> and as image generativeqc-science-py311-cuda129:stopsave-gqc-dft-t1x-wb97x-1203-dcede-20261204181608, due to because its CPU/GPU/MEM usage has not met the auto-recycle rules set by the manager.. awaiting probing..."
+        },
+        {
+          "utc": "2026-12-04T10:16:08Z",
+          "source": "notebook-events.json:data.items[15]",
+          "message": "Paused notebook <redacted> and will save it as image generativeqc-science-py311-cuda129:stopsave-gqc-dft-t1x-wb97x-1203-dcede-20261204181608, during which favicon.icon readiness probe failure should be ignored. Significant file modifications within the container may result in extended save durations or potential failures. awaiting commit..."
+        },
+        {
+          "utc": "2026-12-04T10:16:31Z",
+          "source": "notebook-events.json:data.items[16]",
+          "message": "Waiting for the Notebook to become ready..."
+        },
+        {
+          "utc": "2026-12-04T10:19:21Z",
+          "source": "notebook-events.json:data.items[17]",
+          "message": "Committed notebook <redacted> as image generativeqc-science-py311-cuda129:stopsave-gqc-dft-t1x-wb97x-1203-dcede-20261204181608 (size: 9.18 GB), awaiting push..."
+        },
+        {
+          "utc": "2026-12-04T10:20:09Z",
+          "source": "notebook-events.json:data.items[18]",
+          "message": "Notebook stopped because its CPU/GPU/MEM usage has not met the auto-recycle rules set by the manager."
+        },
+        {
+          "utc": "2026-12-04T10:20:09Z",
+          "source": "notebook-events.json:data.items[19]",
+          "message": "Pushed notebook <redacted> image generativeqc-science-py311-cuda129:stopsave-gqc-dft-t1x-wb97x-1203-dcede-20261204181608 to registry (size: 9.18 GB), image ready for use"
+        }
+      ],
+      "scope": "Idle at start and later reclaimed. Platform recorded a container-image commit and registry push. This is a lifecycle event. The receipts contain no indication of GPU work, compilation or bulk I/O on the project shared mount."
+    }
+  ],
+  "unknown_activity": [
+    "user's own Codex sessions",
+    "njzjz-bot"
+  ],
+  "diag_window_check_run": false
+}

@@ -1,0 +1,7926 @@
+{
+  "schema": "t1x-wb97x-native-range-sidecar/1",
+  "level": 5,
+  "structures": [
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:29",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:146",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:263",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:380",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:498",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:615",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:732",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:850",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:967",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1084",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1202",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1319",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1436",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1553",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1671",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1788",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:1905",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:2023",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:2140",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:2257",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3O2/rxn8550",
+      "id": "t1x:C2H3N3O2/rxn8550:29",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:91",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:195",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:298",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:401",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:505",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:608",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:711",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:814",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:918",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1021",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1124",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1228",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1331",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1434",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1538",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1641",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1744",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1847",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:1951",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:2054",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H3N3/rxn3265",
+      "id": "t1x:C2H3N3/rxn3265:91",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:0",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:62",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:125",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:187",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:250",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:312",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:375",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:437",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:500",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:562",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:625",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:687",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:750",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:812",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:875",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:937",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:1000",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:1062",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:1125",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:1187",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C2H4N4/rxn1371",
+      "id": "t1x:C2H4N4/rxn1371:0",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:2",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:20",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:38",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:56",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:74",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:92",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:110",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:128",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:147",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:165",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:183",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:201",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:219",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:237",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:255",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:273",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:291",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:309",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:328",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:346",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H3NO3/rxn6966",
+      "id": "t1x:C3H3NO3/rxn6966:2",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:8",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:22",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:35",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:49",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:63",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:76",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:90",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:104",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:117",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:145",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:159",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:172",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:186",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:200",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:213",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:227",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:254",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:268",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H4N2O2/rxn7117",
+      "id": "t1x:C3H4N2O2/rxn7117:8",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:144",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:299",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:455",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:610",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:765",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:921",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1076",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1231",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1386",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1542",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1697",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:1852",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2008",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2163",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2318",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2474",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2629",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2784",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:2939",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:3095",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5N3/rxn4073",
+      "id": "t1x:C3H5N3/rxn4073:144",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:3",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:67",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:196",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:260",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:324",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:388",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:452",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:516",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:580",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:644",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:708",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:772",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:837",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:901",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:965",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:1029",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:1093",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:1157",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:1221",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H5NO2/rxn0102",
+      "id": "t1x:C3H5NO2/rxn0102:3",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:31",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:136",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:347",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:452",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:557",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:662",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:768",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:873",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:978",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1084",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1189",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1294",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1400",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1505",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1610",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1715",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1821",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:1926",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:2031",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H6O/rxn4640",
+      "id": "t1x:C3H6O/rxn4640:31",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:17",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:39",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:62",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:85",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:108",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:154",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:177",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:200",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:223",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:246",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:268",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:291",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:314",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:337",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:360",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:383",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:406",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:429",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:452",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO2/rxn1675",
+      "id": "t1x:C3H7NO2/rxn1675:17",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:79",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:180",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:281",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:383",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:484",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:585",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:687",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:788",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:889",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:990",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1092",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1193",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1294",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1396",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1497",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1598",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1700",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1801",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:1902",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:2003",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H7NO/rxn3582",
+      "id": "t1x:C3H7NO/rxn3582:79",
+      "role": "repeat-first",
+      "route": "exact"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:157",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:319",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:481",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:642",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:804",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:966",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1127",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1289",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1451",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1612",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1774",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:1936",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2098",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2259",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2421",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2583",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2744",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:2906",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:3068",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:3229",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C3H8N2O2/rxn9727",
+      "id": "t1x:C3H8N2O2/rxn9727:157",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:53",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:272",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:490",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:709",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:927",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:1146",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:1364",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:1583",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:1801",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:2020",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:2238",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:2457",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:2675",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:2894",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:3112",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:3331",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:3549",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:3768",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:3986",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:4205",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H3NO/rxn9431",
+      "id": "t1x:C4H3NO/rxn9431:53",
+      "role": "repeat-first",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:160",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:337",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:513",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:690",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:866",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1043",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1219",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1396",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1572",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1749",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:1925",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2102",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2278",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2455",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2631",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2808",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:2984",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:3161",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:3337",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:3514",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H4O/rxn0595",
+      "id": "t1x:C4H4O/rxn0595:160",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:130",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:316",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:501",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:687",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:873",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1058",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1244",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1430",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1615",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1801",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:1987",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:2173",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:2358",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:2544",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:2730",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:2915",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:3101",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:3287",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:3472",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:3658",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5N3/rxn6769",
+      "id": "t1x:C4H5N3/rxn6769:130",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:50",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:133",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:215",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:298",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:380",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:463",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:545",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:628",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:710",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:793",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:875",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:958",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1040",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1123",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1205",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1288",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1370",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1453",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1535",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:1618",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO2/rxn5175",
+      "id": "t1x:C4H5NO2/rxn5175:50",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:3",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:134",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:394",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:524",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:654",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:784",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:914",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1044",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1174",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1304",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1435",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1565",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1695",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1825",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:1955",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:2085",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:2215",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:2345",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:2475",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H5NO/rxn3830",
+      "id": "t1x:C4H5NO/rxn3830:3",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:8",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:72",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:199",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:263",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:326",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:390",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:454",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:518",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:581",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:645",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:709",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:772",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:836",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:900",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:963",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:1027",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:1091",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:1155",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:1218",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H6N2/rxn1009",
+      "id": "t1x:C4H6N2/rxn1009:8",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:141",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:324",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:508",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:692",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:876",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1059",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1243",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1427",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1610",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1794",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:1978",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:2161",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:2345",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:2529",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:2713",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:2896",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:3080",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:3264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:3447",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:3631",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6N2/rxn9278",
+      "id": "t1x:C4H6N2/rxn9278:141",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:79",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:200",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:321",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:442",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:563",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:684",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:805",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:926",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1047",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1167",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1288",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1409",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1530",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1651",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1772",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:1893",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:2014",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:2135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:2256",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:2376",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9186",
+      "id": "t1x:C4H6O2/rxn9186:79",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:13",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:129",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:246",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:362",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:479",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:595",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:712",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:828",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:945",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1061",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1178",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1294",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1411",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1527",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1644",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1760",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1877",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:1993",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:2110",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:2226",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H6O2/rxn9324",
+      "id": "t1x:C4H6O2/rxn9324:13",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:24",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:76",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:128",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:181",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:233",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:285",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:337",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:389",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:441",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:493",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:545",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:597",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:649",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:702",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:754",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:806",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:858",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:910",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:962",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:1014",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8N2O/rxn9894",
+      "id": "t1x:C4H8N2O/rxn9894:24",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:207",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:444",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:681",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:918",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:1156",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:1393",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:1630",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:1868",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:2105",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:2342",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:2580",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:2817",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:3054",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:3291",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:3529",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:3766",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:4003",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:4241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:4478",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:4715",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O3/rxn9485",
+      "id": "t1x:C4H8O3/rxn9485:207",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:21",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:81",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:142",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:202",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:262",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:322",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:382",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:442",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:502",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:562",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:622",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:682",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:743",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:803",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:863",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:923",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:983",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:1043",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:1103",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:1163",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H8O/rxn0588",
+      "id": "t1x:C4H8O/rxn0588:21",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:7",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:173",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:339",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:505",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:671",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:838",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1004",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1170",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1336",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1502",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1668",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:1834",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2000",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2166",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2332",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2499",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2665",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2831",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:2997",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:3163",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn0789",
+      "id": "t1x:C4H9NO/rxn0789:7",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:24",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:51",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:79",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:106",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:133",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:160",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:188",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:215",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:242",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:270",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:297",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:324",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:352",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:379",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:406",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:433",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:461",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:488",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:515",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:543",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn4424",
+      "id": "t1x:C4H9NO/rxn4424:24",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:24",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:57",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:90",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:123",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:156",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:189",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:221",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:254",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:287",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:320",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:353",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:386",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:419",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:452",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:485",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:518",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:550",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:583",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:616",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:649",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4H9NO/rxn9158",
+      "id": "t1x:C4H9NO/rxn9158:24",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:8",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:29",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:49",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:70",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:90",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:111",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:152",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:172",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:193",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:213",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:234",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:254",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:275",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:295",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:316",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:336",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:357",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:377",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:398",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C4HNO/rxn3724",
+      "id": "t1x:C4HNO/rxn3724:8",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:29",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:113",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:196",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:279",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:362",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:446",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:529",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:612",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:696",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:779",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:862",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:946",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1029",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1112",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1195",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1279",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1362",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1445",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1529",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:1612",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5078",
+      "id": "t1x:C5H10O2/rxn5078:29",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:31",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:85",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:140",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:194",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:248",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:302",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:356",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:410",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:464",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:518",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:572",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:626",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:681",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:735",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:789",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:843",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:897",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:951",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:1005",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:1059",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O2/rxn5391",
+      "id": "t1x:C5H10O2/rxn5391:31",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:70",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:146",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:223",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:300",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:377",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:454",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:531",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:608",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:685",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:762",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:839",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:915",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:992",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1069",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1146",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1223",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1300",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1377",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1454",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:1531",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn3809",
+      "id": "t1x:C5H10O/rxn3809:70",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:0",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:37",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:74",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:111",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:148",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:185",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:222",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:258",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:295",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:332",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:369",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:406",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:443",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:480",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:517",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:554",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:591",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:627",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:664",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:701",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H10O/rxn9468",
+      "id": "t1x:C5H10O/rxn9468:0",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:62",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:229",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:395",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:562",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:728",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:895",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1061",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1228",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1394",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1561",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1727",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:1894",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2060",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2227",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2393",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2560",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2726",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:2893",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:3059",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:3226",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H11NO/rxn10024",
+      "id": "t1x:C5H11NO/rxn10024:62",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:165",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:355",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:546",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:736",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:927",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:1117",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:1308",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:1498",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:1689",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:1879",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:2070",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:2260",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:2451",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:2641",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:2832",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:3022",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:3213",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:3403",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:3594",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:3784",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9646",
+      "id": "t1x:C5H12O2/rxn9646:165",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:6",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:133",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:260",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:387",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:514",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:641",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:768",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:895",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1022",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1149",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1275",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1402",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1529",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1656",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1783",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:1910",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:2037",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:2164",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:2291",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:2418",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O2/rxn9652",
+      "id": "t1x:C5H12O2/rxn9652:6",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:61",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:132",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:203",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:274",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:345",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:416",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:486",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:557",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:628",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:699",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:770",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:841",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:912",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:983",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1054",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1125",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1195",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1266",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1337",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:1408",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H12O/rxn3042",
+      "id": "t1x:C5H12O/rxn3042:61",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:41",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:127",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:213",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:298",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:384",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:470",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:555",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:641",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:727",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:812",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:898",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:984",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1070",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1155",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1327",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1412",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1498",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1584",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:1669",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H2O/rxn9180",
+      "id": "t1x:C5H2O/rxn9180:41",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:100",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:230",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:360",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:490",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:620",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:750",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:880",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1010",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1140",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1270",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1401",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1531",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1661",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1791",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:1921",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:2051",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:2181",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:2311",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:2441",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:2571",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H4O2/rxn9473",
+      "id": "t1x:C5H4O2/rxn9473:100",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:77",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:200",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:324",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:447",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:570",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:694",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:817",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:940",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1064",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1187",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1310",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1433",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1557",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1680",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1803",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:1927",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:2050",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:2173",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:2297",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:2420",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O2/rxn8449",
+      "id": "t1x:C5H6O2/rxn8449:77",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:3",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:13",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:24",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:34",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:45",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:55",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:66",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:76",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:87",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:97",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:108",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:118",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:129",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:139",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:150",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:160",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:171",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:181",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:192",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:202",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn4393",
+      "id": "t1x:C5H6O/rxn4393:3",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:79",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:200",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:321",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:442",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:563",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:684",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:805",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:926",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1046",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1167",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1288",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1409",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1530",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1651",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1772",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:1893",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:2014",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:2135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:2255",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:2376",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H6O/rxn9399",
+      "id": "t1x:C5H6O/rxn9399:79",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:16",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:35",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:53",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:71",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:89",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:107",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:125",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:143",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:161",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:179",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:197",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:216",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:234",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:252",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:270",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:288",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:306",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:324",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:342",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:360",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8248",
+      "id": "t1x:C5H7NO/rxn8248:16",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:55",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:118",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:181",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:244",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:308",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:371",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:434",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:498",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:561",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:624",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:688",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:751",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:814",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:877",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:941",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:1004",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:1067",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:1131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:1194",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:1257",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7NO/rxn8559",
+      "id": "t1x:C5H7NO/rxn8559:55",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:4",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:36",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:68",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:99",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:131",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:163",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:194",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:226",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:258",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:290",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:321",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:353",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:385",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:416",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:448",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:480",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:511",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:543",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:575",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:607",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H7N/rxn2813",
+      "id": "t1x:C5H7N/rxn2813:4",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:55",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:157",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:259",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:360",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:462",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:564",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:666",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:767",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:869",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:971",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1072",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1174",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1276",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1377",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1479",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1581",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1683",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1784",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1886",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:1988",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn5811",
+      "id": "t1x:C5H8O2/rxn5811:55",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:46",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:121",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:196",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:271",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:346",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:420",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:495",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:570",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:645",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:720",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:795",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:870",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:945",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1020",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1095",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1169",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1244",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1319",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1394",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:1469",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7882",
+      "id": "t1x:C5H8O2/rxn7882:46",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:25",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:100",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:175",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:250",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:325",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:400",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:475",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:550",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:625",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:700",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:774",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:849",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:924",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:999",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1074",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1149",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1224",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1299",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1374",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:1449",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7883",
+      "id": "t1x:C5H8O2/rxn7883:25",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:13",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:28",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:43",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:59",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:74",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:89",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:105",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:120",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:151",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:166",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:181",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:196",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:212",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:227",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:242",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:258",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:273",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:288",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:304",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O2/rxn7884",
+      "id": "t1x:C5H8O2/rxn7884:13",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:8",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:26",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:44",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:62",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:80",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:98",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:116",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:153",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:171",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:189",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:207",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:225",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:243",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:261",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:279",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:297",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:316",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:334",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:352",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn1105",
+      "id": "t1x:C5H8O/rxn1105:8",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:32",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:81",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:130",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:179",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:227",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:276",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:325",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:374",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:423",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:472",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:521",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:570",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:619",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:668",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:716",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:765",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:814",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:863",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:912",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:961",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H8O/rxn4770",
+      "id": "t1x:C5H8O/rxn4770:32",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:13",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:80",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:147",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:214",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:281",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:347",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:414",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:481",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:548",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:615",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:682",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:749",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:816",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:883",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:950",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:1016",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:1083",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:1150",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:1217",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:1284",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn5222",
+      "id": "t1x:C5H9NO/rxn5222:13",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:25",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:55",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:84",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:113",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:143",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:172",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:201",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:231",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:260",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:289",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:318",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:348",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:377",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:406",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:436",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:465",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:494",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:524",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:553",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:582",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C5H9NO/rxn6736",
+      "id": "t1x:C5H9NO/rxn6736:25",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:121",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:407",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:550",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:693",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:835",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:978",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1121",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1407",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1550",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1693",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1836",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:1979",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2122",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2407",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2550",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2693",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:2836",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn8658",
+      "id": "t1x:C6H10O/rxn8658:121",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:12",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:203",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:395",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:586",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:777",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:969",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:1160",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:1351",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:1543",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:1734",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:1925",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:2116",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:2308",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:2499",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:2690",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:2882",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:3073",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:3264",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:3456",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:3647",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9692",
+      "id": "t1x:C6H10O/rxn9692:12",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:19",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:93",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:168",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:242",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:317",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:391",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:466",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:540",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:615",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:689",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:764",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:838",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:913",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:987",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1062",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1136",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1211",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1285",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1360",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:1434",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9820",
+      "id": "t1x:C6H10O/rxn9820:19",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:47",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:216",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:385",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:554",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:723",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:891",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1060",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1229",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1398",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1567",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1736",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:1905",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2074",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2243",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2412",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2580",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2749",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:2918",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:3087",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:3256",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H10O/rxn9898",
+      "id": "t1x:C6H10O/rxn9898:47",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:7",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:110",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:213",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:317",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:420",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:523",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:627",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:730",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:833",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:937",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1040",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1143",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1246",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1350",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1453",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1556",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1660",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1763",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1866",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:1970",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H12O/rxn6259",
+      "id": "t1x:C6H12O/rxn6259:7",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:45",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:125",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:205",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:285",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:366",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:446",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:526",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:606",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:686",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:766",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:846",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:926",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1006",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1086",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1167",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1247",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1327",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1407",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1487",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:1567",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H8O/rxn8362",
+      "id": "t1x:C6H8O/rxn8362:45",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:5",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:84",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:162",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:319",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:398",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:476",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:555",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:633",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:712",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:790",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:869",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:947",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1026",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1104",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1183",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1261",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1340",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1418",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:1497",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C6H9N/rxn7507",
+      "id": "t1x:C6H9N/rxn7507:5",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:5",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:34",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:63",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:92",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:121",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:149",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:178",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:207",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:236",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:265",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:294",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:323",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:352",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:381",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:410",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:438",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:467",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:496",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:525",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:554",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H12/rxn5641",
+      "id": "t1x:C7H12/rxn5641:5",
+      "role": "repeat-first",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:0:warmup",
+      "role": "warmup",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:17",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:92",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:166",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:241",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:315",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:390",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:464",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:539",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:613",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:688",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:762",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:837",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:911",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:986",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1060",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1135",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1209",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1284",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1358",
+      "role": "production",
+      "route": "exact"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:1433",
+      "role": "production",
+      "route": "fitted"
+    },
+    {
+      "stream": "C7H14/rxn5889",
+      "id": "t1x:C7H14/rxn5889:17",
+      "role": "repeat-first",
+      "route": "fitted"
+    }
+  ]
+}

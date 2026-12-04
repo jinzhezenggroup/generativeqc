@@ -1,0 +1,37 @@
+{
+  "ratios": {
+    "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours_warm": {
+      "value": 1.0313928593473938,
+      "ci95": [
+        1.0031762651064196,
+        1.0599860013339468
+      ],
+      "ci95_relative_width": 0.0550805987385575
+    },
+    "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours_warm": {
+      "value": 1.2466412449426276,
+      "ci95": [
+        1.2010327582023523,
+        1.296007527240507
+      ],
+      "ci95_relative_width": 0.07618452335300802
+    }
+  },
+  "bootstrap": {
+    "replicates": 10000,
+    "measure_seed": 20261201,
+    "startup_seed": 20261202,
+    "paired_by_stream_across_arms": true,
+    "independent_cohorts": true,
+    "startup_eligible_streams_per_bin": [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "empty_startup_bins": "pooled sampled arm warm mean",
+    "compile": "paired empty minus warm over eligible streams"
+  }
+}

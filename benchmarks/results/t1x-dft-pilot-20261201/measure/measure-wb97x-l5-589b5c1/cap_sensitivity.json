@@ -1,0 +1,34 @@
+{
+  "df": {
+    "n": 1200,
+    "frozen_caps": {
+      "energy_abs": 4e-08,
+      "force_component_abs": 5e-05
+    },
+    "baseline_candidate_energy_eh": 3e-08,
+    "energy_max_abs": 2.2758342765882844e-08,
+    "force_component_max_abs": 1.3823050973971185e-05,
+    "counts": {
+      "frozen_energy": 0,
+      "frozen_force": 0,
+      "baseline_candidate_energy": 0
+    },
+    "exceedances": []
+  },
+  "direct": {
+    "n": 1200,
+    "frozen_caps": {
+      "energy_abs": 5e-09,
+      "force_component_abs": 5e-05
+    },
+    "baseline_candidate_energy_eh": null,
+    "energy_max_abs": 5.125571078679059e-10,
+    "force_component_max_abs": 1.3818030299206363e-05,
+    "counts": {
+      "frozen_energy": 0,
+      "frozen_force": 0,
+      "baseline_candidate_energy": 0
+    },
+    "exceedances": []
+  }
+}

@@ -1,0 +1,178 @@
+{
+  "level": 3,
+  "method": "frozen stream_analyze.dataset_estimate, following fallback_accounting paired-removal logic",
+  "route_counts": {
+    "fitted": {
+      "production": 1184,
+      "warmup": 60,
+      "repeat-first": 58
+    },
+    "exact": {
+      "production": 16,
+      "warmup": 0,
+      "repeat-first": 2
+    },
+    "unknown": {
+      "production": 0,
+      "warmup": 0,
+      "repeat-first": 0
+    }
+  },
+  "exact_production_ids": [
+    "t1x:C3H7NO/rxn3582:79",
+    "t1x:C4H3NO/rxn9431:53",
+    "t1x:C4H5N3/rxn6769:2544",
+    "t1x:C4H5NO2/rxn5175:1205",
+    "t1x:C4H6N2/rxn1009:1218",
+    "t1x:C4H6O2/rxn9186:1772",
+    "t1x:C4H6O2/rxn9324:362",
+    "t1x:C5H11NO/rxn10024:1561",
+    "t1x:C5H12O2/rxn9646:3594",
+    "t1x:C5H12O2/rxn9652:1022",
+    "t1x:C5H7NO/rxn8559:561",
+    "t1x:C5H8O/rxn4770:374",
+    "t1x:C5H9NO/rxn5222:1016",
+    "t1x:C5H9NO/rxn6736:436",
+    "t1x:C7H14/rxn5889:1358",
+    "t1x:C7H14/rxn5889:613"
+  ],
+  "unknown_ids": [],
+  "seconds_per_label_timed": {
+    "fitted": {
+      "gqc-df": {
+        "n": 1184,
+        "mean": 0.8026230538685136,
+        "median": 0.779976872028783,
+        "p10": 0.5522862262674607,
+        "p90": 1.0114268359495326
+      },
+      "gpu4pyscf-df": {
+        "n": 1184,
+        "mean": 0.8836380755658595,
+        "median": 0.8900576284504496,
+        "p10": 0.7554272305220365,
+        "p90": 0.9925638640765101
+      }
+    },
+    "exact": {
+      "gqc-df": {
+        "n": 16,
+        "mean": 6.160517744217941,
+        "median": 6.428940399957355,
+        "p10": 4.208669843501411,
+        "p90": 7.896693698479794
+      },
+      "gpu4pyscf-df": {
+        "n": 16,
+        "mean": 0.9019322641834151,
+        "median": 0.9103098405175842,
+        "p10": 0.8087077550007962,
+        "p90": 0.9803315189783461
+      }
+    },
+    "unknown": {
+      "gqc-df": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "p10": null,
+        "p90": null
+      },
+      "gpu4pyscf-df": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "p10": null,
+        "p90": null
+      }
+    }
+  },
+  "replay": {
+    "thresholds": {
+      "abs_energy_delta_eh": 1e-08,
+      "max_force_delta_eh_per_bohr": 1e-06
+    },
+    "flagged": [],
+    "production_pairs_compared": 1200,
+    "production_maxima": {
+      "abs_energy_delta_eh": {
+        "value": 2.2737367544323206e-13,
+        "id": "t1x:C5H11NO/rxn10024:1561"
+      },
+      "max_force_delta_eh_per_bohr": {
+        "value": 1.7994494783124537e-12,
+        "id": "t1x:C5H7NO/rxn8559:561"
+      }
+    }
+  },
+  "cold": {
+    "all": {
+      "gqc-df_over_gpu4pyscf-df__throughput": {
+        "value": 1.0174065324866433,
+        "ci95": [
+          0.9771059028224561,
+          1.058259343436499
+        ],
+        "ci95_relative_width": 0.07976500840396201,
+        "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+      },
+      "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+        "value": 1.0326189211848815,
+        "ci95": [
+          0.991926307010703,
+          1.0737645360119423
+        ],
+        "ci95_relative_width": 0.07925307906166766,
+        "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+      }
+    },
+    "without_exact": {
+      "gqc-df_over_gpu4pyscf-df__throughput": {
+        "value": 1.1000122463545092,
+        "ci95": [
+          1.0746974834667702,
+          1.1271714403203072
+        ],
+        "ci95_relative_width": 0.04770306605898084,
+        "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+      },
+      "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+        "value": 1.1157508888838759,
+        "ci95": [
+          1.0901535209085245,
+          1.143204991807215
+        ],
+        "ci95_relative_width": 0.047547773815138666,
+        "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+      }
+    }
+  },
+  "warm": {
+    "all": {
+      "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours_warm": {
+        "value": 1.0173030734120203,
+        "ci95": [
+          0.97716996629661,
+          1.0578911674626386
+        ],
+        "ci95_relative_width": 0.07934823286760627
+      }
+    },
+    "without_exact": {
+      "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours_warm": {
+        "value": 1.0994852192478195,
+        "ci95": [
+          1.074261389606579,
+          1.1266001505393548
+        ],
+        "ci95_relative_width": 0.04760296911365659
+      }
+    }
+  },
+  "streams_missing_after_removal": [],
+  "bootstrap": {
+    "replicates": 10000,
+    "seed": 20261201,
+    "paired_by_stream": true
+  }
+}
