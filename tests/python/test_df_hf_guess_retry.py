@@ -26,12 +26,14 @@ _SHIM = r"""
 #include "runtime/resource_usage.hpp"
 #include "scf/mean_field.hpp"
 #include "scf/density_fitting.hpp"
+#include "scf/fock_symmetry.hpp"
 #include "molecule/basis.hpp"
 using namespace generativeqc;
 using scf::ScfOptions;
 using scf::ScfResult;
 using scf::cuda_df_iteration_diis_history;
 using scf::cuda_df_orbital_convergence;
+using scf::preserve_fock_symmetry;
 using Matrix=std::vector<double>;
 struct EigenResult { Matrix vectors; };
 unsigned device_cycles{}, host_cycles{}, preparations{};
@@ -83,7 +85,7 @@ generativeqc_status run_cuda_density_fitting_rhf_device_scf(int*,const Matrix&,c
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 void finalize_density_fitting_rhf(const DensityFittingScfData&,const Matrix&,std::size_t,Matrix& d,const ScfOptions&,ScfResult& r,int*,std::size_t=0,bool=false,bool=false){r.density=d;}
-struct Diis {Diis(unsigned){} Matrix update(const Matrix& f,const Matrix&){return f;}};
+struct Diis {Diis(unsigned,bool=false){} Matrix update(const Matrix& f,const Matrix&){return f;}};
 generativeqc_status execute_cuda_density_fitting_rhf_jk(int*,const Matrix&,Matrix& j,Matrix& k,std::string&){++host_cycles;j={0};k={0};return GENERATIVEQC_STATUS_SUCCESS;}
 double electronic_energy(const Matrix&,const Matrix&,const Matrix&){return host_cycles;}
 Matrix commutator_residual(const Matrix&,const Matrix&,const Matrix&,std::size_t){return {1};}
