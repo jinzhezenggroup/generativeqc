@@ -1,0 +1,783 @@
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "integrals/density_fitting_metric.hpp"
+#include "integrals/ecp.hpp"
+#include "integrals/ecp_f12_catalog.hpp"
+#include "integrals/s_integrals.hpp"
+#include "molecule/basis.hpp"
+#include "posthf/f12_corrections.hpp"
+#include "posthf/f12_molecular.hpp"
+#include "scf/cuda/df_spin_domain.hpp"
+#include "scf/initial_guess/huckel.hpp"
+#include "scf/mean_field.hpp"
+
+#if GENERATIVEQC_HAS_CUDA
+#include <cuda_runtime_api.h>
+#endif
+
+namespace {
+
+void require(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("test_f12_3529 failure: " + message);
+  }
+}
+
+void require_near(double actual, double ref, double tol, const std::string& label) {
+  require(std::isfinite(actual) && std::isfinite(ref), label + " contains non-finite value");
+  const double err = std::abs(actual - ref);
+  if (!std::isfinite(err) || err > tol) {
+    std::ostringstream oss;
+    oss << std::setprecision(15) << label << " mismatch: actual=" << actual << " ref=" << ref
+        << std::scientific << " err=" << err << " tol=" << tol;
+    throw std::runtime_error("test_f12_3529 failure: " + oss.str());
+  }
+}
+
+generativeqc::core::System make_normalized_system(std::vector<generativeqc::core::Atom> atoms,
+                                                  std::vector<generativeqc::core::Shell> shells,
+                                                  int charge, unsigned multiplicity,
+                                                  generativeqc::core::BasisRepresentation rep,
+                                                  unsigned max_l = 4) {
+  generativeqc::core::System sys;
+  sys.atoms = std::move(atoms);
+  sys.shells = std::move(shells);
+  sys.charge = charge;
+  sys.multiplicity = multiplicity;
+  sys.basis_representation = rep;
+  std::string detail;
+  require(generativeqc::molecule::validate_and_normalize(sys, detail, max_l) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "validate_and_normalize failed: " + detail);
+  return sys;
+}
+
+void test_item1_br_i_ecp_spherical_g_and_uhf_admission() {
+  using namespace generativeqc::scf;
+  using namespace generativeqc::scf::cuda_execution;
+
+  // Positive controls: Br (ECP10MDF) and I (ECP28MDF) spherical g in ("uhf", 1) and ("uhf", 2).
+  for (const auto [z_heavy, ncore] : std::vector<std::pair<int, int>>{{35, 10}, {53, 28}}) {
+    for (unsigned mult : {1U, 2U}) {
+      generativeqc::core::System sys;
+      sys.atoms = {{z_heavy, {0.0, 0.0, 0.0}, 0}, {1, {0.0, 0.0, 2.7}, 0}};
+      sys.shells = {{0, 0, {{1.2, 1.0}}}, {0, 4, {{1.4, 1.0}}}, {1, 0, {{0.8, 1.0}}}};
+      sys.charge = (mult == 2U) ? 1 : 0;
+      sys.multiplicity = mult;
+      sys.basis_representation = generativeqc::core::kSphericalBasis;
+      require(generativeqc::integrals::attach_small_core_mdf_ecp(sys) == 1,
+              "attach small-core MDF ECP");
+      require(sys.atoms[0].ecp_core == ncore, "expected small-core electron count");
+      require_cuda_df_spin_domain(sys, FockSpin::Unrestricted);
+      require_cuda_df_spin_domain(sys, FockSpin::Restricted);
+
+      // Cartesian g must remain rejected fail-closed.
+      auto cart = sys;
+      cart.basis_representation = generativeqc::core::kCartesianBasis;
+      bool threw_cart = false;
+      try {
+        require_cuda_df_spin_domain(cart, FockSpin::Unrestricted);
+      } catch (const std::invalid_argument&) {
+        threw_cart = true;
+      }
+      require(threw_cart, "Cartesian g on Br/I ECP must remain fail-closed");
+
+      // Higher multiplicity (triplet) on Br/I ECP g must remain rejected fail-closed.
+      auto triplet = sys;
+      triplet.multiplicity = 3;
+      bool threw_trip = false;
+      try {
+        require_cuda_df_spin_domain(triplet, FockSpin::Unrestricted);
+      } catch (const std::invalid_argument&) {
+        threw_trip = true;
+      }
+      require(threw_trip, "triplet Br/I ECP g must remain fail-closed");
+    }
+  }
+
+  // Non-canonical synthetic Br/I ECP potential (matching core count but arbitrary parameters)
+  // must remain fail-closed for spherical g shells.
+  for (const auto [z, core] : std::vector<std::pair<int, int>>{{35, 10}, {53, 28}}) {
+    generativeqc::core::System synth;
+    synth.atoms = {{z, {0.0, 0.0, 0.0}, core}};
+    synth.shells = {{0, 4, {{1.1, 1.0}}}};
+    synth.ecp_terms = {{0U, -1, 2, 1.0, -2.0}};
+    synth.multiplicity = 1;
+    synth.basis_representation = generativeqc::core::kSphericalBasis;
+    bool threw_spin = false;
+    try {
+      require_cuda_df_spin_domain(synth, FockSpin::Unrestricted);
+    } catch (const std::invalid_argument&) {
+      threw_spin = true;
+    }
+    require(threw_spin, "synthetic non-canonical Br/I ECP spherical g must remain fail-closed");
+    bool threw_ecp = false;
+    try {
+      (void)generativeqc::integrals::ecp_integrals(synth, 16, 8, false);
+    } catch (const std::invalid_argument&) {
+      threw_ecp = true;
+    }
+    require(threw_ecp, "synthetic non-canonical Br/I ECP g must fail native ECP quadrature");
+  }
+
+  // Unsupported ECPs (Na Z=11 ecp_core=10, large-core I Z=53 ecp_core=46) remain rejected for g.
+  for (const auto [z, core] : std::vector<std::pair<int, int>>{{11, 10}, {53, 46}}) {
+    generativeqc::core::System sys;
+    sys.atoms = {{z, {0.0, 0.0, 0.0}, core}};
+    sys.shells = {{0, 4, {{1.1, 1.0}}}};
+    sys.ecp_terms = {{0U, -1, 2, 1.0, -2.0}};
+    sys.multiplicity = 1;
+    sys.basis_representation = generativeqc::core::kSphericalBasis;
+    bool threw = false;
+    try {
+      require_cuda_df_spin_domain(sys, FockSpin::Unrestricted);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "non-small-core Br/I ECP spherical g must remain fail-closed");
+  }
+
+  // Real spherical-g ECP matrix and analytic nuclear derivative FD check on HBr (ECP10MDF).
+  auto make_hbr_g = [](double r_z, int charge, unsigned mult) {
+    const std::vector<generativeqc::core::Atom> atoms{{35, {0.0, 0.0, 0.0}, 0},
+                                                      {1, {0.0, 0.0, r_z}, 0}};
+    const std::vector<generativeqc::core::Shell> obs_shells{
+        {0, 0, {{18.5, 0.35}, {6.2, 0.65}}},
+        {0, 0, {{2.1, 1.0}}},
+        {0, 0, {{0.55, 1.0}}},
+        {0, 0, {{0.16, 1.0}}},
+        {0, 1, {{12.4, 0.4}, {4.1, 0.6}}},
+        {0, 1, {{1.35, 1.0}}},
+        {0, 1, {{0.35, 1.0}}},
+        {0, 2, {{6.8, 0.45}, {2.1, 0.55}}},
+        {0, 2, {{0.62, 1.0}}},
+        {0, 4, {{1.45, 1.0}}},  // Spherical g orbital shell on Br!
+        {1, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}},
+        {1, 0, {{0.1220, 1.0}}},
+        {1, 1, {{0.727, 1.0}}},
+    };
+    const std::vector<generativeqc::core::Shell> aux_shells{
+        {0, 0, {{36.0, 1.0}}}, {0, 0, {{11.0, 1.0}}}, {0, 0, {{3.4, 1.0}}},  {0, 0, {{1.0, 1.0}}},
+        {0, 0, {{0.28, 1.0}}}, {0, 1, {{16.0, 1.0}}}, {0, 1, {{4.8, 1.0}}},  {0, 1, {{1.4, 1.0}}},
+        {0, 1, {{0.38, 1.0}}}, {0, 2, {{10.0, 1.0}}}, {0, 2, {{3.0, 1.0}}},  {0, 2, {{0.85, 1.0}}},
+        {0, 3, {{4.2, 1.0}}},  {0, 3, {{1.2, 1.0}}},  {0, 4, {{2.2, 1.0}}},  {0, 5, {{1.8, 1.0}}},
+        {1, 0, {{14.0, 1.0}}}, {1, 0, {{3.5, 1.0}}},  {1, 0, {{0.85, 1.0}}}, {1, 0, {{0.22, 1.0}}},
+        {1, 1, {{2.4, 1.0}}},  {1, 1, {{0.65, 1.0}}}, {1, 2, {{1.5, 1.0}}},
+    };
+    auto obs = make_normalized_system(atoms, obs_shells, charge, mult,
+                                      generativeqc::core::kSphericalBasis, 4);
+    auto aux = make_normalized_system(atoms, aux_shells, charge, mult,
+                                      generativeqc::core::kSphericalBasis, 5);
+    require(generativeqc::integrals::attach_small_core_mdf_ecp(obs) == 1, "attach Br ECP10MDF");
+    return std::pair{obs, aux};
+  };
+
+  constexpr double kR0 = 2.673;
+  constexpr double kStep = 1.0e-5;
+  const auto [hbr0, hbr_aux0] = make_hbr_g(kR0, 0, 1);
+  const auto ecp0 = generativeqc::integrals::checked_ecp_integrals(hbr0, true);
+  const auto [hbrp, _p] = make_hbr_g(kR0 + kStep, 0, 1);
+  const auto [hbrm, _m] = make_hbr_g(kR0 - kStep, 0, 1);
+  const auto ecpp = generativeqc::integrals::checked_ecp_integrals(hbrp, false);
+  const auto ecpm = generativeqc::integrals::checked_ecp_integrals(hbrm, false);
+  const std::size_t n2 = ecp0.nbf * ecp0.nbf;
+  double max_ecp_fd_err = 0.0;
+  for (std::size_t k = 0; k < n2; ++k) {
+    const double fd =
+        ((ecpp.local[k] + ecpp.nonlocal[k]) - (ecpm.local[k] + ecpm.nonlocal[k])) / (2.0 * kStep);
+    const double an = ecp0.local_derivative[5 * n2 + k] + ecp0.nonlocal_derivative[5 * n2 + k];
+    require(std::isfinite(fd) && std::isfinite(an), "spherical-g ECP derivative must be finite");
+    max_ecp_fd_err = std::max(max_ecp_fd_err, std::abs(an - fd));
+  }
+  require(max_ecp_fd_err < 1.0e-7,
+          "HBr spherical-g ECP derivative FD error too large: " + std::to_string(max_ecp_fd_err));
+  std::cout << "[PASS] #3529 item 1: HBr ECP10MDF spherical-g integral d/dR FD max_err="
+            << max_ecp_fd_err << "\n";
+
+#if GENERATIVEQC_HAS_CUDA
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) == cudaSuccess && device_count > 0) {
+    generativeqc::scf::ScfOptions opts{};
+    opts.energy_tolerance = 1.0e-12;
+    opts.density_tolerance = 1.0e-10;
+    opts.max_iterations = 128;
+    opts.compute_forces = true;
+    for (const auto [label, charge, mult] : std::vector<std::tuple<std::string, int, unsigned>>{
+             {"HBr(uhf,1)", 0, 1U}, {"HBr+(uhf,2)", 1, 2U}}) {
+      const auto [obs0, aux0] = make_hbr_g(kR0, charge, mult);
+      const auto cpu = generativeqc::scf::run_uhf_density_fitting(obs0, aux0, opts);
+      const auto gpu = generativeqc::scf::run_uhf_density_fitting_cuda(obs0, aux0, opts, 0);
+      require(cpu.converged && gpu.converged, label + " DF-UHF must converge on CPU and CUDA");
+      require_near(gpu.energy, cpu.energy, 1.0e-10, label + " CUDA vs CPU energy");
+      for (std::size_t c = 0; c < 6; ++c) {
+        require_near(gpu.forces[c], cpu.forces[c], 1.0e-8, label + " CUDA vs CPU force");
+      }
+      std::cout << "[PASS] #3529 item 1 CUDA: " << label << " spherical-g/h E=" << gpu.energy
+                << " Ha, |E_gpu-E_cpu|=" << std::abs(gpu.energy - cpu.energy) << "\n";
+    }
+  }
+#endif
+}
+
+void test_item2_huckel_zero_primitive_pruning() {
+  // Build HCl with segmented shells vs shells padded with 15 exact-zero general-contraction
+  // dummy primitives per s/p shell (mimicking unsegmented cc-pVnZ-PP-F12 blocks).
+  const std::vector<generativeqc::core::Atom> atoms{{17, {0.0, 0.0, 0.0}, 0},
+                                                    {1, {0.0, 0.0, 2.41}, 0}};
+  const std::vector<generativeqc::core::Shell> seg_shells{
+      {0, 0, {{180.0, 0.25}, {36.0, 0.75}}},
+      {0, 0, {{8.0, 1.0}}},
+      {0, 0, {{1.8, 1.0}}},
+      {0, 0, {{0.42, 1.0}}},
+      {0, 1, {{26.0, 0.35}, {6.0, 0.65}}},
+      {0, 1, {{1.4, 1.0}}},
+      {0, 1, {{0.34, 1.0}}},
+      {1, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+      {1, 0, {{0.1220, 1.0}}},
+  };
+  std::vector<generativeqc::core::Shell> pad_shells;
+  pad_shells.reserve(seg_shells.size());
+  for (const auto& shell : seg_shells) {
+    auto s = shell;
+    for (int k = 0; k < 15; ++k) {
+      s.primitives.push_back({0.11 * std::pow(1.65, k), 0.0});
+    }
+    pad_shells.push_back(std::move(s));
+  }
+
+  const auto sys_seg =
+      make_normalized_system(atoms, seg_shells, 0, 1, generativeqc::core::kSphericalBasis);
+  const auto sys_pad =
+      make_normalized_system(atoms, pad_shells, 0, 1, generativeqc::core::kSphericalBasis);
+  const auto one_seg = generativeqc::integrals::build_integrals(sys_seg, false, false);
+  const auto one_pad = generativeqc::integrals::build_integrals(sys_pad, false, false);
+
+  generativeqc::scf::initial_guess::PreliminaryOptions policy{};
+  generativeqc::scf::initial_guess::PreliminaryDiagnostic diag_seg{}, diag_pad{};
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto h_seg =
+      generativeqc::scf::initial_guess::huckel_density(sys_seg, one_seg, policy, diag_seg);
+  const auto t1 = std::chrono::steady_clock::now();
+  const auto h_pad =
+      generativeqc::scf::initial_guess::huckel_density(sys_pad, one_pad, policy, diag_pad);
+  const auto t2 = std::chrono::steady_clock::now();
+
+  require(h_seg.density.size() == h_pad.density.size(), "Huckel density size mismatch");
+  double max_diff = 0.0;
+  for (std::size_t i = 0; i < h_seg.density.size(); ++i) {
+    require(std::isfinite(h_seg.density[i]) && std::isfinite(h_pad.density[i]),
+            "Huckel density contains non-finite value");
+    const double err = std::abs(h_seg.density[i] - h_pad.density[i]);
+    require(std::isfinite(err), "Huckel density diff is non-finite");
+    max_diff = std::max(max_diff, err);
+  }
+  require(max_diff <= 1.0e-13, "Zero-padded Huckel density mismatch: " + std::to_string(max_diff));
+  const double ms_seg = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double ms_pad = std::chrono::duration<double, std::milli>(t2 - t1).count();
+
+  // Deterministic pruning verification: a Cl2 system where atom 0 uses segmented shells
+  // and atom 1 uses 15-zero-padded shells must prune to identical atomic problems and
+  // perform exactly 1 unique atomic RHF solve (rather than 2).
+  const std::vector<generativeqc::core::Atom> cl2_atoms{{17, {0.0, 0.0, 0.0}, 0},
+                                                        {17, {0.0, 0.0, 3.8}, 0}};
+  std::vector<generativeqc::core::Shell> cl2_shells;
+  for (const auto& shell : seg_shells) {
+    if (shell.atom_index != 0) continue;
+    cl2_shells.push_back(shell);
+    auto padded = shell;
+    padded.atom_index = 1;
+    for (int k = 0; k < 15; ++k) {
+      padded.primitives.push_back({0.11 * std::pow(1.65, k), 0.0});
+    }
+    cl2_shells.push_back(std::move(padded));
+  }
+  const auto sys_cl2_mix =
+      make_normalized_system(cl2_atoms, cl2_shells, 0, 1, generativeqc::core::kSphericalBasis);
+  const auto one_cl2_mix = generativeqc::integrals::build_integrals(sys_cl2_mix, false, false);
+  generativeqc::scf::initial_guess::PreliminaryDiagnostic diag_mix{};
+  const auto h_mix =
+      generativeqc::scf::initial_guess::huckel_density(sys_cl2_mix, one_cl2_mix, policy, diag_mix);
+  require(h_mix.atomic_solves == 1,
+          "Zero-padded Cl atom must prune identically to segmented Cl atom (expected 1 atomic "
+          "solve, got " +
+              std::to_string(h_mix.atomic_solves) + ")");
+
+  // Preserve NaN coefficients so downstream validation still rejects malformed shells.
+  auto bad_nan = sys_seg;
+  bad_nan.shells[0].primitives.push_back({1.0, std::numeric_limits<double>::quiet_NaN()});
+  bool nan_rejected = false;
+  try {
+    generativeqc::scf::initial_guess::PreliminaryDiagnostic d{};
+    (void)generativeqc::scf::initial_guess::huckel_density(bad_nan, one_seg, policy, d);
+  } catch (const std::exception&) {
+    nan_rejected = true;
+  }
+  require(nan_rejected, "NaN primitive coefficient must not be pruned away");
+
+  std::cout << "[PASS] #3529 item 2: Huckel zero-primitive pruning parity=" << max_diff
+            << " (seg=" << ms_seg << " ms, 15-zero-padded=" << ms_pad << " ms)\n";
+}
+
+void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
+  // 1. Synthetic ill-conditioned SPD metric (lambda_min / lambda_max = 3e-11 -> cond = 3.33e10):
+  //    must trigger inverse-Cholesky retry with residual <= 2e-7, and truly rank-deficient
+  //    metrics (lambda_min / lambda_max = 1e-14) must fail closed.
+  const double q[9] = {
+      1.0 / std::sqrt(3.0),  1.0 / std::sqrt(2.0), 1.0 / std::sqrt(6.0), 1.0 / std::sqrt(3.0),
+      -1.0 / std::sqrt(2.0), 1.0 / std::sqrt(6.0), 1.0 / std::sqrt(3.0), 0.0,
+      -2.0 / std::sqrt(6.0),
+  };
+  auto build_sym = [&](double d0, double d1, double d2) {
+    const double d[3] = {d0, d1, d2};
+    std::vector<double> m(9, 0.0);
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        for (int k = 0; k < 3; ++k) {
+          m[i * 3 + j] += q[i * 3 + k] * d[k] * q[j * 3 + k];
+        }
+      }
+    }
+    return m;
+  };
+  const auto m_ill = build_sym(6.0e-11, 1.0e-4, 1.0);
+  const auto factor = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_ill, 3, 1.0e-10, 1.0e-12, 2.0e-7);
+  require(factor.used_inverse_cholesky, "cond=3.33e10 metric must trigger inverse-Cholesky retry");
+  require(factor.effective_rank == 3, "inverse-Cholesky retry must preserve full rank");
+  require(factor.whitening_residual <= 2.0e-7, "inverse-Cholesky residual must satisfy 2e-7 guard");
+
+  // Verify density_fitting_full_rank_inverse_response against FD of tr(C * J^{-1}).
+  const std::vector<double> c_mat{0.7, -0.2, 0.3, -0.2, 1.1, 0.15, 0.3, 0.15, 0.9};
+  const auto bar_j =
+      generativeqc::integrals::density_fitting_full_rank_inverse_response(factor, c_mat);
+  const auto eval_tr_c_jinv = [&](const std::vector<double>& m) {
+    const auto f = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        m, 3, 1.0e-10, 1.0e-12, 2.0e-7);
+    double tr = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        double jinv_ij = 0.0;
+        for (int k = 0; k < 3; ++k) {
+          jinv_ij += f.inverse_square_root[k * 3 + i] * f.inverse_square_root[k * 3 + j];
+        }
+        tr += c_mat[i * 3 + j] * jinv_ij;
+      }
+    }
+    return tr;
+  };
+  const auto m_well = build_sym(0.15, 0.7, 2.5);
+  const auto f_well = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_well, 3, 1.0e-10, 1.0e-12, 2.0e-7);
+  require(!f_well.used_inverse_cholesky, "well-conditioned metric must keep symmetric J^{-1/2}");
+  const auto bar_j_well =
+      generativeqc::integrals::density_fitting_full_rank_inverse_response(f_well, c_mat);
+  double max_j_fd = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    for (int j = i; j < 3; ++j) {
+      constexpr double h = 1.0e-4;
+      auto eval_s = [&](double d) {
+        auto m = m_well;
+        m[i * 3 + j] += d;
+        if (i != j) m[j * 3 + i] += d;
+        return eval_tr_c_jinv(m);
+      };
+      const double d1 = (eval_s(h) - eval_s(-h)) / (2.0 * h);
+      const double d2 = (eval_s(2.0 * h) - eval_s(-2.0 * h)) / (4.0 * h);
+      const double fd = (4.0 * d1 - d2) / 3.0;
+      const double an = (i == j) ? bar_j_well[i * 3 + i] : 2.0 * bar_j_well[i * 3 + j];
+      require(std::isfinite(fd) && std::isfinite(an), "full-rank J^{-1} response must be finite");
+      const double err = std::abs(an - fd);
+      require(std::isfinite(err), "full-rank J^{-1} response FD diff is non-finite");
+      max_j_fd = std::max(max_j_fd, err);
+    }
+  }
+  std::cout << "[INFO] full-rank J^{-1} response FD max_err=" << max_j_fd << "\n";
+  require(max_j_fd < 1.0e-9, "full-rank J^{-1} response FD error: " + std::to_string(max_j_fd));
+  require(std::isfinite(bar_j[0]), "ill-conditioned J^{-1} response must be finite");
+
+  // Zero primary threshold uses min(0.0, retry_relative_threshold) = 0.0 with 1e-15 floor.
+  const std::vector<double> m_zero_thresh{1.0, 0.0, 0.0, std::ldexp(1.0, -46)};
+  const auto f_zero = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_zero_thresh, 2, 0.0, 1.0e-12, 2.0e-7);
+  require(f_zero.used_inverse_cholesky && f_zero.whitening_residual <= 2.0e-7,
+          "zero primary threshold retry must respect 1e-15 floor");
+
+  // Overflow-safe symmetrization in full-rank inverse response for extreme finite cotangents.
+  const auto f_scalar = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      std::vector<double>{4.0}, 1, 1.0e-10, 1.0e-12, 2.0e-7);
+  const auto bar_extreme = generativeqc::integrals::density_fitting_full_rank_inverse_response(
+      f_scalar, std::vector<double>{std::numeric_limits<double>::max()});
+  require(bar_extreme.size() == 1 && std::isfinite(bar_extreme[0]),
+          "extreme finite cotangent pullback must not overflow during symmetrization");
+
+  // Truly rank-deficient metric must fail closed.
+  const auto m_rank_def = build_sym(1.0e-14, 1.0e-4, 1.0);
+  bool rank_def_rejected = false;
+  try {
+    (void)generativeqc::integrals::factor_density_fitting_metric_ri_whitener(m_rank_def, 3, 1.0e-10,
+                                                                             1.0e-12, 2.0e-7);
+  } catch (const std::runtime_error&) {
+    rank_def_rejected = true;
+  }
+  require(rank_def_rejected, "truly rank-deficient metric must fail closed");
+
+  // 2. Real ill-conditioned Al molecules (cond(J) ~ 1.6e10..4.5e10, lambda_min/lambda_max
+  // ~ 2.2e-11..6.3e-11)
+  //    verified against independent PySCF 2.14.0 DF-RHF/DF-MP2 oracles and 4-point Richardson FD
+  //    forces!
+  auto add_obs_shells = [](std::vector<generativeqc::core::Shell>& out, uint32_t a, int z) {
+    if (z == 13) {
+      out.push_back({a, 0, {{120.0, 0.25}, {24.0, 0.75}}});
+      out.push_back({a, 0, {{5.5, 1.0}}});
+      out.push_back({a, 0, {{1.3, 1.0}}});
+      out.push_back({a, 0, {{0.30, 1.0}}});
+      out.push_back({a, 1, {{18.0, 0.35}, {4.2, 0.65}}});
+      out.push_back({a, 1, {{0.95, 1.0}}});
+      out.push_back({a, 1, {{0.25, 1.0}}});
+    } else if (z == 1) {
+      out.push_back(
+          {a, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}});
+      out.push_back({a, 0, {{0.1220, 1.0}}});
+    } else if (z == 9) {
+      out.push_back(
+          {a, 0, {{166.67913, 0.15432897}, {30.360812, 0.53532814}, {8.2168207, 0.44463454}}});
+      out.push_back(
+          {a, 0, {{6.4648032, -0.09996723}, {1.5022812, 0.39951283}, {0.4885885, 0.70011547}}});
+      out.push_back(
+          {a, 1, {{6.4648032, 0.15591627}, {1.5022812, 0.60768372}, {0.4885885, 0.39195739}}});
+    } else if (z == 17) {
+      out.push_back({a, 0, {{180.0, 0.25}, {36.0, 0.75}}});
+      out.push_back({a, 0, {{8.0, 1.0}}});
+      out.push_back({a, 0, {{1.8, 1.0}}});
+      out.push_back({a, 0, {{0.42, 1.0}}});
+      out.push_back({a, 1, {{26.0, 0.35}, {6.0, 0.65}}});
+      out.push_back({a, 1, {{1.4, 1.0}}});
+      out.push_back({a, 1, {{0.34, 1.0}}});
+    }
+  };
+  auto add_aux_shells = [](std::vector<generativeqc::core::Shell>& out, uint32_t a, int z,
+                           double diffuse_spread) {
+    if (z == 13) {
+      // Diffuse 3-shell s progression reproduces Al aug-cc-pwCVTZ-RIFIT conditioning
+      // (cond(J) ~ 1e10..2e10 where symmetric J^{-1/2} fails cutoff or 2e-7 residual guard).
+      for (double e : {90.0, 18.0, 3.6, 0.400 - diffuse_spread, 0.400, 0.400 + diffuse_spread}) {
+        out.push_back({a, 0, {{e, 1.0}}});
+      }
+      for (double e : {12.0, 2.2, 0.45}) out.push_back({a, 1, {{e, 1.0}}});
+      for (double e : {3.0, 0.7}) out.push_back({a, 2, {{e, 1.0}}});
+    } else if (z == 1) {
+      for (double e : {8.0, 1.8, 0.4}) out.push_back({a, 0, {{e, 1.0}}});
+      out.push_back({a, 1, {{1.2, 1.0}}});
+    } else if (z == 9) {
+      for (double e : {100.0, 16.0, 2.8, 0.55}) out.push_back({a, 0, {{e, 1.0}}});
+      for (double e : {10.0, 1.8}) out.push_back({a, 1, {{e, 1.0}}});
+      out.push_back({a, 2, {{2.2, 1.0}}});
+    } else if (z == 17) {
+      for (double e : {120.0, 22.0, 4.2, 0.75}) out.push_back({a, 0, {{e, 1.0}}});
+      for (double e : {14.0, 2.6, 0.55}) out.push_back({a, 1, {{e, 1.0}}});
+      out.push_back({a, 2, {{3.2, 1.0}}});
+    }
+  };
+  struct AlOracle {
+    std::string name;
+    std::vector<generativeqc::core::Atom> atoms;
+    double diffuse_spread;
+    std::size_t n_fc;
+    std::size_t n_cv;
+    double ref_hf;
+    double ref_val;
+    double ref_cv;
+    std::vector<std::size_t> fd_coords;
+  };
+  const std::vector<AlOracle> cases{
+      {"AlH3",
+       {{13, {0.0, 0.0, 0.0}, 0},
+        {1, {0.0, 0.0, 2.98}, 0},
+        {1, {2.5807557, 0.0, -1.49}, 0},
+        {1, {-2.5807557, 0.0, -1.49}, 0}},
+       0.006,
+       5,
+       1,
+       -230.626641723105735,
+       -0.037674745395343,
+       -0.174939442009165,
+       {2, 5}},
+      {"AlF3",
+       {{13, {0.0, 0.0, 0.0}, 0},
+        {9, {0.0, 0.0, 3.08}, 0},
+        {9, {2.6673582, 0.0, -1.54}, 0},
+        {9, {-2.6673582, 0.0, -1.54}, 0}},
+       0.006,
+       5,
+       1,
+       -523.205768466634936,
+       -0.169468551042941,
+       -0.203948490086040,
+       {2, 5}},
+      {"AlCl3",
+       {{13, {0.0, 0.0, 0.0}, 0},
+        {17, {0.0, 0.0, 3.90}, 0},
+        {17, {3.3774991, 0.0, -1.95}, 0},
+        {17, {-3.3774991, 0.0, -1.95}, 0}},
+       0.006,
+       16,
+       4,
+       -1521.212606049457918,
+       -0.201038707716627,
+       -0.390450572104377,
+       {5}},
+      {"Al2F6",
+       {{13, {0.0, 0.0, -2.55}, 0},
+        {13, {0.0, 0.0, 2.55}, 0},
+        {9, {0.0, 2.35, 0.0}, 0},
+        {9, {0.0, -2.35, 0.0}, 0},
+        {9, {2.70, 0.0, -4.20}, 0},
+        {9, {-2.70, 0.0, -4.20}, 0},
+        {9, {2.70, 0.0, 4.20}, 0},
+        {9, {-2.70, 0.0, 4.20}, 0}},
+       0.008,
+       8,
+       2,
+       -1046.528380334843632,
+       -0.408691753153363,
+       -0.408816848421298,
+       {2}},
+  };
+
+  for (const auto& c : cases) {
+    std::vector<generativeqc::core::Shell> obs_s, aux_s;
+    for (std::size_t a = 0; a < c.atoms.size(); ++a) {
+      add_obs_shells(obs_s, static_cast<uint32_t>(a), c.atoms[a].atomic_number);
+      add_aux_shells(aux_s, static_cast<uint32_t>(a), c.atoms[a].atomic_number, c.diffuse_spread);
+    }
+    const auto obs =
+        make_normalized_system(c.atoms, obs_s, 0, 1, generativeqc::core::kSphericalBasis);
+    const auto aux =
+        make_normalized_system(c.atoms, aux_s, 0, 1, generativeqc::core::kSphericalBasis);
+    // Confirm the auxiliary metric really triggers inverse-Cholesky retry at default 1e-10!
+    const auto df_chk =
+        generativeqc::integrals::build_density_fitting_integrals(obs, aux, false, 0.0);
+    const auto fac_chk = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+        df_chk.metric, df_chk.naux, 1.0e-10, 1.0e-12, 2.0e-7);
+    require(fac_chk.used_inverse_cholesky,
+            c.name + " auxiliary metric must exercise inverse-Cholesky retry");
+
+    generativeqc::f12::F12CorrectionOptions opts{};
+    opts.n_frozen_valence = c.n_fc;
+    opts.n_frozen_cv = c.n_cv;
+    opts.compute_forces = true;
+    const auto res0 = generativeqc::f12::compute_delta_cv_df_mp2_cpu(obs, aux, opts);
+    require_near(res0.hf_energy, c.ref_hf, 1.0e-8 + 1.0e-9 * std::abs(c.ref_hf),
+                 c.name + " E_HF vs PySCF");
+    require_near(res0.mp2_valence_energy, c.ref_val, 1.0e-7, c.name + " E_MP2_val vs PySCF");
+    require_near(res0.mp2_cv_energy, c.ref_cv, 1.0e-7, c.name + " E_MP2_cv vs PySCF");
+    require_near(res0.delta_cv_energy, c.ref_cv - c.ref_val, 1.0e-7, c.name + " dCV vs PySCF");
+
+    // Two-step Richardson FD forces (h and 2h, h = 5e-4 bohr).
+    opts.compute_forces = false;
+    constexpr double kH = 5.0e-4;
+    double max_fd_err = 0.0;
+    for (std::size_t coord : c.fd_coords) {
+      auto eval_disp = [&](double d) {
+        auto o = obs, x = aux;
+        o.atoms[coord / 3].position[coord % 3] += d;
+        x.atoms[coord / 3].position[coord % 3] += d;
+        return generativeqc::f12::compute_delta_cv_df_mp2_cpu(o, x, opts);
+      };
+      const auto rp1 = eval_disp(kH);
+      const auto rm1 = eval_disp(-kH);
+      const auto rp2 = eval_disp(2.0 * kH);
+      const auto rm2 = eval_disp(-2.0 * kH);
+      const double f1 = -(rp1.delta_cv_energy - rm1.delta_cv_energy) / (2.0 * kH);
+      const double f2 = -(rp2.delta_cv_energy - rm2.delta_cv_energy) / (4.0 * kH);
+      const double fd = (4.0 * f1 - f2) / 3.0;
+      const double an = res0.delta_cv_forces[coord];
+      require(std::isfinite(fd) && std::isfinite(an),
+              c.name + " ΔCV Richardson FD or analytic force is non-finite");
+      const double err = std::abs(an - fd);
+      require(std::isfinite(err), c.name + " ΔCV force diff is non-finite");
+      max_fd_err = std::max(max_fd_err, err);
+    }
+    require(max_fd_err <= 1.0e-8,
+            c.name + " ΔCV two-step Richardson FD error: " + std::to_string(max_fd_err));
+    std::cout << "[PASS] #3529 item 3: " << c.name << " cond(J)=" << fac_chk.condition_number
+              << " inv_chol_res=" << fac_chk.whitening_residual
+              << " PySCF_err=" << std::abs(res0.delta_cv_energy - (c.ref_cv - c.ref_val))
+              << " Richardson_FD_err=" << max_fd_err << "\n";
+  }
+}
+
+void test_item4_shallow_semicore_z13_and_l5_ri_pairing() {
+  using generativeqc::f12::f12_frozen_core_orbitals_for_atom;
+  using generativeqc::f12::f12_frozen_core_orbitals_for_system;
+  using generativeqc::f12::F12FrozenCorePolicy;
+
+  require(generativeqc::f12::kF12FrozenCoreDefinitionVersion == 3,
+          "frozen-core definition version must be 3");
+  // H, He -> 0; Li..Ne -> 1 (valence), 0 (CV); Na, Mg, Al (Z<=13) -> 1 (all three policies!).
+  for (int z : {1, 2}) {
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCore) == 0,
+            "H/He FC");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::CoreValenceActive) == 0,
+            "H/He CV");
+  }
+  for (int z = 3; z <= 10; ++z) {
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCore) == 1,
+            "Li..Ne FC");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::CoreValenceActive) == 0,
+            "Li..Ne CV");
+  }
+  for (int z : {11, 12, 13}) {
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCore) == 1,
+            "Na/Mg/Al FC");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCoreSpd) == 1,
+            "Na/Mg/Al FC-spd");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::CoreValenceActive) == 1,
+            "Na/Mg/Al CV");
+  }
+  for (int z = 14; z <= 18; ++z) {
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCore) == 5,
+            "Si..Ar FC");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::ValenceFrozenCoreSpd) == 5,
+            "Si..Ar FC-spd");
+    require(f12_frozen_core_orbitals_for_atom(z, 0, F12FrozenCorePolicy::CoreValenceActive) == 1,
+            "Si..Ar CV");
+  }
+  // Br (ECP10MDF) and I (ECP28MDF) conventions.
+  require(f12_frozen_core_orbitals_for_atom(35, 10, F12FrozenCorePolicy::ValenceFrozenCore) == 4,
+          "Br ECP10MDF FC");
+  require(f12_frozen_core_orbitals_for_atom(35, 10, F12FrozenCorePolicy::ValenceFrozenCoreSpd) == 9,
+          "Br ECP10MDF FC-spd");
+  require(f12_frozen_core_orbitals_for_atom(35, 10, F12FrozenCorePolicy::CoreValenceActive) == 0,
+          "Br ECP10MDF CV");
+  require(f12_frozen_core_orbitals_for_atom(53, 28, F12FrozenCorePolicy::ValenceFrozenCore) == 4,
+          "I ECP28MDF FC");
+  require(f12_frozen_core_orbitals_for_atom(53, 28, F12FrozenCorePolicy::ValenceFrozenCoreSpd) == 9,
+          "I ECP28MDF FC-spd");
+  require(f12_frozen_core_orbitals_for_atom(53, 28, F12FrozenCorePolicy::CoreValenceActive) == 0,
+          "I ECP28MDF CV");
+
+  // End-to-end AlH3 with unified Z<=13 frozen core (n_fc == n_cv == 1) and l=5 (h-shell) RI aux!
+  const std::vector<generativeqc::core::Atom> alh3_atoms{
+      {13, {0.0, 0.0, 0.0}, 0},
+      {1, {0.0, 0.0, 2.98}, 0},
+      {1, {2.5807557, 0.0, -1.49}, 0},
+      {1, {-2.5807557, 0.0, -1.49}, 0},
+  };
+  const std::vector<generativeqc::core::Shell> alh3_obs_s{
+      {0, 0, {{120.0, 0.25}, {24.0, 0.75}}},
+      {0, 0, {{5.5, 1.0}}},
+      {0, 0, {{1.3, 1.0}}},
+      {0, 0, {{0.30, 1.0}}},
+      {0, 1, {{18.0, 0.35}, {4.2, 0.65}}},
+      {0, 1, {{0.95, 1.0}}},
+      {0, 1, {{0.25, 1.0}}},
+      {1, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+      {1, 0, {{0.1220, 1.0}}},
+      {2, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+      {2, 0, {{0.1220, 1.0}}},
+      {3, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+      {3, 0, {{0.1220, 1.0}}},
+  };
+  // Include spherical h (l=5) RI auxiliary shell on Al (verifying l<=5 RI pairing end-to-end).
+  std::vector<generativeqc::core::Shell> alh3_aux_s{
+      {0, 0, {{90.0, 1.0}}}, {0, 0, {{18.0, 1.0}}},
+      {0, 0, {{3.6, 1.0}}},  {0, 0, {{0.5, 1.0}}},
+      {0, 1, {{12.0, 1.0}}}, {0, 1, {{2.2, 1.0}}},
+      {0, 1, {{0.45, 1.0}}}, {0, 2, {{3.0, 1.0}}},
+      {0, 2, {{0.7, 1.0}}},  {0, 3, {{1.8, 1.0}}},
+      {0, 4, {{1.6, 1.0}}},  {0, 5, {{1.5, 1.0}}},  // Spherical h (l=5) RI shell!
+  };
+  for (uint32_t h = 1; h <= 3; ++h) {
+    alh3_aux_s.push_back({h, 0, {{8.0, 1.0}}});
+    alh3_aux_s.push_back({h, 0, {{1.8, 1.0}}});
+    alh3_aux_s.push_back({h, 0, {{0.4, 1.0}}});
+    alh3_aux_s.push_back({h, 1, {{1.2, 1.0}}});
+  }
+  const auto obs =
+      make_normalized_system(alh3_atoms, alh3_obs_s, 0, 1, generativeqc::core::kSphericalBasis, 4);
+  const auto aux =
+      make_normalized_system(alh3_atoms, alh3_aux_s, 0, 1, generativeqc::core::kSphericalBasis, 5);
+
+  const std::size_t n_fc =
+      f12_frozen_core_orbitals_for_system(obs, F12FrozenCorePolicy::ValenceFrozenCoreSpd);
+  const std::size_t n_cv =
+      f12_frozen_core_orbitals_for_system(obs, F12FrozenCorePolicy::CoreValenceActive);
+  require(n_fc == 1 && n_cv == 1, "AlH3 must freeze only Al 1s (n_fc == n_cv == 1)");
+
+  generativeqc::f12::F12CorrectionOptions cv_opts{};
+  cv_opts.n_frozen_valence = n_fc;
+  cv_opts.n_frozen_cv = n_cv;
+  cv_opts.compute_forces = true;
+  const auto cv_res = generativeqc::f12::compute_delta_cv_df_mp2_cpu(obs, aux, cv_opts);
+  require(cv_res.delta_cv_energy == 0.0, "AlH3 ΔCV must be identically zero under Z<=13 policy");
+  require(cv_res.delta_cv_forces.size() == 12, "AlH3 ΔCV forces length");
+  for (double f : cv_res.delta_cv_forces) {
+    require(f == 0.0, "AlH3 ΔCV forces must be identically zero under Z<=13 policy");
+  }
+  require(std::isfinite(cv_res.mp2_valence_energy) && cv_res.mp2_valence_energy < -0.1,
+          "AlH3 l=5 RI DF-MP2 energy must be finite and negative");
+
+  // Also verify l=5 (h-shell) auxiliary works end-to-end in DF-MP2-F12/3C(FIX) on H2O!
+  const std::vector<generativeqc::core::Atom> h2o_atoms{
+      {8, {0.0, 0.0, 0.0}, 0}, {1, {0.0, 1.43, 1.11}, 0}, {1, {0.0, -1.43, 1.11}, 0}};
+  const std::vector<generativeqc::core::Shell> h2o_obs_s{
+      {0, 0, {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}}},
+      {0, 0, {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}, {0.3803890, 0.70011547}}},
+      {0, 1, {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}, {0.3803890, 0.39195739}}},
+      {1, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+      {2, 0, {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}}},
+  };
+  const std::vector<generativeqc::core::Shell> h2o_cabs_s{
+      {0, 0, {{2.0, 1.0}}}, {0, 1, {{1.5, 1.0}}}, {0, 2, {{1.4, 1.0}}},
+      {1, 0, {{1.8, 1.0}}}, {2, 0, {{1.8, 1.0}}},
+  };
+  const std::vector<generativeqc::core::Shell> h2o_aux_s{
+      {0, 0, {{180.0, 1.0}}}, {0, 0, {{42.0, 1.0}}}, {0, 0, {{10.5, 1.0}}}, {0, 0, {{2.8, 1.0}}},
+      {0, 0, {{0.72, 1.0}}},  {0, 1, {{12.0, 1.0}}}, {0, 1, {{3.0, 1.0}}},  {0, 1, {{0.8, 1.0}}},
+      {0, 2, {{2.2, 1.0}}},   {0, 3, {{2.0, 1.0}}},  {0, 4, {{1.9, 1.0}}},  {0, 5, {{1.7, 1.0}}},
+      {1, 0, {{10.0, 1.0}}},  {1, 0, {{2.2, 1.0}}},  {1, 0, {{0.48, 1.0}}}, {1, 1, {{1.4, 1.0}}},
+      {2, 0, {{10.0, 1.0}}},  {2, 0, {{2.2, 1.0}}},  {2, 0, {{0.48, 1.0}}}, {2, 1, {{1.4, 1.0}}},
+  };
+  const auto h2o_obs =
+      make_normalized_system(h2o_atoms, h2o_obs_s, 0, 1, generativeqc::core::kSphericalBasis, 4);
+  const auto h2o_cabs =
+      make_normalized_system(h2o_atoms, h2o_cabs_s, 0, 1, generativeqc::core::kSphericalBasis, 4);
+  const auto h2o_aux =
+      make_normalized_system(h2o_atoms, h2o_aux_s, 0, 1, generativeqc::core::kSphericalBasis, 5);
+  generativeqc::f12::MolecularDfMp2F12Options f12_opts{};
+  f12_opts.slater_beta = 1.0;
+  const auto f12_res =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(h2o_obs, h2o_cabs, h2o_aux, f12_opts);
+  require(std::isfinite(f12_res.total_energy) && f12_res.f12_correction_energy < 0.0,
+          "H2O l=5 (h-shell) RI DF-MP2-F12 must produce finite negative F12 correction");
+  std::cout << "[PASS] #3529 item 4: Z<=13 1s-only frozen-core (AlH3 dCV=0) & l=5 RI pairing "
+               "(H2O E_F12="
+            << f12_res.f12_correction_energy << " Ha)\n";
+}
+
+}  // namespace
+
+int main() {
+  try {
+    test_item1_br_i_ecp_spherical_g_and_uhf_admission();
+    test_item2_huckel_zero_primitive_pruning();
+    test_item3_inverse_cholesky_ri_whitening_and_al_oracles();
+    test_item4_shallow_semicore_z13_and_l5_ri_pairing();
+    std::cout << "ALL #3529 TESTS PASSED\n";
+    return 0;
+  } catch (const std::exception& exc) {
+    std::cerr << exc.what() << "\n";
+    return 1;
+  }
+}
