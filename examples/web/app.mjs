@@ -515,7 +515,15 @@ function snapshotState(keepView = false) {
   return {xyz: xyz.value, charge: charge.value, spin: multiplicity.value, keepView};
 }
 
+function commitGeometrySnapshot() {
+  clearTimeout(xyzUndoTimer);
+  xyzUndoTimer = undefined;
+  lastCommittedSnapshot = snapshotState();
+}
+
 function rememberGeometry(keepView = false) {
+  clearTimeout(xyzUndoTimer);
+  xyzUndoTimer = undefined;
   undo.push(snapshotState(keepView));
   redo.length = 0;
   if (undo.length > 30) undo.shift();
@@ -577,7 +585,7 @@ function editAt({index, point, target, moved, dragged}) {
   else if (mode === "delete") { numbers.splice(index, 1); coordinates.splice(index * 3, 3); }
   rememberGeometry(true); view.holdFit();
   xyz.value = numbers.length ? formatXYZ(numbers, coordinates, "Edited · Å") : "";
-  lastCommittedSnapshot = snapshotState();
+  commitGeometrySnapshot();
   updateGeometry(); repairSpin(); persistSession();
 }
 
@@ -593,7 +601,7 @@ function importSmiles(text) {
     const {numbers, coordinates, charge: formalCharge, relaxed} = data.result;
     xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
     charge.value = formalCharge; multiplicity.value = "1";
-    lastCommittedSnapshot = snapshotState();
+    commitGeometrySnapshot();
     updateGeometry(); repairSpin(); view.reset(); persistSession();
     message(relaxed ? "已生成 3D · 显式氢 · MMFF94 预优化" : "已生成 3D · 未完成 MMFF94 预优化，可运行结构优化。");
   };
@@ -710,7 +718,7 @@ function initialize(reuseCompiled = false) {
     if (result.optimized) {
       rememberGeometry(); clearSelection();
       xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
-      lastCommittedSnapshot = snapshotState();
+      commitGeometrySnapshot();
       model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
     }
     recordLog(job, started, "Converged", result);
@@ -814,11 +822,11 @@ async function open(input) {
       const volume = parseCube(text);
       rememberGeometry();
       xyz.value = formatXYZ(volume.numbers, volume.coordinates, "From Cube · Å");
-      lastCommittedSnapshot = snapshotState();
+      commitGeometrySnapshot();
       updateGeometry(); selectCube(volume);
     } else {
       parseXYZ(text); rememberGeometry(); xyz.value = text;
-      lastCommittedSnapshot = snapshotState();
+      commitGeometrySnapshot();
       updateGeometry();
     }
     repairSpin(); persistSession();
@@ -831,7 +839,7 @@ document.querySelectorAll("[data-preset]").forEach(button => button.addEventList
   const radical = button.dataset.preset === "oh";
   xyz.value = presets[button.dataset.preset]; charge.value = "0";
   multiplicity.value = radical ? "2" : "1";
-  lastCommittedSnapshot = snapshotState();
+  commitGeometrySnapshot();
   updateGeometry(); persistSession();
 }));
 xyz.addEventListener("input", () => {
@@ -907,7 +915,7 @@ byId("undo").addEventListener("click", () => {
   if (!previous) return;
   redo.push(snapshotState(previous.keepView));
   xyz.value = previous.xyz; charge.value = previous.charge; multiplicity.value = previous.spin;
-  lastCommittedSnapshot = snapshotState();
+  commitGeometrySnapshot();
   if (previous.keepView) view.holdFit();
   updateGeometry(); persistSession();
 });
@@ -916,7 +924,7 @@ byId("redo").addEventListener("click", () => {
   if (!next) return;
   undo.push(snapshotState(next.keepView));
   xyz.value = next.xyz; charge.value = next.charge; multiplicity.value = next.spin;
-  lastCommittedSnapshot = snapshotState();
+  commitGeometrySnapshot();
   if (next.keepView) view.holdFit();
   updateGeometry(); persistSession();
 });
@@ -940,6 +948,7 @@ byId("sample-cube").addEventListener("click", () => {
   const volume = {...exampleOrbital(), example: true};
   xyz.value = formatXYZ(volume.numbers, volume.coordinates, "Analytic H 2p_z example · Å");
   charge.value = "0"; multiplicity.value = "2";
+  commitGeometrySnapshot();
   updateGeometry(); slider.value = "58"; selectCube(volume);
   message("解析氢原子 2p_z 轨道示例，不是 SCF 计算输出。");
 });
@@ -998,5 +1007,5 @@ if (savedSession) {
   } catch { /* Ignore corrupted local storage. */ }
 }
 if (!restored) xyz.value = presets.water;
-lastCommittedSnapshot = snapshotState();
+commitGeometrySnapshot();
 updateGeometry(); editorMode(); initialize();
