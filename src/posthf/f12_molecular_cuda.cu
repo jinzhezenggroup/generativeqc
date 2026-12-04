@@ -120,13 +120,15 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   const std::size_t n_ext = n_vir + n_cabs;
   const std::size_t n_ri = state.n_ri;
   const std::size_t n_aux = state.n_aux;
+  const std::size_t n_aux_jk = state.n_aux_jk;
 
   DeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   // 1. Extended DF Fock and exchange in RI space on GPU.
   namespace cabs_aot = generativeqc::f12::cabs_cuda_generated;
-  DeviceBuffer<double> d_fock_arena(cabs_aot::extended_df_fock_arena_elements(n_occ, n_ext, n_aux));
+  DeviceBuffer<double> d_fock_arena(
+      cabs_aot::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk));
   const auto d_hcore = upload_vec(state.hcore_ri, stream);
   const auto d_raw_all = upload_vec(state.raw_coulomb_all, stream);
   const auto d_fit_occ = upload_vec(state.fit_occ, stream);
@@ -136,7 +138,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   fock_in.hcore = d_hcore.data();
   fock_in.raw_coulomb_all = d_raw_all.data();
   const auto fock_out =
-      cabs_aot::run_extended_df_fock_cuda(n_occ, n_ext, n_aux, fock_in, d_fock_arena.data(),
+      cabs_aot::run_extended_df_fock_cuda(n_occ, n_ext, n_aux_jk, fock_in, d_fock_arena.data(),
                                           d_fock_arena.size(), handle, stream, d_nonfinite.data());
 
   DeviceBuffer<double> d_fock_ri(n_ri * n_ri);
@@ -155,7 +157,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     sync_guard.disarm();
   }
 
-  std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux);
+  std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
   // 2. Solve CABS singles on GPU (#3199).
   const auto cabs = solve_cabs_singles_cuda(n_occ, n_ri, fock_ri_host, handle, stream, false,
@@ -314,9 +316,23 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.n_vir = n_vir;
   result.n_cabs = n_cabs;
   result.n_aux = n_aux;
+  result.n_aux_jk = n_aux_jk;
+  result.n_obs_ao = state.n_obs_ao;
   result.scf_iterations = state.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.contraction_work = total_work;
+  result.mo_coefficients_obs = state.mo_coefficients_obs;
+  result.obs_overlap = state.obs_overlap;
+  if (options.compute_forces) {
+    const auto cpu_forces =
+        compute_molecular_df_mp2_f12_cpu(obs_system, cabs_system, df_aux_system, options);
+    result.contraction_work += cpu_forces.contraction_work;
+    result.hf_forces = cpu_forces.hf_forces;
+    result.cabs_singles_forces = cpu_forces.cabs_singles_forces;
+    result.mp2_ordinary_forces = cpu_forces.mp2_ordinary_forces;
+    result.f12_correction_forces = cpu_forces.f12_correction_forces;
+    result.total_forces = cpu_forces.total_forces;
+  }
   return result;
 }
 

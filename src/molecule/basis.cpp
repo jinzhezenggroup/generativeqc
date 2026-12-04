@@ -11,11 +11,6 @@ namespace {
 
 constexpr unsigned kMaximumPublicAngularMomentum = 5;
 
-double radial_primitive_normalization(double exponent, unsigned angular_momentum) {
-  return std::pow(2.0 * exponent / std::numbers::pi, 0.75) *
-         std::pow(4.0 * exponent, 0.5 * static_cast<double>(angular_momentum));
-}
-
 double normalized_same_center_overlap(double alpha, double beta, unsigned angular_momentum) {
   const double ratio = 2.0 * std::sqrt(alpha * beta) / (alpha + beta);
   return std::pow(ratio, static_cast<double>(angular_momentum) + 1.5);
@@ -30,6 +25,11 @@ double odd_double_factorial(unsigned angular_power) noexcept {
 }
 
 }  // namespace
+
+double radial_primitive_normalization(double exponent, unsigned angular_momentum) noexcept {
+  return std::pow(2.0 * exponent / std::numbers::pi, 0.75) *
+         std::pow(4.0 * exponent, 0.5 * static_cast<double>(angular_momentum));
+}
 
 std::vector<CartesianComponent> cartesian_components(unsigned l) {
   if (l > kMaximumPublicAngularMomentum)

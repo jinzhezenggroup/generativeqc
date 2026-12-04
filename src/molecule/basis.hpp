@@ -73,6 +73,10 @@ inline constexpr std::size_t kMaximumAuxiliaryAoExpansionTerms = 6;
 [[nodiscard]] double cartesian_component_normalization(
     const CartesianComponent& component) noexcept;
 
+/** Radial normalization factor `(2a/pi)^(3/4) (4a)^(l/2)` applied to a primitive shell. */
+[[nodiscard]] double radial_primitive_normalization(double exponent,
+                                                    unsigned angular_momentum) noexcept;
+
 /** Validate and radially normalize shells. Only the scoped SCF auxiliary
  * bridge opts into h metadata; ordinary orbital/correlation owners retain g. */
 generativeqc_status validate_and_normalize(core::System& system, std::string& detail,
