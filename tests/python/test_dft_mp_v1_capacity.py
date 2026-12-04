@@ -2038,10 +2038,7 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
         ),
         (
             "_basis_for_atoms",
-            (
-                "consumer=self._auxiliary_basis_consumer("
-                "selected_operator, derivative_order)"
-            ),
+            "consumer=selected_consumer",
             "consumer=None",
         ),
         (
