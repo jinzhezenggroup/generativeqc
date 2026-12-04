@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def _inputs() -> tuple[dict, dict]:
     return (
         json.loads(DEFAULT_LEDGER.read_text()),
-        load_ledger(ROOT / "docs/cuda_ownership"),
+        load_ledger(ROOT / "manifests/cuda_ownership"),
     )
 
 

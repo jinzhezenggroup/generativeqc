@@ -33,7 +33,7 @@ def test_direct_gradient_types_are_runtime_layout_only() -> None:
     ownership = json.loads(
         (
             ROOT
-            / "docs/cuda_ownership/files/src/scf/cuda/direct_gradient_types.cuh.json"
+            / "manifests/cuda_ownership/files/src/scf/cuda/direct_gradient_types.cuh.json"
         ).read_text(encoding="utf-8")
     )
     assert ownership["role"] == "runtime"
@@ -41,7 +41,7 @@ def test_direct_gradient_types_are_runtime_layout_only() -> None:
 
 def test_shared_native_recurrence_family_is_closed() -> None:
     retirement = json.loads(
-        (ROOT / "docs/cuda_ownership/direct_hf_retirement.json").read_text(
+        (ROOT / "manifests/cuda_ownership/direct_hf_retirement.json").read_text(
             encoding="utf-8"
         )
     )

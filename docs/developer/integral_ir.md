@@ -114,7 +114,8 @@ response has a reason and no data; it cannot masquerade as a successful zero.
 `query_integral_capability()` queries eligibility at the CUDA semantic input
 boundary. Its success does not establish emission for a particular schedule,
 compilation, numerical correctness, endpoint validation, or production
-selection. Use the existing [shell capability report](../codegen_capabilities.json)
+selection. Use the existing shell capability report
+(`manifests/codegen_capabilities.json`)
 and architecture manifest for those later stages. The new operators and
 raw/weighted consumers currently report unavailable CUDA lowering. Explicit
 shell signatures also require a future runtime task adapter before lowering.

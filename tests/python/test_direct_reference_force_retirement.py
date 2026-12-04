@@ -46,7 +46,7 @@ def test_reference_force_file_keeps_only_matrix_direct_fallback() -> None:
 
 def test_reference_force_retirement_ledger_marks_fallback_only() -> None:
     ledger = json.loads(
-        (ROOT / "docs/cuda_ownership/direct_hf_retirement.json").read_text(
+        (ROOT / "manifests/cuda_ownership/direct_hf_retirement.json").read_text(
             encoding="utf-8"
         )
     )
@@ -61,7 +61,7 @@ def test_reference_force_retirement_ledger_marks_fallback_only() -> None:
 
 def test_reference_force_ledger_excludes_export_from_fallback_scope() -> None:
     ledger = json.loads(
-        (ROOT / "docs/cuda_ownership/direct_hf_retirement.json").read_text(
+        (ROOT / "manifests/cuda_ownership/direct_hf_retirement.json").read_text(
             encoding="utf-8"
         )
     )
@@ -83,7 +83,7 @@ def test_reference_force_manifest_excludes_export_from_fallback_scope() -> None:
     manifest = json.loads(
         (
             ROOT
-            / "docs/cuda_ownership/files/src/scf/cuda/direct_reference_force.cu.json"
+            / "manifests/cuda_ownership/files/src/scf/cuda/direct_reference_force.cu.json"
         ).read_text(encoding="utf-8")
     )
     assert manifest["role"] == "scientific"

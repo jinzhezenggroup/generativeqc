@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.report_cuda_ownership import load_ledger
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LEDGER = ROOT / "docs/cuda_ownership/direct_hf_retirement.json"
-OWNERSHIP = ROOT / "docs/cuda_ownership"
+DEFAULT_LEDGER = ROOT / "manifests/cuda_ownership/direct_hf_retirement.json"
+OWNERSHIP = ROOT / "manifests/cuda_ownership"
 ALLOWED_STATUS = {
     "generated-default",
     "oracle",
@@ -137,7 +137,7 @@ def validate_retirement_ledger(
 
 def check(root: Path = ROOT, ledger_path: Path = DEFAULT_LEDGER) -> dict[str, Any]:
     retirement = json.loads(ledger_path.read_text())
-    ownership = load_ledger(root / "docs/cuda_ownership")
+    ownership = load_ledger(root / "manifests/cuda_ownership")
     return validate_retirement_ledger(root, retirement, ownership)
 
 

@@ -522,7 +522,7 @@ python -m generativeqc_compiler.integral.batch_benchmark \
 
 Discovery only chooses synthetic candidates. A real molecular endpoint remains
 required before adding a capability or promoting a class in the manifest.
-The checked-in `docs/codegen_capabilities.json` is regenerated with the same
+The checked-in `manifests/codegen_capabilities.json` is regenerated with the same
 command for the current `sm_120` manifest.
 
 Candidate batch screening is intentionally bounded: pass an explicit

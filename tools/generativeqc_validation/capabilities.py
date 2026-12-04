@@ -9,7 +9,9 @@ from generativeqc_compiler.common.evidence import file_hash, outcome
 from .fixtures import ROOT
 
 
-def capability_table(catalog: Path = ROOT / "docs/codegen_capabilities.json") -> dict:
+def capability_table(
+    catalog: Path = ROOT / "manifests/codegen_capabilities.json",
+) -> dict:
     """Reuse all 55 classes, including #135's 34 f-containing classes.
 
     A committed emitter catalog records structural support, not a new compile

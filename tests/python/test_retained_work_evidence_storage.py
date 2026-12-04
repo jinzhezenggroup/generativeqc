@@ -46,7 +46,9 @@ def test_one_electron_records_retain_source_and_all_samples() -> None:
 
 
 def test_one_electron_ownership_evidence_resolves_through_shared_reader() -> None:
-    owner = load_json(ROOT / "docs/cuda_ownership/subsystems/one_electron_values.json")
+    owner = load_json(
+        ROOT / "manifests/cuda_ownership/subsystems/one_electron_values.json"
+    )
     paths = [path for path in owner["evidence"] if path.endswith(".json.gz")]
     assert paths
     for path in paths:

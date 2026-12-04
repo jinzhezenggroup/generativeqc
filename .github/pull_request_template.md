@@ -2,7 +2,7 @@
 
 <!-- For substantive scientific CUDA/codegen changes, complete this block using
 tools/report_cuda_ownership.py and update only the relevant shard(s) under
-docs/cuda_ownership/ when semantic ownership changes. Do not commit a generated current report.
+manifests/cuda_ownership/ when semantic ownership changes. Do not commit a generated current report.
 Explain positive handwritten-scientific growth and identify evidence/retirement
 conditions for retained duplicates. Remove the block for unrelated changes. -->
 

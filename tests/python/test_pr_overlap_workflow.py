@@ -23,8 +23,8 @@ case "$*" in
   *"pulls?state=open"*)
     if [ "$TEST_MODE" = fail ]; then echo 'API unavailable' >&2; exit 42; fi
     if [ "$TEST_MODE" = empty ]; then echo 632; else printf '632\\n633\\n'; fi;;
-  *"pulls/632/files"*) printf 'docs/cuda_ownership.json\\npython/example.py\\n';;
-  *"pulls/633/files"*) printf 'docs/cuda_ownership.json\\n';;
+  *"pulls/632/files"*) printf 'manifests/cuda_ownership/meta.json\\npython/example.py\\n';;
+  *"pulls/633/files"*) printf 'manifests/cuda_ownership/meta.json\\n';;
   *) exit 99;;
 esac
 """)
