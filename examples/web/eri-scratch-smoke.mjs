@@ -38,10 +38,20 @@ assert.equal(scratch.transfer(false, bytes, 2), 1);
 assert.equal(scratch.transfer(true, received, 2), 1);
 assert.deepEqual(received, bytes);
 assert.deepEqual(scratch.stats, {writtenBytes: 3, readBytes: 3, failures: 0});
+if (typeof SharedArrayBuffer === "function") {
+  const sharedWrite = new Uint8Array(new SharedArrayBuffer(3));
+  sharedWrite.set([7, 8, 9]);
+  const sharedRead = new Uint8Array(new SharedArrayBuffer(3));
+  assert.equal(scratch.transfer(false, sharedWrite, 5), 1);
+  assert.equal(scratch.transfer(true, sharedRead, 5), 1);
+  assert.deepEqual(Array.from(sharedRead), [7, 8, 9]);
+  assert.deepEqual(scratch.stats, {writtenBytes: 6, readBytes: 6, failures: 0});
+}
 shortRead = quotaExceeded = true;
 assert.equal(scratch.transfer(true, received, 2), 0);
 assert.equal(scratch.transfer(false, bytes, 2), 0);
-assert.deepEqual(scratch.stats, {writtenBytes: 3, readBytes: 3, failures: 2});
+const expectedBytes = typeof SharedArrayBuffer === "function" ? 6 : 3;
+assert.deepEqual(scratch.stats, {writtenBytes: expectedBytes, readBytes: expectedBytes, failures: 2});
 scratch.close();
 scratch.close();
 assert.equal(scratch.lease(true), 0);

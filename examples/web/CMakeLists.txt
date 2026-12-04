@@ -40,24 +40,48 @@ target_link_libraries(generativeqc_web PRIVATE generativeqc)
 target_link_options(generativeqc_web PRIVATE
   --no-entry -O2 -fwasm-exceptions -msimd128
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
-  -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=536870912
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital']"
+  -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF64']")
+if(GENERATIVEQC_WEB_THREADS)
+  # Multithreaded builds use mimalloc (lock-free per-thread heaps) so concurrent
+  # integral/gradient AD allocations do not contend on dlmalloc's global lock.
+  # Reserve a 1 GiB linear-memory ceiling so per-thread mimalloc segments and
+  # worker stacks have headroom alongside packed/direct ERI caches.
+  target_link_options(generativeqc_web PRIVATE
+    -pthread
+    -sMALLOC=mimalloc
+    -sINITIAL_MEMORY=33554432
+    -sMAXIMUM_MEMORY=1073741824
+    "-sPTHREAD_POOL_SIZE=Math.min(Math.max((typeof navigator!=='undefined'?navigator.hardwareConcurrency:4)||4,2),6)"
+    -sDEFAULT_PTHREAD_STACK_SIZE=2097152
+    -Wno-pthreads-mem-growth)
+  set(_web_output_name "generativeqc_web_mt")
+  set(_web_size_name "wasm-size-mt.json")
+else()
+  target_link_options(generativeqc_web PRIVATE -sMAXIMUM_MEMORY=536870912)
+  set(_web_output_name "generativeqc_web")
+  set(_web_size_name "wasm-size.json")
+endif()
 set(GENERATIVEQC_WEB_SITE_DIR "${CMAKE_CURRENT_BINARY_DIR}/site" CACHE PATH
   "Output directory for the complete static site")
 set_target_properties(generativeqc_web PROPERTIES
+  OUTPUT_NAME "${_web_output_name}"
   SUFFIX .mjs RUNTIME_OUTPUT_DIRECTORY "${GENERATIVEQC_WEB_SITE_DIR}")
 
 # Static hosts can compress Wasm or omit Content-Length. Publish the decoded
 # size from the linked binary without buffering or re-downloading it at runtime.
 add_custom_command(
-  OUTPUT "${GENERATIVEQC_WEB_SITE_DIR}/wasm-size.json"
-  COMMAND "${CMAKE_COMMAND}" "-DSITE_DIR=${GENERATIVEQC_WEB_SITE_DIR}"
+  OUTPUT "${GENERATIVEQC_WEB_SITE_DIR}/${_web_size_name}"
+  COMMAND "${CMAKE_COMMAND}"
+    "-DSITE_DIR=${GENERATIVEQC_WEB_SITE_DIR}"
+    "-DWASM_NAME=${_web_output_name}.wasm"
+    "-DSIZE_FILE=${_web_size_name}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/write-wasm-size.cmake"
   DEPENDS generativeqc_web "${CMAKE_CURRENT_SOURCE_DIR}/write-wasm-size.cmake"
   VERBATIM)
 add_custom_target(generativeqc_web_size ALL
-  DEPENDS "${GENERATIVEQC_WEB_SITE_DIR}/wasm-size.json")
+  DEPENDS "${GENERATIVEQC_WEB_SITE_DIR}/${_web_size_name}")
 
 set(GENERATIVEQC_WEB_OPEN_CHEMLIB_ARCHIVE
   "https://registry.npmjs.org/openchemlib/-/openchemlib-9.21.0.tgz" CACHE STRING
@@ -74,7 +98,7 @@ endforeach()
 # Node and browser both import the upstream .js as a standard ES module.
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
-foreach(asset index.html style.css app.mjs i18n.mjs molecule.mjs cube.mjs engine.mjs worker.mjs
+foreach(asset index.html style.css app.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
     smiles.mjs smiles-worker.mjs methods.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs)
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)
 endforeach()

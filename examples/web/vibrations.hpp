@@ -5,6 +5,7 @@
 #include <Eigen/SVD>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <generativeqc/geometry_optimizer.hpp>
 #include <numbers>
@@ -12,6 +13,8 @@
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+#include "runtime/web_threads.hpp"
 
 namespace web_vibrations {
 
@@ -242,20 +245,54 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
       Eigen::HouseholderQR<MatrixXd>(rigid).householderQ() *
       MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
   MatrixXd hessian(dimension, dimension);
-  std::vector<double> displaced(xyz.begin(), xyz.end());
-  for (Index column = 0; column < dimension; ++column) {
-    displaced[column] = xyz[column] + step_bohr;
-    const auto plus = force(displaced);
-    progress(2 * column + 1);
-    displaced[column] = xyz[column] - step_bohr;
-    const auto minus = force(displaced);
-    progress(2 * column + 2);
-    displaced[column] = xyz[column];
-    if (plus.size() != size || minus.size() != size)
-      throw std::runtime_error("Incomplete force vector for a displaced geometry.");
-    hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
-                           Eigen::Map<const VectorXd>(plus.data(), dimension)) /
-                          (2 * step_bohr);
+  const std::size_t total_displacements = static_cast<std::size_t>(2 * dimension);
+  const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(total_displacements);
+  if (nthreads <= 1U) {
+    std::vector<double> displaced(xyz.begin(), xyz.end());
+    for (Index column = 0; column < dimension; ++column) {
+      displaced[column] = xyz[column] + step_bohr;
+      const auto plus = force(displaced);
+      progress(2 * column + 1);
+      displaced[column] = xyz[column] - step_bohr;
+      const auto minus = force(displaced);
+      progress(2 * column + 2);
+      displaced[column] = xyz[column];
+      if (plus.size() != size || minus.size() != size)
+        throw std::runtime_error("Incomplete force vector for a displaced geometry.");
+      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
+                             Eigen::Map<const VectorXd>(plus.data(), dimension)) /
+                            (2 * step_bohr);
+    }
+  } else {
+    // Evaluate independent +/-step_bohr displaced force vectors in parallel,
+    // then assemble the Hessian deterministically in canonical column order.
+    std::vector<std::vector<double>> displaced_forces(total_displacements);
+    std::atomic<std::size_t> completed{0};
+    generativeqc::runtime::web_threads::run_parallel(
+        nthreads, [&](unsigned tid, unsigned total_workers) {
+          std::vector<double> displaced(xyz.begin(), xyz.end());
+          for (std::size_t task = tid; task < total_displacements; task += total_workers) {
+            const Index column = static_cast<Index>(task / 2);
+            const double delta = (task % 2 == 0) ? step_bohr : -step_bohr;
+            displaced[column] = xyz[column] + delta;
+            auto result = force(displaced);
+            displaced[column] = xyz[column];
+            if (result.size() != size)
+              throw std::runtime_error("Incomplete force vector for a displaced geometry.");
+            displaced_forces[task] = std::move(result);
+            const auto done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+            // Only tid == 0 touches Emscripten's main-worker JS progress hook.
+            if (tid == 0U) progress(done);
+          }
+        });
+    progress(total_displacements);
+    for (Index column = 0; column < dimension; ++column) {
+      const auto& plus = displaced_forces[2 * column];
+      const auto& minus = displaced_forces[2 * column + 1];
+      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
+                             Eigen::Map<const VectorXd>(plus.data(), dimension)) /
+                            (2 * step_bohr);
+    }
   }
   if (!hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference Hessian.");
   const double asymmetry = (hessian - hessian.transpose()).cwiseAbs().maxCoeff();

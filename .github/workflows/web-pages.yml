@@ -11,7 +11,11 @@ on:
       - '.github/workflows/web-pages.yml'
       - 'CMakeLists.txt'
       - 'src/integrals/web_eri_scratch.hpp'
+      - 'src/integrals/ecp_workers.hpp'
+      - 'src/integrals/s_integrals.cpp'
+      - 'src/dft/xc.cpp'
       - 'src/runtime/web_job_progress.hpp'
+      - 'src/runtime/web_threads.hpp'
       - 'src/scf/solver/orbital_preview.hpp'
       - 'src/tensor/cpu/lp64_provider.*'
   pull_request:
@@ -20,7 +24,11 @@ on:
       - '.github/workflows/web-pages.yml'
       - 'CMakeLists.txt'
       - 'src/integrals/web_eri_scratch.hpp'
+      - 'src/integrals/ecp_workers.hpp'
+      - 'src/integrals/s_integrals.cpp'
+      - 'src/dft/xc.cpp'
       - 'src/runtime/web_job_progress.hpp'
+      - 'src/runtime/web_threads.hpp'
       - 'src/scf/solver/orbital_preview.hpp'
       - 'src/tensor/cpu/lp64_provider.*'
 
@@ -88,11 +96,22 @@ jobs:
             -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
             -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
           cmake --build build-web --target generativeqc_web generativeqc_web_size
+          emcmake cmake -S . -B build-web-mt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DPython3_EXECUTABLE="$PWD/.venv/bin/python" \
+            -DGENERATIVEQC_BUILD_WEB=ON -DGENERATIVEQC_WEB_THREADS=ON -DGENERATIVEQC_BUILD_CLI=OFF \
+            -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_ENABLE_CUDA=OFF \
+            -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
+            -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
+          cmake --build build-web-mt --target generativeqc_web generativeqc_web_size
           ccache --show-stats || true
           node examples/web/eri-scratch-smoke.mjs
           node examples/web/wasm-smoke.mjs
+          node examples/web/wasm-smoke.mjs build-web-mt/examples/web/site
           node examples/web/vibration-smoke.mjs
-          .venv/bin/python examples/web/package-pages.py build-web/examples/web/site dist
+          node examples/web/vibration-smoke.mjs build-web-mt/examples/web/site
+          .venv/bin/python examples/web/package-pages.py build-web/examples/web/site dist \
+            --threaded-site build-web-mt/examples/web/site
       - name: Save ccache
         if: github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -105,7 +124,7 @@ jobs:
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save playwright@1.52.0
           "$PW_DIR/node_modules/.bin/playwright" install --with-deps chromium
-          .venv/bin/python -m http.server 8765 --bind 127.0.0.1 --directory dist > "$RUNNER_TEMP/pages-server.log" 2>&1 &
+          .venv/bin/python examples/web/dev-server.py dist --bind 127.0.0.1 --port 8765 > "$RUNNER_TEMP/pages-server.log" 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           for _ in $(seq 1 30); do

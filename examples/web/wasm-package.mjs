@@ -4,7 +4,7 @@ const prefetchConcurrency = 3;
 /** Validate a version-locked manifest and return its paired glue URL when present. */
 export function resolveManifestGlue(manifest) {
   if (manifest?.glue === undefined) return new URL("./generativeqc_web.mjs", import.meta.url).href;
-  const pattern = new RegExp(`^engine/${manifest.version}/generativeqc_web\\.mjs$`);
+  const pattern = new RegExp(`^engine/${manifest.version}/generativeqc_web(?:_mt)?\\.mjs$`);
   if (typeof manifest.glue !== "string" || !pattern.test(manifest.glue)) {
     throw new Error("WASM 版本清单中的胶水脚本路径无效。");
   }

@@ -56,16 +56,35 @@ async function compilePackage(manifest) {
   }
 }
 
+const canUseThreads = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer === "function");
+
 /** Stream the binary once and count the decoded bytes passed to the compiler. */
 async function compile() {
   if (typeof WebAssembly === "undefined") throw new Error("此浏览器未启用 WebAssembly。");
   progress("download");
-  const manifest = await fetch(new URL("./engine-manifest.json", import.meta.url), {cache: "no-cache"});
-  if (manifest.ok) return compilePackage(await manifest.json());
+  const manifestResponse = await fetch(new URL("./engine-manifest.json", import.meta.url), {cache: "no-cache"});
+  if (manifestResponse.ok) {
+    const manifest = await manifestResponse.json();
+    const chosen = canUseThreads && manifest?.threaded ? manifest.threaded : manifest;
+    return compilePackage(chosen);
+  }
   // The unbundled CMake output intentionally has no manifest.
-  if (manifest.status !== 404) throw new Error(`WASM 清单 HTTP ${manifest.status}`);
-  const glueUrl = new URL("./generativeqc_web.mjs", import.meta.url).href;
-  const response = await fetch(new URL("./generativeqc_web.wasm", import.meta.url), {cache: "no-cache"});
+  if (manifestResponse.status !== 404) throw new Error(`WASM 清单 HTTP ${manifestResponse.status}`);
+  let wasmFile = "./generativeqc_web.wasm";
+  let glueFile = "./generativeqc_web.mjs";
+  let sizeFile = "./wasm-size.json";
+  let response;
+  if (canUseThreads) {
+    const mtResponse = await fetch(new URL("./generativeqc_web_mt.wasm", import.meta.url), {cache: "no-cache"});
+    if (mtResponse.ok) {
+      response = mtResponse;
+      wasmFile = "./generativeqc_web_mt.wasm";
+      glueFile = "./generativeqc_web_mt.mjs";
+      sizeFile = "./wasm-size-mt.json";
+    }
+  }
+  const glueUrl = new URL(glueFile, import.meta.url).href;
+  response ??= await fetch(new URL(wasmFile, import.meta.url), {cache: "no-cache"});
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (response.body && typeof TransformStream === "function" && typeof WebAssembly.compileStreaming === "function") {
     const encoding = response.headers.get("Content-Encoding")?.toLowerCase();
@@ -82,7 +101,7 @@ async function compile() {
     else {
       // A compressed Content-Length is not comparable to browser-decoded chunks.
       // The size file is optional and must never block the download or compiler.
-      fetch(new URL("./wasm-size.json", import.meta.url), {cache: "no-cache"})
+      fetch(new URL(sizeFile, import.meta.url), {cache: "no-cache"})
         .then(metadata => metadata.ok ? metadata.json() : null)
         .then(metadata => {
           const decodedSize = validSize(metadata?.bytes);
@@ -136,11 +155,12 @@ async function instantiate(compiled, glueUrl) {
 
 function publishReady(instance, compiled, glueUrl) {
   const catalog = readCatalog(instance);
+  const threads = typeof instance._gqc_web_thread_count === "function" ? instance._gqc_web_thread_count() : 1;
   try {
-    self.postMessage({type: "ready", catalog, compiledModule: compiled, glueUrl});
+    self.postMessage({type: "ready", catalog, compiledModule: compiled, glueUrl, threads});
   } catch {
     // Some environments disallow structured cloning of WebAssembly.Module.
-    self.postMessage({type: "ready", catalog});
+    self.postMessage({type: "ready", catalog, threads});
   }
 }
 

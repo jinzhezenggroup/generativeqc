@@ -17,7 +17,13 @@ export async function openEriScratch(storage = globalThis.navigator?.storage) {
   }
 
   let held = false, closed = false;
+  let staging = new Uint8Array(0);
   const stats = {writtenBytes: 0, readBytes: 0, failures: 0};
+  const isSharedView = view => typeof SharedArrayBuffer === "function" && view.buffer instanceof SharedArrayBuffer;
+  const ensureStaging = size => {
+    if (staging.byteLength < size) staging = new Uint8Array(size);
+    return staging.subarray(0, size);
+  };
   return {
     stats,
     lease(acquire) {
@@ -29,10 +35,23 @@ export async function openEriScratch(storage = globalThis.navigator?.storage) {
     transfer(read, bytes, offset) {
       if (!held || closed) return 0;
       try {
-        const size = read ? handle.read(bytes, {at: offset}) : handle.write(bytes, {at: offset});
-        if (size === bytes.byteLength) {
-          stats[read ? "readBytes" : "writtenBytes"] += size;
-          return 1;
+        // FileSystemSyncAccessHandle rejects SharedArrayBuffer-backed views
+        // (used by WASM pthreads); bounce through a reusable local staging view.
+        if (isSharedView(bytes)) {
+          const local = ensureStaging(bytes.byteLength);
+          if (!read) local.set(bytes);
+          const size = read ? handle.read(local, {at: offset}) : handle.write(local, {at: offset});
+          if (size === bytes.byteLength) {
+            if (read) bytes.set(local);
+            stats[read ? "readBytes" : "writtenBytes"] += size;
+            return 1;
+          }
+        } else {
+          const size = read ? handle.read(bytes, {at: offset}) : handle.write(bytes, {at: offset});
+          if (size === bytes.byteLength) {
+            stats[read ? "readBytes" : "writtenBytes"] += size;
+            return 1;
+          }
         }
       } catch { /* Quota, permissions, or a disconnected backing store. */ }
       ++stats.failures;

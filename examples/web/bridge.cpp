@@ -20,6 +20,7 @@
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_threads.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "vibrations.hpp"
 
@@ -290,9 +291,7 @@ class Model {
         multiplicity_(multiplicity),
         method_(method),
         basis_(basis),
-        grid_level_(grid_level),
-        context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
-                  GENERATIVEQC_BACKEND_CPU_REFERENCE}) {
+        grid_level_(grid_level) {
     if (!count || !multiplicity || grid_level > 9)
       throw std::invalid_argument(
           "Expected atoms, positive multiplicity and a DFT grid level from 0 to 9.");
@@ -313,22 +312,28 @@ class Model {
     }
   }
 
-  /** Evaluate one geometry using the same native method owners as the desktop CLI. */
+  /** Evaluate one geometry using the same native method owners as the desktop CLI.
+   * Safe to invoke concurrently from multiple threads (each call uses local
+   * atoms and context state when capture_outputs is false). */
   CalculationResult evaluate(std::span<const double> xyz, bool forces,
-                             bool capture_outputs = true) {
-    job_progress::report(job_progress::Phase::Preparation);
-    for (std::size_t atom = 0; atom < atoms_.size(); ++atom) {
-      atoms_[atom].x = xyz[atom * 3];
-      atoms_[atom].y = xyz[atom * 3 + 1];
-      atoms_[atom].z = xyz[atom * 3 + 2];
+                             bool capture_outputs = true) const {
+    if (capture_outputs) job_progress::report(job_progress::Phase::Preparation);
+    std::vector<generativeqc_atom> local_atoms = atoms_;
+    for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
+      local_atoms[atom].x = xyz[atom * 3];
+      local_atoms[atom].y = xyz[atom * 3 + 1];
+      local_atoms[atom].z = xyz[atom * 3 + 2];
     }
     const bool xtb = method_ == "gfn2-xtb";
     const auto* named = web_ks_method(method_);
+    generativeqc::Context local_context({sizeof(generativeqc_context_descriptor),
+                                         GENERATIVEQC_ABI_VERSION, 0,
+                                         GENERATIVEQC_BACKEND_CPU_REFERENCE});
     generativeqc_system_descriptor descriptor{};
     descriptor.struct_size = sizeof(descriptor);
     descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
-    descriptor.atoms = atoms_.data();
-    descriptor.atom_count = static_cast<unsigned>(atoms_.size());
+    descriptor.atoms = local_atoms.data();
+    descriptor.atom_count = static_cast<unsigned>(local_atoms.size());
     descriptor.charge = charge_;
     descriptor.multiplicity = multiplicity_;
     auto system = [&] {
@@ -336,16 +341,16 @@ class Model {
         if (xtb || (named && named->bound_basis))
           throw std::invalid_argument(
               "This method requires its own basis; external basis data is not used.");
-        return generativeqc::System(context_, atoms_, external_->descriptor(), charge_,
+        return generativeqc::System(local_context, local_atoms, external_->descriptor(), charge_,
                                     multiplicity_, external_->representation);
       }
-      if (xtb) return generativeqc::System(context_, descriptor);
+      if (xtb) return generativeqc::System(local_context, descriptor);
       if (named && named->bound_basis && (basis_.empty() || basis_ == named->basis_name)) {
         const generativeqc_named_ks_descriptor selection{
             sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr, 256ull << 20};
-        return generativeqc::System(context_, atoms_, selection, charge_, multiplicity_);
+        return generativeqc::System(local_context, local_atoms, selection, charge_, multiplicity_);
       }
-      return generativeqc::System(context_, atoms_, basis_, charge_, multiplicity_);
+      return generativeqc::System(local_context, local_atoms, basis_, charge_, multiplicity_);
     }();
     auto options = generativeqc::default_method_descriptor(
         named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : method_);
@@ -373,24 +378,24 @@ class Model {
       if (!auxiliary_)
         throw std::invalid_argument("DF-CCSD(T) requires an explicit auxiliary fitting basis.");
       // Rebuild on the current geometry for every optimization trial.
-      auxiliary_system.emplace(context_, atoms_, auxiliary_->descriptor(), charge_, multiplicity_,
-                               auxiliary_->representation);
+      auxiliary_system.emplace(local_context, local_atoms, auxiliary_->descriptor(), charge_,
+                               multiplicity_, auxiliary_->representation);
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
     } else if (auxiliary_) {
       if (!mean_field || xtb)
         throw std::invalid_argument(
             "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
-      auxiliary_system.emplace(context_, atoms_, auxiliary_->descriptor(), charge_, multiplicity_,
-                               auxiliary_->representation);
+      auxiliary_system.emplace(local_context, local_atoms, auxiliary_->descriptor(), charge_,
+                               multiplicity_, auxiliary_->representation);
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
     }
     generativeqc::KsGrid grid;
     grid.radial_points = grid_level_;
-    auto calculation = named ? generativeqc::prepare_named_ks(context_, system, options,
+    auto calculation = named ? generativeqc::prepare_named_ks(local_context, system, options,
                                                               std::string(named->name), grid)
-                             : generativeqc::Calculation(context_, system, options);
+                             : generativeqc::Calculation(local_context, system, options);
     const auto properties =
         GENERATIVEQC_PROPERTY_ENERGY | (forces ? GENERATIVEQC_PROPERTY_FORCES : 0);
     if (forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
@@ -424,7 +429,6 @@ class Model {
   unsigned multiplicity_;
   std::string method_, basis_;
   unsigned grid_level_;
-  generativeqc::Context context_;
   std::vector<generativeqc_atom> atoms_;
   std::optional<ExternalBasis> external_;
   std::optional<ExternalBasis> auxiliary_;
@@ -528,6 +532,11 @@ extern "C" const char* gqc_web_catalog() {
     return json + "]}";
   }();
   return catalog.c_str();
+}
+
+/** Return the active WebAssembly thread capacity (1 for single-threaded builds). */
+extern "C" unsigned gqc_web_thread_count() {
+  return generativeqc::runtime::web_threads::max_web_threads();
 }
 
 /** Configure optional per-job solver and optimizer overrides (0 restores defaults). */
@@ -695,21 +704,27 @@ extern "C" int gqc_web_sample_orbital(unsigned spin, unsigned orbital, unsigned 
         for (std::size_t ao = 0; ao < basis.nao; ++ao)
           coefficients[ao] = channel.vectors[ao * basis.nao + orbital];
         constexpr std::size_t tile = 64;
-        std::array<double, 3 * tile> points;
-        std::vector<double> aos(tile * basis.nao);
-        for (std::size_t begin = 0; begin < capacity; begin += tile) {
-          const auto count = std::min<std::size_t>(tile, capacity - begin);
-          for (std::size_t point = 0; point < count; ++point) {
-            const auto index = begin + point;
-            points[point * 3] = grid[0] + (index / (ny * nz)) * grid[3];
-            points[point * 3 + 1] = grid[1] + ((index / nz) % ny) * grid[3];
-            points[point * 3 + 2] = grid[2] + (index % nz) * grid[3];
+        const std::size_t tile_count = (capacity + tile - 1) / tile;
+        const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(tile_count);
+        generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
+                                                                       unsigned total_workers) {
+          std::array<double, 3 * tile> points;
+          std::vector<double> aos(tile * basis.nao);
+          for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+            const std::size_t begin = tile_idx * tile;
+            const auto count = std::min<std::size_t>(tile, capacity - begin);
+            for (std::size_t point = 0; point < count; ++point) {
+              const auto index = begin + point;
+              points[point * 3] = grid[0] + (index / (ny * nz)) * grid[3];
+              points[point * 3 + 1] = grid[1] + ((index / nz) % ny) * grid[3];
+              points[point * 3 + 2] = grid[2] + (index % nz) * grid[3];
+            }
+            basis.evaluate(points.data(), count, 0, 0, basis.nao, aos.data(), count * basis.nao);
+            for (std::size_t point = 0; point < count; ++point)
+              output[begin + point] = std::inner_product(coefficients.begin(), coefficients.end(),
+                                                         aos.data() + point * basis.nao, 0.0);
           }
-          basis.evaluate(points.data(), count, 0, 0, basis.nao, aos.data(), count * basis.nao);
-          for (std::size_t point = 0; point < count; ++point)
-            output[begin + point] = std::inner_product(coefficients.begin(), coefficients.end(),
-                                                       aos.data() + point * basis.nao, 0.0);
-        }
+        });
       },
       false);
 }

@@ -1,5 +1,6 @@
 import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molecule.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
+import {extractIsosurface} from "./marching-cubes.mjs";
 import {groupMethods, chooseMethod, unavailableReason, methodCategory, matchesMethodFilter, supportsScfDf} from "./methods.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {extraBases, packBasis, parseBasis} from "./basis.mjs";
@@ -22,6 +23,8 @@ const methodFilter = byId("method-filter"), retryBasis = byId("retry-basis");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
 const langToggle = byId("lang-toggle");
+const renderModeButton = byId("render-mode");
+const engineTag = byId("engine-tag");
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
   water: "3\nWater · Å\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n",
@@ -37,8 +40,8 @@ const presets = {
 };
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
-let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface;
-let resultJobId, pendingOrbital, cachedWasm;
+let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface, surfaceMesh;
+let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
 let preferredMethod = "pbe", lastMenuKey, logText;
 let customBasis, basisError;
@@ -276,16 +279,24 @@ function loadCatalog(data) {
   syncMethod();
 }
 
+function syncRenderModeButton() {
+  const activeMode = view.renderer();
+  renderModeButton.textContent = activeMode === "webgl2" ? "WebGL2" : "2D";
+  renderModeButton.disabled = !view.hasWebGL();
+  renderModeButton.setAttribute("aria-pressed", String(activeMode === "webgl2"));
+}
+
 function draw() {
   // Keep the final forces in the report, but leave the optimized geometry uncluttered.
   const forceVectors = result?.optimized ? undefined : result?.forces;
   if (vibrationFrame) {
-    view.set(vibrationFrame, undefined, undefined);
+    view.set(vibrationFrame, undefined, undefined, [], null);
     byId("view-tag").textContent = `振动模式 · ${modePicker.selectedOptions[0].textContent}`;
     return;
   }
-  view.set(model, forceVectors, surface, selection);
-  byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? "H 2p_z · 解析示例" : "CUBE · 等值点预览"))
+  view.set(model, forceVectors, surface, selection, surfaceMesh);
+  byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? "H 2p_z · 解析示例"
+    : view.renderer() === "webgl2" ? "CUBE · 3D 等值面网格" : "CUBE · 等值点预览"))
     : forceVectors ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
 }
 
@@ -459,7 +470,7 @@ function recordLog(job, started, state, result, error) {
 function selectCube(input) {
   if (input) stopVibration();
   clearTimeout(surfaceTimer);
-  cube = input; surface = undefined;
+  cube = input; surface = undefined; surfaceMesh = null;
   byId("surface-controls").hidden = !cube;
   byId("orbital-phase").hidden = byId("download-cube").hidden = !cube?.orbital;
   if (!cube?.orbital) byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
@@ -471,7 +482,13 @@ function refreshSurface() {
   if (!cube) return;
   const value = Math.max(cube.maximum, -cube.minimum) * (Number(slider.value) / 100) ** 2;
   byId("iso-label").textContent = `${cube.minimum < 0 ? "±" : ""}${value.toPrecision(3)}`;
-  surface = surfacePoints(cube, value);
+  if (view.renderer() === "webgl2") {
+    surfaceMesh = extractIsosurface(cube, value);
+    surface = undefined;
+  } else {
+    surfaceMesh = null;
+    surface = surfacePoints(cube, value);
+  }
   draw();
 }
 
@@ -677,12 +694,17 @@ function initialize(reuseCompiled = false) {
     if (!ready && data.type === "startup-error") { failed(`${stage}失败：${data.message}`); return; }
     if (data.type === "ready") {
       clearTimeout(timer);
+      wasmThreads = Number.isInteger(data.threads) && data.threads > 0 ? data.threads : 1;
+      engineTag.textContent = wasmThreads > 1
+        ? `CPU / WASM32 SIMD · ${wasmThreads} 线程 / FP64`
+        : "CPU / WASM32 SIMD / FP64";
       if (data.compiledModule && data.glueUrl) {
         cachedWasm = {compiledModule: data.compiledModule, glueUrl: data.glueUrl};
       }
       try { loadCatalog(data.catalog); }
       catch (error) { failed(`计算方法列表加载失败：${error.message}`); return; }
-      ready = true; engine.textContent = "WASM 已就绪"; engine.dataset.state = "ready";
+      ready = true; engine.textContent = wasmThreads > 1 ? `WASM 已就绪 (${wasmThreads}T)` : "WASM 已就绪";
+      engine.dataset.state = "ready";
       message(canReuse ? "已取消，计算引擎已就绪" : "可计算 · 不发送分子数据");
       buttons(); return;
     }
@@ -752,6 +774,7 @@ function submit(geometry) {
   if (group.dft && !grid.checkValidity()) { message("DFT 网格级别必须是 0–9 的整数。", true); return; }
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
+    wasmThreads,
     ...(group.dft ? {grid: Number(grid.value)} : {})};
   if (vibrationToggle.checked && !vibrationToggle.disabled) {
     const kelvin = temperature.valueAsNumber;
@@ -943,6 +966,12 @@ cancel.addEventListener("click", () => {
   initialize(true);
 });
 byId("reset-view").addEventListener("click", view.reset);
+renderModeButton.addEventListener("click", () => {
+  view.setRenderer(view.renderer() === "webgl2" ? "2d" : "webgl2");
+  syncRenderModeButton();
+  if (cube) refreshSurface();
+  else draw();
+});
 byId("sample-cube").addEventListener("click", () => {
   rememberGeometry();
   const volume = {...exampleOrbital(), example: true};
@@ -1008,4 +1037,5 @@ if (savedSession) {
 }
 if (!restored) xyz.value = presets.water;
 commitGeometrySnapshot();
+syncRenderModeButton();
 updateGeometry(); editorMode(); initialize();
