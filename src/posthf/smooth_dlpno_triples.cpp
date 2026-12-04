@@ -270,14 +270,14 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   std::vector<double> w_bar(ooo * vvv, 0.0), v_bar(ooo * vvv, 0.0);
   for (std::size_t ijk = 0; ijk < ooo; ++ijk) {
     t_aot::smooth_triples_apply_q_Inputs qin_w{q_trip[ijk].data(), w_full.data() + ijk * vvv};
-    const auto qw = t_aot::run_smooth_triples_apply_q_cpu(
-        n_vir, qin_w, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+    const auto qw = t_aot::run_smooth_triples_apply_q_cpu(n_vir, qin_w, t_arena.data(),
+                                                          t_arena.size(), &dispatch_smooth_gemm);
     work_acc += t_aot::smooth_triples_apply_q_contraction_work(n_vir);
     std::copy_n(qw.y, vvv, w_bar.data() + ijk * vvv);
 
     t_aot::smooth_triples_apply_q_Inputs qin_v{q_trip[ijk].data(), v_full.data() + ijk * vvv};
-    const auto qv = t_aot::run_smooth_triples_apply_q_cpu(
-        n_vir, qin_v, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+    const auto qv = t_aot::run_smooth_triples_apply_q_cpu(n_vir, qin_v, t_arena.data(),
+                                                          t_arena.size(), &dispatch_smooth_gemm);
     work_acc += t_aot::smooth_triples_apply_q_contraction_work(n_vir);
     std::copy_n(qv.y, vvv, v_bar.data() + ijk * vvv);
   }
@@ -305,7 +305,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     }
   }
 
-  // 6. Solve triples amplitudes T_3: closed-form (T0) or iterative (T1) with full off-diagonal f_oo!
+  // 6. Solve triples amplitudes T_3: closed-form (T0) or iterative (T1) with full off-diagonal
+  // f_oo!
   std::vector<double> t3(ooo * vvv, 0.0);
   for (std::size_t k = 0; k < ooo * vvv; ++k) {
     t3[k] = w_bar[k] / denom[k];
@@ -427,8 +428,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   for (std::size_t ijk = 0; ijk < ooo; ++ijk) {
     bar_w_trip[ijk] = e3_per_triple[ijk];
     const double be = w_trip[ijk];
-    t_aot::smooth_triples_spin_energy_vjp_Inputs evin{
-        &be, t3.data() + ijk * vvv, v_bar.data() + ijk * vvv};
+    t_aot::smooth_triples_spin_energy_vjp_Inputs evin{&be, t3.data() + ijk * vvv,
+                                                      v_bar.data() + ijk * vvv};
     const auto evout = t_aot::run_smooth_triples_spin_energy_vjp_cpu(
         n_vir, evin, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
     work_acc += t_aot::smooth_triples_spin_energy_vjp_contraction_work(n_vir);
@@ -486,7 +487,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
         work_acc += t_aot::smooth_triples_apply_q_contraction_work(n_vir);
         std::copy_n(qout.y, vvv, phi3.data() + ijk * vvv);
       }
-      // Since f_loc is symmetric, transpose coupling on Phi is identical to build_offdiag_coupling(Phi)!
+      // Since f_loc is symmetric, transpose coupling on Phi is identical to
+      // build_offdiag_coupling(Phi)!
       const auto coup_t = build_offdiag_coupling(phi3);
       std::vector<double> rlam(ooo * vvv, 0.0);
       double rsq = 0.0;
@@ -542,8 +544,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
               }
             }
           }
-          t_aot::smooth_triples_apply_q_vjp_Inputs qvin{
-              neg_lam.data(), q_trip[ijk].data(), final_t1_coupling.data() + ijk * vvv};
+          t_aot::smooth_triples_apply_q_vjp_Inputs qvin{neg_lam.data(), q_trip[ijk].data(),
+                                                        final_t1_coupling.data() + ijk * vvv};
           const auto qvout = t_aot::run_smooth_triples_apply_q_vjp_cpu(
               n_vir, qvin, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
           work_acc += t_aot::smooth_triples_apply_q_vjp_contraction_work(n_vir);
@@ -577,16 +579,16 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   // Step 5 pullback: AOT smooth_triples_apply_q_vjp for w_bar = Q(w_full) and v_bar = Q(v_full)!
   std::vector<double> bar_w_full(ooo * vvv, 0.0), bar_v_full(ooo * vvv, 0.0);
   for (std::size_t ijk = 0; ijk < ooo; ++ijk) {
-    t_aot::smooth_triples_apply_q_vjp_Inputs qvin_w{
-        bar_w_bar.data() + ijk * vvv, q_trip[ijk].data(), w_full.data() + ijk * vvv};
+    t_aot::smooth_triples_apply_q_vjp_Inputs qvin_w{bar_w_bar.data() + ijk * vvv,
+                                                    q_trip[ijk].data(), w_full.data() + ijk * vvv};
     const auto qvw = t_aot::run_smooth_triples_apply_q_vjp_cpu(
         n_vir, qvin_w, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
     work_acc += t_aot::smooth_triples_apply_q_vjp_contraction_work(n_vir);
     for (std::size_t ab = 0; ab < vv; ++ab) bar_q[ijk][ab] += qvw.bar_q[ab];
     std::copy_n(qvw.bar_x, vvv, bar_w_full.data() + ijk * vvv);
 
-    t_aot::smooth_triples_apply_q_vjp_Inputs qvin_v{
-        bar_v_bar.data() + ijk * vvv, q_trip[ijk].data(), v_full.data() + ijk * vvv};
+    t_aot::smooth_triples_apply_q_vjp_Inputs qvin_v{bar_v_bar.data() + ijk * vvv,
+                                                    q_trip[ijk].data(), v_full.data() + ijk * vvv};
     const auto qvv = t_aot::run_smooth_triples_apply_q_vjp_cpu(
         n_vir, qvin_v, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
     work_acc += t_aot::smooth_triples_apply_q_vjp_contraction_work(n_vir);
@@ -742,8 +744,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
       for (std::size_t j = 0; j < n_occ; ++j) {
         for (std::size_t k = 0; k < n_occ; ++k) {
           const std::size_t ijk = (i * n_occ + j) * n_occ + k;
-          const double bs =
-              bar_w_trip[ijk] * quintic_smoothstep_deriv(s_trip[ijk], opts.triple_lo, opts.triple_hi);
+          const double bs = bar_w_trip[ijk] *
+                            quintic_smoothstep_deriv(s_trip[ijk], opts.triple_lo, opts.triple_hi);
           if (bs == 0.0) continue;
           for (std::size_t mu = 0; mu < nbf; ++mu) {
             const double di = d_ao[i * nbf + mu];
@@ -859,8 +861,7 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
     res.hf_forces = base.hf_forces;
     res.mp2_forces = base.mp2_forces;
     res.cc_increment_forces = base.cc_increment_forces;
-    res.triples_forces =
-        run_triples ? std::move(triples_forces) : std::vector<double>(ncoord, 0.0);
+    res.triples_forces = run_triples ? std::move(triples_forces) : std::vector<double>(ncoord, 0.0);
     res.total_forces.assign(ncoord, 0.0);
     for (std::size_t c = 0; c < ncoord; ++c) {
       res.total_forces[c] = base.total_forces[c] + res.triples_forces[c];

@@ -72,9 +72,9 @@ DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream
 std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
   std::vector<double> host(count, 0.0);
   if (count > 0) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost,
-                               stream),
-               "cudaMemcpyAsync D2H");
+    check_cuda(
+        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync D2H");
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
   }
   return host;
@@ -110,8 +110,8 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
   const std::vector<double> bar_e{1.15};
   for (std::size_t a = 0; a < n_vir; ++a) {
     for (std::size_t b = a; b < n_vir; ++b) {
-      const double val =
-          (a == b) ? (0.55 + 0.3 * std::sin(static_cast<double>(a + 1))) : (0.04 * std::cos(a + 2 * b));
+      const double val = (a == b) ? (0.55 + 0.3 * std::sin(static_cast<double>(a + 1)))
+                                  : (0.04 * std::cos(a + 2 * b));
       q[a * n_vir + b] = q[b * n_vir + a] = val;
     }
   }
