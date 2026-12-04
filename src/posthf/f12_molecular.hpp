@@ -2,9 +2,12 @@
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
 #include <cstddef>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "core/types.hpp"
+#include "scf/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
@@ -34,6 +37,16 @@ struct MolecularDfMp2F12Options {
   /** Optional separate JK density-fitting auxiliary system for DF-RHF and extended DF Fock
    * (#3200). When null, `df_aux_system` is used for both JK and correlation DF fits. */
   const core::System* df_jk_aux_system{nullptr};
+  /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[n_obs_ao, n_obs_ao]`
+   * (trace = `n_occ`) for cross-basis occupied-subspace continuation (#3528). */
+  std::vector<double> initial_density{};
+  /** Enforce Seeger-Pople internal RHF->RHF stability checking with multi-angle downhill
+   * damped-DIIS restarts (#3528). Never switches closed-shell RHF to broken-symmetry UHF. */
+  bool enforce_internal_stability{true};
+  /** Optional read-only Seeger-Pople external RHF->UHF stability diagnostic (#3528). */
+  bool check_external_stability{false};
+  /** Tuning controls for Seeger-Pople internal/external orbital stability checks (#3528). */
+  scf::UhfStabilityOptions stability_options{};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -65,6 +78,14 @@ struct MolecularDfMp2F12Result {
    * overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
+  /** Canonical OBS orbital energies `[n_occ + n_vir]` and zero-iteration frontier energies (#3528).
+   */
+  std::vector<double> orbital_energies_obs;
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::optional<scf::UhfStabilityResult> external_stability;
 };
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
@@ -91,6 +112,12 @@ struct PreparedMolecularF12State {
 
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
+  std::vector<double> orbital_energies_obs;
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::optional<scf::UhfStabilityResult> external_stability;
 
   std::vector<double> hcore_ri;
   std::vector<double> raw_coulomb_all;
@@ -108,6 +135,17 @@ struct PreparedMolecularF12State {
   std::vector<double> metric_f12_over_coulomb;
   std::vector<double> metric_double_commutator;
 };
+
+/** Validate symmetry and canonical OBS reproduction of the extended DF Fock matrix (#3528).
+ *
+ * Uses a scale-aware tolerance `fock_tol = 2e-8 + 2e-10 * max(1, max|eps_obs|)` for overall
+ * symmetry and high-virtual entries while keeping a tight `2e-8` bound on occupied-row
+ * entries (`occ_error <= 2e-8`). Symmetrizes `fock_ri` in place when valid; throws on
+ * non-finite values, asymmetry, or OBS canonical mismatch.
+ */
+void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
+                                                  std::size_t n_occ,
+                                                  std::span<const double> obs_orbital_energies);
 
 /** Prepare the closed-shell DF-RHF reference, CABS+ frame, and MO-transformed F12 DF tensors. */
 [[nodiscard]] PreparedMolecularF12State prepare_molecular_df_mp2_f12(

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -321,6 +322,119 @@ std::vector<double> apply_df_uhf_stability_hessian(
   return out;
 }
 
+namespace {
+
+std::vector<double> make_dense_trial_vector(std::span<const double> diagonal, unsigned seed) {
+  const std::size_t n = diagonal.size();
+  std::vector<double> dense(n, 0.0);
+  std::minstd_rand weights(seed);
+  constexpr double kWeightRange =
+      static_cast<double>(std::minstd_rand::max() - std::minstd_rand::min());
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto raw = weights();
+    const double amplitude =
+        0.5 + static_cast<double>(raw - std::minstd_rand::min()) / kWeightRange;
+    double sign = 1.0;
+    if (seed == 2U) {
+      sign = (i & std::size_t{1}) ? -1.0 : 1.0;
+    } else if (seed == 3U) {
+      sign = ((i >> 1) & std::size_t{1}) ? -1.0 : 1.0;
+    } else if (seed >= 4U) {
+      sign = (raw & 1U) ? -1.0 : 1.0;
+    }
+    dense[i] = sign * amplitude / std::max(diagonal[i], 0.05);
+  }
+  return dense;
+}
+
+bool orthonormalize_excluding(const std::vector<std::vector<double>>& excluded,
+                              const std::vector<std::vector<double>>& basis,
+                              std::vector<double>& v) {
+  const std::size_t n = v.size();
+  const double initial = vec_norm(v);
+  if (!std::isfinite(initial) || initial <= 0.0) {
+    return false;
+  }
+  for (int pass = 0; pass < 2; ++pass) {
+    for (const auto& q : excluded) {
+      const double proj = vec_dot(q, v);
+      for (std::size_t i = 0; i < n; ++i) v[i] -= proj * q[i];
+    }
+    for (const auto& b : basis) {
+      const double proj = vec_dot(b, v);
+      for (std::size_t i = 0; i < n; ++i) v[i] -= proj * b[i];
+    }
+  }
+  const double nrm = vec_norm(v);
+  if (!std::isfinite(nrm) || nrm <= 1.0e-10 * initial || nrm < 1.0e-12) {
+    return false;
+  }
+  for (double& x : v) x /= nrm;
+  return true;
+}
+
+std::vector<double> apply_df_rhf_hessian_impl(std::size_t n_aux, std::size_t n_mo,
+                                              std::size_t n_occ, std::span<const double> eps,
+                                              std::span<const double> b_mo,
+                                              std::span<const double> trial_vec,
+                                              double coulomb_factor,
+                                              const tensor::CpuLinalgPlan& plan) {
+  if (n_occ > n_mo) {
+    throw std::invalid_argument("DF-RHF stability Hessian occupied count exceeds MO count");
+  }
+  const std::size_t n_vir = n_mo - n_occ;
+  const std::size_t dim = n_occ * n_vir;
+  if (eps.size() != n_mo || b_mo.size() != n_aux * n_mo * n_mo || trial_vec.size() != dim) {
+    throw std::invalid_argument("DF-RHF stability Hessian input dimensions mismatch");
+  }
+  std::vector<double> out(dim, 0.0);
+  if (dim == 0) {
+    return out;
+  }
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      out[i * n_vir + a] = (eps[n_occ + a] - eps[i]) * trial_vec[i * n_vir + a];
+    }
+  }
+  std::vector<double> b_ov(n_occ * n_vir, 0.0);
+  std::vector<double> b_oo(n_occ * n_occ, 0.0);
+  std::vector<double> b_vv(n_vir * n_vir, 0.0);
+  std::vector<double> tmp_ov(n_occ * n_vir, 0.0);
+  std::vector<double> v_vv(n_vir * n_vir, 0.0);
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    const double* bp = b_mo.data() + p * n_mo * n_mo;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) b_oo[i * n_occ + j] = bp[i * n_mo + j];
+      for (std::size_t a = 0; a < n_vir; ++a) b_ov[i * n_vir + a] = bp[i * n_mo + (n_occ + a)];
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        b_vv[a * n_vir + b] = bp[(n_occ + a) * n_mo + (n_occ + b)];
+      }
+    }
+    if (coulomb_factor != 0.0) {
+      const double q = vec_dot(b_ov, trial_vec);
+      const double scaled_q = coulomb_factor * q;
+      for (std::size_t idx = 0; idx < dim; ++idx) {
+        out[idx] += scaled_q * b_ov[idx];
+      }
+    }
+    // Exchange term 1: -(ij|ab) x_{jb}
+    tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_occ, b_oo.data(), trial_vec.data(), tmp_ov.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_vir, tmp_ov.data(), b_vv.data(), out.data(), -1.0,
+                     1.0, plan);
+    // Exchange term 2: -(ib|ja) x_{jb}
+    tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_occ, trial_vec.data(), b_ov.data(), v_vv.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_vir, b_ov.data(), v_vv.data(), out.data(), -1.0, 1.0,
+                     plan);
+  }
+  return out;
+}
+
+}  // namespace
+
 UhfStabilityResult check_internal_stability_operator(std::span<const double> diagonal,
                                                      const StabilityMatrixAction& action,
                                                      const UhfStabilityOptions& options) {
@@ -333,16 +447,18 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
     return res;
   }
   const std::size_t max_sub = std::max<std::size_t>(1, options.max_subspace_directions);
+  const std::size_t complete_bound = std::min(options.complete_space_limit, max_sub);
 
-  // Full-space exact diagonalization when n <= max_subspace_directions:
+  // Full-space exact diagonalization when n <= min(complete_space_limit, max_subspace_directions):
   // guarantees certified stability with zero unsampled complement.
-  if (n <= max_sub) {
+  if (n <= complete_bound) {
     std::vector<double> mat(n * n, 0.0);
     std::vector<double> unit(n, 0.0);
     for (std::size_t col = 0; col < n; ++col) {
       std::fill(unit.begin(), unit.end(), 0.0);
       unit[col] = 1.0;
       const auto col_vec = action(unit);
+      ++res.hessian_actions;
       if (col_vec.size() != n) {
         throw std::runtime_error("stability operator returned wrong dimension");
       }
@@ -372,8 +488,20 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
     return res;
   }
 
-  // Subspace-limited preconditioned Davidson search when n > max_subspace_directions.
-  // Seed with the lowest-diagonal basis direction(s) and expand up to max_sub.
+  if (options.max_davidson_iterations == 0) {
+    res.lowest_eigenvalue = 0.0;
+    res.residual_norm = 0.0;
+    res.searched_subspace_dim = 0;
+    res.full_space_certified = false;
+    res.lowest_eigenvector.clear();
+    res.status = OrbitalStabilityStatus::InconclusiveSubspaceLimit;
+    return res;
+  }
+
+  // Subspace-limited preconditioned block Davidson search (#3528):
+  // Seed with lowest-diagonal canonical unit guesses PLUS deterministic inverse-diagonal-weighted
+  // multi-sign dense trial vectors so hidden/rotated negative-curvature blocks in >60D spaces
+  // cannot sit orthogonal to the initial seed.
   std::vector<std::size_t> order(n);
   std::iota(order.begin(), order.end(), 0);
   std::sort(order.begin(), order.end(),
@@ -383,25 +511,13 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
   std::vector<std::vector<double>> sigma;
   basis.reserve(max_sub);
   sigma.reserve(max_sub);
+  static const std::vector<std::vector<double>> kNoExcluded;
 
   auto append_basis = [&](std::vector<double> v) -> bool {
-    // Two-pass Modified Gram-Schmidt orthogonalization.
-    for (int pass = 0; pass < 2; ++pass) {
-      for (const auto& b : basis) {
-        const double proj = vec_dot(b, v);
-        for (std::size_t i = 0; i < n; ++i) {
-          v[i] -= proj * b[i];
-        }
-      }
-    }
-    const double nrm = vec_norm(v);
-    if (!std::isfinite(nrm) || nrm < 1e-12) {
-      return false;
-    }
-    for (double& x : v) {
-      x /= nrm;
-    }
+    if (basis.size() >= max_sub) return false;
+    if (!orthonormalize_excluding(kNoExcluded, basis, v)) return false;
     auto av = action(v);
+    ++res.hessian_actions;
     if (av.size() != n) {
       throw std::runtime_error("stability operator returned wrong dimension");
     }
@@ -410,17 +526,30 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
     return true;
   };
 
-  std::size_t seed_count = std::min<std::size_t>({std::size_t{4}, max_sub, n});
-  for (std::size_t s = 0; s < seed_count; ++s) {
+  const std::size_t tracked = std::max<std::size_t>(1, options.tracked_roots);
+  const std::size_t dense_want = options.dense_seed_count;
+  const std::size_t unit_cap =
+      dense_want > 0
+          ? std::min<std::size_t>({options.unit_seed_count, tracked > 1 ? tracked - 1 : 1,
+                                   max_sub > 1 ? max_sub - 1 : 0, n})
+          : std::min<std::size_t>({options.unit_seed_count, max_sub, n});
+  for (std::size_t s = 0; s < unit_cap; ++s) {
     std::vector<double> e(n, 0.0);
     e[order[s]] = 1.0;
     append_basis(std::move(e));
+  }
+  unsigned dense_seeds_used = 0;
+  for (unsigned seed = 1; seed <= dense_want && basis.size() < max_sub; ++seed) {
+    append_basis(make_dense_trial_vector(diagonal, seed));
+    dense_seeds_used = seed;
   }
 
   double best_eval = std::numeric_limits<double>::infinity();
   double best_res = std::numeric_limits<double>::infinity();
   std::size_t searched_dim = 0;
   std::vector<double> best_vec;
+  std::vector<std::vector<double>> converged_positive_vectors;
+  bool ritz_converged = false;
 
   for (std::size_t iter = 0; iter < options.max_davidson_iterations; ++iter) {
     const std::size_t m = basis.size();
@@ -433,41 +562,63 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
       }
     }
     const auto eig = tensor::cpu_symmetric_eigen(std::move(h_sub), m, options.linalg_plan);
-    const double eval = eig.values[0];
-
-    std::vector<double> ritz(n, 0.0);
-    std::vector<double> a_ritz(n, 0.0);
-    for (std::size_t k = 0; k < m; ++k) {
-      const double ck = eig.vectors[k * m + 0];
-      for (std::size_t i = 0; i < n; ++i) {
-        ritz[i] += ck * basis[k][i];
-        a_ritz[i] += ck * sigma[k][i];
+    const std::size_t n_roots = std::min(tracked, m);
+    std::vector<std::vector<double>> ritz_vecs(n_roots, std::vector<double>(n, 0.0));
+    std::vector<std::vector<double>> residuals(n_roots, std::vector<double>(n, 0.0));
+    std::vector<double> res_norms(n_roots, 0.0);
+    for (std::size_t r = 0; r < n_roots; ++r) {
+      const double ev_r = eig.values[r];
+      for (std::size_t k = 0; k < m; ++k) {
+        const double ck = eig.vectors[k * m + r];
+        for (std::size_t i = 0; i < n; ++i) {
+          ritz_vecs[r][i] += ck * basis[k][i];
+          residuals[r][i] += ck * sigma[k][i];
+        }
       }
+      for (std::size_t i = 0; i < n; ++i) {
+        residuals[r][i] -= ev_r * ritz_vecs[r][i];
+      }
+      res_norms[r] = vec_norm(residuals[r]);
     }
-    std::vector<double> residual(n, 0.0);
-    for (std::size_t i = 0; i < n; ++i) {
-      residual[i] = a_ritz[i] - eval * ritz[i];
-    }
-    const double r_norm = vec_norm(residual);
-    best_eval = eval;
-    best_res = r_norm;
-    searched_dim = m;
-    best_vec = std::move(ritz);
 
-    if (r_norm < options.davidson_residual_tolerance || m >= max_sub) {
+    best_eval = eig.values[0];
+    best_res = res_norms[0];
+    searched_dim = m;
+    best_vec = ritz_vecs[0];
+
+    const double max_tracked_res = *std::max_element(res_norms.begin(), res_norms.end());
+    // When dense probes are enabled, require all tracked roots to converge (unless root 0 is
+    // already a converged negative mode) so converged unit seeds cannot mask a dense probe.
+    const bool done_root0_neg = (best_eval < -options.instability_threshold) &&
+                                (res_norms[0] < options.davidson_residual_tolerance);
+    const bool done_all =
+        (dense_want > 0 ? max_tracked_res : res_norms[0]) < options.davidson_residual_tolerance;
+    if (done_root0_neg || done_all) {
+      ritz_converged = true;
+      converged_positive_vectors = std::move(ritz_vecs);
+      break;
+    }
+    if (m >= max_sub) {
       break;
     }
 
-    // Davidson diagonal preconditioner.
-    std::vector<double> corr(n, 0.0);
-    for (std::size_t i = 0; i < n; ++i) {
-      double denom = diagonal[i] - eval;
-      if (std::abs(denom) < 1e-4) {
-        denom = (denom >= 0.0) ? 1e-4 : -1e-4;
+    bool added_any = false;
+    for (std::size_t r = 0; r < n_roots && basis.size() < max_sub; ++r) {
+      if (res_norms[r] < options.davidson_residual_tolerance) continue;
+      const double ev_r = eig.values[r];
+      std::vector<double> corr(n, 0.0);
+      for (std::size_t i = 0; i < n; ++i) {
+        double denom = diagonal[i] - ev_r;
+        if (std::abs(denom) < 1e-4) {
+          denom = (denom >= 0.0) ? 1e-4 : -1e-4;
+        }
+        corr[i] = -residuals[r][i] / denom;
       }
-      corr[i] = -residual[i] / denom;
+      if (append_basis(std::move(corr))) {
+        added_any = true;
+      }
     }
-    if (!append_basis(std::move(corr))) {
+    if (!added_any) {
       // Fallback: try next lowest unused canonical direction if preconditioner collapsed.
       bool added = false;
       for (std::size_t idx : order) {
@@ -484,6 +635,110 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
     }
   }
 
+  // Orthogonal-complement confirmation probe (#3528):
+  // If an incomplete subspace converged to a non-negative Ritz value, probe the unexplored
+  // orthogonal complement with fresh multi-sign dense directions deflated against the
+  // converged positive Ritz vectors so adversarial/rotated orthogonal negative blocks are caught.
+  std::size_t total_explored_dim = searched_dim;
+  if (ritz_converged && best_eval >= -options.instability_threshold && basis.size() < n &&
+      options.complement_probe_iterations > 0) {
+    std::vector<std::vector<double>> probe_basis;
+    std::vector<std::vector<double>> probe_sigma;
+    for (unsigned offset = 1; offset <= 2U && probe_basis.size() < max_sub; ++offset) {
+      auto v = make_dense_trial_vector(diagonal, dense_seeds_used + offset);
+      if (orthonormalize_excluding(basis, probe_basis, v)) {
+        auto av = action(v);
+        ++res.hessian_actions;
+        if (av.size() != n) {
+          throw std::runtime_error("stability operator returned wrong dimension");
+        }
+        probe_basis.push_back(std::move(v));
+        probe_sigma.push_back(std::move(av));
+      }
+    }
+    if (!probe_basis.empty()) {
+      bool descending = false;
+      bool probe_converged = false;
+      double last_eval = std::numeric_limits<double>::infinity();
+      double last_res = std::numeric_limits<double>::infinity();
+      std::vector<double> last_vec;
+      const std::size_t max_probe_iters =
+          std::max(options.complement_probe_iterations, options.max_davidson_iterations);
+      for (std::size_t pit = 0; pit < max_probe_iters; ++pit) {
+        const std::size_t pk = probe_basis.size();
+        std::vector<double> psub(pk * pk, 0.0);
+        for (std::size_t i = 0; i < pk; ++i) {
+          for (std::size_t j = i; j < pk; ++j) {
+            const double v = 0.5 * (vec_dot(probe_basis[i], probe_sigma[j]) +
+                                    vec_dot(probe_basis[j], probe_sigma[i]));
+            psub[i * pk + j] = v;
+            psub[j * pk + i] = v;
+          }
+        }
+        const auto peig = tensor::cpu_symmetric_eigen(std::move(psub), pk, options.linalg_plan);
+        const double theta = peig.values[0];
+        std::vector<double> pvec(n, 0.0), pres(n, 0.0);
+        for (std::size_t k = 0; k < pk; ++k) {
+          const double ck = peig.vectors[k * pk + 0];
+          for (std::size_t i = 0; i < n; ++i) {
+            pvec[i] += ck * probe_basis[k][i];
+            pres[i] += ck * probe_sigma[k][i];
+          }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+          pres[i] -= theta * pvec[i];
+        }
+        const double pnorm = vec_norm(pres);
+        last_eval = theta;
+        last_res = pnorm;
+        last_vec = pvec;
+        if (theta < -options.instability_threshold ||
+            theta < best_eval - options.davidson_residual_tolerance) {
+          descending = true;
+        }
+        if (pnorm < options.davidson_residual_tolerance) {
+          probe_converged = true;
+          if (theta < best_eval) {
+            best_eval = theta;
+            best_res = pnorm;
+            best_vec = std::move(pvec);
+          }
+          break;
+        }
+        if (!descending && pit + 1 >= options.complement_probe_iterations) {
+          break;
+        }
+        if (pk >= max_sub) {
+          break;
+        }
+        std::vector<double> corr(n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+          double denom = diagonal[i] - theta;
+          if (std::abs(denom) < 1e-4) {
+            denom = (denom >= 0.0) ? 1e-4 : -1e-4;
+          }
+          corr[i] = -pres[i] / denom;
+        }
+        if (!orthonormalize_excluding(converged_positive_vectors, probe_basis, corr)) {
+          break;
+        }
+        auto av = action(corr);
+        ++res.hessian_actions;
+        if (av.size() != n) {
+          throw std::runtime_error("stability operator returned wrong dimension");
+        }
+        probe_basis.push_back(std::move(corr));
+        probe_sigma.push_back(std::move(av));
+      }
+      total_explored_dim = std::min(n, basis.size() + probe_basis.size());
+      if (!probe_converged && last_eval < -options.instability_threshold && last_eval < best_eval) {
+        best_eval = last_eval;
+        best_res = last_res;
+        best_vec = std::move(last_vec);
+      }
+    }
+  }
+
   if (searched_dim == 0) {
     res.lowest_eigenvalue = 0.0;
     res.residual_norm = 0.0;
@@ -496,8 +751,8 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
 
   res.lowest_eigenvalue = best_eval;
   res.residual_norm = best_res;
-  res.searched_subspace_dim = searched_dim;
-  res.full_space_certified = (searched_dim >= n);
+  res.searched_subspace_dim = total_explored_dim;
+  res.full_space_certified = (basis.size() >= n);
   res.lowest_eigenvector = std::move(best_vec);
 
   if (res.lowest_eigenvalue < -options.instability_threshold) {
@@ -505,11 +760,69 @@ UhfStabilityResult check_internal_stability_operator(std::span<const double> dia
   } else if (res.full_space_certified) {
     res.status = OrbitalStabilityStatus::CertifiedStable;
   } else {
-    // Explicit #3203 contract: a positive Ritz value inside a proper subspace
+    // Explicit #3203 / #3528 contract: a positive Ritz value inside a proper subspace
     // does NOT certify global stability of the unsampled complement.
     res.status = OrbitalStabilityStatus::InconclusiveSubspaceLimit;
   }
   return res;
+}
+
+std::vector<double> apply_df_rhf_stability_hessian(std::size_t n_aux, std::size_t n_mo,
+                                                   std::size_t n_occ, std::span<const double> eps,
+                                                   std::span<const double> b_mo,
+                                                   std::span<const double> trial_vec,
+                                                   const tensor::CpuLinalgPlan& plan) {
+  return apply_df_rhf_hessian_impl(n_aux, n_mo, n_occ, eps, b_mo, trial_vec, 4.0, plan);
+}
+
+std::vector<double> apply_df_rhf_external_stability_hessian(std::size_t n_aux, std::size_t n_mo,
+                                                            std::size_t n_occ,
+                                                            std::span<const double> eps,
+                                                            std::span<const double> b_mo,
+                                                            std::span<const double> trial_vec,
+                                                            const tensor::CpuLinalgPlan& plan) {
+  return apply_df_rhf_hessian_impl(n_aux, n_mo, n_occ, eps, b_mo, trial_vec, 0.0, plan);
+}
+
+UhfStabilityResult check_df_rhf_internal_stability(std::size_t n_aux, std::size_t n_mo,
+                                                   std::size_t n_occ, std::span<const double> eps,
+                                                   std::span<const double> b_mo,
+                                                   const UhfStabilityOptions& options) {
+  if (n_occ > n_mo || eps.size() != n_mo || b_mo.size() != n_aux * n_mo * n_mo) {
+    throw std::invalid_argument("DF-RHF internal stability dimensions mismatch");
+  }
+  const std::size_t n_vir = n_mo - n_occ;
+  std::vector<double> diag(n_occ * n_vir, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      diag[i * n_vir + a] = eps[n_occ + a] - eps[i];
+    }
+  }
+  auto action = [&](std::span<const double> x) {
+    return apply_df_rhf_stability_hessian(n_aux, n_mo, n_occ, eps, b_mo, x, options.linalg_plan);
+  };
+  return check_internal_stability_operator(diag, action, options);
+}
+
+UhfStabilityResult check_df_rhf_external_stability(std::size_t n_aux, std::size_t n_mo,
+                                                   std::size_t n_occ, std::span<const double> eps,
+                                                   std::span<const double> b_mo,
+                                                   const UhfStabilityOptions& options) {
+  if (n_occ > n_mo || eps.size() != n_mo || b_mo.size() != n_aux * n_mo * n_mo) {
+    throw std::invalid_argument("DF-RHF external stability dimensions mismatch");
+  }
+  const std::size_t n_vir = n_mo - n_occ;
+  std::vector<double> diag(n_occ * n_vir, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      diag[i * n_vir + a] = eps[n_occ + a] - eps[i];
+    }
+  }
+  auto action = [&](std::span<const double> x) {
+    return apply_df_rhf_external_stability_hessian(n_aux, n_mo, n_occ, eps, b_mo, x,
+                                                   options.linalg_plan);
+  };
+  return check_internal_stability_operator(diag, action, options);
 }
 
 UhfStabilityResult check_df_uhf_internal_stability(
@@ -660,11 +973,46 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
     }
   };
 
-  // Initial core-Hamiltonian guess.
+  // Initial guess: optional warm-start AO spin densities or core Hamiltonian.
   std::vector<double> c_a, c_b, eps_a, eps_b;
-  diagonalize_fock(one_e.hcore, c_a, eps_a);
-  c_b = c_a;
-  eps_b = eps_a;
+  if (options.initial_density_alpha != nullptr && options.initial_density_beta != nullptr) {
+    if (options.initial_density_alpha->size() != nbf_sq ||
+        options.initial_density_beta->size() != nbf_sq) {
+      throw std::invalid_argument("DF-UHF warm-start density size mismatch");
+    }
+    // Build initial Fock matrices from the supplied warm-start AO spin densities.
+    std::vector<double> d_tot(nbf_sq, 0.0), aux_q(naux, 0.0), jmat(nbf_sq, 0.0);
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      d_tot[k] = (*options.initial_density_alpha)[k] + (*options.initial_density_beta)[k];
+    }
+    tensor::cpu_gemv('N', naux, nbf_sq, b_ao.data(), d_tot.data(), aux_q.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, b_ao.data(), aux_q.data(), jmat.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    std::vector<double> ka(nbf_sq, 0.0), kb(nbf_sq, 0.0), tmp(nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density_alpha->data(),
+                       tmp.data(), 1.0, 0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp.data(), bp, ka.data(), 1.0, 1.0,
+                       options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density_beta->data(),
+                       tmp.data(), 1.0, 0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp.data(), bp, kb.data(), 1.0, 1.0,
+                       options.linalg_plan);
+    }
+    std::vector<double> fa0(nbf_sq, 0.0), fb0(nbf_sq, 0.0);
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      fa0[k] = one_e.hcore[k] + jmat[k] - ka[k];
+      fb0[k] = one_e.hcore[k] + jmat[k] - kb[k];
+    }
+    diagonalize_fock(fa0, c_a, eps_a);
+    diagonalize_fock(fb0, c_b, eps_b);
+  } else {
+    diagonalize_fock(one_e.hcore, c_a, eps_a);
+    c_b = c_a;
+    eps_b = eps_a;
+  }
 
   std::size_t total_iters = 0;
   std::size_t restarts = 0;
@@ -935,6 +1283,25 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
     ++restarts;
   }
 
+  // Compute exact UHF <S^2> = S(S+1) + N_beta - ||C_occ_a^T S C_occ_b||_F^2.
+  const double spin_s = 0.5 * static_cast<double>(n_occ_a - n_occ_b);
+  const double exact_s2 = spin_s * (spin_s + 1.0);
+  double overlap_ab_sq = 0.0;
+  if (n_occ_a > 0 && n_occ_b > 0) {
+    std::vector<double> coa(nbf * n_occ_a, 0.0), cob(nbf * n_occ_b, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < n_occ_a; ++i) coa[mu * n_occ_a + i] = best_c_a[mu * n_mo + i];
+      for (std::size_t j = 0; j < n_occ_b; ++j) cob[mu * n_occ_b + j] = best_c_b[mu * n_mo + j];
+    }
+    std::vector<double> scb(nbf * n_occ_b, 0.0), sab(n_occ_a * n_occ_b, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_occ_b, nbf, one_e.overlap.data(), cob.data(), scb.data(), 1.0,
+                     0.0, options.linalg_plan);
+    tensor::cpu_gemm('T', 'N', n_occ_a, n_occ_b, nbf, coa.data(), scb.data(), sab.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    for (double v : sab) overlap_ab_sq += v * v;
+  }
+  const double s_squared = exact_s2 + static_cast<double>(n_occ_b) - overlap_ab_sq;
+
   DfUhfStabilitySolveResult res;
   res.total_energy = best_energy;
   res.nbf = nbf;
@@ -944,11 +1311,368 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
   res.scf_iterations = total_iters;
   res.stability_restarts = restarts;
   res.max_orthonormal_commutator = best_comm;
+  res.s_squared = s_squared;
+  res.delta_s_squared = s_squared - exact_s2;
   res.stability = std::move(best_stability);
   res.c_alpha = std::move(best_c_a);
   res.c_beta = std::move(best_c_b);
   res.eps_alpha = std::move(best_eps_a);
   res.eps_beta = std::move(best_eps_b);
+  return res;
+}
+
+DfRhfStabilitySolveResult run_df_rhf_with_stability_cpu(const core::System& orbital_system,
+                                                        const core::System& auxiliary_system,
+                                                        const DfRhfStabilitySolveOptions& options) {
+  if (orbital_system.multiplicity != 1) {
+    throw std::invalid_argument("closed-shell DF-RHF stability solve requires multiplicity=1");
+  }
+  int ionic_sum = 0;
+  for (const auto& atom : orbital_system.atoms) {
+    ionic_sum += atom.ionic_charge();
+  }
+  const int n_elec = orbital_system.electron_count > 0 ? orbital_system.electron_count
+                                                       : (ionic_sum - orbital_system.charge);
+  if (n_elec <= 0 || (n_elec % 2) != 0) {
+    throw std::invalid_argument("closed-shell DF-RHF requires a positive even electron count");
+  }
+  const std::size_t n_occ = static_cast<std::size_t>(n_elec / 2);
+
+  const auto one_e = integrals::build_integrals(orbital_system, false, false);
+  const auto df =
+      integrals::build_density_fitting_integrals(orbital_system, auxiliary_system, false, 0.0);
+  const std::size_t nbf = one_e.nbf;
+  const std::size_t naux = df.naux;
+  const std::size_t nbf_sq = nbf * nbf;
+  const auto metric_factor =
+      integrals::factor_density_fitting_metric(df.metric, naux, options.metric_relative_threshold);
+
+  const auto sym_inv_sqrt =
+      symmetric_overlap_inv_sqrt(one_e.overlap, nbf, 1.0e-10, options.linalg_plan);
+  const auto s_eig = tensor::cpu_symmetric_eigen(one_e.overlap, nbf, options.linalg_plan);
+  std::vector<std::size_t> kept;
+  for (std::size_t k = 0; k < nbf; ++k) {
+    if (s_eig.values[k] > 1.0e-10) {
+      kept.push_back(k);
+    }
+  }
+  const std::size_t n_mo = kept.size();
+  if (n_occ > n_mo) {
+    throw std::invalid_argument("insufficient linearly independent orbitals for DF-RHF");
+  }
+  std::vector<double> ortho(nbf * n_mo, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t col = 0; col < n_mo; ++col) {
+      const std::size_t k = kept[col];
+      ortho[mu * n_mo + col] = s_eig.vectors[mu * nbf + k] / std::sqrt(s_eig.values[k]);
+    }
+  }
+
+  std::vector<double> b_ao(naux * nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, metric_factor.inverse_square_root.data(),
+                   df.three_center.data(), b_ao.data(), 1.0, 0.0, options.linalg_plan);
+
+  auto diagonalize_fock = [&](const std::vector<double>& fock, std::vector<double>& c_mo,
+                              std::vector<double>& eps) {
+    std::vector<double> tmp(nbf * n_mo, 0.0), f_ortho(n_mo * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, fock.data(), ortho.data(), tmp.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), f_ortho.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    for (std::size_t i = 0; i < n_mo; ++i) {
+      for (std::size_t j = i + 1; j < n_mo; ++j) {
+        const double sym = 0.5 * (f_ortho[i * n_mo + j] + f_ortho[j * n_mo + i]);
+        f_ortho[i * n_mo + j] = sym;
+        f_ortho[j * n_mo + i] = sym;
+      }
+    }
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(f_ortho), n_mo, options.linalg_plan);
+    eps = eig.values;
+    c_mo.assign(nbf * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c_mo.data(), 1.0,
+                     0.0, options.linalg_plan);
+  };
+
+  std::vector<double> eval_c_occ(nbf * n_occ, 0.0), eval_aux_q(naux, 0.0);
+  std::vector<double> eval_j(nbf_sq, 0.0), eval_k(nbf_sq, 0.0), eval_half(nbf * n_occ, 0.0);
+  auto evaluate_rhf_state = [&](const std::vector<double>& c_in, std::vector<double>& d_out,
+                                std::vector<double>& f_out) -> std::pair<double, double> {
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        eval_c_occ[mu * n_occ + i] = c_in[mu * n_mo + i];
+      }
+    }
+    d_out.assign(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, eval_c_occ.data(), eval_c_occ.data(), d_out.data(),
+                     1.0, 0.0, options.linalg_plan);
+    tensor::cpu_gemv('N', naux, nbf_sq, b_ao.data(), d_out.data(), eval_aux_q.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, b_ao.data(), eval_aux_q.data(), eval_j.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    std::fill(eval_k.begin(), eval_k.end(), 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, bp, eval_c_occ.data(), eval_half.data(), 1.0, 0.0,
+                       options.linalg_plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, eval_half.data(), eval_half.data(), eval_k.data(),
+                       1.0, 1.0, options.linalg_plan);
+    }
+    f_out.resize(nbf_sq);
+    double elec = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      f_out[k] = one_e.hcore[k] + 2.0 * eval_j[k] - eval_k[k];
+      elec += d_out[k] * (one_e.hcore[k] + f_out[k]);
+    }
+    const double energy = one_e.nuclear_repulsion + elec;
+    const double comm = orthonormal_physical_commutator_norm(
+        f_out, d_out, one_e.overlap, sym_inv_sqrt, nbf, options.linalg_plan);
+    return {energy, comm};
+  };
+
+  auto build_rhf_diis_err = [&](const std::vector<double>& f, const std::vector<double>& d) {
+    std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), c(nbf_sq, 0.0), t(nbf_sq, 0.0),
+        out(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, f.data(), d.data(), fd.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), one_e.overlap.data(), fds.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t j = 0; j < nbf; ++j) {
+        c[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
+      }
+    }
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, c.data(), sym_inv_sqrt.data(), t.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t.data(), out.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    return out;
+  };
+
+  // Initial guess: optional warm-start AO spin-orbital density or core Hamiltonian.
+  std::vector<double> c_mo, eps;
+  if (options.initial_density != nullptr) {
+    if (options.initial_density->size() != nbf_sq) {
+      throw std::invalid_argument("DF-RHF warm-start density size mismatch");
+    }
+    std::vector<double> aux_q(naux, 0.0), jmat(nbf_sq, 0.0), kmat(nbf_sq, 0.0), tmp(nbf_sq, 0.0);
+    tensor::cpu_gemv('N', naux, nbf_sq, b_ao.data(), options.initial_density->data(), aux_q.data(),
+                     1.0, 0.0, options.linalg_plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, b_ao.data(), aux_q.data(), jmat.data(), 1.0, 0.0,
+                     options.linalg_plan);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density->data(), tmp.data(),
+                       1.0, 0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp.data(), bp, kmat.data(), 1.0, 1.0,
+                       options.linalg_plan);
+    }
+    std::vector<double> f0(nbf_sq, 0.0);
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      f0[k] = one_e.hcore[k] + 2.0 * jmat[k] - kmat[k];
+    }
+    diagonalize_fock(f0, c_mo, eps);
+  } else {
+    diagonalize_fock(one_e.hcore, c_mo, eps);
+  }
+
+  std::size_t total_iters = 0;
+  std::size_t restarts = 0;
+
+  auto converge_from = [&](std::vector<double> c_start, bool damped_polish,
+                           std::vector<double>& c_out, std::vector<double>& eps_out, double& e_out,
+                           double& comm_out) -> bool {
+    constexpr std::size_t kMaxDiis = 8;
+    std::vector<std::vector<double>> diis_f, diis_err;
+    std::vector<double> c_cur = std::move(c_start), eps_cur, d_cur, f_cur, f_prev;
+    double prev_energy = std::numeric_limits<double>::quiet_NaN();
+    for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
+      const auto [energy, comm] = evaluate_rhf_state(c_cur, d_cur, f_cur);
+      const double delta_e = std::isfinite(prev_energy) ? std::abs(energy - prev_energy) : 1.0;
+      prev_energy = energy;
+      ++total_iters;
+      if (iter > 1 && delta_e < options.scf_energy_tolerance &&
+          comm < options.scf_orthonormal_commutator_tolerance) {
+        std::vector<double> c_cand, eps_cand, d_cand, f_cand;
+        diagonalize_fock(f_cur, c_cand, eps_cand);
+        const auto [e_cand, comm_cand] = evaluate_rhf_state(c_cand, d_cand, f_cand);
+        if (std::isfinite(e_cand) && std::isfinite(comm_cand) &&
+            std::abs(e_cand - energy) < options.scf_energy_tolerance &&
+            comm_cand < options.scf_orthonormal_commutator_tolerance) {
+          c_out = std::move(c_cand);
+          eps_out = std::move(eps_cand);
+          e_out = e_cand;
+          comm_out = comm_cand;
+          return true;
+        }
+      }
+      const bool in_damped_warmup = damped_polish && iter <= 15;
+      std::vector<double> f_use = f_cur;
+      if (in_damped_warmup) {
+        if (!f_prev.empty()) {
+          for (std::size_t k = 0; k < nbf_sq; ++k) {
+            f_use[k] = 0.5 * f_cur[k] + 0.5 * f_prev[k];
+          }
+        }
+        f_prev = f_use;
+      } else {
+        auto err = build_rhf_diis_err(f_cur, d_cur);
+        const bool allow_diis = !damped_polish || iter > 15;
+        if (allow_diis) {
+          if (diis_f.size() == kMaxDiis) {
+            diis_f.erase(diis_f.begin());
+            diis_err.erase(diis_err.begin());
+          }
+          diis_f.push_back(f_cur);
+          diis_err.push_back(std::move(err));
+          if (diis_f.size() >= 2) {
+            const std::size_t m = diis_f.size();
+            const std::size_t dim = m + 1;
+            std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+            double max_diag = 0.0;
+            for (std::size_t i = 0; i < m; ++i) {
+              for (std::size_t j = i; j < m; ++j) {
+                const double dot = vec_dot(diis_err[i], diis_err[j]);
+                bmat[i * dim + j] = dot;
+                bmat[j * dim + i] = dot;
+              }
+              max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+            }
+            const double inv_scale = (max_diag > 1e-30) ? (1.0 / max_diag) : 1.0;
+            for (std::size_t i = 0; i < m; ++i) {
+              for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+              bmat[i * dim + m] = -1.0;
+              bmat[m * dim + i] = -1.0;
+            }
+            rhs[m] = -1.0;
+            if (solve_linear_system(bmat, rhs, dim)) {
+              std::fill(f_use.begin(), f_use.end(), 0.0);
+              for (std::size_t i = 0; i < m; ++i) {
+                const double w = rhs[i];
+                for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += w * diis_f[i][k];
+              }
+            }
+          }
+        }
+      }
+      diagonalize_fock(f_use, c_cur, eps_cur);
+    }
+    return false;
+  };
+
+  auto transform_b_mo = [&](const std::vector<double>& c_in) {
+    std::vector<double> b_mo(naux * n_mo * n_mo, 0.0);
+    std::vector<double> half(nbf * n_mo, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, c_in.data(), half.data(), 1.0, 0.0,
+                       options.linalg_plan);
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, c_in.data(), half.data(),
+                       b_mo.data() + p * n_mo * n_mo, 1.0, 0.0, options.linalg_plan);
+    }
+    return b_mo;
+  };
+
+  bool have_best = false;
+  double best_energy = std::numeric_limits<double>::infinity();
+  double best_comm = 0.0;
+  std::vector<double> best_c, best_eps, best_b_mo;
+  UhfStabilityResult best_stability{};
+  std::vector<double> seed_c = c_mo;
+
+  for (std::size_t attempt = 0; attempt <= options.max_stability_restarts; ++attempt) {
+    std::vector<double> c_conv, eps_conv;
+    double e_conv = 0.0, comm_conv = 0.0;
+    bool ok = converge_from(seed_c, /*damped_polish=*/false, c_conv, eps_conv, e_conv, comm_conv);
+    // If unconstrained DIIS failed or jumped back onto a higher-energy saddle after a downhill
+    // step, retry from the exact same downhill determinant with damped Fock mixing warmup (#3528).
+    if (have_best && (!ok || e_conv >= best_energy - 1.0e-12)) {
+      std::vector<double> c_damp, eps_damp;
+      double e_damp = 0.0, comm_damp = 0.0;
+      if (converge_from(seed_c, /*damped_polish=*/true, c_damp, eps_damp, e_damp, comm_damp) &&
+          e_damp < best_energy) {
+        ok = true;
+        c_conv = std::move(c_damp);
+        eps_conv = std::move(eps_damp);
+        e_conv = e_damp;
+        comm_conv = comm_damp;
+      }
+    }
+    if (!ok) {
+      if (have_best) break;
+      throw std::runtime_error("DF-RHF failed to satisfy orthonormal commutator convergence");
+    }
+    if (have_best && e_conv >= best_energy) {
+      break;
+    }
+
+    std::vector<double> b_mo_cur;
+    UhfStabilityResult stab{};
+    if (options.check_internal_stability || options.check_external_stability) {
+      b_mo_cur = transform_b_mo(c_conv);
+    }
+    if (options.check_internal_stability) {
+      stab =
+          check_df_rhf_internal_stability(naux, n_mo, n_occ, eps_conv, b_mo_cur, options.stability);
+    }
+
+    have_best = true;
+    best_energy = e_conv;
+    best_comm = comm_conv;
+    best_c = std::move(c_conv);
+    best_eps = std::move(eps_conv);
+    best_b_mo = std::move(b_mo_cur);
+    best_stability = std::move(stab);
+
+    if (!options.check_internal_stability ||
+        best_stability.status != OrbitalStabilityStatus::Unstable || !options.follow_instability ||
+        attempt == options.max_stability_restarts) {
+      break;
+    }
+
+    // Multi-angle downhill line search along the unstable spatial eigenvector (#3528),
+    // staying strictly inside the closed-shell RHF manifold (never switching to BS-UHF).
+    const double resolution =
+        512.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(best_energy));
+    double best_try_e = best_energy - resolution;
+    std::vector<double> best_try_c;
+    std::vector<double> d_tmp, f_tmp;
+    for (const double angle : {0.05, 0.15, 0.35, 0.7, 1.1, -0.05, -0.15, -0.35, -0.7, -1.1}) {
+      auto c_try = rotate_mo_coefficients_orthogonal(
+          best_c, nbf, n_mo, n_occ, best_stability.lowest_eigenvector, angle, options.linalg_plan);
+      const auto [e_try, _c_try] = evaluate_rhf_state(c_try, d_tmp, f_tmp);
+      if (std::isfinite(e_try) && e_try < best_try_e) {
+        best_try_e = e_try;
+        best_try_c = std::move(c_try);
+      }
+    }
+    if (best_try_c.empty()) {
+      break;
+    }
+    seed_c = std::move(best_try_c);
+    ++restarts;
+  }
+
+  DfRhfStabilitySolveResult res;
+  res.total_energy = best_energy;
+  res.nbf = nbf;
+  res.n_mo = n_mo;
+  res.n_occ = n_occ;
+  res.scf_iterations = total_iters;
+  res.stability_restarts = restarts;
+  res.max_orthonormal_commutator = best_comm;
+  res.homo_energy = (n_occ > 0) ? best_eps[n_occ - 1] : 0.0;
+  res.lumo_energy = (n_occ < n_mo) ? best_eps[n_occ] : 0.0;
+  res.internal_stability = std::move(best_stability);
+  if (options.check_external_stability) {
+    if (best_b_mo.empty()) {
+      best_b_mo = transform_b_mo(best_c);
+    }
+    res.external_stability =
+        check_df_rhf_external_stability(naux, n_mo, n_occ, best_eps, best_b_mo, options.stability);
+    res.external_stability_checked = true;
+  }
+  res.c_mo = std::move(best_c);
+  res.eps = std::move(best_eps);
   return res;
 }
 

@@ -70,6 +70,17 @@ struct MolecularDfCcsdF12Result {
   /** Reference OBS MO coefficients and overlap for same-root displacement checks (#3206). */
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
+  /** Zero-iteration reference and CCSD multireference amplitude diagnostics (#3528):
+   * - `t1_diagnostic`: Lee-Taylor (1989) `||t1_spatial||_F / sqrt(n_occ)`
+   * - `d1_diagnostic`: Janssen-Nielsen (1998) `sigma_max(t1_spatial)`
+   * - `max_abs_t1`, `max_abs_t2`: infinity norms of converged singles and doubles amplitudes.
+   */
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  double t1_diagnostic{0.0};
+  double d1_diagnostic{0.0};
+  double max_abs_t1{0.0};
+  double max_abs_t2{0.0};
 };
 
 /** Execute native closed-shell DF-CCSD-F12b (and optional (T)/(T+)/Köhn (T)-F12) on CPU.

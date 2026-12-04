@@ -84,16 +84,34 @@ void test_3203_counterexample_61_directions() {
 
   generativeqc::scf::UhfStabilityOptions capped_opts{};
   capped_opts.max_subspace_directions = 60;
+  // Disable dense seeding / complement probe first to verify the #3203 contract that
+  // an uncertified proper subspace search MUST report InconclusiveSubspaceLimit (never
+  // CertifiedStable).
+  capped_opts.dense_seed_count = 0;
+  capped_opts.complement_probe_iterations = 0;
   const auto capped =
       generativeqc::scf::check_internal_stability_operator(diag, action, capped_opts);
-  require(capped.status == generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit,
-          "60-direction cap on 61-dim counterexample must report InconclusiveSubspaceLimit");
+  require(
+      capped.status == generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit,
+      "60-direction unit-only cap on 61-dim counterexample must report InconclusiveSubspaceLimit");
   require(!capped.full_space_certified, "capped search must not claim full_space_certified");
   require(std::abs(capped.lowest_eigenvalue - 1.5) < 1e-10,
           "capped lowest Ritz value should be +1.5");
 
+  // With #3528 dense multi-sign seeding enabled (default), the 60-direction cap actively
+  // detects the hidden 61st negative mode instead of remaining blind to it!
+  generativeqc::scf::UhfStabilityOptions dense_capped_opts{};
+  dense_capped_opts.max_subspace_directions = 60;
+  const auto dense_capped =
+      generativeqc::scf::check_internal_stability_operator(diag, action, dense_capped_opts);
+  require(dense_capped.status == generativeqc::scf::OrbitalStabilityStatus::Unstable,
+          "dense-seeded 60-direction search must detect the hidden 61st negative mode");
+  require(std::abs(dense_capped.lowest_eigenvalue - (-1.0)) < 1e-6,
+          "dense-seeded search should converge onto the -1.0 mode");
+
   generativeqc::scf::UhfStabilityOptions full_opts{};
   full_opts.max_subspace_directions = 61;
+  full_opts.complete_space_limit = 61;
   const auto full = generativeqc::scf::check_internal_stability_operator(diag, action, full_opts);
   require(full.status == generativeqc::scf::OrbitalStabilityStatus::Unstable,
           "full 61-direction search must detect the -1.0 instability");
@@ -125,6 +143,8 @@ void test_3203_counterexample_61_directions() {
   exhaust_opts.max_subspace_directions = 50;
   exhaust_opts.max_davidson_iterations = 100;
   exhaust_opts.davidson_residual_tolerance = 1e-12;
+  exhaust_opts.dense_seed_count = 0;
+  exhaust_opts.complement_probe_iterations = 0;
   const auto exhausted = generativeqc::scf::check_internal_stability_operator(
       coupled_diag, coupled_action, exhaust_opts);
   require(exhausted.status == generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit,
