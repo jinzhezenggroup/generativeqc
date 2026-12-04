@@ -363,6 +363,25 @@ rebalance_paths=(
   # cap while the intact RKS Hessian HVP took 1540-1561 s. Keep its modulo
   # slot, but use the existing lighter force lane with early fresh startup.
   tests/python/test_wb97mv_hessian.py
+  # Run 47252638107 measured core-b at 32.0m (6952 CPU-s) and core-c at 29.6m
+  # (6636 CPU-s) while ecp-forces (8.8m / 1700 CPU-s), uccsd-forces (10.7m /
+  # 2497 CPU-s), compiler-heavy (11.6m / 2505 CPU-s), and posthf (14.0m /
+  # 2912 CPU-s) had substantial spare capacity. Transfer intact files while
+  # preserving all core modulo slots and zero deselections; module-scoped
+  # fixtures move from worksteal to loadfile to eliminate duplicate setup.
+  tests/python/test_global_hybrid_public_hessian.py
+  tests/python/test_global_hybrid_uks_hessian.py
+  tests/python/test_wb97mv_uks_hessian.py
+  tests/python/test_analytic_ecp_uks_hessian.py
+  tests/python/test_r1_native_forces.py
+  tests/python/test_stationary_rsh_cpu.py
+  tests/python/test_host_xc_curvature.py
+  tests/python/test_cli_method_catalog_codegen.py
+  tests/python/test_native_stationary_shared_kernels.py
+  tests/python/test_factorized_second.py
+  tests/python/test_native_stationary_graph_inventory.py
+  tests/python/test_host_gga_ordered.py
+  tests/python/test_range_separated_df.py
 )
 if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
   # Preserve every other core file's parity while moving WB97M-V.
@@ -608,6 +627,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
     for path in \
       tests/python/test_wb97mv_hessian.py \
       tests/python/test_global_hybrid_molecular_hessian.py \
+      tests/python/test_global_hybrid_uks_hessian.py \
+      tests/python/test_global_hybrid_public_hessian.py \
       tests/python/test_uccsd_gradient.py \
       tests/python/test_uccsd_t_gradient.py \
       tests/python/test_uccsd_t_lambda.py; do
@@ -691,7 +712,9 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_ccsdt_cbs_native.py \
       tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_t_owner.py \
-      tests/python/test_uccsd_physical_response.py; do
+      tests/python/test_uccsd_physical_response.py \
+      tests/python/test_host_gga_ordered.py \
+      tests/python/test_range_separated_df.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
@@ -734,9 +757,17 @@ case "${GENERATIVEQC_CI_SHARD}" in
     fi
     # Preserve every Hessian case and its whole-file fixture ownership.
     # Select tracked missing files as well, so incomplete checkouts fail closed.
-    if git ls-files --error-unmatch -- tests/python/test_wb97mv_ecp_hessian.py >/dev/null 2>&1; then
-      test_targets+=(tests/python/test_wb97mv_ecp_hessian.py)
-    fi
+    for path in \
+      tests/python/test_wb97mv_uks_hessian.py \
+      tests/python/test_analytic_ecp_uks_hessian.py \
+      tests/python/test_r1_native_forces.py \
+      tests/python/test_stationary_rsh_cpu.py \
+      tests/python/test_host_xc_curvature.py \
+      tests/python/test_wb97mv_ecp_hessian.py; do
+      if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+        test_targets+=("$path")
+      fi
+    done
     ;;
   compiler-heavy)
     test_targets=(
@@ -785,7 +816,11 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_uccsd_native.py \
       tests/python/test_uccsd_triples_fock_response.py \
       tests/python/test_host_hessian_aot_cmake.py \
-      tests/python/test_direct_lr_weighted_host.py; do
+      tests/python/test_direct_lr_weighted_host.py \
+      tests/python/test_cli_method_catalog_codegen.py \
+      tests/python/test_native_stationary_shared_kernels.py \
+      tests/python/test_factorized_second.py \
+      tests/python/test_native_stationary_graph_inventory.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

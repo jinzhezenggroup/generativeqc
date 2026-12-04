@@ -62,6 +62,8 @@ def test_compiler_snapshots_refresh_without_changing_cache_scope() -> None:
     ]
     assert "path: ${{ runner.temp }}/ccache" in restore
     assert "CCACHE_MAXSIZE: 3G" in WORKFLOW
+    assert 'CCACHE_COMPRESSIONLEVEL: "6"' in WORKFLOW
+    assert "CCACHE_COMPRESSIONLEVEL=6" in WORKFLOW
 
 
 def test_compiler_cache_saves_partial_progress_without_masking_failure() -> None:

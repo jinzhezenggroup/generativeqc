@@ -13,6 +13,13 @@ on:
     - cron: "17 4 * * 1"
   push:
     branches: [master]
+    # Avoid launching 4.5-hour multi-architecture wheel builds on docs, notes,
+    # or Python-test-only merges that cannot alter packaged wheel bytes.
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - ".agents/**"
+      - "tests/python/**"
   pull_request:
     paths:
       - "CMakeLists.txt"
@@ -60,6 +67,7 @@ jobs:
     timeout-minutes: 360
     env:
       CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESSIONLEVEL: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,6 +158,7 @@ jobs:
             CMAKE_ARGS="-DGENERATIVEQC_AOT_PROFILE=portable -DGENERATIVEQC_AOT_PROFILES=sm_120"
             CCACHE_DIR=/host${{ runner.temp }}/ccache
             CCACHE_MAXSIZE=3G
+            CCACHE_COMPRESSIONLEVEL=6
             CCACHE_BASEDIR=/tmp
             CCACHE_COMPILERCHECK=content
             GQC_WHEEL_SNAPSHOT_ID=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('{0}-{1}', github.run_id, github.run_attempt) || '' }}

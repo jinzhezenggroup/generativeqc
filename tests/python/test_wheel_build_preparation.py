@@ -29,6 +29,7 @@ def _prepare(
     *,
     cuda_repo: bool,
     package_status: int = 0,
+    nvprune_status: int = 0,
     receipt_status: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     project = tmp_path / "project with spaces"
@@ -52,6 +53,10 @@ def _prepare(
         assert "install" in args
         packages = {arg for arg in args[args.index("install") + 1:]
                     if not arg.startswith("-")}
+        if packages == {"cuda-nvprune-12-9"}:
+            with Path(os.environ["TEST_DNF_CALLS"]).open("a") as stream:
+                stream.write(json.dumps(sorted(packages)) + "\\n")
+            sys.exit(int(os.environ["TEST_NVPRUNE_STATUS"]))
         assert packages == {"openssl-devel", "libarchive-devel"}
         repos = {"baseos", "appstream", "extras", "powertools"}
         if os.environ["TEST_CUDA_REPO"] == "1":
@@ -97,12 +102,15 @@ def _prepare(
         env={
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "CUDA_HOME": str(tmp_path / "absent-cuda"),
             "CCACHE_DIR": str(tmp_path / "ccache"),
             "GQC_WHEEL_SNAPSHOT_ID": "123-2" if receipt_status is not None else "",
             "TEST_RECEIPT_STATUS": str(receipt_status or 0),
             "TEST_CUDA_REPO": str(int(cuda_repo)),
             "TEST_PACKAGE_STATUS": str(package_status),
+            "TEST_NVPRUNE_STATUS": str(nvprune_status),
             "TEST_REPOS": str(tmp_path / "repos.json"),
+            "TEST_DNF_CALLS": str(tmp_path / "dnf-calls.jsonl"),
             "TEST_PYTHON_CALLS": str(tmp_path / "python-calls.txt"),
         },
         capture_output=True,
@@ -148,6 +156,19 @@ def test_optional_snapshot_receipt_never_masks_or_blocks_required_setup(
     assert "record_wheel_toolchain" in calls and "--profile" in calls
     assert "scipy-openblas32==" in calls and "resolve-openblas-wheel.py" in calls
     assert ("receipt unavailable" in result.stdout) == (receipt_status != 0)
+
+
+@pytest.mark.parametrize("nvprune_status", [0, 1])
+def test_optional_nvprune_install_never_blocks_wheel_preparation(
+    tmp_path: Path, nvprune_status: int
+) -> None:
+    result = _prepare(tmp_path, cuda_repo=True, nvprune_status=nvprune_status)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (tmp_path / "python-calls.txt").read_text()
+    assert "scipy-openblas32==" in calls and "resolve-openblas-wheel.py" in calls
+    assert ("Optional cuda-nvprune-12-9 unavailable" in result.stdout) == (
+        nvprune_status != 0
+    )
 
 
 def test_optional_receipt_failure_does_not_hide_required_package_failure(
