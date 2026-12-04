@@ -2,11 +2,13 @@
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_INTERNAL_HPP
 
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/smooth_dlpno.hpp"
+#include "posthf/smooth_dlpno_spatial.hpp"
 
 namespace generativeqc::local_cc::detail {
 
@@ -134,6 +136,51 @@ std::vector<double> assemble_rhf_cphf_and_df_gradient(
     const std::vector<double>& bar_eps, std::vector<double> bar_s_ao,
     const std::vector<double>& bar_j_ao_extra, const std::vector<double>& bar_3c_ao_extra,
     const tensor::CpuLinalgPlan& plan);
+
+/** Converged moving-domain spatial+CCSD state passed to local triples evaluators. */
+struct SmoothTriplesHookInput {
+  std::size_t nbf{0};
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t naux{0};
+  const std::vector<double>* d_ao{nullptr};                         // [n_occ, nbf]
+  const std::vector<std::vector<double>>* pair_densities{nullptr};  // [oo][vv]
+  const std::vector<std::vector<double>>* w_eff{nullptr};           // [oo][vv]
+  const std::vector<double>* b_loc{nullptr};                        // [naux, n_mo, n_mo]
+  const std::vector<double>* f_loc{nullptr};                        // [n_mo, n_mo]
+  const std::vector<double>* t1{nullptr};                           // [ov]
+  const std::vector<double>* t2{nullptr};                           // [oo, vv]
+  const tensor::CpuLinalgPlan* plan{nullptr};
+  std::size_t* work_acc{nullptr};
+};
+
+/** Triples energy and raw reverse-mode adjoints returned to the spatial+CCSD relaxation driver. */
+struct SmoothTriplesHookOutput {
+  double triples_energy{0.0};
+  std::size_t triples_iterations{0};
+  std::size_t triples_lambda_iterations{0};
+  std::size_t active_triple_count{0};
+  std::size_t hard_triple_count{0};
+  std::size_t hard_tno_rank_sum{0};
+  std::size_t partial_tno_count{0};
+  std::vector<double> bar_t1;      // [ov]
+  std::vector<double> bar_t2;      // [oo, vv]
+  std::vector<double> bar_b_loc;   // [naux, n_mo, n_mo]
+  std::vector<double> bar_f_loc;   // [n_mo, n_mo]
+  std::vector<double> bar_w_eff;   // [oo, vv]
+  std::vector<double> bar_d_pair;  // [oo, vv]
+  std::vector<double> bar_d_ao;    // [n_occ, nbf]
+};
+
+using SmoothTriplesHookFn =
+    std::function<SmoothTriplesHookOutput(const SmoothTriplesHookInput&, bool need_adjoints)>;
+
+/** Run moving-domain spatial+CCSD with an optional local triples hook, returning both the base
+ * SmoothSpatialDlpnoResult and exact relaxed triples energy + forces when hook is provided. */
+SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const SmoothSpatialDlpnoOptions& options, const SmoothTriplesHookFn* triples_hook,
+    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out);
 
 }  // namespace generativeqc::local_cc::detail
 
