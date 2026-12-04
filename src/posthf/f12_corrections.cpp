@@ -1036,6 +1036,808 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
   return res;
 }
 
+struct ConvergedDfUhfReference {
+  double hf_energy{0.0};
+  std::size_t nbf{0};
+  std::size_t n_mo{0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
+  std::size_t naux{0};
+  std::vector<double> c_alpha;     // [nbf, n_mo]
+  std::vector<double> c_beta;      // [nbf, n_mo]
+  std::vector<double> eps_alpha;   // [n_mo]
+  std::vector<double> eps_beta;    // [n_mo]
+  std::vector<double> d_alpha;     // [nbf, nbf]
+  std::vector<double> d_beta;      // [nbf, nbf]
+  std::vector<double> b_ao;        // [naux, nbf * nbf]
+  std::vector<double> b_mo_alpha;  // [naux, n_mo * n_mo]
+  std::vector<double> b_mo_beta;   // [naux, n_mo * n_mo]
+  MetricSpectralInfo j_spec;
+  std::vector<double> hf_forces;  // [ncoord], -dE_HF/dR
+};
+
+ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const integrals::DensityFittingIntegralData& df, std::size_t nbf, double nuclear_repulsion,
+    const std::vector<double>& nuclear_repulsion_deriv, const std::vector<double>& overlap,
+    const std::vector<double>& overlap_deriv, const std::vector<double>& hcore,
+    const std::vector<double>& hcore_deriv, const F12CorrectionOptions& options) {
+  if (obs_system.multiplicity < 1) {
+    throw std::invalid_argument("open-shell DF-UMP2 ΔCV/ΔSR driver requires multiplicity >= 1");
+  }
+  if (!std::isfinite(options.metric_relative_threshold) ||
+      options.metric_relative_threshold < 0.0 || options.metric_relative_threshold >= 1.0) {
+    throw std::invalid_argument("metric_relative_threshold must be finite and in [0, 1)");
+  }
+  int ionic_sum = 0;
+  for (const auto& atom : obs_system.atoms) {
+    ionic_sum += atom.ionic_charge();
+  }
+  const int n_elec =
+      obs_system.electron_count > 0 ? obs_system.electron_count : (ionic_sum - obs_system.charge);
+  const int n_unpaired = obs_system.multiplicity - 1;
+  if (n_elec <= 0 || n_unpaired < 0 || n_unpaired > n_elec || ((n_elec - n_unpaired) % 2) != 0) {
+    throw std::invalid_argument("inconsistent electron count and spin multiplicity for DF-UHF");
+  }
+  const std::size_t n_occ_a = static_cast<std::size_t>((n_elec + n_unpaired) / 2);
+  const std::size_t n_occ_b = static_cast<std::size_t>((n_elec - n_unpaired) / 2);
+  const std::size_t naux = df.naux;
+  const std::size_t nbf_sq = nbf * nbf;
+  const auto& plan = options.linalg_plan;
+
+  ConvergedDfUhfReference ref;
+  ref.nbf = nbf;
+  ref.n_occ_alpha = n_occ_a;
+  ref.n_occ_beta = n_occ_b;
+  ref.naux = naux;
+  ref.j_spec = build_metric_spectral(df.metric, naux, options.metric_relative_threshold, plan);
+
+  const auto sym_inv_sqrt = symmetric_overlap_inv_sqrt_local(overlap, nbf, 1.0e-10, plan);
+  const auto s_eig = tensor::cpu_symmetric_eigen(overlap, nbf, plan);
+  std::vector<std::size_t> kept;
+  for (std::size_t k = 0; k < nbf; ++k) {
+    if (s_eig.values[k] > 1.0e-10) kept.push_back(k);
+  }
+  const std::size_t n_mo = kept.size();
+  if (n_mo <= n_occ_a) {
+    throw std::invalid_argument("insufficient virtual orbitals in DF-UHF reference");
+  }
+  if (options.compute_forces && n_mo < nbf) {
+    throw std::runtime_error(
+        "DF-UHF analytic forces with discarded overlap modes are unsupported "
+        "(retained-space rotation contribution would be omitted)");
+  }
+  ref.n_mo = n_mo;
+  std::vector<double> ortho(nbf * n_mo, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t col = 0; col < n_mo; ++col) {
+      const std::size_t k = kept[col];
+      ortho[mu * n_mo + col] = s_eig.vectors[mu * nbf + k] / std::sqrt(s_eig.values[k]);
+    }
+  }
+
+  ref.b_ao.assign(naux * nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', naux, nbf_sq, naux, ref.j_spec.inv_sqrt.data(), df.three_center.data(),
+                   ref.b_ao.data(), 1.0, 0.0, plan);
+
+  auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
+                       std::vector<double>& eps) {
+    std::vector<double> tmp(nbf * n_mo, 0.0), fo(n_mo * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, f.data(), ortho.data(), tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), fo.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < n_mo; ++i) {
+      for (std::size_t j = i + 1; j < n_mo; ++j) {
+        const double sym = 0.5 * (fo[i * n_mo + j] + fo[j * n_mo + i]);
+        fo[i * n_mo + j] = sym;
+        fo[j * n_mo + i] = sym;
+      }
+    }
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(fo), n_mo, plan);
+    eps = eig.values;
+    c.assign(nbf * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c.data(), 1.0,
+                     0.0, plan);
+  };
+
+  auto build_d = [&](const std::vector<double>& c, std::size_t n_occ_s, std::vector<double>& c_occ,
+                     std::vector<double>& d) {
+    c_occ.assign(nbf * n_occ_s, 0.0);
+    d.assign(nbf_sq, 0.0);
+    if (n_occ_s == 0) return;
+    for (std::size_t mu = 0; mu < nbf; ++mu)
+      for (std::size_t i = 0; i < n_occ_s; ++i) c_occ[mu * n_occ_s + i] = c[mu * n_mo + i];
+    tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_s, c_occ.data(), c_occ.data(), d.data(), 1.0, 0.0,
+                     plan);
+  };
+
+  std::vector<double> c_a, c_b, eps_a, eps_b, c_occ_a, c_occ_b, d_a, d_b;
+  diag_fock(hcore, c_a, eps_a);
+  c_b = c_a;
+  eps_b = eps_a;
+  build_d(c_a, n_occ_a, c_occ_a, d_a);
+  build_d(c_b, n_occ_b, c_occ_b, d_b);
+
+  constexpr std::size_t kMaxDiis = 8;
+  std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
+  std::vector<double> d_tot(nbf_sq, 0.0), aux_vec(naux, 0.0), j_mat(nbf_sq, 0.0);
+  std::vector<double> ka_mat(nbf_sq, 0.0), kb_mat(nbf_sq, 0.0);
+  std::vector<double> half_ka(nbf * std::max<std::size_t>(n_occ_a, 1), 0.0);
+  std::vector<double> half_kb(nbf * std::max<std::size_t>(n_occ_b, 1), 0.0);
+  std::vector<double> fa(nbf_sq, 0.0), fb(nbf_sq, 0.0);
+  double prev_e = std::numeric_limits<double>::quiet_NaN();
+  bool converged = false;
+
+  auto build_comm_vec = [&](const std::vector<double>& f, const std::vector<double>& d) {
+    std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
+        err(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, f.data(), d.data(), fd.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < nbf; ++i)
+      for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0, 0.0,
+                     plan);
+    return err;
+  };
+
+  for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
+    for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
+    tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), d_tot.data(), aux_vec.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, ref.b_ao.data(), aux_vec.data(), j_mat.data(), 1.0, 0.0,
+                     plan);
+    std::fill(ka_mat.begin(), ka_mat.end(), 0.0);
+    std::fill(kb_mat.begin(), kb_mat.end(), 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = ref.b_ao.data() + p * nbf_sq;
+      if (n_occ_a > 0) {
+        tensor::cpu_gemm('N', 'N', nbf, n_occ_a, nbf, bp, c_occ_a.data(), half_ka.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_a, half_ka.data(), half_ka.data(), ka_mat.data(),
+                         1.0, 1.0, plan);
+      }
+      if (n_occ_b > 0) {
+        tensor::cpu_gemm('N', 'N', nbf, n_occ_b, nbf, bp, c_occ_b.data(), half_kb.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_b, half_kb.data(), half_kb.data(), kb_mat.data(),
+                         1.0, 1.0, plan);
+      }
+    }
+    double elec = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      fa[k] = hcore[k] + j_mat[k] - ka_mat[k];
+      fb[k] = hcore[k] + j_mat[k] - kb_mat[k];
+      elec += 0.5 * (d_a[k] * (hcore[k] + fa[k]) + d_b[k] * (hcore[k] + fb[k]));
+    }
+    const double energy = nuclear_repulsion + elec;
+    const double comm_a =
+        orthonormal_commutator_norm_local(fa, d_a, overlap, sym_inv_sqrt, nbf, plan);
+    const double comm_b =
+        orthonormal_commutator_norm_local(fb, d_b, overlap, sym_inv_sqrt, nbf, plan);
+    const double comm = std::max(comm_a, comm_b);
+    const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+    prev_e = energy;
+
+    if (iter > 1 && de < options.scf_energy_tolerance && comm < options.scf_commutator_tolerance) {
+      std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
+      diag_fock(fa, ca_c, ea_c);
+      diag_fock(fb, cb_c, eb_c);
+      build_d(ca_c, n_occ_a, coa_c, da_c);
+      build_d(cb_c, n_occ_b, cob_c, db_c);
+      double max_d_diff = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
+        max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
+      }
+      const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+      if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+        c_a = std::move(ca_c);
+        c_b = std::move(cb_c);
+        eps_a = std::move(ea_c);
+        eps_b = std::move(eb_c);
+        d_a = std::move(da_c);
+        d_b = std::move(db_c);
+        ref.hf_energy = energy;
+        converged = true;
+        break;
+      }
+    }
+
+    auto ea_vec = build_comm_vec(fa, d_a);
+    auto eb_vec = build_comm_vec(fb, d_b);
+    std::vector<double> joint_e(2 * nbf_sq, 0.0);
+    std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
+    std::copy(eb_vec.begin(), eb_vec.end(), joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
+    if (diis_fa.size() == kMaxDiis) {
+      diis_fa.erase(diis_fa.begin());
+      diis_fb.erase(diis_fb.begin());
+      diis_e.erase(diis_e.begin());
+    }
+    diis_fa.push_back(fa);
+    diis_fb.push_back(fb);
+    diis_e.push_back(std::move(joint_e));
+
+    std::vector<double> fa_use = fa, fb_use = fb;
+    if (diis_fa.size() >= 2) {
+      const std::size_t m = diis_fa.size();
+      const std::size_t dim = m + 1;
+      std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+      double max_diag = 0.0;
+      for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t j = i; j < m; ++j) {
+          const double dot = vec_dot(diis_e[i], diis_e[j]);
+          bmat[i * dim + j] = dot;
+          bmat[j * dim + i] = dot;
+        }
+        max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+      }
+      const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
+      for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+        bmat[i * dim + m] = -1.0;
+        bmat[m * dim + i] = -1.0;
+      }
+      rhs[m] = -1.0;
+      if (solve_linear_system(bmat, rhs, dim)) {
+        std::fill(fa_use.begin(), fa_use.end(), 0.0);
+        std::fill(fb_use.begin(), fb_use.end(), 0.0);
+        for (std::size_t i = 0; i < m; ++i) {
+          for (std::size_t k = 0; k < nbf_sq; ++k) {
+            fa_use[k] += rhs[i] * diis_fa[i][k];
+            fb_use[k] += rhs[i] * diis_fb[i][k];
+          }
+        }
+      }
+    }
+    diag_fock(fa_use, c_a, eps_a);
+    diag_fock(fb_use, c_b, eps_b);
+    build_d(c_a, n_occ_a, c_occ_a, d_a);
+    build_d(c_b, n_occ_b, c_occ_b, d_b);
+  }
+  if (!converged) {
+    throw std::runtime_error("open-shell DF-UHF failed to converge in F12 correction driver");
+  }
+
+  ref.c_alpha = std::move(c_a);
+  ref.c_beta = std::move(c_b);
+  ref.eps_alpha = std::move(eps_a);
+  ref.eps_beta = std::move(eps_b);
+  ref.d_alpha = std::move(d_a);
+  ref.d_beta = std::move(d_b);
+
+  ref.b_mo_alpha.assign(naux * n_mo * n_mo, 0.0);
+  ref.b_mo_beta.assign(naux * n_mo * n_mo, 0.0);
+  std::vector<double> half_mo(nbf * n_mo, 0.0);
+  for (std::size_t p = 0; p < naux; ++p) {
+    const double* bp = ref.b_ao.data() + p * nbf_sq;
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, ref.c_alpha.data(), half_mo.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_alpha.data(), half_mo.data(),
+                     ref.b_mo_alpha.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, ref.c_beta.data(), half_mo.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ref.c_beta.data(), half_mo.data(),
+                     ref.b_mo_beta.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
+  }
+
+  if (options.compute_forces) {
+    const std::size_t ncoord = obs_system.atoms.size() * 3;
+    std::vector<double> grad(nuclear_repulsion_deriv.begin(), nuclear_repulsion_deriv.end());
+
+    std::vector<double> w_tot(nbf_sq, 0.0);
+    for (std::size_t i = 0; i < n_occ_a; ++i) {
+      const double ei = ref.eps_alpha[i];
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double cm = ei * ref.c_alpha[mu * n_mo + i];
+        for (std::size_t nu = 0; nu < nbf; ++nu)
+          w_tot[mu * nbf + nu] += cm * ref.c_alpha[nu * n_mo + i];
+      }
+    }
+    for (std::size_t i = 0; i < n_occ_b; ++i) {
+      const double ei = ref.eps_beta[i];
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double cm = ei * ref.c_beta[mu * n_mo + i];
+        for (std::size_t nu = 0; nu < nbf; ++nu)
+          w_tot[mu * nbf + nu] += cm * ref.c_beta[nu * n_mo + i];
+      }
+    }
+    for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = ref.d_alpha[k] + ref.d_beta[k];
+    for (std::size_t c = 0; c < ncoord; ++c) {
+      const double* dh = hcore_deriv.data() + c * nbf_sq;
+      const double* ds = overlap_deriv.data() + c * nbf_sq;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) acc += d_tot[k] * dh[k] - w_tot[k] * ds[k];
+      grad[c] += acc;
+    }
+
+    // Two-electron DF-UHF gradient wrt B_P:
+    // Y_hf[P] = (B_P · D_tot) D_tot - (D_a B_P D_a) - (D_b B_P D_b).
+    std::vector<double> q_p(naux, 0.0);
+    tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), d_tot.data(), q_p.data(), 1.0, 0.0, plan);
+    std::vector<double> y_hf(naux * nbf_sq, 0.0);
+    std::vector<double> db(nbf_sq, 0.0), dbd_a(nbf_sq, 0.0), dbd_b(nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = ref.b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, ref.d_alpha.data(), bp, db.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, db.data(), ref.d_alpha.data(), dbd_a.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, ref.d_beta.data(), bp, db.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, db.data(), ref.d_beta.data(), dbd_b.data(), 1.0,
+                       0.0, plan);
+      double* yp = y_hf.data() + p * nbf_sq;
+      const double qp = q_p[p];
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        yp[k] = qp * d_tot[k] - dbd_a[k] - dbd_b[k];
+      }
+    }
+    accumulate_df_b_derivative(obs_system, df_aux_system, y_hf, df.three_center, ref.j_spec, nbf,
+                               grad, plan);
+
+    ref.hf_forces.resize(ncoord);
+    for (std::size_t c = 0; c < ncoord; ++c) ref.hf_forces[c] = -grad[c];
+  }
+  return ref;
+}
+
+// Evaluate frozen-core open-shell DF-UMP2 correlation energy and exact analytic nuclear forces
+// on a converged DF-UHF reference (including frozen-active relaxation and coupled UHF CPHF).
+DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const ConvergedDfUhfReference& ref, const integrals::DensityFittingIntegralData& df,
+    const std::vector<double>& overlap_deriv, const std::vector<double>& hcore_deriv,
+    std::size_t n_frozen, bool compute_forces, const tensor::CpuLinalgPlan& plan) {
+  const std::size_t oa = ref.n_occ_alpha;
+  const std::size_t ob = ref.n_occ_beta;
+  if (n_frozen > oa || n_frozen > ob || (oa > 0 && n_frozen >= oa && ob == 0)) {
+    throw std::invalid_argument("n_frozen exceeds occupied count in open-shell DF-UMP2");
+  }
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  if (n_frozen > 0) {
+    if (n_frozen < oa) {
+      const double gap_a = ref.eps_alpha[n_frozen] - ref.eps_alpha[n_frozen - 1];
+      if (!std::isfinite(gap_a) || std::abs(gap_a) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "frozen-core boundary splits degenerate alpha occupied orbitals in DF-UMP2");
+      }
+    }
+    if (n_frozen < ob) {
+      const double gap_b = ref.eps_beta[n_frozen] - ref.eps_beta[n_frozen - 1];
+      if (!std::isfinite(gap_b) || std::abs(gap_b) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "frozen-core boundary splits degenerate beta occupied orbitals in DF-UMP2");
+      }
+    }
+  }
+  const std::size_t nbf = ref.nbf;
+  const std::size_t nbf_sq = nbf * nbf;
+  const std::size_t n_mo = ref.n_mo;
+  const std::size_t act_a = oa - n_frozen;
+  const std::size_t act_b = ob - n_frozen;
+  const std::size_t va = n_mo - oa;
+  const std::size_t vb = n_mo - ob;
+  const std::size_t naux = ref.naux;
+
+  std::vector<double> ba_ov(naux * act_a * va, 0.0);
+  std::vector<double> bb_ov(naux * act_b * vb, 0.0);
+  for (std::size_t p = 0; p < naux; ++p) {
+    const double* pa = ref.b_mo_alpha.data() + p * n_mo * n_mo;
+    const double* pb = ref.b_mo_beta.data() + p * n_mo * n_mo;
+    for (std::size_t i = 0; i < act_a; ++i)
+      for (std::size_t a = 0; a < va; ++a)
+        ba_ov[(p * act_a + i) * va + a] = pa[(n_frozen + i) * n_mo + (oa + a)];
+    for (std::size_t i = 0; i < act_b; ++i)
+      for (std::size_t a = 0; a < vb; ++a)
+        bb_ov[(p * act_b + i) * vb + a] = pb[(n_frozen + i) * n_mo + (ob + a)];
+  }
+
+  const std::size_t av_a = act_a * va;
+  const std::size_t av_b = act_b * vb;
+  std::vector<double> g_aa(av_a * av_a, 0.0), g_bb(av_b * av_b, 0.0), g_ab(av_a * av_b, 0.0);
+  if (av_a > 0) {
+    tensor::cpu_gemm('T', 'N', av_a, av_a, naux, ba_ov.data(), ba_ov.data(), g_aa.data(), 1.0, 0.0,
+                     plan);
+  }
+  if (av_b > 0) {
+    tensor::cpu_gemm('T', 'N', av_b, av_b, naux, bb_ov.data(), bb_ov.data(), g_bb.data(), 1.0, 0.0,
+                     plan);
+  }
+  if (av_a > 0 && av_b > 0) {
+    tensor::cpu_gemm('T', 'N', av_a, av_b, naux, ba_ov.data(), bb_ov.data(), g_ab.data(), 1.0, 0.0,
+                     plan);
+  }
+
+  // Amplitudes t_aa[(ia),(jb)] = (<ij||ab>) / (ei+ej-ea-eb), t_bb, t_ab[(ia),(jb)] = (ia|jb)/denom.
+  std::vector<double> t_aa(av_a * av_a, 0.0), t_bb(av_b * av_b, 0.0), t_ab(av_a * av_b, 0.0);
+  double e_mp2 = 0.0;
+  for (std::size_t i = 0; i < act_a; ++i) {
+    const double ei = ref.eps_alpha[n_frozen + i];
+    for (std::size_t j = 0; j < act_a; ++j) {
+      const double ej = ref.eps_alpha[n_frozen + j];
+      for (std::size_t a = 0; a < va; ++a) {
+        const double ea = ref.eps_alpha[oa + a];
+        for (std::size_t b = 0; b < va; ++b) {
+          const double eb = ref.eps_alpha[oa + b];
+          const double anti =
+              g_aa[(i * va + a) * av_a + (j * va + b)] - g_aa[(i * va + b) * av_a + (j * va + a)];
+          const double t = anti / (ei + ej - ea - eb);
+          t_aa[(i * va + a) * av_a + (j * va + b)] = t;
+          e_mp2 += 0.25 * t * anti;
+        }
+      }
+    }
+  }
+  for (std::size_t i = 0; i < act_b; ++i) {
+    const double ei = ref.eps_beta[n_frozen + i];
+    for (std::size_t j = 0; j < act_b; ++j) {
+      const double ej = ref.eps_beta[n_frozen + j];
+      for (std::size_t a = 0; a < vb; ++a) {
+        const double ea = ref.eps_beta[ob + a];
+        for (std::size_t b = 0; b < vb; ++b) {
+          const double eb = ref.eps_beta[ob + b];
+          const double anti =
+              g_bb[(i * vb + a) * av_b + (j * vb + b)] - g_bb[(i * vb + b) * av_b + (j * vb + a)];
+          const double t = anti / (ei + ej - ea - eb);
+          t_bb[(i * vb + a) * av_b + (j * vb + b)] = t;
+          e_mp2 += 0.25 * t * anti;
+        }
+      }
+    }
+  }
+  for (std::size_t i = 0; i < act_a; ++i) {
+    const double ei = ref.eps_alpha[n_frozen + i];
+    for (std::size_t j = 0; j < act_b; ++j) {
+      const double ej = ref.eps_beta[n_frozen + j];
+      for (std::size_t a = 0; a < va; ++a) {
+        const double ea = ref.eps_alpha[oa + a];
+        for (std::size_t b = 0; b < vb; ++b) {
+          const double eb = ref.eps_beta[ob + b];
+          const double gv = g_ab[(i * va + a) * av_b + (j * vb + b)];
+          const double t = gv / (ei + ej - ea - eb);
+          t_ab[(i * va + a) * av_b + (j * vb + b)] = t;
+          e_mp2 += t * gv;
+        }
+      }
+    }
+  }
+
+  DfMp2StateResult res;
+  res.corr_energy = e_mp2;
+  if (!compute_forces) {
+    return res;
+  }
+
+  // 1. Unrelaxed spin-resolved MP2 densities p2_a, p2_b [n_mo, n_mo].
+  std::vector<double> p2_a(n_mo * n_mo, 0.0), p2_b(n_mo * n_mo, 0.0);
+  for (std::size_t i = 0; i < act_a; ++i)
+    for (std::size_t j = 0; j < act_a; ++j) {
+      double acc = 0.0;
+      for (std::size_t a = 0; a < va; ++a) {
+        for (std::size_t kb = 0; kb < av_a; ++kb)
+          acc += 0.5 * t_aa[(i * va + a) * av_a + kb] * t_aa[(j * va + a) * av_a + kb];
+        for (std::size_t kb = 0; kb < av_b; ++kb)
+          acc += t_ab[(i * va + a) * av_b + kb] * t_ab[(j * va + a) * av_b + kb];
+      }
+      p2_a[(n_frozen + i) * n_mo + (n_frozen + j)] = -acc;
+    }
+  for (std::size_t a = 0; a < va; ++a)
+    for (std::size_t b = 0; b < va; ++b) {
+      double acc = 0.0;
+      for (std::size_t i = 0; i < act_a; ++i) {
+        for (std::size_t jc = 0; jc < av_a; ++jc)
+          acc += 0.5 * t_aa[(i * va + a) * av_a + jc] * t_aa[(i * va + b) * av_a + jc];
+        for (std::size_t jc = 0; jc < av_b; ++jc)
+          acc += t_ab[(i * va + a) * av_b + jc] * t_ab[(i * va + b) * av_b + jc];
+      }
+      p2_a[(oa + a) * n_mo + (oa + b)] = acc;
+    }
+  for (std::size_t i = 0; i < act_b; ++i)
+    for (std::size_t j = 0; j < act_b; ++j) {
+      double acc = 0.0;
+      for (std::size_t a = 0; a < vb; ++a) {
+        for (std::size_t kb = 0; kb < av_b; ++kb)
+          acc += 0.5 * t_bb[(i * vb + a) * av_b + kb] * t_bb[(j * vb + a) * av_b + kb];
+        for (std::size_t kb = 0; kb < av_a; ++kb)
+          acc += t_ab[kb * av_b + (i * vb + a)] * t_ab[kb * av_b + (j * vb + a)];
+      }
+      p2_b[(n_frozen + i) * n_mo + (n_frozen + j)] = -acc;
+    }
+  for (std::size_t a = 0; a < vb; ++a)
+    for (std::size_t b = 0; b < vb; ++b) {
+      double acc = 0.0;
+      for (std::size_t i = 0; i < act_b; ++i) {
+        for (std::size_t jc = 0; jc < av_b; ++jc)
+          acc += 0.5 * t_bb[(i * vb + a) * av_b + jc] * t_bb[(i * vb + b) * av_b + jc];
+        for (std::size_t jc = 0; jc < av_a; ++jc)
+          acc += t_ab[jc * av_b + (i * vb + a)] * t_ab[jc * av_b + (i * vb + b)];
+      }
+      p2_b[(ob + a) * n_mo + (ob + b)] = acc;
+    }
+
+  // 2. Non-separable 3-index amplitude densities gamma_a [naux, act_a, va], gamma_b [naux, act_b,
+  // vb]:
+  //    gamma_a = B_a * t_aa^T + B_b * t_ab^T  (in closed-shell limit: gamma_a = gamma_b = 0.5 *
+  //    gamma_rhf).
+  std::vector<double> gamma_a(naux * av_a, 0.0), gamma_b(naux * av_b, 0.0);
+  if (av_a > 0) {
+    tensor::cpu_gemm('N', 'T', naux, av_a, av_a, ba_ov.data(), t_aa.data(), gamma_a.data(), 1.0,
+                     0.0, plan);
+  }
+  if (av_a > 0 && av_b > 0) {
+    tensor::cpu_gemm('N', 'T', naux, av_a, av_b, bb_ov.data(), t_ab.data(), gamma_a.data(), 1.0,
+                     1.0, plan);
+  }
+  if (av_b > 0) {
+    tensor::cpu_gemm('N', 'T', naux, av_b, av_b, bb_ov.data(), t_bb.data(), gamma_b.data(), 1.0,
+                     0.0, plan);
+  }
+  if (av_a > 0 && av_b > 0) {
+    tensor::cpu_gemm('N', 'N', naux, av_b, av_a, ba_ov.data(), t_ab.data(), gamma_b.data(), 1.0,
+                     1.0, plan);
+  }
+
+  // Orbital rotation gradient contributions m_a, m_b [n_mo, n_mo].
+  auto build_m_spin = [&](const std::vector<double>& b_mo, const std::vector<double>& gamma,
+                          std::size_t o_s, std::size_t act_s, std::size_t v_s) {
+    std::vector<double> m(n_mo * n_mo, 0.0);
+    const std::size_t av_s = act_s * v_s;
+    if (av_s == 0) return m;
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_mo.data() + p * n_mo * n_mo;
+      const double* gp = gamma.data() + p * av_s;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        for (std::size_t i = 0; i < act_s; ++i) {
+          double acc = 0.0;
+          for (std::size_t a = 0; a < v_s; ++a) acc += gp[i * v_s + a] * bp[r * n_mo + (o_s + a)];
+          m[r * n_mo + (n_frozen + i)] += acc;
+        }
+        for (std::size_t a = 0; a < v_s; ++a) {
+          double acc = 0.0;
+          for (std::size_t i = 0; i < act_s; ++i)
+            acc += gp[i * v_s + a] * bp[r * n_mo + (n_frozen + i)];
+          m[r * n_mo + (o_s + a)] += acc;
+        }
+      }
+    }
+    return m;
+  };
+  const auto m_a = build_m_spin(ref.b_mo_alpha, gamma_a, oa, act_a, va);
+  const auto m_b = build_m_spin(ref.b_mo_beta, gamma_b, ob, act_b, vb);
+
+  // 3. Frozen-core / active-occupied off-diagonal relaxation for both spins.
+  for (std::size_t f = 0; f < n_frozen; ++f) {
+    for (std::size_t i = n_frozen; i < oa; ++i) {
+      const double denom = ref.eps_alpha[i] - ref.eps_alpha[f];
+      const double val = m_a[f * n_mo + i] / denom;
+      p2_a[f * n_mo + i] = val;
+      p2_a[i * n_mo + f] = val;
+    }
+    for (std::size_t i = n_frozen; i < ob; ++i) {
+      const double denom = ref.eps_beta[i] - ref.eps_beta[f];
+      const double val = m_b[f * n_mo + i] / denom;
+      p2_b[f * n_mo + i] = val;
+      p2_b[i * n_mo + f] = val;
+    }
+  }
+
+  // 4. Coupled DF-UHF CPHF Z-vector solve: G_a(Xa, Xb) = J(Xa+Xb) - K(Xa).
+  auto build_uhf_fock_resp = [&](const std::vector<double>& xa, const std::vector<double>& xb) {
+    const std::size_t n_mo_sq = n_mo * n_mo;
+    std::vector<double> ga(n_mo_sq, 0.0), gb(n_mo_sq, 0.0);
+    std::vector<double> t1(n_mo_sq, 0.0), t2(n_mo_sq, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bpa = ref.b_mo_alpha.data() + p * n_mo_sq;
+      const double* bpb = ref.b_mo_beta.data() + p * n_mo_sq;
+      double q = 0.0;
+      for (std::size_t k = 0; k < n_mo_sq; ++k) q += bpa[k] * xa[k] + bpb[k] * xb[k];
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bpa, xa.data(), t1.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, t1.data(), bpa, t2.data(), 1.0, 0.0, plan);
+      for (std::size_t k = 0; k < n_mo_sq; ++k) ga[k] += q * bpa[k] - t2[k];
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bpb, xb.data(), t1.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, t1.data(), bpb, t2.data(), 1.0, 0.0, plan);
+      for (std::size_t k = 0; k < n_mo_sq; ++k) gb[k] += q * bpb[k] - t2[k];
+    }
+    return std::make_pair(std::move(ga), std::move(gb));
+  };
+
+  const auto [ga_unrel, gb_unrel] = build_uhf_fock_resp(p2_a, p2_b);
+  const std::size_t ov_a = oa * va;
+  const std::size_t ov_b = ob * vb;
+  const std::size_t ov_tot = ov_a + ov_b;
+  std::vector<double> rhs_z(ov_tot, 0.0), diag_precond(ov_tot, 0.0);
+  for (std::size_t i = 0; i < oa; ++i)
+    for (std::size_t a = 0; a < va; ++a) {
+      const std::size_t pa = oa + a;
+      rhs_z[i * va + a] =
+          -2.0 * (m_a[pa * n_mo + i] - m_a[i * n_mo + pa]) - 2.0 * ga_unrel[pa * n_mo + i];
+      diag_precond[i * va + a] =
+          1.0 / std::max(std::abs(ref.eps_alpha[pa] - ref.eps_alpha[i]), 1.0e-2);
+    }
+  for (std::size_t i = 0; i < ob; ++i)
+    for (std::size_t a = 0; a < vb; ++a) {
+      const std::size_t pa = ob + a;
+      rhs_z[ov_a + i * vb + a] =
+          -2.0 * (m_b[pa * n_mo + i] - m_b[i * n_mo + pa]) - 2.0 * gb_unrel[pa * n_mo + i];
+      diag_precond[ov_a + i * vb + a] =
+          1.0 / std::max(std::abs(ref.eps_beta[pa] - ref.eps_beta[i]), 1.0e-2);
+    }
+
+  if (ov_tot > 0) {
+    std::vector<double> sym_a(n_mo * n_mo, 0.0), sym_b(n_mo * n_mo, 0.0);
+    response::LinearResponseProblem cphf_problem{
+        ov_tot, [&](std::span<const double> x, std::span<double> y) {
+          std::fill(sym_a.begin(), sym_a.end(), 0.0);
+          std::fill(sym_b.begin(), sym_b.end(), 0.0);
+          for (std::size_t i = 0; i < oa; ++i)
+            for (std::size_t a = 0; a < va; ++a) {
+              const double v = x[i * va + a];
+              sym_a[(oa + a) * n_mo + i] = v;
+              sym_a[i * n_mo + (oa + a)] = v;
+            }
+          for (std::size_t i = 0; i < ob; ++i)
+            for (std::size_t a = 0; a < vb; ++a) {
+              const double v = x[ov_a + i * vb + a];
+              sym_b[(ob + a) * n_mo + i] = v;
+              sym_b[i * n_mo + (ob + a)] = v;
+            }
+          const auto [ga, gb] = build_uhf_fock_resp(sym_a, sym_b);
+          for (std::size_t i = 0; i < oa; ++i)
+            for (std::size_t a = 0; a < va; ++a) {
+              const std::size_t pa = oa + a;
+              y[i * va + a] =
+                  (ref.eps_alpha[pa] - ref.eps_alpha[i]) * x[i * va + a] + ga[pa * n_mo + i];
+            }
+          for (std::size_t i = 0; i < ob; ++i)
+            for (std::size_t a = 0; a < vb; ++a) {
+              const std::size_t pa = ob + a;
+              y[ov_a + i * vb + a] =
+                  (ref.eps_beta[pa] - ref.eps_beta[i]) * x[ov_a + i * vb + a] + gb[pa * n_mo + i];
+            }
+        }};
+    response::GmresOptions gmres_options{};
+    gmres_options.relative_tolerance = 1.0e-12;
+    gmres_options.absolute_tolerance = 1.0e-14;
+    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(ov_tot, 1), 64);
+    gmres_options.max_iterations = std::max<std::size_t>(256, 4 * ov_tot);
+    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
+    const auto response_result =
+        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
+    if (!response_result.converged()) {
+      throw std::runtime_error(
+          std::string("UHF CPHF Z-vector solve did not converge in DF-UMP2 gradient: ") +
+          response::gmres_status_name(response_result.status));
+    }
+    for (std::size_t i = 0; i < oa; ++i)
+      for (std::size_t a = 0; a < va; ++a) {
+        const double val = 0.5 * response_result.solution[i * va + a];
+        p2_a[i * n_mo + (oa + a)] = val;
+        p2_a[(oa + a) * n_mo + i] = val;
+      }
+    for (std::size_t i = 0; i < ob; ++i)
+      for (std::size_t a = 0; a < vb; ++a) {
+        const double val = 0.5 * response_result.solution[ov_a + i * vb + a];
+        p2_b[i * n_mo + (ob + a)] = val;
+        p2_b[(ob + a) * n_mo + i] = val;
+      }
+  }
+
+  // 5. Spin-resolved energy-weighted densities w2_a, w2_b in MO -> AO.
+  const auto [ga_rel, gb_rel] = build_uhf_fock_resp(p2_a, p2_b);
+  auto build_w2_spin = [&](const std::vector<double>& m, const std::vector<double>& eps,
+                           const std::vector<double>& p2, const std::vector<double>& g_rel,
+                           std::size_t o_s) {
+    std::vector<double> w2(n_mo * n_mo, 0.0);
+    for (std::size_t p = 0; p < n_mo; ++p)
+      for (std::size_t q = 0; q < n_mo; ++q) {
+        double val =
+            0.5 * (m[p * n_mo + q] + m[q * n_mo + p]) + 0.5 * (eps[p] + eps[q]) * p2[p * n_mo + q];
+        if (p < o_s && q < o_s) {
+          val += g_rel[p * n_mo + q];
+        } else if ((p < o_s) != (q < o_s)) {
+          val += 0.5 * g_rel[p * n_mo + q];
+        }
+        w2[p * n_mo + q] = val;
+      }
+    return w2;
+  };
+  const auto w2_a = build_w2_spin(m_a, ref.eps_alpha, p2_a, ga_rel, oa);
+  const auto w2_b = build_w2_spin(m_b, ref.eps_beta, p2_b, gb_rel, ob);
+
+  auto mo_to_ao = [&](const std::vector<double>& c, const std::vector<double>& x_mo) {
+    std::vector<double> tmp(nbf * n_mo, 0.0), x_ao(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, c.data(), x_mo.data(), tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp.data(), c.data(), x_ao.data(), 1.0, 0.0, plan);
+    return x_ao;
+  };
+  const auto p2_a_ao = mo_to_ao(ref.c_alpha, p2_a);
+  const auto p2_b_ao = mo_to_ao(ref.c_beta, p2_b);
+  const auto w2_a_ao = mo_to_ao(ref.c_alpha, w2_a);
+  const auto w2_b_ao = mo_to_ao(ref.c_beta, w2_b);
+
+  std::vector<double> p2_tot(nbf_sq, 0.0), d_tot(nbf_sq, 0.0), w2_tot(nbf_sq, 0.0);
+  for (std::size_t k = 0; k < nbf_sq; ++k) {
+    p2_tot[k] = p2_a_ao[k] + p2_b_ao[k];
+    d_tot[k] = ref.d_alpha[k] + ref.d_beta[k];
+    w2_tot[k] = w2_a_ao[k] + w2_b_ao[k];
+  }
+
+  const std::size_t ncoord = obs_system.atoms.size() * 3;
+  std::vector<double> grad(ncoord, 0.0);
+  for (std::size_t c = 0; c < ncoord; ++c) {
+    const double* dh = hcore_deriv.data() + c * nbf_sq;
+    const double* ds = overlap_deriv.data() + c * nbf_sq;
+    double acc = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) acc += p2_tot[k] * dh[k] - w2_tot[k] * ds[k];
+    grad[c] += acc;
+  }
+
+  // 6. Total DF B-derivative weight Y_mp2[P, mu, nu].
+  std::vector<double> q_d(naux, 0.0), q_p2(naux, 0.0);
+  tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), d_tot.data(), q_d.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), p2_tot.data(), q_p2.data(), 1.0, 0.0, plan);
+
+  std::vector<double> ca_act(nbf * act_a, 0.0), ca_vir(nbf * va, 0.0);
+  std::vector<double> cb_act(nbf * act_b, 0.0), cb_vir(nbf * vb, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t i = 0; i < act_a; ++i)
+      ca_act[mu * act_a + i] = ref.c_alpha[mu * n_mo + n_frozen + i];
+    for (std::size_t a = 0; a < va; ++a) ca_vir[mu * va + a] = ref.c_alpha[mu * n_mo + oa + a];
+    for (std::size_t i = 0; i < act_b; ++i)
+      cb_act[mu * act_b + i] = ref.c_beta[mu * n_mo + n_frozen + i];
+    for (std::size_t a = 0; a < vb; ++a) cb_vir[mu * vb + a] = ref.c_beta[mu * n_mo + ob + a];
+  }
+
+  std::vector<double> y_mp2(naux * nbf_sq, 0.0);
+  std::vector<double> db(nbf_sq, 0.0), dbpa(nbf_sq, 0.0), dbpb(nbf_sq, 0.0);
+  std::vector<double> tmp_ga(nbf * std::max<std::size_t>(va, 1), 0.0);
+  std::vector<double> tmp_gb(nbf * std::max<std::size_t>(vb, 1), 0.0);
+  std::vector<double> nonsep_a(nbf_sq, 0.0), nonsep_b(nbf_sq, 0.0);
+  for (std::size_t p = 0; p < naux; ++p) {
+    const double* bp = ref.b_ao.data() + p * nbf_sq;
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, ref.d_alpha.data(), bp, db.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, db.data(), p2_a_ao.data(), dbpa.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, ref.d_beta.data(), bp, db.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, db.data(), p2_b_ao.data(), dbpb.data(), 1.0, 0.0,
+                     plan);
+
+    std::fill(nonsep_a.begin(), nonsep_a.end(), 0.0);
+    if (act_a > 0 && va > 0) {
+      tensor::cpu_gemm('N', 'N', nbf, va, act_a, ca_act.data(), gamma_a.data() + p * av_a,
+                       tmp_ga.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, va, tmp_ga.data(), ca_vir.data(), nonsep_a.data(), 1.0,
+                       0.0, plan);
+    }
+    std::fill(nonsep_b.begin(), nonsep_b.end(), 0.0);
+    if (act_b > 0 && vb > 0) {
+      tensor::cpu_gemm('N', 'N', nbf, vb, act_b, cb_act.data(), gamma_b.data() + p * av_b,
+                       tmp_gb.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, vb, tmp_gb.data(), cb_vir.data(), nonsep_b.data(), 1.0,
+                       0.0, plan);
+    }
+
+    double* yp = y_mp2.data() + p * nbf_sq;
+    const double c1 = q_d[p];
+    const double c2 = q_p2[p];
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu < nbf; ++nu) {
+        const std::size_t k = mu * nbf + nu;
+        const std::size_t kt = nu * nbf + mu;
+        yp[k] = c1 * p2_tot[k] + c2 * d_tot[k] - (dbpa[k] + dbpa[kt]) - (dbpb[k] + dbpb[kt]) +
+                (nonsep_a[k] + nonsep_a[kt]) + (nonsep_b[k] + nonsep_b[kt]);
+      }
+    }
+  }
+  accumulate_df_b_derivative(obs_system, df_aux_system, y_mp2, df.three_center, ref.j_spec, nbf,
+                             grad, plan);
+
+  res.corr_forces.resize(ncoord);
+  for (std::size_t c = 0; c < ncoord; ++c) res.corr_forces[c] = -grad[c];
+  return res;
+}
+
 }  // namespace
 
 DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
@@ -1045,10 +1847,41 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
     throw std::invalid_argument("ΔCV requires n_frozen_cv <= n_frozen_valence");
   }
   const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
-  // Build DF values only; nuclear force contractions stream directly through
-  // contract_weighted_density_fitting_derivative without materializing dA/dR.
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system,
                                                              /*include_derivatives=*/false, 0.0);
+  if (options.unrestricted || obs_system.multiplicity != 1) {
+    const auto ref = solve_open_shell_df_uhf_with_hcore(
+        obs_system, df_aux_system, df, one_e.nbf, one_e.nuclear_repulsion,
+        one_e.nuclear_repulsion_derivative, one_e.overlap, one_e.overlap_derivative, one_e.hcore,
+        one_e.hcore_derivative, options);
+    const auto val = evaluate_frozen_core_df_ump2_corr(
+        obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
+        options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+    const auto cv = evaluate_frozen_core_df_ump2_corr(
+        obs_system, df_aux_system, ref, df, one_e.overlap_derivative, one_e.hcore_derivative,
+        options.n_frozen_cv, options.compute_forces, options.linalg_plan);
+    DeltaCvResult out;
+    out.hf_energy = ref.hf_energy;
+    out.mp2_valence_energy = val.corr_energy;
+    out.mp2_cv_energy = cv.corr_energy;
+    out.delta_cv_energy = cv.corr_energy - val.corr_energy;
+    out.is_unrestricted = true;
+    out.n_occ = ref.n_occ_alpha;
+    out.n_occ_alpha = ref.n_occ_alpha;
+    out.n_occ_beta = ref.n_occ_beta;
+    out.n_frozen_valence = options.n_frozen_valence;
+    out.n_frozen_cv = options.n_frozen_cv;
+    if (options.compute_forces) {
+      out.mp2_valence_forces = val.corr_forces;
+      out.mp2_cv_forces = cv.corr_forces;
+      out.delta_cv_forces.resize(cv.corr_forces.size());
+      for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
+        out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+      }
+    }
+    return out;
+  }
+
   // Converge ONE shared DF-RHF determinant and evaluate both active spaces on it (#3205).
   const auto ref = solve_closed_shell_df_rhf_with_hcore(
       obs_system, df_aux_system, df, one_e.nbf, one_e.nuclear_repulsion,
@@ -1067,7 +1900,10 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
   out.mp2_valence_energy = val.corr_energy;
   out.mp2_cv_energy = cv.corr_energy;
   out.delta_cv_energy = cv.corr_energy - val.corr_energy;
+  out.is_unrestricted = false;
   out.n_occ = ref.n_occ;
+  out.n_occ_alpha = ref.n_occ;
+  out.n_occ_beta = ref.n_occ;
   out.n_frozen_valence = options.n_frozen_valence;
   out.n_frozen_cv = options.n_frozen_cv;
   if (options.compute_forces) {
@@ -1087,10 +1923,47 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
   auto x2c_opts = options.x2c;
   x2c_opts.linalg_plan = options.linalg_plan;
   const auto x2c = integrals::build_x2c_1e_state(obs_system, options.compute_forces, x2c_opts);
-  // Build DF values only; nuclear force contractions stream directly through
-  // contract_weighted_density_fitting_derivative without materializing dA/dR.
   const auto df = integrals::build_density_fitting_integrals(obs_system, df_aux_system,
                                                              /*include_derivatives=*/false, 0.0);
+  if (options.unrestricted || obs_system.multiplicity != 1) {
+    const auto ref_nr = solve_open_shell_df_uhf_with_hcore(
+        obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+        x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_nonrel,
+        x2c.hcore_nonrel_derivative, options);
+    const auto ref_x2c = solve_open_shell_df_uhf_with_hcore(
+        obs_system, df_aux_system, df, x2c.nbf, x2c.nuclear_repulsion,
+        x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
+        x2c.hcore_x2c_derivative, options);
+    const auto mp2_nr = evaluate_frozen_core_df_ump2_corr(
+        obs_system, df_aux_system, ref_nr, df, x2c.overlap_derivative, x2c.hcore_nonrel_derivative,
+        options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+    const auto mp2_x2c = evaluate_frozen_core_df_ump2_corr(
+        obs_system, df_aux_system, ref_x2c, df, x2c.overlap_derivative, x2c.hcore_x2c_derivative,
+        options.n_frozen_valence, options.compute_forces, options.linalg_plan);
+    DeltaSrResult out;
+    out.is_unrestricted = true;
+    out.hf_nonrel_energy = ref_nr.hf_energy;
+    out.hf_x2c_energy = ref_x2c.hf_energy;
+    out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
+    out.mp2_nonrel_energy = mp2_nr.corr_energy;
+    out.mp2_x2c_energy = mp2_x2c.corr_energy;
+    out.delta_sr_mp2_corr_energy = mp2_x2c.corr_energy - mp2_nr.corr_energy;
+    out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
+    if (options.compute_forces) {
+      const std::size_t ncoord = ref_nr.hf_forces.size();
+      out.delta_sr_hf_forces.resize(ncoord);
+      out.total_nonrel_forces.resize(ncoord);
+      out.total_x2c_forces.resize(ncoord);
+      out.delta_sr_total_forces.resize(ncoord);
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        out.delta_sr_hf_forces[c] = ref_x2c.hf_forces[c] - ref_nr.hf_forces[c];
+        out.total_nonrel_forces[c] = ref_nr.hf_forces[c] + mp2_nr.corr_forces[c];
+        out.total_x2c_forces[c] = ref_x2c.hf_forces[c] + mp2_x2c.corr_forces[c];
+        out.delta_sr_total_forces[c] = out.total_x2c_forces[c] - out.total_nonrel_forces[c];
+      }
+    }
+    return out;
+  }
 
   // Each Hamiltonian (nonrelativistic vs spin-free X2C-1e/DLU-X2C-1e) converges its own
   // DF-RHF orbitals while retaining identical scalar ECPs on heavy atoms (#3205).
@@ -1111,6 +1984,7 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
       options.n_frozen_valence, options.compute_forces, options.linalg_plan);
 
   DeltaSrResult out;
+  out.is_unrestricted = false;
   out.hf_nonrel_energy = ref_nr.hf_energy;
   out.hf_x2c_energy = ref_x2c.hf_energy;
   out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;

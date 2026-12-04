@@ -2,6 +2,7 @@
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include "core/types.hpp"
@@ -34,20 +35,28 @@ struct MolecularDfMp2F12Options {
   /** Optional separate JK density-fitting auxiliary system for DF-RHF and extended DF Fock
    * (#3200). When null, `df_aux_system` is used for both JK and correlation DF fits. */
   const core::System* df_jk_aux_system{nullptr};
+  /** Force open-shell DF-UHF reference and spin-resolved 3C(FIX) evaluation even when
+   * `obs_system.multiplicity == 1`. Automatically enabled when `obs_system.multiplicity != 1`. */
+  bool unrestricted{false};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
 /** Complete energy breakdown, optional analytic nuclear forces, and diagnostics of a native
- * DF-MP2-F12/3C(FIX) calculation. */
+ * DF-MP2-F12/3C(FIX) calculation (closed-shell RHF or open-shell UHF). */
 struct MolecularDfMp2F12Result {
   double hf_energy{0.0};
   double cabs_singles_energy{0.0};
   double mp2_ordinary_energy{0.0};
   double f12_correction_energy{0.0};
   double total_energy{0.0};
+  bool is_unrestricted{false};
   std::size_t n_occ{0};
   std::size_t n_vir{0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
+  std::size_t n_vir_alpha{0};
+  std::size_t n_vir_beta{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_aux_jk{0};
@@ -61,9 +70,11 @@ struct MolecularDfMp2F12Result {
   std::vector<double> mp2_ordinary_forces;
   std::vector<double> f12_correction_forces;
   std::vector<double> total_forces;
-  /** Converged canonical OBS occupied/virtual MO matrix [n_obs_ao, n_occ + n_vir] and OBS
-   * overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
+  /** Converged canonical OBS occupied/virtual MO matrix [n_obs_ao, n_occ + n_vir] (alpha for UHF)
+   * and OBS overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
   std::vector<double> mo_coefficients_obs;
+  /** Converged canonical beta OBS MO matrix [n_obs_ao, n_mo_obs] for UHF (empty for RHF). */
+  std::vector<double> mo_coefficients_obs_beta;
   std::vector<double> obs_overlap;
 };
 
@@ -114,7 +125,211 @@ struct PreparedMolecularF12State {
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const MolecularDfMp2F12Options& options = {});
 
-/** Evaluate end-to-end closed-shell DF-MP2-F12/3C(FIX) on CPU using build-time AOT kernels. */
+/** Closed-shell RI-MO and OBS correlation DF cotangent bundle pulled back to Cartesian nuclear
+ * forces (-dE/dR) through extended DF Fock VJP, CABS+ frame derivatives, and RHF CPHF (#3530). */
+struct MolecularF12RiCotangents {
+  std::vector<double> bar_fock;               // [n_ri, n_ri]
+  std::vector<double> bar_exchange;           // [n_ri, n_ri]
+  std::vector<double> bar_fit_corr;           // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_raw_coul_corr;      // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_raw_f12;            // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_raw_f12_sq;         // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_raw_f12_over_r;     // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_raw_comm;           // [n_aux, n_occ, n_ri]
+  std::vector<double> bar_metric_f12;         // [n_aux, n_aux]
+  std::vector<double> bar_metric_f12_sq;      // [n_aux, n_aux]
+  std::vector<double> bar_metric_f12_over_r;  // [n_aux, n_aux]
+  std::vector<double> bar_metric_comm;        // [n_aux, n_aux]
+  /** Optional full-OBS correlation DF cotangents for CCSD / (T) / V_sp [n_aux, n_mo, n_mo]. */
+  std::vector<double> bar_b_mo_corr;
+  std::vector<double> bar_fit_coul_obs;
+  std::vector<double> bar_raw_coul_obs;
+
+  MolecularF12RiCotangents() = default;
+  MolecularF12RiCotangents(std::size_t n_occ, std::size_t n_ri, std::size_t n_aux)
+      : bar_fock(n_ri * n_ri, 0.0),
+        bar_exchange(n_ri * n_ri, 0.0),
+        bar_fit_corr(n_aux * n_occ * n_ri, 0.0),
+        bar_raw_coul_corr(n_aux * n_occ * n_ri, 0.0),
+        bar_raw_f12(n_aux * n_occ * n_ri, 0.0),
+        bar_raw_f12_sq(n_aux * n_occ * n_ri, 0.0),
+        bar_raw_f12_over_r(n_aux * n_occ * n_ri, 0.0),
+        bar_raw_comm(n_aux * n_occ * n_ri, 0.0),
+        bar_metric_f12(n_aux * n_aux, 0.0),
+        bar_metric_f12_sq(n_aux * n_aux, 0.0),
+        bar_metric_f12_over_r(n_aux * n_aux, 0.0),
+        bar_metric_comm(n_aux * n_aux, 0.0) {}
+};
+
+namespace detail {
+struct FullMolecularF12Bundle;
+struct FullMolecularUhfF12Bundle;
+}  // namespace detail
+
+/** Reusable closed-shell RHF F12 preparation and exact nuclear-force pullback session (#3530).
+ *
+ * Allows downstream correlated owners (`f12_ccsd.cpp`) to reuse the identical DF-RHF reference,
+ * CABS+ frame, correlation OBS DF factors, and exact weighted-derivative / CPHF pullback engine
+ * without re-solving SCF or re-building AO integrals.
+ */
+class MolecularF12ForceSession {
+ public:
+  [[nodiscard]] static MolecularF12ForceSession prepare(
+      const core::System& obs_system, const core::System& cabs_system,
+      const core::System& df_aux_system, bool with_derivatives,
+      const MolecularDfMp2F12Options& options = {});
+
+  [[nodiscard]] const PreparedMolecularF12State& state() const;
+  [[nodiscard]] std::size_t ncoord() const noexcept;
+  [[nodiscard]] const std::vector<double>& raw_coul_obs() const;
+  [[nodiscard]] const std::vector<double>& b_mo_corr() const;
+  [[nodiscard]] const std::vector<double>& fit_coul_obs() const;
+  [[nodiscard]] std::vector<double> hf_forces() const;
+  [[nodiscard]] std::vector<double> pullback_forces(const MolecularF12RiCotangents& cot,
+                                                    std::size_t& work_acc) const;
+
+ private:
+  explicit MolecularF12ForceSession(std::shared_ptr<detail::FullMolecularF12Bundle> impl);
+  std::shared_ptr<detail::FullMolecularF12Bundle> impl_;
+};
+
+/** Prepared spin-resolved open-shell UHF MO-basis molecular F12 state (#3530). */
+struct PreparedMolecularUhfF12State {
+  double hf_energy{0.0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
+  std::size_t n_vir_alpha{0};
+  std::size_t n_vir_beta{0};
+  std::size_t n_mo_obs{0};
+  std::size_t n_cabs{0};
+  std::size_t n_ri{0};
+  std::size_t n_aux{0};
+  std::size_t n_aux_jk{0};
+  std::size_t n_obs_ao{0};
+  std::size_t scf_iterations{0};
+
+  std::vector<double> mo_coefficients_obs_alpha;  // [n_obs_ao, n_mo_obs]
+  std::vector<double> mo_coefficients_obs_beta;   // [n_obs_ao, n_mo_obs]
+  std::vector<double> obs_overlap;                // [n_obs_ao, n_obs_ao]
+  std::vector<double> cross_overlap_ri;           // [n_ri, n_ri] = C_ri_alpha^T S_ri C_ri_beta
+
+  std::vector<double> hcore_ri_alpha;         // [n_ri, n_ri]
+  std::vector<double> hcore_ri_beta;          // [n_ri, n_ri]
+  std::vector<double> fock_ri_alpha;          // [n_ri, n_ri]
+  std::vector<double> fock_ri_beta;           // [n_ri, n_ri]
+  std::vector<double> exchange_ri_alpha;      // [n_ri, n_ri]
+  std::vector<double> exchange_ri_beta;       // [n_ri, n_ri]
+  std::vector<double> raw_coulomb_all_alpha;  // [n_aux_jk, n_ri, n_ri]
+  std::vector<double> raw_coulomb_all_beta;   // [n_aux_jk, n_ri, n_ri]
+  std::vector<double> fit_occ_alpha;          // [n_aux_jk, n_occ_alpha, n_ri]
+  std::vector<double> fit_occ_beta;           // [n_aux_jk, n_occ_beta, n_ri]
+
+  std::vector<std::vector<double>> fit_by_occ_alpha;
+  std::vector<std::vector<double>> raw_coulomb_by_occ_alpha;
+  std::vector<std::vector<double>> raw_f12_by_occ_alpha;
+  std::vector<std::vector<double>> raw_f12_squared_by_occ_alpha;
+  std::vector<std::vector<double>> raw_f12_over_coulomb_by_occ_alpha;
+  std::vector<std::vector<double>> raw_double_commutator_by_occ_alpha;
+
+  std::vector<std::vector<double>> fit_by_occ_beta;
+  std::vector<std::vector<double>> raw_coulomb_by_occ_beta;
+  std::vector<std::vector<double>> raw_f12_by_occ_beta;
+  std::vector<std::vector<double>> raw_f12_squared_by_occ_beta;
+  std::vector<std::vector<double>> raw_f12_over_coulomb_by_occ_beta;
+  std::vector<std::vector<double>> raw_double_commutator_by_occ_beta;
+
+  std::vector<double> metric_f12;
+  std::vector<double> metric_f12_squared;
+  std::vector<double> metric_f12_over_coulomb;
+  std::vector<double> metric_double_commutator;
+};
+
+/** Spin-resolved UHF RI-MO and OBS correlation DF cotangent bundle pulled back to Cartesian
+ * nuclear forces (-dE/dR) through UHF extended Fock, CABS+, and coupled UHF CPHF (#3530). */
+struct MolecularF12UhfRiCotangents {
+  std::vector<double> bar_fock_alpha;            // [n_ri, n_ri]
+  std::vector<double> bar_fock_beta;             // [n_ri, n_ri]
+  std::vector<double> bar_exchange_alpha;        // [n_ri, n_ri]
+  std::vector<double> bar_exchange_beta;         // [n_ri, n_ri]
+  std::vector<double> bar_cross_overlap;         // [n_ri, n_ri]
+  std::vector<double> bar_fit_corr_alpha;        // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_raw_coul_corr_alpha;   // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_raw_f12_alpha;         // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_raw_f12_sq_alpha;      // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_raw_f12_over_r_alpha;  // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_raw_comm_alpha;        // [n_aux, n_occ_alpha, n_ri]
+  std::vector<double> bar_fit_corr_beta;         // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_raw_coul_corr_beta;    // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_raw_f12_beta;          // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_raw_f12_sq_beta;       // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_raw_f12_over_r_beta;   // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_raw_comm_beta;         // [n_aux, n_occ_beta, n_ri]
+  std::vector<double> bar_metric_f12;            // [n_aux, n_aux]
+  std::vector<double> bar_metric_f12_sq;         // [n_aux, n_aux]
+  std::vector<double> bar_metric_f12_over_r;     // [n_aux, n_aux]
+  std::vector<double> bar_metric_comm;           // [n_aux, n_aux]
+  /** Optional full-OBS correlation DF cotangents for UCCSD / (T) / V_sp [n_aux, n_mo, n_mo]. */
+  std::vector<double> bar_b_mo_corr_alpha;
+  std::vector<double> bar_fit_coul_obs_alpha;
+  std::vector<double> bar_raw_coul_obs_alpha;
+  std::vector<double> bar_b_mo_corr_beta;
+  std::vector<double> bar_fit_coul_obs_beta;
+  std::vector<double> bar_raw_coul_obs_beta;
+
+  MolecularF12UhfRiCotangents() = default;
+  MolecularF12UhfRiCotangents(std::size_t n_occ_alpha, std::size_t n_occ_beta, std::size_t n_ri,
+                              std::size_t n_aux)
+      : bar_fock_alpha(n_ri * n_ri, 0.0),
+        bar_fock_beta(n_ri * n_ri, 0.0),
+        bar_exchange_alpha(n_ri * n_ri, 0.0),
+        bar_exchange_beta(n_ri * n_ri, 0.0),
+        bar_cross_overlap(n_ri * n_ri, 0.0),
+        bar_fit_corr_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_raw_coul_corr_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_raw_f12_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_raw_f12_sq_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_raw_f12_over_r_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_raw_comm_alpha(n_aux * n_occ_alpha * n_ri, 0.0),
+        bar_fit_corr_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_raw_coul_corr_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_raw_f12_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_raw_f12_sq_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_raw_f12_over_r_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_raw_comm_beta(n_aux * n_occ_beta * n_ri, 0.0),
+        bar_metric_f12(n_aux * n_aux, 0.0),
+        bar_metric_f12_sq(n_aux * n_aux, 0.0),
+        bar_metric_f12_over_r(n_aux * n_aux, 0.0),
+        bar_metric_comm(n_aux * n_aux, 0.0) {}
+};
+
+/** Reusable open-shell UHF F12 preparation and exact nuclear-force pullback session (#3530). */
+class MolecularUhfF12ForceSession {
+ public:
+  [[nodiscard]] static MolecularUhfF12ForceSession prepare(
+      const core::System& obs_system, const core::System& cabs_system,
+      const core::System& df_aux_system, bool with_derivatives,
+      const MolecularDfMp2F12Options& options = {});
+
+  [[nodiscard]] const PreparedMolecularUhfF12State& state() const;
+  [[nodiscard]] std::size_t ncoord() const noexcept;
+  [[nodiscard]] const std::vector<double>& raw_coul_obs_alpha() const;
+  [[nodiscard]] const std::vector<double>& b_mo_corr_alpha() const;
+  [[nodiscard]] const std::vector<double>& fit_coul_obs_alpha() const;
+  [[nodiscard]] const std::vector<double>& raw_coul_obs_beta() const;
+  [[nodiscard]] const std::vector<double>& b_mo_corr_beta() const;
+  [[nodiscard]] const std::vector<double>& fit_coul_obs_beta() const;
+  [[nodiscard]] std::vector<double> hf_forces() const;
+  [[nodiscard]] std::vector<double> pullback_forces(const MolecularF12UhfRiCotangents& cot,
+                                                    std::size_t& work_acc) const;
+
+ private:
+  explicit MolecularUhfF12ForceSession(std::shared_ptr<detail::FullMolecularUhfF12Bundle> impl);
+  std::shared_ptr<detail::FullMolecularUhfF12Bundle> impl_;
+};
+
+/** Evaluate end-to-end closed-shell RHF or open-shell UHF DF-MP2-F12/3C(FIX) on CPU using
+ * build-time AOT kernels (automatically uses UHF when `obs_system.multiplicity != 1` or
+ * `options.unrestricted == true`). */
 [[nodiscard]] MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const MolecularDfMp2F12Options& options = {});

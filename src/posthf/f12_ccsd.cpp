@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,8 +21,19 @@
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "response/linear_problem.hpp"
+#include "response/native_gmres.hpp"
+#include "response/solve.hpp"
 
 namespace generativeqc::f12 {
+
+namespace detail {
+// Implemented in src/posthf/f12_ccsd_uhf.cpp (#3530).
+[[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, const MolecularDfCcsdF12Options& options);
+}  // namespace detail
+
 namespace {
 
 thread_local const tensor::CpuLinalgPlan* g_ccsd_linalg_plan = nullptr;
@@ -140,6 +153,716 @@ std::vector<double> build_robust_df_pair_matrix(
   return out;
 }
 
+// Exact reverse-mode VJP of build_robust_df_pair_matrix: accumulates cotangents into
+// bar_fit_corr [n_aux, n_occ, n_ri], bar_raw_op [n_aux, n_occ, n_ri], and bar_metric [n_aux,
+// n_aux].
+void pullback_robust_df_pair_matrix(
+    std::size_t n_aux, std::size_t n_occ, std::size_t n_ri, std::size_t i_occ, std::size_t j_occ,
+    std::size_t n_rows, std::size_t row_off, std::size_t n_cols, std::size_t col_off,
+    const std::vector<double>& bar_m, const std::vector<double>& fit_i,
+    const std::vector<double>& fit_j, const std::vector<double>& raw_op_i,
+    const std::vector<double>& raw_op_j, const std::vector<double>& metric_op,
+    std::vector<double>& bar_fit_corr, std::vector<double>& bar_raw_op,
+    std::vector<double>& bar_metric_op, const tensor::CpuLinalgPlan& plan) {
+  std::vector<double> fit_i_sub(n_aux * n_rows, 0.0);
+  std::vector<double> raw_i_sub(n_aux * n_rows, 0.0);
+  std::vector<double> fit_j_sub(n_aux * n_cols, 0.0);
+  std::vector<double> raw_j_sub(n_aux * n_cols, 0.0);
+  for (std::size_t a = 0; a < n_aux; ++a) {
+    std::copy_n(fit_i.data() + a * n_ri + row_off, n_rows, fit_i_sub.data() + a * n_rows);
+    std::copy_n(raw_op_i.data() + a * n_ri + row_off, n_rows, raw_i_sub.data() + a * n_rows);
+    std::copy_n(fit_j.data() + a * n_ri + col_off, n_cols, fit_j_sub.data() + a * n_cols);
+    std::copy_n(raw_op_j.data() + a * n_ri + col_off, n_cols, raw_j_sub.data() + a * n_cols);
+  }
+  std::vector<double> mf_j(n_aux * n_cols, 0.0);
+  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_aux, metric_op.data(), fit_j_sub.data(), mf_j.data(),
+                   1.0, 0.0, plan);
+  for (std::size_t k = 0; k < n_aux * n_cols; ++k) {
+    mf_j[k] = raw_j_sub[k] - mf_j[k];
+  }
+  // U = fit_i_sub * bar_m [n_aux, n_cols]
+  std::vector<double> u_mat(n_aux * n_cols, 0.0);
+  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_rows, fit_i_sub.data(), bar_m.data(), u_mat.data(),
+                   1.0, 0.0, plan);
+  // bar_fit_i_sub = (raw_j - metric * fit_j) * bar_m^T
+  std::vector<double> bar_fi(n_aux * n_rows, 0.0);
+  tensor::cpu_gemm('N', 'T', n_aux, n_rows, n_cols, mf_j.data(), bar_m.data(), bar_fi.data(), 1.0,
+                   0.0, plan);
+  // bar_raw_i_sub = fit_j_sub * bar_m^T
+  std::vector<double> bar_ri(n_aux * n_rows, 0.0);
+  tensor::cpu_gemm('N', 'T', n_aux, n_rows, n_cols, fit_j_sub.data(), bar_m.data(), bar_ri.data(),
+                   1.0, 0.0, plan);
+  // bar_fit_j_sub = raw_i_sub * bar_m - metric_op^T * U
+  std::vector<double> bar_fj(n_aux * n_cols, 0.0);
+  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_rows, raw_i_sub.data(), bar_m.data(), bar_fj.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', n_aux, n_cols, n_aux, metric_op.data(), u_mat.data(), bar_fj.data(),
+                   -1.0, 1.0, plan);
+  // bar_metric_op -= U * fit_j_sub^T
+  tensor::cpu_gemm('N', 'T', n_aux, n_aux, n_cols, u_mat.data(), fit_j_sub.data(),
+                   bar_metric_op.data(), -1.0, 1.0, plan);
+  // Scatter into [n_aux, n_occ, n_ri].
+  for (std::size_t a = 0; a < n_aux; ++a) {
+    double* dst_fi = bar_fit_corr.data() + (a * n_occ + i_occ) * n_ri + row_off;
+    double* dst_ri = bar_raw_op.data() + (a * n_occ + i_occ) * n_ri + row_off;
+    for (std::size_t r = 0; r < n_rows; ++r) {
+      dst_fi[r] += bar_fi[a * n_rows + r];
+      dst_ri[r] += bar_ri[a * n_rows + r];
+    }
+    double* dst_fj = bar_fit_corr.data() + (a * n_occ + j_occ) * n_ri + col_off;
+    double* dst_rj = bar_raw_op.data() + (a * n_occ + j_occ) * n_ri + col_off;
+    for (std::size_t c = 0; c < n_cols; ++c) {
+      dst_fj[c] += bar_fj[a * n_cols + c];
+      dst_rj[c] += u_mat[a * n_cols + c];
+    }
+  }
+}
+
+// Precomputed T1-dressed intermediates at converged (t1, t2) shared between the linear
+// Lambda-solver and the one-shot parameter pullback (zero dense O(V^4) ERI tensor allocation).
+struct DressedRccsdCache {
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_mo{0};
+  std::size_t n_aux{0};
+  std::vector<double> l_bra;
+  std::vector<double> l_ket;
+  std::vector<double> b_t;
+  std::vector<double> f_t;
+  std::vector<double> bt_oo;
+  std::vector<double> bt_ov;
+  std::vector<double> bt_vo;
+  std::vector<double> bt_vv;
+  std::vector<double> g_ovov;
+  std::vector<double> g_vovo;
+  std::vector<double> g_voov;
+  std::vector<double> g_vvoo;
+  std::vector<double> g_oooo;
+  std::vector<double> g_ooov;
+  std::vector<double> g_vvov;
+  std::vector<double> u2;
+  std::vector<double> f_vv;
+  std::vector<double> f_oo;
+  std::vector<double> w_oooo;
+  std::vector<double> w1;
+  std::vector<double> w2;
+};
+
+DressedRccsdCache build_dressed_rccsd_cache(std::size_t n_occ, std::size_t n_vir, std::size_t n_aux,
+                                            const std::vector<double>& h_eff_mo,
+                                            const std::vector<double>& b_mo,
+                                            const std::vector<double>& t1,
+                                            const std::vector<double>& t2,
+                                            const tensor::CpuLinalgPlan& plan) {
+  const std::size_t n_mo = n_occ + n_vir;
+  const std::size_t oo = n_occ * n_occ;
+  const std::size_t ov = n_occ * n_vir;
+  const std::size_t vv = n_vir * n_vir;
+
+  DressedRccsdCache c;
+  c.n_occ = n_occ;
+  c.n_vir = n_vir;
+  c.n_mo = n_mo;
+  c.n_aux = n_aux;
+  c.l_bra.assign(n_mo * n_mo, 0.0);
+  c.l_ket.assign(n_mo * n_mo, 0.0);
+  for (std::size_t p = 0; p < n_mo; ++p) {
+    c.l_bra[p * n_mo + p] = 1.0;
+    c.l_ket[p * n_mo + p] = 1.0;
+  }
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      c.l_bra[i * n_mo + (n_occ + a)] = -t1[i * n_vir + a];
+      c.l_ket[(n_occ + a) * n_mo + i] = t1[i * n_vir + a];
+    }
+  }
+
+  std::vector<double> tmp_mo(n_mo * n_mo, 0.0);
+  c.f_t.assign(n_mo * n_mo, 0.0);
+  c.b_t.assign(n_aux * n_mo * n_mo, 0.0);
+  tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, h_eff_mo.data(), c.l_ket.data(), tmp_mo.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), tmp_mo.data(), c.f_t.data(), 1.0,
+                   0.0, plan);
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    const double* bp = b_mo.data() + p * n_mo * n_mo;
+    double* btp = c.b_t.data() + p * n_mo * n_mo;
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, c.l_ket.data(), tmp_mo.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), tmp_mo.data(), btp, 1.0, 0.0,
+                     plan);
+    double tr_oo = 0.0;
+    for (std::size_t k = 0; k < n_occ; ++k) tr_oo += btp[k * n_mo + k];
+    for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) c.f_t[pq] += 2.0 * tr_oo * btp[pq];
+    for (std::size_t r = 0; r < n_mo; ++r) {
+      for (std::size_t s = 0; s < n_mo; ++s) {
+        double acc = 0.0;
+        for (std::size_t k = 0; k < n_occ; ++k) acc += btp[r * n_mo + k] * btp[k * n_mo + s];
+        c.f_t[r * n_mo + s] -= acc;
+      }
+    }
+  }
+
+  c.bt_oo.assign(n_aux * oo, 0.0);
+  c.bt_ov.assign(n_aux * ov, 0.0);
+  c.bt_vo.assign(n_aux * ov, 0.0);
+  c.bt_vv.assign(n_aux * vv, 0.0);
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    const double* btp = c.b_t.data() + p * n_mo * n_mo;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j)
+        c.bt_oo[(p * n_occ + i) * n_occ + j] = btp[i * n_mo + j];
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        c.bt_ov[(p * n_occ + i) * n_vir + a] = btp[i * n_mo + (n_occ + a)];
+        c.bt_vo[(p * n_vir + a) * n_occ + i] = btp[(n_occ + a) * n_mo + i];
+      }
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        c.bt_vv[(p * n_vir + a) * n_vir + b] = btp[(n_occ + a) * n_mo + (n_occ + b)];
+      }
+    }
+  }
+
+  c.g_ovov.assign(ov * ov, 0.0);
+  c.g_vovo.assign(ov * ov, 0.0);
+  c.g_voov.assign(ov * ov, 0.0);
+  c.g_vvoo.assign(vv * oo, 0.0);
+  c.g_oooo.assign(oo * oo, 0.0);
+  c.g_ooov.assign(oo * ov, 0.0);
+  c.g_vvov.assign(vv * ov, 0.0);
+  tensor::cpu_gemm('T', 'N', ov, ov, n_aux, c.bt_ov.data(), c.bt_ov.data(), c.g_ovov.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', ov, ov, n_aux, c.bt_vo.data(), c.bt_vo.data(), c.g_vovo.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', ov, ov, n_aux, c.bt_vo.data(), c.bt_ov.data(), c.g_voov.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', vv, oo, n_aux, c.bt_vv.data(), c.bt_oo.data(), c.g_vvoo.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', oo, oo, n_aux, c.bt_oo.data(), c.bt_oo.data(), c.g_oooo.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', oo, ov, n_aux, c.bt_oo.data(), c.bt_ov.data(), c.g_ooov.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('T', 'N', vv, ov, n_aux, c.bt_vv.data(), c.bt_ov.data(), c.g_vvov.data(), 1.0,
+                   0.0, plan);
+
+  c.u2.assign(oo * vv, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          c.u2[(i * n_occ + j) * vv + a * n_vir + b] =
+              2.0 * t2[(i * n_occ + j) * vv + a * n_vir + b] -
+              t2[(i * n_occ + j) * vv + b * n_vir + a];
+        }
+      }
+    }
+  }
+
+  c.f_vv.assign(vv, 0.0);
+  for (std::size_t a = 0; a < n_vir; ++a) {
+    for (std::size_t cc = 0; cc < n_vir; ++cc) {
+      double val = c.f_t[(n_occ + a) * n_mo + (n_occ + cc)];
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        for (std::size_t l = 0; l < n_occ; ++l) {
+          for (std::size_t d = 0; d < n_vir; ++d) {
+            val -= c.g_ovov[(k * n_vir + cc) * ov + (l * n_vir + d)] *
+                   c.u2[(k * n_occ + l) * vv + a * n_vir + d];
+          }
+        }
+      }
+      c.f_vv[a * n_vir + cc] = val;
+    }
+  }
+  c.f_oo.assign(oo, 0.0);
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      double val = c.f_t[k * n_mo + i];
+      for (std::size_t l = 0; l < n_occ; ++l) {
+        for (std::size_t cc = 0; cc < n_vir; ++cc) {
+          for (std::size_t d = 0; d < n_vir; ++d) {
+            val += c.g_ovov[(k * n_vir + cc) * ov + (l * n_vir + d)] *
+                   c.u2[(i * n_occ + l) * vv + cc * n_vir + d];
+          }
+        }
+      }
+      c.f_oo[k * n_occ + i] = val;
+    }
+  }
+  c.w_oooo.assign(oo * oo, 0.0);
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t l = 0; l < n_occ; ++l) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          double val = c.g_oooo[(k * n_occ + i) * oo + (l * n_occ + j)];
+          for (std::size_t cc = 0; cc < n_vir; ++cc) {
+            for (std::size_t d = 0; d < n_vir; ++d) {
+              val += c.g_ovov[(k * n_vir + cc) * ov + (l * n_vir + d)] *
+                     t2[(i * n_occ + j) * vv + cc * n_vir + d];
+            }
+          }
+          c.w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] = val;
+        }
+      }
+    }
+  }
+  c.w1.assign(ov * ov, 0.0);
+  c.w2.assign(ov * ov, 0.0);
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t b = 0; b < n_vir; ++b) {
+      for (std::size_t cc = 0; cc < n_vir; ++cc) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          double v1 = c.g_voov[(b * n_occ + j) * ov + (k * n_vir + cc)];
+          double v2 = c.g_vvoo[(b * n_vir + cc) * oo + (k * n_occ + j)];
+          for (std::size_t l = 0; l < n_occ; ++l) {
+            for (std::size_t d = 0; d < n_vir; ++d) {
+              const double g_kcld = c.g_ovov[(k * n_vir + cc) * ov + (l * n_vir + d)];
+              const double g_kdlc = c.g_ovov[(k * n_vir + d) * ov + (l * n_vir + cc)];
+              v1 += 0.5 * (2.0 * g_kcld - g_kdlc) * t2[(j * n_occ + l) * vv + b * n_vir + d] -
+                    0.5 * g_kcld * t2[(l * n_occ + j) * vv + b * n_vir + d];
+              v2 -= 0.5 * g_kdlc * t2[(l * n_occ + j) * vv + b * n_vir + d];
+            }
+          }
+          const std::size_t idx = ((k * n_vir + b) * n_vir + cc) * n_occ + j;
+          c.w1[idx] = v1;
+          c.w2[idx] = v2;
+        }
+      }
+    }
+  }
+  return c;
+}
+
+// Exact reverse-mode VJP of the closed-shell T1-dressed CCSD residual (R1, R2) with respect to
+// amplitudes (t1, t2) AND optionally Hamiltonian inputs (h_eff_mo, b_mo). Uses build-time AOT
+// ucc_df_ladder_tau_vjp and ucc_df_ladder_factor_vjp so zero O(V^4) ERI tensor is ever allocated.
+void rccsd_residual_vjp(const DressedRccsdCache& c, const std::vector<double>& h_eff_mo,
+                        const std::vector<double>& b_mo, const std::vector<double>& t2,
+                        std::span<const double> bar_r1, std::span<const double> bar_r2,
+                        std::size_t max_aux_slice, std::span<double> bar_t1_out,
+                        std::span<double> bar_t2_out, std::vector<double>* bar_h_eff_out,
+                        std::vector<double>* bar_b_mo_out, const tensor::CpuLinalgPlan& plan,
+                        std::size_t& work_acc) {
+  const std::size_t n_occ = c.n_occ;
+  const std::size_t n_vir = c.n_vir;
+  const std::size_t n_mo = c.n_mo;
+  const std::size_t n_aux = c.n_aux;
+  const std::size_t oo = n_occ * n_occ;
+  const std::size_t ov = n_occ * n_vir;
+  const std::size_t vv = n_vir * n_vir;
+
+  std::fill(bar_t1_out.begin(), bar_t1_out.end(), 0.0);
+  std::fill(bar_t2_out.begin(), bar_t2_out.end(), 0.0);
+
+  std::vector<double> bar_u2(oo * vv, 0.0);
+  std::vector<double> bar_f_t(n_mo * n_mo, 0.0);
+  std::vector<double> bar_f_vv(vv, 0.0);
+  std::vector<double> bar_f_oo(oo, 0.0);
+  std::vector<double> bar_w_oooo(oo * oo, 0.0);
+  std::vector<double> bar_w1(ov * ov, 0.0);
+  std::vector<double> bar_w2(ov * ov, 0.0);
+  std::vector<double> bar_g_ovov(ov * ov, 0.0);
+  std::vector<double> bar_g_vovo(ov * ov, 0.0);
+  std::vector<double> bar_g_voov(ov * ov, 0.0);
+  std::vector<double> bar_g_vvoo(vv * oo, 0.0);
+  std::vector<double> bar_g_oooo(oo * oo, 0.0);
+  std::vector<double> bar_g_ooov(oo * ov, 0.0);
+  std::vector<double> bar_g_vvov(vv * ov, 0.0);
+  std::vector<double> bar_bt_vv(n_aux * vv, 0.0);
+
+  // Step 14 VJP: r2 -> r2_half, g_vovo, w_oooo, t2.
+  std::vector<double> bar_r2_half(oo * vv, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
+          const std::size_t jiba = (j * n_occ + i) * vv + b * n_vir + a;
+          const double br = bar_r2[ijab];
+          bar_r2_half[ijab] += br;
+          bar_r2_half[jiba] += br;
+          bar_g_vovo[(a * n_occ + i) * ov + (b * n_occ + j)] += br;
+        }
+      }
+    }
+  }
+  // oooo contraction via BLAS: bar_w_oooo[(kl), (ij)] += t2[(kl), (ab)] * bar_r2[(ij), (ab)]^T
+  // and bar_t2[(kl), (ab)] += w_oooo[(kl), (ij)] * bar_r2[(ij), (ab)].
+  tensor::cpu_gemm('N', 'T', oo, oo, vv, t2.data(), bar_r2.data(), bar_w_oooo.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('N', 'N', oo, vv, oo, c.w_oooo.data(), bar_r2.data(), bar_t2_out.data(), 1.0,
+                   1.0, plan);
+
+  // Step 13 VJP: r2_half -> f_vv, f_oo, w1, w2, t2, u2.
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const double bh = bar_r2_half[(i * n_occ + j) * vv + a * n_vir + b];
+          if (bh == 0.0) continue;
+          for (std::size_t cc = 0; cc < n_vir; ++cc) {
+            bar_f_vv[a * n_vir + cc] += bh * t2[(i * n_occ + j) * vv + cc * n_vir + b];
+            bar_t2_out[(i * n_occ + j) * vv + cc * n_vir + b] += bh * c.f_vv[a * n_vir + cc];
+          }
+          for (std::size_t k = 0; k < n_occ; ++k) {
+            bar_f_oo[k * n_occ + i] -= bh * t2[(k * n_occ + j) * vv + a * n_vir + b];
+            bar_t2_out[(k * n_occ + j) * vv + a * n_vir + b] -= bh * c.f_oo[k * n_occ + i];
+          }
+          for (std::size_t k = 0; k < n_occ; ++k) {
+            for (std::size_t cc = 0; cc < n_vir; ++cc) {
+              const std::size_t w_kbcj = ((k * n_vir + b) * n_vir + cc) * n_occ + j;
+              const std::size_t w_kbci = ((k * n_vir + b) * n_vir + cc) * n_occ + i;
+              const std::size_t ikac = (i * n_occ + k) * vv + a * n_vir + cc;
+              const std::size_t kjac = (k * n_occ + j) * vv + a * n_vir + cc;
+              bar_w1[w_kbcj] += bh * c.u2[ikac];
+              bar_u2[ikac] += bh * c.w1[w_kbcj];
+              bar_w2[w_kbcj] -= bh * t2[ikac];
+              bar_t2_out[ikac] -= bh * c.w2[w_kbcj];
+              bar_w2[w_kbci] -= bh * t2[kjac];
+              bar_t2_out[kjac] -= bh * c.w2[w_kbci];
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Step 12 VJP: streamed 4-virtual ladder via build-time AOT tau_vjp + factor_vjp (ZERO O(V^4)!).
+  namespace ladder_aot = generativeqc::cc::ucc_df_ladder_aot;
+  const std::size_t tau_arena_sz =
+      ladder_aot::ucc_df_ladder_tau_vjp_arena_elements(n_occ, n_occ, n_vir, n_vir, max_aux_slice);
+  const std::size_t fac_arena_sz = ladder_aot::ucc_df_ladder_factor_vjp_arena_elements(
+      n_occ, n_occ, n_vir, n_vir, max_aux_slice);
+  std::vector<double> ladder_arena(std::max(tau_arena_sz, fac_arena_sz), 0.0);
+  const std::vector<double> zero_ss(oo * vv, 0.0);
+  for (std::size_t a0 = 0; a0 < n_aux; a0 += max_aux_slice) {
+    const std::size_t slice = std::min(max_aux_slice, n_aux - a0);
+    const double* bt_slice = c.bt_vv.data() + a0 * vv;
+
+    ladder_aot::ucc_df_ladder_tau_vjp_Inputs tin{};
+    tin.bar_r2aa = zero_ss.data();
+    tin.bar_r2ab = bar_r2.data();
+    tin.bar_r2bb = zero_ss.data();
+    tin.fit_left_alpha = bt_slice;
+    tin.fit_left_beta = bt_slice;
+    tin.raw_right_alpha = bt_slice;
+    tin.raw_right_beta = bt_slice;
+    const auto tout = ladder_aot::run_ucc_df_ladder_tau_vjp_cpu(
+        n_occ, n_occ, n_vir, n_vir, slice, tin, ladder_arena.data(), ladder_arena.size(),
+        &dispatch_ccsd_gemm);
+    work_acc +=
+        ladder_aot::ucc_df_ladder_tau_vjp_contraction_work(n_occ, n_occ, n_vir, n_vir, slice);
+    for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += tout.bar_tau_ab[k];
+
+    ladder_aot::ucc_df_ladder_factor_vjp_Inputs fin{};
+    fin.bar_r2aa = zero_ss.data();
+    fin.bar_r2ab = bar_r2.data();
+    fin.bar_r2bb = zero_ss.data();
+    fin.fit_left_alpha = bt_slice;
+    fin.fit_left_beta = bt_slice;
+    fin.raw_right_alpha = bt_slice;
+    fin.raw_right_beta = bt_slice;
+    fin.tau_aa = zero_ss.data();
+    fin.tau_ab = t2.data();
+    fin.tau_bb = zero_ss.data();
+    const auto fout = ladder_aot::run_ucc_df_ladder_factor_vjp_cpu(
+        n_occ, n_occ, n_vir, n_vir, slice, fin, ladder_arena.data(), ladder_arena.size(),
+        &dispatch_ccsd_gemm);
+    work_acc +=
+        ladder_aot::ucc_df_ladder_factor_vjp_contraction_work(n_occ, n_occ, n_vir, n_vir, slice);
+    double* dst = bar_bt_vv.data() + a0 * vv;
+    for (std::size_t k = 0; k < slice * vv; ++k) {
+      dst[k] += fout.bar_fit_left_alpha[k] + fout.bar_raw_right_beta[k];
+    }
+  }
+
+  // Steps 7-11 VJP: w1, w2, w_oooo, f_oo, f_vv.
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t b = 0; b < n_vir; ++b) {
+      for (std::size_t cc = 0; cc < n_vir; ++cc) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          const std::size_t idx = ((k * n_vir + b) * n_vir + cc) * n_occ + j;
+          const double bw1 = bar_w1[idx];
+          const double bw2 = bar_w2[idx];
+          bar_g_voov[(b * n_occ + j) * ov + (k * n_vir + cc)] += bw1;
+          bar_g_vvoo[(b * n_vir + cc) * oo + (k * n_occ + j)] += bw2;
+          if (bw1 == 0.0 && bw2 == 0.0) continue;
+          for (std::size_t l = 0; l < n_occ; ++l) {
+            for (std::size_t d = 0; d < n_vir; ++d) {
+              const std::size_t kcld = (k * n_vir + cc) * ov + (l * n_vir + d);
+              const std::size_t kdlc = (k * n_vir + d) * ov + (l * n_vir + cc);
+              const std::size_t jlbd = (j * n_occ + l) * vv + b * n_vir + d;
+              const std::size_t ljbd = (l * n_occ + j) * vv + b * n_vir + d;
+              const double g_kcld = c.g_ovov[kcld];
+              const double g_kdlc = c.g_ovov[kdlc];
+              bar_g_ovov[kcld] += bw1 * (t2[jlbd] - 0.5 * t2[ljbd]);
+              bar_g_ovov[kdlc] += bw1 * (-0.5 * t2[jlbd]) + bw2 * (-0.5 * t2[ljbd]);
+              bar_t2_out[jlbd] += bw1 * 0.5 * (2.0 * g_kcld - g_kdlc);
+              bar_t2_out[ljbd] += bw1 * (-0.5 * g_kcld) + bw2 * (-0.5 * g_kdlc);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t l = 0; l < n_occ; ++l) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          const double bw = bar_w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)];
+          bar_g_oooo[(k * n_occ + i) * oo + (l * n_occ + j)] += bw;
+          if (bw == 0.0) continue;
+          for (std::size_t cc = 0; cc < n_vir; ++cc) {
+            for (std::size_t d = 0; d < n_vir; ++d) {
+              const std::size_t kcld = (k * n_vir + cc) * ov + (l * n_vir + d);
+              const std::size_t ijcd = (i * n_occ + j) * vv + cc * n_vir + d;
+              bar_g_ovov[kcld] += bw * t2[ijcd];
+              bar_t2_out[ijcd] += bw * c.g_ovov[kcld];
+            }
+          }
+        }
+      }
+    }
+  }
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      const double bf = bar_f_oo[k * n_occ + i];
+      bar_f_t[k * n_mo + i] += bf;
+      if (bf == 0.0) continue;
+      for (std::size_t l = 0; l < n_occ; ++l) {
+        for (std::size_t cc = 0; cc < n_vir; ++cc) {
+          for (std::size_t d = 0; d < n_vir; ++d) {
+            const std::size_t kcld = (k * n_vir + cc) * ov + (l * n_vir + d);
+            const std::size_t ilcd = (i * n_occ + l) * vv + cc * n_vir + d;
+            bar_g_ovov[kcld] += bf * c.u2[ilcd];
+            bar_u2[ilcd] += bf * c.g_ovov[kcld];
+          }
+        }
+      }
+    }
+  }
+  for (std::size_t a = 0; a < n_vir; ++a) {
+    for (std::size_t cc = 0; cc < n_vir; ++cc) {
+      const double bf = bar_f_vv[a * n_vir + cc];
+      bar_f_t[(n_occ + a) * n_mo + (n_occ + cc)] += bf;
+      if (bf == 0.0) continue;
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        for (std::size_t l = 0; l < n_occ; ++l) {
+          for (std::size_t d = 0; d < n_vir; ++d) {
+            const std::size_t kcld = (k * n_vir + cc) * ov + (l * n_vir + d);
+            const std::size_t klad = (k * n_occ + l) * vv + a * n_vir + d;
+            bar_g_ovov[kcld] -= bf * c.u2[klad];
+            bar_u2[klad] -= bf * c.g_ovov[kcld];
+          }
+        }
+      }
+    }
+  }
+
+  // Step 6 VJP: r1 -> f_t, g_vvov, g_ooov, u2.
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      const double br = bar_r1[i * n_vir + a];
+      bar_f_t[(n_occ + a) * n_mo + i] += br;
+      if (br == 0.0) continue;
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
+          bar_f_t[j * n_mo + (n_occ + b)] += br * c.u2[ijab];
+          bar_u2[ijab] += br * c.f_t[j * n_mo + (n_occ + b)];
+          for (std::size_t cc = 0; cc < n_vir; ++cc) {
+            const std::size_t abjc = (a * n_vir + b) * ov + (j * n_vir + cc);
+            const std::size_t ijbc = (i * n_occ + j) * vv + b * n_vir + cc;
+            bar_g_vvov[abjc] += br * c.u2[ijbc];
+            bar_u2[ijbc] += br * c.g_vvov[abjc];
+          }
+          for (std::size_t k = 0; k < n_occ; ++k) {
+            const std::size_t kijb = (k * n_occ + i) * ov + (j * n_vir + b);
+            const std::size_t kjab = (k * n_occ + j) * vv + a * n_vir + b;
+            bar_g_ooov[kijb] -= br * c.u2[kjab];
+            bar_u2[kjab] -= br * c.g_ooov[kijb];
+          }
+        }
+      }
+    }
+  }
+
+  // Step 5 VJP: u2[i,j,a,b] = 2 t2[i,j,a,b] - t2[i,j,b,a].
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const std::size_t ijab = (i * n_occ + j) * vv + a * n_vir + b;
+          const std::size_t ijba = (i * n_occ + j) * vv + b * n_vir + a;
+          bar_t2_out[ijab] += 2.0 * bar_u2[ijab] - bar_u2[ijba];
+        }
+      }
+    }
+  }
+
+  // Step 4 VJP: dressed 2e blocks -> bar_bt_{oo,ov,vo,vv}.
+  std::vector<double> bar_bt_oo(n_aux * oo, 0.0);
+  std::vector<double> bar_bt_ov(n_aux * ov, 0.0);
+  std::vector<double> bar_bt_vo(n_aux * ov, 0.0);
+
+  auto sym_add = [](std::vector<double>& m, std::size_t d) {
+    std::vector<double> s(d * d, 0.0);
+    for (std::size_t p = 0; p < d; ++p) {
+      for (std::size_t q = 0; q < d; ++q) s[p * d + q] = m[p * d + q] + m[q * d + p];
+    }
+    return s;
+  };
+  {
+    const auto s_ovov = sym_add(bar_g_ovov, ov);
+    const auto s_vovo = sym_add(bar_g_vovo, ov);
+    const auto s_oooo = sym_add(bar_g_oooo, oo);
+    tensor::cpu_gemm('N', 'N', n_aux, ov, ov, c.bt_ov.data(), s_ovov.data(), bar_bt_ov.data(), 1.0,
+                     1.0, plan);
+    tensor::cpu_gemm('N', 'N', n_aux, ov, ov, c.bt_vo.data(), s_vovo.data(), bar_bt_vo.data(), 1.0,
+                     1.0, plan);
+    tensor::cpu_gemm('N', 'N', n_aux, oo, oo, c.bt_oo.data(), s_oooo.data(), bar_bt_oo.data(), 1.0,
+                     1.0, plan);
+  }
+  tensor::cpu_gemm('N', 'T', n_aux, ov, ov, c.bt_ov.data(), bar_g_voov.data(), bar_bt_vo.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'N', n_aux, ov, ov, c.bt_vo.data(), bar_g_voov.data(), bar_bt_ov.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'T', n_aux, vv, oo, c.bt_oo.data(), bar_g_vvoo.data(), bar_bt_vv.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'N', n_aux, oo, vv, c.bt_vv.data(), bar_g_vvoo.data(), bar_bt_oo.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'T', n_aux, oo, ov, c.bt_ov.data(), bar_g_ooov.data(), bar_bt_oo.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'N', n_aux, ov, oo, c.bt_oo.data(), bar_g_ooov.data(), bar_bt_ov.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'T', n_aux, vv, ov, c.bt_ov.data(), bar_g_vvov.data(), bar_bt_vv.data(),
+                   1.0, 1.0, plan);
+  tensor::cpu_gemm('N', 'N', n_aux, ov, vv, c.bt_vv.data(), bar_g_vvov.data(), bar_bt_ov.data(),
+                   1.0, 1.0, plan);
+
+  // Step 3 VJP: scatter into bar_b_t [n_aux, n_mo, n_mo].
+  std::vector<double> bar_b_t(n_aux * n_mo * n_mo, 0.0);
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    double* dst = bar_b_t.data() + p * n_mo * n_mo;
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j)
+        dst[i * n_mo + j] += bar_bt_oo[(p * n_occ + i) * n_occ + j];
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        dst[i * n_mo + (n_occ + a)] += bar_bt_ov[(p * n_occ + i) * n_vir + a];
+        dst[(n_occ + a) * n_mo + i] += bar_bt_vo[(p * n_vir + a) * n_occ + i];
+      }
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        dst[(n_occ + a) * n_mo + (n_occ + b)] += bar_bt_vv[(p * n_vir + a) * n_vir + b];
+      }
+    }
+  }
+
+  // Step 2 VJP: f_t and B_t -> bar_l_bra, bar_l_ket, and optionally bar_h_eff, bar_b_mo.
+  std::vector<double> bar_l_bra(n_mo * n_mo, 0.0);
+  std::vector<double> bar_l_ket(n_mo * n_mo, 0.0);
+  std::vector<double> tmp1(n_mo * n_mo, 0.0);
+
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    const double* btp = c.b_t.data() + p * n_mo * n_mo;
+    double* bbtp = bar_b_t.data() + p * n_mo * n_mo;
+    double tr_oo = 0.0;
+    for (std::size_t k = 0; k < n_occ; ++k) tr_oo += btp[k * n_mo + k];
+    double dot_fb = 0.0;
+    for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
+      dot_fb += bar_f_t[pq] * btp[pq];
+      bbtp[pq] += 2.0 * tr_oo * bar_f_t[pq];
+    }
+    for (std::size_t k = 0; k < n_occ; ++k) bbtp[k * n_mo + k] += 2.0 * dot_fb;
+    for (std::size_t r = 0; r < n_mo; ++r) {
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        double acc = 0.0;
+        for (std::size_t s = 0; s < n_mo; ++s) acc += bar_f_t[r * n_mo + s] * btp[k * n_mo + s];
+        bbtp[r * n_mo + k] -= acc;
+      }
+    }
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t s = 0; s < n_mo; ++s) {
+        double acc = 0.0;
+        for (std::size_t r = 0; r < n_mo; ++r) acc += btp[r * n_mo + k] * bar_f_t[r * n_mo + s];
+        bbtp[k * n_mo + s] -= acc;
+      }
+    }
+
+    const double* bp = b_mo.data() + p * n_mo * n_mo;
+    // B_t[p] = l_bra^T * bp * l_ket
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, c.l_ket.data(), tmp1.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp1.data(), bbtp, bar_l_bra.data(), 1.0, 1.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, bp, c.l_bra.data(), tmp1.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, tmp1.data(), bbtp, bar_l_ket.data(), 1.0, 1.0,
+                     plan);
+    if (bar_b_mo_out != nullptr) {
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), bbtp, tmp1.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp1.data(), c.l_ket.data(),
+                       bar_b_mo_out->data() + p * n_mo * n_mo, 1.0, 1.0, plan);
+    }
+  }
+
+  // f_t_core = l_bra^T * h_eff_mo * l_ket
+  tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, h_eff_mo.data(), c.l_ket.data(), tmp1.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp1.data(), bar_f_t.data(), bar_l_bra.data(), 1.0,
+                   1.0, plan);
+  tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, h_eff_mo.data(), c.l_bra.data(), tmp1.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, tmp1.data(), bar_f_t.data(), bar_l_ket.data(), 1.0,
+                   1.0, plan);
+  if (bar_h_eff_out != nullptr) {
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), bar_f_t.data(), tmp1.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp1.data(), c.l_ket.data(), bar_h_eff_out->data(),
+                     1.0, 1.0, plan);
+  }
+
+  // Step 1 VJP: l_bra[i, no+a] = -t1[i, a], l_ket[no+a, i] = +t1[i, a].
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      bar_t1_out[i * n_vir + a] =
+          -bar_l_bra[i * n_mo + (n_occ + a)] + bar_l_ket[(n_occ + a) * n_mo + i];
+    }
+  }
+}
+
+// Compute Lee-Taylor T1, Janssen-Nielsen D1, max|t1|, max|t2| for closed-shell RHF amplitudes.
+void compute_rhf_amplitude_diagnostics(std::size_t n_occ, std::size_t n_vir,
+                                       const std::vector<double>& t1, const std::vector<double>& t2,
+                                       const tensor::CpuLinalgPlan& plan, double& t1_diag,
+                                       double& d1_diag, double& max_t1, double& max_t2) {
+  double t1_sq = 0.0;
+  max_t1 = 0.0;
+  for (double v : t1) {
+    t1_sq += v * v;
+    max_t1 = std::max(max_t1, std::abs(v));
+  }
+  max_t2 = 0.0;
+  for (double v : t2) max_t2 = std::max(max_t2, std::abs(v));
+  t1_diag = n_occ > 0 ? std::sqrt(t1_sq / static_cast<double>(2 * n_occ)) : 0.0;
+  d1_diag = 0.0;
+  if (n_occ > 0 && n_vir > 0) {
+    std::vector<double> gram(n_occ * n_occ, 0.0);
+    tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, t1.data(), t1.data(), gram.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = i + 1; j < n_occ; ++j) {
+        const double sym = 0.5 * (gram[i * n_occ + j] + gram[j * n_occ + i]);
+        gram[i * n_occ + j] = sym;
+        gram[j * n_occ + i] = sym;
+      }
+    }
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(gram), n_occ, plan);
+    double max_ev = 0.0;
+    for (double v : eig.values) max_ev = std::max(max_ev, v);
+    d1_diag = std::sqrt(max_ev);
+  }
+}
+
 }  // namespace
 
 MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
@@ -148,21 +871,26 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   if (options.ladder_aux_tile == 0 || options.v_tile_size == 0) {
     throw std::invalid_argument("CCSD-F12b tile sizes must be strictly positive");
   }
-  if (options.mp2_f12.compute_forces) {
-    if (options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
-      throw std::invalid_argument(
-          "Köhn (T)-F12 is energy-only and cannot be paired with analytic forces (#3202)");
-    }
+  if (options.mp2_f12.unrestricted || obs_system.multiplicity != 1) {
+    return detail::compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
+                                                          options);
+  }
+  if (options.mp2_f12.compute_forces &&
+      options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
     throw std::invalid_argument(
-        "direct DF-CCSD-F12b analytic forces are not yet supported; set compute_forces=false "
-        "or use evaluate_focal_richardson_fd_forces_cpu (#3201/#3206)");
+        "Köhn (T)-F12 is energy-only and cannot be paired with analytic forces (#3202)");
   }
 
-  // 1. Prepare shared closed-shell DF-RHF, CABS+ RI frame, and F12 DF tensors.
-  MolecularDfMp2F12Options prep_opts = options.mp2_f12;
-  prep_opts.compute_forces = false;
-  const auto state =
-      prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, prep_opts);
+  const bool compute_forces = options.mp2_f12.compute_forces;
+
+  // 1. Prepare shared closed-shell DF-RHF, CABS+ RI frame, OBS correlation DF, and F12 DF tensors.
+  const auto session = MolecularF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
+                                                         compute_forces, options.mp2_f12);
+  const auto& state = session.state();
+  const auto& raw_coul_obs = session.raw_coul_obs();
+  const auto& b_mo = session.b_mo_corr();
+  const auto& fit_coul_obs = session.fit_coul_obs();
+
   const std::size_t n_occ = state.n_occ;
   const std::size_t n_vir = state.n_vir;
   const std::size_t n_cabs = state.n_cabs;
@@ -190,63 +918,34 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
   total_work += cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
-  const auto cabs = solve_cabs_singles_cpu(n_occ, n_ri, fock_ri, false, plan);
+  const auto cabs = solve_cabs_singles_cpu(n_occ, n_ri, fock_ri, compute_forces, plan);
   total_work += cabs.contraction_work;
 
   // Canonical OBS orbital energies from diagonal of fock_ri.
   std::vector<double> eps_occ(n_occ, 0.0);
   std::vector<double> eps_vir(n_vir, 0.0);
   std::vector<double> eps_cabs(n_cabs, 0.0);
-  for (std::size_t i = 0; i < n_occ; ++i) {
-    eps_occ[i] = fock_ri[i * n_ri + i];
-  }
-  for (std::size_t a = 0; a < n_vir; ++a) {
-    eps_vir[a] = fock_ri[(n_occ + a) * n_ri + (n_occ + a)];
-  }
-  for (std::size_t x = 0; x < n_cabs; ++x) {
-    eps_cabs[x] = fock_ri[(n_mo + x) * n_ri + (n_mo + x)];
-  }
+  for (std::size_t i = 0; i < n_occ; ++i) eps_occ[i] = fock_ri[i * n_ri + i];
+  for (std::size_t a = 0; a < n_vir; ++a) eps_vir[a] = fock_ri[(n_occ + a) * n_ri + (n_occ + a)];
+  for (std::size_t x = 0; x < n_cabs; ++x) eps_cabs[x] = fock_ri[(n_mo + x) * n_ri + (n_mo + x)];
 
-  // 3. Build whitened correlation 3-index DF tensor B_mo [n_aux, n_mo, n_mo] in canonical OBS MO
-  //    basis and raw_coulomb_obs [n_aux, n_mo, n_mo] + fit_obs = J^{-1} raw_coulomb_obs.
-  const auto df_obs_corr =
-      integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
-  const auto metric_corr = integrals::factor_density_fitting_metric(
-      df_obs_corr.metric, n_aux, options.mp2_f12.metric_relative_threshold);
-  const std::size_t n_obs_ao = state.n_obs_ao;
-  const std::size_t n_obs_ao_sq = n_obs_ao * n_obs_ao;
-
-  std::vector<double> raw_coul_obs(n_aux * n_mo * n_mo, 0.0);
-  {
-    std::vector<double> ao_slice(n_obs_ao_sq, 0.0);
-    std::vector<double> half(n_obs_ao * n_mo, 0.0);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-        for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
-          ao_slice[mu * n_obs_ao + nu] = df_obs_corr.three_center[(mu * n_obs_ao + nu) * n_aux + p];
-        }
-      }
-      tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
-                       state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_obs_ao, state.mo_coefficients_obs.data(),
-                       half.data(), raw_coul_obs.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
-    }
-  }
-  std::vector<double> b_mo(n_aux * n_mo * n_mo, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                   raw_coul_obs.data(), b_mo.data(), 1.0, 0.0, plan);
-  std::vector<double> fit_coul_obs(n_aux * n_mo * n_mo, 0.0);
-  tensor::cpu_gemm('T', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                   b_mo.data(), fit_coul_obs.data(), 1.0, 0.0, plan);
-
-  // 4. Evaluate MP2-F12/3C(FIX) pair energies, per-occupied-orbital decompositions (for (T+)),
+  // 3. Evaluate MP2-F12/3C(FIX) pair energies, per-occupied-orbital decompositions (for (T+)),
   //    uncoupled F12 geminal energy, and SP-weighted C_sp / V_sp couplings (#3201).
   namespace pair_aot = generativeqc::f12::mp2_pair_generated;
   namespace vtile_aot = generativeqc::f12::cc_v_tile_generated;
   const std::size_t diag_arena = pair_aot::mp2_f12_diag_arena_elements(n_occ, n_vir, n_cabs, n_aux);
   const std::size_t offdiag_arena =
       (n_occ > 1) ? pair_aot::mp2_f12_offdiag_arena_elements(n_occ, n_vir, n_cabs, n_aux) : 0;
-  std::vector<double> pair_arena(std::max(diag_arena, offdiag_arena), 0.0);
+  std::size_t max_pair_arena = std::max(diag_arena, offdiag_arena);
+  if (compute_forces) {
+    max_pair_arena = std::max(
+        max_pair_arena, pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ, n_vir, n_cabs, n_aux));
+    if (n_occ > 1) {
+      max_pair_arena = std::max(max_pair_arena, pair_aot::mp2_f12_offdiag_vjp_arena_elements(
+                                                    n_occ, n_vir, n_cabs, n_aux));
+    }
+  }
+  std::vector<double> pair_arena(max_pair_arena, 0.0);
 
   const std::size_t oo = n_occ * n_occ;
   const std::size_t vv = n_vir * n_vir;
@@ -258,13 +957,41 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   double mp2_f12_energy = 0.0;
   double f12_uncoupled_energy = 0.0;
 
+  std::optional<MolecularF12RiCotangents> mp2_ord_cot;
+  std::optional<MolecularF12RiCotangents> mp2_f12_cot;
+  std::optional<MolecularF12RiCotangents> delta_cc_cot;
+  if (compute_forces) {
+    mp2_ord_cot.emplace(n_occ, n_ri, n_aux);
+    mp2_f12_cot.emplace(n_occ, n_ri, n_aux);
+    delta_cc_cot.emplace(n_occ, n_ri, n_aux);
+    delta_cc_cot->bar_b_mo_corr.assign(n_aux * n_mo * n_mo, 0.0);
+    delta_cc_cot->bar_fit_coul_obs.assign(n_aux * n_mo * n_mo, 0.0);
+    delta_cc_cot->bar_raw_coul_obs.assign(n_aux * n_mo * n_mo, 0.0);
+  }
+  std::vector<double> bar_c_sp_from_mp2(oo * vv, 0.0);
+
+  auto add_occ_slice = [&](std::vector<double>& dst_all, std::size_t occ_idx, const double* src) {
+    for (std::size_t a = 0; a < n_aux; ++a) {
+      double* dst = dst_all.data() + (a * n_occ + occ_idx) * n_ri;
+      const double* s = src + a * n_ri;
+      for (std::size_t p = 0; p < n_ri; ++p) dst[p] += s[p];
+    }
+  };
+  auto add_vec = [](std::vector<double>& dst, const double* src) {
+    for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += src[k];
+  };
+
   std::vector<double> select_i(n_occ, 0.0);
   std::vector<double> select_j(n_occ, 0.0);
+  const double bar_one = 1.0;
 
-  // Reusable virtual-tiled cc_f12_v_tile workspace (bounded O(v_tile^2), never O(V^4)!).
   const std::size_t tile_v = std::min(options.v_tile_size, n_vir);
-  std::vector<double> vtile_arena(
-      vtile_aot::cc_f12_v_tile_arena_elements(n_mo, n_aux, tile_v, tile_v), 0.0);
+  std::size_t vtile_arena_sz = vtile_aot::cc_f12_v_tile_arena_elements(n_mo, n_aux, tile_v, tile_v);
+  if (compute_forces) {
+    vtile_arena_sz = std::max(
+        vtile_arena_sz, vtile_aot::cc_f12_v_tile_vjp_arena_elements(n_mo, n_aux, tile_v, tile_v));
+  }
+  std::vector<double> vtile_arena(vtile_arena_sz, 0.0);
 
   auto build_projected_v_pair = [&](std::size_t i, std::size_t j) -> std::vector<double> {
     const auto gem_obs = build_robust_df_pair_matrix(
@@ -319,6 +1046,25 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     return v_pair;
   };
 
+  auto accum_bar_g_pair = [&](std::size_t i, std::size_t j, const std::vector<double>& bar_g,
+                              MolecularF12RiCotangents& cot) {
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double* fit_p = state.fit_by_occ[i].data() + p * n_ri + n_occ;
+      const double* raw_p = state.raw_coulomb_by_occ[j].data() + p * n_ri + n_occ;
+      double* bfit = cot.bar_fit_corr.data() + (p * n_occ + i) * n_ri + n_occ;
+      double* braw = cot.bar_raw_coul_corr.data() + (p * n_occ + j) * n_ri + n_occ;
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        double acc_f = 0.0;
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const double bg = bar_g[a * n_vir + b];
+          acc_f += bg * raw_p[b];
+          braw[b] += fit_p[a] * bg;
+        }
+        bfit[a] += acc_f;
+      }
+    }
+  };
+
   for (std::size_t i = 0; i < n_occ; ++i) {
     std::fill(select_i.begin(), select_i.end(), 0.0);
     select_i[i] = 1.0;
@@ -348,6 +1094,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
     double e_mp2_ii = 0.0;
     double mp2_c_couple_ii = 0.0;
+    std::vector<double> bar_g_ord;
+    std::vector<double> bar_g_sub;
+    if (compute_forces) {
+      bar_g_ord.assign(vv, 0.0);
+      bar_g_sub.assign(vv, 0.0);
+    }
     for (std::size_t a = 0; a < n_vir; ++a) {
       for (std::size_t b = 0; b < n_vir; ++b) {
         const std::size_t ab = a * n_vir + b;
@@ -356,19 +1108,74 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         e_mp2_ii -= gab * gab * inv_g;
         const double c_val = 0.5 * dout.c_direct[ab];
         c_sp[(i * n_occ + i) * vv + ab] = c_val;
-        // Separate the MP2 C-coupling from the pure geminal (2 V c + c B c) energy:
         mp2_c_couple_ii += -(2.0 * gab * c_val + c_val * c_val) * inv_g;
+        if (compute_forces) {
+          bar_g_ord[ab] = -2.0 * gab * inv_g;
+          const double bar_gap_ord = gab * gab * inv_g * inv_g;
+          mp2_ord_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bar_gap_ord;
+          mp2_ord_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bar_gap_ord;
+          mp2_ord_cot->bar_fock[i * n_ri + i] -= 2.0 * bar_gap_ord;
+
+          // Subtract E_MP2_ref = -(g + 1_f12 * c_sp)^2 * inv_g in delta_ccsd_f12b:
+          // -E_MP2_ref = +(g + c_eff)^2 * inv_g.
+          const double c_eff = options.enable_f12 ? c_val : 0.0;
+          const double gc = gab + c_eff;
+          bar_g_sub[ab] = 2.0 * gc * inv_g;
+          if (options.enable_f12) {
+            bar_c_sp_from_mp2[(i * n_occ + i) * vv + ab] += 2.0 * gc * inv_g;
+          }
+          const double bar_gap_sub = -gc * gc * inv_g * inv_g;
+          delta_cc_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bar_gap_sub;
+          delta_cc_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bar_gap_sub;
+          delta_cc_cot->bar_fock[i * n_ri + i] -= 2.0 * bar_gap_sub;
+        }
       }
     }
     mp2_energy += e_mp2_ii;
     e_mp2_occ[i] += e_mp2_ii;
     f12_uncoupled_energy += (e_f12_ii - mp2_c_couple_ii);
 
+    if (compute_forces) {
+      accum_bar_g_pair(i, i, bar_g_ord, *mp2_ord_cot);
+      accum_bar_g_pair(i, i, bar_g_sub, *delta_cc_cot);
+      if (options.enable_f12) {
+        pair_aot::mp2_f12_diag_vjp_Inputs dv{};
+        dv.bar_pair_energy = &bar_one;
+        dv.exchange = din.exchange;
+        dv.fit_i = din.fit_i;
+        dv.fock = din.fock;
+        dv.metric_double_commutator = din.metric_double_commutator;
+        dv.metric_f12 = din.metric_f12;
+        dv.metric_f12_over_coulomb = din.metric_f12_over_coulomb;
+        dv.metric_f12_squared = din.metric_f12_squared;
+        dv.raw_coulomb_i = din.raw_coulomb_i;
+        dv.raw_double_commutator_i = din.raw_double_commutator_i;
+        dv.raw_f12_i = din.raw_f12_i;
+        dv.raw_f12_over_coulomb_i = din.raw_f12_over_coulomb_i;
+        dv.raw_f12_squared_i = din.raw_f12_squared_i;
+        dv.select_i = din.select_i;
+        const auto dvo =
+            pair_aot::run_mp2_f12_diag_vjp_cpu(n_occ, n_vir, n_cabs, n_aux, dv, pair_arena.data(),
+                                               pair_arena.size(), &dispatch_ccsd_gemm);
+        total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+        add_vec(mp2_f12_cot->bar_fock, dvo.bar_fock);
+        add_vec(mp2_f12_cot->bar_exchange, dvo.bar_exchange);
+        add_occ_slice(mp2_f12_cot->bar_fit_corr, i, dvo.bar_fit_i);
+        add_occ_slice(mp2_f12_cot->bar_raw_coul_corr, i, dvo.bar_raw_coulomb_i);
+        add_occ_slice(mp2_f12_cot->bar_raw_f12, i, dvo.bar_raw_f12_i);
+        add_occ_slice(mp2_f12_cot->bar_raw_f12_sq, i, dvo.bar_raw_f12_squared_i);
+        add_occ_slice(mp2_f12_cot->bar_raw_f12_over_r, i, dvo.bar_raw_f12_over_coulomb_i);
+        add_occ_slice(mp2_f12_cot->bar_raw_comm, i, dvo.bar_raw_double_commutator_i);
+        add_vec(mp2_f12_cot->bar_metric_f12, dvo.bar_metric_f12);
+        add_vec(mp2_f12_cot->bar_metric_f12_sq, dvo.bar_metric_f12_squared);
+        add_vec(mp2_f12_cot->bar_metric_f12_over_r, dvo.bar_metric_f12_over_coulomb);
+        add_vec(mp2_f12_cot->bar_metric_comm, dvo.bar_metric_double_commutator);
+      }
+    }
+
     if (options.enable_f12) {
       const auto v_ii = build_projected_v_pair(i, i);
-      for (std::size_t ab = 0; ab < vv; ++ab) {
-        v_sp[(i * n_occ + i) * vv + ab] = 0.5 * v_ii[ab];
-      }
+      for (std::size_t ab = 0; ab < vv; ++ab) v_sp[(i * n_occ + i) * vv + ab] = 0.5 * v_ii[ab];
     }
 
     for (std::size_t j = i + 1; j < n_occ; ++j) {
@@ -407,6 +1214,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
       double e_mp2_ij = 0.0;
       double mp2_c_couple_ij = 0.0;
+      if (compute_forces) {
+        std::fill(bar_g_ord.begin(), bar_g_ord.end(), 0.0);
+        std::fill(bar_g_sub.begin(), bar_g_sub.end(), 0.0);
+      }
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
           const std::size_t ab = a * n_vir + b;
@@ -422,12 +1233,83 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           mp2_c_couple_ij -=
               2.0 * ((2.0 * (gab + cab) - (gba + cba)) * (gab + cab) - (2.0 * gab - gba) * gab) *
               inv_g;
+          if (compute_forces) {
+            bar_g_ord[ab] = -2.0 * (4.0 * gab - 2.0 * gba) * inv_g;
+            const double bar_gap_ord = 2.0 * (2.0 * gab - gba) * gab * inv_g * inv_g;
+            mp2_ord_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bar_gap_ord;
+            mp2_ord_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bar_gap_ord;
+            mp2_ord_cot->bar_fock[i * n_ri + i] -= bar_gap_ord;
+            mp2_ord_cot->bar_fock[j * n_ri + j] -= bar_gap_ord;
+
+            // -E_MP2_ref_ij = +2 * (2 * m_ab - m_ba) * m_ab * inv_g where m = g + 1_f12 * c_sp.
+            const double mab = gab + (options.enable_f12 ? cab : 0.0);
+            const double mba = gba + (options.enable_f12 ? cba : 0.0);
+            const double dm = 2.0 * (4.0 * mab - 2.0 * mba) * inv_g;
+            bar_g_sub[ab] = dm;
+            if (options.enable_f12) {
+              bar_c_sp_from_mp2[(i * n_occ + j) * vv + ab] += dm;
+            }
+            const double bar_gap_sub = -2.0 * (2.0 * mab - mba) * mab * inv_g * inv_g;
+            delta_cc_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bar_gap_sub;
+            delta_cc_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bar_gap_sub;
+            delta_cc_cot->bar_fock[i * n_ri + i] -= bar_gap_sub;
+            delta_cc_cot->bar_fock[j * n_ri + j] -= bar_gap_sub;
+          }
         }
       }
       mp2_energy += e_mp2_ij;
       e_mp2_occ[i] += 0.5 * e_mp2_ij;
       e_mp2_occ[j] += 0.5 * e_mp2_ij;
       f12_uncoupled_energy += (e_f12_ij - mp2_c_couple_ij);
+
+      if (compute_forces) {
+        accum_bar_g_pair(i, j, bar_g_ord, *mp2_ord_cot);
+        accum_bar_g_pair(i, j, bar_g_sub, *delta_cc_cot);
+        if (options.enable_f12) {
+          pair_aot::mp2_f12_offdiag_vjp_Inputs ov_in{};
+          ov_in.bar_pair_energy = &bar_one;
+          ov_in.exchange = oin.exchange;
+          ov_in.fit_i = oin.fit_i;
+          ov_in.fit_j = oin.fit_j;
+          ov_in.fock = oin.fock;
+          ov_in.metric_double_commutator = oin.metric_double_commutator;
+          ov_in.metric_f12 = oin.metric_f12;
+          ov_in.metric_f12_over_coulomb = oin.metric_f12_over_coulomb;
+          ov_in.metric_f12_squared = oin.metric_f12_squared;
+          ov_in.raw_coulomb_j = oin.raw_coulomb_j;
+          ov_in.raw_double_commutator_i = oin.raw_double_commutator_i;
+          ov_in.raw_double_commutator_j = oin.raw_double_commutator_j;
+          ov_in.raw_f12_i = oin.raw_f12_i;
+          ov_in.raw_f12_j = oin.raw_f12_j;
+          ov_in.raw_f12_over_coulomb_i = oin.raw_f12_over_coulomb_i;
+          ov_in.raw_f12_over_coulomb_j = oin.raw_f12_over_coulomb_j;
+          ov_in.raw_f12_squared_i = oin.raw_f12_squared_i;
+          ov_in.raw_f12_squared_j = oin.raw_f12_squared_j;
+          ov_in.select_i = oin.select_i;
+          ov_in.select_j = oin.select_j;
+          const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
+              n_occ, n_vir, n_cabs, n_aux, ov_in, pair_arena.data(), pair_arena.size(),
+              &dispatch_ccsd_gemm);
+          total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+          add_vec(mp2_f12_cot->bar_fock, ovo.bar_fock);
+          add_vec(mp2_f12_cot->bar_exchange, ovo.bar_exchange);
+          add_occ_slice(mp2_f12_cot->bar_fit_corr, i, ovo.bar_fit_i);
+          add_occ_slice(mp2_f12_cot->bar_fit_corr, j, ovo.bar_fit_j);
+          add_occ_slice(mp2_f12_cot->bar_raw_coul_corr, j, ovo.bar_raw_coulomb_j);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12, i, ovo.bar_raw_f12_i);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12, j, ovo.bar_raw_f12_j);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12_sq, i, ovo.bar_raw_f12_squared_i);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12_sq, j, ovo.bar_raw_f12_squared_j);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12_over_r, i, ovo.bar_raw_f12_over_coulomb_i);
+          add_occ_slice(mp2_f12_cot->bar_raw_f12_over_r, j, ovo.bar_raw_f12_over_coulomb_j);
+          add_occ_slice(mp2_f12_cot->bar_raw_comm, i, ovo.bar_raw_double_commutator_i);
+          add_occ_slice(mp2_f12_cot->bar_raw_comm, j, ovo.bar_raw_double_commutator_j);
+          add_vec(mp2_f12_cot->bar_metric_f12, ovo.bar_metric_f12);
+          add_vec(mp2_f12_cot->bar_metric_f12_sq, ovo.bar_metric_f12_squared);
+          add_vec(mp2_f12_cot->bar_metric_f12_over_r, ovo.bar_metric_f12_over_coulomb);
+          add_vec(mp2_f12_cot->bar_metric_comm, ovo.bar_metric_double_commutator);
+        }
+      }
 
       if (options.enable_f12) {
         const auto v_ij = build_projected_v_pair(i, j);
@@ -442,41 +1324,24 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   }
 
-  // 5. Solve closed-shell T1-dressed DF-RCCSD / DF-CCSD-F12b amplitudes with Pulay DIIS.
-  //    Effective correlation-DF core Hamiltonian h_eff_mo = diag(eps) - (2 J_corr(D) - K_corr(D))
-  //    guarantees exact canonical f_t = diag(eps) at t1 = 0 even with separate JK/corr DF bases.
+  // 4. Solve closed-shell T1-dressed DF-RCCSD / DF-CCSD-F12b amplitudes with Pulay DIIS.
   std::vector<double> h_eff_mo(n_mo * n_mo, 0.0);
-  for (std::size_t i = 0; i < n_occ; ++i) {
-    h_eff_mo[i * n_mo + i] = eps_occ[i];
-  }
-  for (std::size_t a = 0; a < n_vir; ++a) {
-    h_eff_mo[(n_occ + a) * n_mo + (n_occ + a)] = eps_vir[a];
-  }
-  {
-    std::vector<double> tmp_k(n_mo * n_mo, 0.0);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* bp = b_mo.data() + p * n_mo * n_mo;
-      double tr_oo = 0.0;
-      for (std::size_t k = 0; k < n_occ; ++k) {
-        tr_oo += bp[k * n_mo + k];
-      }
-      for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
-        h_eff_mo[pq] -= 2.0 * tr_oo * bp[pq];
-      }
-      // +K_corr(D)[p, q] = sum_k B[P, p, k] * B[P, k, q].
-      for (std::size_t r = 0; r < n_mo; ++r) {
-        for (std::size_t s = 0; s < n_mo; ++s) {
-          double acc = 0.0;
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            acc += bp[r * n_mo + k] * bp[k * n_mo + s];
-          }
-          h_eff_mo[r * n_mo + s] += acc;
-        }
+  for (std::size_t i = 0; i < n_occ; ++i) h_eff_mo[i * n_mo + i] = eps_occ[i];
+  for (std::size_t a = 0; a < n_vir; ++a) h_eff_mo[(n_occ + a) * n_mo + (n_occ + a)] = eps_vir[a];
+  for (std::size_t p = 0; p < n_aux; ++p) {
+    const double* bp = b_mo.data() + p * n_mo * n_mo;
+    double tr_oo = 0.0;
+    for (std::size_t k = 0; k < n_occ; ++k) tr_oo += bp[k * n_mo + k];
+    for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) h_eff_mo[pq] -= 2.0 * tr_oo * bp[pq];
+    for (std::size_t r = 0; r < n_mo; ++r) {
+      for (std::size_t s = 0; s < n_mo; ++s) {
+        double acc = 0.0;
+        for (std::size_t k = 0; k < n_occ; ++k) acc += bp[r * n_mo + k] * bp[k * n_mo + s];
+        h_eff_mo[r * n_mo + s] += acc;
       }
     }
   }
 
-  // Bare canonical (ia|jb) [n_occ, n_vir, n_occ, n_vir] for energy evaluation and MP2 guess.
   const std::size_t ov = n_occ * n_vir;
   std::vector<double> b_ov(n_aux * ov, 0.0);
   for (std::size_t p = 0; p < n_aux; ++p) {
@@ -507,7 +1372,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   }
 
-  // Pre-allocate ladder AOT arena for bounded auxiliary chunks (ZERO O(V^4) ERI tensor!).
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_aot;
   const std::size_t max_aux_slice = std::min(options.ladder_aux_tile, n_aux);
   std::vector<double> ladder_arena(
@@ -519,136 +1383,35 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   std::vector<std::vector<double>> diis_vecs;
   std::vector<std::vector<double>> diis_errs;
 
+  const double amp_tol =
+      compute_forces ? std::min(options.amplitude_tolerance, 1.0e-11) : options.amplitude_tolerance;
+  const double eng_tol =
+      compute_forces ? std::min(options.energy_tolerance, 1.0e-12) : options.energy_tolerance;
+
   double prev_cc_e = std::numeric_limits<double>::quiet_NaN();
   double final_res_norm = 0.0;
   std::size_t iters_done = 0;
   bool converged = false;
-
-  std::vector<double> l_bra(n_mo * n_mo, 0.0);
-  std::vector<double> l_ket(n_mo * n_mo, 0.0);
-  std::vector<double> b_t(n_aux * n_mo * n_mo, 0.0);
-  std::vector<double> tmp_mo(n_mo * n_mo, 0.0);
-  std::vector<double> f_t(n_mo * n_mo, 0.0);
+  DressedRccsdCache final_cache;
 
   for (std::size_t iter = 1; iter <= options.max_iterations; ++iter) {
-    // Build T1-dressing matrices L_bra = I - T1_ov and L_ket = I + T1_vo.
-    std::fill(l_bra.begin(), l_bra.end(), 0.0);
-    std::fill(l_ket.begin(), l_ket.end(), 0.0);
-    for (std::size_t p = 0; p < n_mo; ++p) {
-      l_bra[p * n_mo + p] = 1.0;
-      l_ket[p * n_mo + p] = 1.0;
-    }
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        l_bra[i * n_mo + (n_occ + a)] = -t1[i * n_vir + a];
-        l_ket[(n_occ + a) * n_mo + i] = t1[i * n_vir + a];
-      }
-    }
+    auto cache = build_dressed_rccsd_cache(n_occ, n_vir, n_aux, h_eff_mo, b_mo, t1, t2, plan);
 
-    // Dress 3-index DF tensor B_t[P] = L_bra^T * B_mo[P] * L_ket and dressed Fock f_t.
-    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, h_eff_mo.data(), l_ket.data(), tmp_mo.data(), 1.0,
-                     0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, l_bra.data(), tmp_mo.data(), f_t.data(), 1.0, 0.0,
-                     plan);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* bp = b_mo.data() + p * n_mo * n_mo;
-      double* btp = b_t.data() + p * n_mo * n_mo;
-      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, l_ket.data(), tmp_mo.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, l_bra.data(), tmp_mo.data(), btp, 1.0, 0.0,
-                       plan);
-      double tr_oo = 0.0;
-      for (std::size_t k = 0; k < n_occ; ++k) {
-        tr_oo += btp[k * n_mo + k];
-      }
-      for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
-        f_t[pq] += 2.0 * tr_oo * btp[pq];
-      }
-      for (std::size_t r = 0; r < n_mo; ++r) {
-        for (std::size_t s = 0; s < n_mo; ++s) {
-          double acc = 0.0;
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            acc += btp[r * n_mo + k] * btp[k * n_mo + s];
-          }
-          f_t[r * n_mo + s] -= acc;
-        }
-      }
-    }
-
-    // Extract dressed 3-index slices (oo, ov, vo, vv) for GEMM assembly of all <=3-virtual blocks.
-    std::vector<double> bt_oo(n_aux * oo, 0.0);
-    std::vector<double> bt_ov(n_aux * ov, 0.0);
-    std::vector<double> bt_vo(n_aux * ov, 0.0);
-    std::vector<double> bt_vv(n_aux * vv, 0.0);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* btp = b_t.data() + p * n_mo * n_mo;
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t j = 0; j < n_occ; ++j) {
-          bt_oo[(p * n_occ + i) * n_occ + j] = btp[i * n_mo + j];
-        }
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          bt_ov[(p * n_occ + i) * n_vir + a] = btp[i * n_mo + (n_occ + a)];
-          bt_vo[(p * n_vir + a) * n_occ + i] = btp[(n_occ + a) * n_mo + i];
-        }
-      }
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          bt_vv[(p * n_vir + a) * n_vir + b] = btp[(n_occ + a) * n_mo + (n_occ + b)];
-        }
-      }
-    }
-
-    // Assemble <=3-virtual dressed integral blocks via BLAS GEMMs (ZERO O(V^4) block!).
-    std::vector<double> g_ovov(ov * ov, 0.0);
-    std::vector<double> g_vovo(ov * ov, 0.0);
-    std::vector<double> g_voov(ov * ov, 0.0);
-    std::vector<double> g_vvoo(vv * oo, 0.0);
-    std::vector<double> g_oooo(oo * oo, 0.0);
-    std::vector<double> g_ooov(oo * ov, 0.0);
-    std::vector<double> g_vvov(vv * ov, 0.0);
-    tensor::cpu_gemm('T', 'N', ov, ov, n_aux, bt_ov.data(), bt_ov.data(), g_ovov.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', ov, ov, n_aux, bt_vo.data(), bt_vo.data(), g_vovo.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', ov, ov, n_aux, bt_vo.data(), bt_ov.data(), g_voov.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', vv, oo, n_aux, bt_vv.data(), bt_oo.data(), g_vvoo.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', oo, oo, n_aux, bt_oo.data(), bt_oo.data(), g_oooo.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', oo, ov, n_aux, bt_oo.data(), bt_ov.data(), g_ooov.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', vv, ov, n_aux, bt_vv.data(), bt_ov.data(), g_vvov.data(), 1.0, 0.0,
-                     plan);
-
-    // Spin-adapted u2[i, j, a, b] = 2 t2[i, j, a, b] - t2[i, j, b, a].
-    std::vector<double> u2(oo * vv, 0.0);
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t j = 0; j < n_occ; ++j) {
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            u2[(i * n_occ + j) * vv + a * n_vir + b] =
-                2.0 * t2[(i * n_occ + j) * vv + a * n_vir + b] -
-                t2[(i * n_occ + j) * vv + b * n_vir + a];
-          }
-        }
-      }
-    }
-
-    // 1. Exact T1-dressed singles residual R1[i, a].
     std::vector<double> r1(ov, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_vir; ++a) {
-        double val = f_t[(n_occ + a) * n_mo + i];
+        double val = cache.f_t[(n_occ + a) * n_mo + i];
         for (std::size_t j = 0; j < n_occ; ++j) {
           for (std::size_t b = 0; b < n_vir; ++b) {
-            val += f_t[j * n_mo + (n_occ + b)] * u2[(i * n_occ + j) * vv + a * n_vir + b];
-            for (std::size_t c = 0; c < n_vir; ++c) {
-              val += g_vvov[(a * n_vir + b) * ov + (j * n_vir + c)] *
-                     u2[(i * n_occ + j) * vv + b * n_vir + c];
+            val +=
+                cache.f_t[j * n_mo + (n_occ + b)] * cache.u2[(i * n_occ + j) * vv + a * n_vir + b];
+            for (std::size_t cc = 0; cc < n_vir; ++cc) {
+              val += cache.g_vvov[(a * n_vir + b) * ov + (j * n_vir + cc)] *
+                     cache.u2[(i * n_occ + j) * vv + b * n_vir + cc];
             }
             for (std::size_t k = 0; k < n_occ; ++k) {
-              val -= g_ooov[(k * n_occ + i) * ov + (j * n_vir + b)] *
-                     u2[(k * n_occ + j) * vv + a * n_vir + b];
+              val -= cache.g_ooov[(k * n_occ + i) * ov + (j * n_vir + b)] *
+                     cache.u2[(k * n_occ + j) * vv + a * n_vir + b];
             }
           }
         }
@@ -656,85 +1419,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
     }
 
-    // 2. Exact T1-dressed doubles intermediates: F_vv, F_oo, W_oooo, W1, W2.
-    std::vector<double> f_vv(vv, 0.0);
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t c = 0; c < n_vir; ++c) {
-        double val = f_t[(n_occ + a) * n_mo + (n_occ + c)];
-        for (std::size_t k = 0; k < n_occ; ++k) {
-          for (std::size_t l = 0; l < n_occ; ++l) {
-            for (std::size_t d = 0; d < n_vir; ++d) {
-              val -= g_ovov[(k * n_vir + c) * ov + (l * n_vir + d)] *
-                     u2[(k * n_occ + l) * vv + a * n_vir + d];
-            }
-          }
-        }
-        f_vv[a * n_vir + c] = val;
-      }
-    }
-    std::vector<double> f_oo(oo, 0.0);
-    for (std::size_t k = 0; k < n_occ; ++k) {
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        double val = f_t[k * n_mo + i];
-        for (std::size_t l = 0; l < n_occ; ++l) {
-          for (std::size_t c = 0; c < n_vir; ++c) {
-            for (std::size_t d = 0; d < n_vir; ++d) {
-              val += g_ovov[(k * n_vir + c) * ov + (l * n_vir + d)] *
-                     u2[(i * n_occ + l) * vv + c * n_vir + d];
-            }
-          }
-        }
-        f_oo[k * n_occ + i] = val;
-      }
-    }
-    std::vector<double> w_oooo(oo * oo, 0.0);
-    for (std::size_t k = 0; k < n_occ; ++k) {
-      for (std::size_t l = 0; l < n_occ; ++l) {
-        for (std::size_t i = 0; i < n_occ; ++i) {
-          for (std::size_t j = 0; j < n_occ; ++j) {
-            double val = g_oooo[(k * n_occ + i) * oo + (l * n_occ + j)];
-            for (std::size_t c = 0; c < n_vir; ++c) {
-              for (std::size_t d = 0; d < n_vir; ++d) {
-                val += g_ovov[(k * n_vir + c) * ov + (l * n_vir + d)] *
-                       t2[(i * n_occ + j) * vv + c * n_vir + d];
-              }
-            }
-            w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] = val;
-          }
-        }
-      }
-    }
-    std::vector<double> w1(ov * ov, 0.0);  // [k, b, c, j]
-    std::vector<double> w2(ov * ov, 0.0);  // [k, b, c, j]
-    for (std::size_t k = 0; k < n_occ; ++k) {
-      for (std::size_t b = 0; b < n_vir; ++b) {
-        for (std::size_t c = 0; c < n_vir; ++c) {
-          for (std::size_t j = 0; j < n_occ; ++j) {
-            double v1 = g_voov[(b * n_occ + j) * ov + (k * n_vir + c)];
-            double v2 = g_vvoo[(b * n_vir + c) * oo + (k * n_occ + j)];
-            for (std::size_t l = 0; l < n_occ; ++l) {
-              for (std::size_t d = 0; d < n_vir; ++d) {
-                const double g_kcld = g_ovov[(k * n_vir + c) * ov + (l * n_vir + d)];
-                const double g_kdlc = g_ovov[(k * n_vir + d) * ov + (l * n_vir + c)];
-                v1 += 0.5 * (2.0 * g_kcld - g_kdlc) * t2[(j * n_occ + l) * vv + b * n_vir + d] -
-                      0.5 * g_kcld * t2[(l * n_occ + j) * vv + b * n_vir + d];
-                v2 -= 0.5 * g_kdlc * t2[(l * n_occ + j) * vv + b * n_vir + d];
-              }
-            }
-            const std::size_t idx = ((k * n_vir + b) * n_vir + c) * n_occ + j;
-            w1[idx] = v1;
-            w2[idx] = v2;
-          }
-        }
-      }
-    }
-
-    // 3. Particle-particle 4-virtual ladder via build-time AOT ucc_df_ladder_primal
-    //    streamed in bounded auxiliary chunks (ZERO O(V^4) ERI tensor allocation!).
     std::vector<double> r2(oo * vv, 0.0);
     for (std::size_t a0 = 0; a0 < n_aux; a0 += max_aux_slice) {
       const std::size_t slice = std::min(max_aux_slice, n_aux - a0);
-      const double* bt_slice = bt_vv.data() + a0 * vv;
+      const double* bt_slice = cache.bt_vv.data() + a0 * vv;
       ladder_aot::ucc_df_ladder_primal_Inputs lin{};
       lin.fit_left_alpha = bt_slice;
       lin.fit_left_beta = bt_slice;
@@ -748,31 +1436,28 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           &dispatch_ccsd_gemm);
       total_work +=
           ladder_aot::ucc_df_ladder_primal_contraction_work(n_occ, n_occ, n_vir, n_vir, slice);
-      for (std::size_t idx = 0; idx < oo * vv; ++idx) {
-        r2[idx] += lout.r2ab[idx];
-      }
+      for (std::size_t idx = 0; idx < oo * vv; ++idx) r2[idx] += lout.r2ab[idx];
     }
 
-    // 4. Assemble complete T1-dressed doubles residual R2[i, j, a, b] (+ F12b C_sp coupling).
     std::vector<double> r2_half(oo * vv, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = 0; j < n_occ; ++j) {
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t b = 0; b < n_vir; ++b) {
             double h = 0.0;
-            for (std::size_t c = 0; c < n_vir; ++c) {
-              h += f_vv[a * n_vir + c] * t2[(i * n_occ + j) * vv + c * n_vir + b];
+            for (std::size_t cc = 0; cc < n_vir; ++cc) {
+              h += cache.f_vv[a * n_vir + cc] * t2[(i * n_occ + j) * vv + cc * n_vir + b];
             }
             for (std::size_t k = 0; k < n_occ; ++k) {
-              h -= f_oo[k * n_occ + i] * t2[(k * n_occ + j) * vv + a * n_vir + b];
+              h -= cache.f_oo[k * n_occ + i] * t2[(k * n_occ + j) * vv + a * n_vir + b];
             }
             for (std::size_t k = 0; k < n_occ; ++k) {
-              for (std::size_t c = 0; c < n_vir; ++c) {
-                const std::size_t w_kbcj = ((k * n_vir + b) * n_vir + c) * n_occ + j;
-                const std::size_t w_kbci = ((k * n_vir + b) * n_vir + c) * n_occ + i;
-                h += w1[w_kbcj] * u2[(i * n_occ + k) * vv + a * n_vir + c];
-                h -= w2[w_kbcj] * t2[(i * n_occ + k) * vv + a * n_vir + c];
-                h -= w2[w_kbci] * t2[(k * n_occ + j) * vv + a * n_vir + c];
+              for (std::size_t cc = 0; cc < n_vir; ++cc) {
+                const std::size_t w_kbcj = ((k * n_vir + b) * n_vir + cc) * n_occ + j;
+                const std::size_t w_kbci = ((k * n_vir + b) * n_vir + cc) * n_occ + i;
+                h += cache.w1[w_kbcj] * cache.u2[(i * n_occ + k) * vv + a * n_vir + cc];
+                h -= cache.w2[w_kbcj] * t2[(i * n_occ + k) * vv + a * n_vir + cc];
+                h -= cache.w2[w_kbci] * t2[(k * n_occ + j) * vv + a * n_vir + cc];
               }
             }
             r2_half[(i * n_occ + j) * vv + a * n_vir + b] = h;
@@ -789,27 +1474,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             double oooo_acc = 0.0;
             for (std::size_t k = 0; k < n_occ; ++k) {
               for (std::size_t l = 0; l < n_occ; ++l) {
-                oooo_acc += w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] *
+                oooo_acc += cache.w_oooo[(k * n_occ + l) * oo + (i * n_occ + j)] *
                             t2[(k * n_occ + l) * vv + a * n_vir + b];
               }
             }
-            r2[ijab] += g_vovo[(a * n_occ + i) * ov + (b * n_occ + j)] + oooo_acc + r2_half[ijab] +
-                        r2_half[jiba] + (options.enable_f12 ? c_sp[ijab] : 0.0);
+            r2[ijab] += cache.g_vovo[(a * n_occ + i) * ov + (b * n_occ + j)] + oooo_acc +
+                        r2_half[ijab] + r2_half[jiba] + (options.enable_f12 ? c_sp[ijab] : 0.0);
           }
         }
       }
     }
 
-    // Compute residual norm and correlation energy on the CURRENT (t1, t2) amplitudes before
-    // applying the Jacobi/DIIS step, so final_res_norm always corresponds to the exact amplitudes
-    // used for the returned correlation and triples energies.
     double res_sq = 0.0;
-    for (double r : r1) {
-      res_sq += r * r;
-    }
-    for (double r : r2) {
-      res_sq += r * r;
-    }
+    for (double r : r1) res_sq += r * r;
+    for (double r : r2) res_sq += r * r;
     double e_cc_conv = 0.0;
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = 0; j < n_occ; ++j) {
@@ -831,12 +1509,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     prev_cc_e = e_cc_conv;
     iters_done = iter;
 
-    if (final_res_norm < options.amplitude_tolerance && delta_e < options.energy_tolerance) {
+    if (final_res_norm < amp_tol && delta_e < eng_tol) {
       converged = true;
+      if (compute_forces) final_cache = std::move(cache);
       break;
     }
 
-    // Jacobi amplitude step + Pulay DIIS acceleration for the next iteration.
     std::vector<double> step(ov + oo * vv, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_vir; ++a) {
@@ -878,9 +1556,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       for (std::size_t p = 0; p < m; ++p) {
         for (std::size_t q = p; q < m; ++q) {
           double dot = 0.0;
-          for (std::size_t k = 0; k < step.size(); ++k) {
-            dot += diis_errs[p][k] * diis_errs[q][k];
-          }
+          for (std::size_t k = 0; k < step.size(); ++k) dot += diis_errs[p][k] * diis_errs[q][k];
           bmat[p * dim + q] = dot;
           bmat[q * dim + p] = dot;
         }
@@ -888,9 +1564,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
       const double scale = max_diag > 1.0e-30 ? (1.0 / max_diag) : 1.0;
       for (std::size_t p = 0; p < m; ++p) {
-        for (std::size_t q = 0; q < m; ++q) {
-          bmat[p * dim + q] *= scale;
-        }
+        for (std::size_t q = 0; q < m; ++q) bmat[p * dim + q] *= scale;
         bmat[p * dim + m] = -1.0;
         bmat[m * dim + p] = -1.0;
       }
@@ -900,12 +1574,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         std::fill(t2.begin(), t2.end(), 0.0);
         for (std::size_t p = 0; p < m; ++p) {
           const double w = rhs[p];
-          for (std::size_t k = 0; k < ov; ++k) {
-            t1[k] += w * diis_vecs[p][k];
-          }
-          for (std::size_t k = 0; k < oo * vv; ++k) {
-            t2[k] += w * diis_vecs[p][ov + k];
-          }
+          for (std::size_t k = 0; k < ov; ++k) t1[k] += w * diis_vecs[p][k];
+          for (std::size_t k = 0; k < oo * vv; ++k) t2[k] += w * diis_vecs[p][ov + k];
         }
       }
     }
@@ -914,10 +1584,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     throw std::runtime_error("closed-shell DF-CCSD-F12b failed to converge within max_iterations");
   }
 
-  // 6. Final CCSD-F12b correlation energy and exact delta = E(CCSD-F12b) - E(MP2-F12).
+  // 5. Final CCSD-F12b correlation energy and direct amplitude/integral gradients.
   double e_cc_conv = 0.0;
   double e_c_couple = 0.0;
   double e_v_couple = 0.0;
+  std::vector<double> grad_t1_cc(ov, 0.0);
+  std::vector<double> grad_t2_cc(oo * vv, 0.0);
+  std::vector<double> bar_ovov_cc;
+  std::vector<double> bar_c_sp_cc;
+  std::vector<double> bar_v_sp_cc;
+  if (compute_forces) {
+    bar_ovov_cc.assign(ov * ov, 0.0);
+    bar_c_sp_cc = bar_c_sp_from_mp2;
+    bar_v_sp_cc.assign(oo * vv, 0.0);
+  }
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
       for (std::size_t a = 0; a < n_vir; ++a) {
@@ -927,10 +1607,27 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           const double tau_ab = t2[ijab] + t1[i * n_vir + a] * t1[j * n_vir + b];
           const double tau_ba = t2[ijba] + t1[i * n_vir + b] * t1[j * n_vir + a];
           const double l_tau = 2.0 * tau_ab - tau_ba;
-          e_cc_conv += l_tau * bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
+          const double g_iajb = bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
+          e_cc_conv += l_tau * g_iajb;
+          double w_eff = g_iajb;
           if (options.enable_f12) {
             e_c_couple += 2.0 * l_tau * c_sp[ijab];
             e_v_couple += l_tau * v_sp[ijab];
+            w_eff += 2.0 * c_sp[ijab] + v_sp[ijab];
+          }
+          if (compute_forces) {
+            bar_ovov_cc[(i * n_vir + a) * ov + (j * n_vir + b)] += l_tau;
+            if (options.enable_f12) {
+              bar_c_sp_cc[ijab] += 2.0 * l_tau;
+              bar_v_sp_cc[ijab] += l_tau;
+            }
+            // dE_amp/d(tau_ab) += 2 * w_eff, dE_amp/d(tau_ba) -= w_eff.
+            grad_t2_cc[ijab] += 2.0 * w_eff;
+            grad_t2_cc[ijba] -= w_eff;
+            grad_t1_cc[i * n_vir + a] += 2.0 * w_eff * t1[j * n_vir + b];
+            grad_t1_cc[j * n_vir + b] += 2.0 * w_eff * t1[i * n_vir + a];
+            grad_t1_cc[i * n_vir + b] -= w_eff * t1[j * n_vir + a];
+            grad_t1_cc[j * n_vir + a] -= w_eff * t1[i * n_vir + b];
           }
         }
       }
@@ -940,19 +1637,21 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       options.enable_f12 ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple) : e_cc_conv;
   const double e_mp2_ref = options.enable_f12 ? (mp2_energy + mp2_f12_energy) : mp2_energy;
 
-  // 7. Optional perturbative triples: ConventionalT, TPlus, or KohnTf12EnergyOnly (#3202).
+  // 6. Optional perturbative triples: ConventionalT, TPlus, or energy-only Köhn (T)-F12 (#3202).
   double e_t_conv = 0.0;
   double e_triples = 0.0;
+  std::vector<double> grad_t1_t;
+  std::vector<double> grad_t2_t;
+  std::optional<MolecularF12RiCotangents> triples_cot;
+  std::vector<double> b_oo, b_vv, v_vvvo_raw, v_ooov_raw, v_vvvo;
   if (options.triples_model != F12TriplesModel::None) {
-    // Assemble canonical v_vvvo [a, b, c, i] = (ab|ci) and v_ooov [i, j, k, a] = (ij|ka) from b_mo.
-    std::vector<double> b_oo(n_aux * oo, 0.0);
-    std::vector<double> b_vv(n_aux * vv, 0.0);
+    b_oo.assign(n_aux * oo, 0.0);
+    b_vv.assign(n_aux * vv, 0.0);
     for (std::size_t p = 0; p < n_aux; ++p) {
       const double* bp = b_mo.data() + p * n_mo * n_mo;
       for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t j = 0; j < n_occ; ++j) {
+        for (std::size_t j = 0; j < n_occ; ++j)
           b_oo[(p * n_occ + i) * n_occ + j] = bp[i * n_mo + j];
-        }
       }
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
@@ -960,35 +1659,29 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
       }
     }
-    std::vector<double> v_vvvo_raw(vv * ov, 0.0);  // [(a,b), (i,c)]
-    std::vector<double> v_ooov_raw(oo * ov, 0.0);  // [(i,j), (k,a)]
+    v_vvvo_raw.assign(vv * ov, 0.0);
+    v_ooov_raw.assign(oo * ov, 0.0);
     tensor::cpu_gemm('T', 'N', vv, ov, n_aux, b_vv.data(), b_ov.data(), v_vvvo_raw.data(), 1.0, 0.0,
                      plan);
     tensor::cpu_gemm('T', 'N', oo, ov, n_aux, b_oo.data(), b_ov.data(), v_ooov_raw.data(), 1.0, 0.0,
                      plan);
-    std::vector<double> v_vvvo(vv * n_vir * n_occ, 0.0);
+    v_vvvo.assign(vv * n_vir * n_occ, 0.0);
     for (std::size_t a = 0; a < n_vir; ++a) {
       for (std::size_t b = 0; b < n_vir; ++b) {
-        for (std::size_t c = 0; c < n_vir; ++c) {
+        for (std::size_t cc = 0; cc < n_vir; ++cc) {
           for (std::size_t i = 0; i < n_occ; ++i) {
-            v_vvvo[((a * n_vir + b) * n_vir + c) * n_occ + i] =
-                v_vvvo_raw[(a * n_vir + b) * ov + (i * n_vir + c)];
+            v_vvvo[((a * n_vir + b) * n_vir + cc) * n_occ + i] =
+                v_vvvo_raw[(a * n_vir + b) * ov + (i * n_vir + cc)];
           }
         }
       }
     }
 
     if (options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
-      // Build virtual-CABS coupling f_virt_cabs [n_occ, n_vir, n_vir, n_cabs] and SP-projected
-      // geminal amplitudes c_tilde [n_occ, n_occ, n_cabs, n_vir] in the shared RI frame.
       std::vector<double> f_virt_cabs(n_occ * vv * n_cabs, 0.0);
       std::vector<double> c_tilde(oo * n_cabs * n_vir, 0.0);
       if (options.enable_f12 && n_cabs > 0) {
         for (std::size_t i = 0; i < n_occ; ++i) {
-          // (b x | a i) = sum_P fit_i[P, a] * raw_coul_vc[P, b, x]; reuse robust DF on OBS/CABS:
-          // Here we evaluate f_virt_cabs[i, a, b, x] = <a b | f12 | i x>? No, in Köhn (T)-F12
-          // delta W_{ijk}^{abc} = P sum_x (a b | x i) c_tilde[j, k, x, c] where (a b | x i) is
-          // the Coulomb integral (b x | a i) = sum_P raw_coul_obs[P, a, b] * fit_i[P, x]!
           for (std::size_t a = 0; a < n_vir; ++a) {
             for (std::size_t b = 0; b < n_vir; ++b) {
               for (std::size_t x = 0; x < n_cabs; ++x) {
@@ -1025,14 +1718,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       e_t_conv = kohn.conventional_triples_energy;
       e_triples = kohn.total_tf12_energy;
       total_work += kohn.contraction_work;
-    } else if (options.triples_model == F12TriplesModel::ConventionalT) {
-      const auto kohn =
-          compute_kohn_tf12_energy_cpu(n_occ, n_vir, 0, eps_occ, eps_vir, {}, t1, t2, bare_ovov,
-                                       v_vvvo, v_ooov_raw, {}, {}, {}, {}, true, false, plan);
-      e_t_conv = kohn.conventional_triples_energy;
-      e_triples = e_t_conv;
-    } else if (options.triples_model == F12TriplesModel::TPlus) {
-      // Evaluate exact per-occupied-orbital (T) decomposition for scale-invariant AOT (T+).
+    } else {
       constexpr std::array<std::array<std::size_t, 3>, 6> kPerms{{
           {0, 1, 2},
           {0, 2, 1},
@@ -1045,58 +1731,63 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       std::vector<double> w_conv(vvv, 0.0);
       std::vector<double> v_conv(vvv, 0.0);
       std::vector<double> e_t_occ(n_occ, 0.0);
+
+      auto eval_ijk_wv = [&](std::size_t i, std::size_t j, std::size_t k) {
+        const std::array<std::size_t, 3> occ_idx{i, j, k};
+        std::fill(w_conv.begin(), w_conv.end(), 0.0);
+        for (const auto& perm : kPerms) {
+          const std::size_t pi = occ_idx[perm[0]];
+          const std::size_t pj = occ_idx[perm[1]];
+          const std::size_t pk = occ_idx[perm[2]];
+          for (std::size_t ap = 0; ap < n_vir; ++ap) {
+            for (std::size_t bp = 0; bp < n_vir; ++bp) {
+              for (std::size_t cp = 0; cp < n_vir; ++cp) {
+                double val = 0.0;
+                for (std::size_t d = 0; d < n_vir; ++d) {
+                  val += v_vvvo[((bp * n_vir + d) * n_vir + ap) * n_occ + pi] *
+                         t2[(pj * n_occ + pk) * vv + d * n_vir + cp];
+                }
+                for (std::size_t l = 0; l < n_occ; ++l) {
+                  val -= v_ooov_raw[(l * n_occ + pj) * ov + (pk * n_vir + cp)] *
+                         t2[(pi * n_occ + l) * vv + ap * n_vir + bp];
+                }
+                std::array<std::size_t, 3> dst{};
+                dst[perm[0]] = ap;
+                dst[perm[1]] = bp;
+                dst[perm[2]] = cp;
+                w_conv[(dst[0] * n_vir + dst[1]) * n_vir + dst[2]] += val;
+              }
+            }
+          }
+        }
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            for (std::size_t cc = 0; cc < n_vir; ++cc) {
+              const std::size_t idx = (a * n_vir + b) * n_vir + cc;
+              const double disc =
+                  bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] * t1[k * n_vir + cc] +
+                  bare_ovov[(i * n_vir + a) * ov + (k * n_vir + cc)] * t1[j * n_vir + b] +
+                  bare_ovov[(j * n_vir + b) * ov + (k * n_vir + cc)] * t1[i * n_vir + a];
+              v_conv[idx] = w_conv[idx] + disc;
+            }
+          }
+        }
+      };
+
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t j = 0; j < n_occ; ++j) {
           for (std::size_t k = 0; k < n_occ; ++k) {
-            const std::array<std::size_t, 3> occ_idx{i, j, k};
-            std::fill(w_conv.begin(), w_conv.end(), 0.0);
-            for (const auto& perm : kPerms) {
-              const std::size_t pi = occ_idx[perm[0]];
-              const std::size_t pj = occ_idx[perm[1]];
-              const std::size_t pk = occ_idx[perm[2]];
-              for (std::size_t ap = 0; ap < n_vir; ++ap) {
-                for (std::size_t bp = 0; bp < n_vir; ++bp) {
-                  for (std::size_t cp = 0; cp < n_vir; ++cp) {
-                    double val = 0.0;
-                    for (std::size_t d = 0; d < n_vir; ++d) {
-                      val += v_vvvo[((bp * n_vir + d) * n_vir + ap) * n_occ + pi] *
-                             t2[(pj * n_occ + pk) * vv + d * n_vir + cp];
-                    }
-                    for (std::size_t l = 0; l < n_occ; ++l) {
-                      val -= v_ooov_raw[(l * n_occ + pj) * ov + (pk * n_vir + cp)] *
-                             t2[(pi * n_occ + l) * vv + ap * n_vir + bp];
-                    }
-                    std::array<std::size_t, 3> dst{};
-                    dst[perm[0]] = ap;
-                    dst[perm[1]] = bp;
-                    dst[perm[2]] = cp;
-                    w_conv[(dst[0] * n_vir + dst[1]) * n_vir + dst[2]] += val;
-                  }
-                }
-              }
-            }
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              for (std::size_t b = 0; b < n_vir; ++b) {
-                for (std::size_t c = 0; c < n_vir; ++c) {
-                  const std::size_t idx = (a * n_vir + b) * n_vir + c;
-                  const double disc =
-                      bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] * t1[k * n_vir + c] +
-                      bare_ovov[(i * n_vir + a) * ov + (k * n_vir + c)] * t1[j * n_vir + b] +
-                      bare_ovov[(j * n_vir + b) * ov + (k * n_vir + c)] * t1[i * n_vir + a];
-                  v_conv[idx] = w_conv[idx] + disc;
-                }
-              }
-            }
+            eval_ijk_wv(i, j, k);
             const double e_ijk = eps_occ[i] + eps_occ[j] + eps_occ[k];
             double e_triple = 0.0;
             for (std::size_t a = 0; a < n_vir; ++a) {
               for (std::size_t b = 0; b < n_vir; ++b) {
-                for (std::size_t c = 0; c < n_vir; ++c) {
-                  const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[c];
-                  const std::size_t abc = (a * n_vir + b) * n_vir + c;
-                  const std::size_t bca = (b * n_vir + c) * n_vir + a;
-                  const std::size_t cab = (c * n_vir + a) * n_vir + b;
-                  const std::size_t cba = (c * n_vir + b) * n_vir + a;
+                for (std::size_t cc = 0; cc < n_vir; ++cc) {
+                  const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
+                  const std::size_t abc = (a * n_vir + b) * n_vir + cc;
+                  const std::size_t bca = (b * n_vir + cc) * n_vir + a;
+                  const std::size_t cab = (cc * n_vir + a) * n_vir + b;
+                  const std::size_t cba = (cc * n_vir + b) * n_vir + a;
                   const double z = 4.0 * w_conv[abc] + w_conv[bca] + w_conv[cab];
                   e_triple += (1.0 / 3.0) * z * (v_conv[abc] - v_conv[cba]) / denom;
                 }
@@ -1109,13 +1800,340 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           }
         }
       }
-      const auto tplus = compute_tplus_correction_cpu(e_mp2_occ, e_f12_occ, e_t_occ);
-      e_triples = tplus.energy;
-      total_work += tplus.contraction_work;
+
+      TPlusResult tplus_res{};
+      if (options.triples_model == F12TriplesModel::TPlus) {
+        tplus_res = compute_tplus_correction_cpu(e_mp2_occ, e_f12_occ, e_t_occ);
+        e_triples = tplus_res.energy;
+        total_work += tplus_res.contraction_work;
+      } else {
+        e_triples = e_t_conv;
+      }
+
+      if (compute_forces) {
+        grad_t1_t.assign(ov, 0.0);
+        grad_t2_t.assign(oo * vv, 0.0);
+        triples_cot.emplace(n_occ, n_ri, n_aux);
+        triples_cot->bar_b_mo_corr.assign(n_aux * n_mo * n_mo, 0.0);
+
+        std::vector<double> bar_ovov_t(ov * ov, 0.0);
+        std::vector<double> bar_v_vvvo(vv * n_vir * n_occ, 0.0);
+        std::vector<double> bar_v_ooov(oo * ov, 0.0);
+        std::vector<double> bar_w(vvv, 0.0);
+        std::vector<double> bar_v(vvv, 0.0);
+
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t j = 0; j < n_occ; ++j) {
+            for (std::size_t k = 0; k < n_occ; ++k) {
+              const double w_ijk =
+                  (options.triples_model == F12TriplesModel::TPlus)
+                      ? ((tplus_res.triples_cotangent[i] + tplus_res.triples_cotangent[j] +
+                          tplus_res.triples_cotangent[k]) /
+                         3.0)
+                      : 1.0;
+              eval_ijk_wv(i, j, k);
+              std::fill(bar_w.begin(), bar_w.end(), 0.0);
+              std::fill(bar_v.begin(), bar_v.end(), 0.0);
+              const double e_ijk = eps_occ[i] + eps_occ[j] + eps_occ[k];
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                for (std::size_t b = 0; b < n_vir; ++b) {
+                  for (std::size_t cc = 0; cc < n_vir; ++cc) {
+                    const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
+                    const std::size_t abc = (a * n_vir + b) * n_vir + cc;
+                    const std::size_t bca = (b * n_vir + cc) * n_vir + a;
+                    const std::size_t cab = (cc * n_vir + a) * n_vir + b;
+                    const std::size_t cba = (cc * n_vir + b) * n_vir + a;
+                    const double z = 4.0 * w_conv[abc] + w_conv[bca] + w_conv[cab];
+                    const double dv = v_conv[abc] - v_conv[cba];
+                    const double term = (1.0 / 3.0) * z * dv / denom;
+                    const double bar_denom = -w_ijk * term / denom;
+                    triples_cot->bar_fock[i * n_ri + i] += bar_denom;
+                    triples_cot->bar_fock[j * n_ri + j] += bar_denom;
+                    triples_cot->bar_fock[k * n_ri + k] += bar_denom;
+                    triples_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] -= bar_denom;
+                    triples_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] -= bar_denom;
+                    triples_cot->bar_fock[(n_occ + cc) * n_ri + (n_occ + cc)] -= bar_denom;
+
+                    const double bar_dv = w_ijk * (1.0 / 3.0) * z / denom;
+                    bar_v[abc] += bar_dv;
+                    bar_v[cba] -= bar_dv;
+                    const double bar_z = w_ijk * (1.0 / 3.0) * dv / denom;
+                    bar_w[abc] += 4.0 * bar_z;
+                    bar_w[bca] += bar_z;
+                    bar_w[cab] += bar_z;
+                  }
+                }
+              }
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                for (std::size_t b = 0; b < n_vir; ++b) {
+                  for (std::size_t cc = 0; cc < n_vir; ++cc) {
+                    const std::size_t idx = (a * n_vir + b) * n_vir + cc;
+                    const double bv = bar_v[idx];
+                    bar_w[idx] += bv;
+                    const std::size_t ia = i * n_vir + a;
+                    const std::size_t jb = j * n_vir + b;
+                    const std::size_t kc = k * n_vir + cc;
+                    bar_ovov_t[ia * ov + jb] += bv * t1[kc];
+                    grad_t1_t[kc] += bv * bare_ovov[ia * ov + jb];
+                    bar_ovov_t[ia * ov + kc] += bv * t1[jb];
+                    grad_t1_t[jb] += bv * bare_ovov[ia * ov + kc];
+                    bar_ovov_t[jb * ov + kc] += bv * t1[ia];
+                    grad_t1_t[ia] += bv * bare_ovov[jb * ov + kc];
+                  }
+                }
+              }
+              const std::array<std::size_t, 3> occ_idx{i, j, k};
+              for (const auto& perm : kPerms) {
+                const std::size_t pi = occ_idx[perm[0]];
+                const std::size_t pj = occ_idx[perm[1]];
+                const std::size_t pk = occ_idx[perm[2]];
+                for (std::size_t ap = 0; ap < n_vir; ++ap) {
+                  for (std::size_t bp = 0; bp < n_vir; ++bp) {
+                    for (std::size_t cp = 0; cp < n_vir; ++cp) {
+                      std::array<std::size_t, 3> dst{};
+                      dst[perm[0]] = ap;
+                      dst[perm[1]] = bp;
+                      dst[perm[2]] = cp;
+                      const double bw = bar_w[(dst[0] * n_vir + dst[1]) * n_vir + dst[2]];
+                      if (bw == 0.0) continue;
+                      for (std::size_t d = 0; d < n_vir; ++d) {
+                        const std::size_t v_idx = ((bp * n_vir + d) * n_vir + ap) * n_occ + pi;
+                        const std::size_t t_idx = (pj * n_occ + pk) * vv + d * n_vir + cp;
+                        bar_v_vvvo[v_idx] += bw * t2[t_idx];
+                        grad_t2_t[t_idx] += bw * v_vvvo[v_idx];
+                      }
+                      for (std::size_t l = 0; l < n_occ; ++l) {
+                        const std::size_t v_idx = (l * n_occ + pj) * ov + (pk * n_vir + cp);
+                        const std::size_t t_idx = (pi * n_occ + l) * vv + ap * n_vir + bp;
+                        bar_v_ooov[v_idx] -= bw * t2[t_idx];
+                        grad_t2_t[t_idx] -= bw * v_ooov_raw[v_idx];
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Pull back bar_ovov_t, bar_v_vvvo, bar_v_ooov into triples_cot->bar_b_mo_corr.
+        std::vector<double> bar_v_vvvo_raw(vv * ov, 0.0);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            for (std::size_t cc = 0; cc < n_vir; ++cc) {
+              for (std::size_t i = 0; i < n_occ; ++i) {
+                bar_v_vvvo_raw[(a * n_vir + b) * ov + (i * n_vir + cc)] =
+                    bar_v_vvvo[((a * n_vir + b) * n_vir + cc) * n_occ + i];
+              }
+            }
+          }
+        }
+        std::vector<double> bar_b_ov_t(n_aux * ov, 0.0);
+        std::vector<double> bar_b_vv_t(n_aux * vv, 0.0);
+        std::vector<double> bar_b_oo_t(n_aux * oo, 0.0);
+        std::vector<double> sym_ovov_t(ov * ov, 0.0);
+        for (std::size_t p = 0; p < ov; ++p) {
+          for (std::size_t q = 0; q < ov; ++q) {
+            sym_ovov_t[p * ov + q] = bar_ovov_t[p * ov + q] + bar_ovov_t[q * ov + p];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', n_aux, ov, ov, b_ov.data(), sym_ovov_t.data(), bar_b_ov_t.data(),
+                         1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'T', n_aux, vv, ov, b_ov.data(), bar_v_vvvo_raw.data(),
+                         bar_b_vv_t.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', n_aux, ov, vv, b_vv.data(), bar_v_vvvo_raw.data(),
+                         bar_b_ov_t.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'T', n_aux, oo, ov, b_ov.data(), bar_v_ooov.data(), bar_b_oo_t.data(),
+                         1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', n_aux, ov, oo, b_oo.data(), bar_v_ooov.data(), bar_b_ov_t.data(),
+                         1.0, 1.0, plan);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          double* dst = triples_cot->bar_b_mo_corr.data() + p * n_mo * n_mo;
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            for (std::size_t j = 0; j < n_occ; ++j) {
+              dst[i * n_mo + j] += bar_b_oo_t[(p * n_occ + i) * n_occ + j];
+            }
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              dst[i * n_mo + (n_occ + a)] += bar_b_ov_t[(p * n_occ + i) * n_vir + a];
+            }
+          }
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              dst[(n_occ + a) * n_mo + (n_occ + b)] += bar_b_vv_t[(p * n_vir + a) * n_vir + b];
+            }
+          }
+        }
+
+        // For (T+), add orbital-weighted MP2 and F12 pair cotangents via existing AOT pair VJPs!
+        if (options.triples_model == F12TriplesModel::TPlus) {
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            std::fill(select_i.begin(), select_i.end(), 0.0);
+            select_i[i] = 1.0;
+            const double w_mp2_ii = tplus_res.mp2_cotangent[i];
+            const double w_f12_ii = tplus_res.f12_cotangent[i];
+            pair_aot::mp2_f12_diag_Inputs din{};
+            din.exchange = exchange_ri.data();
+            din.fit_i = state.fit_by_occ[i].data();
+            din.fock = fock_ri.data();
+            din.metric_double_commutator = state.metric_double_commutator.data();
+            din.metric_f12 = state.metric_f12.data();
+            din.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
+            din.metric_f12_squared = state.metric_f12_squared.data();
+            din.raw_coulomb_i = state.raw_coulomb_by_occ[i].data();
+            din.raw_double_commutator_i = state.raw_double_commutator_by_occ[i].data();
+            din.raw_f12_i = state.raw_f12_by_occ[i].data();
+            din.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i].data();
+            din.raw_f12_squared_i = state.raw_f12_squared_by_occ[i].data();
+            din.select_i = select_i.data();
+            const auto dout =
+                pair_aot::run_mp2_f12_diag_cpu(n_occ, n_vir, n_cabs, n_aux, din, pair_arena.data(),
+                                               pair_arena.size(), &dispatch_ccsd_gemm);
+            std::vector<double> bar_g(vv, 0.0);
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                const std::size_t ab = a * n_vir + b;
+                const double gab = dout.g[ab];
+                const double inv_g = dout.inverse_gap[ab];
+                bar_g[ab] = w_mp2_ii * (-2.0 * gab * inv_g);
+                const double bgap = w_mp2_ii * (gab * gab * inv_g * inv_g);
+                triples_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bgap;
+                triples_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bgap;
+                triples_cot->bar_fock[i * n_ri + i] -= 2.0 * bgap;
+              }
+            }
+            accum_bar_g_pair(i, i, bar_g, *triples_cot);
+
+            pair_aot::mp2_f12_diag_vjp_Inputs dv{};
+            dv.bar_pair_energy = &w_f12_ii;
+            dv.exchange = din.exchange;
+            dv.fit_i = din.fit_i;
+            dv.fock = din.fock;
+            dv.metric_double_commutator = din.metric_double_commutator;
+            dv.metric_f12 = din.metric_f12;
+            dv.metric_f12_over_coulomb = din.metric_f12_over_coulomb;
+            dv.metric_f12_squared = din.metric_f12_squared;
+            dv.raw_coulomb_i = din.raw_coulomb_i;
+            dv.raw_double_commutator_i = din.raw_double_commutator_i;
+            dv.raw_f12_i = din.raw_f12_i;
+            dv.raw_f12_over_coulomb_i = din.raw_f12_over_coulomb_i;
+            dv.raw_f12_squared_i = din.raw_f12_squared_i;
+            dv.select_i = din.select_i;
+            const auto dvo = pair_aot::run_mp2_f12_diag_vjp_cpu(
+                n_occ, n_vir, n_cabs, n_aux, dv, pair_arena.data(), pair_arena.size(),
+                &dispatch_ccsd_gemm);
+            add_vec(triples_cot->bar_fock, dvo.bar_fock);
+            add_vec(triples_cot->bar_exchange, dvo.bar_exchange);
+            add_occ_slice(triples_cot->bar_fit_corr, i, dvo.bar_fit_i);
+            add_occ_slice(triples_cot->bar_raw_coul_corr, i, dvo.bar_raw_coulomb_i);
+            add_occ_slice(triples_cot->bar_raw_f12, i, dvo.bar_raw_f12_i);
+            add_occ_slice(triples_cot->bar_raw_f12_sq, i, dvo.bar_raw_f12_squared_i);
+            add_occ_slice(triples_cot->bar_raw_f12_over_r, i, dvo.bar_raw_f12_over_coulomb_i);
+            add_occ_slice(triples_cot->bar_raw_comm, i, dvo.bar_raw_double_commutator_i);
+            add_vec(triples_cot->bar_metric_f12, dvo.bar_metric_f12);
+            add_vec(triples_cot->bar_metric_f12_sq, dvo.bar_metric_f12_squared);
+            add_vec(triples_cot->bar_metric_f12_over_r, dvo.bar_metric_f12_over_coulomb);
+            add_vec(triples_cot->bar_metric_comm, dvo.bar_metric_double_commutator);
+
+            for (std::size_t j = i + 1; j < n_occ; ++j) {
+              std::fill(select_j.begin(), select_j.end(), 0.0);
+              select_j[j] = 1.0;
+              const double w_mp2_ij =
+                  0.5 * (tplus_res.mp2_cotangent[i] + tplus_res.mp2_cotangent[j]);
+              const double w_f12_ij =
+                  0.5 * (tplus_res.f12_cotangent[i] + tplus_res.f12_cotangent[j]);
+              pair_aot::mp2_f12_offdiag_Inputs oin{};
+              oin.exchange = exchange_ri.data();
+              oin.fit_i = state.fit_by_occ[i].data();
+              oin.fit_j = state.fit_by_occ[j].data();
+              oin.fock = fock_ri.data();
+              oin.metric_double_commutator = state.metric_double_commutator.data();
+              oin.metric_f12 = state.metric_f12.data();
+              oin.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
+              oin.metric_f12_squared = state.metric_f12_squared.data();
+              oin.raw_coulomb_j = state.raw_coulomb_by_occ[j].data();
+              oin.raw_double_commutator_i = state.raw_double_commutator_by_occ[i].data();
+              oin.raw_double_commutator_j = state.raw_double_commutator_by_occ[j].data();
+              oin.raw_f12_i = state.raw_f12_by_occ[i].data();
+              oin.raw_f12_j = state.raw_f12_by_occ[j].data();
+              oin.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i].data();
+              oin.raw_f12_over_coulomb_j = state.raw_f12_over_coulomb_by_occ[j].data();
+              oin.raw_f12_squared_i = state.raw_f12_squared_by_occ[i].data();
+              oin.raw_f12_squared_j = state.raw_f12_squared_by_occ[j].data();
+              oin.select_i = select_i.data();
+              oin.select_j = select_j.data();
+              const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(
+                  n_occ, n_vir, n_cabs, n_aux, oin, pair_arena.data(), pair_arena.size(),
+                  &dispatch_ccsd_gemm);
+              std::fill(bar_g.begin(), bar_g.end(), 0.0);
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                for (std::size_t b = 0; b < n_vir; ++b) {
+                  const double gab = oout.g[a * n_vir + b];
+                  const double gba = oout.g[b * n_vir + a];
+                  const double inv_g = oout.inverse_gap[a * n_vir + b];
+                  bar_g[a * n_vir + b] = w_mp2_ij * (-2.0 * (4.0 * gab - 2.0 * gba) * inv_g);
+                  const double bgap = w_mp2_ij * (2.0 * (2.0 * gab - gba) * gab * inv_g * inv_g);
+                  triples_cot->bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bgap;
+                  triples_cot->bar_fock[(n_occ + b) * n_ri + (n_occ + b)] += bgap;
+                  triples_cot->bar_fock[i * n_ri + i] -= bgap;
+                  triples_cot->bar_fock[j * n_ri + j] -= bgap;
+                }
+              }
+              accum_bar_g_pair(i, j, bar_g, *triples_cot);
+
+              pair_aot::mp2_f12_offdiag_vjp_Inputs ov_in{};
+              ov_in.bar_pair_energy = &w_f12_ij;
+              ov_in.exchange = oin.exchange;
+              ov_in.fit_i = oin.fit_i;
+              ov_in.fit_j = oin.fit_j;
+              ov_in.fock = oin.fock;
+              ov_in.metric_double_commutator = oin.metric_double_commutator;
+              ov_in.metric_f12 = oin.metric_f12;
+              ov_in.metric_f12_over_coulomb = oin.metric_f12_over_coulomb;
+              ov_in.metric_f12_squared = oin.metric_f12_squared;
+              ov_in.raw_coulomb_j = oin.raw_coulomb_j;
+              ov_in.raw_double_commutator_i = oin.raw_double_commutator_i;
+              ov_in.raw_double_commutator_j = oin.raw_double_commutator_j;
+              ov_in.raw_f12_i = oin.raw_f12_i;
+              ov_in.raw_f12_j = oin.raw_f12_j;
+              ov_in.raw_f12_over_coulomb_i = oin.raw_f12_over_coulomb_i;
+              ov_in.raw_f12_over_coulomb_j = oin.raw_f12_over_coulomb_j;
+              ov_in.raw_f12_squared_i = oin.raw_f12_squared_i;
+              ov_in.raw_f12_squared_j = oin.raw_f12_squared_j;
+              ov_in.select_i = oin.select_i;
+              ov_in.select_j = oin.select_j;
+              const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
+                  n_occ, n_vir, n_cabs, n_aux, ov_in, pair_arena.data(), pair_arena.size(),
+                  &dispatch_ccsd_gemm);
+              add_vec(triples_cot->bar_fock, ovo.bar_fock);
+              add_vec(triples_cot->bar_exchange, ovo.bar_exchange);
+              add_occ_slice(triples_cot->bar_fit_corr, i, ovo.bar_fit_i);
+              add_occ_slice(triples_cot->bar_fit_corr, j, ovo.bar_fit_j);
+              add_occ_slice(triples_cot->bar_raw_coul_corr, j, ovo.bar_raw_coulomb_j);
+              add_occ_slice(triples_cot->bar_raw_f12, i, ovo.bar_raw_f12_i);
+              add_occ_slice(triples_cot->bar_raw_f12, j, ovo.bar_raw_f12_j);
+              add_occ_slice(triples_cot->bar_raw_f12_sq, i, ovo.bar_raw_f12_squared_i);
+              add_occ_slice(triples_cot->bar_raw_f12_sq, j, ovo.bar_raw_f12_squared_j);
+              add_occ_slice(triples_cot->bar_raw_f12_over_r, i, ovo.bar_raw_f12_over_coulomb_i);
+              add_occ_slice(triples_cot->bar_raw_f12_over_r, j, ovo.bar_raw_f12_over_coulomb_j);
+              add_occ_slice(triples_cot->bar_raw_comm, i, ovo.bar_raw_double_commutator_i);
+              add_occ_slice(triples_cot->bar_raw_comm, j, ovo.bar_raw_double_commutator_j);
+              add_vec(triples_cot->bar_metric_f12, ovo.bar_metric_f12);
+              add_vec(triples_cot->bar_metric_f12_sq, ovo.bar_metric_f12_squared);
+              add_vec(triples_cot->bar_metric_f12_over_r, ovo.bar_metric_f12_over_coulomb);
+              add_vec(triples_cot->bar_metric_comm, ovo.bar_metric_double_commutator);
+            }
+          }
+        }
+      }
     }
   }
 
+  // 7. Amplitude diagnostics & 16-slot telemetry buffer.
+  double t1_diag = 0.0, d1_diag = 0.0, max_t1 = 0.0, max_t2 = 0.0;
+  compute_rhf_amplitude_diagnostics(n_occ, n_vir, t1, t2, plan, t1_diag, d1_diag, max_t1, max_t2);
+
   MolecularDfCcsdF12Result res;
+  res.is_unrestricted = false;
   res.hf_energy = state.hf_energy;
   res.cabs_singles_energy = options.enable_f12 ? cabs.energy : 0.0;
   res.mp2_ordinary_energy = mp2_energy;
@@ -1129,14 +2147,354 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       res.hf_energy + res.cabs_singles_energy + res.ccsd_f12b_corr_energy + res.triples_energy;
   res.n_occ = n_occ;
   res.n_vir = n_vir;
+  res.n_occ_alpha = n_occ;
+  res.n_occ_beta = n_occ;
+  res.n_vir_alpha = n_vir;
+  res.n_vir_beta = n_vir;
   res.n_cabs = n_cabs;
   res.n_aux = n_aux;
   res.n_obs_ao = state.n_obs_ao;
   res.ccsd_iterations = iters_done;
   res.final_residual_norm = final_res_norm;
-  res.contraction_work = total_work;
+  res.t1_diagnostic = t1_diag;
+  res.d1_diagnostic = d1_diag;
+  res.max_abs_t1 = max_t1;
+  res.max_abs_t2 = max_t2;
+  res.triples_telemetry.fill(0.0);
+  res.triples_telemetry[10] = compute_forces ? 1.0 : 0.0;
+  res.triples_telemetry[12] = t1_diag;
+  res.triples_telemetry[13] = d1_diag;
+  res.triples_telemetry[14] = max_t1;
+  res.triples_telemetry[15] = max_t2;
   res.mo_coefficients_obs = state.mo_coefficients_obs;
   res.obs_overlap = state.obs_overlap;
+
+  // 8. Analytic nuclear forces via F12b Lambda-equations, AOT ladder/V-tile pullbacks, and CPHF!
+  if (compute_forces) {
+    const std::size_t amp_dim = ov + oo * vv;
+    std::vector<double> diag_precond(amp_dim, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        diag_precond[i * n_vir + a] = 1.0 / std::max(std::abs(eps_vir[a] - eps_occ[i]), 1.0e-2);
+      }
+    }
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const double gap = eps_vir[a] + eps_vir[b] - eps_occ[i] - eps_occ[j];
+            diag_precond[ov + (i * n_occ + j) * vv + a * n_vir + b] =
+                1.0 / std::max(std::abs(gap), 1.0e-2);
+          }
+        }
+      }
+    }
+
+    const response::LinearResponseProblem lambda_problem(
+        amp_dim, [&](std::span<const double> x, std::span<double> y) {
+          rccsd_residual_vjp(final_cache, h_eff_mo, b_mo, t2, x.subspan(0, ov),
+                             x.subspan(ov, oo * vv), max_aux_slice, y.subspan(0, ov),
+                             y.subspan(ov, oo * vv), nullptr, nullptr, plan, total_work);
+        });
+    response::GmresOptions gmres_opts{};
+    gmres_opts.relative_tolerance = 1.0e-12;
+    gmres_opts.absolute_tolerance = 1.0e-14;
+    gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(amp_dim, 1), 64);
+    gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * amp_dim);
+    const auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+
+    // Helper: pull back h_eff_mo cotangent into bar_fock (diag) and bar_b_mo_corr.
+    auto pullback_h_eff = [&](const std::vector<double>& bar_h, MolecularF12RiCotangents& cot) {
+      for (std::size_t i = 0; i < n_occ; ++i) cot.bar_fock[i * n_ri + i] += bar_h[i * n_mo + i];
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        cot.bar_fock[(n_occ + a) * n_ri + (n_occ + a)] += bar_h[(n_occ + a) * n_mo + (n_occ + a)];
+      }
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        const double* bp = b_mo.data() + p * n_mo * n_mo;
+        double* bbp = cot.bar_b_mo_corr.data() + p * n_mo * n_mo;
+        double tr_oo = 0.0;
+        for (std::size_t k = 0; k < n_occ; ++k) tr_oo += bp[k * n_mo + k];
+        double dot_hb = 0.0;
+        for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
+          dot_hb += bar_h[pq] * bp[pq];
+          bbp[pq] -= 2.0 * tr_oo * bar_h[pq];
+        }
+        for (std::size_t k = 0; k < n_occ; ++k) bbp[k * n_mo + k] -= 2.0 * dot_hb;
+        for (std::size_t r = 0; r < n_mo; ++r) {
+          for (std::size_t k = 0; k < n_occ; ++k) {
+            double acc = 0.0;
+            for (std::size_t s = 0; s < n_mo; ++s) acc += bar_h[r * n_mo + s] * bp[k * n_mo + s];
+            bbp[r * n_mo + k] += acc;
+          }
+        }
+        for (std::size_t k = 0; k < n_occ; ++k) {
+          for (std::size_t s = 0; s < n_mo; ++s) {
+            double acc = 0.0;
+            for (std::size_t r = 0; r < n_mo; ++r) acc += bp[r * n_mo + k] * bar_h[r * n_mo + s];
+            bbp[k * n_mo + s] += acc;
+          }
+        }
+      }
+    };
+
+    // Helper: pull back bar_c_sp [oo, vv] into bar_fock + bar_fit_corr + bar_raw_f12 +
+    // bar_metric_f12.
+    auto pullback_c_sp = [&](const std::vector<double>& bar_c_sp, MolecularF12RiCotangents& cot) {
+      if (!options.enable_f12) return;
+      std::vector<double> f_vc(n_vir * n_cabs, 0.0);
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t x = 0; x < n_cabs; ++x) {
+          f_vc[a * n_cabs + x] = fock_ri[(n_occ + a) * n_ri + (n_mo + x)];
+        }
+      }
+      std::vector<double> bar_f_vc(n_vir * n_cabs, 0.0);
+      auto pullback_pair_c = [&](std::size_t i, std::size_t j,
+                                 const std::vector<double>& bar_c_dir) {
+        const auto gem_vc = build_robust_df_pair_matrix(
+            n_aux, n_ri, n_vir, n_occ, n_cabs, n_mo, state.fit_by_occ[i], state.fit_by_occ[j],
+            state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12, plan);
+        const auto gem_cv = build_robust_df_pair_matrix(
+            n_aux, n_ri, n_cabs, n_mo, n_vir, n_occ, state.fit_by_occ[i], state.fit_by_occ[j],
+            state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12, plan);
+        std::vector<double> bar_gem_vc(n_vir * n_cabs, 0.0);
+        std::vector<double> bar_gem_cv(n_cabs * n_vir, 0.0);
+        // c_dir[a, b] = sum_x gem_vc[a, x] * f_vc[b, x] + sum_x f_vc[a, x] * gem_cv[x, b]
+        tensor::cpu_gemm('N', 'N', n_vir, n_cabs, n_vir, bar_c_dir.data(), f_vc.data(),
+                         bar_gem_vc.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, n_cabs, n_vir, bar_c_dir.data(), gem_vc.data(),
+                         bar_f_vc.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'T', n_vir, n_cabs, n_vir, bar_c_dir.data(), gem_cv.data(),
+                         bar_f_vc.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('T', 'N', n_cabs, n_vir, n_vir, f_vc.data(), bar_c_dir.data(),
+                         bar_gem_cv.data(), 1.0, 0.0, plan);
+        pullback_robust_df_pair_matrix(
+            n_aux, n_occ, n_ri, i, j, n_vir, n_occ, n_cabs, n_mo, bar_gem_vc, state.fit_by_occ[i],
+            state.fit_by_occ[j], state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12,
+            cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
+        pullback_robust_df_pair_matrix(
+            n_aux, n_occ, n_ri, i, j, n_cabs, n_mo, n_vir, n_occ, bar_gem_cv, state.fit_by_occ[i],
+            state.fit_by_occ[j], state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12,
+            cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
+      };
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        std::vector<double> bcd(vv, 0.0);
+        for (std::size_t ab = 0; ab < vv; ++ab) bcd[ab] = 0.5 * bar_c_sp[(i * n_occ + i) * vv + ab];
+        pullback_pair_c(i, i, bcd);
+        for (std::size_t j = i + 1; j < n_occ; ++j) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double sab = bar_c_sp[(i * n_occ + j) * vv + a * n_vir + b] +
+                                 bar_c_sp[(j * n_occ + i) * vv + b * n_vir + a];
+              const double sba = bar_c_sp[(i * n_occ + j) * vv + b * n_vir + a] +
+                                 bar_c_sp[(j * n_occ + i) * vv + a * n_vir + b];
+              bcd[a * n_vir + b] = 0.375 * sab + 0.125 * sba;
+            }
+          }
+          pullback_pair_c(i, j, bcd);
+        }
+      }
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t x = 0; x < n_cabs; ++x) {
+          cot.bar_fock[(n_occ + a) * n_ri + (n_mo + x)] += bar_f_vc[a * n_cabs + x];
+        }
+      }
+    };
+
+    // Helper: pull back bar_v_sp [oo, vv] via build-time AOT cc_f12_v_tile_vjp (ZERO O(V^4)!).
+    auto pullback_v_sp = [&](const std::vector<double>& bar_v_sp, MolecularF12RiCotangents& cot) {
+      if (!options.enable_f12) return;
+      auto pullback_pair_v = [&](std::size_t i, std::size_t j,
+                                 const std::vector<double>& bar_v_pair) {
+        const auto gem_obs = build_robust_df_pair_matrix(
+            n_aux, n_ri, n_mo, 0, n_mo, 0, state.fit_by_occ[i], state.fit_by_occ[j],
+            state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12, plan);
+        std::vector<double> bar_gem_obs(n_mo * n_mo, 0.0);
+        std::vector<double> bar_fg_vv(vv, 0.0);
+        for (std::size_t a0 = 0; a0 < n_vir; a0 += tile_v) {
+          const std::size_t left = std::min(tile_v, n_vir - a0);
+          std::vector<double> fit_left(n_aux * left * n_mo, 0.0);
+          for (std::size_t p = 0; p < n_aux; ++p) {
+            for (std::size_t al = 0; al < left; ++al) {
+              std::copy_n(fit_coul_obs.data() + (p * n_mo + (n_occ + a0 + al)) * n_mo, n_mo,
+                          fit_left.data() + (p * left + al) * n_mo);
+            }
+          }
+          for (std::size_t b0 = 0; b0 < n_vir; b0 += tile_v) {
+            const std::size_t right = std::min(tile_v, n_vir - b0);
+            std::vector<double> raw_right(n_aux * right * n_mo, 0.0);
+            for (std::size_t p = 0; p < n_aux; ++p) {
+              for (std::size_t bl = 0; bl < right; ++bl) {
+                std::copy_n(raw_coul_obs.data() + (p * n_mo + (n_occ + b0 + bl)) * n_mo, n_mo,
+                            raw_right.data() + (p * right + bl) * n_mo);
+              }
+            }
+            std::vector<double> bar_v_tile(left * right, 0.0);
+            for (std::size_t al = 0; al < left; ++al) {
+              for (std::size_t bl = 0; bl < right; ++bl) {
+                bar_v_tile[al * right + bl] = bar_v_pair[(a0 + al) * n_vir + (b0 + bl)];
+              }
+            }
+            vtile_aot::cc_f12_v_tile_vjp_Inputs vin{};
+            vin.bar_v = bar_v_tile.data();
+            vin.fit_left = fit_left.data();
+            vin.geminal_obs = gem_obs.data();
+            vin.raw_coulomb_right = raw_right.data();
+            const auto vout = vtile_aot::run_cc_f12_v_tile_vjp_cpu(
+                n_mo, n_aux, left, right, vin, vtile_arena.data(), vtile_arena.size(),
+                &dispatch_ccsd_gemm);
+            total_work += vtile_aot::cc_f12_v_tile_vjp_contraction_work(n_mo, n_aux, left, right);
+            for (std::size_t p = 0; p < n_aux; ++p) {
+              for (std::size_t al = 0; al < left; ++al) {
+                double* dst = cot.bar_fit_coul_obs.data() + (p * n_mo + (n_occ + a0 + al)) * n_mo;
+                const double* src = vout.bar_fit_left + (p * left + al) * n_mo;
+                for (std::size_t q = 0; q < n_mo; ++q) dst[q] += src[q];
+              }
+              for (std::size_t bl = 0; bl < right; ++bl) {
+                double* dst = cot.bar_raw_coul_obs.data() + (p * n_mo + (n_occ + b0 + bl)) * n_mo;
+                const double* src = vout.bar_raw_coulomb_right + (p * right + bl) * n_mo;
+                for (std::size_t q = 0; q < n_mo; ++q) dst[q] += src[q];
+              }
+            }
+            for (std::size_t k = 0; k < n_mo * n_mo; ++k) bar_gem_obs[k] += vout.bar_geminal_obs[k];
+            for (std::size_t al = 0; al < left; ++al) {
+              for (std::size_t bl = 0; bl < right; ++bl) {
+                bar_fg_vv[(a0 + al) * n_vir + (b0 + bl)] +=
+                    vout.bar_geminal_coulomb[al * right + bl];
+              }
+            }
+          }
+        }
+        pullback_robust_df_pair_matrix(
+            n_aux, n_occ, n_ri, i, j, n_mo, 0, n_mo, 0, bar_gem_obs, state.fit_by_occ[i],
+            state.fit_by_occ[j], state.raw_f12_by_occ[i], state.raw_f12_by_occ[j], state.metric_f12,
+            cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
+        pullback_robust_df_pair_matrix(
+            n_aux, n_occ, n_ri, i, j, n_vir, n_occ, n_vir, n_occ, bar_fg_vv, state.fit_by_occ[i],
+            state.fit_by_occ[j], state.raw_f12_over_coulomb_by_occ[i],
+            state.raw_f12_over_coulomb_by_occ[j], state.metric_f12_over_coulomb, cot.bar_fit_corr,
+            cot.bar_raw_f12_over_r, cot.bar_metric_f12_over_r, plan);
+      };
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        std::vector<double> bvp(vv, 0.0);
+        for (std::size_t ab = 0; ab < vv; ++ab) bvp[ab] = 0.5 * bar_v_sp[(i * n_occ + i) * vv + ab];
+        pullback_pair_v(i, i, bvp);
+        for (std::size_t j = i + 1; j < n_occ; ++j) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double sab = bar_v_sp[(i * n_occ + j) * vv + a * n_vir + b] +
+                                 bar_v_sp[(j * n_occ + i) * vv + b * n_vir + a];
+              const double sba = bar_v_sp[(i * n_occ + j) * vv + b * n_vir + a] +
+                                 bar_v_sp[(j * n_occ + i) * vv + a * n_vir + b];
+              bvp[a * n_vir + b] = 0.375 * sab + 0.125 * sba;
+            }
+          }
+          pullback_pair_v(i, j, bvp);
+        }
+      }
+    };
+
+    // 8a. Solve CCSD-F12b Lambda-equations: A^T lambda_cc = -grad_t_cc.
+    std::vector<double> rhs_cc(amp_dim, 0.0);
+    for (std::size_t k = 0; k < ov; ++k) rhs_cc[k] = -grad_t1_cc[k];
+    for (std::size_t k = 0; k < oo * vv; ++k) rhs_cc[ov + k] = -grad_t2_cc[k];
+    const auto lam_cc_res =
+        response::solve_response(lambda_plan, lambda_problem, rhs_cc, {}, diag_precond);
+    if (!lam_cc_res.converged()) {
+      throw std::runtime_error(
+          std::string("closed-shell CCSD-F12b Lambda solver did not converge: ") +
+          response::gmres_status_name(lam_cc_res.status));
+    }
+    std::vector<double> lam_cc(lam_cc_res.solution.begin(), lam_cc_res.solution.end());
+
+    // One-shot parameter pullback for delta_ccsd_f12b.
+    std::vector<double> dummy_t1(ov, 0.0), dummy_t2(oo * vv, 0.0);
+    std::vector<double> bar_h_eff_cc(n_mo * n_mo, 0.0);
+    rccsd_residual_vjp(
+        final_cache, h_eff_mo, b_mo, t2, std::span<const double>(lam_cc).subspan(0, ov),
+        std::span<const double>(lam_cc).subspan(ov, oo * vv), max_aux_slice, dummy_t1, dummy_t2,
+        &bar_h_eff_cc, &delta_cc_cot->bar_b_mo_corr, plan, total_work);
+    pullback_h_eff(bar_h_eff_cc, *delta_cc_cot);
+    // Add direct bar_ovov_cc -> delta_cc_cot->bar_b_mo_corr.
+    {
+      std::vector<double> sym_ovov(ov * ov, 0.0);
+      for (std::size_t p = 0; p < ov; ++p) {
+        for (std::size_t q = 0; q < ov; ++q) {
+          sym_ovov[p * ov + q] = bar_ovov_cc[p * ov + q] + bar_ovov_cc[q * ov + p];
+        }
+      }
+      std::vector<double> bar_b_ov_cc(n_aux * ov, 0.0);
+      tensor::cpu_gemm('N', 'N', n_aux, ov, ov, b_ov.data(), sym_ovov.data(), bar_b_ov_cc.data(),
+                       1.0, 0.0, plan);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        double* dst = delta_cc_cot->bar_b_mo_corr.data() + p * n_mo * n_mo;
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            dst[i * n_mo + (n_occ + a)] += bar_b_ov_cc[(p * n_occ + i) * n_vir + a];
+          }
+        }
+      }
+    }
+    if (options.enable_f12) {
+      for (std::size_t k = 0; k < oo * vv; ++k) bar_c_sp_cc[k] += lam_cc[ov + k];
+      pullback_c_sp(bar_c_sp_cc, *delta_cc_cot);
+      pullback_v_sp(bar_v_sp_cc, *delta_cc_cot);
+    }
+
+    // 8b. Solve (T)/(T+) Lambda-equations if triples requested: A^T lambda_t = -grad_t_t.
+    if (options.triples_model == F12TriplesModel::ConventionalT ||
+        options.triples_model == F12TriplesModel::TPlus) {
+      std::vector<double> rhs_t(amp_dim, 0.0);
+      for (std::size_t k = 0; k < ov; ++k) rhs_t[k] = -grad_t1_t[k];
+      for (std::size_t k = 0; k < oo * vv; ++k) rhs_t[ov + k] = -grad_t2_t[k];
+      const auto lam_t_res =
+          response::solve_response(lambda_plan, lambda_problem, rhs_t, {}, diag_precond);
+      if (!lam_t_res.converged()) {
+        throw std::runtime_error(
+            std::string("closed-shell (T)/(T+) Lambda solver did not converge: ") +
+            response::gmres_status_name(lam_t_res.status));
+      }
+      std::vector<double> lam_t(lam_t_res.solution.begin(), lam_t_res.solution.end());
+      std::vector<double> bar_h_eff_t(n_mo * n_mo, 0.0);
+      rccsd_residual_vjp(
+          final_cache, h_eff_mo, b_mo, t2, std::span<const double>(lam_t).subspan(0, ov),
+          std::span<const double>(lam_t).subspan(ov, oo * vv), max_aux_slice, dummy_t1, dummy_t2,
+          &bar_h_eff_t, &triples_cot->bar_b_mo_corr, plan, total_work);
+      pullback_h_eff(bar_h_eff_t, *triples_cot);
+      if (options.enable_f12) {
+        std::vector<double> bar_c_sp_t(lam_t.begin() + static_cast<std::ptrdiff_t>(ov),
+                                       lam_t.end());
+        pullback_c_sp(bar_c_sp_t, *triples_cot);
+      }
+    }
+
+    // 8c. Pull back each component to exact Cartesian forces (-dE/dR).
+    const std::size_t ncoord = session.ncoord();
+    res.hf_forces = session.hf_forces();
+    if (options.enable_f12) {
+      MolecularF12RiCotangents cabs_cot(n_occ, n_ri, n_aux);
+      cabs_cot.bar_fock = cabs.bar_fock;
+      res.cabs_singles_forces = session.pullback_forces(cabs_cot, total_work);
+      res.mp2_f12_correction_forces = session.pullback_forces(*mp2_f12_cot, total_work);
+    } else {
+      res.cabs_singles_forces.assign(ncoord, 0.0);
+      res.mp2_f12_correction_forces.assign(ncoord, 0.0);
+    }
+    res.mp2_ordinary_forces = session.pullback_forces(*mp2_ord_cot, total_work);
+    res.delta_ccsd_f12b_forces = session.pullback_forces(*delta_cc_cot, total_work);
+    if (triples_cot.has_value()) {
+      res.triples_forces = session.pullback_forces(*triples_cot, total_work);
+    } else {
+      res.triples_forces.assign(ncoord, 0.0);
+    }
+    res.total_forces.assign(ncoord, 0.0);
+    for (std::size_t c = 0; c < ncoord; ++c) {
+      res.total_forces[c] = res.hf_forces[c] + res.cabs_singles_forces[c] +
+                            res.mp2_ordinary_forces[c] + res.mp2_f12_correction_forces[c] +
+                            res.delta_ccsd_f12b_forces[c] + res.triples_forces[c];
+    }
+  }
+
+  res.contraction_work = total_work;
   return res;
 }
 
