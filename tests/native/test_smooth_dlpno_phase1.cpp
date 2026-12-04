@@ -518,9 +518,8 @@ void test_water_dimer_cc_pvdz_crossing() {
   bool found_crossing_point = false;
 
   const bool full_18 = std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_18_FD") != nullptr;
-  const std::vector<double> deltas =
-      full_18 ? std::vector<double>{-0.04, 0.0, 0.02, 0.05, 0.10}
-              : std::vector<double>{-0.04, 0.10};
+  const std::vector<double> deltas = full_18 ? std::vector<double>{-0.04, 0.0, 0.02, 0.05, 0.10}
+                                             : std::vector<double>{-0.04, 0.10};
   std::vector<double> last_loc_rot;
   for (double d : deltas) {
     const auto [obs, aux] = build_system_pair(make_water_dimer_atoms(d), true);
