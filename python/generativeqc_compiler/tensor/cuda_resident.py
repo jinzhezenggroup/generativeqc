@@ -21,11 +21,13 @@ import shutil
 import tempfile
 import time
 import typing
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from generativeqc_compiler.common.capture import GRAPH_MODES, _GraphMetrics
 from generativeqc_compiler.common.cuda_runtime import _Metrics
 from generativeqc_compiler.common.native_call import checked_native_call
 from generativeqc_compiler.common.paths import asset_path
@@ -36,6 +38,7 @@ from generativeqc_compiler.common.provenance import (
 )
 from generativeqc_compiler.tensor.cuda_dtype import compile_options
 from generativeqc_compiler.tensor.cuda_execute import (
+    _PREPARATION_LOCK,
     CudaArtifact,
     CudaExecution,
     PreparedCuda,
@@ -295,6 +298,7 @@ class PreparedResident(PreparedCuda):
         device: typing.Any = 0,
         resource_plan: typing.Any = None,
         resource_owner: typing.Any = None,
+        execution_mode: str = "ordinary",
     ) -> None:
         super().__init__(
             plan,
@@ -302,6 +306,7 @@ class PreparedResident(PreparedCuda):
             device=device,
             resource_plan=resource_plan,
             resource_owner=resource_owner,
+            execution_mode=execution_mode,
         )
         lib = self._library
         self._device_ordinal = device
@@ -328,6 +333,22 @@ class PreparedResident(PreparedCuda):
             ctypes.c_size_t,
         ]
         lib.resident_run.restype = ctypes.c_int
+        self._resident_run_graph = getattr(lib, "resident_run_graph", None)
+        if self._resident_run_graph is not None:
+            self._resident_run_graph.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.POINTER(_Metrics),
+                ctypes.POINTER(_GraphMetrics),
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+            ]
+            self._resident_run_graph.restype = ctypes.c_int
+        elif execution_mode == "cuda-graph":
+            self.close()
+            raise RuntimeError("resident artifact has no CUDA Graph entry point")
         self._names = {
             plan.steps[i].node.attrs["name"]: slot for slot, i in enumerate(plan.inputs)
         }
@@ -411,8 +432,16 @@ class PreparedResident(PreparedCuda):
                 self.transfers["h2d_bytes"] += array.nbytes
                 self.transfers["synchronizations"] += 1
 
-    def run(self, *, profile: typing.Any = False) -> typing.Any:
-        """Evaluate the whole program; download only a 4-byte error status."""
+    def run(
+        self, *, profile: typing.Any = False, diagnostics: bool = False
+    ) -> typing.Any:
+        """Evaluate the whole program; download only a 4-byte error status.
+
+        When ``execution_mode="cuda-graph"`` is active, the resident launch
+        region (error reset, input validation, and planned kernels/GEMMs) is
+        captured and replayed through the same ``GraphContext`` owner as
+        ``PreparedCuda`` without re-uploading inputs.
+        """
         with self._lock:
             if not self._pointer:
                 raise RuntimeError("resident plan is closed")
@@ -420,10 +449,49 @@ class PreparedResident(PreparedCuda):
                 raise ValueError("resident inputs are not all initialized")
             self._invalidate()
             native, error = _Metrics(), ctypes.create_string_buffer(2048)
+            graph_metrics: dict[str, typing.Any] = {}
             start = time.perf_counter()
-            status = self._library.resident_run(
-                self._pointer, profile, ctypes.byref(native), error, len(error)
-            )
+            if self.execution_mode == "cuda-graph" or diagnostics:
+                if self._resident_run_graph is None:
+                    raise RuntimeError(
+                        "resident artifact has no CUDA Graph entry point"
+                    )
+                graph, reason = _GraphMetrics(), ctypes.create_string_buffer(512)
+                with _PREPARATION_LOCK if self._graph_needs_setup else nullcontext():
+                    status = self._resident_run_graph(
+                        self._pointer,
+                        profile,
+                        ctypes.byref(native),
+                        ctypes.byref(graph),
+                        reason,
+                        len(reason),
+                        error,
+                        len(error),
+                    )
+                if graph.mode in (2, 3, 4):
+                    self._graph_needs_setup = False
+                mode = GRAPH_MODES[graph.mode]
+                message = reason.value.decode()
+                if self.execution_mode == "cuda-graph" and not self._graph_enabled:
+                    mode, message = (
+                        "fallback",
+                        "; ".join(self.capture_contract.failures),
+                    )
+                self.graph_status = f"{mode}: {message}"
+                graph_metrics = {
+                    f"graph_{name}": getattr(graph, name)
+                    for name, _ in graph._fields_
+                    if name != "mode"
+                }
+                graph_metrics.update(
+                    graph_mode=mode,
+                    graph_reason=message,
+                    capture_contract=self._capture_identity,
+                )
+            else:
+                status = self._library.resident_run(
+                    self._pointer, profile, ctypes.byref(native), error, len(error)
+                )
             self.transfers["d2h_bytes"] += 4
             self.transfers["synchronizations"] += 1
             if status:
@@ -438,6 +506,7 @@ class PreparedResident(PreparedCuda):
                 d2h_bytes=4,
                 profiled=bool(profile),
                 synchronization_scope="one completion plus per-section events if profiled",
+                **graph_metrics,
             )
             return {
                 name: DeviceTensor(self, name, self._generation)

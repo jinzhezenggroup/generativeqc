@@ -57,9 +57,16 @@ def gemm_program(*, packed: typing.Any = False) -> typing.Any:
     i = Index("i", IndexSpace("rows", "batch", 65))
     j = Index("j", IndexSpace("cols", "batch", 97))
     k = Index("k", IndexSpace("inner", "batch", 129))
+    if packed:
+        # Interleaved batch axis in operand A requires panel packing or layout
+        # permutation; swapped-output direct GEMM cannot absorb it directly.
+        b_axis = Index("b", IndexSpace("group", "batch", 2))
+        a = input_tensor("a", TensorSpec((i, b_axis, k), role="input"))
+        b = input_tensor("b", TensorSpec((b_axis, k, j), role="input"))
+        return Program({"result": einsum("ibk,bkj->bij", a, b)})
     a = input_tensor("a", TensorSpec((i, k), role="input"))
     b = input_tensor("b", TensorSpec((k, j), role="input"))
-    return Program({"result": einsum("ik,kj->ji" if packed else "ik,kj->ij", a, b)})
+    return Program({"result": einsum("ik,kj->ij", a, b)})
 
 
 def reduction_program() -> typing.Any:
@@ -481,12 +488,13 @@ def test_semantic_traffic_accounts_endpoint_copies_and_packing_exactly() -> None
 def test_static_compile_shortlist_can_reach_later_lower_traffic_tile_interactions() -> (
     None
 ):
+    b_axis = Index("b", IndexSpace("group", "batch", 2))
     i = Index("i", IndexSpace("rows", "batch", 1024))
     j = Index("j", IndexSpace("cols", "batch", 1024))
     k = Index("k", IndexSpace("inner", "batch", 64))
-    a = input_tensor("a", TensorSpec((i, k), role="input"))
-    b = input_tensor("b", TensorSpec((k, j), role="input"))
-    baseline = plan_cuda(Program({"out": einsum("ik,kj->ji", a, b)}), TARGET)
+    a = input_tensor("a", TensorSpec((i, b_axis, k), role="input"))
+    b = input_tensor("b", TensorSpec((b_axis, k, j), role="input"))
+    baseline = plan_cuda(Program({"out": einsum("ibk,bkj->bij", a, b)}), TARGET)
     space = TensorScheduleSpace(
         views=(False,),
         fuse=(False,),

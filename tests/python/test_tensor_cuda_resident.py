@@ -1262,3 +1262,63 @@ def test_installed_resident_rejects_unowned_dependency_without_checkout(
     monkeypatch.setattr(paths, "source_root", unavailable)
     with pytest.raises(ValueError, match="outside both"):
         _resident_dependency_logical_name(external, package_root=package)
+
+
+def test_resident_source_emits_graph_entry_point_and_runs_on_host_fixture(
+    tmp_path: Path,
+    required_native_cxx: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resident ABI exposes resident_run_graph alongside resident_run."""
+    from generativeqc_compiler.common.capture import _GraphMetrics
+
+    plan = plan_cuda(_transfer_program("two"), TARGET, max_bytes=1 << 26)
+    source = resident_source(plan)
+    assert 'extern "C" int resident_run_graph(' in source
+    assert "ctx.submit_region(profile, [&] {" in source
+
+    lib = build_resident_host(
+        plan,
+        tmp_path,
+        required_native_cxx,
+        monkeypatch,
+        ordinary=True,
+    )
+    lib.tensor_create.argtypes = [
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.tensor_destroy.argtypes = [ctypes.c_void_p]
+    lib.resident_run_graph.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(_Metrics),
+        ctypes.POINTER(_GraphMetrics),
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    lib.resident_run_graph.restype = ctypes.c_int
+    error = ctypes.create_string_buffer(256)
+    reason = ctypes.create_string_buffer(256)
+    metrics = _Metrics()
+    graph = _GraphMetrics()
+    owner = ctypes.c_void_p()
+    assert lib.tensor_create(0, ctypes.byref(owner), error, len(error)) == 0
+    try:
+        status = lib.resident_run_graph(
+            owner,
+            0,
+            ctypes.byref(metrics),
+            ctypes.byref(graph),
+            reason,
+            len(reason),
+            error,
+            len(error),
+        )
+        assert status == 0, error.value
+    finally:
+        lib.tensor_destroy(owner)

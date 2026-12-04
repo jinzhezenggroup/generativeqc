@@ -32,7 +32,7 @@ from generativeqc_compiler.tensor.cuda_cutensor import (
     cutensor_opportunities,
     cutensor_provider_candidates,
 )
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generativeqc_compiler.tensor.cuda_providers import resolved_lowering_candidates
 
 if TYPE_CHECKING:
@@ -60,7 +60,11 @@ def packed_plan(dtype: str = "float64") -> tuple[TensorPlan, int]:
     )
     a = input_tensor("a", TensorSpec((i, k), dtype=dtype, role="input"))
     b = input_tensor("b", TensorSpec((k, j), dtype=dtype, role="input"))
-    plan = plan_cuda(Program({"result": einsum("ik,kj->ji", a, b)}), TARGET)
+    plan = plan_cuda(
+        Program({"result": einsum("ik,kj->ji", a, b)}),
+        TARGET,
+        schedule=TensorSchedule(direct_gemm=False),
+    )
     index = next(i for i, step in enumerate(plan.steps) if step.gemm == "packed")
     return plan, index
 

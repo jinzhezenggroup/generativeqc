@@ -179,6 +179,13 @@ def direct_gemm_kind(g: GemmContract, layouts: typing.Any) -> str | None:
     None denotes a virtual operand without a directly addressable buffer. Such
     operands deliberately keep generated packing until affine alias lowering is
     separately qualified. Singleton axes impose no addressing constraint.
+
+    In addition to the canonical ``(batch, m, n)`` output order (``direct-NN``
+    through ``direct-TT``), accept the swapped ``(batch, n, m)`` output order
+    produced by reverse-mode contraction VJPs such as ``einsum("ngc,ngd->ndc",
+    dY, A)``. Scalar multiplication is commutative and the reduction order over
+    ``k`` is unchanged, so evaluating ``op(B) op(A)`` directly avoids falling
+    back to tiled host-loop packing.
     """
     if any(layout is None for layout in layouts) or min(g.batch, g.m, g.n, g.k) == 0:
         return None
@@ -194,20 +201,36 @@ def direct_gemm_kind(g: GemmContract, layouts: typing.Any) -> str | None:
             (g.a_labels, g.b_labels, g.output_labels), layouts, strict=True
         )
     )
-    if physical[2] != norm(g.c_order):
-        return None
-    a = (
-        "N"
-        if physical[0] == norm(g.a_order)
-        else "T"
-        if physical[0] == norm(g.batch_labels + g.k_labels + g.m_labels)
-        else None
-    )
-    b = (
-        "N"
-        if physical[1] == norm(g.b_order)
-        else "T"
-        if physical[1] == norm(g.batch_labels + g.n_labels + g.k_labels)
-        else None
-    )
-    return None if a is None or b is None else "direct-" + a + b
+    if physical[2] == norm(g.c_order):
+        a = (
+            "N"
+            if physical[0] == norm(g.a_order)
+            else "T"
+            if physical[0] == norm(g.batch_labels + g.k_labels + g.m_labels)
+            else None
+        )
+        b = (
+            "N"
+            if physical[1] == norm(g.b_order)
+            else "T"
+            if physical[1] == norm(g.batch_labels + g.n_labels + g.k_labels)
+            else None
+        )
+        return None if a is None or b is None else "direct-" + a + b
+    if physical[2] == norm(g.batch_labels + g.n_labels + g.m_labels):
+        left = (
+            "N"
+            if physical[1] == norm(g.batch_labels + g.n_labels + g.k_labels)
+            else "T"
+            if physical[1] == norm(g.batch_labels + g.k_labels + g.n_labels)
+            else None
+        )
+        right = (
+            "N"
+            if physical[0] == norm(g.batch_labels + g.k_labels + g.m_labels)
+            else "T"
+            if physical[0] == norm(g.batch_labels + g.m_labels + g.k_labels)
+            else None
+        )
+        return None if left is None or right is None else "direct-swap-" + left + right
+    return None

@@ -801,10 +801,15 @@ def _launch(plan: typing.Any, i: typing.Any, prefix: typing.Any = "") -> typing.
             for c in step.inputs
         ]
         ta, tb = step.gemm[-2:]
+        if step.gemm.startswith("direct-swap-"):
+            a, b = b, a
+            m, n = g.n, g.m
+        else:
+            m, n = g.m, g.n
         return f"""
 ctx.section(profile, metrics.library_ms, [&] {{
-    gemm(ctx, '{ta}', '{tb}', {g.m}, {g.n}, {g.k}, {a}, {b}, {pointer},
-         {g.m * g.k}LL, {g.k * g.n}LL, {g.m * g.n}LL, {g.batch}, {scalar.zero});
+    gemm(ctx, '{ta}', '{tb}', {m}, {n}, {g.k}, {a}, {b}, {pointer},
+         {m * g.k}LL, {g.k * n}LL, {m * n}LL, {g.batch}, {scalar.zero});
 }});
 ctx.section(profile, metrics.kernel_ms, [&] {{
     check_scale<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, {scalar.literal(node.attrs["coefficient"])}, ctx.error, {i});

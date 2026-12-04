@@ -46,10 +46,14 @@ def _gemm_program(*, packed: bool = False, inner: int = 13) -> Program:
     i = Index("i", IndexSpace("rows", "batch", 7))
     j = Index("j", IndexSpace("cols", "batch", 11))
     k = Index("k", IndexSpace("inner", "batch", inner))
+    if packed:
+        b_axis = Index("b", IndexSpace("group", "batch", 2))
+        a = input_tensor("a", TensorSpec((i, b_axis, k), role="input"))
+        b = input_tensor("b", TensorSpec((b_axis, k, j), role="input"))
+        return Program({"result": einsum("ibk,bkj->bij", a, b)})
     a = input_tensor("a", TensorSpec((i, k), role="input"))
     b = input_tensor("b", TensorSpec((k, j), role="input"))
-    equation = "ik,kj->ji" if packed else "ik,kj->ij"
-    return Program({"result": einsum(equation, a, b)})
+    return Program({"result": einsum("ik,kj->ij", a, b)})
 
 
 def _reduction_program() -> Program:
