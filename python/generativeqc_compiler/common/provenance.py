@@ -23,13 +23,27 @@ def canonical_hash(value: typing.Any) -> str:
     ).hexdigest()
 
 
+# Process-local stat-validated SHA-256 cache avoids re-hashing unchanged files
+# across multi-hundred-profile code generation while immediately invalidating
+# on any write, truncation, or atomic replacement.
+_FILE_HASH_CACHE: dict[Path, tuple[tuple[int, int, int, int, int], str]] = {}
+
+
 def file_hash(path: Path) -> str:
     """Stream binary hashes without retaining a complete CUDA library in RAM."""
+    resolved = path if isinstance(path, Path) else Path(path)
+    st = os.stat(resolved)
+    signature = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    cached = _FILE_HASH_CACHE.get(resolved)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
+    with resolved.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+    result = digest.hexdigest()
+    _FILE_HASH_CACHE[resolved] = (signature, result)
+    return result
 
 
 def find_nvcc() -> Path | None:

@@ -11,6 +11,8 @@ public-method claim is inferred from an earlier stage.
 
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -22,6 +24,73 @@ from generativeqc_compiler.common.provenance import file_hash
 
 from . import libxc_bulk, libxc_production_domain
 from .libxc_maple import MapleImportError
+
+_ORIGINAL_READ_CATALOG = libxc_bulk.read_catalog
+_ORIGINAL_SOURCE_HASHES = paths.source_hashes
+_ORIGINAL_FILE_HASH = file_hash
+_INTEGRAL_CAPABILITY_FILES = (
+    "integral/__init__.py",
+    "integral/expr.py",
+    "integral/scalar_c.py",
+    "integral/cuda.py",
+)
+_CACHE_LOCK = threading.RLock()
+# Read-only process-local caches validated by filesystem stat signatures.
+# Any monkeypatch of read_catalog/source_hashes/file_hash or any on-disk edit
+# bypasses or invalidates these caches immediately.
+_CATALOG_CACHE: (
+    tuple[
+        tuple[str, tuple[int, int, int, int, int]],
+        dict[str, Any],
+        dict[str, dict[str, Any]],
+    ]
+    | None
+) = None
+_SOURCE_IDENTITY_CACHE: (
+    tuple[
+        tuple[str, tuple[int, int, int, int, int]],
+        str,
+        tuple[tuple[str, str], ...],
+        str,
+    ]
+    | None
+) = None
+
+
+def _read_catalog_and_index() -> tuple[
+    Mapping[str, Any],
+    dict[str, dict[str, Any]],
+    tuple[str, tuple[int, int, int, int, int]] | None,
+]:
+    """Return (catalog, records_by_name, cache_key) for read-only capability queries."""
+    global _CATALOG_CACHE
+    if libxc_bulk.read_catalog is _ORIGINAL_READ_CATALOG:
+        catalog_path = libxc_bulk.CATALOG_PATH
+        st = os.stat(catalog_path)
+        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        cache_key = (str(catalog_path), sig)
+        with _CACHE_LOCK:
+            if _CATALOG_CACHE is not None and _CATALOG_CACHE[0] == cache_key:
+                return _CATALOG_CACHE[1], _CATALOG_CACHE[2], cache_key
+        catalog = libxc_bulk.read_catalog()
+        records = {record["name"]: record for record in catalog["registrations"]}
+        st_after = os.stat(catalog_path)
+        sig_after = (
+            st_after.st_dev,
+            st_after.st_ino,
+            st_after.st_size,
+            st_after.st_mtime_ns,
+            st_after.st_ctime_ns,
+        )
+        if sig_after == sig:
+            with _CACHE_LOCK:
+                _CATALOG_CACHE = (cache_key, catalog, records)
+            return catalog, records, cache_key
+        return catalog, records, None
+    catalog = libxc_bulk.read_catalog()
+    records = {record["name"]: record for record in catalog["registrations"]}
+    return catalog, records, None
+
 
 CAPABILITY_SCHEMA = "generativeqc.libxc-bulk-capability.v2"
 STAGE_EVIDENCE_SCHEMA = "generativeqc.libxc-bulk-stage-evidence.v1"
@@ -176,13 +245,18 @@ class BulkFunctionalCapability:
 
 
 def _imported_record(
-    name: str, catalog: Mapping[str, Any] | None = None
+    name: str,
+    catalog: Mapping[str, Any] | None = None,
+    *,
+    records: Mapping[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(name, str) or not name.strip():
         raise MapleImportError("bulk capability requires a non-empty registration name")
-    if catalog is None:
-        catalog = libxc_bulk.read_catalog()
-    records = {record["name"]: record for record in catalog["registrations"]}
+    if records is None:
+        if catalog is None:
+            catalog, records, _ = _read_catalog_and_index()
+        else:
+            records = {record["name"]: record for record in catalog["registrations"]}
     key = name.upper()
     if key not in records:
         raise MapleImportError(f"unknown bulk Libxc registration: {name!r}")
@@ -194,7 +268,11 @@ def _imported_record(
     return record
 
 
-def _capability_source_identity(catalog: Mapping[str, Any]) -> str:
+def _capability_source_identity(
+    catalog: Mapping[str, Any],
+    *,
+    catalog_sig: tuple[str, tuple[int, int, int, int, int]] | None = None,
+) -> str:
     """Bind proof to pinned scientific inputs and the executing compiler bytes.
 
     This conservative source inventory uses stable logical paths in both wheels
@@ -204,6 +282,44 @@ def _capability_source_identity(catalog: Mapping[str, Any]) -> str:
     only Graph algebra and scalar C/CUDA emission belong to this inventory.
     Native endpoint receipts retain their separate whole-build identity checks.
     """
+    global _SOURCE_IDENTITY_CACHE
+    hash_fn = paths.cached_file_hash if file_hash is _ORIGINAL_FILE_HASH else file_hash
+    compiler_sources = {
+        **paths.source_hashes("common", "xc"),
+        **{
+            "python/generativeqc_compiler/" + name: hash_fn(paths.PACKAGE / name)
+            for name in _INTEGRAL_CAPABILITY_FILES
+        },
+    }
+    provider = libxc_bulk.SOURCE_ASSET
+    if (
+        catalog_sig is not None
+        and paths.source_hashes is _ORIGINAL_SOURCE_HASHES
+        and file_hash is _ORIGINAL_FILE_HASH
+    ):
+        source_items = tuple(compiler_sources.items())
+        with _CACHE_LOCK:
+            if (
+                _SOURCE_IDENTITY_CACHE is not None
+                and _SOURCE_IDENTITY_CACHE[0] == catalog_sig
+                and _SOURCE_IDENTITY_CACHE[1] == provider
+                and _SOURCE_IDENTITY_CACHE[2] == source_items
+            ):
+                return _SOURCE_IDENTITY_CACHE[3]
+        digest = canonical_hash(
+            {
+                "schema": "generativeqc.libxc-bulk-capability-sources.v2",
+                "provider": provider,
+                "upstream": catalog["upstream"],
+                "source_files": catalog["source_files"],
+                "importer_semantics": catalog["importer_semantics"],
+                "parameter_binding_semantics": catalog["parameter_binding_semantics"],
+                "compiler_sources": compiler_sources,
+            }
+        )
+        with _CACHE_LOCK:
+            _SOURCE_IDENTITY_CACHE = (catalog_sig, provider, source_items, digest)
+        return digest
     return canonical_hash(
         {
             "schema": "generativeqc.libxc-bulk-capability-sources.v2",
@@ -212,20 +328,7 @@ def _capability_source_identity(catalog: Mapping[str, Any]) -> str:
             "source_files": catalog["source_files"],
             "importer_semantics": catalog["importer_semantics"],
             "parameter_binding_semantics": catalog["parameter_binding_semantics"],
-            "compiler_sources": {
-                **paths.source_hashes("common", "xc"),
-                **{
-                    "python/generativeqc_compiler/" + name: file_hash(
-                        paths.PACKAGE / name
-                    )
-                    for name in (
-                        "integral/__init__.py",
-                        "integral/expr.py",
-                        "integral/scalar_c.py",
-                        "integral/cuda.py",
-                    )
-                },
-            },
+            "compiler_sources": compiler_sources,
         }
     )
 
@@ -381,15 +484,17 @@ def functional_capability(
     name: str, *, evidence: Mapping[str, Any] | None = None
 ) -> BulkFunctionalCapability:
     """Return qualification state for one imported registration."""
-    catalog = libxc_bulk.read_catalog()
-    record = _imported_record(name, catalog)
+    catalog, records, catalog_sig = _read_catalog_and_index()
+    record = _imported_record(name, catalog, records=records)
     return _functional_capability(
-        record, _capability_source_identity(catalog), evidence
+        record, _capability_source_identity(catalog, catalog_sig=catalog_sig), evidence
     )
 
 
 def _normalize_evidence_inventory(
     evidence_by_functional: Mapping[str, Mapping[str, Any]] | None,
+    *,
+    records: Mapping[str, dict[str, Any]] | None = None,
 ) -> dict[str, Mapping[str, Any]]:
     if evidence_by_functional is None:
         return {}
@@ -397,7 +502,7 @@ def _normalize_evidence_inventory(
         raise TypeError("bulk evidence inventory must be a functional-to-stage mapping")
     result: dict[str, Mapping[str, Any]] = {}
     for name, evidence in evidence_by_functional.items():
-        record = _imported_record(name)
+        record = _imported_record(name, records=records)
         if not isinstance(evidence, Mapping):
             raise TypeError(f"evidence for {name!r} must be a stage mapping")
         result[record["name"]] = evidence
@@ -408,9 +513,11 @@ def available_capabilities(
     evidence_by_functional: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[BulkFunctionalCapability, ...]:
     """Return every imported functional with evidence-driven qualification state."""
-    catalog = libxc_bulk.read_catalog()
-    evidence_inventory = _normalize_evidence_inventory(evidence_by_functional)
-    source_identity = _capability_source_identity(catalog)
+    catalog, records, catalog_sig = _read_catalog_and_index()
+    evidence_inventory = _normalize_evidence_inventory(
+        evidence_by_functional, records=records
+    )
+    source_identity = _capability_source_identity(catalog, catalog_sig=catalog_sig)
     return tuple(
         _functional_capability(
             record, source_identity, evidence_inventory.get(record["name"])
