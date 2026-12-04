@@ -430,8 +430,8 @@ class _CalculatorNativeMixin:
         bounded through orbital f (matching ``ump2_force.cpp``).
         """
         if (
-            self._device_name != "cuda"
-            or self._auxiliary_basis is None
+            getattr(self, "_device_name", None) != "cuda"
+            or getattr(self, "_auxiliary_basis", None) is None
             or operator
             not in (
                 "overlap",
@@ -442,23 +442,24 @@ class _CalculatorNativeMixin:
             )
         ):
             return None
+        df_mode = getattr(self, "_density_fitting_mode", None)
+        method = getattr(self, "_method", None)
         if (
-            self._density_fitting_mode == _native.DENSITY_FITTING_FULL_CUDA
-            and self._method in (_native.METHOD_MP2, _native.METHOD_DF_RCCSD_T)
+            df_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and method in (_native.METHOD_MP2, _native.METHOD_DF_RCCSD_T)
             and derivative_order in (0, 1)
         ):
             return "full_df"
         if (
-            self._density_fitting_mode == _native.DENSITY_FITTING_FULL_CUDA
-            and self._method == _native.METHOD_UMP2
+            df_mode == _native.DENSITY_FITTING_FULL_CUDA
+            and method == _native.METHOD_UMP2
             and derivative_order == 0
             and self._is_spherical_all_electron_basis()
         ):
             return "full_df"
         if (
-            self._density_fitting_mode
-            in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
-            and self._method == _native.METHOD_UHF
+            df_mode in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+            and method == _native.METHOD_UHF
             and derivative_order in (0, 1)
             and hasattr(self._library, "generativeqc_scf_auxiliary_system_create_v1")
             and self._is_spherical_all_electron_basis()
