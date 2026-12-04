@@ -591,3 +591,107 @@ def test_cublas_retained_storage_cannot_be_hidden_by_zero_user_workspace() -> No
     # Empty contractions never create a provider handle or charge an allowance.
     empty = Program({"c": node_for("ik,kj->ij", {"i": 3, "j": 5, "k": 0})})
     assert plan_cuda(empty, TARGET).provider_bytes == 0
+
+
+@pytest.mark.parametrize(
+    "equation,expected,expected_dims",
+    [
+        ("ki,jk->ji", "swap-NN", (5, 3, 7, 1)),
+        ("ik,jk->ji", "swap-NT", (5, 3, 7, 1)),
+        ("ki,kj->ji", "swap-TN", (5, 3, 7, 1)),
+        ("ik,kj->ji", "swap-TT", (5, 3, 7, 1)),
+        ("bki,bkj->bji", "swap-TN", (5, 3, 7, 2)),
+        ("abef,ijef->ijab", "swap-NT", (15, 6, 6, 1)),
+    ],
+)
+def test_swapped_output_contractions_lower_to_direct_swap_gemm(
+    equation: typing.Any, expected: typing.Any, expected_dims: tuple[int, int, int, int]
+) -> None:
+    from test_tensor_cuda_gemm import node_for
+
+    dims = {"i": 3, "j": 5, "k": 7, "b": 2, "a": 3, "e": 3, "f": 2}
+    plan = plan_cuda(Program({"c": node_for(equation, dims)}), TARGET)
+    assert plan.steps[-1].gemm == "direct-" + expected
+    assert plan.panel_bytes == 0
+    source = emit_cuda(plan)
+    m, n, k, batch = expected_dims
+    ta, tb = expected[-2:]
+    assert f"gemm(ctx, '{ta}', '{tb}', {m}, {n}, {k}," in source
+    assert f", {batch}, " in source
+
+
+def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views() -> (
+    None
+):
+    from generativeqc.experimental import array_api as xp
+    from generativeqc_compiler.tensor import slice_tensor
+
+    # Slice operands feeding a direct batched GEMM must stay materialized under
+    # views=True so the contraction stays direct-NN instead of demoting to packed,
+    # while bijective reshape + single-occurrence concat fuses elementwise work.
+    def single_join_fn(x: typing.Any, w: typing.Any, other: typing.Any) -> typing.Any:
+        prod = xp.matmul(x[:, :, :6], w[:, :6, :6])
+        sq = prod * prod
+        flat = xp.reshape(sq, (4, 48))
+        return xp.concat((flat, other), axis=1)
+
+    def repeated_join_fn(x: typing.Any, w: typing.Any) -> typing.Any:
+        prod = xp.matmul(x[:, :, :6], w[:, :6, :6])
+        sq = prod * prod
+        flat = xp.reshape(sq, (4, 48))
+        return xp.concat((flat, flat), axis=1)
+
+    x_in = xp.zeros((4, 8, 12))
+    w_in = xp.zeros((4, 12, 12))
+    other_in = xp.zeros((4, 48))
+
+    single_prog = xp.compile(single_join_fn).lower(x_in, w_in, other_in)
+    plan = plan_cuda(
+        single_prog,
+        TARGET,
+        schedule=TensorSchedule(views=True, fuse=True),
+    )
+    prod_step = next(s for s in plan.steps if s.node.op == "einsum")
+    sq_step = next(s for s in plan.steps if s.node.op == "multiply")
+    gemm_operand_reshape = next(
+        s
+        for s in plan.steps
+        if s.node.op == "reshape" and s.node.spec.shape == (4, 8, 6)
+    )
+    flat_step = next(
+        s for s in plan.steps if s.node.op == "reshape" and s.node.spec.shape == (4, 48)
+    )
+    assert prod_step.gemm == "direct-NN"
+    assert not gemm_operand_reshape.virtual
+    assert plan.panel_bytes == 0
+    assert sq_step.virtual
+    assert flat_step.virtual
+    assert emit_cuda(plan)
+
+    # Repeated concat input must not duplicate arithmetic work by fusing sq.
+    dup_prog = xp.compile(repeated_join_fn).lower(x_in, w_in)
+    dup_plan = plan_cuda(
+        dup_prog,
+        TARGET,
+        schedule=TensorSchedule(views=True, fuse=True),
+    )
+    assert not next(s for s in dup_plan.steps if s.node.op == "multiply").virtual
+
+    # Elementwise -> virtual reshape -> slice must NOT fuse past slice, because
+    # slicing away an overflow/zero divisor would alter error semantics.
+    s_in = vector(16)
+    s_sq = multiply(s_in, s_in)
+    s_2d = reshape(
+        s_sq,
+        (
+            Index("r4", IndexSpace("r4", "batch", 4)),
+            Index("c4", IndexSpace("c4", "batch", 4)),
+        ),
+    )
+    s_cut = slice_tensor(s_2d, ((0, 2), (0, 4)))
+    cut_plan = plan_cuda(
+        Program({"out": s_cut}),
+        TARGET,
+        schedule=TensorSchedule(views=True, fuse=True),
+    )
+    assert not next(s for s in cut_plan.steps if s.node is s_sq).virtual

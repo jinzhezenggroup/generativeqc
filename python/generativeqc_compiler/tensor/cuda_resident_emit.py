@@ -155,6 +155,7 @@ def resident_source(
     )
     return f"""{base}
 
+#include "cuda_graph_context.cuh"
 #include "cuda_resident.cuh"
 {validations}
 namespace generativeqc_resident {{
@@ -218,6 +219,60 @@ extern "C" int resident_run(void* pointer, int profile, Metrics* result, char* e
         metrics.observed_device_delta = std::max(ctx.metrics.prepare_device_delta,
                                                   ctx.device_delta());
         *result = metrics;
+        if (arithmetic_error)
+            throw std::runtime_error({error_expression});
+        (void)ctx;
+        {post_run}
+        return 0;
+    }} catch (const std::exception& e) {{
+        cudaStreamSynchronize(ctx.stream);
+        generativeqc_tensor::error_text(error, size, e.what()); return 1;
+    }}
+}}
+extern "C" int resident_run_graph(void* pointer, int profile, Metrics* result,
+                                  generativeqc::runtime::GraphMetrics* graph_result,
+                                  char* graph_reason, size_t graph_reason_size,
+                                  char* error, size_t size) {{
+    if (!pointer || !result) {{
+        generativeqc_tensor::error_text(error, size, "null resident argument"); return 1;
+    }}
+    auto& ctx = *static_cast<GraphContext*>(static_cast<Context*>(pointer));
+    std::unique_lock<std::mutex> lock(ctx.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {{
+        generativeqc_tensor::error_text(error, size, "resident plan is busy"); return 1;
+    }}
+    generativeqc::runtime::CudaDeviceScope device_guard(ctx.device, std::nothrow);
+    if (device_guard.status() != cudaSuccess) {{
+        error_text(error, size, cudaGetErrorString(device_guard.status())); return 1;
+    }}
+    try {{
+        ctx.check_device();
+        if (!ctx.static_ready)
+            throw std::runtime_error("tensor static data is not initialized");
+        Metrics metrics;
+        metrics.owned_device_bytes = ctx.metrics.owned_device_bytes;
+        metrics.provider_retained_bytes = ctx.metrics.provider_retained_bytes;
+        metrics.prepare_device_delta = ctx.metrics.prepare_device_delta;
+        auto* p = ctx.arena;
+        cuda_check(cudaEventRecord(ctx.begin, ctx.stream));
+        ctx.submit_region(profile, [&] {{
+            cuda_check(cudaMemsetAsync(ctx.error, 0, sizeof(int), ctx.stream));
+            {validation_block}
+            {launches}
+        }});
+        int arithmetic_error = 0;
+        cuda_check(cudaMemcpyAsync(&arithmetic_error, ctx.error, sizeof(int),
+                                   cudaMemcpyDeviceToHost, ctx.stream));
+        cuda_check(cudaEventRecord(ctx.end, ctx.stream));
+        cuda_check(cudaEventSynchronize(ctx.end));
+        float elapsed = 0;
+        cuda_check(cudaEventElapsedTime(&elapsed, ctx.begin, ctx.end));
+        metrics.device_ms = elapsed;
+        metrics.observed_device_delta = std::max(ctx.metrics.prepare_device_delta,
+                                                  ctx.device_delta());
+        *result = metrics;
+        if (graph_result) *graph_result = ctx.graph.metrics;
+        error_text(graph_reason, graph_reason_size, ctx.graph.reason.c_str());
         if (arithmetic_error)
             throw std::runtime_error({error_expression});
         (void)ctx;

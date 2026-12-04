@@ -149,7 +149,14 @@ def select_layouts(
                     break
                 _, operands = nodes[i]
                 best_layouts, best_cost = layouts, current
-                for a_order, b_order in product(
+                swapped_c_order = g.batch_labels + g.n_labels + g.m_labels
+                c_orders = (
+                    (g.c_order,)
+                    if swapped_c_order == g.c_order
+                    else (g.c_order, swapped_c_order)
+                )
+                for c_order, a_order, b_order in product(
+                    c_orders,
                     (g.a_order, g.batch_labels + g.k_labels + g.m_labels),
                     (g.b_order, g.batch_labels + g.n_labels + g.k_labels),
                 ):
@@ -158,7 +165,7 @@ def select_layouts(
                     for step, labels, order in zip(
                         (*operands, i),
                         (g.a_labels, g.b_labels, g.output_labels),
-                        (a_order, b_order, g.c_order),
+                        (a_order, b_order, c_order),
                         strict=True,
                     ):
                         required = DenseLayout(

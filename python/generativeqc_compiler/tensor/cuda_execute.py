@@ -324,6 +324,9 @@ def compile_cuda(
     return CudaArtifact(library, metadata)
 
 
+ADMITTED_CAPTURE_PRECISIONS = frozenset(("fp32", "fp64", "typed-fp32-fp64"))
+
+
 def tensor_capture_contract(
     plan: TensorPlan,
     artifact: CudaArtifact,
@@ -331,12 +334,20 @@ def tensor_capture_contract(
     *,
     resource_plan: ResourcePlan | None = None,
 ) -> CaptureContract:
-    """Qualify only the fixed-topology, device-only emitted launch sequence."""
+    """Qualify only the fixed-topology, device-only emitted launch sequence.
+
+    Each qualified precision mode (``fp32``, ``fp64``, ``typed-fp32-fp64``)
+    binds its exact precision label in both workload facts and guard predicates
+    so distinct precision contracts never alias and unknown modes fail closed.
+    """
     launches = estimated_cuda_launches(plan)
     effects = (
         ()
         if resource_plan is None
         else ("graph retained storage is not yet covered by the global resource plan",)
+    )
+    precision_guard = (
+        plan.precision if plan.precision in ADMITTED_CAPTURE_PRECISIONS else "fp64"
     )
     workload = WorkloadSignature(
         "tensorir",
@@ -356,7 +367,7 @@ def tensor_capture_contract(
         guard=SpecializationGuard(
             (
                 GuardPredicate("workload", "launches", "le", MAX_CAPTURE_LAUNCHES),
-                GuardPredicate("workload", "precision", "eq", "fp64"),
+                GuardPredicate("workload", "precision", "eq", precision_guard),
                 GuardPredicate("target", "backend", "eq", "cuda"),
             )
         ),

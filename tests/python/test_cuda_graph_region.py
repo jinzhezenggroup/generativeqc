@@ -352,14 +352,45 @@ int main() {
     )
 
 
-def test_capture_does_not_relabel_fp32_as_qualified_fp64() -> None:
-    x = input_tensor("x", TensorSpec(dtype="float32", role="input"))
-    plan = plan_cuda(Program({"out": add(x, x)}), cuda_target_info("sm_120"))
+def test_capture_preserves_distinct_fp32_precision_contract_and_rejects_unknown() -> (
+    None
+):
+    x32 = input_tensor("x", TensorSpec(dtype="float32", role="input"))
+    x64 = input_tensor("x", TensorSpec(dtype="float64", role="input"))
+    plan32 = plan_cuda(Program({"out": add(x32, x32)}), cuda_target_info("sm_120"))
+    plan64 = plan_cuda(Program({"out": add(x64, x64)}), cuda_target_info("sm_120"))
     artifact = CudaArtifact(Path("not-loaded.so"), {"key": "a" * 64})
-    capture = tensor_capture_contract(plan, artifact, {})
-    assert dict(capture.workload.features)["precision"] == "fp32"
-    assert not capture.eligible
-    assert any("precision" in reason for reason in capture.failures)
+    capture32 = tensor_capture_contract(plan32, artifact, {})
+    capture64 = tensor_capture_contract(plan64, artifact, {})
+    assert dict(capture32.workload.features)["precision"] == "fp32"
+    assert capture32.eligible
+    assert capture32.identity != capture64.identity
+    # Mutating the workload precision fact fails the fp32 guard (never aliases fp64).
+    tampered = dataclasses.replace(
+        capture32,
+        workload=WorkloadSignature(
+            "tensorir",
+            tuple(
+                ("precision", "fp64") if k == "precision" else (k, v)
+                for k, v in capture32.workload.features
+            ),
+        ),
+    )
+    assert not tampered.eligible
+    assert any("precision" in reason for reason in tampered.failures)
+    # Unknown/unqualified precision modes fail closed.
+    bad_plan = dataclasses.replace(plan32, program=plan32.program)
+    monkey_workload = WorkloadSignature(
+        "tensorir",
+        tuple(
+            ("precision", "fp16") if k == "precision" else (k, v)
+            for k, v in capture32.workload.features
+        ),
+    )
+    unqualified = dataclasses.replace(capture32, workload=monkey_workload)
+    assert bad_plan.precision == "fp32"
+    assert not unqualified.eligible
+    assert any("precision" in reason for reason in unqualified.failures)
 
 
 def test_capture_rejects_a_gemm_schedule_on_a_noncontraction_node() -> None:

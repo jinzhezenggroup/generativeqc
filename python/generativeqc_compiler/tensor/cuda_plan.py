@@ -37,7 +37,7 @@ from .batch_schedule import (
     index_table_values,
 )
 from .cuda_dtype import program_precision, scalar_type
-from .cuda_gemm import GemmContract, gemm_contract
+from .cuda_gemm import GemmContract, direct_gemm_kind, gemm_contract
 from .cuda_layout import LayoutDecision, conversion_bytes, select_layouts
 from .ir import TRANSCENDENTALS, Node
 from .optimize import prepare_for_backend
@@ -58,6 +58,7 @@ VALIDATION_CHUNK = 4096
 # Two NumPy iterator buffers, two reusable FP64 scratch buffers and one mask.
 VALIDATION_BYTES = VALIDATION_CHUNK * (4 * 8 + 1)
 VIEWS = frozenset(("transpose", "reshape", "slice", "broadcast"))
+BIJECTIVE_VIEWS = frozenset(("transpose", "reshape"))
 ELEMENTWISE = (
     frozenset(("add", "multiply", "divide", "scaled_bilinear")) | TRANSCENDENTALS
 )
@@ -889,20 +890,82 @@ def plan_cuda(
         if schedule.stream_reductions
         else frozenset()
     )
+    # Materializing a view operand of a direct-eligible GEMM (e.g. a slice or
+    # batched broadcast feeding cuBLAS) avoids demoting the entire contraction
+    # to the tiled host-loop packed path when views=True is enabled.
+    direct_gemm_view_operands: set[int] = set()
+    if schedule.views and schedule.direct_gemm:
+        for i, (node, operands) in enumerate(nodes):
+            if i in mixed_accumulation_steps or i in streaming_virtuals:
+                continue
+            g = gemm_contract(node)
+            if g is None:
+                continue
+            c_layouts = tuple(
+                DenseLayout(nodes[idx][0].spec.shape, alignment=ALIGNMENT)
+                for idx in (*operands, i)
+            )
+            if direct_gemm_kind(g, c_layouts) is not None:
+                for child in operands:
+                    if nodes[child][0].op in VIEWS and child not in streaming_virtuals:
+                        direct_gemm_view_operands.add(child)
+
+    def _single_complete_consumer(step_index: int) -> bool:
+        """Check whether an elementwise producer is visited exactly once.
+
+        Walks through single-user bijective views (reshape/transpose) that will
+        be virtualized so arithmetic never fuses past a slice (which can drop
+        overflow/zero-divisor checks) or a broadcast (which duplicates work).
+        """
+        cur = step_index
+        remaining_hops = 8
+        while remaining_hops > 0:
+            if len(users[cur]) != 1:
+                return False
+            consumer = next(iter(users[cur]))
+            consumer_node, consumer_operands = nodes[consumer]
+            if consumer_node.op in ELEMENTWISE:
+                return True
+            if consumer_node.op == "concat":
+                return consumer_operands.count(cur) == 1
+            if consumer_node.op in BIJECTIVE_VIEWS:
+                # If the bijective view stays materialized, fusing into its
+                # kernel evaluates every producer element exactly once.
+                will_be_virtual = (
+                    schedule.views
+                    and consumer not in pinned
+                    and consumer not in direct_gemm_view_operands
+                )
+                if not will_be_virtual:
+                    return True
+                cur = consumer
+                remaining_hops -= 1
+                continue
+            return False
+        return False
+
     virtual, depths = [], []
     for i, (node, operands) in enumerate(nodes):
-        # Only complete same-domain elementwise consumers can fuse arithmetic:
-        # slicing away an overflow/zero divisor would change error semantics.
-        fuse = (
-            schedule.fuse
-            and node.op in ELEMENTWISE
-            and len(users[i]) == 1
-            and nodes[next(iter(users[i]))][0].op in ELEMENTWISE
-        )
+        # Only complete, single-read consumers can fuse arithmetic:
+        # slicing away an overflow/zero divisor would change error semantics,
+        # and broadcasting would duplicate arithmetic work. Bijective views
+        # (reshape/transpose) and single-occurrence concat spans visit every
+        # element of the producer exactly once.
+        fuse = schedule.fuse and node.op in ELEMENTWISE and _single_complete_consumer(i)
         depth = 1 + max((depths[c] for c in operands), default=0)
         is_virtual = i not in pinned and (
             i in streaming_virtuals
-            or (depth <= 8 and ((schedule.views and node.op in VIEWS) or fuse))
+            or (
+                depth <= 8
+                and (
+                    (
+                        schedule.views
+                        and node.op in VIEWS
+                        and i not in direct_gemm_view_operands
+                    )
+                    or fuse
+                )
+            )
         )
         virtual.append(is_virtual)
         depths.append(depth if is_virtual else 0)
