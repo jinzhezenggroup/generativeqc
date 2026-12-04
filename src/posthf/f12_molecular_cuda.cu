@@ -156,6 +156,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
     sync_guard.disarm();
   }
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri_host, n_ri, n_occ,
+                                               state.orbital_energies_obs);
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 
@@ -323,6 +325,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.contraction_work = total_work;
   result.mo_coefficients_obs = state.mo_coefficients_obs;
   result.obs_overlap = state.obs_overlap;
+  result.orbital_energies_obs = state.orbital_energies_obs;
+  result.homo_energy = state.homo_energy;
+  result.lumo_energy = state.lumo_energy;
+  result.stability_restarts = state.stability_restarts;
+  result.internal_stability = state.internal_stability;
+  result.external_stability = state.external_stability;
   if (options.compute_forces) {
     const auto cpu_forces =
         compute_molecular_df_mp2_f12_cpu(obs_system, cabs_system, df_aux_system, options);

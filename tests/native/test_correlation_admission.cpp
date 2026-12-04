@@ -129,6 +129,19 @@ void fock_symmetry() {
     first[entry] = 1e5 * first[entry] - 99999 * second[entry];
   require(first[1] == first[2], "Pulay mixing amplified Hermitian roundoff");
   generativeqc::scf::preserve_fock_symmetry(first, 2);
+  // High-norm Fock matrix (#3528): 2e-12 off-diagonal roundoff is 1e-14 * max|F| and must be
+  // accepted and symmetrized, while a 1e-9 asymmetry (> 1e-12 * 200) must still be rejected.
+  std::vector<double> high_norm{200.0, 1e-4 + 2e-12, 1e-4, 150.0};
+  generativeqc::scf::preserve_fock_symmetry(high_norm, 2);
+  require(high_norm[1] == high_norm[2], "high-norm Fock roundoff was not symmetrized");
+  std::vector<double> high_norm_bad{200.0, 1e-4 + 1e-9, 1e-4, 150.0};
+  bool high_norm_rejected = false;
+  try {
+    generativeqc::scf::preserve_fock_symmetry(high_norm_bad, 2);
+  } catch (const std::invalid_argument&) {
+    high_norm_rejected = true;
+  }
+  require(high_norm_rejected, "real asymmetry on high-norm Fock must still be rejected");
   for (auto invalid : {std::vector<double>{1.0, 0.1, 0.2, 2.0},
                        std::vector<double>{1.0, 0.0, 0.0, std::numeric_limits<double>::infinity()},
                        std::vector<double>{1.0, 0.0, 2.0}}) {

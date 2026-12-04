@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -1207,10 +1208,45 @@ void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogona
     // deriving a replacement in the probe and mistaking it for the used state.
     const auto expected =
         energy_weighted_density(ref.coefficients, ref.orbital_energies, n, ref.nocc);
-    for (std::size_t k = 0; k < expected.size(); ++k)
-      if (!std::isfinite(ref.weighted_density[k]) ||
-          std::abs(ref.weighted_density[k] - expected[k]) > 1e-8)
-        throw std::runtime_error("invalid physical RHF reference weighted density");
+    double max_ao_diff = 0.0;
+    double max_abs_expected = 0.0;
+    for (std::size_t k = 0; k < expected.size(); ++k) {
+      if (!std::isfinite(ref.weighted_density[k]))
+        throw std::runtime_error(
+            "invalid physical RHF reference weighted density: nonfinite entry");
+      max_ao_diff = std::max(max_ao_diff, std::abs(ref.weighted_density[k] - expected[k]));
+      max_abs_expected = std::max(max_abs_expected, std::abs(expected[k]));
+    }
+    if (max_ao_diff > 1e-8) {
+      // On high-condition-number AO bases (e.g., diffuse ha-Q with cond(S) ~ 1e7),
+      // forming W = 0.5 * D F D can lose ~1e-8 absolute AO digits from large |D|, |W|
+      // cancellation while remaining exact in the orthonormal MO basis (#3528). Require
+      // both an invariant MO-space Pulay check and a tight scale-relative AO guard.
+      Matrix diff(n * n);
+      for (std::size_t k = 0; k < expected.size(); ++k)
+        diff[k] = ref.weighted_density[k] - expected[k];
+      const auto mo_diff = multiply(transpose(sc, n), multiply(diff, sc, n), n);
+      double max_mo_diff = 0.0;
+      for (double v : mo_diff) {
+        if (!std::isfinite(v))
+          throw std::runtime_error(
+              "invalid physical RHF reference weighted density: nonfinite MO Pulay projection");
+        max_mo_diff = std::max(max_mo_diff, std::abs(v));
+      }
+      double max_occ_eps = 1.0;
+      for (std::size_t i = 0; i < ref.nocc; ++i)
+        max_occ_eps = std::max(max_occ_eps, std::abs(ref.orbital_energies[i]));
+      const double ao_limit = 1e-8 + 1e-9 * max_abs_expected;
+      const double mo_limit = 1e-8 * max_occ_eps;
+      if (max_ao_diff > ao_limit || max_mo_diff > mo_limit) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "invalid physical RHF reference weighted density "
+                      "(max_ao_diff=%.3e > %.3e, max_abs_expected=%.3e, max_mo_diff=%.3e > %.3e)",
+                      max_ao_diff, ao_limit, max_abs_expected, max_mo_diff, mo_limit);
+        throw std::runtime_error(buf);
+      }
+    }
   }
 }
 
