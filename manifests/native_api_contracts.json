@@ -1329,7 +1329,7 @@
     },
     "generativeqc_basis_project_cpu_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "0eef8ebcbdde16792d74b946eb36cc4873e45efdd3931708aa40c15cafc8cddc",
       "required_facets": [
         "behavior",
@@ -1345,7 +1345,7 @@
     },
     "generativeqc_basis_projection_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "786e7a68ddbc7a02e04026be93697a620e7a01765f9dbd47a2b4035339c09607",
       "required_facets": [
         "behavior",
@@ -1377,7 +1377,7 @@
     },
     "generativeqc_batch_clear_warm_starts": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "7ac669591e58582255cf730f159bcf50cf6550b8413685eda498f1384cce174e",
       "required_facets": [
         "behavior",
@@ -1392,7 +1392,7 @@
     },
     "generativeqc_batch_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "e3359b4b6a5a15a44925f79fc557d8400c27fcd1fbf0a37353f2090cc36d96fd",
       "required_facets": [
         "behavior",
@@ -1406,7 +1406,7 @@
     },
     "generativeqc_batch_execute": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "7d5f02f16035b92cb37675c6275c956ff600ada4e01d41a990b04fd6a860a939",
       "required_facets": [
         "behavior",
@@ -1422,7 +1422,7 @@
     },
     "generativeqc_batch_get_cc_performance_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "1af321eed23e6f8529e04c939627d8369134ad92b5e177b62c901d94d1e3b8fe",
       "required_facets": [
         "behavior",
@@ -1438,7 +1438,7 @@
     },
     "generativeqc_batch_get_correlation_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "dfb4b5e104b21e8be847f0ca92023aef9dd7bc03c3516f45d6bd90eef5c8214a",
       "required_facets": [
         "behavior",
@@ -1454,7 +1454,7 @@
     },
     "generativeqc_batch_get_device_resources": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "9a31e59de048d4fbf96a04d39b45619f8729921b6d1cb6429b37c9b9cbfc5673",
       "required_facets": [
         "behavior",
@@ -1470,7 +1470,7 @@
     },
     "generativeqc_batch_get_hf_warm_state": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "3ec99426a274b13cf7c107e7f700dabba5a0863d7b1d6b456347f5a0200fd6db",
       "required_facets": [
         "behavior",
@@ -1486,7 +1486,7 @@
     },
     "generativeqc_batch_get_incremental_direct_jk_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "7a4365cc42e832f8fcaed5871d688bad9a8f3c8fc2757aa1cf9a17989fc9c5ba",
       "required_facets": [
         "behavior",
@@ -1502,7 +1502,7 @@
     },
     "generativeqc_batch_get_initial_guess_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "7affa9a68c9c2849ac8afe921cc0e521e86eb067341115706f7f0eb360efcaac",
       "required_facets": [
         "behavior",
@@ -1518,7 +1518,7 @@
     },
     "generativeqc_batch_get_item_failure_detail_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "6106f57827146e95e63dca21dbf1a1c3b8a2bcf46ec4219faa59aef6bf5ac50e",
       "required_facets": [
         "behavior",
@@ -1533,7 +1533,7 @@
     },
     "generativeqc_batch_get_ks_ao_selection_diagnostic_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "aab8ababcbdaa65919ee7546c994e4040d0c316b1623135afbd86d0eebfc79e0",
       "required_facets": [
         "behavior",
@@ -1549,7 +1549,7 @@
     },
     "generativeqc_batch_get_ks_coulomb_exchange_work_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "4841f9355cc7e253e9b1c33f6718bc6b6b21ca67c088d3670d8216b26346e98e",
       "required_facets": [
         "behavior",
@@ -1565,7 +1565,7 @@
     },
     "generativeqc_batch_get_ks_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "1cff388f0fccffa172dea2e14142b6fb64734b55163fd819c421996de2f47243",
       "required_facets": [
         "behavior",
@@ -1581,7 +1581,7 @@
     },
     "generativeqc_batch_get_ks_transport_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "65cb2bb72706c3b4ed9f6e293983660f26aff99ea27b72ae800ac400051d7f74",
       "required_facets": [
         "behavior",
@@ -1597,7 +1597,7 @@
     },
     "generativeqc_batch_get_last_density_fitting_metric_diagnostics": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "741e8e7bae99346a245434b3a5a1ae3c0eef7a9904085a8e2ff2bd4ed528672e",
       "required_facets": [
         "behavior",
@@ -1613,7 +1613,7 @@
     },
     "generativeqc_batch_get_last_eigensolver_diagnostics": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "270ee25f70228d7dec6aa811227ed15b766806c26513f4583d070a4813fc42b4",
       "required_facets": [
         "behavior",
@@ -1629,7 +1629,7 @@
     },
     "generativeqc_batch_get_last_fock_builds": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "e497dfdb55984e5ee757b9c1f98398a1cc3eadf52f328d5c4d0642e46cd5305b",
       "required_facets": [
         "behavior",
@@ -1645,7 +1645,7 @@
     },
     "generativeqc_batch_get_last_inactive_eigensolver_profile": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "02887205a9b61a285a5094c3a15e19e69a9dbfb6032e61a2370aea0a0269d78d",
       "required_facets": [
         "behavior",
@@ -1661,7 +1661,7 @@
     },
     "generativeqc_batch_get_last_ppps_queue_profile": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "df9763f12de1bb0de0056126cf442c965e5152b89470c04194412d45b0edf2e6",
       "required_facets": [
         "behavior",
@@ -1677,7 +1677,7 @@
     },
     "generativeqc_batch_get_last_shell_class_profile": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "1cf9f5f4942a7fb5fa04316a66e45316d8e4a2b841e1917de4c250241ee84a8b",
       "required_facets": [
         "behavior",
@@ -1693,7 +1693,7 @@
     },
     "generativeqc_batch_get_precision_provenance": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cfe45e6d57947d41c3a3e49cf90e5c84596891807a987454dee64b7a9d55c580",
       "required_facets": [
         "behavior",
@@ -1709,7 +1709,7 @@
     },
     "generativeqc_batch_get_precision_work": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "ba5503458b00f722c7a873e61a4a78be81ab47d0d9cf401e7796854d7bcf3410",
       "required_facets": [
         "behavior",
@@ -1725,7 +1725,7 @@
     },
     "generativeqc_batch_get_scf_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "1539737fe7a4fd3818322835c89b5ae1cbc28f706fe0c303fa9f581b7f044781",
       "required_facets": [
         "behavior",
@@ -1741,7 +1741,7 @@
     },
     "generativeqc_batch_get_system_count": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "b37d819d6cd23bbe6d0cda3a69390f04ca3c4f96216f67f2cf236f944ad78716",
       "required_facets": [
         "behavior",
@@ -1755,7 +1755,7 @@
     },
     "generativeqc_batch_prepare": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cc476053b20d41fc58053a4ea2262d73e70fcef1078cf90a52000e93d949cd84",
       "required_facets": [
         "behavior",
@@ -1771,7 +1771,7 @@
     },
     "generativeqc_batch_prepare_named_ks_cold_rks_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "158dd4eb0eb7aac077ecbe055b72e417e13dbeeefe71a851aac3d1e9eaf93a76",
       "required_facets": [
         "behavior",
@@ -1787,7 +1787,7 @@
     },
     "generativeqc_batch_prepare_named_ks_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cf80f38d76563b55cbecae93c645d2040beb4e0fe3bf03257c544b57089bd545",
       "required_facets": [
         "behavior",
@@ -1803,7 +1803,7 @@
     },
     "generativeqc_batch_prepare_named_ks_with_device_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "e241a9387eaa633be9d7bceb0612ee5c4aff4eb6b07fd73f8498cc0f0afc2dde",
       "required_facets": [
         "behavior",
@@ -1819,7 +1819,7 @@
     },
     "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "d9b062b0da1b729e8a42b1a3223b85831348127033b9c6ab62f47ee2a53c869a",
       "required_facets": [
         "behavior",
@@ -1835,7 +1835,7 @@
     },
     "generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "6b947f1cd76f1e16fb20ee97d05e17fc2345b5b815d08cb18f9b82f100f8a6f2",
       "required_facets": [
         "behavior",
@@ -1851,7 +1851,7 @@
     },
     "generativeqc_batch_prepare_with_device_resources": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "388884a6bbf470138796df808025d8ab883e61ac069e7390e122a759ef817e38",
       "required_facets": [
         "behavior",
@@ -1867,7 +1867,7 @@
     },
     "generativeqc_batch_prepare_with_host_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "729ee046c7cc02c68573b40757ca54389c5e4bb4565c0ea3f5376947f7d698fa",
       "required_facets": [
         "behavior",
@@ -1899,7 +1899,7 @@
     },
     "generativeqc_batch_restore_hf_warm_states": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "16c520503ebe0d155db0fec09950d26e77756d5cd4e5081f0b6c2e370ab94287",
       "required_facets": [
         "behavior",
@@ -1931,7 +1931,7 @@
     },
     "generativeqc_batch_set_warm_start_updates": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "501d15937163d5180053199b692a5ba6d07ce6ac08a08c557167e3ea70468c28",
       "required_facets": [
         "behavior",
@@ -1946,7 +1946,7 @@
     },
     "generativeqc_builtin_basis_count_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "0a0b2e0085b0e0c5aa72acaae63a19d8b03f36346abee2dd4b6c9041bce2d1f5",
       "required_facets": [
         "behavior",
@@ -1962,7 +1962,7 @@
     },
     "generativeqc_builtin_basis_name_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "3cb7b8f36c81657f226339f39a6be17c2468ed4a0d34bb5725deef365f752ee6",
       "required_facets": [
         "behavior",
@@ -1978,7 +1978,7 @@
     },
     "generativeqc_builtin_basis_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "8794f0d7d443583d5fdeb426955db519fa218271c1f67a357339673c8994ca2e",
       "required_facets": [
         "behavior",
@@ -2010,7 +2010,7 @@
     },
     "generativeqc_builtin_basis_resolve_name_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "b58bf74cec0e6897ce380fa701ca130a11c6a95047e6e3ff1d9d738be13bffa0",
       "required_facets": [
         "behavior",
@@ -2026,7 +2026,7 @@
     },
     "generativeqc_bundled_basis_catalog_sha256": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "1e3e7a8bc749fd5d26aca5234443ff3cbfd42620646ce12281d3a152b1035ef3",
       "required_facets": [
         "behavior",
@@ -2040,7 +2040,7 @@
     },
     "generativeqc_calculation_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "14fa7f9446e819deb6262bd8e2229c46c41e429b12e44af67cedce3ade30d414",
       "required_facets": [
         "behavior",
@@ -2054,7 +2054,7 @@
     },
     "generativeqc_calculation_execute": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "dadff8d6bea4c656749cbcb7516e79b3d5d097b16ba7064208e6d05216576ab2",
       "required_facets": [
         "behavior",
@@ -2070,7 +2070,7 @@
     },
     "generativeqc_calculation_execute_components_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "9b09f531181a35af56554ed56593521ec4c3fb2fb94d2908d61cd5ea17ebba6e",
       "required_facets": [
         "behavior",
@@ -2102,7 +2102,7 @@
     },
     "generativeqc_calculation_get_cc_performance_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cb4f7a8f1463dbd2bf6f719daafe1cedd8f128ac4ece17595c0cd3f933d62a90",
       "required_facets": [
         "behavior",
@@ -2118,7 +2118,7 @@
     },
     "generativeqc_calculation_get_correlation_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cf143c19d03a680f1300c1aa296397ff00e869577d45f754c44cc0451ef76af7",
       "required_facets": [
         "behavior",
@@ -2134,7 +2134,7 @@
     },
     "generativeqc_calculation_get_device_resources": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "04d54fe05baa466a5dc39565a0d3c5c1808be742dc7e495a276930fa81947180",
       "required_facets": [
         "behavior",
@@ -2150,7 +2150,7 @@
     },
     "generativeqc_calculation_get_incremental_direct_jk_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "8e40fe3cbecb454150e218f05728b886fe336503ae99441e63c78b24f30a7012",
       "required_facets": [
         "behavior",
@@ -2166,7 +2166,7 @@
     },
     "generativeqc_calculation_get_initial_guess_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "41914f9898cf38e877b680eb7fce2da613e6ded619f2f5824516ddbcafe4a7b8",
       "required_facets": [
         "behavior",
@@ -2182,7 +2182,7 @@
     },
     "generativeqc_calculation_get_ks_coulomb_exchange_work_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "52e2ae1673f970f4cc7f94398ab8b0865c71e40b1cd3148fd3691276a740629c",
       "required_facets": [
         "behavior",
@@ -2198,7 +2198,7 @@
     },
     "generativeqc_calculation_get_ks_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "9750ed0cf0b4284f6580f70031443fc0e318a6cb39e5040c32c0515f83170c2c",
       "required_facets": [
         "behavior",
@@ -2214,7 +2214,7 @@
     },
     "generativeqc_calculation_get_ks_transport_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "af44b5b6cb1078b8f9b4f9a349c038e1fae5096a567087b5bf3aecb23ef1cf4b",
       "required_facets": [
         "behavior",
@@ -2230,7 +2230,7 @@
     },
     "generativeqc_calculation_get_mp2_component_diagnostic_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "c86415c27a73d0244932e812a1f9cf904d8b1edcad0ac197bfe855902a6cda61",
       "required_facets": [
         "behavior",
@@ -2246,7 +2246,7 @@
     },
     "generativeqc_calculation_get_precision_provenance": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "05c81d4740f75b87bc27d1e75ebf19983352029d9065f0c78e99a2ecf1b731e9",
       "required_facets": [
         "behavior",
@@ -2262,7 +2262,7 @@
     },
     "generativeqc_calculation_get_precision_work": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "80f04ef5d0f1699a5b2d40a53c4d5f735028da04438dba3ea89f90a50b8a550c",
       "required_facets": [
         "behavior",
@@ -2278,7 +2278,7 @@
     },
     "generativeqc_calculation_get_scf_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "4081a6eacc0cdecebd93b4349e5fcdff67ce49fae9e22852e14af0989687ecaf",
       "required_facets": [
         "behavior",
@@ -2294,7 +2294,7 @@
     },
     "generativeqc_calculation_get_supported_properties_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "5c8bea1ab16be9b58a9ca0c846ada78ce5039869eb674360a7a0da5f4ca97e78",
       "required_facets": [
         "behavior",
@@ -2309,7 +2309,7 @@
     },
     "generativeqc_calculation_prepare": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "db0fe476752e214d8b604b1ae524e1436fb7c3db8b3d9f58d5abfd4925687c41",
       "required_facets": [
         "behavior",
@@ -2325,7 +2325,7 @@
     },
     "generativeqc_calculation_prepare_named_ks_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "39b2d05c255686202dad12b71f92e1ac650b3977b42011bf39856eb73b3cdf28",
       "required_facets": [
         "behavior",
@@ -2341,7 +2341,7 @@
     },
     "generativeqc_calculation_prepare_named_ks_with_device_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "0171aec132766d966087a7776e185fc72811bf34d948610d0989e4eba7a327cc",
       "required_facets": [
         "behavior",
@@ -2357,7 +2357,7 @@
     },
     "generativeqc_calculation_prepare_with_device_resources": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "a4ad153f75f7e6e0ea273dd7aaf9ff39f05999dcc722ae7625a7322c7329f3cd",
       "required_facets": [
         "behavior",
@@ -2373,7 +2373,7 @@
     },
     "generativeqc_calculation_prepare_with_host_resources_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "b1fbd6e593f8cb4cb25207706ad843af520e66705d30dc4adc4d33282b6a3e13",
       "required_facets": [
         "behavior",
@@ -2405,7 +2405,7 @@
     },
     "generativeqc_cbs_compose_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "a30f9c9d9a1f8e8a06b032e1fb5fda29f3fa605fdabcd5477f78748a36d718d6",
       "required_facets": [
         "behavior",
@@ -2421,7 +2421,7 @@
     },
     "generativeqc_cbs_convergence_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "0ba92f8e2f50037575340c80b922274e2534da7447d26796789e2ccb387e7334",
       "required_facets": [
         "behavior",
@@ -2469,7 +2469,7 @@
     },
     "generativeqc_cbs_extrapolation_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "46d64aadd4eaa26613cc7aec5564baef25f87757dc3b0354d62330f12ea32c09",
       "required_facets": [
         "behavior",
@@ -2485,7 +2485,7 @@
     },
     "generativeqc_cbs_schedule_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "2d00b7ff34e7f2a9e6dbbe53343e9fee2b8b0804863b4b29fa48a1ef44f35563",
       "required_facets": [
         "behavior",
@@ -2501,7 +2501,7 @@
     },
     "generativeqc_cbs_solver_policy_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "00fd38e4d18b440256edb12d2e9e2f181cbf26e6269367799caa8935a6475027",
       "required_facets": [
         "behavior",
@@ -2533,7 +2533,7 @@
     },
     "generativeqc_context_create": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "aac46c3de353a18bde4a0a529527221008cf14c56330ae0ecf6ee5461aae427c",
       "required_facets": [
         "behavior",
@@ -2548,7 +2548,7 @@
     },
     "generativeqc_context_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "4b0c1da1d7bc966459761d4b32810b604ceaaebc9047d909b2fb7b7d6b996619",
       "required_facets": [
         "behavior",
@@ -2562,7 +2562,7 @@
     },
     "generativeqc_context_get_last_detail": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "5354a5de597c0cd312e8eea89a9e191002ac4091706002877531d11971ace81b",
       "required_facets": [
         "behavior",
@@ -2576,7 +2576,7 @@
     },
     "generativeqc_context_last_error": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "1a310a98e3d54e5161f6e2cae329e9031959c3527af00db7e6be5a7cd50e6b4d",
       "required_facets": [
         "behavior",
@@ -2590,7 +2590,7 @@
     },
     "generativeqc_correlation_convergence_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "435d66b3ebd4b18efc061eb692a3bb6f0e5447bbfba04790bc31eba11fb29244",
       "required_facets": [
         "behavior",
@@ -2606,7 +2606,7 @@
     },
     "generativeqc_cuda_tuning_device": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "471d144a71c8c4df6caf064c7491c6d87b56cb9a59a8ae66972f2cb0ed633a37",
       "required_facets": [
         "behavior",
@@ -2622,7 +2622,7 @@
     },
     "generativeqc_d3_batch_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "dcd0743c50669705636d534e8d526d2bc8a081d4f0d991c33b9bd6b2ae58c13f",
       "required_facets": [
         "behavior",
@@ -2636,7 +2636,7 @@
     },
     "generativeqc_d3_batch_execute": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "a7f765cb54527b83150560186fa40c490a76391ab0a94210688ccf84b713dbf1",
       "required_facets": [
         "behavior",
@@ -2652,7 +2652,7 @@
     },
     "generativeqc_d3_batch_get_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "4e9ad2db791994527bf9f1aedb22a93449260d4464fd42af8dc8e47f4a8d25a0",
       "required_facets": [
         "behavior",
@@ -2668,7 +2668,7 @@
     },
     "generativeqc_d3_batch_prepare": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "cd6bdbc976241115f10af80b7e02711eae23afe72596ef9f16ffdcb619b9b58e",
       "required_facets": [
         "behavior",
@@ -2684,7 +2684,7 @@
     },
     "generativeqc_d3_batch_variant_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "79939c4c7bb34f1a2906a22deb9ee4d12c00c8af4b0373478a29b0b7679a7275",
       "required_facets": [
         "behavior",
@@ -2698,7 +2698,7 @@
     },
     "generativeqc_d3_provider_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "dfe88d0b15a39024025de9c4cbb01f125375c02d49a18e07e8ff0bd8572e0568",
       "required_facets": [
         "behavior",
@@ -2711,7 +2711,7 @@
     },
     "generativeqc_d3_radii_sha256": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "ed5ef03173c7c5211a0da5d1de9430e5595b424fe6ccb12147d98b28b55fd942",
       "required_facets": [
         "behavior",
@@ -2724,7 +2724,7 @@
     },
     "generativeqc_d3_scheduler_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "e4f3f124e8276631ec1cdc5b3ef18dd731307b3e8debad99823983f68d45c50f",
       "required_facets": [
         "behavior",
@@ -2737,7 +2737,7 @@
     },
     "generativeqc_d3_table_sha256": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "971b7469fb94ab750be409c51863fa39e508f000093a528d55e2574359feeef4",
       "required_facets": [
         "behavior",
@@ -2750,7 +2750,7 @@
     },
     "generativeqc_d4_batch_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "c0932e13bff1640395d830d4cec70d90d6943e82e50a775ebfb08832a9fabc09",
       "required_facets": [
         "behavior",
@@ -2764,7 +2764,7 @@
     },
     "generativeqc_d4_batch_execute": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "81dee3aa135a4694ad316782bd1eb758769646e6614bbcba92b91a513c840b70",
       "required_facets": [
         "behavior",
@@ -2780,7 +2780,7 @@
     },
     "generativeqc_d4_batch_get_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "9fd32a555041eaff96c86571314e47f10ed105a8992af66c15ebcf7d232f9633",
       "required_facets": [
         "behavior",
@@ -2796,7 +2796,7 @@
     },
     "generativeqc_d4_batch_prepare": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "dbbcc5617fd1d43624601e60cda0d48dd2558684274ec3f7d0f6fc1fa8c168d6",
       "required_facets": [
         "behavior",
@@ -2812,7 +2812,7 @@
     },
     "generativeqc_d4_charge_parameter_sha256": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "97383e496c34535494c189805c1173fc931375c68b4944d5da914d6c20db7fd3",
       "required_facets": [
         "behavior",
@@ -2825,7 +2825,7 @@
     },
     "generativeqc_d4_derivative_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "2494fd0c603b4afdb5b42d0af26649f8aec60b7a49020ec0676498fc4ccde2b3",
       "required_facets": [
         "behavior",
@@ -2838,7 +2838,7 @@
     },
     "generativeqc_d4_provider_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "83291529565abec492b8ad7355440acd2c88b338826c003271dd29aa80045f7c",
       "required_facets": [
         "behavior",
@@ -2851,7 +2851,7 @@
     },
     "generativeqc_d4_scheduler_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "8dc083e7febbb8deab76698ac83c143cd45aef5fbe068d73dab3038e72acb112",
       "required_facets": [
         "behavior",
@@ -2864,7 +2864,7 @@
     },
     "generativeqc_d4_table_sha256": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "51e20369ffe19a6507ccec761f08ebc29a892cd520103bdcd314c6cc209eb17a",
       "required_facets": [
         "behavior",
@@ -2877,7 +2877,7 @@
     },
     "generativeqc_device_resources_create": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "a6c5356860f6bd7f4d9e74af280d5418a9b50f1c27b90d20d4df89ae87a0bc98",
       "required_facets": [
         "behavior",
@@ -2893,7 +2893,7 @@
     },
     "generativeqc_device_resources_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "fe3848220119e554a32d42abdda2321c882fd1ce1c41625d6ec5ae9d753d2ca0",
       "required_facets": [
         "behavior",
@@ -2907,7 +2907,7 @@
     },
     "generativeqc_device_resources_read": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "fb9ae540b323d04c57697a78ecdd48bb1cd15820ccdd88761b013af100b5709a",
       "required_facets": [
         "behavior",
@@ -2987,7 +2987,7 @@
     },
     "generativeqc_get_abi_version": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "6f0fcf443cf5d80b21cc71b498df4944503e454dd4cb2ee860bd77c44408845f",
       "required_facets": [
         "behavior",
@@ -2999,7 +2999,7 @@
     },
     "generativeqc_get_source_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "c73660aac4e31187fc99b55475d6e728d7de2241081d8a32d37e286401dffa40",
       "required_facets": [
         "behavior",
@@ -3012,7 +3012,7 @@
     },
     "generativeqc_hf_fleet_initialize_cpu_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "c848592cae87df8371ef6c9c1b1d60ada99c85c1a631ef4985f73fe47694bbde",
       "required_facets": [
         "behavior",
@@ -3028,7 +3028,7 @@
     },
     "generativeqc_hf_fleet_projection_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "cf7544cc731c02df29c595db75053255629dd3e3fa39a3caab516ee5f83f219e",
       "required_facets": [
         "behavior",
@@ -3044,7 +3044,7 @@
     },
     "generativeqc_hf_physical_audit_cpu_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "548a5e31cfe9d2965e9dec8c49c43aec24a4c9a50a0910ec9a4a4cc2473705fa",
       "required_facets": [
         "behavior",
@@ -3060,7 +3060,7 @@
     },
     "generativeqc_hf_physical_audit_cpu_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "858fd729e2aa0148c2bedee00e98d7facc3fd69433f428602716c62e87d5fc1d",
       "required_facets": [
         "behavior",
@@ -3076,7 +3076,7 @@
     },
     "generativeqc_hf_plan_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "7cd703472c74fb0eea43045e378d68690807732cacc72e6951b2f4726b1fce24",
       "required_facets": [
         "behavior",
@@ -3092,7 +3092,7 @@
     },
     "generativeqc_hf_system_project_cpu_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "b1b406c22d352999933bd560759e8b20d2d6e4624a209f0e7619350fd200869c",
       "required_facets": [
         "behavior",
@@ -3108,7 +3108,7 @@
     },
     "generativeqc_hf_system_projection_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "9866552d79eb9ef92a7c79f4e8dc3bc3f950b78e536092cb60e9ea7063337cf3",
       "required_facets": [
         "behavior",
@@ -3124,7 +3124,7 @@
     },
     "generativeqc_hf_verify_final_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "1c0bdbdce71a19c19a0674e58f483ed94f2603c75deba2a495ffdabea45c8446",
       "required_facets": [
         "behavior",
@@ -3140,7 +3140,7 @@
     },
     "generativeqc_host_resources_create_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "f21150a90a082acc8f31979b85d8415e4d9c1a3ba0b1488aef3eb1a91b8f0de1",
       "required_facets": [
         "behavior",
@@ -3156,7 +3156,7 @@
     },
     "generativeqc_host_resources_destroy_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "8b270a1b54d15cdcd37b0f1c520cb376181a6ac96ae57ce62a732463c75e40ba",
       "required_facets": [
         "behavior",
@@ -3169,7 +3169,7 @@
     },
     "generativeqc_host_resources_snapshot_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "ebb8fdc57ede4348ee613fdecb47fd124ea4ea06c048bcc8952641c23887b95e",
       "required_facets": [
         "behavior",
@@ -3184,7 +3184,7 @@
     },
     "generativeqc_initial_guess_auto_kind_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "7b68461c8747acd6b4272fc7b02e9a960eedd5a28b695ac24e67df6a6b4c1c3c",
       "required_facets": [
         "behavior",
@@ -3199,7 +3199,7 @@
     },
     "generativeqc_initial_guess_auto_kind_v2": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "70f5872e81638ba73719cd464907dff5250f9252398c448719d54059cc6f4325",
       "required_facets": [
         "behavior",
@@ -3214,7 +3214,7 @@
     },
     "generativeqc_initial_guess_auto_system_kind_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "d260d310bd41384345a312f111ccb41fba728289e19a775086d6b933e1bfa397",
       "required_facets": [
         "behavior",
@@ -3229,7 +3229,7 @@
     },
     "generativeqc_initial_guess_auto_system_kind_v2": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "2850f0d994a73b31b2d6e2842532863dde86d09c609281826c331bfb65436821",
       "required_facets": [
         "behavior",
@@ -3244,7 +3244,7 @@
     },
     "generativeqc_initial_guess_capabilities_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "a7836758a31c48127580d22acf205ae07030edca6339ca55132187a2175256d0",
       "required_facets": [
         "behavior",
@@ -3256,7 +3256,7 @@
     },
     "generativeqc_initial_guess_default_kind_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "a9f73e7d7d7b7b44b00a8d2515269d95dcf00f0ac0f412c384c052d67e33ea17",
       "required_facets": [
         "behavior",
@@ -3271,7 +3271,7 @@
     },
     "generativeqc_initial_guess_options_version": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "4e862f2dfaff1da030dd6d88c9fe48f9d208b09a25c4e8174a09ee30acd38d11",
       "required_facets": [
         "behavior",
@@ -3299,7 +3299,7 @@
     },
     "generativeqc_ks_d3_resource_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "ec0af5fe68a6df32f1e090084c1becb88841998c066f8594b32f4e262f8d51f4",
       "required_facets": [
         "behavior",
@@ -3315,7 +3315,7 @@
     },
     "generativeqc_ks_d4_resource_query_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "c653a296fd1acc1e6f1ba788088fca32296b6cc4b5be354bf12e39d0c261106a",
       "required_facets": [
         "behavior",
@@ -3539,7 +3539,7 @@
     },
     "generativeqc_ks_nonlocal_grid_version_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "4ad616215bf665e57abb2a23f1472cf496d601a40bf2cec503e78f29116cf07c",
       "required_facets": [
         "behavior",
@@ -3551,7 +3551,7 @@
     },
     "generativeqc_ks_options_version": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/scf_dft_types.h",
       "signature_sha256": "f020b3195e86851210280784a8d62e608bafb091abb286cb255a543ed5b2928e",
       "required_facets": [
         "behavior",
@@ -3563,7 +3563,7 @@
     },
     "generativeqc_method_available": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "0094246f07bdb7c0077e5f096da96d6d004161c16ff5fd2e85ba7b30a2e1d511",
       "required_facets": [
         "behavior",
@@ -3578,7 +3578,7 @@
     },
     "generativeqc_method_from_name": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "ed2e515e703a7b309592d6f1fce7c2f9931d8658d19b16f2f686f4bbe7f69f0a",
       "required_facets": [
         "behavior",
@@ -3593,7 +3593,7 @@
     },
     "generativeqc_method_get_capabilities": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "e07fab8ade39e6f2820559ef7ef5af484acb37d827bd05667135db806db577bd",
       "required_facets": [
         "behavior",
@@ -3608,7 +3608,7 @@
     },
     "generativeqc_method_get_name": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "ccdcd3da6cb2d66e407dc3ddcf9a4ee3c15419e784fc98de156b08f2c0bfcdaf",
       "required_facets": [
         "behavior",
@@ -3623,7 +3623,7 @@
     },
     "generativeqc_nonlocal_plan_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "cea4b58affbdc5f2465e21ce085518555b0c9f875d1b73723e5793e938cf043b",
       "required_facets": [
         "behavior",
@@ -3637,7 +3637,7 @@
     },
     "generativeqc_nonlocal_plan_execute": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "aecff6178df7700d14447baa85872bbfff5f574f3ba9c25b0986049f542e72b0",
       "required_facets": [
         "behavior",
@@ -3653,7 +3653,7 @@
     },
     "generativeqc_nonlocal_plan_get_diagnostic": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "7b2a3f41d342a35185bea1597642b434d49df93af09f4eb3ad58f617f5458747",
       "required_facets": [
         "behavior",
@@ -3669,7 +3669,7 @@
     },
     "generativeqc_nonlocal_plan_prepare": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "863aa0e078488f54f2ab25c9dd3205b2c8a6d3281d287bdb5b957770eb6be65a",
       "required_facets": [
         "behavior",
@@ -3893,7 +3893,7 @@
     },
     "generativeqc_r2scan3c_gcp_evaluate": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "b00fac1e1723f455da25173f14659ae7dcfedda439028aa5281902871b9f4d08",
       "required_facets": [
         "behavior",
@@ -3909,7 +3909,7 @@
     },
     "generativeqc_r2scan3c_gcp_provider_identity": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/dispersion_nonlocal.h",
       "signature_sha256": "8e3cd72ecc16a0219c11bcd38d99545e615e95d796619d5ff90b78154c7d717f",
       "required_facets": [
         "behavior",
@@ -3922,7 +3922,7 @@
     },
     "generativeqc_response_action_v1": {
       "kind": "c-callback",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "9fd7c4ce9993923b1f5f204a94cbc182fac6b3e5b03460361d7dbe3b33eb0d7c",
       "required_facets": [
         "behavior",
@@ -3938,7 +3938,7 @@
     },
     "generativeqc_response_block_solve_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "8314f204555f73a13a51b943b0673ac720e0eea1a245de9bd6ab00d8b7a28ff4",
       "required_facets": [
         "behavior",
@@ -3954,7 +3954,7 @@
     },
     "generativeqc_response_block_workspace_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "85e165ffb2ac6fced477fd2ff806f35ecb97d2fc298f27534e4f1dc2687ce1c7",
       "required_facets": [
         "behavior",
@@ -3968,7 +3968,7 @@
     },
     "generativeqc_response_gmres_workspace_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "cd41b42580a1abd4bdf6b6cf880cf7cd0ca1df5e6aa3e638d1deeb32198d94c3",
       "required_facets": [
         "behavior",
@@ -3984,7 +3984,7 @@
     },
     "generativeqc_response_publish_v1": {
       "kind": "c-callback",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "cabd6df4e02dbd1d70683d91b42c0b60fe8e9f85e0a31e3c33bb9d9ada2fbe9c",
       "required_facets": [
         "behavior",
@@ -3999,7 +3999,7 @@
     },
     "generativeqc_response_recycle_capacity_v1_get": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "a4121c476cc5898f4e895d2973cfbf8fc5b0a70a41307ad31fd749468014c996",
       "required_facets": [
         "behavior",
@@ -4015,7 +4015,7 @@
     },
     "generativeqc_response_recycle_copy_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "34861acc9cb2d06ce8d6373e0edc3ec393327d529ebdcdcc1851c59e0a746988",
       "required_facets": [
         "behavior",
@@ -4030,7 +4030,7 @@
     },
     "generativeqc_response_recycle_create_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "9bfd2e39cb08c2b977a105af4958226e352929de520b37f5b8ca03bf45976b63",
       "required_facets": [
         "behavior",
@@ -4045,7 +4045,7 @@
     },
     "generativeqc_response_recycle_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "3e8a60925fe0aff061e8537ea78ab5c7af228009df74c0170b51a14aa06e8e3b",
       "required_facets": [
         "behavior",
@@ -4058,7 +4058,7 @@
     },
     "generativeqc_response_recycle_project_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "d12d819d2de0381ee58c2fd4ceeb9aa1f96283a8a0cf65be1e1023cc7d5d5cd0",
       "required_facets": [
         "behavior",
@@ -4074,7 +4074,7 @@
     },
     "generativeqc_response_recycle_state_v1_get": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "f0459108e4e82ff07ede1cd4304b8edd85e044e752c7bdefbe6cc3c4fee0ca73",
       "required_facets": [
         "behavior",
@@ -4089,7 +4089,7 @@
     },
     "generativeqc_response_recycle_update_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "4c2f4343886584137c6a98cdda01efe41b0c3b1f8b41e121a0250f5a85fb1b23",
       "required_facets": [
         "behavior",
@@ -4105,7 +4105,7 @@
     },
     "generativeqc_response_recycled_sequence_solve_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "75c25b162ab951df5ebdaaaf1bc9924c41da9c7c388df3e5db0df66158362f23",
       "required_facets": [
         "behavior",
@@ -4120,7 +4120,7 @@
     },
     "generativeqc_response_recycled_sequence_solve_v2": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "7a223056bbd78503136073bae8549128353d2c0747e4793d6ade96012d41d251",
       "required_facets": [
         "behavior",
@@ -4135,7 +4135,7 @@
     },
     "generativeqc_response_result_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "661b3c680b22fb11fde5964fdae9f420161a441a244d83b0a9ca339faeb73f85",
       "required_facets": [
         "behavior",
@@ -4148,7 +4148,7 @@
     },
     "generativeqc_response_result_view_v1_get": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "eb32f01b958e81e79ca1a97f7f6d275ddb8897fbb5f384e49317098642fa42c0",
       "required_facets": [
         "behavior",
@@ -4163,7 +4163,7 @@
     },
     "generativeqc_response_sequence_solve_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "dc2b5c39f4be0d44f66d756178e8ff4b5759bfe2ab57918bfc9dbfd2dd5c9372",
       "required_facets": [
         "behavior",
@@ -4179,7 +4179,7 @@
     },
     "generativeqc_response_sequence_workspace_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "d11eeb810acd5cb560d13734ac82db345f64ba8a8caeb739abd97b1fda8f418a",
       "required_facets": [
         "behavior",
@@ -4193,7 +4193,7 @@
     },
     "generativeqc_response_solve_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "9501e10c2093d7dfbd19bc2a3fb8eddc44b05327de6eaa21f49278fd61c9be97",
       "required_facets": [
         "behavior",
@@ -4209,7 +4209,7 @@
     },
     "generativeqc_response_validate_v1": {
       "kind": "c-callback",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "7b26836e313eb45fb403c728508e051728b4f45e4a7b7eaafa0196197186d867",
       "required_facets": [
         "behavior",
@@ -4304,7 +4304,7 @@
     },
     "generativeqc_scf_effort_decide_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "cec6e032401810a267929b40fccd8f40335c1fac0312ab4f79687741f2b10202",
       "required_facets": [
         "behavior",
@@ -4320,7 +4320,7 @@
     },
     "generativeqc_scf_effort_verify_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/resources_cbs.h",
       "signature_sha256": "e135e60d62db0964de36459ac204412dfbee233e414d90175666dfa32371a7d7",
       "required_facets": [
         "behavior",
@@ -4336,7 +4336,7 @@
     },
     "generativeqc_status_message": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "6992d0bd2d838470cb98e4b256f3a3f59d9d7b5108d3b6ffb4236f08be14e23d",
       "required_facets": [
         "behavior",
@@ -4350,7 +4350,7 @@
     },
     "generativeqc_system_create": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "a7a45d7c383be0b27ca95d486b00f01aed3ef84616bacc8dc7b3797af381e330",
       "required_facets": [
         "behavior",
@@ -4366,7 +4366,7 @@
     },
     "generativeqc_system_create_basis_template_auxiliary_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "c3185b58a3635a7a26568ef12a0ab371d3c37052906ca4320162016064891676",
       "required_facets": [
         "behavior",
@@ -4382,7 +4382,7 @@
     },
     "generativeqc_system_create_basis_template_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "8d1affe3ad37c8ab0997e857cdda56ad41bdf5171c1e484438a2e37cd9ac197d",
       "required_facets": [
         "behavior",
@@ -4398,7 +4398,7 @@
     },
     "generativeqc_system_create_builtin_auxiliary_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "487d69ffc44c721cc7e3d22b23811de4ffa5e1efbe0d7812a2981a8c2e36fd9c",
       "required_facets": [
         "behavior",
@@ -4414,7 +4414,7 @@
     },
     "generativeqc_system_create_builtin_basis_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "280a56aa5409e3f0f883b8c8fb34b33f06d7750ddae3e14426c459c6b43c0cc5",
       "required_facets": [
         "behavior",
@@ -4430,7 +4430,7 @@
     },
     "generativeqc_system_create_bundled": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "7c6dbc9c4458766246af26074063c5f14359f2b83b9de0b6e033103a5392dafc",
       "required_facets": [
         "behavior",
@@ -4446,7 +4446,7 @@
     },
     "generativeqc_system_create_ecp": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "967dedde3cb69b184171cf3232649892335206a92c4815f72252c19ae1f627aa",
       "required_facets": [
         "behavior",
@@ -4462,7 +4462,7 @@
     },
     "generativeqc_system_create_named_ks_v1": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "8bcb53252193c008223676b30ec1d6b8e050d6545875393c9127a5df94027a95",
       "required_facets": [
         "behavior",
@@ -4478,7 +4478,7 @@
     },
     "generativeqc_system_cross_overlap_cpu": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "d42ce3c5d9a0a601df393bb02ec2d8ef7b5a334e7663a253fc29fa9e3e59ca25",
       "required_facets": [
         "behavior",
@@ -4494,7 +4494,7 @@
     },
     "generativeqc_system_destroy": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "da8d546ae9b2b17b661afad6a128415c02f69263ae278993bcedb265f6f2eb08",
       "required_facets": [
         "behavior",
@@ -4508,7 +4508,7 @@
     },
     "generativeqc_system_df_gradient_cuda": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "ef3b4df059685c8fdc84fa3f01e50b6fcbaff0594351885bd07c8c9acd3b6ed7",
       "required_facets": [
         "behavior",
@@ -4524,7 +4524,7 @@
     },
     "generativeqc_system_ecp_integrals": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "1859ab2791ce7ec4cdbd4284a93777b1e3c33b718dae2e2c2deeed67b53524b2",
       "required_facets": [
         "behavior",
@@ -4540,7 +4540,7 @@
     },
     "generativeqc_system_one_electron_gradient_cuda": {
       "kind": "c-function",
-      "header": "include/generativeqc/generativeqc.h",
+      "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "87b84b79b00e1617b4e91734edb8c5369871a460b180efdb5f8aed6166dbdda5",
       "required_facets": [
         "behavior",

@@ -402,6 +402,13 @@ def run(args: typing.Any) -> typing.Any:
                     "src/scf/weighted_eri_runtime.hpp",
                     "src/scf/cuda_weighted_eri.hpp",
                     "src/tensor/cuda_runtime.cuh",
+                    "include/generativeqc/c_api/types.h",
+                    "include/generativeqc/c_api/scf_dft_types.h",
+                    "include/generativeqc/c_api/resources_cbs.h",
+                    "include/generativeqc/c_api/response.h",
+                    "include/generativeqc/c_api/system_hf.h",
+                    "include/generativeqc/c_api/calculation_batch.h",
+                    "include/generativeqc/c_api/dispersion_nonlocal.h",
                     "include/generativeqc/generativeqc.h",
                 ),
             )

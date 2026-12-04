@@ -314,7 +314,7 @@ capability authorities, serialization, and status handling.
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_ks_nonlocal_grid_version_v1 ( void ) ;
@@ -329,7 +329,7 @@ GENERATIVEQC_API uint32_t generativeqc_ks_nonlocal_grid_version_v1 ( void ) ;
 (native-c-generativeqc-ks-options-version)=
 ## generativeqc_ks_options_version
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_ks_options_version ( void ) ;
@@ -347,7 +347,7 @@ required.
 (native-c-generativeqc-initial-guess-options-version)=
 ## generativeqc_initial_guess_options_version
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_initial_guess_options_version ( void ) ;
@@ -363,7 +363,7 @@ required.
 (native-c-generativeqc-initial-guess-capabilities-v1)=
 ## generativeqc_initial_guess_capabilities_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_initial_guess_capabilities_v1 ( void ) ;
@@ -380,7 +380,7 @@ generativeqc_initial_guess_options.
 (native-c-generativeqc-initial-guess-auto-kind-v1)=
 ## generativeqc_initial_guess_auto_kind_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_kind_v1 ( const generativeqc_initial_guess_auto_policy * request , uint32_t * resolved_kind ) ;
@@ -407,7 +407,7 @@ compiler, Python interpreter, or scientific integral evaluation is required.
 (native-c-generativeqc-initial-guess-auto-system-kind-v1)=
 ## generativeqc_initial_guess_auto_system_kind_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_system_kind_v1 ( const generativeqc_initial_guess_auto_policy * request , int64_t electron_count , uint32_t multiplicity , uint32_t * resolved_kind ) ;
@@ -432,7 +432,7 @@ Preserves output on failure, including an empty system request.
 (native-c-generativeqc-initial-guess-auto-kind-v2)=
 ## generativeqc_initial_guess_auto_kind_v2
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_kind_v2 ( const generativeqc_initial_guess_auto_policy * request , uint32_t * resolved_kind ) ;
@@ -455,7 +455,7 @@ population, preparation-budget, or density gates. HF requires the RHF method.
 (native-c-generativeqc-initial-guess-default-kind-v1)=
 ## generativeqc_initial_guess_default_kind_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_default_kind_v1 ( const generativeqc_initial_guess_auto_policy * request , uint32_t * descriptor_kind ) ;
@@ -482,7 +482,7 @@ failure.
 (native-c-generativeqc-initial-guess-auto-system-kind-v2)=
 ## generativeqc_initial_guess_auto_system_kind_v2
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_system_kind_v2 ( const generativeqc_initial_guess_auto_policy * request , int64_t electron_count , uint32_t multiplicity , uint32_t * resolved_kind ) ;
@@ -504,7 +504,7 @@ otherwise zero (Hcore). This shape query does not waive seed-budget or density g
 (native-c-generativeqc-calculation-get-initial-guess-diagnostic)=
 ## generativeqc_calculation_get_initial_guess_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_initial_guess_diagnostic ( const generativeqc_calculation * calculation , generativeqc_initial_guess_diagnostic * out ) ;
@@ -533,7 +533,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-initial-guess-diagnostic)=
 ## generativeqc_batch_get_initial_guess_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [scf_dft_types.h](../../include/generativeqc/c_api/scf_dft_types.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_initial_guess_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_initial_guess_diagnostic * out ) ;
@@ -562,7 +562,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-host-resources-create-v1)=
 ## generativeqc_host_resources_create_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_host_resources_create_v1 ( uint64_t maximum_bytes , generativeqc_host_resources * * resources ) ;
@@ -587,7 +587,7 @@ Successfully prepared owners retain their reservations independently.
 (native-c-generativeqc-host-resources-destroy-v1)=
 ## generativeqc_host_resources_destroy_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_host_resources_destroy_v1 ( generativeqc_host_resources * resources ) ;
@@ -604,7 +604,7 @@ GENERATIVEQC_API void generativeqc_host_resources_destroy_v1 ( generativeqc_host
 (native-c-generativeqc-host-resources-snapshot-v1)=
 ## generativeqc_host_resources_snapshot_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_host_resources_snapshot_v1 ( const generativeqc_host_resources * resources , generativeqc_host_resource_snapshot * output ) ;
@@ -626,7 +626,7 @@ reservation and the count of active owners (including in-flight preparations).
 (native-c-generativeqc-device-resources-create)=
 ## generativeqc_device_resources_create
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_device_resources_create ( const generativeqc_device_resource_descriptor * descriptor , generativeqc_device_resources * * resources ) ;
@@ -656,7 +656,7 @@ returns OUT_OF_MEMORY. Every rejection leaves the output slot and inputs unchang
 (native-c-generativeqc-device-resources-destroy)=
 ## generativeqc_device_resources_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_device_resources_destroy ( generativeqc_device_resources * resources ) ;
@@ -675,7 +675,7 @@ GENERATIVEQC_API void generativeqc_device_resources_destroy ( generativeqc_devic
 (native-c-generativeqc-device-resources-read)=
 ## generativeqc_device_resources_read
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_device_resources_read ( const generativeqc_device_resources * resources , generativeqc_device_resource_diagnostic * out ) ;
@@ -702,7 +702,7 @@ they are not complete endpoint allocation peaks. Existing outer observers remain
 (native-c-generativeqc-get-abi-version)=
 ## generativeqc_get_abi_version
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_get_abi_version ( void ) ;
@@ -720,7 +720,7 @@ required.
 (native-c-generativeqc-get-source-identity)=
 ## generativeqc_get_source_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_get_source_identity ( void ) ;
@@ -740,7 +740,7 @@ method/device capability.
 (native-c-generativeqc-cuda-tuning-device)=
 ## generativeqc_cuda_tuning_device
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cuda_tuning_device ( int32_t device_id , generativeqc_cuda_tuning_device_descriptor * output ) ;
@@ -770,7 +770,7 @@ integer versions.
 (native-c-generativeqc-scf-effort-decide-v1)=
 ## generativeqc_scf_effort_decide_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_scf_effort_decide_v1 ( const generativeqc_scf_effort_descriptor_v1 * descriptor , generativeqc_scf_effort_decision_v1 * output ) ;
@@ -807,7 +807,7 @@ Hartree and Hartree/Bohr units; density RMS is not a physical residual metric.
 (native-c-generativeqc-scf-effort-verify-v1)=
 ## generativeqc_scf_effort_verify_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_scf_effort_verify_v1 ( const generativeqc_scf_effort_final_descriptor_v1 * descriptor , generativeqc_scf_effort_verification_v1 * output ) ;
@@ -840,7 +840,7 @@ remains the selected SCF diagnostic, not a physical commutator residual.
 (native-c-generativeqc-correlation-convergence-query-v1)=
 ## generativeqc_correlation_convergence_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_correlation_convergence_query_v1 ( const generativeqc_correlation_budget_v1 * descriptor , generativeqc_correlation_limits_v1 * output ) ;
@@ -872,7 +872,7 @@ Hartree/Bohr. Density, amplitude and response gates retain their solver units.
 (native-c-generativeqc-cbs-extrapolation-query-v1)=
 ## generativeqc_cbs_extrapolation_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_extrapolation_query_v1 ( const generativeqc_cbs_extrapolation_descriptor_v1 * descriptor , generativeqc_cbs_extrapolation_plan_v1 * output ) ;
@@ -906,7 +906,7 @@ Complete component energies/forces retain Hartree and Hartree/Bohr units.
 (native-c-generativeqc-cbs-schedule-query-v1)=
 ## generativeqc_cbs_schedule_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_schedule_query_v1 ( const generativeqc_cbs_schedule_descriptor_v1 * descriptor , const generativeqc_cbs_extrapolation_plan_v1 * plan , generativeqc_cbs_schedule_v1 * output ) ;
@@ -941,7 +941,7 @@ dimensionless.
 (native-c-generativeqc-cbs-compose-v1)=
 ## generativeqc_cbs_compose_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_compose_v1 ( const generativeqc_cbs_extrapolation_plan_v1 * plan , const generativeqc_cbs_observables_v1 * components , generativeqc_cbs_composition_v1 * output ) ;
@@ -973,7 +973,7 @@ staging. No electronic solve, device, compiler or implicit retry.
 (native-c-generativeqc-cbs-convergence-query-v1)=
 ## generativeqc_cbs_convergence_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_convergence_query_v1 ( const generativeqc_cbs_convergence_descriptor_v1 * descriptor , generativeqc_cbs_convergence_result_v1 * output ) ;
@@ -1004,7 +1004,7 @@ lookup, callback, compiler or device work.
 (native-c-generativeqc-cbs-solver-policy-query-v1)=
 ## generativeqc_cbs_solver_policy_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_solver_policy_query_v1 ( const generativeqc_cbs_convergence_descriptor_v1 * descriptor , const generativeqc_cbs_solver_overrides_v1 * overrides , generativeqc_cbs_solver_policy_v1 * output ) ;
@@ -1038,7 +1038,7 @@ context, device, compiler or callback.
 (native-c-generativeqc-hf-plan-query-v1)=
 ## generativeqc_hf_plan_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_plan_query_v1 ( const generativeqc_hf_plan_descriptor_v1 * descriptor , generativeqc_hf_plan_result_v1 * output ) ;
@@ -1072,7 +1072,7 @@ Costs use one caller-defined common unit; iterations are exact counts.
 (native-c-generativeqc-hf-verify-final-v1)=
 ## generativeqc_hf_verify_final_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [resources_cbs.h](../../include/generativeqc/c_api/resources_cbs.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_verify_final_v1 ( const generativeqc_hf_verification_descriptor_v1 * descriptor , generativeqc_hf_verification_result_v1 * output ) ;
@@ -1105,7 +1105,7 @@ retain their target solver definitions. Work counts include declared audit work.
 (native-c-generativeqc-response-recycle-capacity-v1-get)=
 ## generativeqc_response_recycle_capacity_v1_get
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_capacity_v1_get ( const generativeqc_response_recycle_descriptor_v1 * descriptor , generativeqc_response_recycle_capacity_v1 * output ) ;
@@ -1128,7 +1128,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_capacity_v1_g
 (native-c-generativeqc-response-recycle-create-v1)=
 ## generativeqc_response_recycle_create_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_create_v1 ( const generativeqc_response_recycle_descriptor_v1 * descriptor , generativeqc_response_recycle * * output ) ;
@@ -1149,7 +1149,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_create_v1 ( c
 (native-c-generativeqc-response-recycle-state-v1-get)=
 ## generativeqc_response_recycle_state_v1_get
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_state_v1_get ( const generativeqc_response_recycle * owner , generativeqc_response_recycle_state_v1 * output ) ;
@@ -1170,7 +1170,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_state_v1_get 
 (native-c-generativeqc-response-recycle-project-v1)=
 ## generativeqc_response_recycle_project_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_project_v1 ( const generativeqc_response_recycle * owner , uint64_t expected_generation , const generativeqc_response_columns_v1 * rhs , double * output , uint64_t output_count , uint64_t max_workspace_bytes ) ;
@@ -1196,7 +1196,7 @@ this numeric operation does not certify a physical operator or a converged solut
 (native-c-generativeqc-response-recycle-update-v1)=
 ## generativeqc_response_recycle_update_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_update_v1 ( generativeqc_response_recycle * owner , uint64_t expected_generation , const generativeqc_response_columns_v1 * solution , const generativeqc_response_columns_v1 * basis , uint64_t max_vectors , uint64_t max_retained_bytes , uint64_t max_workspace_bytes ) ;
@@ -1225,7 +1225,7 @@ Caller validates physical compatibility and invokes updates only for accepted so
 (native-c-generativeqc-response-recycle-copy-v1)=
 ## generativeqc_response_recycle_copy_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycle_copy_v1 ( const generativeqc_response_recycle * owner , uint64_t expected_generation , uint64_t first_column , uint64_t column_count , double * output , uint64_t output_count ) ;
@@ -1248,7 +1248,7 @@ output may be NULL only when that count is zero.
 (native-c-generativeqc-response-recycle-destroy)=
 ## generativeqc_response_recycle_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_response_recycle_destroy ( generativeqc_response_recycle * owner ) ;
@@ -1265,7 +1265,7 @@ GENERATIVEQC_API void generativeqc_response_recycle_destroy ( generativeqc_respo
 (native-c-generativeqc-status-message)=
 ## generativeqc_status_message
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_status_message ( generativeqc_status status ) ;
@@ -1286,7 +1286,7 @@ Return a stable, process-lifetime error string for a status code.
 (native-c-generativeqc-response-action-v1)=
 ## generativeqc_response_action_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 typedef generativeqc_status ( * generativeqc_response_action_v1 ) ( void * user_data , const double * input , double * output , size_t dimension ) ;
@@ -1313,7 +1313,7 @@ not unwind a foreign-language exception through the C boundary.
 (native-c-generativeqc-response-gmres-workspace-v1)=
 ## generativeqc_response_gmres_workspace_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_gmres_workspace_v1 ( const generativeqc_response_gmres_descriptor_v1 * descriptor , uint64_t * output ) ;
@@ -1337,7 +1337,7 @@ Array/callback pointers are ignored and may be NULL; no input vectors are read.
 (native-c-generativeqc-response-solve-v1)=
 ## generativeqc_response_solve_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_solve_v1 ( const generativeqc_response_gmres_descriptor_v1 * descriptor , generativeqc_response_result * * result ) ;
@@ -1371,7 +1371,7 @@ unpreconditioned residual norm. Workspace quantities are bytes.
 (native-c-generativeqc-response-result-view-v1-get)=
 ## generativeqc_response_result_view_v1_get
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_result_view_v1_get ( const generativeqc_response_result * result , generativeqc_response_result_view_v1 * output ) ;
@@ -1393,7 +1393,7 @@ of the API status. Optional arrays and refusal output obey the view's contracts.
 (native-c-generativeqc-response-result-destroy)=
 ## generativeqc_response_result_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_response_result_destroy ( generativeqc_response_result * result ) ;
@@ -1410,7 +1410,7 @@ GENERATIVEQC_API void generativeqc_response_result_destroy ( generativeqc_respon
 (native-c-generativeqc-response-validate-v1)=
 ## generativeqc_response_validate_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 typedef generativeqc_status ( * generativeqc_response_validate_v1 ) ( void * user_data ) ;
@@ -1431,7 +1431,7 @@ typedef generativeqc_status ( * generativeqc_response_validate_v1 ) ( void * use
 (native-c-generativeqc-response-publish-v1)=
 ## generativeqc_response_publish_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 typedef generativeqc_status ( * generativeqc_response_publish_v1 ) ( void * user_data , size_t index , const generativeqc_response_result_view_v1 * view ) ;
@@ -1455,7 +1455,7 @@ physical provider allocations have separate budgets, not complete endpoint accou
 (native-c-generativeqc-response-sequence-workspace-v1)=
 ## generativeqc_response_sequence_workspace_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_workspace_v1 ( const generativeqc_response_sequence_descriptor_v1 * descriptor , uint64_t * first_workspace_bytes , uint64_t * complete_workspace_bytes ) ;
@@ -1476,7 +1476,7 @@ strides or storage extents. No dimension-sized allocation or callback occurs.
 (native-c-generativeqc-response-sequence-solve-v1)=
 ## generativeqc_response_sequence_solve_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_solve_v1 ( const generativeqc_response_sequence_descriptor_v1 * descriptor , generativeqc_response_sequence_summary_v1 * summary ) ;
@@ -1505,7 +1505,7 @@ complete callback/provider/publisher physical allocation receipt.
 (native-c-generativeqc-response-recycled-sequence-solve-v1)=
 ## generativeqc_response_recycled_sequence_solve_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1 ( const generativeqc_response_recycled_sequence_descriptor_v1 * descriptor , generativeqc_response_recycled_sequence_summary_v1 * summary ) ;
@@ -1540,7 +1540,7 @@ execution or complete endpoint allocation is inferred by this generic controller
 (native-c-generativeqc-response-recycled-sequence-solve-v2)=
 ## generativeqc_response_recycled_sequence_solve_v2
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v2 ( const generativeqc_response_recycled_sequence_descriptor_v2 * descriptor , generativeqc_response_recycled_sequence_summary_v2 * summary ) ;
@@ -1570,7 +1570,7 @@ complete endpoint memory accounting is inferred by this controller.
 (native-c-generativeqc-response-block-workspace-v1)=
 ## generativeqc_response_block_workspace_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_block_workspace_v1 ( const generativeqc_response_block_descriptor_v1 * descriptor , uint64_t * workspace_bytes ) ;
@@ -1591,7 +1591,7 @@ preconditioned requests. No dimension-sized allocation or callback occurs.
 (native-c-generativeqc-response-block-solve-v1)=
 ## generativeqc_response_block_solve_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_response_block_solve_v1 ( const generativeqc_response_block_descriptor_v1 * descriptor , generativeqc_response_block_summary_v1 * summary ) ;
@@ -1621,7 +1621,7 @@ callback statuses propagate; allocation failures return OUT_OF_MEMORY.
 (native-c-generativeqc-method-available)=
 ## generativeqc_method_available
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_method_available ( generativeqc_method method , int32_t * available ) ;
@@ -1646,7 +1646,7 @@ initialization.
 (native-c-generativeqc-method-from-name)=
 ## generativeqc_method_from_name
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_method_from_name ( const char * canonical_name , generativeqc_method * output ) ;
@@ -1672,7 +1672,7 @@ generativeqc_method. Names are case-sensitive with no alias or whitespace normal
 (native-c-generativeqc-method-get-name)=
 ## generativeqc_method_get_name
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [response.h](../../include/generativeqc/c_api/response.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_method_get_name ( generativeqc_method method , const char * * output ) ;
@@ -1697,7 +1697,7 @@ do not modify or free it.
 (native-c-generativeqc-method-get-capabilities)=
 ## generativeqc_method_get_capabilities
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_method_get_capabilities ( generativeqc_method method , generativeqc_method_capabilities_descriptor * capabilities ) ;
@@ -1724,7 +1724,7 @@ initialization.
 (native-c-generativeqc-context-create)=
 ## generativeqc_context_create
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_context_create ( const generativeqc_context_descriptor * descriptor , generativeqc_context * * context ) ;
@@ -1756,7 +1756,7 @@ resulting context with its destruction.
 (native-c-generativeqc-context-destroy)=
 ## generativeqc_context_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_context_destroy ( generativeqc_context * context ) ;
@@ -1780,7 +1780,7 @@ the handle contract.
 (native-c-generativeqc-context-get-last-detail)=
 ## generativeqc_context_get_last_detail
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_context_get_last_detail ( const generativeqc_context * context ) ;
@@ -1806,7 +1806,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-context-last-error)=
 ## generativeqc_context_last_error
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_context_last_error ( const generativeqc_context * context ) ;
@@ -1831,7 +1831,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-system-create)=
 ## generativeqc_system_create
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , generativeqc_system * * system ) ;
@@ -1869,7 +1869,7 @@ the shell/basis normalization contract.
 (native-c-generativeqc-bundled-basis-catalog-sha256)=
 ## generativeqc_bundled_basis_catalog_sha256
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_bundled_basis_catalog_sha256 ( void ) ;
@@ -1889,7 +1889,7 @@ capability or a checksum of normalized geometry-dependent basis data.
 (native-c-generativeqc-system-create-bundled)=
 ## generativeqc_system_create_bundled
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_bundled ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const char * basis_name , const char * expected_catalog_sha256 , generativeqc_system * * system ) ;
@@ -1923,7 +1923,7 @@ no file/network access, Python import, runtime compiler, or reference-oracle cal
 (native-c-generativeqc-system-create-basis-template-v1)=
 ## generativeqc_system_create_basis_template_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_v1 ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const generativeqc_basis_template_descriptor_v1 * basis , generativeqc_system * * system ) ;
@@ -1958,7 +1958,7 @@ compiler, reference-oracle work or new method/backend capability admission.
 (native-c-generativeqc-system-create-basis-template-auxiliary-v1)=
 ## generativeqc_system_create_basis_template_auxiliary_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1 ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const generativeqc_basis_template_descriptor_v1 * basis , uint32_t auxiliary_role , generativeqc_system * * system ) ;
@@ -1990,7 +1990,7 @@ NOT_IMPLEMENTED for unsupported angular limits; OUT_OF_MEMORY on allocation fail
 (native-c-generativeqc-builtin-basis-count-v1)=
 ## generativeqc_builtin_basis_count_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_builtin_basis_count_v1 ( void ) ;
@@ -2013,7 +2013,7 @@ GENERATIVEQC_API uint32_t generativeqc_builtin_basis_count_v1 ( void ) ;
 (native-c-generativeqc-builtin-basis-name-v1)=
 ## generativeqc_builtin_basis_name_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_builtin_basis_name_v1 ( uint64_t index ) ;
@@ -2036,7 +2036,7 @@ GENERATIVEQC_API const char * generativeqc_builtin_basis_name_v1 ( uint64_t inde
 (native-c-generativeqc-builtin-basis-resolve-name-v1)=
 ## generativeqc_builtin_basis_resolve_name_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_builtin_basis_resolve_name_v1 ( const char * selector , uint64_t selector_count ) ;
@@ -2061,7 +2061,7 @@ fallback.
 (native-c-generativeqc-builtin-basis-query-v1)=
 ## generativeqc_builtin_basis_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_builtin_basis_query_v1 ( const generativeqc_builtin_basis_descriptor_v1 * descriptor , generativeqc_builtin_basis_capacity_v1 * capacity ) ;
@@ -2092,7 +2092,7 @@ buffers, excluding allocator metadata, caller atoms and normalized system/provid
 (native-c-generativeqc-system-create-builtin-basis-v1)=
 ## generativeqc_system_create_builtin_basis_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_basis_v1 ( generativeqc_context * context , const generativeqc_builtin_basis_descriptor_v1 * descriptor , generativeqc_system * * system ) ;
@@ -2124,7 +2124,7 @@ normalization contract is unchanged. Raw expansion capacity is not total system/
 (native-c-generativeqc-system-create-builtin-auxiliary-v1)=
 ## generativeqc_system_create_builtin_auxiliary_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_auxiliary_v1 ( generativeqc_context * context , const generativeqc_builtin_basis_descriptor_v1 * descriptor , uint32_t auxiliary_role , generativeqc_system * * system ) ;
@@ -2154,7 +2154,7 @@ unsupported angular limits; OUT_OF_MEMORY below raw expansion capacity or alloca
 (native-c-generativeqc-system-destroy)=
 ## generativeqc_system_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_system_destroy ( generativeqc_system * system ) ;
@@ -2178,7 +2178,7 @@ the handle contract.
 (native-c-generativeqc-system-create-ecp)=
 ## generativeqc_system_create_ecp
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_ecp ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const int32_t * core_electrons , const generativeqc_ecp_term * terms , size_t term_count , generativeqc_system * * system ) ;
@@ -2211,7 +2211,7 @@ positive energy derivatives, not forces.
 (native-c-generativeqc-system-ecp-integrals)=
 ## generativeqc_system_ecp_integrals
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_ecp_integrals ( generativeqc_context * context , const generativeqc_system * system , uint32_t radial_points , uint32_t polar_points , int32_t derivatives , double * output , size_t output_count ) ;
@@ -2243,7 +2243,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-system-one-electron-gradient-cuda)=
 ## generativeqc_system_one_electron_gradient_cuda
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_one_electron_gradient_cuda ( generativeqc_context * context , const generativeqc_system * system , const double * overlap_weights , const double * kinetic_weights , const double * attraction_weights , size_t matrix_count , unsigned schedule , size_t maximum_bytes , double * gradient , size_t gradient_count , generativeqc_one_electron_gradient_resources * resources ) ;
@@ -2285,7 +2285,7 @@ produce Hartree/Bohr. Resources count bytes, uploads and synchronizations.
 (native-c-generativeqc-batch-get-last-fock-builds)=
 ## generativeqc_batch_get_last_fock_builds
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_fock_builds ( const generativeqc_batch * batch , uint32_t index , uint64_t * builds ) ;
@@ -2322,7 +2322,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-system-cross-overlap-cpu)=
 ## generativeqc_system_cross_overlap_cpu
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_cross_overlap_cpu ( generativeqc_context * context , const generativeqc_system * target , const generativeqc_system * source , double * output , size_t output_count ) ;
@@ -2356,7 +2356,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-hf-physical-audit-cpu-query-v1)=
 ## generativeqc_hf_physical_audit_cpu_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_physical_audit_cpu_query_v1 ( const generativeqc_system * system , const generativeqc_system * auxiliary , const generativeqc_hf_physical_audit_controls_v1 * controls , generativeqc_hf_physical_audit_capacity_v1 * output ) ;
@@ -2385,7 +2385,7 @@ integral evaluation, provider initialization or accelerator access.
 (native-c-generativeqc-hf-physical-audit-cpu-v1)=
 ## generativeqc_hf_physical_audit_cpu_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_physical_audit_cpu_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_system * auxiliary , const generativeqc_hf_physical_audit_controls_v1 * controls , const double * density , uint64_t density_count , double target_energy , generativeqc_hf_physical_audit_result_v1 * output ) ;
@@ -2424,7 +2424,7 @@ use the declared AO convention. Numeric capacities are bytes, not RSS.
 (native-c-generativeqc-hf-system-projection-query-v1)=
 ## generativeqc_hf_system_projection_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_system_projection_query_v1 ( const generativeqc_system * target , const generativeqc_system * source , const generativeqc_hf_system_projection_controls_v1 * controls , generativeqc_hf_system_projection_capacity_v1 * output ) ;
@@ -2453,7 +2453,7 @@ Matrix capacity excludes caller buffers, prepared fleets, metadata and opaque ov
 (native-c-generativeqc-hf-system-project-cpu-v1)=
 ## generativeqc_hf_system_project_cpu_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_system_project_cpu_v1 ( generativeqc_context * context , const generativeqc_system * target , const generativeqc_system * source , const generativeqc_hf_system_projection_controls_v1 * controls , const double * density , uint64_t density_count , generativeqc_basis_projection_output_v1 * outputs , uint64_t output_count ) ;
@@ -2487,7 +2487,7 @@ and electron trace count electrons, diagnostic residuals are dimensionless, capa
 (native-c-generativeqc-hf-fleet-projection-query-v1)=
 ## generativeqc_hf_fleet_projection_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_fleet_projection_query_v1 ( const generativeqc_batch * target , const generativeqc_batch * source , const generativeqc_hf_fleet_projection_controls_v1 * controls , const generativeqc_batch_input_descriptor * inputs , uint32_t input_count , generativeqc_hf_fleet_projection_capacity_v1 * output ) ;
@@ -2523,7 +2523,7 @@ Running/closed owners are rejected; there are no Python/compiler callbacks.
 (native-c-generativeqc-hf-fleet-initialize-cpu-v1)=
 ## generativeqc_hf_fleet_initialize_cpu_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_hf_fleet_initialize_cpu_v1 ( generativeqc_batch * target , const generativeqc_batch * source , const generativeqc_hf_fleet_projection_controls_v1 * controls , const generativeqc_batch_input_descriptor * inputs , uint32_t input_count , generativeqc_hf_fleet_projection_item_v1 * outputs , uint32_t output_count ) ;
@@ -2562,7 +2562,7 @@ energy is Hartree, trace is electron count, residuals are dimensionless, capacit
 (native-c-generativeqc-basis-projection-query-v1)=
 ## generativeqc_basis_projection_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_basis_projection_query_v1 ( const generativeqc_basis_projection_descriptor_v1 * descriptor , generativeqc_basis_projection_capacity_v1 * output ) ;
@@ -2591,7 +2591,7 @@ numerical allocation, eigensolver execution or accelerator access.
 (native-c-generativeqc-basis-project-cpu-v1)=
 ## generativeqc_basis_project_cpu_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_basis_project_cpu_v1 ( generativeqc_context * context , const generativeqc_basis_projection_descriptor_v1 * descriptor , generativeqc_basis_projection_output_v1 * output ) ;
@@ -2626,7 +2626,7 @@ AO convention; occupations/electron trace are electron counts and capacity is by
 (native-c-generativeqc-system-df-gradient-cuda)=
 ## generativeqc_system_df_gradient_cuda
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_df_gradient_cuda ( generativeqc_context * context , const generativeqc_system * orbital , const generativeqc_system * auxiliary , const double * bar_a , size_t count_a , const double * bar_m , size_t count_m , unsigned schedule , size_t maximum_bytes , size_t maximum_tile_elements , double * gradient , size_t gradient_count , generativeqc_df_gradient_resources * resources ) ;
@@ -2667,7 +2667,7 @@ Counts are elements, capacity fields bytes.
 (native-c-generativeqc-calculation-prepare)=
 ## generativeqc_calculation_prepare
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , generativeqc_calculation * * calculation ) ;
@@ -2705,7 +2705,7 @@ and convergence residuals retain the method-specific descriptor meanings.
 (native-c-generativeqc-calculation-prepare-with-host-resources-v1)=
 ## generativeqc_calculation_prepare_with_host_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_with_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_host_resources * resources , generativeqc_calculation * * calculation ) ;
@@ -2737,7 +2737,7 @@ OUT_OF_MEMORY, and invalid input/ABI statuses follow the ordinary prepare contra
 (native-c-generativeqc-system-create-named-ks-v1)=
 ## generativeqc_system_create_named_ks_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_named_ks_v1 ( generativeqc_context * context , const generativeqc_system_descriptor * input , const generativeqc_named_ks_descriptor * name , generativeqc_system * * system ) ;
@@ -2763,7 +2763,7 @@ ABI, allocation and system validation retain the ordinary system-construction st
 (native-c-generativeqc-calculation-prepare-named-ks-v1)=
 ## generativeqc_calculation_prepare_named_ks_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_named_ks_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_calculation * * calculation ) ;
@@ -2794,7 +2794,7 @@ returns OUT_OF_MEMORY before scientific preparation. Usual ABI and numerical gat
 (native-c-generativeqc-batch-prepare-named-ks-v1)=
 ## generativeqc_batch_prepare_named_ks_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , generativeqc_batch * * batch ) ;
@@ -2820,7 +2820,7 @@ covers the aggregate retained fleet plus the largest serialized workspace.
 (native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)=
 ## generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch * * batch ) ;
@@ -2852,7 +2852,7 @@ a refusal publishes no batch or lease and performs no unbudgeted retry.
 (native-c-generativeqc-batch-prepare-with-host-resources-v1)=
 ## generativeqc_batch_prepare_with_host_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_with_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_batch * * batch ) ;
@@ -2883,7 +2883,7 @@ refusal publishes no batch or lease and performs no unbudgeted retry.
 (native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)=
 ## generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , uint64_t derivative_workspace_bytes , generativeqc_batch * * batch ) ;
@@ -2919,7 +2919,7 @@ host-Hessian force-reservation batch flags are allowed.
 (native-c-generativeqc-batch-prepare-named-ks-cold-rks-v1)=
 ## generativeqc_batch_prepare_named_ks_cold_rks_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_cold_rks_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , const generativeqc_rks_cold_fock_options_v1 * cold , generativeqc_batch_flags flags , generativeqc_batch * * batch ) ;
@@ -2948,7 +2948,7 @@ fail without publishing a batch.
 (native-c-generativeqc-ks-d3-resource-query-v1)=
 ## generativeqc_ks_d3_resource_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_ks_d3_resource_query_v1 ( generativeqc_backend backend , const uint32_t * atom_counts , uint32_t system_count , generativeqc_d3_runtime_diagnostic * output ) ;
@@ -2976,7 +2976,7 @@ This is correction capacity only, not complete KS admission, RSS or vendor-memor
 (native-c-generativeqc-ks-d4-resource-query-v1)=
 ## generativeqc_ks_d4_resource_query_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_ks_d4_resource_query_v1 ( generativeqc_backend backend , const uint32_t * atom_counts , uint32_t system_count , generativeqc_d4_runtime_diagnostic * output ) ;
@@ -3004,7 +3004,7 @@ This is correction capacity only, not complete KS admission, RSS or vendor-memor
 (native-c-generativeqc-calculation-prepare-named-ks-with-device-resources-v1)=
 ## generativeqc_calculation_prepare_named_ks_with_device_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_named_ks_with_device_resources_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , const generativeqc_device_resources * resources , generativeqc_calculation * * calculation ) ;
@@ -3030,7 +3030,7 @@ Missing name/resources returns INVALID_ARGUMENT, with no unbudgeted retry.
 (native-c-generativeqc-batch-prepare-named-ks-with-device-resources-v1)=
 ## generativeqc_batch_prepare_named_ks_with_device_resources_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_device_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_device_resources * resources , generativeqc_batch * * batch ) ;
@@ -3056,7 +3056,7 @@ name/resources returns INVALID_ARGUMENT. Failure never retries without admission
 (native-c-generativeqc-calculation-prepare-with-device-resources)=
 ## generativeqc_calculation_prepare_with_device_resources
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_with_device_resources ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_device_resources * resources , generativeqc_calculation * * calculation ) ;
@@ -3087,7 +3087,7 @@ numeric allocation shortage returns OUT_OF_MEMORY.
 (native-c-generativeqc-calculation-get-device-resources)=
 ## generativeqc_calculation_get_device_resources
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_device_resources ( const generativeqc_calculation * calculation , generativeqc_device_resources * * resources ) ;
@@ -3112,7 +3112,7 @@ NOT_IMPLEMENTED; metadata allocation failure returns OUT_OF_MEMORY.
 (native-c-generativeqc-calculation-destroy)=
 ## generativeqc_calculation_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_calculation_destroy ( generativeqc_calculation * calculation ) ;
@@ -3136,7 +3136,7 @@ the handle contract.
 (native-c-generativeqc-calculation-get-supported-properties-v1)=
 ## generativeqc_calculation_get_supported_properties_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_supported_properties_v1 ( const generativeqc_calculation * calculation , generativeqc_property_flags * properties ) ;
@@ -3157,7 +3157,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_supported_prop
 (native-c-generativeqc-calculation-execute)=
 ## generativeqc_calculation_execute
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_execute ( generativeqc_calculation * calculation , generativeqc_result_descriptor * result ) ;
@@ -3201,7 +3201,7 @@ are Bohr; SCF density change and physical commutator residuals are distinct quan
 (native-c-generativeqc-calculation-execute-components-v1)=
 ## generativeqc_calculation_execute_components_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_execute_components_v1 ( generativeqc_calculation * calculation , generativeqc_result_descriptor * result , generativeqc_result_descriptor * hf , generativeqc_result_descriptor * mp2 ) ;
@@ -3236,7 +3236,7 @@ companion inputs, outputs and workspace; it is not a process-RSS limit.
 (native-c-generativeqc-calculation-get-mp2-component-diagnostic-v1)=
 ## generativeqc_calculation_get_mp2_component_diagnostic_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_mp2_component_diagnostic_v1 ( const generativeqc_calculation * calculation , generativeqc_correlation_diagnostic * out ) ;
@@ -3260,7 +3260,7 @@ Invalid owner/ABI returns INVALID_ARGUMENT/ABI_MISMATCH without writes.
 (native-c-generativeqc-calculation-get-scf-diagnostic)=
 ## generativeqc_calculation_get_scf_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_scf_diagnostic ( const generativeqc_calculation * calculation , generativeqc_scf_diagnostic * out ) ;
@@ -3296,7 +3296,7 @@ in atomic units.
 (native-c-generativeqc-calculation-get-ks-diagnostic)=
 ## generativeqc_calculation_get_ks_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_ks_diagnostic ( const generativeqc_calculation * calculation , generativeqc_ks_diagnostic * out , generativeqc_ks_iteration * history , uint32_t history_capacity ) ;
@@ -3335,7 +3335,7 @@ descriptor comments, including unavailable-stage energy_change markers.
 (native-c-generativeqc-calculation-get-ks-coulomb-exchange-work-v1)=
 ## generativeqc_calculation_get_ks_coulomb_exchange_work_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_ks_coulomb_exchange_work_v1 ( const generativeqc_calculation * calculation , generativeqc_ks_coulomb_exchange_work_v1 * out ) ;
@@ -3361,7 +3361,7 @@ NOT_IMPLEMENTED means no completed KS record. Failure leaves output untouched.
 (native-c-generativeqc-calculation-get-ks-transport-diagnostic)=
 ## generativeqc_calculation_get_ks_transport_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_ks_transport_diagnostic ( const generativeqc_calculation * calculation , generativeqc_ks_transport_diagnostic * out ) ;
@@ -3394,7 +3394,7 @@ proposals.
 (native-c-generativeqc-calculation-get-precision-provenance)=
 ## generativeqc_calculation_get_precision_provenance
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_precision_provenance ( const generativeqc_calculation * calculation , generativeqc_precision_provenance * out ) ;
@@ -3436,7 +3436,7 @@ method precision policy.
 (native-c-generativeqc-calculation-get-incremental-direct-jk-diagnostic)=
 ## generativeqc_calculation_get_incremental_direct_jk_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_incremental_direct_jk_diagnostic ( const generativeqc_calculation * calculation , generativeqc_incremental_direct_jk_diagnostic * out ) ;
@@ -3468,7 +3468,7 @@ an AO-density difference.
 (native-c-generativeqc-calculation-get-precision-work)=
 ## generativeqc_calculation_get_precision_work
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_precision_work ( const generativeqc_calculation * calculation , uint32_t detail_version , generativeqc_precision_work_detail * out , generativeqc_precision_work_event * events , uint32_t event_capacity , generativeqc_precision_operator_record * operators , uint32_t operator_capacity ) ;
@@ -3505,7 +3505,7 @@ represent evaluated AO-ERI values.
 (native-c-generativeqc-calculation-get-correlation-diagnostic)=
 ## generativeqc_calculation_get_correlation_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_correlation_diagnostic ( const generativeqc_calculation * calculation , generativeqc_correlation_diagnostic * diagnostic ) ;
@@ -3537,7 +3537,7 @@ iteration/work fields counts; residuals are method-defined.
 (native-c-generativeqc-calculation-get-cc-performance-diagnostic)=
 ## generativeqc_calculation_get_cc_performance_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_performance_diagnostic ( const generativeqc_calculation * calculation , generativeqc_cc_performance_diagnostic * out ) ;
@@ -3568,7 +3568,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-precision-provenance)=
 ## generativeqc_batch_get_precision_provenance
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_precision_provenance ( const generativeqc_batch * batch , uint32_t index , generativeqc_precision_provenance * out ) ;
@@ -3610,7 +3610,7 @@ method precision policy.
 (native-c-generativeqc-batch-get-incremental-direct-jk-diagnostic)=
 ## generativeqc_batch_get_incremental_direct_jk_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_incremental_direct_jk_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_incremental_direct_jk_diagnostic * out ) ;
@@ -3646,7 +3646,7 @@ an AO-density difference.
 (native-c-generativeqc-batch-get-precision-work)=
 ## generativeqc_batch_get_precision_work
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_precision_work ( const generativeqc_batch * batch , uint32_t index , uint32_t detail_version , generativeqc_precision_work_detail * out , generativeqc_precision_work_event * events , uint32_t event_capacity , generativeqc_precision_operator_record * operators , uint32_t operator_capacity ) ;
@@ -3686,7 +3686,7 @@ work executed.
 (native-c-generativeqc-batch-prepare)=
 ## generativeqc_batch_prepare
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , generativeqc_batch_flags flags , generativeqc_batch * * batch ) ;
@@ -3723,7 +3723,7 @@ are byte counts.
 (native-c-generativeqc-batch-prepare-with-device-resources)=
 ## generativeqc_batch_prepare_with_device_resources
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_with_device_resources ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , generativeqc_batch_flags flags , const generativeqc_device_resources * resources , generativeqc_batch * * batch ) ;
@@ -3754,7 +3754,7 @@ foreign native owners never silently share one active scope. Normal device visib
 (native-c-generativeqc-batch-get-device-resources)=
 ## generativeqc_batch_get_device_resources
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_device_resources ( const generativeqc_batch * batch , generativeqc_device_resources * * resources ) ;
@@ -3779,7 +3779,7 @@ NOT_IMPLEMENTED. Metadata allocation failure returns OUT_OF_MEMORY.
 (native-c-generativeqc-batch-destroy)=
 ## generativeqc_batch_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_batch_destroy ( generativeqc_batch * batch ) ;
@@ -3803,7 +3803,7 @@ the handle contract.
 (native-c-generativeqc-batch-get-system-count)=
 ## generativeqc_batch_get_system_count
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API uint32_t generativeqc_batch_get_system_count ( const generativeqc_batch * batch ) ;
@@ -3825,7 +3825,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-item-failure-detail-v1)=
 ## generativeqc_batch_get_item_failure_detail_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1 ( const generativeqc_batch * batch , uint32_t index , char * detail , size_t detail_capacity , size_t * required_size ) ;
@@ -3852,7 +3852,7 @@ other operations involving the same batch or context.
 (native-c-generativeqc-batch-get-last-shell-class-profile)=
 ## generativeqc_batch_get_last_shell_class_profile
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_shell_class_profile ( const generativeqc_batch * batch , generativeqc_shell_class_profile_entry * entries , uint32_t entry_count ) ;
@@ -3891,7 +3891,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-last-ppps-queue-profile)=
 ## generativeqc_batch_get_last_ppps_queue_profile
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_ppps_queue_profile ( const generativeqc_batch * batch , generativeqc_ppps_queue_profile * profile ) ;
@@ -3923,7 +3923,7 @@ imbalance ratios are dimensionless.
 (native-c-generativeqc-batch-get-last-eigensolver-diagnostics)=
 ## generativeqc_batch_get_last_eigensolver_diagnostics
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_eigensolver_diagnostics ( const generativeqc_batch * batch , generativeqc_eigensolver_diagnostic * entries , uint32_t entry_count , uint32_t * written_count ) ;
@@ -3963,7 +3963,7 @@ characterize the setup probe.
 (native-c-generativeqc-batch-get-last-density-fitting-metric-diagnostics)=
 ## generativeqc_batch_get_last_density_fitting_metric_diagnostics
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_density_fitting_metric_diagnostics ( const generativeqc_batch * batch , generativeqc_density_fitting_metric_diagnostic * entries , uint32_t entry_count , uint32_t * written_count ) ;
@@ -4001,7 +4001,7 @@ conditioning values are dimensionless where named.
 (native-c-generativeqc-batch-get-last-inactive-eigensolver-profile)=
 ## generativeqc_batch_get_last_inactive_eigensolver_profile
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_last_inactive_eigensolver_profile ( const generativeqc_batch * batch , generativeqc_inactive_eigensolver_profile_entry * entries , uint32_t entry_count , uint32_t * written_count ) ;
@@ -4042,7 +4042,7 @@ counts and iteration/bucket fields are integers.
 (native-c-generativeqc-batch-get-hf-warm-state)=
 ## generativeqc_batch_get_hf_warm_state
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_hf_warm_state ( const generativeqc_batch * batch , uint32_t index , generativeqc_hf_warm_state * state ) ;
@@ -4077,7 +4077,7 @@ basis.
 (native-c-generativeqc-batch-restore-hf-warm-states)=
 ## generativeqc_batch_restore_hf_warm_states
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_restore_hf_warm_states ( generativeqc_batch * batch , const generativeqc_hf_warm_state * states , uint32_t count ) ;
@@ -4117,7 +4117,7 @@ energy fields are Hartree.
 (native-c-generativeqc-batch-clear-warm-starts)=
 ## generativeqc_batch_clear_warm_starts
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_clear_warm_starts ( generativeqc_batch * batch ) ;
@@ -4142,7 +4142,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-scf-diagnostic)=
 ## generativeqc_batch_get_scf_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_scf_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_scf_diagnostic * out ) ;
@@ -4178,7 +4178,7 @@ in atomic units.
 (native-c-generativeqc-batch-get-correlation-diagnostic)=
 ## generativeqc_batch_get_correlation_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_correlation_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_correlation_diagnostic * diagnostic ) ;
@@ -4218,7 +4218,7 @@ iteration/work fields counts; residuals are method-defined.
 (native-c-generativeqc-batch-get-cc-performance-diagnostic)=
 ## generativeqc_batch_get_cc_performance_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_cc_performance_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_cc_performance_diagnostic * out ) ;
@@ -4249,7 +4249,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-get-ks-diagnostic)=
 ## generativeqc_batch_get_ks_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_ks_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_ks_diagnostic * out , generativeqc_ks_iteration * history , uint32_t history_capacity ) ;
@@ -4288,7 +4288,7 @@ descriptor comments, including unavailable-stage energy_change markers.
 (native-c-generativeqc-batch-get-ks-coulomb-exchange-work-v1)=
 ## generativeqc_batch_get_ks_coulomb_exchange_work_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_ks_coulomb_exchange_work_v1 ( const generativeqc_batch * batch , uint32_t index , generativeqc_ks_coulomb_exchange_work_v1 * out ) ;
@@ -4314,7 +4314,7 @@ NOT_IMPLEMENTED means no completed KS record. Failure leaves output untouched.
 (native-c-generativeqc-batch-get-ks-transport-diagnostic)=
 ## generativeqc_batch_get_ks_transport_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_ks_transport_diagnostic ( const generativeqc_batch * batch , uint32_t index , generativeqc_ks_transport_diagnostic * out ) ;
@@ -4347,7 +4347,7 @@ proposals.
 (native-c-generativeqc-batch-get-ks-ao-selection-diagnostic-v1)=
 ## generativeqc_batch_get_ks_ao_selection_diagnostic_v1
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_ks_ao_selection_diagnostic_v1 ( const generativeqc_batch * batch , uint32_t index , generativeqc_ks_ao_selection_diagnostic_v1 * out ) ;
@@ -4381,7 +4381,7 @@ dimensionless.
 (native-c-generativeqc-batch-set-warm-start-updates)=
 ## generativeqc_batch_set_warm_start_updates
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_set_warm_start_updates ( generativeqc_batch * batch , int32_t enabled ) ;
@@ -4411,7 +4411,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-batch-execute)=
 ## generativeqc_batch_execute
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_batch_execute ( generativeqc_batch * batch , const generativeqc_batch_input_descriptor * inputs , uint32_t input_count , generativeqc_batch_item_result_descriptor * results , uint32_t result_count ) ;
@@ -4461,7 +4461,7 @@ input atom/xyz order.
 (native-c-generativeqc-d3-table-sha256)=
 ## generativeqc_d3_table_sha256
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d3_table_sha256 ( void ) ;
@@ -4481,7 +4481,7 @@ method/device capability.
 (native-c-generativeqc-d3-radii-sha256)=
 ## generativeqc_d3_radii_sha256
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d3_radii_sha256 ( void ) ;
@@ -4499,7 +4499,7 @@ method/device capability.
 (native-c-generativeqc-d3-provider-identity)=
 ## generativeqc_d3_provider_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d3_provider_identity ( void ) ;
@@ -4519,7 +4519,7 @@ method/device capability.
 (native-c-generativeqc-d3-scheduler-identity)=
 ## generativeqc_d3_scheduler_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d3_scheduler_identity ( void ) ;
@@ -4537,7 +4537,7 @@ method/device capability.
 (native-c-generativeqc-d3-batch-variant-identity)=
 ## generativeqc_d3_batch_variant_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d3_batch_variant_identity ( const generativeqc_d3_batch * batch ) ;
@@ -4560,7 +4560,7 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 (native-c-generativeqc-d3-batch-prepare)=
 ## generativeqc_d3_batch_prepare
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d3_batch_prepare ( generativeqc_context * context , const generativeqc_d3_system_descriptor * systems , uint32_t system_count , const generativeqc_d3_bj_descriptor * model , generativeqc_d3_batch * * batch ) ;
@@ -4599,7 +4599,7 @@ Hartree/Bohr. Resource limits are bytes.
 (native-c-generativeqc-d3-batch-destroy)=
 ## generativeqc_d3_batch_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_d3_batch_destroy ( generativeqc_d3_batch * batch ) ;
@@ -4621,7 +4621,7 @@ the handle contract.
 (native-c-generativeqc-d3-batch-get-diagnostic)=
 ## generativeqc_d3_batch_get_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d3_batch_get_diagnostic ( const generativeqc_d3_batch * batch , generativeqc_d3_runtime_diagnostic * diagnostic ) ;
@@ -4650,7 +4650,7 @@ not imply successful scientific results.
 (native-c-generativeqc-d3-batch-execute)=
 ## generativeqc_d3_batch_execute
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d3_batch_execute ( generativeqc_d3_batch * batch , const generativeqc_d3_batch_input_descriptor * inputs , uint32_t input_count , generativeqc_d3_batch_item_result_descriptor * results , uint32_t result_count ) ;
@@ -4691,7 +4691,7 @@ force.
 (native-c-generativeqc-r2scan3c-gcp-provider-identity)=
 ## generativeqc_r2scan3c_gcp_provider_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_r2scan3c_gcp_provider_identity ( void ) ;
@@ -4715,7 +4715,7 @@ method/device capability.
 (native-c-generativeqc-r2scan3c-gcp-evaluate)=
 ## generativeqc_r2scan3c_gcp_evaluate
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_r2scan3c_gcp_evaluate ( const int32_t * atomic_numbers , uint32_t atom_count , const double * coordinates , uint32_t coordinate_count , double * energy , double * gradient , uint32_t gradient_count ) ;
@@ -4745,7 +4745,7 @@ may use disjoint buffers; callers must not concurrently mutate shared buffers.
 (native-c-generativeqc-d4-table-sha256)=
 ## generativeqc_d4_table_sha256
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d4_table_sha256 ( void ) ;
@@ -4765,7 +4765,7 @@ method/device capability.
 (native-c-generativeqc-d4-charge-parameter-sha256)=
 ## generativeqc_d4_charge_parameter_sha256
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d4_charge_parameter_sha256 ( void ) ;
@@ -4783,7 +4783,7 @@ method/device capability.
 (native-c-generativeqc-d4-derivative-identity)=
 ## generativeqc_d4_derivative_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d4_derivative_identity ( void ) ;
@@ -4801,7 +4801,7 @@ method/device capability.
 (native-c-generativeqc-d4-provider-identity)=
 ## generativeqc_d4_provider_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d4_provider_identity ( void ) ;
@@ -4819,7 +4819,7 @@ method/device capability.
 (native-c-generativeqc-d4-scheduler-identity)=
 ## generativeqc_d4_scheduler_identity
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API const char * generativeqc_d4_scheduler_identity ( void ) ;
@@ -4837,7 +4837,7 @@ method/device capability.
 (native-c-generativeqc-d4-batch-prepare)=
 ## generativeqc_d4_batch_prepare
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d4_batch_prepare ( generativeqc_context * context , const generativeqc_d4_system_descriptor * systems , uint32_t system_count , const generativeqc_d4_bj_eeq_descriptor * model , generativeqc_d4_batch * * batch ) ;
@@ -4875,7 +4875,7 @@ Hartree/Bohr. Resource limits are bytes.
 (native-c-generativeqc-d4-batch-destroy)=
 ## generativeqc_d4_batch_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_d4_batch_destroy ( generativeqc_d4_batch * batch ) ;
@@ -4897,7 +4897,7 @@ the handle contract.
 (native-c-generativeqc-d4-batch-get-diagnostic)=
 ## generativeqc_d4_batch_get_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d4_batch_get_diagnostic ( const generativeqc_d4_batch * batch , generativeqc_d4_runtime_diagnostic * diagnostic ) ;
@@ -4926,7 +4926,7 @@ not imply successful scientific results.
 (native-c-generativeqc-d4-batch-execute)=
 ## generativeqc_d4_batch_execute
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_d4_batch_execute ( generativeqc_d4_batch * batch , const generativeqc_d4_batch_input_descriptor * inputs , uint32_t input_count , generativeqc_d4_batch_item_result_descriptor * results , uint32_t result_count ) ;
@@ -4967,7 +4967,7 @@ force. Charges are elementary-charge units.
 (native-c-generativeqc-nonlocal-plan-prepare)=
 ## generativeqc_nonlocal_plan_prepare
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_nonlocal_plan_prepare ( generativeqc_context * context , const generativeqc_nonlocal_descriptor * model , generativeqc_nonlocal_plan * * plan ) ;
@@ -5005,7 +5005,7 @@ atomic-unit VV10/rVV10 definition.
 (native-c-generativeqc-nonlocal-plan-destroy)=
 ## generativeqc_nonlocal_plan_destroy
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API void generativeqc_nonlocal_plan_destroy ( generativeqc_nonlocal_plan * plan ) ;
@@ -5027,7 +5027,7 @@ the handle contract.
 (native-c-generativeqc-nonlocal-plan-get-diagnostic)=
 ## generativeqc_nonlocal_plan_get_diagnostic
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_nonlocal_plan_get_diagnostic ( const generativeqc_nonlocal_plan * plan , generativeqc_nonlocal_runtime_diagnostic * diagnostic ) ;
@@ -5056,7 +5056,7 @@ a molecular-force result.
 (native-c-generativeqc-nonlocal-plan-execute)=
 ## generativeqc_nonlocal_plan_execute
 
-Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+Source: [dispersion_nonlocal.h](../../include/generativeqc/c_api/dispersion_nonlocal.h)
 
 ```cpp
 GENERATIVEQC_API generativeqc_status generativeqc_nonlocal_plan_execute ( generativeqc_nonlocal_plan * plan , const generativeqc_nonlocal_input_descriptor * input , generativeqc_nonlocal_result_descriptor * result ) ;
