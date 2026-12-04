@@ -114,6 +114,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   if (handle == nullptr) {
     throw std::invalid_argument("compute_molecular_df_mp2_f12_cuda requires a non-null handle");
   }
+  if (options.unrestricted || obs_system.multiplicity != 1) {
+    throw std::invalid_argument(
+        "compute_molecular_df_mp2_f12_cuda supports only restricted closed-shell references");
+  }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
   const std::size_t n_vir = state.n_vir;
