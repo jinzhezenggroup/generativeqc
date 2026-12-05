@@ -96,6 +96,10 @@ struct SmoothPnoCcsdOptions {
   double scf_energy_tolerance{1.0e-12};
   double scf_density_tolerance{1.0e-11};
   std::size_t scf_max_iterations{128};
+  /** Explicit opt-in FP64 commutator-floor fallback (dRMS < 1e-13, max_grad < 1e-9,
+   *  dE < 1e-13 * |E_tot|) for large scalar-FP64 systems where exact 1e-12 absolute dE
+   *  sits below summation rounding noise; default false enforces exact scf_energy_tolerance. */
+  bool allow_scf_fp64_floor_fallback{false};
   double localization_tolerance{1.0e-12};
   std::size_t localization_max_sweeps{400};
   double ccsd_amplitude_tolerance{1.0e-11};

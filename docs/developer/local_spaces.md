@@ -91,13 +91,38 @@ coupled-perturbed response stages.
   - Open-shell UHF F12/CABS and UHF X2C-1e `ΔSR` currently reject explicitly
     with `std::invalid_argument` (open-shell heavy-atom scalar relativity uses
     small-core MDF ECPs).
+- **Bounded sparse-block Smooth/Hard DLPNO execution core**
+  (`src/posthf/smooth_dlpno_sparse.{hpp,cpp}`,
+  `src/posthf/smooth_dlpno_sparse_cuda.cu`):
+  - `compute_sparse_dlpno_cpu` executes the single unified `generativeqc::local_cc`
+    stack without dense $O^2 V^2$ or $O^3 V^3$ allocations when spatial/PNO/TNO
+    locality is active, supporting `FullCanonical`, `HardPnoMp2Recovery`, and
+    `SmoothQuintic` modes with `LocalT0` (streaming $O(r_{\text{tno}}^3)$ scratch,
+    zero persistent $T_3$) and iterative `LocalT1` (bounded active compressed
+    $r_{\text{tno}}^3$ blocks).
+  - Combines $SO(3)$-invariant atom-summed PAO/fit/pair/triple domains,
+    compact $m_{\text{ao}} \times m_{\text{ao}}$ Gram PAO orthogonalization,
+    1-orbital-slice BLAS-3 iterative LMP2, smooth $C^2$ MP2 pair-energy
+    screening (`enable_pair_energy_screening`, retaining 100% of weak-pair
+    LMP2 dispersion energy in `mp2_pno_recovery_energy`), outer-$k$ BLAS-3
+    exchange-ring CCSD, and CSR strong-pair triple enumeration with 3-split
+    shared $T_3$ contractions.
+  - Enforces explicit `host_memory_budget_bytes` (fail-closed preflight) and
+    `device_memory_budget_bytes` (automatic multi-chunk batching, fail-closed if
+    a single padded pair/triple exceeds budget), and provides bucketed GPU
+    acceleration (`use_cuda=true`, `run_sparse_dlpno_ladder_buckets_cuda`,
+    `run_sparse_dlpno_triples_gemm_batch_cuda`) through the shared
+    `CudaContractionContext` / `generativeqc_tensor::gemm` provider with aligned
+    rank/aux bucketing.
 
 See the
-[Smooth DLPNO-UHF and focal decision note](../../.agents/notes/implemented/numerics/2026-12-04-smooth-dlpno-uhf-screening-and-focal.md)
+[Smooth DLPNO-UHF and focal decision note](../../.agents/notes/implemented/numerics/2026-12-04-smooth-dlpno-uhf-screening-and-focal.md),
+the
+[Smooth DLPNO invariants and per-orbital (T+) note](../../.agents/notes/implemented/numerics/2026-12-05-smooth-dlpno-invariants-and-per-orbital-tplus.md),
 and the
-[Smooth DLPNO invariants and per-orbital (T+) note](../../.agents/notes/implemented/numerics/2026-12-05-smooth-dlpno-invariants-and-per-orbital-tplus.md)
+[Sparse-block Smooth DLPNO performance note](../../.agents/notes/implemented/performance/2026-12-05-sparse-block-smooth-dlpno-core.md)
 for the $SO(3)$ invariance analysis, size-consistency derivations, ablation
-checks, and verification gates.
+checks, sparse memory/scaling evidence, and verification gates.
 
 ## Experimental Python local-space prototype
 
