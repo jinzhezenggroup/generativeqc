@@ -1,0 +1,6 @@
+{"converged": true, "energy_eh": -76.38651454906756, "engine": "gqc", "native_counters_valid": true, "values": {"mixed_stage_fock_builds": 0, "post_scf_fock_builds": 0, "strict_stage_fock_builds": 9}, "versions": {"cupy": "13.6.0"}}
+Traceback (most recent call last):
+  File "/tmp/wb97x-s2r1b-worker-589b5c1/drivers/worker_smoke.py", line 64, in <module>
+    assert all(observed[name] is None for name in names), observed
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'mixed_stage_fock_builds': 0, 'strict_stage_fock_builds': 9, 'post_scf_fock_builds': 0}

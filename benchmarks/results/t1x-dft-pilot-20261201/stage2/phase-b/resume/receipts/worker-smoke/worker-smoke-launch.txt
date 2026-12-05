@@ -1,0 +1,21 @@
+arm_exec.py: OK
+audit_observer.py: OK
+bse_inputs.py: OK
+campaign.sh: OK
+devset-v1.json: OK
+dft_stream.py: OK
+endpoint-cases.json: OK
+paired_campaign.py: OK
+profile_one.py: OK
+prototype_pairs.py: OK
+validation.sh: OK
+verify_build.py: OK
+worker_smoke.py: OK
+NVIDIA H100 80GB HBM3, GPU-ced4b608-94fc-ad0f-94c4-9e4cb9139331
+{"converged": true, "energy_eh": -76.38651454906756, "engine": "gqc", "native_counters_valid": true, "values": {"mixed_stage_fock_builds": 0, "post_scf_fock_builds": 0, "strict_stage_fock_builds": 9}, "versions": {"cupy": "13.6.0"}}
+Traceback (most recent call last):
+  File "/tmp/wb97x-s2r1b-worker-589b5c1/drivers/worker_smoke.py", line 64, in <module>
+    assert all(observed[name] is None for name in names), observed
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'mixed_stage_fock_builds': 0, 'strict_stage_fock_builds': 9, 'post_scf_fock_builds': 0}
+{"converged": true, "energy_eh": -76.38651454906643, "engine": "gpu4pyscf", "native_counters_valid": null, "values": {"init_guess": "minao", "level_shift": null}, "versions": {"cuda_runtime": 12090, "cupy": "14.2.0", "gpu4pyscf": "1.9.3", "pyscf": "2.15.1"}}

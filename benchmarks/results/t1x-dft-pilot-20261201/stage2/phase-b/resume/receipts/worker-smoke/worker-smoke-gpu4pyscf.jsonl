@@ -1,0 +1,1 @@
+{"converged": true, "energy_eh": -76.38651454906643, "engine": "gpu4pyscf", "native_counters_valid": null, "values": {"init_guess": "minao", "level_shift": null}, "versions": {"cuda_runtime": 12090, "cupy": "14.2.0", "gpu4pyscf": "1.9.3", "pyscf": "2.15.1"}}
