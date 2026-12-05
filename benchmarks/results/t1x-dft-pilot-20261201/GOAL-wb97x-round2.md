@@ -1,6 +1,6 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
-> **Amendment, 2026-12-05 ~07:45 UTC: diagnostic fields in the measure worker.** This was registered before the entry-gate round and before any re-measurement.
+> **Amendment, 2026-12-05 07:34 UTC (committed 07:34:26Z as `00d8a283d`): diagnostic fields in the measure worker.** This was registered before the entry-gate round and before any re-measurement. The time first written here, ~07:45, was later than the commit and has been corrected.
 >
 > The paper session asked for these fields so that the final records can verify the Fock-count wording themselves. `stream/dft_stream.py` (currently SHA-256 `26be517d…`) gains diagnostic fields only:
 > - **GenerativeQC `describe()`**: `mixed_stage_fock_builds`, `strict_stage_fock_builds` and `post_scf_fock_builds`, read from `value.precision` in the same way as `fock_builds` (`getattr`). They are None where the build does not provide them.
