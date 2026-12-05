@@ -182,9 +182,12 @@ def main():
         local = root / f"{serial:06d}"
         profile = "trace" if trace else "plain"
         engine = "gqc" if mode.startswith("gqc") else "gpu4pyscf"
+        # Untimed references may share compiled CuPy kernels. Each timed GQC
+        # child still receives an empty process-local cache.
+        cache = oracle_cache / "cupy-compiled" if engine == "gpu4pyscf" else local.with_suffix(".cache")
         argv = [
             sys.executable, "-I", "-B", str(HERE / "arm_exec.py"), str(configs[kind]),
-            engine, str(local.with_suffix(".cache")), str(HERE / "profile_one.py"),
+            engine, str(cache), str(HERE / "profile_one.py"),
             str(args.project), str(work), str(local), mode, row["stream"],
             str(level), row["id"], profile,
         ]
