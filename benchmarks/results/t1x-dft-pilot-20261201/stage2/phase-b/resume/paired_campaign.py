@@ -89,9 +89,11 @@ def cohort(project):
 def trace_digest(directory):
     interesting = (
         "paired_", "resident_", "lr_gpu_replay", "raw_three_center_generation",
-        "diagnostic_", "response_auxiliary_tile", "xc_tile", "proof",
+        "diagnostic_", "response_auxiliary_tile", "xc_tile", "proof", "stationary",
+        "ks_xc", "ks_jk", "ks_fock", "force", "metric", "peak_bytes", "capacity",
+        "canonical_", "generated_", "recurrence_",
     )
-    counters, progress, regions = {}, {}, {}
+    counters, progress, progress_values, regions = {}, {}, {}, {}
     hashes = {}
     for path in sorted(directory.glob("*.jsonl")):
         if not path.name.startswith(("trace-", "progress-")):
@@ -103,7 +105,23 @@ def trace_digest(directory):
             if path.name.startswith("progress-"):
                 if event.get("event") == "END" and any(t in event.get("name", "") for t in interesting):
                     name = event["name"]
-                    progress.setdefault(name, []).append(event)
+                    totals = progress.setdefault(name, {"count": 0, "elapsed_ms": 0., "statuses": {}})
+                    totals["count"] += 1
+                    totals["elapsed_ms"] += event["elapsed_ms"]
+                    status = event["status"]
+                    totals["statuses"][status] = totals["statuses"].get(status, 0) + 1
+                key = event.get("key", "")
+                if event.get("event") == "VALUE" and any(t in key for t in interesting):
+                    summary = progress_values.setdefault(f"{event['name']}:{key}", {})
+                    value = event["value"]
+                    if isinstance(value, (int, float)):
+                        summary["maximum"] = max(summary.get("maximum", value), value)
+                        summary["minimum"] = min(summary.get("minimum", value), value)
+                    else:
+                        labels = summary.setdefault("labels", [])
+                        if value not in labels:
+                            labels.append(value)
+                    summary["samples"] = summary.get("samples", 0) + 1
                 continue
             if "valid" in event and (not event["valid"] or event.get("dropped_regions")):
                 raise ValueError(f"invalid CUDA trace {path} operation {event.get('operation')}")
@@ -116,7 +134,8 @@ def trace_digest(directory):
                     stats = regions.setdefault(name, {"count": 0, "gpu_ms": 0.})
                     stats["count"] += 1
                     stats["gpu_ms"] += region.get("gpu_ms") or 0.
-    return {"hashes": hashes, "counters": counters, "progress": progress, "regions": regions}
+    return {"hashes": hashes, "counters": counters, "progress": progress,
+            "progress_values": progress_values, "regions": regions}
 
 
 def compare(observed, expected):
@@ -307,7 +326,10 @@ def main():
                     pair[variant] = {
                         "seconds": receipt["timing"]["seconds"], "iterations": receipt["iterations"],
                         "fock_builds": receipt["fock_builds"], "delta": errors,
+                        "grid_points": receipt["grid_points"], "tile_points": receipt["tile_points"],
                         "residual_rms": receipt["final_physical_residual_rms"],
+                        "energy_change": receipt["final_energy_change"],
+                        "density_rms": receipt["final_density_rms"],
                     }
                 pairs.append(pair)
                 saving = [p["incumbent"]["seconds"] - p["candidate"]["seconds"] for p in pairs]

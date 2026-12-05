@@ -89,7 +89,8 @@ if not mode.startswith(("g4p", "mixed")):
         return dict(energy=energy, forces=forces, converged=converged, timing=timing,
                     gates=base.gates(atoms(sid), energy, forces, limits),
                     route=ks.range_exchange_route if ks is not None else None,
-                    grid_points=ks.grid_points if ks is not None else None, **diagnostic)
+                    grid_points=ks.grid_points if ks is not None else None,
+                    tile_points=ks.tile_points if ks is not None else None, **diagnostic)
 else:
     import bse_inputs
     from gpu4pyscf.df import df, df_jk
