@@ -160,6 +160,7 @@ const optimized = execute(wasm, {...initialH2, optimize: true});
 assert.ok(optimized.energy < initial.energy && optimized.iterations > 0 && optimized.residual <= 3e-4);
 assert.equal(optimized.forces.length, 6);
 assert.ok(optimized.diagnostics.geometryEvaluations.length >= optimized.iterations + 1);
+assert.ok(optimized.diagnostics.warmStartSteps >= 1, "geometry optimization should reuse SCF warm-starts");
 assert.equal(optimized.diagnostics.geometryEvaluations.at(-1)[0], optimized.energy);
 assert.ok(Math.abs(optimized.coordinates[5] - optimized.coordinates[2] - .712) < .01);
 assert.throws(() => execute(wasm, {...model, method: "rhf", multiplicity: 3}));
