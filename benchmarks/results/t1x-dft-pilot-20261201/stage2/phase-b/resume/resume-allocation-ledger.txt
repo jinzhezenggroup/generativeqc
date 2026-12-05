@@ -1,0 +1,2 @@
+# s2r1-allocation-idle-reclaim start=2026-12-05T03:35:21Z pause=2026-12-05T10:22:00Z end=2026-12-05T10:26:21Z node=qb-prod-gpu409 reason=platform-idle-reclaim
+# s2r1-allocation-open restart=2026-12-05T11:43:07Z running=2026-12-05T11:46:40Z node=qb-prod-gpu119 runtime-cap=2026-12-06T05:46Z reason=restored-stopsave

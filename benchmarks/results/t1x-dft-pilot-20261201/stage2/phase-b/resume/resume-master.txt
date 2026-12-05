@@ -1,0 +1,10 @@
+2026-12-05T11:48:11Z
+b76b717f6c8a1f59763543a8ad7dc62cc3605dcc
+b76b717f6 docs: cover F12, Smooth PNO, Web workbench and reorganize oversized guides (#3563)
+0d5d38057 perf(web): warm-start SCF across opt/vibration steps and thread small-basis PBE/LDA/UKS XC (#3564)
+82c5bcab6 fix(web): eliminate WASM stat64 import, parallelize forces/opt, and complete zh/en i18n (#3562)
+b2dc53b41 fix(f12,integrals,cuda): wire inverse-Cholesky RI whitening across F12 panels and spherical-g ECP 1e builders (#3529, #3532) (#3560)
+26612e921 perf(tensor,cuda): add slice VJP pruning, bounded fusion, cooperative reduce, and 4-lane CUDA Graph DAG (#3561)
+29702a56e feat(tensor,array-api): add trig/atan2, CUDA bool/where AD, stop_gradient, and runtime scatter ops (#3558)
+91a0f7dce feat(web): add WASM pthreads multithreading and WebGL2 3D/isosurface renderer (#3559)
+43dbb613c perf(tensor,cuda): add direct-swap GEMM lowering, safe view fusion, and FP32/resident CUDA Graph replay (#3557)

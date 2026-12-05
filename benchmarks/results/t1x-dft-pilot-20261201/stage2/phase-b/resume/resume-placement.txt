@@ -1,0 +1,17 @@
+gqc-dft-t1x-wb97x-1203--ec385d472c98-byhm45varu
+NVIDIA H100 80GB HBM3, GPU-<redacted>, 81559 MiB
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         7.0T  3.9T  3.2T  56% /
+ /opt/generativeqc-reuse/cuda-12.9	  /tmp/gqc-s2r1-fallback.driver
+ /tmp/gqc-s2r1-build.driver		  /tmp/gqc-s2r1-fallback.sh
+ /tmp/gqc-s2r1-build.sh			  /tmp/gqc-s2r1-master-pair.driver
+ /tmp/gqc-s2r1-coarse.driver		  /tmp/gqc-s2r1-master-pair.sh
+ /tmp/gqc-s2r1-coarse.sh		  /tmp/gqc-s2r1-sad.driver
+ /tmp/gqc-s2r1-endpoint-recover.driver	  /tmp/gqc-s2r1-sad.sh
+ /tmp/gqc-s2r1-endpoint-recover.sh	  /tmp/gqc-s2r1-scan.driver
+ /tmp/gqc-s2r1-endpoint-recover2.driver   /tmp/s2r1-test-reduce.jsonl.gz
+ /tmp/gqc-s2r1-endpoint-recover2.sh	  /tmp/wb97x-s2r1a
+ /tmp/gqc-s2r1-endpoint.driver
+192
+
+OK
