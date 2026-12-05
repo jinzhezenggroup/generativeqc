@@ -1,0 +1,72 @@
+{
+  "p1a-df": {
+    "source": "p1a-df-summary.json",
+    "exit": 0,
+    "groups": [
+      {
+        "level": 3,
+        "df_route_class": "exact",
+        "count": 13,
+        "pairs": 39,
+        "incumbent_mean_of_geometry_medians_s": 6.396723977755755,
+        "candidate_mean_of_geometry_medians_s": 25.30989324168947,
+        "mean_paired_median_saving_s": -18.908831181935966,
+        "min_paired_median_saving_s": -29.241084306966513,
+        "max_paired_median_saving_s": -5.578911900985986,
+        "saving_above_repeat_spread_ids": [],
+        "largest_energy_error_eh": 1.6055423657235224e-10,
+        "largest_force_error_eh_per_bohr": 5.1024754750272905e-06,
+        "matched_iteration_count_pairs": 39,
+        "matched_observed_fock_count_pairs": 39
+      },
+      {
+        "level": 3,
+        "df_route_class": "fitted",
+        "count": 8,
+        "pairs": 52,
+        "incumbent_mean_of_geometry_medians_s": 1.185490393138025,
+        "candidate_mean_of_geometry_medians_s": 1.193672754918225,
+        "mean_paired_median_saving_s": -0.00508513895329088,
+        "min_paired_median_saving_s": -0.014466395135968924,
+        "max_paired_median_saving_s": 0.006289991550147533,
+        "saving_above_repeat_spread_ids": [],
+        "largest_energy_error_eh": 6.245414851946407e-09,
+        "largest_force_error_eh_per_bohr": 4.660689279123442e-06,
+        "matched_iteration_count_pairs": 52,
+        "matched_observed_fock_count_pairs": 52
+      },
+      {
+        "level": 5,
+        "df_route_class": "exact",
+        "count": 13,
+        "pairs": 39,
+        "incumbent_mean_of_geometry_medians_s": 6.890239841985301,
+        "candidate_mean_of_geometry_medians_s": 25.78045402957986,
+        "mean_paired_median_saving_s": -18.884739624085622,
+        "min_paired_median_saving_s": -29.002438676077873,
+        "max_paired_median_saving_s": -5.446938680950552,
+        "saving_above_repeat_spread_ids": [],
+        "largest_energy_error_eh": 1.617195266589988e-10,
+        "largest_force_error_eh_per_bohr": 5.065185516350823e-06,
+        "matched_iteration_count_pairs": 39,
+        "matched_observed_fock_count_pairs": 39
+      },
+      {
+        "level": 5,
+        "df_route_class": "fitted",
+        "count": 8,
+        "pairs": 56,
+        "incumbent_mean_of_geometry_medians_s": 1.642835702688899,
+        "candidate_mean_of_geometry_medians_s": 1.6436421434627846,
+        "mean_paired_median_saving_s": -0.0004255363601259887,
+        "min_paired_median_saving_s": -0.005166726186871529,
+        "max_paired_median_saving_s": 0.006686171982437372,
+        "saving_above_repeat_spread_ids": [],
+        "largest_energy_error_eh": 6.2448179960483685e-09,
+        "largest_force_error_eh_per_bohr": 4.796849524646429e-06,
+        "matched_iteration_count_pairs": 56,
+        "matched_observed_fock_count_pairs": 56
+      }
+    ]
+  }
+}
