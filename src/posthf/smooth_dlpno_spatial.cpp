@@ -173,7 +173,8 @@ namespace detail {
 SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothSpatialDlpnoOptions& options, const SmoothTriplesHookFn* triples_hook,
-    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out) {
+    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out,
+    const SmoothFocalTPlusHookFn* tplus_hook) {
   if (options.enable_pao_domain &&
       (!std::isfinite(options.pao_lo) || !std::isfinite(options.pao_hi) ||
        options.pao_hi <= options.pao_lo)) {
@@ -233,14 +234,24 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   const auto ref = run_df_rhf_ref(obs_system, df_aux_system, ccopts.compute_forces, ccopts);
   const std::size_t nbf = ref.nbf;
   const std::size_t nbf_sq = nbf * nbf;
-  const std::size_t n_mo = ref.n_mo;
-  const std::size_t n_occ = ref.n_occ;
+  const std::size_t n_mo_full = ref.n_mo;
+  const std::size_t n_occ_tot = ref.n_occ;
   const std::size_t n_vir = ref.n_vir;
   const std::size_t naux = ref.naux;
   const std::size_t n_atoms = obs_system.atoms.size();
+  const std::size_t n_frz = ccopts.n_frozen_core;
+  if (n_frz >= n_occ_tot) {
+    throw std::invalid_argument(
+        "SmoothSpatialDlpno n_frozen_core must be strictly less than occupied orbital count");
+  }
+  const std::size_t n_occ = n_occ_tot - n_frz;  // active occupied orbitals
+  const std::size_t n_mo = n_occ + n_vir;       // active MO space
   const std::size_t oo = n_occ * n_occ;
   const std::size_t ov = n_occ * n_vir;
   const std::size_t vv = n_vir * n_vir;
+  auto full_mo_idx = [n_frz, n_occ, n_occ_tot](std::size_t r) noexcept {
+    return (r < n_occ) ? (n_frz + r) : (n_occ_tot + (r - n_occ));
+  };
 
   const auto ao_atoms = build_basis_atom_map(obs_system);
   const auto aux_atoms = build_basis_atom_map(df_aux_system);
@@ -248,23 +259,30 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     throw std::runtime_error("basis atom map size mismatch in SmoothSpatialDlpno");
   }
 
-  // Extract canonical C_occ [nbf, n_occ] and C_vir [nbf, n_vir].
+  // Extract canonical active C_occ [nbf, n_occ], C_vir [nbf, n_vir], and total AO density.
+  std::vector<double> c_occ_all(nbf * n_occ_tot, 0.0);
   std::vector<double> c_occ_can(nbf * n_occ, 0.0);
   std::vector<double> c_vir(nbf * n_vir, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t i = 0; i < n_occ_tot; ++i) {
+      c_occ_all[mu * n_occ_tot + i] = ref.c_mo[mu * n_mo_full + i];
+    }
     for (std::size_t i = 0; i < n_occ; ++i) {
-      c_occ_can[mu * n_occ + i] = ref.c_mo[mu * n_mo + i];
+      c_occ_can[mu * n_occ + i] = ref.c_mo[mu * n_mo_full + (n_frz + i)];
     }
     for (std::size_t a = 0; a < n_vir; ++a) {
-      c_vir[mu * n_vir + a] = ref.c_mo[mu * n_mo + (n_occ + a)];
+      c_vir[mu * n_vir + a] = ref.c_mo[mu * n_mo_full + (n_occ_tot + a)];
     }
   }
+  std::vector<double> scf_density(nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_tot, c_occ_all.data(), c_occ_all.data(),
+                   scf_density.data(), 1.0, 0.0, plan);
 
-  // 2. Pipek-Mezey (Mulliken) occupied orbital localization.
+  // 2. Pipek-Mezey (Mulliken) localization on the active occupied space [n_frz, n_occ_tot).
   PipekMezeyResult pm{};
   std::vector<double> u_loc(oo, 0.0);
   std::vector<double> l_occ(nbf * n_occ, 0.0);
-  const bool do_localize = ccopts.localize_occupied;
+  const bool do_localize = ccopts.localize_occupied && (n_occ > 1);
   if (do_localize) {
     pm = localize_pipek_mezey_mulliken(
         obs_system, c_occ_can, ref.one_e.overlap, n_occ, ccopts.localization_tolerance,
@@ -278,29 +296,34 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     l_occ = c_occ_can;
   }
 
-  // 3. Smooth spatial proximity descriptors from SL = S * L:
-  //    d_ao[i, mu] = (S L)_{mu, i}^2 >= 0,  d_atom[i, A] = sum_{mu in A} d_ao[i, mu] >= 0.
+  // 3. SO(3)-invariant atom-summed spatial proximity descriptors from SL = S * L:
+  //    d_atom[i, A] = sum_{mu in A} (S L)_{mu, i}^2 >= 0.
+  //    All PAO, local-fitting, and pair-screening weights depend only on d_atom so every AO
+  //    on atom A shares the same scalar weight and rigid 3D rotations preserve energy & forces.
   std::vector<double> sl(nbf * n_occ, 0.0);
   tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, ref.one_e.overlap.data(), l_occ.data(), sl.data(),
                    1.0, 0.0, plan);
-  std::vector<double> d_ao(n_occ * nbf, 0.0);
   std::vector<double> d_atom(n_occ * n_atoms, 0.0);
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
     for (std::size_t i = 0; i < n_occ; ++i) {
       const double v = sl[mu * n_occ + i] * sl[mu * n_occ + i];
-      d_ao[i * nbf + mu] = v;
       d_atom[i * n_atoms + atom] += v;
     }
   }
 
-  // Per-orbital & per-pair smooth weights (all C2 quintic, independent switches):
+  // Per-orbital & per-pair smooth weights (all C2 quintic, SO(3)-invariant atom-summed):
+  std::vector<double> w_pao_atom(n_occ * n_atoms, 1.0);
   std::vector<double> w_pao_i(n_occ * nbf, 1.0);
   if (options.enable_pao_domain) {
     for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t a = 0; a < n_atoms; ++a) {
+        w_pao_atom[i * n_atoms + a] =
+            quintic_smoothstep(d_atom[i * n_atoms + a], options.pao_lo, options.pao_hi);
+      }
       for (std::size_t mu = 0; mu < nbf; ++mu) {
-        w_pao_i[i * nbf + mu] =
-            quintic_smoothstep(d_ao[i * nbf + mu], options.pao_lo, options.pao_hi);
+        const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
+        w_pao_i[i * nbf + mu] = w_pao_atom[i * n_atoms + atom];
       }
     }
   }
@@ -318,8 +341,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
       double acc = 0.0;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        acc += d_ao[i * nbf + mu] * d_ao[j * nbf + mu];
+      for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+        acc += d_atom[i * n_atoms + atom] * d_atom[j * n_atoms + atom];
       }
       s_pair[i * n_occ + j] = acc;
       if (options.enable_pair_screening) {
@@ -532,7 +555,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     for (std::size_t l = 0; l < n_occ; ++l) {
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
-          const double denom = ref.eps[k] + ref.eps[l] - ref.eps[n_occ + a] - ref.eps[n_occ + b];
+          const double denom = ref.eps[n_frz + k] + ref.eps[n_frz + l] - ref.eps[n_occ_tot + a] -
+                               ref.eps[n_occ_tot + b];
           t_can[(k * n_occ + l) * vv + a * n_vir + b] =
               k_can[(k * n_occ + l) * vv + a * n_vir + b] / denom;
         }
@@ -554,6 +578,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   std::vector<std::vector<double>> w_mp2(oo, std::vector<double>(vv, 0.0));
   std::vector<double> t_mp2_eff(oo * vv, 0.0);
   double e_loc_mp2 = 0.0;
+  std::vector<double> orbital_mp2_energies(n_occ, 0.0);
 
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
@@ -596,17 +621,21 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       }
 
       const double wp = w_pair[ij];
+      double e_pair_mp2 = 0.0;
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
           const double tab = t_mp2_eff[ij * vv + a * n_vir + b];
           const double tba = t_mp2_eff[ij * vv + b * n_vir + a];
-          e_loc_mp2 += wp * (2.0 * tab - tba) * k_sp[ij * vv + a * n_vir + b];
+          e_pair_mp2 += wp * (2.0 * tab - tba) * k_sp[ij * vv + a * n_vir + b];
         }
       }
+      e_loc_mp2 += e_pair_mp2;
+      orbital_mp2_energies[i] += 0.5 * e_pair_mp2;
+      orbital_mp2_energies[j] += 0.5 * e_pair_mp2;
     }
   }
 
-  // Build localized f_loc and b_loc (needed when include_ccsd == true).
+  // Build localized active f_loc [n_mo, n_mo] and b_loc [naux, n_mo, n_mo] (active occ + vir).
   std::vector<double> r_mo(n_mo * n_mo, 0.0);
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
@@ -621,13 +650,13 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     for (std::size_t j = 0; j < n_occ; ++j) {
       double acc = 0.0;
       for (std::size_t k = 0; k < n_occ; ++k) {
-        acc += u_loc[k * n_occ + i] * ref.eps[k] * u_loc[k * n_occ + j];
+        acc += u_loc[k * n_occ + i] * ref.eps[n_frz + k] * u_loc[k * n_occ + j];
       }
       f_loc[i * n_mo + j] = acc;
     }
   }
   for (std::size_t a = 0; a < n_vir; ++a) {
-    f_loc[(n_occ + a) * n_mo + (n_occ + a)] = ref.eps[n_occ + a];
+    f_loc[(n_occ + a) * n_mo + (n_occ + a)] = ref.eps[n_occ_tot + a];
   }
 
   // 8. Optional coupled moving-domain Smooth PNO DF-CCSD.
@@ -665,12 +694,24 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     return e;
   };
 
+  std::vector<double> b_can_act;
   if (options.include_ccsd) {
+    b_can_act.assign(naux * n_mo * n_mo, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bc_full = ref.b_can.data() + p * n_mo_full * n_mo_full;
+      double* bc_act = b_can_act.data() + p * n_mo * n_mo;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        const std::size_t fr = full_mo_idx(r);
+        for (std::size_t s = 0; s < n_mo; ++s) {
+          bc_act[r * n_mo + s] = bc_full[fr * n_mo_full + full_mo_idx(s)];
+        }
+      }
+    }
     b_loc.assign(naux * n_mo * n_mo, 0.0);
     {
       std::vector<double> tmp(n_mo * n_mo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
-        const double* bc = ref.b_can.data() + p * n_mo * n_mo;
+        const double* bc = b_can_act.data() + p * n_mo * n_mo;
         tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bc, r_mo.data(), tmp.data(), 1.0, 0.0, plan);
         tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, r_mo.data(), tmp.data(),
                          b_loc.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
@@ -726,7 +767,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         double e_p = 0.0;
         for (std::size_t a = 0; a < n_vir; ++a) {
           const double v = weff_eigs[ij].vectors[a * n_vir + p];
-          e_p += v * v * ref.eps[n_occ + a];
+          e_p += v * v * ref.eps[n_occ_tot + a];
         }
         weff_vir_diag[ij][p] = e_p;
       }
@@ -742,7 +783,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         const double f_ii = f_loc[i * n_mo + i];
         if (!use_singles_filter) {
           for (std::size_t a = 0; a < n_vir; ++a) {
-            dt1[i * n_vir + a] = -f1[i * n_vir + a] / (ref.eps[n_occ + a] - f_ii);
+            dt1[i * n_vir + a] = -f1[i * n_vir + a] / (ref.eps[n_occ_tot + a] - f_ii);
           }
         } else {
           tensor::cpu_gemv('T', n_vir, n_vir, weff_eigs[ii].vectors.data(), f1.data() + i * n_vir,
@@ -893,13 +934,19 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   res.local_cc_increment_energy = e_cc_inc;
   res.corr_energy = e_loc_mp2 + e_cc_inc;
   res.total_energy = res.hf_energy + res.corr_energy;
-  res.n_occ = n_occ;
+  res.n_occ = n_occ_tot;
+  res.n_frozen_core = n_frz;
+  res.n_active_occ = n_occ;
   res.n_vir = n_vir;
   res.n_aux = naux;
   res.scf_iterations = ref.iterations;
   res.localization_sweeps = pm.sweeps;
   res.ccsd_iterations = ccsd_iters;
   res.localization_rotation = u_loc;
+  res.orbital_mp2_energies = orbital_mp2_energies;
+  res.canonical_mo_coeffs = ref.c_mo;
+  res.obs_overlap = ref.one_e.overlap;
+  res.scf_density = scf_density;
 
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = i; j < n_occ; ++j) {
@@ -909,7 +956,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       diag.j = j;
       if (options.enable_pao_domain) {
         for (std::size_t mu = 0; mu < nbf; ++mu) {
-          if (d_ao[i * nbf + mu] >= options.pao_hi || d_ao[j * nbf + mu] >= options.pao_hi) {
+          const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
+          if (d_atom[i * n_atoms + atom] >= options.pao_hi ||
+              d_atom[j * n_atoms + atom] >= options.pao_hi) {
             ++diag.hard_pao_count;
           }
           if (w_pao_ij[ij][mu] > 0.0) ++diag.active_pao_count;
@@ -953,17 +1002,21 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   }
 
   // Optional triples evaluation (forward + raw adjoints when compute_forces is enabled).
+  // When a focal (T+) hook is supplied, evaluate energy first, invoke the hook for per-orbital
+  // Kállay cotangent weights, and then run weighted triples adjoints for exact relaxed (T+) forces.
   SmoothTriplesHookOutput triples_out{};
+  SmoothFocalTPlusHookOutput tplus_out{};
   if (triples_hook != nullptr) {
     if (!options.include_ccsd) {
       throw std::invalid_argument("SmoothLocalTriples requires include_ccsd=true");
     }
     SmoothTriplesHookInput hin{};
     hin.nbf = nbf;
+    hin.n_atoms = n_atoms;
     hin.n_occ = n_occ;
     hin.n_vir = n_vir;
     hin.naux = naux;
-    hin.d_ao = &d_ao;
+    hin.d_atom = &d_atom;
     hin.pair_densities = &pair_densities;
     hin.w_eff = &w_eff;
     hin.b_loc = &b_loc;
@@ -972,9 +1025,34 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     hin.t2 = &t2;
     hin.plan = &plan;
     hin.work_acc = &total_work;
-    triples_out = (*triples_hook)(hin, ccopts.compute_forces);
+    if (tplus_hook != nullptr) {
+      triples_out = (*triples_hook)(hin, /*need_adjoints=*/false);
+      SmoothFocalTPlusHookInput tpin{};
+      tpin.hf_energy = ref.total_energy;
+      tpin.nbf = nbf;
+      tpin.n_mo_full = n_mo_full;
+      tpin.n_occ_tot = n_occ_tot;
+      tpin.n_frozen_core = n_frz;
+      tpin.n_act = n_occ;
+      tpin.canonical_mo_coeffs = &ref.c_mo;
+      tpin.obs_overlap = &ref.one_e.overlap;
+      tpin.scf_density = &scf_density;
+      tpin.u_loc = &u_loc;
+      tpin.orbital_mp2_energies = &orbital_mp2_energies;
+      tpin.orbital_triples_energies = &triples_out.orbital_triples_energies;
+      tplus_out = (*tplus_hook)(tpin, ccopts.compute_forces);
+      if (ccopts.compute_forces) {
+        if (tplus_out.active) {
+          hin.triples_orbital_weights = &tplus_out.triples_orbital_weights;
+        }
+        triples_out = (*triples_hook)(hin, /*need_adjoints=*/true);
+      }
+    } else {
+      triples_out = (*triples_hook)(hin, ccopts.compute_forces);
+    }
     if (triples_summary_out != nullptr) {
       triples_summary_out->triples_energy = triples_out.triples_energy;
+      triples_summary_out->orbital_triples_energies = triples_out.orbital_triples_energies;
       triples_summary_out->triples_iterations = triples_out.triples_iterations;
       triples_summary_out->triples_lambda_iterations = triples_out.triples_lambda_iterations;
       triples_summary_out->active_triple_count = triples_out.active_triple_count;
@@ -990,19 +1068,26 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   }
 
   // 9. Unified exact reverse-mode pullback for moving spatial domains, local fitting metric,
-  //    local MP2 baseline (with optional smooth MP2-PNO filter), CPL, and CPHF!
+  //    local MP2 baseline (with optional smooth MP2-PNO filter or per-orbital (T+) weights),
+  //    Pipek-Mezey CPL, and RHF CPHF!
   auto pullback_spatial_and_mp2 = [&](std::vector<double> bar_t0, std::vector<double> bar_k_sp,
                                       std::vector<double> bar_f_sp, std::vector<double> bar_w_pair,
                                       std::vector<double> bar_b_loc, std::vector<double> bar_f_loc,
-                                      const std::vector<double>& bar_d_ao_extra,
-                                      bool include_mp2_baseline, double& cpl_res_out) {
-    // 9a. Direct local MP2 baseline energy: E_loc_mp2 = sum_{ij} w_pair[ij] <2 T_mp2_eff -
-    // T_mp2_eff^T, K_sp>.
-    if (include_mp2_baseline) {
+                                      const std::vector<double>& bar_d_atom_extra,
+                                      bool include_mp2_baseline,
+                                      const std::vector<double>& mp2_orbital_weights,
+                                      const std::vector<double>& bar_u_extra, double& cpl_res_out) {
+    // 9a. Direct local MP2 baseline (or per-orbital weighted MP2 cotangent for Kállay (T+)):
+    //     sum_{ij} scale_ij * w_pair[ij] <2 T_mp2_eff - T_mp2_eff^T, K_sp>.
+    if (include_mp2_baseline || !mp2_orbital_weights.empty()) {
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t j = 0; j < n_occ; ++j) {
           const std::size_t ij = i * n_occ + j;
-          const double wp = w_pair[ij];
+          const double pair_scale = mp2_orbital_weights.empty()
+                                        ? 1.0
+                                        : 0.5 * (mp2_orbital_weights[i] + mp2_orbital_weights[j]);
+          if (pair_scale == 0.0) continue;
+          const double wp = pair_scale * w_pair[ij];
           std::vector<double> bar_t_eff(vv, 0.0);
           double e_pair = 0.0;
           for (std::size_t a = 0; a < n_vir; ++a) {
@@ -1016,7 +1101,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
               bar_t_eff[a * n_vir + b] += wp * (2.0 * kab - kba);
             }
           }
-          bar_w_pair[ij] += e_pair;
+          bar_w_pair[ij] += pair_scale * e_pair;
 
           if (options.mp2_mode == SmoothMp2Mode::FullParent) {
             for (std::size_t ab = 0; ab < vv; ++ab) {
@@ -1070,13 +1155,17 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     }
 
     std::vector<double> bar_u(oo, 0.0);
-    std::vector<double> bar_eps(n_mo, 0.0);
+    if (!bar_u_extra.empty()) {
+      for (std::size_t k = 0; k < oo; ++k) bar_u[k] += bar_u_extra[k];
+    }
+    std::vector<double> bar_eps(n_mo_full, 0.0);
     std::vector<double> bar_b_can;
     if (!bar_b_loc.empty()) {
-      bar_b_can.assign(naux * n_mo * n_mo, 0.0);
+      bar_b_can.assign(naux * n_mo_full * n_mo_full, 0.0);
+      std::vector<double> bar_b_can_act(n_mo * n_mo, 0.0);
       std::vector<double> bar_rmo(n_mo * n_mo, 0.0), tmp(n_mo * n_mo, 0.0), bbl_s(n_mo * n_mo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
-        const double* bc = ref.b_can.data() + p * n_mo * n_mo;
+        const double* bc = b_can_act.data() + p * n_mo * n_mo;
         const double* bbl = bar_b_loc.data() + p * n_mo * n_mo;
         for (std::size_t r = 0; r < n_mo; ++r) {
           for (std::size_t s = 0; s < n_mo; ++s) {
@@ -1087,8 +1176,16 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, tmp.data(), bbl_s.data(), bar_rmo.data(), 1.0,
                          1.0, plan);
         tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, r_mo.data(), bbl, tmp.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp.data(), r_mo.data(),
-                         bar_b_can.data() + p * n_mo * n_mo, 1.0, 1.0, plan);
+        std::fill(bar_b_can_act.begin(), bar_b_can_act.end(), 0.0);
+        tensor::cpu_gemm('N', 'T', n_mo, n_mo, n_mo, tmp.data(), r_mo.data(), bar_b_can_act.data(),
+                         1.0, 0.0, plan);
+        double* bbc_full = bar_b_can.data() + p * n_mo_full * n_mo_full;
+        for (std::size_t r = 0; r < n_mo; ++r) {
+          const std::size_t fr = full_mo_idx(r);
+          for (std::size_t s = 0; s < n_mo; ++s) {
+            bbc_full[fr * n_mo_full + full_mo_idx(s)] += bar_b_can_act[r * n_mo + s];
+          }
+        }
       }
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t j = 0; j < n_occ; ++j) {
@@ -1101,14 +1198,14 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         for (std::size_t i = 0; i < n_occ; ++i) {
           for (std::size_t j = 0; j < n_occ; ++j) {
             const double bf = bar_f_loc[i * n_mo + j];
-            bar_eps[k] += u_loc[k * n_occ + i] * bf * u_loc[k * n_occ + j];
+            bar_eps[n_frz + k] += u_loc[k * n_occ + i] * bf * u_loc[k * n_occ + j];
             bar_u[k * n_occ + i] +=
-                ref.eps[k] * u_loc[k * n_occ + j] * (bf + bar_f_loc[j * n_mo + i]);
+                ref.eps[n_frz + k] * u_loc[k * n_occ + j] * (bf + bar_f_loc[j * n_mo + i]);
           }
         }
       }
       for (std::size_t a = 0; a < n_vir; ++a) {
-        bar_eps[n_occ + a] += bar_f_loc[(n_occ + a) * n_mo + (n_occ + a)];
+        bar_eps[n_occ_tot + a] += bar_f_loc[(n_occ + a) * n_mo + (n_occ + a)];
       }
     }
 
@@ -1141,15 +1238,15 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
             for (std::size_t b = 0; b < n_vir; ++b) {
               const std::size_t idx = (k * n_occ + l) * vv + a * n_vir + b;
               const double bt = bar_t_can[idx];
-              const double denom =
-                  ref.eps[k] + ref.eps[l] - ref.eps[n_occ + a] - ref.eps[n_occ + b];
+              const double denom = ref.eps[n_frz + k] + ref.eps[n_frz + l] -
+                                   ref.eps[n_occ_tot + a] - ref.eps[n_occ_tot + b];
               const double inv_d = 1.0 / denom;
               bar_k_can[idx] = bt * inv_d;
               const double bar_den = -bt * t_can[idx] * inv_d;
-              bar_eps[k] += bar_den;
-              bar_eps[l] += bar_den;
-              bar_eps[n_occ + a] -= bar_den;
-              bar_eps[n_occ + b] -= bar_den;
+              bar_eps[n_frz + k] += bar_den;
+              bar_eps[n_frz + l] += bar_den;
+              bar_eps[n_occ_tot + a] -= bar_den;
+              bar_eps[n_occ_tot + b] -= bar_den;
             }
           }
         }
@@ -1325,9 +1422,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     }
 
     // 9e. Pull back bar_i_raw through I_raw[i, P, a] = sum_{mu, nu} L[mu, i] (mu nu|P) C_vir[nu, a]
-    //     -> bar_l, bar_c_obs[:, n_occ:], and bar_3c_ao_extra!
+    //     -> bar_l, bar_c_obs[:, n_occ_tot:], and bar_3c_ao_extra!
     std::vector<double> bar_l(nbf * n_occ, 0.0);
-    std::vector<double> bar_c_obs(nbf * n_mo, 0.0);
+    std::vector<double> bar_c_obs(nbf * n_mo_full, 0.0);
     std::vector<double> bar_3c_ao_extra(nbf_sq * naux, 0.0);
     {
       std::vector<double> ao_slice(nbf_sq, 0.0);
@@ -1354,7 +1451,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
                          1.0, 0.0, plan);
         for (std::size_t mu = 0; mu < nbf; ++mu) {
           for (std::size_t a = 0; a < n_vir; ++a) {
-            bar_c_obs[mu * n_mo + (n_occ + a)] += bar_cv_p[mu * n_vir + a];
+            bar_c_obs[mu * n_mo_full + (n_occ_tot + a)] += bar_cv_p[mu * n_vir + a];
           }
         }
         tensor::cpu_gemm('N', 'N', nbf, n_vir, n_occ, l_occ.data(), bir_p.data(), l_bir.data(), 1.0,
@@ -1411,14 +1508,14 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         }
       }
 
-      // Pull back U_v = S^{1/2} C_vir -> bar_c_obs[:, n_occ:] and exact S^{1/2} Frechet ->
+      // Pull back U_v = S^{1/2} C_vir -> bar_c_obs[:, n_occ_tot:] and exact S^{1/2} Frechet ->
       // bar_s_ao!
       std::vector<double> bar_cv_uv(nbf * n_vir, 0.0);
       tensor::cpu_gemm('N', 'N', nbf, n_vir, nbf, s_half.data(), bar_u_v.data(), bar_cv_uv.data(),
                        1.0, 0.0, plan);
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         for (std::size_t a = 0; a < n_vir; ++a) {
-          bar_c_obs[mu * n_mo + (n_occ + a)] += bar_cv_uv[mu * n_vir + a];
+          bar_c_obs[mu * n_mo_full + (n_occ_tot + a)] += bar_cv_uv[mu * n_vir + a];
         }
       }
       std::vector<double> bar_sh(nbf_sq, 0.0), bar_sh_sym(nbf_sq, 0.0);
@@ -1448,26 +1545,30 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
                        bar_s_ao.data(), 1.0, 1.0, plan);
     }
 
-    // 9g. Pull back (bar_w_pao_i, bar_w_fit_i, bar_w_pair, bar_d_ao_extra) -> bar_d_ao -> bar_sl ->
-    // (bar_s_ao, bar_l)!
-    std::vector<double> bar_d_ao(n_occ * nbf, 0.0);
-    if (!bar_d_ao_extra.empty()) {
-      for (std::size_t k = 0; k < n_occ * nbf; ++k) bar_d_ao[k] += bar_d_ao_extra[k];
+    // 9g. Pull back (bar_w_pao_i, bar_w_fit_i, bar_w_pair, bar_d_atom_extra) -> bar_d_atom ->
+    // bar_sl -> (bar_s_ao, bar_l)!
+    std::vector<double> bar_d_atom(n_occ * n_atoms, 0.0);
+    if (!bar_d_atom_extra.empty()) {
+      for (std::size_t k = 0; k < n_occ * n_atoms; ++k) bar_d_atom[k] += bar_d_atom_extra[k];
     }
     if (options.enable_pao_domain) {
+      std::vector<double> bar_w_pao_atom(n_occ * n_atoms, 0.0);
       for (std::size_t i = 0; i < n_occ; ++i) {
         for (std::size_t mu = 0; mu < nbf; ++mu) {
-          bar_d_ao[i * nbf + mu] +=
-              bar_w_pao_i[i * nbf + mu] *
-              quintic_smoothstep_deriv(d_ao[i * nbf + mu], options.pao_lo, options.pao_hi);
+          const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
+          bar_w_pao_atom[i * n_atoms + atom] += bar_w_pao_i[i * nbf + mu];
+        }
+        for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+          bar_d_atom[i * n_atoms + atom] +=
+              bar_w_pao_atom[i * n_atoms + atom] *
+              quintic_smoothstep_deriv(d_atom[i * n_atoms + atom], options.pao_lo, options.pao_hi);
         }
       }
     }
     if (options.enable_local_fitting) {
       for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
-          bar_d_ao[i * nbf + mu] +=
+        for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+          bar_d_atom[i * n_atoms + atom] +=
               bar_w_fit_i[i * n_atoms + atom] *
               quintic_smoothstep_deriv(d_atom[i * n_atoms + atom], options.fit_lo, options.fit_hi);
         }
@@ -1480,9 +1581,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
               bar_w_pair[i * n_occ + j] *
               quintic_smoothstep_deriv(s_pair[i * n_occ + j], options.pair_lo, options.pair_hi);
           if (bs == 0.0) continue;
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            bar_d_ao[i * nbf + mu] += bs * d_ao[j * nbf + mu];
-            bar_d_ao[j * nbf + mu] += bs * d_ao[i * nbf + mu];
+          for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+            bar_d_atom[i * n_atoms + atom] += bs * d_atom[j * n_atoms + atom];
+            bar_d_atom[j * n_atoms + atom] += bs * d_atom[i * n_atoms + atom];
           }
         }
       }
@@ -1490,8 +1591,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
 
     std::vector<double> bar_sl(nbf * n_occ, 0.0);
     for (std::size_t mu = 0; mu < nbf; ++mu) {
+      const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
       for (std::size_t i = 0; i < n_occ; ++i) {
-        bar_sl[mu * n_occ + i] = 2.0 * sl[mu * n_occ + i] * bar_d_ao[i * nbf + mu];
+        bar_sl[mu * n_occ + i] = 2.0 * sl[mu * n_occ + i] * bar_d_atom[i * n_atoms + atom];
       }
     }
     tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, bar_sl.data(), l_occ.data(), bar_s_ao.data(), 1.0,
@@ -1499,22 +1601,23 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, ref.one_e.overlap.data(), bar_sl.data(),
                      bar_l.data(), 1.0, 1.0, plan);
 
-    // 9h. Pull back bar_l through L = C_occ * U_loc -> bar_c_obs[:, 0:n_occ] & bar_u, then CPL!
+    // 9h. Pull back bar_l through L = C_occ_act * U_loc -> bar_c_obs[:, n_frz:n_occ_tot] & bar_u,
+    //     then CPL!
     {
       std::vector<double> bar_co_l(nbf * n_occ, 0.0);
       tensor::cpu_gemm('N', 'T', nbf, n_occ, n_occ, bar_l.data(), u_loc.data(), bar_co_l.data(),
                        1.0, 0.0, plan);
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         for (std::size_t i = 0; i < n_occ; ++i) {
-          bar_c_obs[mu * n_mo + i] += bar_co_l[mu * n_occ + i];
+          bar_c_obs[mu * n_mo_full + (n_frz + i)] += bar_co_l[mu * n_occ + i];
         }
       }
       tensor::cpu_gemm('T', 'N', n_occ, n_occ, nbf, c_occ_can.data(), bar_l.data(), bar_u.data(),
                        1.0, 1.0, plan);
     }
     if (do_localize) {
-      cpl_res_out =
-          pullback_cpl_pipek_mezey(pm, ref.one_e.overlap, bar_u, plan, bar_c_obs, n_mo, bar_s_ao);
+      cpl_res_out = pullback_cpl_pipek_mezey(pm, ref.one_e.overlap, bar_u, plan, bar_c_obs,
+                                             n_mo_full, bar_s_ao, n_frz);
     }
 
     return assemble_rhf_cphf_and_df_gradient(ref, bar_b_can, std::move(bar_c_obs), bar_eps,
@@ -1526,11 +1629,11 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   const std::size_t ncoord = n_atoms * 3;
   res.hf_forces = compute_df_rhf_forces(ref, plan);
   double mp2_cpl_res = 0.0;
-  const std::vector<double> empty_d_ao;
+  const std::vector<double> empty_vec;
   const auto grad_mp2 =
       pullback_spatial_and_mp2(std::vector<double>(oo * vv, 0.0), std::vector<double>(oo * vv, 0.0),
                                std::vector<double>(oo * vv, 0.0), std::vector<double>(oo, 0.0), {},
-                               {}, empty_d_ao, true, mp2_cpl_res);
+                               {}, empty_vec, true, empty_vec, empty_vec, mp2_cpl_res);
   res.mp2_forces.assign(ncoord, 0.0);
   for (std::size_t c = 0; c < ncoord; ++c) res.mp2_forces[c] = -grad_mp2[c];
   res.cpl_residual_norm = mp2_cpl_res;
@@ -1813,7 +1916,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   const auto grad_cc_inc =
       pullback_spatial_and_mp2(std::move(bar_t0_cc), std::move(bar_k_sp_cc), std::move(bar_f_sp_cc),
                                std::move(bar_w_pair_cc), full_vjp.bar_b_loc, full_vjp.bar_f_loc,
-                               empty_d_ao, false, cc_cpl_res);
+                               empty_vec, false, empty_vec, empty_vec, cc_cpl_res);
 
   res.cpl_residual_norm = std::max(mp2_cpl_res, cc_cpl_res);
   res.cc_increment_forces.assign(ncoord, 0.0);
@@ -1922,7 +2025,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     const auto grad_3 = pullback_spatial_and_mp2(
         std::move(bar_t0_3), std::vector<double>(oo * vv, 0.0), std::move(bar_f_sp_3),
         std::move(bar_w_pair_3), std::move(bar_b_loc_3), std::move(bar_f_loc_3),
-        triples_out.bar_d_ao, false, t3_cpl_res);
+        triples_out.bar_d_atom, false, tplus_out.active ? tplus_out.mp2_orbital_weights : empty_vec,
+        tplus_out.active ? tplus_out.bar_u_loc : empty_vec, t3_cpl_res);
     res.cpl_residual_norm = std::max(res.cpl_residual_norm, t3_cpl_res);
     triples_forces_out->assign(ncoord, 0.0);
     for (std::size_t c = 0; c < ncoord; ++c) {

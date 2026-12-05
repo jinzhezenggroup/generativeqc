@@ -639,23 +639,34 @@ void test_water_dimer_cc_pvdz_crossing() {
       eopts.n_hi = n_hi_edge;
       eopts.compute_forces = true;
       const double eps_geom = 1.0e-6;
-      System om = obs_h, am = aux_h, op = obs_h, ap = aux_h;
-      shift_coord(om, 3, -eps_geom);
-      shift_coord(am, 3, -eps_geom);
-      shift_coord(op, 3, +eps_geom);
-      shift_coord(ap, 3, +eps_geom);
-      const auto rm = compute_smooth_pno_ccsd_cpu(om, am, eopts);
-      const auto rp = compute_smooth_pno_ccsd_cpu(op, ap, eopts);
+      auto eval_shift = [&](double delta) {
+        System o = obs_h, a = aux_h;
+        shift_coord(o, 3, delta);
+        shift_coord(a, 3, delta);
+        return compute_smooth_pno_ccsd_cpu(o, a, eopts);
+      };
+      const auto rm = eval_shift(-eps_geom);
+      const auto rp = eval_shift(+eps_geom);
+      const auto rm2 = eval_shift(-2.0 * eps_geom);
+      const auto rp2 = eval_shift(+2.0 * eps_geom);
       double max_fjump = 0.0;
+      double max_extrap_fjump = 0.0;
       for (std::size_t c = 0; c < 9; ++c) {
         update_max_finite_diff(max_fjump, rp.total_forces[c], rm.total_forces[c],
                                "band-edge continuity");
+        const double f_left_lim = 2.0 * rm.total_forces[c] - rm2.total_forces[c];
+        const double f_right_lim = 2.0 * rp.total_forces[c] - rp2.total_forces[c];
+        update_max_finite_diff(max_extrap_fjump, f_right_lim, f_left_lim,
+                               "band-edge extrapolated continuity");
       }
       const double ejump = std::abs(rp.total_energy - rm.total_energy);
       std::cout << "[INFO] Band-edge one-sided continuity (" << edge_label
                 << ", +/-1e-6 bohr): dE=" << std::scientific << std::setprecision(3) << ejump
-                << " max_dF=" << max_fjump << " Eh/bohr" << std::defaultfloat << "\n";
-      require(max_fjump < 1.0e-5, std::string("Force jump across ") + edge_label + " edge");
+                << " raw_dF=" << max_fjump << " extrap_dF=" << max_extrap_fjump << " Eh/bohr"
+                << std::defaultfloat << "\n";
+      require(max_fjump < 1.0e-6, std::string("Raw force jump across ") + edge_label + " >= 1e-6");
+      require(max_extrap_fjump < 1.0e-6,
+              std::string("Extrapolated force jump across ") + edge_label + " >= 1e-6");
     };
     check_edge("n_lo", n_star, n_star * 2.0);
     check_edge("n_hi", n_star * 0.5, n_star);
