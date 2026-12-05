@@ -1,0 +1,330 @@
+[
+  {
+    "level": "3",
+    "id": "t1x:C6H12O/rxn5941:9",
+    "side": "baseline",
+    "raw_generation": {
+      "count": 24,
+      "gpu_ms": 380.12067165999986
+    },
+    "raw_lease_quote": null,
+    "raw_policy": [
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 594152512
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_peak_bytes",
+        "value": 224561391
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "long_range_operator",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 28
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_storage",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 594152512
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_peak_bytes",
+        "value": 224561391
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "long_range_operator",
+        "value": 1
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 28
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000273/progress-9.jsonl",
+        "key": "value_storage",
+        "value": 0
+      }
+    ]
+  },
+  {
+    "level": "3",
+    "id": "t1x:C6H12O/rxn5941:9",
+    "side": "candidate",
+    "raw_generation": {
+      "count": 24,
+      "gpu_ms": 380.2542753499999
+    },
+    "raw_lease_quote": null,
+    "raw_policy": [
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 594152512
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_peak_bytes",
+        "value": 224561391
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "long_range_operator",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 28
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_storage",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 594152512
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_peak_bytes",
+        "value": 224561391
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "long_range_operator",
+        "value": 1
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 28
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000274/progress-9.jsonl",
+        "key": "value_storage",
+        "value": 0
+      }
+    ]
+  },
+  {
+    "level": "3",
+    "id": "t1x:C2H4O2/rxn1312:1065",
+    "side": "baseline",
+    "raw_generation": {
+      "count": 12,
+      "gpu_ms": 75.96012820000001
+    },
+    "raw_lease_quote": null,
+    "raw_policy": [
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 163329144
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_peak_bytes",
+        "value": 48881914
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "long_range_operator",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 16
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_storage",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 163329144
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_peak_bytes",
+        "value": 48881914
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "long_range_operator",
+        "value": 1
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 16
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000275/progress-1065.jsonl",
+        "key": "value_storage",
+        "value": 0
+      }
+    ]
+  },
+  {
+    "level": "3",
+    "id": "t1x:C2H4O2/rxn1312:1065",
+    "side": "candidate",
+    "raw_generation": {
+      "count": 12,
+      "gpu_ms": 76.02886346999999
+    },
+    "raw_lease_quote": null,
+    "raw_policy": [
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 163329144
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_peak_bytes",
+        "value": 48881914
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "long_range_operator",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 16
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_storage",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "resolved_value_budget_bytes",
+        "value": 163329144
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_peak_bytes",
+        "value": 48881914
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_source_mapping",
+        "value": "raw-auxiliary/transformed-primitive"
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "long_range_operator",
+        "value": 1
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "requested_occupied_rank",
+        "value": 16
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "retained_occupied_rank",
+        "value": 0
+      },
+      {
+        "file": "/tmp/wb97x-s2r1b-c1/p3-raw/results/000276/progress-1065.jsonl",
+        "key": "value_storage",
+        "value": 0
+      }
+    ]
+  }
+]
