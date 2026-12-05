@@ -38,8 +38,12 @@ def test_cuda_ks_precision_counts_distinguish_zero_and_unavailable(
         _library=object(),
         _precision_provenance=lambda *_: dict(native),
     )
-    monkeypatch.setattr(_precision_work, "query_precision_work", lambda *args, **kwargs: None)
-    monkeypatch.setattr(_precision_work, "query_gradient_precision", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        _precision_work, "query_precision_work", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        _precision_work, "query_gradient_precision", lambda *args, **kwargs: None
+    )
     receipt = _CalculatorNativeMixin._precision_report(calc, None)
     assert tuple(receipt[name] for name in STAGE_COUNTS) == expected
 
@@ -94,7 +98,8 @@ def test_cuda_ks_scalar_and_prepared_work_receipts(
             STAGE_COUNTS, ("mixed_fock", "strict_fock", "post_scf_fock"), strict=True
         ):
             assert provenance[key] == sum(
-                event["count"] for event in provenance["scf_fock_timeline"]
+                event["count"]
+                for event in provenance["scf_fock_timeline"]
                 if event["kind"] == kind
             )
     assert result.energy == pytest.approx(item.energy, abs=1e-8)

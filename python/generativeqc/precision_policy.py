@@ -891,7 +891,8 @@ class PrecisionCalculator:
                     ks_diagnostic=item.ks_diagnostic,
                     fock_builds=(
                         item.fock_builds
-                        if item.executed_backend == "cuda" and item.ks_diagnostic is not None
+                        if item.executed_backend == "cuda"
+                        and item.ks_diagnostic is not None
                         else None
                     ),
                     exchange_provider=item.exchange_provider,
