@@ -1,0 +1,74 @@
+[
+ {
+  "id": "t1x:C2H4O2/rxn1312:1065",
+  "natoms": 8,
+  "bin": 0,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C2H4N2O2/rxn0874:1015",
+  "natoms": 10,
+  "bin": 1,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C3H6N2O/rxn2011:1051",
+  "natoms": 12,
+  "bin": 2,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C3H7N3O/rxn6577:110",
+  "natoms": 14,
+  "bin": 3,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C4H10O2/rxn1024:1019",
+  "natoms": 16,
+  "bin": 4,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C5H12O2/rxn6065:103",
+  "natoms": 19,
+  "bin": 5,
+  "labels": [
+   "build-control",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C6H12O/rxn5941:0",
+  "natoms": 19,
+  "bin": 5,
+  "labels": [
+   "tune-fitted",
+   "endpoint-profile"
+  ]
+ },
+ {
+  "id": "t1x:C6H12O/rxn5941:9",
+  "natoms": 19,
+  "bin": 5,
+  "labels": [
+   "tune-fitted",
+   "endpoint-profile"
+  ]
+ }
+]

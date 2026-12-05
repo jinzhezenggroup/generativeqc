@@ -1,0 +1,5 @@
+3.13.12 | packaged by Anaconda, Inc. | (main, Feb 24 2026, 16:13:31) [GCC 14.3.0] (self, member, path='', set_attrs=True, *, numeric_owner=False, filter=None)
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         3.5T  1.6T  2.0T  44% /
+
+OK

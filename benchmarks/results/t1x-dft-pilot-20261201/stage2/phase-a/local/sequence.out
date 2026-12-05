@@ -1,0 +1,22 @@
+2026-12-05T03:38:24Z	2026-12-05T03:49:04Z	qb-prod-gpu409	s2r1-scan	0
+{"n": 132, "confusion": {"TP": 54, "TN": 78, "FP": 0, "FN": 0}, "by_bin": {"0": {"TP": 2, "TN": 6}, "1": {"TP": 9, "TN": 13}, "2": {"TP": 8, "TN": 12}, "3": {"TP": 14, "TN": 18}, "4": {"TP": 11, "TN": 15}, "5": {"TP": 10, "TN": 14}}, "tune": [{"id": "t1x:C6H12O/rxn5941:1941", "route": "exact", "gates": {"G2_finite": true, "net_force_max": 3.2873703759150885e-13, "G3_net_force": true, "net_torque_max": 0.000474322180554964, "G4_net_torque": true}}, {"id": "t1x:C6H12O/rxn5941:0", "route": "fitted", "gates": {"G2_finite": true, "net_force_max": 2.347688016213212e-14, "G3_net_force": true, "net_torque_max": 0.0007590469457794196, "G4_net_torque": true}}, {"id": "t1x:C6H12O/rxn5941:9", "route": "fitted", "gates": {"G2_finite": true, "net_force_max": 2.409322741314668e-13, "G3_net_force": true, "net_torque_max": 0.00023718528113643238, "G4_net_torque": true}}], "mismatches": []}
+No jobs found.
+Name: gqc-dft-t1x-wb97x-1203
+Status: RUNNING
+Project: CQ-NexChem
+Workspace: 分布式训练空间
+Compute Group: 开发区-H100-cuda13.2版本-183核
+Created By: 许圣瑞
+Image: generativeqc-science-py311-cuda129:20261015
+Resource: 1x H100, 20 CPU, 200 GiB
+Node: qb-prod-gpu409 (READY)
+Priority: 4
+Priority Level: NORMAL
+Shared Memory: 16 GiB
+Uptime: 12m
+Created: 2026-12-03 02:29:40
+Updated: 2026-12-03 02:29:40
+PID=72830
+
+OK
+2026-12-05T03:49:24Z	2026-12-05T04:25:18Z	qb-prod-gpu409	s2r1-endpoint	2

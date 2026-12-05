@@ -1,0 +1,6 @@
+{
+  "lr_per_build_s": 0.3104211951619819,
+  "lr_force_s": 0.5510620949074074,
+  "builds_per_exact_dev": 13.277777777777779,
+  "max_replay_s_for_quarter_lr_work": 0.02498075392200336
+}

@@ -1,0 +1,10 @@
+START cache-before
+END cache-before 0
+START configure
+END configure 0
+START build
+[180/725] Generating shared CPU Johnson-Broyden algebra
+[181/725] Generating shared symmetric eigensolver lowering portfolio
+[182/725] Generating shared stationary integral AD weights
+
+OK

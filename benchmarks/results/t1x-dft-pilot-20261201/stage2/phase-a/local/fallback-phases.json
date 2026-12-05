@@ -1,0 +1,206 @@
+{
+  "dev-exact": {
+    "setup_progress": {
+      "batch_prepare": [
+        494.1505788703704,
+        {
+          "1": 54
+        }
+      ],
+      "df_plan_setup": [
+        362.6876139074074,
+        {
+          "3": 54
+        }
+      ],
+      "metric_factorization": [
+        20.496447888888888,
+        {
+          "3": 54
+        }
+      ],
+      "resident_three_center_materialization": [
+        327.38568357407405,
+        {
+          "3": 54
+        }
+      ],
+      "cuda_ks_initial_state": [
+        3.038720074074074,
+        {
+          "1": 54
+        }
+      ],
+      "batch_destroy": [
+        9.147181055555556,
+        {
+          "1": 54
+        }
+      ]
+    },
+    "buckets_device": {
+      "lr_direct_recompute/": 312.83992122244865,
+      "lr_gpu_replay/": 0,
+      "lr_host_replay/": 0,
+      "lr_disk_replay/": 0
+    },
+    "native_bad_traces": 0,
+    "force_terms": {
+      "K_full": 37.97686735185185,
+      "J": 13.121277185185185,
+      "K_lr": 551.0620949074074,
+      "one_electron": 3.8923221296296298,
+      "xc_and_other": 40.35304237037037
+    },
+    "G4P_force_terms": {
+      "J+K_full": 75.73357265856531,
+      "K_lr": 78.99148962287991,
+      "xc": 92.36963600334194,
+      "metric_solver": 7.84092092955554
+    },
+    "G4P_metric": {
+      "full": {
+        "cd": 54
+      },
+      "erf": {
+        "ed": 54
+      }
+    }
+  },
+  "dev-matched": {
+    "setup_progress": {
+      "batch_prepare": [
+        282.09102525925925,
+        {
+          "1": 54
+        }
+      ],
+      "df_plan_setup": [
+        235.8360678148148,
+        {
+          "2": 54
+        }
+      ],
+      "metric_factorization": [
+        13.519355481481481,
+        {
+          "2": 54
+        }
+      ],
+      "resident_three_center_materialization": [
+        215.71148144444444,
+        {
+          "2": 54
+        }
+      ],
+      "cuda_ks_initial_state": [
+        3.0368885555555556,
+        {
+          "1": 54
+        }
+      ],
+      "batch_destroy": [
+        6.700844925925926,
+        {
+          "1": 54
+        }
+      ]
+    },
+    "buckets_device": {
+      "lr_direct_recompute/": 0,
+      "lr_gpu_replay/": 0,
+      "lr_host_replay/": 0,
+      "lr_disk_replay/": 0
+    },
+    "native_bad_traces": 0,
+    "force_terms": {
+      "K_full": 38.26116568518518,
+      "J": 13.439245444444445,
+      "K_lr": 178.05640946296296,
+      "one_electron": 3.8433112222222223,
+      "xc_and_other": 42.415436425925925
+    },
+    "G4P_force_terms": {
+      "J+K_full": 75.2730352666091,
+      "K_lr": 79.47592778752248,
+      "xc": 91.92781809165523,
+      "metric_solver": 7.869493940638171
+    },
+    "G4P_metric": {
+      "full": {
+        "cd": 54
+      },
+      "erf": {
+        "ed": 54
+      }
+    }
+  },
+  "tune-exact": {
+    "setup_progress": {
+      "batch_prepare": [
+        619.646785,
+        {
+          "1": 1
+        }
+      ],
+      "df_plan_setup": [
+        474.56742900000006,
+        {
+          "3": 1
+        }
+      ],
+      "metric_factorization": [
+        23.855496,
+        {
+          "3": 1
+        }
+      ],
+      "resident_three_center_materialization": [
+        438.69780000000003,
+        {
+          "3": 1
+        }
+      ],
+      "cuda_ks_initial_state": [
+        3.387592,
+        {
+          "1": 1
+        }
+      ],
+      "batch_destroy": [
+        9.031813,
+        {
+          "1": 1
+        }
+      ]
+    },
+    "buckets_device": {
+      "lr_direct_recompute/": 440.8787081682955,
+      "lr_gpu_replay/": 0,
+      "lr_host_replay/": 0,
+      "lr_disk_replay/": 0
+    },
+    "native_bad_traces": 0,
+    "force_terms": {
+      "K_full": 42.77148,
+      "J": 14.048531,
+      "K_lr": 693.468632,
+      "one_electron": 4.49382,
+      "xc_and_other": 57.60570299999995
+    },
+    "G4P_force_terms": {
+      "J+K_full": 79.36395704746246,
+      "K_lr": 86.50809153914452,
+      "xc": 113.95099386572838,
+      "metric_solver": 9.248010814189911
+    },
+    "G4P_metric": {
+      "full": {
+        "cd": 1
+      },
+      "erf": {
+        "ed": 1
+      }
+    }
+  }
+}

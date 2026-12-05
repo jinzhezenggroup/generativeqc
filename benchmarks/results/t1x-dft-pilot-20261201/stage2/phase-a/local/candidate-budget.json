@@ -1,0 +1,137 @@
+{
+  "candidate_tune_forecasts": [
+    {
+      "level": 3,
+      "jk": "df",
+      "baseline_seconds": 0.7924767092362351,
+      "ref_seconds": 0.8891680626344797,
+      "required_savings_to_point": 0.10850127644048158,
+      "n_profiled": 6,
+      "candidates": {
+        "latest_master_measured_diagnostic_delta": {
+          "saving_seconds": 0.18353280745614944,
+          "forecast_ratio": 1.460180584837508
+        },
+        "native_MINAO_observed_build_delta_after_setup": null,
+        "resident_AO_optimistic_alone_upper_bound": {
+          "saving_seconds": 0.0243086524879771,
+          "forecast_ratio": 1.1575176223786605
+        },
+        "resident_AO_plus_half_unattributed_XC_scenario": {
+          "saving_seconds": 0.07277899695317512,
+          "forecast_ratio": 1.2354743491039002
+        },
+        "half_smaller_full_range_force_component_scenario": {
+          "saving_seconds": 0.006359287867441473,
+          "forecast_ratio": 1.1310881026987716
+        }
+      }
+    },
+    {
+      "level": 3,
+      "jk": "direct",
+      "baseline_seconds": 6.294373780966474,
+      "ref_seconds": 7.978113365855836,
+      "required_savings_to_point": 0.15736349953890816,
+      "n_profiled": 6,
+      "candidates": {
+        "latest_master_measured_diagnostic_delta": {
+          "saving_seconds": 0.004925605301861152,
+          "forecast_ratio": 1.2684917886318032
+        },
+        "native_MINAO_observed_build_delta_after_setup": {
+          "saving_seconds": 0.3352763295418462,
+          "forecast_ratio": 1.3388123672903733
+        },
+        "resident_AO_optimistic_alone_upper_bound": {
+          "saving_seconds": 0.03717803193617362,
+          "forecast_ratio": 1.2750301709982834
+        },
+        "resident_AO_plus_half_unattributed_XC_scenario": {
+          "saving_seconds": 0.21359632533825848,
+          "forecast_ratio": 1.3120219287866708
+        },
+        "half_smaller_full_range_force_component_scenario": null,
+        "quarter_isolated_exact_LR_scenario": {
+          "saving_seconds": 1.23664317266726,
+          "forecast_ratio": 1.577409708766334
+        }
+      }
+    },
+    {
+      "level": 5,
+      "jk": "df",
+      "baseline_seconds": 1.2601077751540604,
+      "ref_seconds": 1.4000257149447455,
+      "required_savings_to_point": 0.18316491750425623,
+      "n_profiled": 6,
+      "candidates": {
+        "latest_master_measured_diagnostic_delta": {
+          "saving_seconds": 0.003671039573498304,
+          "forecast_ratio": 1.1142826974872198
+        },
+        "native_MINAO_observed_build_delta_after_setup": null,
+        "resident_AO_optimistic_alone_upper_bound": {
+          "saving_seconds": 0.06601700350264876,
+          "forecast_ratio": 1.1724617157944606
+        },
+        "resident_AO_plus_half_unattributed_XC_scenario": {
+          "saving_seconds": 0.19513631540297588,
+          "forecast_ratio": 1.3146133655750485
+        },
+        "half_smaller_full_range_force_component_scenario": {
+          "saving_seconds": 0.0063954988329240695,
+          "forecast_ratio": 1.1167041604258259
+        }
+      }
+    },
+    {
+      "level": 5,
+      "jk": "direct",
+      "baseline_seconds": 6.95042186211827,
+      "ref_seconds": 8.35124653691731,
+      "required_savings_to_point": 0.5263860644895697,
+      "n_profiled": 6,
+      "candidates": {
+        "latest_master_measured_diagnostic_delta": {
+          "saving_seconds": -0.00892111605614647,
+          "forecast_ratio": 1.2000050239093145
+        },
+        "native_MINAO_observed_build_delta_after_setup": {
+          "saving_seconds": 0.40942294623331965,
+          "forecast_ratio": 1.2767540010801923
+        },
+        "resident_AO_optimistic_alone_upper_bound": {
+          "saving_seconds": 0.10110390328552839,
+          "forecast_ratio": 1.2192814798658473
+        },
+        "resident_AO_plus_half_unattributed_XC_scenario": {
+          "saving_seconds": 0.5940606292874323,
+          "forecast_ratio": 1.3138407700592625
+        },
+        "half_smaller_full_range_force_component_scenario": null,
+        "quarter_isolated_exact_LR_scenario": {
+          "saving_seconds": 1.2375804785450242,
+          "forecast_ratio": 1.4618376349342657
+        }
+      }
+    }
+  ],
+  "fallback_diagnostic_sensitivity": {
+    "weighted_rate": 0.01486747914380537,
+    "reference_fitted_seconds": 0.8618749211093893,
+    "reference_exact_seconds": 0.8620594503978888,
+    "baseline_fitted_seconds": 0.8249587736402949,
+    "baseline_exact_seconds": 5.846770198187894,
+    "target_mixed_seconds": 0.6629828189190288,
+    "fit_budget_at_exact_parity": 0.6599783828620823,
+    "exact_lr_measured_work_seconds": 4.672765741780389,
+    "fallback_cost_ratio_scenarios": {
+      "0.25": 5.427211267834684,
+      "0.5": 4.072094245562135,
+      "0.75": 2.716977223289585
+    },
+    "predicted_mixed_point_at_15pct_fitted_and_50pct_exact_lr": 1.1600276619844039,
+    "note": "Cohort-mean sensitivity only, correlated streams and CI are separately evaluated by the frozen estimator."
+  }
+}

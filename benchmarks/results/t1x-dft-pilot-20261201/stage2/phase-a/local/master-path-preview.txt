@@ -1,0 +1,6 @@
+C2H4O2__rxn1312--direct-latest-endpoint--l3/trace-1065.jsonl {'ks_iteration': 11, 'direct_j': 11, 'direct_k': 11, 'cuda_lr_eri_action': 11, 'direct_rsh_force_resident': 1} []
+C2H4O2__rxn1312--direct-latest-endpoint--l5/trace-1065.jsonl {'ks_iteration': 11, 'direct_j': 11, 'direct_k': 11, 'cuda_lr_eri_action': 11, 'direct_rsh_force_resident': 1} []
+C3H7N3O__rxn6577--direct-latest-endpoint--l3/trace-110.jsonl {'ks_iteration': 14, 'direct_j': 14, 'direct_k': 14, 'cuda_lr_eri_action': 14, 'direct_rsh_force_resident': 1} []
+C3H7N3O__rxn6577--direct-latest-endpoint--l5/trace-110.jsonl {'ks_iteration': 14, 'direct_j': 14, 'direct_k': 14, 'cuda_lr_eri_action': 14, 'direct_rsh_force_resident': 1} []
+
+OK

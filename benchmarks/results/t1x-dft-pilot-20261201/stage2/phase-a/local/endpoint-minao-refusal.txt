@@ -1,0 +1,20 @@
++ local out=/tmp/wb97x-s2r1a/endpoint/C2H4O2__rxn1312--gqc-endpoint-minao--l3
++ /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python -I -B /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-wb97x-589b5c1/stream/arm_exec.py /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-589b5c1/campaign-config-g4p-latest.json gqc /tmp/wb97x-s2r1a/endpoint/C2H4O2__rxn1312--gqc-endpoint-minao--l3-cache /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/phase-a/profile_worker.py /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201 /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-wb97x-589b5c1 /tmp/wb97x-s2r1a/endpoint/C2H4O2__rxn1312--gqc-endpoint-minao--l3 gqc-endpoint-minao C2H4O2/rxn1312 3
+Traceback (most recent call last):
+  File "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/phase-a/profile_worker.py", line 45, in <module>
+    run, settings = base.gqc_runner(options, symbols)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-wb97x-589b5c1/stream/dft_stream.py", line 189, in gqc_runner
+    calc = PrecisionCalculator(method=GQC_METHOD[args.method], device="cuda", basis=orbital,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-589b5c1/source/python/generativeqc/precision_policy.py", line 544, in __init__
+    self._candidate = Calculator(
+                      ^^^^^^^^^^^
+  File "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-589b5c1/source/python/generativeqc/calculator.py", line 1353, in __init__
+    self._initialize_execution(**execution_arguments)
+  File "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-589b5c1/source/python/generativeqc/calculator.py", line 2210, in _initialize_execution
+    raise NotImplementedError(
+NotImplementedError: MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS
++ rc=1
+
+OK

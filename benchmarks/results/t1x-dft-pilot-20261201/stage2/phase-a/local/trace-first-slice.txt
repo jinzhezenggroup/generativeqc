@@ -1,0 +1,87 @@
+0 resident_three_center_materialization 29.451 29.399 {}
+1 resident_three_center_materialization 25.416 25.375 {}
+2 ks_begin 0.334 0.286 {}
+3 ks_iteration 19.018 18.981 {'fock_build': 1}
+4 cuda_ks_exact_jk_shared 1.126 1.088 {}
+5 ri_j 0.246 0.21 {}
+6 ri_k 0.661 0.629 {}
+7 ri_k 0.568 0.536 {}
+8 cuda_ks_xc_shared 15.245 15.209 {}
+9 structured_gram 0.253 0.009 {}
+10 ks_finish 0.206 0.171 {}
+11 ks_iteration 16.786 16.752 {'fock_build': 2}
+12 ri_j 0.195 0.163 {}
+13 ri_k_occupied 0.569 0.535 {}
+14 ri_k_occupied 0.52 0.488 {}
+15 cuda_ks_xc_shared 13.094 13.061 {}
+16 structured_gram 0.272 0.009 {}
+17 ks_finish 0.166 0.132 {}
+18 ks_iteration 16.981 16.947 {'fock_build': 3}
+19 ri_j 0.188 0.155 {}
+20 ri_k_occupied 0.542 0.509 {}
+21 ri_k_occupied 0.526 0.493 {}
+22 cuda_ks_xc_shared 13.237 13.204 {}
+23 structured_gram 0.277 0.009 {}
+24 ks_finish 0.161 0.128 {}
+25 ks_iteration 16.793 16.76 {'fock_build': 4}
+26 ri_j 0.178 0.148 {}
+27 ri_k_occupied 0.531 0.499 {}
+28 ri_k_occupied 0.54 0.507 {}
+29 cuda_ks_xc_shared 12.99 12.957 {}
+30 structured_gram 0.281 0.009 {}
+31 ks_finish 0.158 0.125 {}
+32 ks_iteration 17.151 17.119 {'fock_build': 5}
+33 ri_j 0.178 0.146 {}
+34 ri_k_occupied 0.531 0.496 {}
+35 ri_k_occupied 0.517 0.485 {}
+36 cuda_ks_xc_shared 13.292 13.257 {}
+84 stationary_force 138.971 138.936 {}
+86 force_response 26.532 26.482 {}
+87 force_response 10.994 10.955 {}
+88 force_response 81.71 81.67 {}
+0 ks_begin 0.265 0.216 {}
+1 ks_iteration 151.75 151.715 {'fock_build': 1}
+2 cuda_ks_exact_jk_shared 50.565 50.531 {}
+3 cuda_full_eri_action 50.44 50.406 {}
+4 direct_j 28.807 28.772 {}
+5 structured_basis 0.119 0.085 {}
+6 structured_basis 0.115 0.082 {}
+7 structured_basis 1.458 0.007 {}
+8 structured_basis 0.12 0.082 {}
+9 direct_k 21.458 21.426 {}
+10 structured_basis 0.116 0.083 {}
+11 structured_basis 0.111 0.079 {}
+12 structured_basis 20.788 0.007 {}
+13 structured_basis 0.112 0.08 {}
+14 cuda_lr_eri_action 66.366 66.333 {}
+15 cuda_ks_xc_shared 30.991 30.956 {}
+16 structured_gram 0.355 0.009 {}
+17 ks_finish 0.169 0.135 {}
+18 ks_iteration 161.505 161.473 {'fock_build': 2}
+19 cuda_ks_exact_jk_shared 60.475 60.442 {}
+20 cuda_full_eri_action 60.355 60.322 {}
+21 direct_j 33.774 33.741 {}
+22 structured_basis 0.117 0.084 {}
+23 structured_basis 0.112 0.08 {}
+24 structured_basis 32.709 0.008 {}
+25 structured_basis 0.534 0.501 {}
+26 direct_k 26.414 26.381 {}
+27 structured_basis 0.11 0.079 {}
+28 structured_basis 0.111 0.077 {}
+29 structured_basis 25.758 0.007 {}
+30 structured_basis 0.122 0.086 {}
+31 cuda_lr_eri_action 66.603 66.57 {}
+32 cuda_ks_xc_shared 30.282 30.249 {}
+33 structured_gram 0.376 0.009 {}
+34 ks_finish 0.18 0.13 {}
+35 ks_iteration 160.009 159.977 {'fock_build': 3}
+36 cuda_ks_exact_jk_shared 59.261 59.227 {}
+191 stationary_force 228.709 228.672 {}
+193 direct_jk_force_resident 108.857 108.822 {}
+195 direct_rsh_force_resident 113.792 113.739 {'isolated_canonical_lr': 1}
+C2H4O2__rxn1312--g4p-endpoint--l3/results.jsonl cannot access local variable 'jk' where it is not associated with a value None None None
+C2H4O2__rxn1312--g4p-direct-endpoint--l3/results.jsonl cannot access local variable 'jk' where it is not associated with a value None None None
+C2H4O2__rxn1312--g4p-endpoint-huckel--l3/results.jsonl cannot access local variable 'jk' where it is not associated with a value None None None
+C2H4O2__rxn1312--g4p-direct-endpoint-huckel--l3/results.jsonl cannot access local variable 'jk' where it is not associated with a value None None None
+
+OK

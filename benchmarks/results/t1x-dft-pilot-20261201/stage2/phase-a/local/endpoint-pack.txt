@@ -1,0 +1,4 @@
+-rw-r--r-- 1 root root 1.5M Dec  5 04:26 /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/phase-a/endpoint-native.jsonl.gz
+-rw-r--r-- 1 root root 1.3M Dec  5 04:25 /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/phase-a/endpoint.jsonl.gz
+
+OK

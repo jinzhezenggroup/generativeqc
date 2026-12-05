@@ -1,0 +1,6 @@
+C2H4O2__rxn1312--gqc-endpoint--l3/host-1065.jsonl Counter({('overlap_orthogonalization', 'overlap'): 62, ('df_shell_metadata', 'unspecified'): 3, ('cuda_ks_seed_eigen', 'seed_validation'): 2, ('batch_prepare', 'unspecified'): 1, ('cuda_ks_initial_state', 'unspecified'): 1, ('batch_execute', 'unspecified'): 1, ('batch_destroy', 'unspecified'): 1})
+[('batch_prepare', 92.227, 92.228), ('batch_execute', 351.129, 348.276), ('batch_destroy', 6.556, 6.556)]
+C2H4O2__rxn1312--gqc-direct-endpoint--l3/host-1065.jsonl Counter({('overlap_orthogonalization', 'overlap'): 62, ('cuda_ks_seed_eigen', 'seed_validation'): 2, ('batch_prepare', 'unspecified'): 1, ('cuda_ks_initial_state', 'unspecified'): 1, ('batch_execute', 'unspecified'): 1, ('batch_destroy', 'unspecified'): 1})
+[('batch_prepare', 88.013, 87.999), ('batch_execute', 2015.061, 2009.115), ('batch_destroy', 21.248, 21.248)]
+
+OK

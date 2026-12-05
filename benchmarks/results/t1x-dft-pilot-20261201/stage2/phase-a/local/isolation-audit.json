@@ -1,0 +1,17 @@
+{
+  "match": {
+    "measure": {
+      "overlap_diagnostic_warmup_with_reserved_warmup": 2,
+      "overlap_diagnostic_warmup_with_reserved_production": 0
+    },
+    "extension": {
+      "overlap_diagnostic_warmup_with_reserved_warmup": 1,
+      "overlap_diagnostic_warmup_with_reserved_production": 0
+    }
+  },
+  "diagnostic_streams": 62,
+  "dev_streams": 180,
+  "forbidden_streams_in_diagnostics": 0,
+  "forbidden_streams_in_dev": 0,
+  "dev_disjoint_from_all_three_manifest_blocks": true
+}

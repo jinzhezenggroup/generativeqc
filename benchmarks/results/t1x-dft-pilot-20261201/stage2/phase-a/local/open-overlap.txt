@@ -1,0 +1,25 @@
+
+exact long-range
+805	OPEN	[Tracking] Periodic/materials roadmap: Cell/PBC, Γ-point DFT, k-points, stress, hybrids, and phonons	area:codegen, area:cuda, area:scf, area:dft, tracking	2026-09-24T03:43:31Z
+3563	docs: cover F12, Smooth PNO, Web workbench and reorganize oversized guides	docs/optimize-master-docs-20261205	OPEN	2026-12-05T01:12:28Z
+
+MINAO Huckel
+
+DF response
+185	OPEN	feat(local-cc): differentiate local projectors and control complete local CCSD(T) force error [LCC04]	area:posthf, area:numerics, area:response, kind:research	2026-11-03T14:08:35Z
+183	OPEN	feat(local-cc): execute bounded GPU local CCSD and explicitly defined local triples [LCC02]	area:tensor, area:posthf	2026-09-24T14:47:48Z
+805	OPEN	[Tracking] Periodic/materials roadmap: Cell/PBC, Γ-point DFT, k-points, stress, hybrids, and phonons	area:codegen, area:cuda, area:scf, area:dft, tracking	2026-09-24T03:43:31Z
+245	OPEN	feat(local-cc): implement definition-faithful GPU DLPNO-CCSD(T0)/(T1) [LCC05]	area:tensor, area:posthf	2026-09-21T13:07:04Z
+246	OPEN	feat(exchange): add GPU COSX/seminumerical exchange with measured RI-K crossover	area:integrals, area:cuda, area:scf, area:dft, kind:performance, kind:research	2026-11-29T12:16:28Z
+3563	docs: cover F12, Smooth PNO, Web workbench and reorganize oversized guides	docs/optimize-master-docs-20261205	OPEN	2026-12-05T01:12:28Z
+
+XC CUDA
+3521	OPEN	perf(dft): extend workload-based CUDA SCF XC tiles beyond compact gradient DF-RKS		2026-12-03T22:38:58Z
+805	OPEN	[Tracking] Periodic/materials roadmap: Cell/PBC, Γ-point DFT, k-points, stress, hybrids, and phonons	area:codegen, area:cuda, area:scf, area:dft, tracking	2026-09-24T03:43:31Z
+3177	OPEN	perf(cuda-dft): qualify faster H100 energy and forces across geometry updates	area:cuda, area:dft, kind:performance, area:gradients	2026-11-29T15:34:30Z
+246	OPEN	feat(exchange): add GPU COSX/seminumerical exchange with measured RI-K crossover	area:integrals, area:cuda, area:scf, area:dft, kind:performance, kind:research	2026-11-29T12:16:28Z
+
+Rys range separated
+
+resident ERI
+3563	docs: cover F12, Smooth PNO, Web workbench and reorganize oversized guides	docs/optimize-master-docs-20261205	OPEN	2026-12-05T01:12:28Z

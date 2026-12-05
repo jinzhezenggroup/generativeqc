@@ -1,0 +1,74 @@
+[
+  {
+    "level": 3,
+    "jk": "df",
+    "baseline_steady_seconds": 0.7924767092362351,
+    "reference_seconds": 0.8891680626344797,
+    "baseline": {
+      "value": 1.1220116027024096,
+      "ci95": [
+        1.0709722170145435,
+        1.1788924817547202
+      ],
+      "ci95_relative_width": 0.0961846245442083,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    "budget_point_1p30_seconds": 0.6839754327957536,
+    "relative_reduction_for_point_1p30": 0.1369141517673772,
+    "relative_reduction_for_lower_1p20_uniform": 0.10752315248788036
+  },
+  {
+    "level": 3,
+    "jk": "direct",
+    "baseline_steady_seconds": 6.294373780966474,
+    "reference_seconds": 7.978113365855836,
+    "baseline": {
+      "value": 1.267499141849633,
+      "ci95": [
+        1.1776088504076563,
+        1.3739141029146458
+      ],
+      "ci95_relative_width": 0.1548760437190716,
+      "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+    },
+    "budget_point_1p30_seconds": 6.137010281427566,
+    "relative_reduction_for_point_1p30": 0.025000660115666817,
+    "relative_reduction_for_lower_1p20_uniform": 0.018659291326953098
+  },
+  {
+    "level": 5,
+    "jk": "df",
+    "baseline_steady_seconds": 1.2601077751540604,
+    "reference_seconds": 1.4000257149447455,
+    "baseline": {
+      "value": 1.111036486362112,
+      "ci95": [
+        1.0812120697602445,
+        1.1425998829812274
+      ],
+      "ci95_relative_width": 0.05525274279874115,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    "budget_point_1p30_seconds": 1.0769428576498041,
+    "relative_reduction_for_point_1p30": 0.1453565489522216,
+    "relative_reduction_for_lower_1p20_uniform": 0.09898994186646282
+  },
+  {
+    "level": 5,
+    "jk": "direct",
+    "baseline_steady_seconds": 6.95042186211827,
+    "reference_seconds": 8.35124653691731,
+    "baseline": {
+      "value": 1.2015452734507994,
+      "ci95": [
+        1.1129070243537114,
+        1.305839151184326
+      ],
+      "ci95_relative_width": 0.16057000189141413,
+      "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+    },
+    "budget_point_1p30_seconds": 6.4240357976287,
+    "relative_reduction_for_point_1p30": 0.07573440503784667,
+    "relative_reduction_for_lower_1p20_uniform": 0.07257747970524053
+  }
+]

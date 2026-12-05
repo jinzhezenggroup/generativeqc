@@ -1,0 +1,12 @@
+2026-12-05T03:33:20Z fetch-begin
+From https://github.com/jinzhezenggroup/generativeqc
+ * branch                master     -> FETCH_HEAD
+   bb30ddcd0..0d5d38057  master     -> origin/master
+2026-12-05T03:33:23Z fetch-end
+0d5d380572e73e9f8e98c938f3c0d1febb551dcb
+0d5d38057 perf(web): warm-start SCF across opt/vibration steps and thread small-basis PBE/LDA/UKS XC (#3564)
+82c5bcab6 fix(web): eliminate WASM stat64 import, parallelize forces/opt, and complete zh/en i18n (#3562)
+b2dc53b41 fix(f12,integrals,cuda): wire inverse-Cholesky RI whitening across F12 panels and spherical-g ECP 1e builders (#3529, #3532) (#3560)
+26612e921 perf(tensor,cuda): add slice VJP pruning, bounded fusion, cooperative reduce, and 4-lane CUDA Graph DAG (#3561)
+29702a56e feat(tensor,array-api): add trig/atan2, CUDA bool/where AD, stop_gradient, and runtime scatter ops (#3558)
+91a0f7dce feat(web): add WASM pthreads multithreading and WebGL2 3D/isosurface renderer (#3559)

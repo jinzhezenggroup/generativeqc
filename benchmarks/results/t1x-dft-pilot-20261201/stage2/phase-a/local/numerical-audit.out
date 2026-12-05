@@ -1,0 +1,268 @@
+{
+ "endpoint": {
+  "L3 gqc-endpoint": [
+   8,
+   6.245073791433242e-09,
+   4.660789565402723e-06,
+   0
+  ],
+  "L3 gqc-direct-endpoint": [
+   8,
+   1.4574652595911175e-10,
+   4.59252625939488e-06,
+   0
+  ],
+  "L5 gqc-endpoint": [
+   8,
+   6.244761152629508e-09,
+   4.796935737794161e-06,
+   0
+  ],
+  "L5 gqc-direct-endpoint": [
+   8,
+   1.5273826647899114e-10,
+   4.728340342541326e-06,
+   0
+  ]
+ },
+ "fallback": {
+  "dev-exact gqc-trace g4p-trace": [
+   54,
+   2.42552005147445e-08,
+   7.680219436978497e-06,
+   0
+  ],
+  "dev-exact g4p-trace direct": [
+   54,
+   0.00013805296680402535,
+   5.740916500585058e-05,
+   0
+  ],
+  "dev-exact g4p-trace mixed": [
+   3,
+   2.342289917578455e-08,
+   8.549925212264498e-09,
+   0
+  ],
+  "dev-exact gqc-trace mixed": [
+   3,
+   1.5967316358000971e-10,
+   4.799023439971961e-06,
+   0
+  ],
+  "dev-matched gqc-trace g4p-trace": [
+   54,
+   4.894644689557026e-09,
+   6.497509841940641e-06,
+   0
+  ],
+  "tune-exact gqc-trace g4p-trace": [
+   1,
+   1.6871751995495288e-08,
+   5.654189725312619e-07,
+   0
+  ],
+  "tune-exact g4p-trace direct": [
+   1,
+   0.00013699631756480812,
+   3.434306994343217e-05,
+   0
+  ],
+  "tune-exact g4p-trace mixed": [
+   1,
+   1.6861577023519203e-08,
+   4.819799670485736e-09,
+   0
+  ],
+  "tune-exact gqc-trace mixed": [
+   1,
+   1.0174971976084635e-11,
+   5.66787827338544e-07,
+   0
+  ],
+  "tune-fitted gqc-trace g4p-trace": [
+   2,
+   2.0156676328042522e-10,
+   4.660691097946312e-06,
+   0
+  ],
+  "tune-fitted g4p-trace direct": [
+   2,
+   0.00013487315732163552,
+   4.395211223595652e-05,
+   0
+  ]
+ },
+ "master": {
+  "dev-exact df df-latest": [
+   54,
+   3.410605131648481e-13,
+   4.304168133018038e-12,
+   0
+  ],
+  "dev-exact df-latest df-latest-legacy": [
+   4,
+   1.1368683772161603e-13,
+   1.3713474800169934e-12,
+   0
+  ],
+  "dev-exact direct direct-latest": [
+   54,
+   2.8421709430404007e-13,
+   6.830980225913663e-12,
+   0
+  ],
+  "dev-exact direct-latest direct-latest-legacy": [
+   4,
+   8.526512829121202e-14,
+   7.345235530920036e-13,
+   0
+  ],
+  "build-control df df-latest": [
+   6,
+   0.0,
+   1.4210854715202004e-13,
+   0
+  ],
+  "build-control df-latest df-latest-legacy": [
+   6,
+   0.0,
+   1.2434497875801753e-13,
+   0
+  ],
+  "build-control direct direct-latest": [
+   6,
+   3.979039320256561e-13,
+   6.468159341466162e-13,
+   0
+  ],
+  "build-control direct-latest direct-latest-legacy": [
+   6,
+   3.410605131648481e-13,
+   4.765354777447328e-13,
+   0
+  ],
+  "tune-exact df df-latest": [
+   1,
+   0.0,
+   5.346834086594754e-13,
+   0
+  ],
+  "tune-exact df-latest df-latest-legacy": [
+   1,
+   1.1368683772161603e-13,
+   1.2543299732215019e-12,
+   0
+  ],
+  "tune-exact direct direct-latest": [
+   1,
+   0.0,
+   4.4586556668946287e-13,
+   0
+  ],
+  "tune-exact direct-latest direct-latest-legacy": [
+   1,
+   5.684341886080802e-14,
+   5.755396159656812e-13,
+   0
+  ],
+  "tune-fitted df df-latest": [
+   2,
+   0.0,
+   6.306066779870889e-14,
+   0
+  ],
+  "tune-fitted df-latest df-latest-legacy": [
+   2,
+   0.0,
+   7.815970093361102e-14,
+   0
+  ],
+  "tune-fitted direct direct-latest": [
+   2,
+   1.1368683772161603e-13,
+   3.0730973321624333e-13,
+   0
+  ],
+  "tune-fitted direct-latest direct-latest-legacy": [
+   2,
+   1.1368683772161603e-13,
+   3.6770586575585185e-13,
+   0
+  ],
+  "L5 build-control df df-latest": [
+   6,
+   0.0,
+   3.055333763768431e-13,
+   0
+  ],
+  "L5 tune-fitted df df-latest": [
+   2,
+   0.0,
+   1.8829382497642655e-13,
+   0
+  ],
+  "L5 tune-exact df df-latest": [
+   1,
+   5.684341886080802e-14,
+   1.4912515666765103e-12,
+   0
+  ],
+  "L5 build-control direct direct-latest": [
+   6,
+   1.7053025658242404e-13,
+   1.1219913886861832e-12,
+   0
+  ],
+  "L5 tune-fitted direct direct-latest": [
+   2,
+   1.7053025658242404e-13,
+   3.8902214782865485e-13,
+   0
+  ],
+  "L5 tune-exact direct direct-latest": [
+   1,
+   0.0,
+   2.0439205883349132e-13,
+   0
+  ]
+ },
+ "guess": {
+  "L3 gqc-direct-endpoint": [
+   8,
+   1.9485923985484987e-10,
+   4.3648399263851445e-06,
+   0
+  ],
+  "L3 g4p-endpoint": [
+   8,
+   1.602984411874786e-10,
+   5.497901061302102e-06,
+   0
+  ],
+  "L3 g4p-direct-endpoint": [
+   8,
+   1.6154899640241638e-10,
+   5.4289398482287865e-06,
+   0
+  ],
+  "L5 gqc-direct-endpoint": [
+   8,
+   1.9622348190750927e-10,
+   4.377059409588213e-06,
+   0
+  ],
+  "L5 g4p-endpoint": [
+   8,
+   1.5984369383659214e-10,
+   5.6370241345859995e-06,
+   0
+  ],
+  "L5 g4p-direct-endpoint": [
+   8,
+   1.6325429896824062e-10,
+   5.567669932426966e-06,
+   0
+  ]
+ }
+}

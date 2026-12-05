@@ -1,0 +1,20 @@
+{
+  "dev-exact": {
+    "frames": 54,
+    "calls": 717,
+    "mean_candidates": 22567020.221757323,
+    "mean_recurrences": 20668139.440725245,
+    "max_candidates": 37380981,
+    "reference_value_upper_bound_mib": 285.19425201416016,
+    "visited_fraction": 0.915855936567056
+  },
+  "tune-exact": {
+    "frames": 1,
+    "calls": 12,
+    "mean_candidates": 35158305,
+    "mean_recurrences": 31228167,
+    "max_candidates": 35158305,
+    "reference_value_upper_bound_mib": 268.23657989501953,
+    "visited_fraction": 0.8882159421507948
+  }
+}

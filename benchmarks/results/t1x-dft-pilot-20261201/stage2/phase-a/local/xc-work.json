@@ -1,0 +1,38 @@
+{
+  "L3 df": {
+    "rows": 8,
+    "mean_grid_points_gqc": 170136.5,
+    "mean_grid_points_g4p": 170240,
+    "projection_tiles": 41.875,
+    "ao_visits": 17618953,
+    "ao_pair_terms": 1868184790,
+    "max_resident_bytes": 0
+  },
+  "L3 direct": {
+    "rows": 8,
+    "mean_grid_points_gqc": 170136.5,
+    "mean_grid_points_g4p": 170240,
+    "projection_tiles": 166.625,
+    "ao_visits": 17142959.5,
+    "ao_pair_terms": 1771429999,
+    "max_resident_bytes": 0
+  },
+  "L5 df": {
+    "rows": 8,
+    "mean_grid_points_gqc": 465004,
+    "mean_grid_points_g4p": 465120,
+    "projection_tiles": 114.125,
+    "ao_visits": 47372767,
+    "ao_pair_terms": 4946720794,
+    "max_resident_bytes": 0
+  },
+  "L5 direct": {
+    "rows": 8,
+    "mean_grid_points_gqc": 465004,
+    "mean_grid_points_g4p": 465120,
+    "projection_tiles": 454.625,
+    "ao_visits": 46125605.25,
+    "ao_pair_terms": 4708900393.25,
+    "max_resident_bytes": 0
+  }
+}

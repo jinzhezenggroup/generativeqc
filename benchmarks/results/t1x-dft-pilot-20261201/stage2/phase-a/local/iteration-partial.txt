@@ -1,0 +1,16 @@
+(3, 'g4p-direct-endpoint') [(12, 13, 'minao', 0), (11, 12, 'minao', 0)]
+(3, 'g4p-direct-endpoint-huckel') [(13, 14, 'huckel', 0), (14, 15, 'huckel', 0)]
+(3, 'g4p-endpoint') [(12, 13, 'minao', 0), (11, 12, 'minao', 0)]
+(3, 'g4p-endpoint-huckel') [(13, 14, 'huckel', 0), (14, 15, 'huckel', 0)]
+(3, 'gqc-direct-endpoint') [(11, None, None, None), (13, None, None, None), (13, None, None, None)]
+(3, 'gqc-direct-endpoint-minao') [(11, None, None, None), (13, None, None, None), (12, None, None, None)]
+(3, 'gqc-endpoint') [(11, None, None, None), (13, None, None, None), (13, None, None, None)]
+(5, 'g4p-direct-endpoint') [(10, 11, 'minao', 0), (12, 13, 'minao', 0)]
+(5, 'g4p-direct-endpoint-huckel') [(11, 12, 'huckel', 0), (13, 14, 'huckel', 0)]
+(5, 'g4p-endpoint') [(10, 11, 'minao', 0), (12, 13, 'minao', 0), (11, 12, 'minao', 0)]
+(5, 'g4p-endpoint-huckel') [(11, 12, 'huckel', 0), (13, 14, 'huckel', 0)]
+(5, 'gqc-direct-endpoint') [(11, None, None, None), (13, None, None, None), (13, None, None, None)]
+(5, 'gqc-direct-endpoint-minao') [(11, None, None, None), (13, None, None, None), (12, None, None, None)]
+(5, 'gqc-endpoint') [(11, None, None, None), (13, None, None, None), (13, None, None, None)]
+
+OK

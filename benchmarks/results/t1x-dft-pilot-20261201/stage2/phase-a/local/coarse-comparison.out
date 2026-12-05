@@ -1,0 +1,78 @@
+[
+  {
+    "level": 3,
+    "jk": "df",
+    "n": 3,
+    "arms": {
+      "gqc": {
+        "coarse_xc_ms": 17.846496873846153,
+        "detailed_xc_ms": 24.52545874692308,
+        "coarse_over_plain_median": 1.0454294685760197,
+        "detailed_over_plain_median": 1.2800607359052116
+      },
+      "g4p": {
+        "coarse_xc_ms": 23.06578105146235,
+        "detailed_xc_ms": 22.795154659786206,
+        "coarse_over_plain_median": 1.0014810547747177,
+        "detailed_over_plain_median": 1.0490303401626162
+      }
+    }
+  },
+  {
+    "level": 3,
+    "jk": "direct",
+    "n": 3,
+    "arms": {
+      "gqc-direct": {
+        "coarse_xc_ms": 30.486952146666667,
+        "detailed_xc_ms": 56.446714772307686,
+        "coarse_over_plain_median": 1.20949417448074,
+        "detailed_over_plain_median": 1.24973575514681
+      },
+      "g4p-direct": {
+        "coarse_xc_ms": 26.52931001401108,
+        "detailed_xc_ms": 26.89303753126149,
+        "coarse_over_plain_median": 0.992082809304763,
+        "detailed_over_plain_median": 1.006425099344346
+      }
+    }
+  },
+  {
+    "level": 5,
+    "jk": "df",
+    "n": 3,
+    "arms": {
+      "gqc": {
+        "coarse_xc_ms": 48.0658852851282,
+        "detailed_xc_ms": 66.65872358358975,
+        "coarse_over_plain_median": 1.096187357523528,
+        "detailed_over_plain_median": 1.3589698522308309
+      },
+      "g4p": {
+        "coarse_xc_ms": 52.815426768176884,
+        "detailed_xc_ms": 57.11855696708666,
+        "coarse_over_plain_median": 1.0055612585939604,
+        "detailed_over_plain_median": 1.0794703020921455
+      }
+    }
+  },
+  {
+    "level": 5,
+    "jk": "direct",
+    "n": 3,
+    "arms": {
+      "gqc-direct": {
+        "coarse_xc_ms": 81.81512411333334,
+        "detailed_xc_ms": 156.5693780076923,
+        "coarse_over_plain_median": 1.1776977025499622,
+        "detailed_over_plain_median": 1.3446865183177037
+      },
+      "g4p-direct": {
+        "coarse_xc_ms": 56.87649506034474,
+        "detailed_xc_ms": 60.43723668990914,
+        "coarse_over_plain_median": 0.9979876850790655,
+        "detailed_over_plain_median": 1.0083327570900746
+      }
+    }
+  }
+]

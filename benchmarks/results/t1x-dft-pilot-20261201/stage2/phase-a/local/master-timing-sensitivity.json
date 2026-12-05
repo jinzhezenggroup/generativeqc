@@ -1,0 +1,134 @@
+{
+  "dev-exact df df-latest": {
+    "median_left_minus_right_s": 0.022664116695523262,
+    "minimum_s": -0.08025997504591942,
+    "maximum_s": 0.14243206940591335,
+    "bases_reused": 50
+  },
+  "dev-exact df-latest df-latest-legacy": {
+    "median_left_minus_right_s": -0.00013880524784326553,
+    "minimum_s": -0.04988650977611542,
+    "maximum_s": 0.025356631726026535,
+    "bases_reused": 0
+  },
+  "dev-exact direct direct-latest": {
+    "median_left_minus_right_s": 0.0041508544236421585,
+    "minimum_s": -0.7025068253278732,
+    "maximum_s": 0.07431120052933693,
+    "bases_reused": 0
+  },
+  "dev-exact direct-latest direct-latest-legacy": {
+    "median_left_minus_right_s": 0.008344736881554127,
+    "minimum_s": -0.020730819553136826,
+    "maximum_s": 0.6929554603993893,
+    "bases_reused": 0
+  },
+  "build-control df df-latest": {
+    "median_left_minus_right_s": 0.004612058401107788,
+    "minimum_s": -0.0006316155195236206,
+    "maximum_s": 0.4284149333834648,
+    "bases_reused": 0
+  },
+  "build-control df-latest df-latest-legacy": {
+    "median_left_minus_right_s": -0.013050895184278488,
+    "minimum_s": -0.02373214066028595,
+    "maximum_s": 0.4474185686558485,
+    "bases_reused": 0
+  },
+  "build-control direct direct-latest": {
+    "median_left_minus_right_s": -0.0009041754528880119,
+    "minimum_s": -0.008672352880239487,
+    "maximum_s": 0.036270322278141975,
+    "bases_reused": 0
+  },
+  "build-control direct-latest direct-latest-legacy": {
+    "median_left_minus_right_s": -0.007192538119852543,
+    "minimum_s": -0.026863617822527885,
+    "maximum_s": 0.014635523781180382,
+    "bases_reused": 0
+  },
+  "tune-exact df df-latest": {
+    "median_left_minus_right_s": 0.0339125394821167,
+    "minimum_s": 0.0339125394821167,
+    "maximum_s": 0.0339125394821167,
+    "bases_reused": 0
+  },
+  "tune-exact df-latest df-latest-legacy": {
+    "median_left_minus_right_s": -0.039657365530729294,
+    "minimum_s": -0.039657365530729294,
+    "maximum_s": -0.039657365530729294,
+    "bases_reused": 0
+  },
+  "tune-exact direct direct-latest": {
+    "median_left_minus_right_s": 0.0077747926115989685,
+    "minimum_s": 0.0077747926115989685,
+    "maximum_s": 0.0077747926115989685,
+    "bases_reused": 0
+  },
+  "tune-exact direct-latest direct-latest-legacy": {
+    "median_left_minus_right_s": -0.018718179315328598,
+    "minimum_s": -0.018718179315328598,
+    "maximum_s": -0.018718179315328598,
+    "bases_reused": 0
+  },
+  "tune-fitted df df-latest": {
+    "median_left_minus_right_s": -0.006061408668756485,
+    "minimum_s": -0.007296137511730194,
+    "maximum_s": -0.004826679825782776,
+    "bases_reused": 0
+  },
+  "tune-fitted df-latest df-latest-legacy": {
+    "median_left_minus_right_s": -0.01763189770281315,
+    "minimum_s": -0.02143990620970726,
+    "maximum_s": -0.013823889195919037,
+    "bases_reused": 0
+  },
+  "tune-fitted direct direct-latest": {
+    "median_left_minus_right_s": 0.011208565905690193,
+    "minimum_s": -0.00020605884492397308,
+    "maximum_s": 0.02262319065630436,
+    "bases_reused": 0
+  },
+  "tune-fitted direct-latest direct-latest-legacy": {
+    "median_left_minus_right_s": -0.02049327827990055,
+    "minimum_s": -0.02343156933784485,
+    "maximum_s": -0.017554987221956253,
+    "bases_reused": 0
+  },
+  "L5 build-control df df-latest": {
+    "median_left_minus_right_s": -0.0013043303042650223,
+    "minimum_s": -0.00397709384560585,
+    "maximum_s": 0.016766441985964775,
+    "bases_reused": 0
+  },
+  "L5 tune-fitted df df-latest": {
+    "median_left_minus_right_s": 0.00013980455696582794,
+    "minimum_s": -0.002310376614332199,
+    "maximum_s": 0.002589985728263855,
+    "bases_reused": 0
+  },
+  "L5 tune-exact df df-latest": {
+    "median_left_minus_right_s": 0.02209349162876606,
+    "minimum_s": 0.02209349162876606,
+    "maximum_s": 0.02209349162876606,
+    "bases_reused": 0
+  },
+  "L5 build-control direct direct-latest": {
+    "median_left_minus_right_s": -0.009417516179382801,
+    "minimum_s": -0.024897927418351173,
+    "maximum_s": 0.02336599864065647,
+    "bases_reused": 0
+  },
+  "L5 tune-fitted direct direct-latest": {
+    "median_left_minus_right_s": -0.0037054093554615974,
+    "minimum_s": -0.011352306231856346,
+    "maximum_s": 0.003941487520933151,
+    "bases_reused": 0
+  },
+  "L5 tune-exact direct direct-latest": {
+    "median_left_minus_right_s": -0.010823169723153114,
+    "minimum_s": -0.010823169723153114,
+    "maximum_s": -0.010823169723153114,
+    "bases_reused": 0
+  }
+}

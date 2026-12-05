@@ -1,0 +1,87 @@
+{
+  "windows": [
+    {
+      "start_utc": "2026-12-05T03:38:24Z",
+      "end_utc": "2026-12-05T03:49:04Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-scan",
+      "exit_code": 0,
+      "seconds": 640.0,
+      "h100_card_hours": 0.17777777777777778
+    },
+    {
+      "start_utc": "2026-12-05T03:49:24Z",
+      "end_utc": "2026-12-05T04:25:18Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-endpoint",
+      "exit_code": 2,
+      "seconds": 2154.0,
+      "h100_card_hours": 0.5983333333333334
+    },
+    {
+      "start_utc": "2026-12-05T04:26:25Z",
+      "end_utc": "2026-12-05T04:26:28Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-endpoint-recover",
+      "exit_code": 1,
+      "seconds": 3.0,
+      "h100_card_hours": 0.0008333333333333334
+    },
+    {
+      "start_utc": "2026-12-05T04:27:02Z",
+      "end_utc": "2026-12-05T04:29:46Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-endpoint-recover2",
+      "exit_code": 0,
+      "seconds": 164.0,
+      "h100_card_hours": 0.04555555555555556
+    },
+    {
+      "start_utc": "2026-12-05T04:30:26Z",
+      "end_utc": "2026-12-05T05:20:11Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-fallback",
+      "exit_code": 0,
+      "seconds": 2985.0,
+      "h100_card_hours": 0.8291666666666667
+    },
+    {
+      "start_utc": "2026-12-05T05:20:47Z",
+      "end_utc": "2026-12-05T06:05:48Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-build",
+      "exit_code": 0,
+      "seconds": 2701.0,
+      "h100_card_hours": 0.7502777777777778
+    },
+    {
+      "start_utc": "2026-12-05T06:05:58Z",
+      "end_utc": "2026-12-05T06:47:09Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-master-pair",
+      "exit_code": 0,
+      "seconds": 2471.0,
+      "h100_card_hours": 0.6863888888888889
+    },
+    {
+      "start_utc": "2026-12-05T06:47:41Z",
+      "end_utc": "2026-12-05T06:49:33Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-sad",
+      "exit_code": 0,
+      "seconds": 112.0,
+      "h100_card_hours": 0.03111111111111111
+    },
+    {
+      "start_utc": "2026-12-05T06:49:51Z",
+      "end_utc": "2026-12-05T06:59:56Z",
+      "node": "qb-prod-gpu409",
+      "label": "s2r1-coarse",
+      "exit_code": 0,
+      "seconds": 605.0,
+      "h100_card_hours": 0.16805555555555557
+    }
+  ],
+  "total_h100_card_hours": 3.2875,
+  "build_hours": 0.7502777777777778
+}

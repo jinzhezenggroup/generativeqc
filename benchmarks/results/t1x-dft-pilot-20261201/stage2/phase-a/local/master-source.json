@@ -1,0 +1,18 @@
+{
+  "revision": "0d5d380572e73e9f8e98c938f3c0d1febb551dcb",
+  "tree": "57f8779f750ef87facb27c96e9ee99d72f26bd02",
+  "fetch_utc": "2026-12-05T03:33:23Z",
+  "source_archive_sha256": "edfde0cf8e320907546adc18b7c6db62be75f5e3e344b762d123a7086cbc4d73",
+  "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2",
+  "task_files": {
+    "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+  },
+  "base_archive_sha256": "d5ff9cc082fb96e0ab009195e60184c17741ddfe4a589000954f98d0e48d9984",
+  "overlay_sha256": "da067034c8f20e88e3ec917a0eb4ec31da077bb768171ff6fb1692517cac4431",
+  "inventory_sha256": "685a18079ab44840e49df0eb1478153fc403c6f56ccf3fc19257ce7efbe954c8",
+  "changed_files": 954,
+  "removed_files": 587,
+  "protocol": {
+    "use": "Transition1x stage 2 round 1 phase A diagnostic; off-block / authorized tune only"
+  }
+}

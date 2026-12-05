@@ -1,0 +1,562 @@
+{
+  "endpoint": {
+    "L3 gqc-endpoint": {
+      "n": 8,
+      "energy_max_eh": 6.245073791433242e-09,
+      "force_max_eh_per_bohr": 4.660789565402723e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L3 gqc-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.4574652595911175e-10,
+      "force_max_eh_per_bohr": 4.59252625939488e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 gqc-endpoint": {
+      "n": 8,
+      "energy_max_eh": 6.244761152629508e-09,
+      "force_max_eh_per_bohr": 4.796935737794161e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 gqc-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.5273826647899114e-10,
+      "force_max_eh_per_bohr": 4.728340342541326e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    }
+  },
+  "fallback": {
+    "dev-exact gqc-trace g4p-trace": {
+      "n": 54,
+      "energy_max_eh": 2.42552005147445e-08,
+      "force_max_eh_per_bohr": 7.680219436978497e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-exact g4p-trace direct": {
+      "n": 54,
+      "radii": "full-range fitted vs full-range exact alongside LR",
+      "energy_max_eh": 0.00013805296680402535,
+      "force_max_eh_per_bohr": 5.740916500585058e-05,
+      "excess": []
+    },
+    "dev-exact g4p-trace mixed": {
+      "n": 3,
+      "energy_max_eh": 2.342289917578455e-08,
+      "force_max_eh_per_bohr": 8.549925212264498e-09,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-exact gqc-trace mixed": {
+      "n": 3,
+      "energy_max_eh": 1.5967316358000971e-10,
+      "force_max_eh_per_bohr": 4.799023439971961e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-matched gqc-trace g4p-trace": {
+      "n": 54,
+      "energy_max_eh": 4.894644689557026e-09,
+      "force_max_eh_per_bohr": 6.497509841940641e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact gqc-trace g4p-trace": {
+      "n": 1,
+      "energy_max_eh": 1.6871751995495288e-08,
+      "force_max_eh_per_bohr": 5.654189725312619e-07,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact g4p-trace direct": {
+      "n": 1,
+      "radii": "full-range fitted vs full-range exact alongside LR",
+      "energy_max_eh": 0.00013699631756480812,
+      "force_max_eh_per_bohr": 3.434306994343217e-05,
+      "excess": []
+    },
+    "tune-exact g4p-trace mixed": {
+      "n": 1,
+      "energy_max_eh": 1.6861577023519203e-08,
+      "force_max_eh_per_bohr": 4.819799670485736e-09,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact gqc-trace mixed": {
+      "n": 1,
+      "energy_max_eh": 1.0174971976084635e-11,
+      "force_max_eh_per_bohr": 5.66787827338544e-07,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted gqc-trace g4p-trace": {
+      "n": 2,
+      "energy_max_eh": 2.0156676328042522e-10,
+      "force_max_eh_per_bohr": 4.660691097946312e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted g4p-trace direct": {
+      "n": 2,
+      "radii": "full-range fitted vs full-range exact alongside LR",
+      "energy_max_eh": 0.00013487315732163552,
+      "force_max_eh_per_bohr": 4.395211223595652e-05,
+      "excess": []
+    }
+  },
+  "master": {
+    "dev-exact df df-latest": {
+      "n": 54,
+      "energy_max_eh": 3.410605131648481e-13,
+      "force_max_eh_per_bohr": 4.304168133018038e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-exact df-latest df-latest-legacy": {
+      "n": 4,
+      "energy_max_eh": 1.1368683772161603e-13,
+      "force_max_eh_per_bohr": 1.3713474800169934e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-exact direct direct-latest": {
+      "n": 54,
+      "energy_max_eh": 2.8421709430404007e-13,
+      "force_max_eh_per_bohr": 6.830980225913663e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "dev-exact direct-latest direct-latest-legacy": {
+      "n": 4,
+      "energy_max_eh": 8.526512829121202e-14,
+      "force_max_eh_per_bohr": 7.345235530920036e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "build-control df df-latest": {
+      "n": 6,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 1.4210854715202004e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "build-control df-latest df-latest-legacy": {
+      "n": 6,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 1.2434497875801753e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "build-control direct direct-latest": {
+      "n": 6,
+      "energy_max_eh": 3.979039320256561e-13,
+      "force_max_eh_per_bohr": 6.468159341466162e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "build-control direct-latest direct-latest-legacy": {
+      "n": 6,
+      "energy_max_eh": 3.410605131648481e-13,
+      "force_max_eh_per_bohr": 4.765354777447328e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact df df-latest": {
+      "n": 1,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 5.346834086594754e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact df-latest df-latest-legacy": {
+      "n": 1,
+      "energy_max_eh": 1.1368683772161603e-13,
+      "force_max_eh_per_bohr": 1.2543299732215019e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact direct direct-latest": {
+      "n": 1,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 4.4586556668946287e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-exact direct-latest direct-latest-legacy": {
+      "n": 1,
+      "energy_max_eh": 5.684341886080802e-14,
+      "force_max_eh_per_bohr": 5.755396159656812e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted df df-latest": {
+      "n": 2,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 6.306066779870889e-14,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted df-latest df-latest-legacy": {
+      "n": 2,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 7.815970093361102e-14,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted direct direct-latest": {
+      "n": 2,
+      "energy_max_eh": 1.1368683772161603e-13,
+      "force_max_eh_per_bohr": 3.0730973321624333e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "tune-fitted direct-latest direct-latest-legacy": {
+      "n": 2,
+      "energy_max_eh": 1.1368683772161603e-13,
+      "force_max_eh_per_bohr": 3.6770586575585185e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 build-control df df-latest": {
+      "n": 6,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 3.055333763768431e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 tune-fitted df df-latest": {
+      "n": 2,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 1.8829382497642655e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 tune-exact df df-latest": {
+      "n": 1,
+      "energy_max_eh": 5.684341886080802e-14,
+      "force_max_eh_per_bohr": 1.4912515666765103e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 build-control direct direct-latest": {
+      "n": 6,
+      "energy_max_eh": 1.7053025658242404e-13,
+      "force_max_eh_per_bohr": 1.1219913886861832e-12,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 tune-fitted direct direct-latest": {
+      "n": 2,
+      "energy_max_eh": 1.7053025658242404e-13,
+      "force_max_eh_per_bohr": 3.8902214782865485e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 tune-exact direct direct-latest": {
+      "n": 1,
+      "energy_max_eh": 0.0,
+      "force_max_eh_per_bohr": 2.0439205883349132e-13,
+      "energy_cap_eh": 1e-10,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    }
+  },
+  "guess": {
+    "L3 gqc-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.9485923985484987e-10,
+      "force_max_eh_per_bohr": 4.3648399263851445e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L3 g4p-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.602984411874786e-10,
+      "force_max_eh_per_bohr": 5.497901061302102e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L3 g4p-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.6154899640241638e-10,
+      "force_max_eh_per_bohr": 5.4289398482287865e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 gqc-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.9622348190750927e-10,
+      "force_max_eh_per_bohr": 4.377059409588213e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 g4p-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.5984369383659214e-10,
+      "force_max_eh_per_bohr": 5.6370241345859995e-06,
+      "energy_cap_eh": 4e-08,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    },
+    "L5 g4p-direct-endpoint": {
+      "n": 8,
+      "energy_max_eh": 1.6325429896824062e-10,
+      "force_max_eh_per_bohr": 5.567669932426966e-06,
+      "energy_cap_eh": 5e-09,
+      "force_cap_eh_per_bohr": 5e-05,
+      "excess": []
+    }
+  },
+  "route_and_gate_faults": [],
+  "source_worker_faults": [
+    {
+      "mode": "g4p-endpoint",
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "error_type": "UnboundLocalError",
+      "error": "cannot access local variable 'jk' where it is not associated with a value"
+    },
+    {
+      "mode": "g4p-direct-endpoint",
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "error_type": "UnboundLocalError",
+      "error": "cannot access local variable 'jk' where it is not associated with a value"
+    },
+    {
+      "mode": "g4p-endpoint-huckel",
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "error_type": "UnboundLocalError",
+      "error": "cannot access local variable 'jk' where it is not associated with a value"
+    },
+    {
+      "mode": "g4p-direct-endpoint-huckel",
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "error_type": "UnboundLocalError",
+      "error": "cannot access local variable 'jk' where it is not associated with a value"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    },
+    {
+      "mode": "gqc-endpoint-minao",
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "unsupported_type": "NotImplementedError",
+      "unsupported": "MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS"
+    }
+  ],
+  "gpu4pyscf_fock_counters": {
+    "L5 g4p-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 4,
+      "Its=12,builds=13,force_get_veff=0": 2,
+      "Its=11,builds=12,force_get_veff=0": 1,
+      "Its=9,builds=10,force_get_veff=0": 1
+    },
+    "L5 g4p-direct-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 4,
+      "Its=12,builds=13,force_get_veff=0": 2,
+      "Its=11,builds=12,force_get_veff=0": 1,
+      "Its=9,builds=10,force_get_veff=0": 1
+    },
+    "L5 g4p-endpoint-huckel": {
+      "Its=11,builds=12,force_get_veff=0": 4,
+      "Its=13,builds=14,force_get_veff=0": 2,
+      "Its=14,builds=15,force_get_veff=0": 1,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L5 g4p-direct-endpoint-huckel": {
+      "Its=11,builds=12,force_get_veff=0": 4,
+      "Its=13,builds=14,force_get_veff=0": 2,
+      "Its=14,builds=15,force_get_veff=0": 1,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L3 g4p-endpoint": {
+      "Its=12,builds=13,force_get_veff=0": 2,
+      "Its=11,builds=12,force_get_veff=0": 1,
+      "Its=10,builds=11,force_get_veff=0": 4,
+      "Its=9,builds=10,force_get_veff=0": 1
+    },
+    "L3 g4p-direct-endpoint": {
+      "Its=12,builds=13,force_get_veff=0": 2,
+      "Its=11,builds=12,force_get_veff=0": 1,
+      "Its=10,builds=11,force_get_veff=0": 4,
+      "Its=9,builds=10,force_get_veff=0": 1
+    },
+    "L3 g4p-endpoint-huckel": {
+      "Its=13,builds=14,force_get_veff=0": 2,
+      "Its=14,builds=15,force_get_veff=0": 1,
+      "Its=11,builds=12,force_get_veff=0": 4,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L3 g4p-direct-endpoint-huckel": {
+      "Its=13,builds=14,force_get_veff=0": 2,
+      "Its=14,builds=15,force_get_veff=0": 1,
+      "Its=11,builds=12,force_get_veff=0": 4,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L3 g4p-trace": {
+      "Its=13,builds=14,force_get_veff=0": 19,
+      "Its=15,builds=16,force_get_veff=0": 2,
+      "Its=12,builds=13,force_get_veff=0": 19,
+      "Its=11,builds=12,force_get_veff=0": 35,
+      "Its=10,builds=11,force_get_veff=0": 28,
+      "Its=14,builds=15,force_get_veff=0": 2,
+      "Its=16,builds=17,force_get_veff=0": 2,
+      "Its=9,builds=10,force_get_veff=0": 4
+    },
+    "L3 mixed": {
+      "Its=13,builds=14,force_get_veff=0": 1,
+      "Its=12,builds=13,force_get_veff=0": 1,
+      "Its=15,builds=16,force_get_veff=0": 1,
+      "Its=10,builds=11,force_get_veff=0": 1
+    },
+    "L3 g4p-coarse-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 2,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L3 g4p-direct-coarse-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 2,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L5 g4p-coarse-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 2,
+      "Its=12,builds=13,force_get_veff=0": 1
+    },
+    "L5 g4p-direct-coarse-endpoint": {
+      "Its=10,builds=11,force_get_veff=0": 2,
+      "Its=12,builds=13,force_get_veff=0": 1
+    }
+  }
+}
