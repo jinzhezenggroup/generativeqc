@@ -5,5 +5,5 @@ p3-panels	diag/s2r1-p3-panels	009741aadf41b09c02758e9abeafab153da604e9
 p4-three-center	diag/s2r1-p4-three-center	582a3bfba613f613e0d4e69a45d8e793afd66da0
 p5-direct-xc	diag/s2r1-p5-direct-xc	834ef05f82071f72a048f6e0be7285b9eff143bd
 audit	fix/automatic-xc-audit-shard-filenames	66dc401336d61eb78e277fad75886c21539f8a21
-export	feat/cuda-ks-result-fock-work	2e073b80870f0d3926de0d46d72a50d3facccc29
+export	feat/cuda-ks-result-fock-work	b7be5ebec1c637f76c1d4cc7f84332ef621e4c70
 combined	diag/s2r1-paired-combined	f852106e3320f9828521ad1886a55112a726e960

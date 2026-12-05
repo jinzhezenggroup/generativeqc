@@ -1,0 +1,5 @@
+............ssss...ssssssss                                              [100%]
+=========================== short test summary info ============================
+SKIPPED [4] tests/python/test_dft_shared_prepared_owner.py:89: requires an explicit finite Slurm CUDA allocation
+SKIPPED [8] tests/python/test_cuda_ks_result_work.py:51: requires explicit CUDA KS qualification
+15 passed, 12 skipped in 6.08s

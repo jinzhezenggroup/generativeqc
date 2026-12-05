@@ -1,0 +1,270 @@
+diff --git a/docs/reference/python_execution_contracts.md b/docs/reference/python_execution_contracts.md
+index 847d7ff95..78643c670 100644
+--- a/docs/reference/python_execution_contracts.md
++++ b/docs/reference/python_execution_contracts.md
+@@ -295,6 +295,16 @@ not an extra solve. `_bytes` means bytes; `_seconds` means seconds; counts are
+ integer semantic events. Source field annotations and each record's docstring
+ are authoritative for optionality and ordering.
+ 
++For CUDA KS, `Result.fock_builds` exposes the physical Fock work reported by
++the native solve owner. A scalar execution uses its KS diagnostic, and a
++prepared execution carries the batch item's execution-local total into any
++derived Result. The precision mapping separately records
++`mixed_stage_fock_builds`, `strict_stage_fock_builds` and `post_scf_fock_builds`
++when the native stage census is complete. Unavailable values are `None`.
++Stage counts describe the reported precision execution. A retry-aware total
++can include earlier work outside that stage receipt. Iterations and physical
++Fock builds are separate quantities.
++
+ Opt-in single-point `Result.dipole` is xyz in e*Bohr about the coordinate origin;
+ `dipole_debye` returns a detached Debye conversion. `charges` and `lowdin_charges`
+ are atom-ordered Mulliken and Lowdin partial charges in elementary-charge units.
+diff --git a/python/generativeqc/_api_types.py b/python/generativeqc/_api_types.py
+index a4d95317d..86f2f4f5e 100644
+--- a/python/generativeqc/_api_types.py
++++ b/python/generativeqc/_api_types.py
+@@ -230,6 +230,7 @@ class Result:
+     charges: np.ndarray | None = None
+     lowdin_charges: np.ndarray | None = None
+     density: ElectronicDensity | None = None
++    fock_builds: int | None = None
+ 
+     @property
+     def dipole_debye(self) -> np.ndarray | None:
+diff --git a/python/generativeqc/_calculator_execution.py b/python/generativeqc/_calculator_execution.py
+index 39eef31e6..59bd65f2e 100644
+--- a/python/generativeqc/_calculator_execution.py
++++ b/python/generativeqc/_calculator_execution.py
+@@ -1334,6 +1334,12 @@ class _CalculatorExecutionMixin:
+                     precision=item.precision,
+                     physical_residual_rms=item.physical_residual_rms,
+                     ks_diagnostic=item.ks_diagnostic,
++                    fock_builds=(
++                        item.fock_builds
++                        if item.executed_backend == "cuda"
++                        and item.ks_diagnostic is not None
++                        else None
++                    ),
+                     exchange_provider=item.exchange_provider,
+                     initial_guess=item.initial_guess,
+                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
+@@ -1623,6 +1629,11 @@ class _CalculatorExecutionMixin:
+                 cc_performance=cc_performance,
+                 physical_residual_rms=physical_residual_rms,
+                 ks_diagnostic=ks_diagnostic,
++                fock_builds=(
++                    ks_diagnostic.fock_builds
++                    if backend == "cuda" and ks_diagnostic is not None
++                    else None
++                ),
+                 exchange_provider=self._ks_options.exchange_provider
+                 if self._ks_options
+                 else None,
+diff --git a/python/generativeqc/_calculator_native.py b/python/generativeqc/_calculator_native.py
+index dd46c9691..d48a87381 100644
+--- a/python/generativeqc/_calculator_native.py
++++ b/python/generativeqc/_calculator_native.py
+@@ -281,6 +281,21 @@ class _CalculatorNativeMixin:
+         gradient = query_gradient_precision(self._library, calculation, index=index)
+         if gradient is not None:
+             report = {**(report or {}), "gradient": gradient}
++        if (
++            report is not None
++            and self._device_name == "cuda"
++            and self._ks_options is not None
++        ):
++            # The native aggregate certifies a complete stage census separately
++            # from the physical total reported by the solve owner.
++            complete = report.get("operator_work_counters_valid") is True
++            for name in (
++                "mixed_stage_fock_builds",
++                "strict_stage_fock_builds",
++                "post_scf_fock_builds",
++            ):
++                count = report.get(name)
++                report[name] = count if complete and count != 2**64 - 1 else None
+         return report
+ 
+     def _incremental_direct_jk_diagnostic(
+diff --git a/python/generativeqc/_precision_native.py b/python/generativeqc/_precision_native.py
+index 4ba5e1405..23663d60a 100644
+--- a/python/generativeqc/_precision_native.py
++++ b/python/generativeqc/_precision_native.py
+@@ -274,15 +274,16 @@ def evidence(
+     provenance.effective_bits = _uint(work.get("effective_bits") or 0, 32)
+     provenance.strict_refinement_applied = work.get("strict_refinement_applied") is True
+     provenance.operator_work_counters_valid = valid is True
+-    for name in (
+-        "strict_stage_fock_builds",
+-        "final_residual_audits",
+-        "skipped_final_fock_builds",
+-    ):
++    for name in ("final_residual_audits", "skipped_final_fock_builds"):
+         setattr(provenance, name, _uint(work.get(name, 0)))
++    strict_builds = work.get("strict_stage_fock_builds")
++    provenance.strict_stage_fock_builds = _uint(
++        0 if strict_builds is None else strict_builds
++    )
+     # Missing must not become a measured zero for the strict warm/fallback paths.
++    mixed_builds = work.get("mixed_stage_fock_builds")
+     provenance.mixed_stage_fock_builds = _uint(
+-        work.get("mixed_stage_fock_builds", 2**64 - 1)
++        2**64 - 1 if mixed_builds is None else mixed_builds
+     )
+ 
+     rows = work.get("operators", ())
+diff --git a/python/generativeqc/_spin_root_native.py b/python/generativeqc/_spin_root_native.py
+index 0fb5c510f..7a173aef5 100644
+--- a/python/generativeqc/_spin_root_native.py
++++ b/python/generativeqc/_spin_root_native.py
+@@ -397,6 +397,11 @@ class _NativeSpinModel:
+             precision=item.precision,
+             physical_residual_rms=item.physical_residual_rms,
+             ks_diagnostic=item.ks_diagnostic,
++            fock_builds=(
++                item.fock_builds
++                if item.executed_backend == "cuda" and item.ks_diagnostic is not None
++                else None
++            ),
+             initial_guess=item.initial_guess,
+             ks_transport_diagnostic=self.batch.ks_transport_diagnostics[0],
+         )
+diff --git a/python/generativeqc/precision_policy.py b/python/generativeqc/precision_policy.py
+index 6f21f1e8c..93604a18f 100644
+--- a/python/generativeqc/precision_policy.py
++++ b/python/generativeqc/precision_policy.py
+@@ -439,7 +439,7 @@ def _solve_record(
+             "post_scf_fock_builds",
+         )
+         if work.get("operator_work_counters_valid") is True and all(
+-            name in work for name in counters
++            type(work.get(name)) is int for name in counters
+         ):
+             fock_builds = sum(work[name] for name in counters)
+     return PrecisionSolve(
+@@ -889,6 +889,12 @@ class PrecisionCalculator:
+                     incremental_direct_jk=item.incremental_direct_jk,
+                     physical_residual_rms=item.physical_residual_rms,
+                     ks_diagnostic=item.ks_diagnostic,
++                    fock_builds=(
++                        item.fock_builds
++                        if item.executed_backend == "cuda"
++                        and item.ks_diagnostic is not None
++                        else None
++                    ),
+                     exchange_provider=item.exchange_provider,
+                     initial_guess=item.initial_guess,
+                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
+diff --git a/tests/python/test_cuda_ks_result_work.py b/tests/python/test_cuda_ks_result_work.py
+new file mode 100644
+index 000000000..4326bf308
+--- /dev/null
++++ b/tests/python/test_cuda_ks_result_work.py
+@@ -0,0 +1,107 @@
++"""Public CUDA KS work receipts preserve native counts across result adapters."""
++
++import os
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++from generativeqc import Calculator, _precision_work
++from generativeqc._calculator_native import _CalculatorNativeMixin
++
++STAGE_COUNTS = (
++    "mixed_stage_fock_builds",
++    "strict_stage_fock_builds",
++    "post_scf_fock_builds",
++)
++WATER = [("O", (0, 0, 0)), ("H", (1.43, 0, 1.11)), ("H", (-1.43, 0, 1.11))]
++
++
++@pytest.mark.parametrize(
++    ("valid", "native_counts", "expected"),
++    (
++        (True, (0, 4, 2), (0, 4, 2)),
++        (True, (2**64 - 1, 4, 0), (None, 4, 0)),
++        (False, (0, 0, 0), (None, None, None)),
++    ),
++)
++def test_cuda_ks_precision_counts_distinguish_zero_and_unavailable(
++    monkeypatch: pytest.MonkeyPatch,
++    valid: bool,
++    native_counts: tuple[int, int, int],
++    expected: tuple[int | None, int | None, int | None],
++) -> None:
++    native = dict(zip(STAGE_COUNTS, native_counts, strict=True))
++    native["operator_work_counters_valid"] = valid
++    calc = SimpleNamespace(
++        _device_name="cuda",
++        _ks_options=object(),
++        _library=object(),
++        _precision_provenance=lambda *_: dict(native),
++    )
++    monkeypatch.setattr(
++        _precision_work, "query_precision_work", lambda *args, **kwargs: None
++    )
++    monkeypatch.setattr(
++        _precision_work, "query_gradient_precision", lambda *args, **kwargs: None
++    )
++    receipt = _CalculatorNativeMixin._precision_report(calc, None)
++    assert tuple(receipt[name] for name in STAGE_COUNTS) == expected
++
++
++@pytest.mark.skipif(
++    os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
++    reason="requires explicit CUDA KS qualification",
++)
++@pytest.mark.parametrize(
++    ("method", "multiplicity", "fitting", "precision"),
++    (
++        ("pbe-rks", 1, "none", "fp64"),
++        ("pbe-rks", 1, "cuda", "fp64"),
++        ("pbe-uks", 2, "none", "fp64"),
++        ("pbe-rks", 1, "none", "auto"),
++    ),
++)
++@pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
++def test_cuda_ks_scalar_and_prepared_work_receipts(
++    method: str,
++    multiplicity: int,
++    fitting: str,
++    precision: str,
++    properties: tuple[str, ...],
++) -> None:
++    geometry = WATER if multiplicity == 1 else WATER[:2]
++    calculator = Calculator(
++        method=method,
++        device="cuda",
++        basis="sto-3g",
++        basis_representation="spherical",
++        density_fitting=fitting,
++        auxiliary_basis="sto-3g" if fitting == "cuda" else None,
++        precision=precision,
++    )
++
++    result = calculator.singlepoint(
++        geometry, multiplicity=multiplicity, properties=properties
++    )
++    with calculator.prepare_batch(
++        [geometry], multiplicities=[multiplicity], warm_start=False
++    ) as prepared:
++        item = prepared.execute(properties=properties, strict=True).items[0]
++
++    for output in (result, item):
++        assert output.converged and output.executed_backend == "cuda"
++        assert output.fock_builds == output.ks_diagnostic.fock_builds
++        assert output.fock_builds > 0
++        provenance = output.precision
++        assert provenance["operator_work_counters_valid"]
++        for key, kind in zip(
++            STAGE_COUNTS, ("mixed_fock", "strict_fock", "post_scf_fock"), strict=True
++        ):
++            assert provenance[key] == sum(
++                event["count"]
++                for event in provenance["scf_fock_timeline"]
++                if event["kind"] == kind
++            )
++    assert result.energy == pytest.approx(item.energy, abs=1e-8)
++    if "forces" in properties:
++        np.testing.assert_allclose(result.forces, item.forces, atol=5e-7, rtol=0)

@@ -1,0 +1,28 @@
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1268902Z                         item.fock_builds
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1269202Z                         if item.executed_backend == "cuda"
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1269527Z >                       and self._ks_options is not None
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1269823Z                             ^^^^^^^^^^^^^^^^
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1270084Z                         else None
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1270341Z                     ),
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1270605Z                     exchange_provider=item.exchange_provider,
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1270945Z                     initial_guess=item.initial_guess,
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1271322Z                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1271707Z                     dispersion=item.dispersion,
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1272003Z                     **electronic_outputs,
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1272264Z                 )
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1272581Z E               AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1272892Z
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.1273085Z python/generativeqc/_calculator_execution.py:1340: AttributeError
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5295042Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-lda-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5296036Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-pbe-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5296893Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-pbe0-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5297630Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-pbe0-uks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5298257Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-r2scan-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:05.5298895Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties0-b3lyp-uks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1095513Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-lda-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1096651Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-pbe-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1097918Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-pbe0-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1098982Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-pbe0-uks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1100046Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-r2scan-rks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1101106Z FAILED tests/python/test_dft_shared_prepared_owner.py::test_singlepoint_dft_uses_one_prepared_route[properties1-b3lyp-uks] - AttributeError: 'Calculator' object has no attribute '_ks_options'
+python (core-b)	UNKNOWN STEP	2026-12-05T07:54:06.1101895Z 12 failed, 14915 passed, 3900 skipped, 8 warnings, 11403 subtests passed in 735.69s (0:12:15)
