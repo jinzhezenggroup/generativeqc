@@ -379,16 +379,22 @@ def test_automatic_point_source_audit_rejects_missing_or_malformed_units(
     (tmp_path / "CMakeCache.txt").touch()
     shard_dir = tmp_path / "generated/libxc_semilocal_cuda"
     if contents is None:
-        with pytest.raises(FileNotFoundError, match="missing generated automatic XC CUDA directory"):
+        with pytest.raises(
+            FileNotFoundError, match="missing generated automatic XC CUDA directory"
+        ):
             audit._inspect_automatic_point_sources(tmp_path, 262154)
         shard_dir.mkdir(parents=True)
         (shard_dir / "generated_libxc_semilocal_cuda_registry.cpp").touch()
         (shard_dir / "generated_libxc_semilocal_cuda_0_copy.cu").touch()
-        with pytest.raises(FileNotFoundError, match="no generated automatic XC CUDA shard"):
+        with pytest.raises(
+            FileNotFoundError, match="no generated automatic XC CUDA shard"
+        ):
             audit._inspect_automatic_point_sources(tmp_path, 262154)
     else:
         shard_dir.mkdir(parents=True)
-        (shard_dir / "generated_libxc_semilocal_cuda_3.cu").write_text(contents, encoding="utf-8")
+        (shard_dir / "generated_libxc_semilocal_cuda_3.cu").write_text(
+            contents, encoding="utf-8"
+        )
         with pytest.raises(ValueError, match="do not register functional 0x4000a"):
             audit._inspect_automatic_point_sources(tmp_path, 262154)
 
