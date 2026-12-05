@@ -356,7 +356,7 @@ def _write_native_build_metadata(
     shard_dir = root / "generated/libxc_semilocal_cuda"
     shard_dir.mkdir(parents=True, exist_ok=True)
     launcher = "&launch_stationary" if bind_stationary else "nullptr"
-    (shard_dir / "shard_00.cu").write_text(
+    (shard_dir / "generated_libxc_semilocal_cuda_0.cu").write_text(
         f"namespace generativeqc::dft::cuda_xc_detail::range_{functional_code:x}_point_provider {{\n"
         "const CudaXcPointProgram program{\n"
         f'    "WB97X", "science", "id", 0x{functional_code:x}U, 7U, 1U, 4,\n'
@@ -370,6 +370,27 @@ def _write_native_build_metadata(
         "  }\n}\n}\n",
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("contents", (None, "", "// no matching functional"))
+def test_automatic_point_source_audit_rejects_missing_or_malformed_units(
+    tmp_path: Path, contents: str | None
+) -> None:
+    (tmp_path / "CMakeCache.txt").touch()
+    shard_dir = tmp_path / "generated/libxc_semilocal_cuda"
+    if contents is None:
+        with pytest.raises(FileNotFoundError, match="missing generated automatic XC CUDA directory"):
+            audit._inspect_automatic_point_sources(tmp_path, 262154)
+        shard_dir.mkdir(parents=True)
+        (shard_dir / "generated_libxc_semilocal_cuda_registry.cpp").touch()
+        (shard_dir / "generated_libxc_semilocal_cuda_0_copy.cu").touch()
+        with pytest.raises(FileNotFoundError, match="no generated automatic XC CUDA shard"):
+            audit._inspect_automatic_point_sources(tmp_path, 262154)
+    else:
+        shard_dir.mkdir(parents=True)
+        (shard_dir / "generated_libxc_semilocal_cuda_3.cu").write_text(contents, encoding="utf-8")
+        with pytest.raises(ValueError, match="do not register functional 0x4000a"):
+            audit._inspect_automatic_point_sources(tmp_path, 262154)
 
 
 def test_package_audit_accepts_mixed_legacy_and_native_only_libxc_profile(
@@ -484,7 +505,7 @@ def test_package_audit_accepts_semilocal_automatic_libxc_profile(
     )
     shard_dir = root / "generated/libxc_semilocal_cuda"
     shard_dir.mkdir(parents=True)
-    (shard_dir / "shard_00.cu").write_text(
+    (shard_dir / "generated_libxc_semilocal_cuda_0.cu").write_text(
         f"namespace generativeqc::dft::cuda_xc_detail::{provider} {{\n"
         "const CudaXcPointProgram program{\n"
         f'    "{entry.name}", "expr", "id", {entry.code}U, 1U, 1U, 1,\n'
