@@ -37,10 +37,14 @@ no backend server or Python runtime.
 
 - **CPU-only WASM subset**: CUDA-only methods and methods without native CPU
   execution graphs are listed as unavailable in the UI rather than emulated.
-- **Memory budget**: the WASM linear memory budget is 512 MiB. Full-range exact
-  CPU Fock builds through f automatically step from dense ERIs (64 MiB limit)
-  to symmetry-packed FP64 storage (320 MiB) and shell-direct Schwarz-screened
-  J/K (with optional local OPFS spill up to 512 MiB and recomputation fallback).
+- **Memory budget**: the WASM linear memory maximum is 512 MiB in the
+  single-threaded build and 1 GiB in the `GENERATIVEQC_WEB_THREADS=ON` build
+  (the extra threaded ceiling provides allocator and worker headroom; the
+  input job-size check in `examples/web/engine.mjs` stays at 512 MiB in both
+  builds). Full-range exact CPU Fock builds through f automatically step from
+  dense ERIs (64 MiB limit) to symmetry-packed FP64 storage (320 MiB) and
+  shell-direct Schwarz-screened J/K (with optional local OPFS spill up to
+  512 MiB and recomputation fallback).
 - **HTTP origin required**: open the site via an HTTP/HTTPS origin (such as
   `http://127.0.0.1:8765/`), not `file://`, because Web Workers and WASM
   streaming require a standard origin.

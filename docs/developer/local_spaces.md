@@ -35,9 +35,9 @@ coupled-perturbed response stages.
     CPL response for gradients.
   - `SmoothPnoMode` supports `FullCanonical`, `HardPnoMp2Recovery`,
     `StepWeight`, and `SmoothQuintic` ($f(x) = 6x^5 - 15x^4 + 10x^3$ on
-    $[n_{\text{lo}}, n_{\text{hi}}]$), with calibrated `SmoothPnoPreset`
-    windows (`SmoothNormal`: `(1.0e-7, 3.33e-7)`, `SmoothTight`:
-    `(5.0e-8, 1.0e-7)`).
+    finite $[n_{\text{lo}}, n_{\text{hi}}]$ with $n_{\text{lo}} < n_{\text{hi}}$),
+    with calibrated `SmoothPnoPreset` windows (`SmoothNormal`:
+    `(1.0e-7, 3.33e-7)`, `SmoothTight`: `(5.0e-8, 1.0e-7)`).
   - `compute_smooth_pno_ccsd_cpu` evaluates energies, per-pair occupation and
     weight diagnostics, and relaxed analytic Cartesian forces (`-dE/dR`,
     Hartree/Bohr).
@@ -45,13 +45,21 @@ coupled-perturbed response stages.
   (`src/posthf/smooth_dlpno_spatial.{hpp,cpp,cuda.cu}`,
   `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): smooth pair/triple
   screening weights and semicanonical local `(T0)` plus iterative local `(T1)`
-  with full off-diagonal localized occupied Fock couplings.
+  with full off-diagonal localized occupied Fock couplings. For spatial
+  calculations with `include_ccsd=true`, analytic forces require
+  `SmoothQuintic` (with finite $n_{\text{lo}} < n_{\text{hi}}$) or
+  `FullCanonical`; `HardPnoMp2Recovery` and `StepWeight` reject analytic force
+  requests.
 - **Open-shell Smooth DLPNO-UHF**
   (`src/posthf/smooth_dlpno_uhf.{hpp,cpp,cuda.cu}`):
-  - Uses strictly $SO(3)$-invariant atom-summed Mulliken support proxies
-    $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$ so linear
+  - Uses atom-summed Mulliken support proxies
+    $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$, which are
+    strictly $SO(3)$-invariant for real-spherical AO shells so linear
     degenerate radicals (such as $^2\Pi$ OH) preserve exact axial $SO(2)$
-    Goldstone invariance and avoid spurious orbital-rotation forces.
+    Goldstone invariance and avoid spurious orbital-rotation forces. The native
+    driver also accepts Cartesian AO input, where summing unmetricized
+    Cartesian component squares for $l \ge 2$ shells (such as Cartesian $d$
+    shells) does not retain strict $SO(3)$ invariance.
   - Solves symmetric coupled UHF CPHF with preconditioned conjugate gradients
     (PCG) and handles empty minority-spin channels ($n_{\text{occ},\beta} = 0$)
     and small-core scalar MDF ECPs (`ECP10MDF`, `ECP28MDF`) analytically.

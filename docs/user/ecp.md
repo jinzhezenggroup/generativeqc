@@ -168,3 +168,11 @@ For compiler/provider ownership, Stuttgart RLC and heavy-element (`Rb`, `Cs`,
 `Au`, `Br`, `I`) qualification suites, diagnostic work contracts, reproduction
 commands, and decision notes, see
 [Scalar Gaussian ECP qualification and ownership](../maintainer/ecp_qualification.md).
+
+### Stuttgart RLC parameter qualification
+
+Moved to [Stuttgart RLC parameter qualification](../maintainer/ecp_qualification.md#stuttgart-rlc-parameter-qualification).
+
+### Reproduction and parameter sources
+
+Moved to [Reproduction and parameter sources](../maintainer/ecp_qualification.md#reproduction-and-parameter-sources).

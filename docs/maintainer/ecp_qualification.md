@@ -51,9 +51,9 @@ CPU admission reserves the larger of checked-grid storage and analytic Gaussian
 storage, including a compiler-enforced scratch cap, compensated derivative
 outputs and publication. CUDA retains its checked-grid tile bound. Raw exports
 still use caller-selected grids; only complete-method execution applies this gate.
-CPU raw diagnostics accept 16–1536 radial and 8–192 polar points. CUDA raw
-diagnostics retain 16–512 radial and 8–96 polar points. These larger CPU
-diagnostic limits do not change complete-method SCF/force quadrature, its
+For the authoritative CPU and CUDA raw diagnostic radial/polar grid limits, see
+[ECP interfaces and derivatives](../user/ecp.md#interfaces-and-derivatives).
+Those diagnostic limits do not change complete-method SCF/force quadrature, its
 acceptance tolerances, or Hessian admission. A denser raw matrix is not a
 replacement for the Hamiltonian used by a converged electronic state.
 

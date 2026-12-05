@@ -182,6 +182,7 @@ python tools/complete_hessian_aot_inventory.py \
   --inventory manifests/hessian_aot_development.json \
   --families overlap kinetic nuclear_attraction eri three_center_eri coulomb_metric \
   --max-angular 3 --max-auxiliary-angular 4 --integral-schedule factorized \
+  --df-long-range \
   --output build/hessian-full.json
 ```
 
