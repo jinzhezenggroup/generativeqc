@@ -160,3 +160,12 @@ campaign config and accepted CUDA binary.
 - P5 keeps the frozen force tile and explicit plans. Automatic larger SCF
   tiles fall back through the existing allocation retry path. The
   H100 tile/work/resource comparison remains pending.
+
+## Checkpoint C0″
+
+**Blocked on platform login.** The single read-only status call at
+`2026-12-05T08:02:51Z` exited 10 with
+`Error: Not logged in; run inspire login.` See `notebook-status-c0pp.txt`.
+No CUDA build, gate run or H100 diagnostic ran. GPU use was zero
+card-hours. Both Track 0 PRs remain at the draft checkpoint, with GPU
+validation and C1/C2 still pending.
