@@ -4,8 +4,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iomanip>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -313,6 +315,9 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   std::vector<double> err_mo(n_mo * n_mo, 0.0);
 
   double prev_e = std::numeric_limits<double>::quiet_NaN();
+  double last_de = 1.0;
+  double last_drms = 1.0;
+  double last_grad = 1.0;
   bool converged = false;
   std::size_t iter_done = 0;
 
@@ -409,17 +414,32 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
     const double d_rms = std::sqrt(d_sq / static_cast<double>(nbf_sq));
     const double d_e = std::isfinite(prev_e) ? std::abs(e_tot - prev_e) : 1.0;
     prev_e = e_tot;
+    last_de = d_e;
+    last_drms = d_rms;
+    last_grad = max_grad;
     iter_done = iter;
 
-    if (iter > 1 && d_e < opts.scf_energy_tolerance && d_rms < opts.scf_density_tolerance &&
-        max_grad < 1.0e-10) {
+    // Keep configured scf_energy_tolerance strictly enforceable by default. Only when the caller
+    // explicitly enables allow_scf_fp64_floor_fallback may a large scalar-FP64 system converge on
+    // the machine-precision density/commutator floor (dRMS < 1e-13, max_grad < 1e-9).
+    const bool tight_converged =
+        d_e < opts.scf_energy_tolerance && d_rms < opts.scf_density_tolerance && max_grad < 1.0e-10;
+    const double fp64_e_floor = std::max(opts.scf_energy_tolerance, 1.0e-13 * std::abs(e_tot));
+    const bool fp64_floor_converged = opts.allow_scf_fp64_floor_fallback && d_e < fp64_e_floor &&
+                                      d_rms < std::min(opts.scf_density_tolerance, 1.0e-13) &&
+                                      max_grad < 1.0e-9;
+    if (iter > 1 && (tight_converged || fp64_floor_converged)) {
       diag_fock(fock, c_mo, eps);
       converged = true;
       break;
     }
   }
   if (!converged) {
-    throw std::runtime_error("closed-shell DF-RHF failed to converge in SmoothPnoCcsd");
+    std::ostringstream oss;
+    oss << std::scientific << std::setprecision(3)
+        << "closed-shell DF-RHF failed to converge in SmoothPnoCcsd (iter=" << iter_done
+        << " dE=" << last_de << " dRMS=" << last_drms << " max_grad=" << last_grad << ")";
+    throw std::runtime_error(oss.str());
   }
 
   // Transform whitened DF tensor to canonical MO basis: b_can [naux, n_mo, n_mo].

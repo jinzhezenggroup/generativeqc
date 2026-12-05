@@ -1,0 +1,241 @@
+#ifndef GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_HPP
+#define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_HPP
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "core/types.hpp"
+#include "posthf/smooth_dlpno.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
+#include "tensor/cpu_linalg.hpp"
+
+namespace generativeqc::local_cc {
+
+/** Configuration for the unified sparse-block Smooth/Hard DLPNO-MP2/CCSD/(T0)/(T1) molecular
+ * driver (Issue #183 / single-stack local-CC execution core).
+ *
+ * Eliminates all O^2 V^2 and O^3 V^3 dense allocations when spatial/PNO/TNO locality is active:
+ * - Only active occupied pairs (w_pair > 0) are materialized, stored in compressed per-pair
+ *   PAO (d_ij = O(1)) and PNO (r_ij = O(1)) virtual subspaces.
+ * - Local DF integrals and CCSD contractions run in pair/triple-local active auxiliary domains
+ *   (m_aux(ij) = O(1)) and active PNO/TNO bases.
+ * - Local (T0) streams active triples (enumerated via active-pair adjacency, never O^3) with
+ *   O(r_tno^3) scratch memory and zero persistent T3 storage; iterative (T1) stores only active
+ *   compressed r_tno^3 blocks bounded by host_memory_budget_bytes.
+ * - Supports both SmoothQuintic (C2 smooth weights) and HardPnoMp2Recovery / FullCanonical on
+ *   the same sparse engine, with optional bucketed CUDA/cuBLAS execution on GPU.
+ */
+struct SparseDlpnoOptions {
+  /** PNO filtering mode: FullCanonical, HardPnoMp2Recovery, or SmoothQuintic. */
+  SmoothPnoMode mode{SmoothPnoMode::SmoothQuintic};
+  /** Optional calibrated PNO window preset (Custom uses explicit pno_lo / pno_hi). */
+  SmoothPnoPreset preset{SmoothPnoPreset::Custom};
+  double pno_lo{1.0e-7};
+  double pno_hi{3.33e-7};
+  /** Positive energy scale kappa (Hartree) for smooth MP2-pinning residual term. */
+  double kappa{1.0};
+
+  /** Number of lowest canonical occupied spatial orbitals frozen from correlation. */
+  std::size_t n_frozen_core{0};
+  /** Pipek-Mezey occupied orbital localization (disable for canonical controls). */
+  bool localize_occupied{true};
+
+  // (A) Atom-summed PAO virtual domain compression (strictly SO(3)-invariant on real-spherical
+  //     AO shells; Cartesian l >= 2 shells do not preserve unmetricized component squares):
+  bool enable_pao_domain{true};
+  double pao_lo{1.0e-4};
+  double pao_hi{1.0e-2};
+  /** Linear-dependency eigenvalue floor for compressed PAO basis P_ij [V, d_ij]. */
+  double pao_ortho_threshold{1.0e-10};
+
+  // (B) Smooth local density-fitting metric M_ij = W_ij J W_ij + gamma (I - W_ij^2):
+  bool enable_local_fitting{true};
+  double fit_lo{1.0e-4};
+  double fit_hi{1.0e-2};
+  double fit_gamma{1.0};
+
+  // (C) Atom-summed occupied-pair screening (strictly SO(3)-invariant on real-spherical AO shells)
+  //     & smooth MP2 pair-energy screening:
+  bool enable_pair_screening{true};
+  double pair_lo{1.0e-6};
+  double pair_hi{1.0e-3};
+  /** Smooth C2 MP2 pair-energy screening (DLPNO T_CutPairs analogue): pairs with
+   *  |E_MP2(i,j)| <= pair_energy_lo retain 100% of their LMP2 dispersion energy in
+   *  mp2_pno_recovery_energy and are excluded from coupled CCSD and triples contractions. */
+  bool enable_pair_energy_screening{true};
+  double pair_energy_lo{3.0e-5};
+  double pair_energy_hi{1.0e-4};
+
+  // (D) Coupled local DF-CCSD & local perturbative triples:
+  bool include_ccsd{true};
+  bool filter_singles{true};
+  SmoothTriplesModel triples_model{SmoothTriplesModel::None};
+  bool enable_tno_filter{true};
+  double tno_lo{1.0e-7};
+  double tno_hi{1.0e-5};
+  bool enable_triple_screening{true};
+  double triple_lo{1.0e-7};
+  double triple_hi{1.0e-4};
+  /** Minimum eigenvalue kept when building compressed PNO/TNO bases (drops exact zeros). */
+  double zero_weight_threshold{0.0};
+
+  // Explicit memory budgets (0 = unlimited; positive values fail closed before allocation):
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
+
+  // Bucketed CUDA execution controls:
+  bool use_cuda{false};
+  /** Pad bucket PNO/TNO dimensions to multiples of this alignment for batched GPU GEMMs. */
+  std::size_t gpu_bucket_alignment{4};
+
+  // Convergence & numerical tolerances:
+  double metric_relative_threshold{1.0e-10};
+  double scf_energy_tolerance{1.0e-12};
+  double scf_density_tolerance{1.0e-11};
+  std::size_t scf_max_iterations{128};
+  /** Explicit opt-in FP64 commutator-floor fallback for large scalar-FP64 DF-RHF solves. */
+  bool allow_scf_fp64_floor_fallback{false};
+  double localization_tolerance{1.0e-12};
+  std::size_t localization_max_sweeps{400};
+  double lmp2_tolerance{1.0e-10};
+  std::size_t lmp2_max_iterations{80};
+  double ccsd_amplitude_tolerance{1.0e-9};
+  double ccsd_energy_tolerance{1.0e-10};
+  std::size_t ccsd_max_iterations{100};
+  double t1_tolerance{1.0e-9};
+  std::size_t t1_max_iterations{60};
+  tensor::CpuLinalgPlan linalg_plan{};
+};
+
+/** Per-stage wall-clock timing breakdown (seconds) emitted with every sparse DLPNO run. */
+struct SparseDlpnoTimingBreakdown {
+  double df_rhf_sec{0.0};
+  double localization_sec{0.0};
+  double domain_and_fit_sec{0.0};
+  double lmp2_and_pno_sec{0.0};
+  double ccsd_sec{0.0};
+  double triples_sec{0.0};
+  double total_sec{0.0};
+};
+
+/** Semantic work counts, local block dimensions, and bounded memory telemetry. */
+struct SparseDlpnoWorkStats {
+  std::size_t n_bf{0};
+  std::size_t n_aux{0};
+  std::size_t n_occ_total{0};
+  std::size_t n_frozen_core{0};
+  std::size_t n_act_occ{0};
+  std::size_t n_vir{0};
+  std::size_t candidate_unique_pairs{0};
+  std::size_t active_unique_pairs{0};
+  std::size_t strong_ccsd_pairs{0};
+  std::size_t weak_mp2_pairs{0};
+  std::size_t screened_out_pairs{0};
+  std::size_t candidate_unique_triples{0};
+  std::size_t active_unique_triples{0};
+  std::size_t max_pao_dim{0};
+  double mean_pao_dim{0.0};
+  std::size_t max_fit_dim{0};
+  double mean_fit_dim{0.0};
+  std::size_t max_pno_rank{0};
+  double mean_pno_rank{0.0};
+  std::size_t max_tno_rank{0};
+  double mean_tno_rank{0.0};
+  std::size_t peak_pair_state_bytes{0};
+  std::size_t peak_triples_bytes{0};
+  std::size_t gpu_bucket_count{0};
+  std::size_t gpu_triples_batches{0};
+  double gpu_padding_overhead_ratio{1.0};
+  std::size_t contraction_flops{0};
+  bool used_cuda{false};
+};
+
+/** Complete energy breakdown, convergence telemetry, timings, and work statistics. */
+struct SparseDlpnoResult {
+  double hf_energy{0.0};
+  double mp2_corr_energy{0.0};
+  double mp2_pno_recovery_energy{0.0};
+  double local_cc_increment_energy{0.0};
+  double ccsd_corr_energy{0.0};
+  double triples_energy{0.0};
+  double total_corr_energy{0.0};
+  double total_energy{0.0};
+
+  std::size_t scf_iterations{0};
+  std::size_t localization_sweeps{0};
+  std::size_t lmp2_iterations{0};
+  std::size_t ccsd_iterations{0};
+  double ccsd_residual_norm{0.0};
+  std::size_t triples_iterations{0};
+
+  SparseDlpnoTimingBreakdown timing{};
+  SparseDlpnoWorkStats stats{};
+};
+
+/** Execute bounded sparse-block Smooth/Hard DLPNO-MP2/CCSD/(T0)/(T1) on CPU. */
+[[nodiscard]] SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
+                                                         const core::System& df_aux_system,
+                                                         const SparseDlpnoOptions& options = {});
+
+#if GENERATIVEQC_HAS_CUDA
+/** Opaque RAII owner of a prepared stream-bound CudaContractionContext reused across sparse
+ *  CCSD iterations so direct cuBLAS ownership stays inside src/tensor/. */
+struct SparseCudaContext;
+struct SparseCudaContextDeleter {
+  void operator()(SparseCudaContext* ptr) const noexcept;
+};
+using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContextDeleter>;
+
+/** Create a prepared stream-bound CUDA contraction context for sparse DLPNO execution. */
+[[nodiscard]] SparseCudaContextPtr create_sparse_cuda_context();
+
+/** Runtime probe returning true iff at least one CUDA device is currently visible. */
+[[nodiscard]] bool has_visible_cuda_device_sparse() noexcept;
+
+/** Bucketed CUDA batch payload for sparse particle-particle DF ladder:
+ *   For each active pair p in a bucket (padded to rank r_pad, aux m_pad):
+ *     R_pp[p] = sum_{q=0}^{m_pad-1} B_vv[p, q] * T[p] * B_vv[p, q]^T.
+ */
+struct SparseCudaLadderBucket {
+  std::size_t n_pairs{0};
+  std::size_t r_pad{0};
+  std::size_t m_pad{0};
+  std::vector<double> b_vv;  // [n_pairs, m_pad, r_pad, r_pad] row-major
+  std::vector<double> t2;    // [n_pairs, r_pad, r_pad] row-major
+  std::vector<double> r_pp;  // [n_pairs, r_pad, r_pad] output
+};
+
+/** Execute bucketed sparse particle-particle DF ladder contractions on GPU via the shared
+ * tensor batched-GEMM provider, enforcing device_memory_budget_bytes (0 = unlimited). All H2D
+ * transfers, transpose kernels, batched GEMMs, and D2H transfers execute on the same context
+ * stream and synchronize before returning. Optional caller-owned SparseCudaContext avoids
+ * per-iteration context creation overhead. Returns contraction FLOPs executed. */
+[[nodiscard]] std::size_t run_sparse_dlpno_ladder_buckets_cuda(
+    std::vector<SparseCudaLadderBucket>& buckets, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr);
+
+/** Bucketed CUDA batch payload for sparse local TNO (T0)/(T1) numerator contractions:
+ *   For each active triple t (padded to TNO rank r_pad, pair rank r_pair_pad), contracts local
+ *   factors with projected pair amplitudes via strided-batched GPU GEMMs.
+ */
+struct SparseCudaTriplesContractionBatch {
+  std::size_t n_triples{0};
+  std::size_t r_pad{0};
+  std::size_t r_pair_pad{0};
+  std::vector<double> lhs;  // [n_triples, r_pad * r_pad, r_pair_pad]
+  std::vector<double> rhs;  // [n_triples, r_pair_pad, r_pad]
+  std::vector<double> out;  // [n_triples, r_pad * r_pad, r_pad]
+};
+
+/** Execute batched triples contractions on GPU via the shared tensor batched-GEMM provider with
+ * stream-ordered transfers and explicit device_memory_budget_bytes preflight. Optional caller-owned
+ * SparseCudaContext avoids per-call context creation overhead. */
+[[nodiscard]] std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(
+    SparseCudaTriplesContractionBatch& batch, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr);
+#endif
+
+}  // namespace generativeqc::local_cc
+
+#endif  // GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_HPP

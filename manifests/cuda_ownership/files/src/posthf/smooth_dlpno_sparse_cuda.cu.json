@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_sparse_cuda.cu",
+  "reason": "Device staging, stream-ordered transpose layout adapter, and CudaContractionContext/generativeqc_tensor::gemm dispatch for bucketed sparse Smooth DLPNO PP-ladder and triples contractions.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
