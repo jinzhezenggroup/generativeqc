@@ -1,0 +1,16 @@
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2417927Z self = PosixPath('/proc/49284/stat'), encoding = 'locale', errors = None
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2418135Z
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2418237Z     def read_text(self, encoding=None, errors=None):
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2418463Z         """
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2418672Z         Open the file in text mode, read it, and close the file.
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2418910Z         """
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2419086Z         encoding = io.text_encoding(encoding)
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2419366Z         with self.open(mode='r', encoding=encoding, errors=errors) as f:
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2419631Z >           return f.read()
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2419818Z                    ^^^^^^^^
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2420042Z E           ProcessLookupError: [Errno 3] No such process
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2420212Z
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.2420451Z ../../_temp/uv-python-dir/cpython-3.11.14-linux-x86_64-gnu/lib/python3.11/pathlib.py:1059: ProcessLookupError
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.6978236Z FAILED tests/python/test_readme_cold_repeats.py::test_real_process_group_does_not_leave_term_ignoring_worker - ProcessLookupError: [Errno 3] No such process
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:38.6979255Z 1 failed, 23853 passed, 6398 skipped, 5 warnings, 2561 subtests passed in 841.15s (0:14:01)
+python (core-a)	Run Python tests with coverage	2026-12-05T13:40:39.9539063Z ##[error]Process completed with exit code 1.
