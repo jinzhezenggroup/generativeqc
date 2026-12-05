@@ -20,4 +20,5 @@ Stationary problems, implicit differentiation, first/second derivatives, native 
 ../uhf_stability
 ../hessian
 ../dft_hessian
+../dft_hessian_wb97mv
 ```

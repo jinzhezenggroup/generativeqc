@@ -24,6 +24,7 @@ oh_uhf_comparison
 application_precision_qualification
 df_frozen_precision
 dft_mp_v1_contract
+ecp_qualification
 f_shell_validation
 hybrid_cuda_acceptance
 ccsdt_cpu_bundle_qualification
