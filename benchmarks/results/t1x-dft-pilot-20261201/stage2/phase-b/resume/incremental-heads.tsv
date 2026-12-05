@@ -6,4 +6,4 @@ p4-three-center	diag/s2r1-p4-three-center	1ed924dd881dcea32d6590f5c4c4df9ede5363
 p5-direct-xc	diag/s2r1-p5-direct-xc	834ef05f82071f72a048f6e0be7285b9eff143bd
 audit	fix/automatic-xc-audit-shard-filenames	66dc401336d61eb78e277fad75886c21539f8a21
 export	feat/cuda-ks-result-fock-work	2e073b80870f0d3926de0d46d72a50d3facccc29
-combined	diag/s2r1-paired-combined	f88e1907256fc91a0f8bcbb96b399af0f17703ea
+combined	diag/s2r1-paired-combined	91289b23b4253f09d6047a034d289db84076def3

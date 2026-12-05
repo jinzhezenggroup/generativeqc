@@ -130,7 +130,7 @@ def main():
     environment = {**os.environ, "THREADS": "1"}
     serial = 0
 
-    def run(row, level, mode, kind, knobs=(), trace=False, dump=False):
+    def run(row, level, mode, kind, knobs=(), trace=False, dump=False, canonical=False):
         nonlocal serial
         serial += 1
         local = root / f"{serial:06d}"
@@ -149,6 +149,8 @@ def main():
         }
         for knob in knobs:
             env.update(pairing.ISOLATED_KNOBS[knob])
+        if canonical:
+            env["GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES"] = "1"
         prefix = local.with_suffix(".integral")
         if dump:
             env["GENERATIVEQC_DIAG_RAW_DUMP_PREFIX"] = str(prefix)
@@ -171,7 +173,11 @@ def main():
                     monitor.wait()
         print(json.dumps({"status": "finish", "argv": argv, "exit": done.returncode}),
               file=command_log)
-        done.check_returncode()
+        if done.returncode:
+            failed_receipt = local / "results.jsonl"
+            if failed_receipt.is_file():
+                print(failed_receipt.read_text(), file=sys.stderr, end="")
+            done.check_returncode()
         result = read(local / "results.jsonl")
         if trace:
             peaks = [int(line) for line in memory_path.read_text().splitlines() if line.strip().isdigit()]
@@ -217,6 +223,37 @@ def main():
                                       baseline_peak_sampled=incumbent["peak_sampled_device_bytes"],
                                       candidate_peak_sampled=candidate["peak_sampled_device_bytes"]))
                 write(root / "summary.json", summaries)
+        (exact,) = (row for row in rows if row["id"].endswith("5941:1941"))
+        for level in LEVELS:
+            for mode in ("gqc-direct", "gqc"):
+                before, incumbent_prefix, before_dir = run(
+                    exact, level, mode, "combined", trace=True, dump=True, canonical=True,
+                )
+                candidates = [("P1a",)]
+                if mode == "gqc":
+                    candidates += [("P1b-df",), ("P1b-df-shared-audit",)]
+                density = np.fromfile(f"{incumbent_prefix}.erf-density.raw", dtype="<f8")
+                canonical_k = np.fromfile(f"{incumbent_prefix}.erf-exchange.raw", dtype="<f8")
+                if not len(density) or canonical_k.shape != density.shape:
+                    raise ValueError("canonical first-density exchange receipt is incomplete")
+                for candidate in candidates:
+                    after, prefix, after_dir = run(
+                        exact, level, mode, "combined", candidate, True, True,
+                    )
+                    same_density = np.fromfile(f"{prefix}.erf-density.raw", dtype="<f8")
+                    k = np.fromfile(f"{prefix}.erf-exchange.raw", dtype="<f8")
+                    if (not np.array_equal(density, same_density) or k.shape != density.shape
+                            or not np.isfinite(canonical_k).all() or not np.isfinite(k).all()):
+                        raise ValueError("the first exact exchange actions lack identical finite densities")
+                    summaries.append({
+                        "id": exact["id"], "level": level, "mode": mode, "candidate": candidate,
+                        "matrix_elements": len(k), "density_max_abs": 0.,
+                        "exchange_max_abs": float(np.max(np.abs(k - canonical_k))),
+                        "endpoint_delta": compare(after, before),
+                        "canonical_trace": trace_digest(before_dir),
+                        "candidate_trace": trace_digest(after_dir),
+                    })
+                    write(root / "summary.json", summaries)
         return
 
     kind, jk, knobs = BENCHMARKS[args.step]

@@ -331,7 +331,7 @@ index 8a0555ae0..d1387885f 100644
 @@ -46,6 +46,8 @@ class BasisGeometryIdentity {
             index == words_.size();
    }
-
+ 
 +  bool operator==(const BasisGeometryIdentity&) const noexcept = default;
 +
    [[nodiscard]] std::size_t storage_bytes() const noexcept {
@@ -463,11 +463,11 @@ index e0a932821..c99cdcfbc 100644
 +#include "scf/cuda/df_raw_pair_layout.hpp"
  #include "scf/cuda/df_md_transforms.cuh"
  #include "scf/cuda_density_fitting_md.hpp"
-
+ 
 @@ -52,7 +54,7 @@ Components components(const DfMdLayout& layout) {
    return result;
  }
-
+ 
 -template <unsigned P, unsigned A>
 +template <unsigned P, unsigned A, bool Paired>
  /** One writer per public value, with a fixed ordered-primitive traversal.
@@ -512,7 +512,7 @@ index e0a932821..c99cdcfbc 100644
 +  if constexpr (Paired) erf_output[out_index] = erf_value;
  }
  }  // namespace
-
+ 
 @@ -294,29 +309,36 @@ std::pair<std::size_t, std::size_t> interval(const Components& values, unsigned
    const auto last = std::lower_bound(first, end, begin + count, cmp);
    return {first - values.host.begin(), last - first};
@@ -537,7 +537,7 @@ index e0a932821..c99cdcfbc 100644
    return cudaPeekAtLastError();
  }
 -}  // namespace
-
+ 
 -cudaError_t cuda_df_md_raw_tile(const CudaDfMdRaw* owner, cudaStream_t stream,
 -                                std::size_t pair_begin, std::size_t pair_count,
 -                                std::size_t aux_begin, std::size_t aux_count, double* output) {
@@ -608,7 +608,7 @@ index 9f3e19d29..0683be1d5 100644
 +++ b/src/scf/cuda/df_plan_setup.cpp
 @@ -1,5 +1,7 @@
  #include "scf/cuda/df_plan_setup.hpp"
-
+ 
 +#include "scf/diagnostic_df_response_gate.hpp"
 +
  #include <algorithm>
@@ -710,7 +710,7 @@ index 9f3e19d29..0683be1d5 100644
                                                plan.stream, plan.matrix_elements, plan.naux, system,
 @@ -909,6 +939,12 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
    }
-
+ 
    scale_transform.finish(cudaSuccess);
 +  if (diagnostic_require_df_response_before_values &&
 +      std::any_of(candidate->metric_response_valid.begin(), candidate->metric_response_valid.end(),
@@ -718,7 +718,7 @@ index 9f3e19d29..0683be1d5 100644
 +    detail = diagnostic_df_response_refusal;
 +    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
 +  }
-
+ 
    // Keep raw A only after the unchanged metric cutoff has proved full rank.
    // The factor-first vector solve borrows existing K panel scratch. A rank or
 diff --git a/src/scf/cuda/df_raw_pair_diagnostic.hpp b/src/scf/cuda/df_raw_pair_diagnostic.hpp
@@ -866,7 +866,7 @@ index 4b2909433..07e5fc535 100644
 @@ -547,6 +562,140 @@ generativeqc_status generate_cuda_density_fitting_packed_raw_tile(
        detail, false, nullptr, false, true);
  }
-
+ 
 +namespace {
 +thread_local DiagnosticDfRawPairScope* active_raw_pair = nullptr;
 +}
@@ -1011,7 +1011,7 @@ index f3e03d9b3..78b7f9cde 100644
 @@ -81,6 +81,45 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
    }
  }
-
+ 
 +struct PairedDfRadialValues {
 +  using Full = generated_df_policy::ValueMath<0>;
 +  using Erf = generated_df_policy::LongRangeValue;
@@ -1147,7 +1147,7 @@ index f3e03d9b3..78b7f9cde 100644
 @@ -382,6 +438,19 @@ void launch_build_cuda_df_metric_source_kernel(
    }
  }
-
+ 
 +void launch_build_cuda_df_raw_radial_pair_kernel(
 +    dim3 grid, dim3 block, cudaStream_t stream, DeviceBatch batch,
 +    std::size_t cartesian_nbf, std::size_t cartesian_naux, std::size_t nbf, std::size_t naux,
@@ -1169,7 +1169,7 @@ index bd1baeac5..2a25f89e7 100644
 --- a/src/scf/cuda/df_source_kernels.hpp
 +++ b/src/scf/cuda/df_source_kernels.hpp
 @@ -53,6 +53,14 @@ void launch_build_cuda_df_metric_source_kernel(
-
+ 
  /** Submit the selected value/coordinate-response specialization with the caller's launch geometry.
   */
 +void launch_build_cuda_df_raw_radial_pair_kernel(
@@ -1252,7 +1252,7 @@ index 72003487f..b92f0d76a 100644
 +      check(cudaMemsetAsync(plan->bounded_value_overflow, 0,
 +                            quartet_classes * sizeof(std::uint32_t), stream));
    }
-
+ 
    const auto& b = plan->shared->batch;
 @@ -849,7 +878,9 @@ cudaError_t enqueue_generated_exchange_prepared(GeneratedExchangePlan& p, bool u
        }
@@ -1287,7 +1287,7 @@ index 710d91521..16ef60109 100644
    bool angular_force_opt_in{};
    /** Immutable owner choice; unsupported leases keep the incumbent scheduler. */
 diff --git a/src/scf/cuda/direct_jk.cpp b/src/scf/cuda/direct_jk.cpp
-index 92e4c8ca3..f63d9da04 100644
+index 92e4c8ca3..ff9b5a665 100644
 --- a/src/scf/cuda/direct_jk.cpp
 +++ b/src/scf/cuda/direct_jk.cpp
 @@ -18,6 +18,7 @@
@@ -1298,7 +1298,43 @@ index 92e4c8ca3..f63d9da04 100644
  #include "runtime/cuda_stack_lease.hpp"
  #include "runtime/df_progress_trace.hpp"
  #include "runtime/resource_cuda.cuh"
-@@ -2338,6 +2339,11 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
+@@ -89,6 +90,27 @@ void direct_jk_require(bool condition, const char* message) {
+   if (!condition) throw std::invalid_argument(message);
+ }
+ 
++// Paired qualification reads these two arrays outside timing. Their matching
++// row order lets the driver compare K only at an identical physical density.
++void dump_diagnostic_range_action(CudaDirectJkPlan* plan, FockBuildSpec spec,
++                                  const double* density, const double* exchange,
++                                  std::size_t elements) {
++  // Each diagnostic process owns one cold endpoint and its first range action.
++  static thread_local bool emitted = false;
++  if (emitted || !std::getenv("GENERATIVEQC_DIAG_RAW_DUMP_PREFIX") ||
++      spec.spin != FockSpin::Restricted || !spec.exchange.present ||
++      spec.exchange.op != FockOperator::LongRange || !exchange)
++    return;
++  cudaStreamCaptureStatus capture{};
++  direct_jk_check(cudaStreamIsCapturing(plan->stream, &capture));
++  if (capture != cudaStreamCaptureStatusNone) return;
++  if (!runtime::diagnostic_cuda_raw_append("erf-density", density, elements, plan->stream) ||
++      !runtime::diagnostic_cuda_raw_append("erf-exchange", exchange, elements, plan->stream))
++    throw DirectJkFailure{GENERATIVEQC_STATUS_CUDA_ERROR,
++                          "diagnostic matched-density erf receipt failed"};
++  emitted = true;
++}
++
+ /** Only a complete native endpoint can authorize this optional source. */
+ bool direct_coulomb_optional_authorized() {
+   const auto& promise = runtime::active_device_capacity_promise;
+@@ -2330,6 +2352,7 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+         launch_independent_jk_finite_kernel(plan->stream, output, elements, numerical_error);
+         direct_jk_check(cudaGetLastError());
+       }
++    dump_diagnostic_range_action(plan, spec, density, alpha_exchange, elements);
+   });
+ }
+ 
+@@ -2338,6 +2361,11 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
      const double* beta, std::size_t elements, double* coulomb, double* full_alpha_exchange,
      double* full_beta_exchange, double* range_alpha_exchange, double* range_beta_exchange,
      int* primary_error, int* range_error, std::string& detail) {
@@ -1310,7 +1346,15 @@ index 92e4c8ca3..f63d9da04 100644
    const bool shared_canonical = plan && plan->canonical_cartesian && plan->canonical_pairs &&
                                  plan->canonical_range_exchange &&
                                  !direct_jk_generated_full_range_value_available(*plan);
-@@ -3162,7 +3168,11 @@ std::size_t cuda_direct_jk_selected_resident_value_bytes(const CudaDirectJkPlan*
+@@ -2481,6 +2509,7 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
+         launch_independent_jk_finite_kernel(plan->stream, output, elements, range_error);
+         direct_jk_check(cudaGetLastError());
+       }
++    dump_diagnostic_range_action(plan, correction, density, range_alpha_exchange, elements);
+   });
+ }
+ 
+@@ -3162,7 +3191,11 @@ std::size_t cuda_direct_jk_selected_resident_value_bytes(const CudaDirectJkPlan*
  static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
      CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
      FockOperator source_operator, double omega, std::string& detail, double full_scale,
@@ -1323,7 +1367,7 @@ index 92e4c8ca3..f63d9da04 100644
    if ((source_operator != FockOperator::FullRange && source_operator != FockOperator::ShortRange &&
         source_operator != FockOperator::LongRange) ||
        !std::isfinite(omega) || omega < 0.0 ||
-@@ -3170,7 +3180,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3170,7 +3203,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
      detail = "invalid resident radial operator";
      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
    }
@@ -1334,7 +1378,7 @@ index 92e4c8ca3..f63d9da04 100644
        (composite_producer && (full_scale == 0.0 || source_operator != FockOperator::LongRange ||
                                bucket_mask != (1U << 28) - 1))) {
      detail = "invalid resident Direct bucket mask";
-@@ -3235,8 +3247,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3235,8 +3270,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
                            plan->canonical_batch.nbf);
      const auto inverse_bytes = direct_jk_product(inverse_elements, sizeof(std::int32_t));
      const auto* component_source = std::getenv("GENERATIVEQC_DIRECT_RESIDENT_COMPONENT_SOURCE");
@@ -1345,7 +1389,7 @@ index 92e4c8ca3..f63d9da04 100644
          !(component_source && std::string_view(component_source) == "1") &&
          inverse_bytes <= maximum_bytes - required) {
        const auto inverse_allocation =
-@@ -3247,6 +3259,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3247,6 +3282,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
          if (pending != cudaErrorMemoryAllocation) direct_jk_check(pending);
        } else {
          direct_jk_check(inverse_allocation);
@@ -1354,7 +1398,7 @@ index 92e4c8ca3..f63d9da04 100644
          launch_canonical_pair_inverse(plan->stream, plan->canonical_batch, plan->canonical_pairs,
                                        plan->canonical_pair_order,
                                        plan->canonical_pair_offsets.back()[7], lease.inverse);
-@@ -3254,6 +3268,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3254,6 +3291,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
          direct_jk_check(cudaMemsetAsync(lease.values, 0xff, required, plan->stream));
        }
      }
@@ -1364,7 +1408,7 @@ index 92e4c8ca3..f63d9da04 100644
      direct_jk_check(cudaMemsetAsync(plan->numerical_failure, 0, sizeof(int), plan->stream));
      std::size_t value_offset = 0;
      std::size_t shared_source_values = 0;
-@@ -3283,7 +3300,10 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3283,7 +3323,10 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
                  offsets[first],
                  offsets[second],
                  first == second,
@@ -1376,7 +1420,7 @@ index 92e4c8ca3..f63d9da04 100644
              launch_materialized_canonical_jk_kernel(
                  plan->stream, plan->materialized_batch, first + second,
                  {plan->materialized_pair_order,
-@@ -3320,6 +3340,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3320,6 +3363,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
                                          value_offset - shared_source_values);
      runtime::df_progress::Scope::number("resident_source_inverse_bytes",
                                          lease.inverse ? inverse_bytes : 0);
@@ -1386,7 +1430,7 @@ index 92e4c8ca3..f63d9da04 100644
      direct_jk_require(value_offset == required / sizeof(double), "resident Direct inventory drift");
      launch_independent_jk_finite_kernel(plan->stream, lease.values, value_offset,
                                          plan->numerical_failure);
-@@ -3332,7 +3355,13 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+@@ -3332,7 +3378,13 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
      plan->diagnostic.resident_values_completed = value_offset;
      if (failure)
        throw DirectJkFailure{GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
@@ -1401,8 +1445,8 @@ index 92e4c8ca3..f63d9da04 100644
      if (full_scale != 0.0 && !composite_producer) {
        tensor::CudaVectorAccumulation combination;
        const auto created = combination.prepare(plan->stream);
-@@ -3389,10 +3418,11 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
-
+@@ -3389,10 +3441,11 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+ 
  generativeqc_status prepare_cuda_direct_jk_range_resident_values(
      CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
 -    FockOperator source_operator, double omega, std::string& detail, double full_range_scale) {
@@ -1413,7 +1457,7 @@ index 92e4c8ca3..f63d9da04 100644
 -      full_range_scale != 0.0);
 +      full_range_scale != 0.0, producer);
  }
-
+ 
  generativeqc_status prepare_cuda_direct_jk_combined_range_values(
 diff --git a/src/scf/cuda/direct_jk_plan.hpp b/src/scf/cuda/direct_jk_plan.hpp
 index 4154a3cf8..e1db896d0 100644
@@ -1502,7 +1546,7 @@ index 8ffb496e0..76b4dd406 100644
 +  // per-slot write-once audit. The ordinary and timed sinks use plain stores.
 +  int* coverage_error{};
 +  std::size_t first_count{}, second_count{};
-
+ 
 -  GENERATIVEQC_SOURCE_HD std::size_t offset(std::size_t first, std::size_t second,
 -                                            std::size_t third, std::size_t fourth) const {
 +  struct Ranks {
@@ -1529,7 +1573,7 @@ index 8ffb496e0..76b4dd406 100644
 +    const auto row = pair.first - first_begin;
 +    return (row ? prefix[row - 1] : 0) + pair.second - second_begin;
    }
-
+ 
    GENERATIVEQC_SOURCE_HD void store(std::size_t first, std::size_t second, std::size_t third,
                                      std::size_t fourth, double value) const {
 +#if defined(__CUDA_ARCH__)
@@ -1575,7 +1619,7 @@ index 7c065ee8c..3cb78cfca 100644
 -    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0);
 +    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0,
 +    DirectJkResidentProducer producer = DirectJkResidentProducer::Automatic);
-
+ 
  /** Select whole immutable angular buckets, numbered first*(first+1)/2+second.
   * The mask is shared across batch items. Unselected buckets retain the native
 diff --git a/src/scf/diagnostic_df_response_gate.hpp b/src/scf/diagnostic_df_response_gate.hpp
