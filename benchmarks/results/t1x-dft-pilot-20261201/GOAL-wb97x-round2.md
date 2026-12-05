@@ -1,5 +1,19 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
+> **Amendment, 2026-12-05 15:32 UTC: gate-round acceptance of the diagnostic fields, and a launch environment receipt.** Registered before the entry-gate round, the measure re-measurement and the extension block. The paper session proposed both. The worker does not change; its SHA-256 stays `8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de`.
+>
+> 1. **Diagnostic-field acceptance, read from the entry-gate round.** Count over all GenerativeQC records of the entry-gate round (same build, same worker hash, both arms, the real stream settings):
+>    - the records where any of the three stage counters is None;
+>    - the records where `fock_builds` is None;
+>    - the records that carry `diagnostic_errors`.
+>
+>    All three counts must be 0. They go into the gate-round report. A nonzero count is reported as found, and the worker is not changed. The 589b5c1 smoke check (water, Direct, energy only) records the old build's values; it is not this acceptance.
+> 2. **Launch environment receipt.** At the launch of the entry-gate round, the measure re-measurement and the extension block, the launcher writes into its receipt the variables of the timed process's effective environment that match `GENERATIVEQC_*`, `GPU4PYSCF_*`, `PYSCF_*`, `CUPY_*` or `CUDA_*`, with their values.
+>    - `GENERATIVEQC_*`, `GPU4PYSCF_*` and `PYSCF_*`: only the launcher's configured variables may be present.
+>    - `CUPY_*` and `CUDA_*`: only the launcher's configured variables and the container's own baseline, recorded before the launcher sets anything, may be present.
+>
+>    Any other variable in these families stops the launch before timing. The receipt is written by the launcher or its wrapper; the registered worker stays as it is.
+
 > **Amendment, 2026-12-05 07:34 UTC (committed 07:34:26Z as `00d8a283d`): diagnostic fields in the measure worker.** This was registered before the entry-gate round and before any re-measurement. The time first written here, ~07:45, was later than the commit and has been corrected.
 >
 > The paper session asked for these fields so that the final records can verify the Fock-count wording themselves. `stream/dft_stream.py` (currently SHA-256 `26be517d…`) gains diagnostic fields only:
