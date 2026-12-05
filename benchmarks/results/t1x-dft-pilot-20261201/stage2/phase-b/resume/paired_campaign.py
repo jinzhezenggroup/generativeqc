@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import os
 import statistics
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -46,12 +48,29 @@ def cohort(project):
     cases = pairing.counted_cases(project, HERE / "devset-v1.json", HERE / "endpoint-cases.json")
     with gzip.open(project / "stage2/phase-a/cases.json.gz", "rt") as archive:
         staged = json.load(archive)
+    manifests = (
+        read(project / "prep-out/manifest-v3.json")["blocks"]["tune"],
+        read(HERE / "devset-v1.json")["blocks"]["dev"],
+    )
+    registered = {row["stream"]: row for block in manifests for row in block}
+    hashes = {
+        sample["id"]: sample["coord_sha256"]
+        for row in registered.values() for sample in row["samples"]
+    }
     ordinary = []
     positives = {b: [] for b in range(6)}
     for sid, stream in cases:
-        (row,) = (item for item in staged[stream]["frames"] if item["id"] == sid)
+        source = staged[stream]
+        (row,) = (item for item in source["frames"] if item["id"] == sid)
+        coordinates = source["geometries"][sid]
+        if source["symbols"] != registered[stream]["symbols"] or len(coordinates) != len(source["symbols"]):
+            raise ValueError(f"unregistered basis or geometry inventory for {sid}")
+        geometry_sha = hashlib.sha256(b"".join(struct.pack("<3d", *xyz) for xyz in coordinates)).hexdigest()
+        if geometry_sha != hashes[sid]:
+            raise ValueError(f"unregistered Cartesian coordinates for {sid}")
         frozen_role = "exact" if set(row["labels"]) & {"dev-exact", "tune-exact"} else "fitted"
-        item = dict(id=sid, stream=stream, bin=row["bin"], role=frozen_role, natoms=row["natoms"])
+        item = dict(id=sid, stream=stream, bin=row["bin"], role=frozen_role, natoms=row["natoms"],
+                    coord_sha256=geometry_sha)
         if "dev-exact" in row["labels"]:
             positives[row["bin"]].append(item)
         else:
@@ -74,7 +93,6 @@ def trace_digest(directory):
     )
     counters, progress, regions = {}, {}, {}
     hashes = {}
-    import hashlib
     for path in sorted(directory.glob("*.jsonl")):
         if not path.name.startswith(("trace-", "progress-")):
             continue
