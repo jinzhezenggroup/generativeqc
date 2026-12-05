@@ -1,0 +1,17 @@
+PREFLIGHT_OK gqc
+PREFLIGHT_OK gpu4pyscf
+START cache-before
+END cache-before 0
+START configure
+END configure 0
+START build
+END build 1
+Traceback (most recent call last):
+  File "/tmp/wb97x-s2r1b-20261205-v2/build-b76b717/build_task.py", line 406, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/tmp/wb97x-s2r1b-20261205-v2/build-b76b717/build_task.py", line 284, in main
+    run(
+  File "/tmp/wb97x-s2r1b-20261205-v2/build-b76b717/build_task.py", line 212, in run
+    raise RuntimeError(name + " failed")
+RuntimeError: build failed

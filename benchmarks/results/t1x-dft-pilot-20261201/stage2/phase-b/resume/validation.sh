@@ -35,6 +35,13 @@ base=$(source_dir base)
 audit=$(source_dir audit)
 export_sha=$(source_dir export)
 case "$phase" in
+build-identities*)
+  while IFS=$'\t' read -r kind branch expected; do
+    config=$(cfg_path "$expected")
+    arm "$config" gqc "verify-$kind" "$work/drivers/verify_build.py" "$config" "$expected" \
+      > "$shared/$phase-$kind.json"
+  done < "$shared/heads.tsv"
+  ;;
 track0-a*)
   base_build=$ROOT/build-${base:0:7}
   fixed_src=$ROOT/build-${audit:0:7}/source

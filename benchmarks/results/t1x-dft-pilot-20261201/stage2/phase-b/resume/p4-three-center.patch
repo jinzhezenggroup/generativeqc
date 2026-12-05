@@ -104,7 +104,7 @@ index 8a0555ae0..d1387885f 100644
 @@ -46,6 +46,8 @@ class BasisGeometryIdentity {
             index == words_.size();
    }
-
+ 
 +  bool operator==(const BasisGeometryIdentity&) const noexcept = default;
 +
    [[nodiscard]] std::size_t storage_bytes() const noexcept {
@@ -128,11 +128,11 @@ index e0a932821..c99cdcfbc 100644
 +#include "scf/cuda/df_raw_pair_layout.hpp"
  #include "scf/cuda/df_md_transforms.cuh"
  #include "scf/cuda_density_fitting_md.hpp"
-
+ 
 @@ -52,7 +54,7 @@ Components components(const DfMdLayout& layout) {
    return result;
  }
-
+ 
 -template <unsigned P, unsigned A>
 +template <unsigned P, unsigned A, bool Paired>
  /** One writer per public value, with a fixed ordered-primitive traversal.
@@ -177,7 +177,7 @@ index e0a932821..c99cdcfbc 100644
 +  if constexpr (Paired) erf_output[out_index] = erf_value;
  }
  }  // namespace
-
+ 
 @@ -294,29 +309,36 @@ std::pair<std::size_t, std::size_t> interval(const Components& values, unsigned
    const auto last = std::lower_bound(first, end, begin + count, cmp);
    return {first - values.host.begin(), last - first};
@@ -202,7 +202,7 @@ index e0a932821..c99cdcfbc 100644
    return cudaPeekAtLastError();
  }
 -}  // namespace
-
+ 
 -cudaError_t cuda_df_md_raw_tile(const CudaDfMdRaw* owner, cudaStream_t stream,
 -                                std::size_t pair_begin, std::size_t pair_count,
 -                                std::size_t aux_begin, std::size_t aux_count, double* output) {
@@ -441,7 +441,7 @@ index 000000000..ecf53f506
 +
 +}  // namespace generativeqc::scf::cuda_execution
 diff --git a/src/scf/cuda/df_source.cpp b/src/scf/cuda/df_source.cpp
-index 4b2909433..07e5fc535 100644
+index 4b2909433..321953d5a 100644
 --- a/src/scf/cuda/df_source.cpp
 +++ b/src/scf/cuda/df_source.cpp
 @@ -10,6 +10,7 @@
@@ -484,7 +484,7 @@ index 4b2909433..07e5fc535 100644
 @@ -547,6 +562,140 @@ generativeqc_status generate_cuda_density_fitting_packed_raw_tile(
        detail, false, nullptr, false, true);
  }
-
+ 
 +namespace {
 +thread_local DiagnosticDfRawPairScope* active_raw_pair = nullptr;
 +}
@@ -534,7 +534,7 @@ index 4b2909433..07e5fc535 100644
 +    return regular();
 +  }
 +  const auto stream = reinterpret_cast<cudaStream_t>(stream_handle);
-+  const auto cuda_status = [&](cudaError_t status) {
++  const auto cuda_status = [&](cudaError_t status) -> generativeqc_status {
 +    if (status == cudaSuccess) return GENERATIVEQC_STATUS_SUCCESS;
 +    detail = cudaGetErrorString(status);
 +    return source_cuda_status(status);
@@ -629,7 +629,7 @@ index f3e03d9b3..78b7f9cde 100644
 @@ -81,6 +81,45 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
    }
  }
-
+ 
 +struct PairedDfRadialValues {
 +  using Full = generated_df_policy::ValueMath<0>;
 +  using Erf = generated_df_policy::LongRangeValue;
@@ -765,7 +765,7 @@ index f3e03d9b3..78b7f9cde 100644
 @@ -382,6 +438,19 @@ void launch_build_cuda_df_metric_source_kernel(
    }
  }
-
+ 
 +void launch_build_cuda_df_raw_radial_pair_kernel(
 +    dim3 grid, dim3 block, cudaStream_t stream, DeviceBatch batch,
 +    std::size_t cartesian_nbf, std::size_t cartesian_naux, std::size_t nbf, std::size_t naux,
@@ -787,7 +787,7 @@ index bd1baeac5..2a25f89e7 100644
 --- a/src/scf/cuda/df_source_kernels.hpp
 +++ b/src/scf/cuda/df_source_kernels.hpp
 @@ -53,6 +53,14 @@ void launch_build_cuda_df_metric_source_kernel(
-
+ 
  /** Submit the selected value/coordinate-response specialization with the caller's launch geometry.
   */
 +void launch_build_cuda_df_raw_radial_pair_kernel(

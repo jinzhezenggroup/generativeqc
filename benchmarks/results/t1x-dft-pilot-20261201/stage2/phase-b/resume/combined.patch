@@ -823,7 +823,7 @@ index 000000000..ecf53f506
 +
 +}  // namespace generativeqc::scf::cuda_execution
 diff --git a/src/scf/cuda/df_source.cpp b/src/scf/cuda/df_source.cpp
-index 4b2909433..07e5fc535 100644
+index 4b2909433..321953d5a 100644
 --- a/src/scf/cuda/df_source.cpp
 +++ b/src/scf/cuda/df_source.cpp
 @@ -10,6 +10,7 @@
@@ -916,7 +916,7 @@ index 4b2909433..07e5fc535 100644
 +    return regular();
 +  }
 +  const auto stream = reinterpret_cast<cudaStream_t>(stream_handle);
-+  const auto cuda_status = [&](cudaError_t status) {
++  const auto cuda_status = [&](cudaError_t status) -> generativeqc_status {
 +    if (status == cudaSuccess) return GENERATIVEQC_STATUS_SUCCESS;
 +    detail = cudaGetErrorString(status);
 +    return source_cuda_status(status);
