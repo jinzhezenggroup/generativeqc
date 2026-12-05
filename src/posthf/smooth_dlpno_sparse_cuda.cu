@@ -251,7 +251,8 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
 }
 
 std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractionBatch& batch,
-                                                     std::size_t device_memory_budget_bytes) {
+                                                     std::size_t device_memory_budget_bytes,
+                                                     SparseCudaContext* existing_context) {
   if (batch.n_triples == 0 || batch.r_pad == 0 || batch.r_pair_pad == 0) return 0;
 
   const std::size_t m_dim = checked_mul_cu(batch.r_pad, batch.r_pad, "triples r_pad^2");
@@ -287,7 +288,12 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
     chunk_triples = std::min(chunk_triples, max_triples);
   }
 
-  SparseCudaContextPtr ctx = create_sparse_cuda_context();
+  SparseCudaContextPtr owned_ctx;
+  SparseCudaContext* ctx = existing_context;
+  if (ctx == nullptr) {
+    owned_ctx = create_sparse_cuda_context();
+    ctx = owned_ctx.get();
+  }
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 

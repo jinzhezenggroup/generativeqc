@@ -41,7 +41,8 @@ struct SparseDlpnoOptions {
   /** Pipek-Mezey occupied orbital localization (disable for canonical controls). */
   bool localize_occupied{true};
 
-  // (A) SO(3)-invariant atom-summed PAO virtual domain compression:
+  // (A) Atom-summed PAO virtual domain compression (strictly SO(3)-invariant on real-spherical
+  //     AO shells; Cartesian l >= 2 shells do not preserve unmetricized component squares):
   bool enable_pao_domain{true};
   double pao_lo{1.0e-4};
   double pao_hi{1.0e-2};
@@ -54,7 +55,8 @@ struct SparseDlpnoOptions {
   double fit_hi{1.0e-2};
   double fit_gamma{1.0};
 
-  // (C) SO(3)-invariant atom-summed occupied-pair screening & smooth MP2 pair-energy screening:
+  // (C) Atom-summed occupied-pair screening (strictly SO(3)-invariant on real-spherical AO shells)
+  //     & smooth MP2 pair-energy screening:
   bool enable_pair_screening{true};
   double pair_lo{1.0e-6};
   double pair_hi{1.0e-3};
@@ -92,6 +94,8 @@ struct SparseDlpnoOptions {
   double scf_energy_tolerance{1.0e-12};
   double scf_density_tolerance{1.0e-11};
   std::size_t scf_max_iterations{128};
+  /** Explicit opt-in FP64 commutator-floor fallback for large scalar-FP64 DF-RHF solves. */
+  bool allow_scf_fp64_floor_fallback{false};
   double localization_tolerance{1.0e-12};
   std::size_t localization_max_sweeps{400};
   double lmp2_tolerance{1.0e-10};
@@ -141,6 +145,7 @@ struct SparseDlpnoWorkStats {
   std::size_t peak_pair_state_bytes{0};
   std::size_t peak_triples_bytes{0};
   std::size_t gpu_bucket_count{0};
+  std::size_t gpu_triples_batches{0};
   double gpu_padding_overhead_ratio{1.0};
   std::size_t contraction_flops{0};
   bool used_cuda{false};
@@ -224,9 +229,11 @@ struct SparseCudaTriplesContractionBatch {
 };
 
 /** Execute batched triples contractions on GPU via the shared tensor batched-GEMM provider with
- * stream-ordered transfers and explicit device_memory_budget_bytes preflight. */
+ * stream-ordered transfers and explicit device_memory_budget_bytes preflight. Optional caller-owned
+ * SparseCudaContext avoids per-call context creation overhead. */
 [[nodiscard]] std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(
-    SparseCudaTriplesContractionBatch& batch, std::size_t device_memory_budget_bytes = 0);
+    SparseCudaTriplesContractionBatch& batch, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr);
 #endif
 
 }  // namespace generativeqc::local_cc

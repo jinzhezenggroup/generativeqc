@@ -419,14 +419,15 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
     last_grad = max_grad;
     iter_done = iter;
 
-    // Scale energy-change floor by FP64 relative rounding noise (1e-13 * |E_tot|) and allow
-    // convergence at the FP64 commutator rounding floor (dRMS < 1e-13, max_grad < 1e-9) so large
-    // chains in scalar FP64 do not spin once density has reached machine precision.
-    const double e_tol = std::max(opts.scf_energy_tolerance, 1.0e-13 * std::abs(e_tot));
+    // Keep configured scf_energy_tolerance strictly enforceable by default. Only when the caller
+    // explicitly enables allow_scf_fp64_floor_fallback may a large scalar-FP64 system converge on
+    // the machine-precision density/commutator floor (dRMS < 1e-13, max_grad < 1e-9).
     const bool tight_converged =
-        d_e < e_tol && d_rms < opts.scf_density_tolerance && max_grad < 1.0e-10;
-    const bool fp64_floor_converged =
-        d_e < e_tol && d_rms < std::min(opts.scf_density_tolerance, 1.0e-13) && max_grad < 1.0e-9;
+        d_e < opts.scf_energy_tolerance && d_rms < opts.scf_density_tolerance && max_grad < 1.0e-10;
+    const double fp64_e_floor = std::max(opts.scf_energy_tolerance, 1.0e-13 * std::abs(e_tot));
+    const bool fp64_floor_converged = opts.allow_scf_fp64_floor_fallback && d_e < fp64_e_floor &&
+                                      d_rms < std::min(opts.scf_density_tolerance, 1.0e-13) &&
+                                      max_grad < 1.0e-9;
     if (iter > 1 && (tight_converged || fp64_floor_converged)) {
       diag_fock(fock, c_mo, eps);
       converged = true;

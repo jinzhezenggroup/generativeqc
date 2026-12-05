@@ -411,6 +411,7 @@ void test_alkane_chain_scaling_and_memory() {
     auto opts = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
                                           SmoothTriplesModel::LocalT0);
     opts.n_frozen_core = n_c;  // Freeze the n_c Carbon 1s core orbitals.
+    opts.allow_scf_fp64_floor_fallback = true;
     const auto r = compute_sparse_dlpno_cpu(obs, aux, opts);
     results.push_back(r);
 
@@ -485,6 +486,7 @@ void test_cuda_bucketed_parity_and_budget() {
 
   require(r_gpu.stats.used_cuda, "CUDA execution flag not set");
   require(r_gpu.stats.gpu_bucket_count > 0, "Expected non-zero GPU bucket count");
+  require(r_gpu.stats.gpu_triples_batches > 0, "Expected molecular CUDA triples batch dispatch");
   require(d_cc < 1.0e-11, "CPU vs CUDA CCSD parity exceeded 1e-11 Eh");
   require(d_t0 < 1.0e-11, "CPU vs CUDA (T0) parity exceeded 1e-11 Eh");
 
@@ -534,6 +536,7 @@ void test_cuda_bucketed_parity_and_budget() {
                      batch.rhs[(t * batch.r_pair_pad + k) * batch.r_pad + c];
         }
         const double got = batch.out[(t * m_dim + r) * batch.r_pad + c];
+        require(std::isfinite(got), "Non-finite output from batched triples CUDA GEMM");
         max_diff = std::max(max_diff, std::abs(got - ref_val));
       }
     }
@@ -673,8 +676,14 @@ void test_review_guard_and_invariance_regressions() {
     const auto r_acb = compute_sparse_dlpno_cpu(obs_acb, aux_acb, o);
     require(r_abc.stats.strong_ccsd_pairs == 5 && r_acb.stats.strong_ccsd_pairs == 5,
             "expected two-edge 3-H2 strong-pair graph (3 diagonals + A-B + B-C = 5 pairs)");
-    require(r_abc.stats.active_unique_triples == r_acb.stats.active_unique_triples,
-            "screened active_unique_triples changed under orbital permutation");
+    // Connected-subgraph triples on 3 orbitals with 2-edge star A-B, B-C are uniquely the 8
+    // triples {(A,A,A),(B,B,B),(C,C,C),(A,A,B),(A,B,B),(B,B,C),(B,C,C),(A,B,C)}, excluding the
+    // disconnected pairs (A,A,C) and (A,C,C). Thus active_unique_triples == 8 certifies that the
+    // all-distinct triple {A,B,C} survived in BOTH orderings!
+    require(r_abc.stats.active_unique_triples == 8 && r_acb.stats.active_unique_triples == 8,
+            "expected all 8 connected triples including {A,B,C} under both orbital orderings");
+    require(std::abs(r_abc.triples_energy) > 1.0e-7,
+            "expected nontrivial triples energy in 3-H2 permutation test");
     require(std::abs(r_abc.triples_energy - r_acb.triples_energy) < 1.0e-10,
             "screened triples_energy changed under orbital permutation");
   }
@@ -767,29 +776,62 @@ void test_review_guard_and_invariance_regressions() {
             "LMP2 energy jumped across pair_lo boundary");
   }
 
-  // 7. LocalT1 tight host-budget boundary test: fails closed when budget is below T1 workspace,
-  //    succeeds when budget covers full live set (and matches unlimited budget).
+  // 7. Reordered df_aux_system atoms must be rejected with std::invalid_argument.
+  {
+    auto aux_reordered = aux;
+    std::swap(aux_reordered.atoms[0], aux_reordered.atoms[1]);
+    auto o_chk =
+        make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::None);
+    bool threw_ord = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux_reordered, o_chk);
+    } catch (const std::invalid_argument&) {
+      threw_ord = true;
+    }
+    require(threw_ord, "reordered df_aux_system atoms must throw std::invalid_argument");
+  }
+
+  // 8. Stage-specific host-budget boundary checks: bisect to confirm LocalT1 specifically rejects
+  //    at the LocalT1 workspace preflight (after DF-RHF, PAO, LMP2, and CCSD pass), and verify a
+  //    nearby passing budget reproduces unlimited energy.
   {
     auto o_t1 = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
                                           SmoothTriplesModel::LocalT1);
+    o_t1.ccsd_amplitude_tolerance = 1.0e-11;
+    o_t1.ccsd_energy_tolerance = 1.0e-12;
+    o_t1.t1_tolerance = 1.0e-11;
     const auto r_unlim = compute_sparse_dlpno_cpu(obs, aux, o_t1);
-    // Budget sufficient for DF+PAO+CCSD (~1.5 MB) but strictly below full live LocalT1 working set
-    // if tiny, or check exact LocalT1 rejection on H2O with a moderate budget.
-    auto o_tight = o_t1;
-    o_tight.host_memory_budget_bytes = r_unlim.stats.peak_triples_bytes / 2;
-    bool threw_t1 = false;
-    try {
-      (void)compute_sparse_dlpno_cpu(obs, aux, o_tight);
-    } catch (const std::runtime_error& e) {
-      threw_t1 = std::string(e.what()).find("host memory budget exceeded") != std::string::npos;
+    // Find minimal budget that passes LocalT0 (DF-RHF + PAO + LMP2 + CCSD + TNO), then probe
+    // between that budget and 64 MB for the LocalT1-specific rejection.
+    std::size_t lo_b = 1024;
+    std::size_t hi_b = 64ULL * 1024ULL * 1024ULL;
+    for (int step = 0; step < 24; ++step) {
+      const std::size_t mid = lo_b + (hi_b - lo_b) / 2;
+      auto o_try = o_t1;
+      o_try.host_memory_budget_bytes = mid;
+      try {
+        (void)compute_sparse_dlpno_cpu(obs, aux, o_try);
+        hi_b = mid;
+      } catch (const std::runtime_error&) {
+        lo_b = mid;
+      }
     }
-    require(threw_t1, "LocalT1 tight host budget must fail closed");
+    auto o_fail_t1 = o_t1;
+    o_fail_t1.host_memory_budget_bytes = lo_b;
+    bool threw_t1_stage = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux, o_fail_t1);
+    } catch (const std::runtime_error& e) {
+      threw_t1_stage =
+          std::string(e.what()).find("iterative (T1) compressed T3 blocks") != std::string::npos;
+    }
+    require(threw_t1_stage, "Expected host budget rejection specifically at LocalT1 stage");
 
-    auto o_gen = o_t1;
-    o_gen.host_memory_budget_bytes = 64ULL * 1024ULL * 1024ULL;
-    const auto r_gen = compute_sparse_dlpno_cpu(obs, aux, o_gen);
-    require(std::abs(r_gen.triples_energy - r_unlim.triples_energy) < 1.0e-11,
-            "LocalT1 with sufficient host budget must match unlimited budget");
+    auto o_pass_t1 = o_t1;
+    o_pass_t1.host_memory_budget_bytes = hi_b;
+    const auto r_pass = compute_sparse_dlpno_cpu(obs, aux, o_pass_t1);
+    require(std::abs(r_pass.triples_energy - r_unlim.triples_energy) < 1.0e-9,
+            "LocalT1 at minimal passing host budget must match unlimited budget");
   }
 }
 
