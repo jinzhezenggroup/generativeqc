@@ -1,0 +1,217 @@
+{
+  "direct_actions": {
+    "3": {
+      "n": 91,
+      "j_ms": 83.79940744835164,
+      "k_full_ms": 57.073902656043956,
+      "full_action_ms": 141.11235272637362,
+      "lr_ms": 293.0247612989011,
+      "lr_candidates": 22318794.32967033,
+      "lr_recursions": 19747087.67032967,
+      "lr_values_visited": 19747087.67032967,
+      "j_rys_mask": 0,
+      "k_rys_mask": 0,
+      "full_census_present": 0,
+      "nbf": 104.63736263736264
+    },
+    "5": {
+      "n": 91,
+      "j_ms": 84.35387247032968,
+      "k_full_ms": 57.131550186813186,
+      "full_action_ms": 141.74073818131868,
+      "lr_ms": 293.94184806263735,
+      "lr_candidates": 22318794.32967033,
+      "lr_recursions": 19747087.67032967,
+      "lr_values_visited": 19747087.67032967,
+      "j_rys_mask": 0,
+      "k_rys_mask": 0,
+      "full_census_present": 0,
+      "nbf": 104.63736263736264
+    }
+  },
+  "setup": {
+    "dev-exact/full": {
+      "n": 54,
+      "total_ms": 110.15128657037037,
+      "raw_ms": 108.06838747981482,
+      "whitening_ms": 0.8220373327759259,
+      "raw_tiles": 5.5
+    },
+    "dev-exact/erf": {
+      "n": 54,
+      "total_ms": 105.2409242111111,
+      "raw_ms": 103.97398272333334,
+      "whitening_ms": 0.41863822267592593,
+      "raw_tiles": 5.5
+    },
+    "dev-exact/full_rebuild": {
+      "n": 54,
+      "total_ms": 111.9000257574074,
+      "raw_ms": 108.05486727925926,
+      "whitening_ms": 0.8063454821740741,
+      "raw_tiles": 5.5
+    },
+    "dev-matched/full": {
+      "n": 54,
+      "total_ms": 110.08930034074073,
+      "raw_ms": 108.04453525851852,
+      "whitening_ms": 0.7963679996518519,
+      "raw_tiles": 5.5
+    },
+    "dev-matched/erf": {
+      "n": 54,
+      "total_ms": 105.55842545,
+      "raw_ms": 104.28023164666666,
+      "whitening_ms": 0.40825896320555555,
+      "raw_tiles": 5.5
+    },
+    "tune-exact/full": {
+      "n": 1,
+      "total_ms": 144.678375,
+      "raw_ms": 142.01337709999999,
+      "whitening_ms": 1.2259199917,
+      "raw_tiles": 6
+    },
+    "tune-exact/erf": {
+      "n": 1,
+      "total_ms": 147.299545,
+      "raw_ms": 145.8963833,
+      "whitening_ms": 0.552960001,
+      "raw_tiles": 6
+    },
+    "tune-exact/full_rebuild": {
+      "n": 1,
+      "total_ms": 146.629852,
+      "raw_ms": 141.5417928,
+      "whitening_ms": 1.1906879921,
+      "raw_tiles": 6
+    }
+  },
+  "fitted_forces": {
+    "dev-exact/full_K": {
+      "n": 54,
+      "total_ms": 37.92300147037037,
+      "raw_ms": 0.0,
+      "derivative_ms": 10.643154994074074,
+      "metric_ms": 0.6534814812592593,
+      "other_ms": 26.626364995037036,
+      "explicit_projection_ms": 0.30116622233333334,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 1
+    },
+    "dev-exact/full_J": {
+      "n": 54,
+      "total_ms": 13.06890192037037,
+      "raw_ms": 0.0,
+      "derivative_ms": 10.291341652222222,
+      "metric_ms": 0.6535952609629629,
+      "other_ms": 2.1239650071851854,
+      "explicit_projection_ms": 0.0,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 0
+    },
+    "dev-matched/full_K": {
+      "n": 54,
+      "total_ms": 38.205149544444446,
+      "raw_ms": 0.0,
+      "derivative_ms": 10.712653077777778,
+      "metric_ms": 0.6468788131851851,
+      "other_ms": 26.84561765348148,
+      "explicit_projection_ms": 0.2979869640277778,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 1
+    },
+    "dev-matched/full_J": {
+      "n": 54,
+      "total_ms": 13.396692788888888,
+      "raw_ms": 0.0,
+      "derivative_ms": 10.506629395925925,
+      "metric_ms": 0.6501291835185186,
+      "other_ms": 2.2399342094444443,
+      "explicit_projection_ms": 0.0,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 0
+    },
+    "dev-matched/erf_K": {
+      "n": 54,
+      "total_ms": 178.00958055555554,
+      "raw_ms": 63.79430278688889,
+      "derivative_ms": 69.80643197151852,
+      "metric_ms": 4.776248292037037,
+      "other_ms": 39.63259750511111,
+      "explicit_projection_ms": 0.0,
+      "raw_tiles": 10.537037037037036,
+      "aux_blocks": 10.537037037037036,
+      "spectral_occ_rank": 24.925925925925927,
+      "full_rank_factor_first": 0
+    },
+    "tune-exact/full_K": {
+      "n": 1,
+      "total_ms": 42.6936302,
+      "raw_ms": 0.0,
+      "derivative_ms": 11.6841602,
+      "metric_ms": 0.618848026,
+      "other_ms": 30.390621974000002,
+      "explicit_projection_ms": 0.466623992,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 1
+    },
+    "tune-exact/full_J": {
+      "n": 1,
+      "total_ms": 14.0050564,
+      "raw_ms": 0.0,
+      "derivative_ms": 11.3590717,
+      "metric_ms": 0.619711995,
+      "other_ms": 2.0262727050000016,
+      "explicit_projection_ms": 0.0,
+      "raw_tiles": 0,
+      "aux_blocks": 1,
+      "spectral_occ_rank": 0,
+      "full_rank_factor_first": 0
+    }
+  },
+  "direct_flags": {
+    "gqc-direct-endpoint": {
+      "records": 16,
+      "incremental_metadata": {
+        "None": 16
+      },
+      "direct_scf": {
+        "None": 16
+      }
+    },
+    "g4p-direct-endpoint": {
+      "records": 16,
+      "incremental_metadata": {
+        "None": 16
+      },
+      "direct_scf": {
+        "True": 16
+      }
+    },
+    "direct-latest-endpoint": {
+      "records": 6,
+      "incremental_metadata": {
+        "None": 6
+      },
+      "direct_scf": {
+        "None": 6
+      }
+    }
+  },
+  "sources": [
+    "qz stage2/phase-a/endpoint-native.jsonl.gz",
+    "qz stage2/phase-a/fallback-native.jsonl.gz",
+    "phase-A counted metadata in profiles-summary.json.gz"
+  ]
+}
