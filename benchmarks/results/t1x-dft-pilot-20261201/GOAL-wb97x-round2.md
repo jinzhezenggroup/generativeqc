@@ -8,7 +8,7 @@
 >
 > Both `describe()` functions run after the timed `engine_interval`; the GenerativeQC call is at L388, the interval at L200. No timed code, arm, setting or estimator changes.
 >
-> The new script SHA-256 is added here when it is committed. The entry-gate round, the measure re-measurement and the extension block all use that one script. The worker is not changed after the gate round.
+> The new worker SHA-256 is `8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de`. The entry-gate round, the measure re-measurement and the extension block all use that one script. The worker is not changed after the gate round.
 
 > **Amendment, 2026-12-05 03:36 UTC (committed 03:36:17Z as `8f4cb65a0`) — supersedes the threshold, entry gate and round limit below.** The time first written here, 03:40, was later than the commit and has been corrected.
 >
