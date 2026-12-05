@@ -422,6 +422,216 @@ class Model {
     return result;
   }
 
+  /** Persistent size-1 Batch session reusing converged densities across geometry
+   * optimization steps via GENERATIVEQC_BATCH_ENABLE_WARM_STARTS (with automatic
+   * cold-start retry inside the native engine and cold fallback for non-batch methods). */
+  class WarmOptimizeSession {
+   public:
+    explicit WarmOptimizeSession(const Model& model)
+        : context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
+                    GENERATIVEQC_BACKEND_CPU_REFERENCE}),
+          atom_count_(model.atoms_.size()) {
+      const bool xtb = model.method_ == "gfn2-xtb";
+      if (xtb) return;
+      const auto* named = web_ks_method(model.method_);
+      std::vector<generativeqc_atom> local_atoms = model.atoms_;
+      for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
+        local_atoms[atom].x = model.coordinates[atom * 3];
+        local_atoms[atom].y = model.coordinates[atom * 3 + 1];
+        local_atoms[atom].z = model.coordinates[atom * 3 + 2];
+      }
+      auto system = [&] {
+        if (model.external_) {
+          if (named && named->bound_basis)
+            throw std::invalid_argument(
+                "This method requires its own basis; external basis data is not used.");
+          return generativeqc::System(context_, local_atoms, model.external_->descriptor(),
+                                      model.charge_, model.multiplicity_,
+                                      model.external_->representation);
+        }
+        if (named && named->bound_basis &&
+            (model.basis_.empty() || model.basis_ == named->basis_name)) {
+          const generativeqc_named_ks_descriptor selection{
+              sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr,
+              256ull << 20};
+          return generativeqc::System(context_, local_atoms, selection, model.charge_,
+                                      model.multiplicity_);
+        }
+        return generativeqc::System(context_, local_atoms, model.basis_, model.charge_,
+                                    model.multiplicity_);
+      }();
+      auto options = generativeqc::default_method_descriptor(
+          named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : model.method_);
+      if (solver_overrides.max_scf_iterations > 0)
+        options.max_iterations = solver_overrides.max_scf_iterations;
+      if (solver_overrides.energy_tolerance > 0.0)
+        options.energy_tolerance = solver_overrides.energy_tolerance;
+      if (solver_overrides.density_tolerance > 0.0)
+        options.density_tolerance = solver_overrides.density_tolerance;
+      const auto family = generativeqc::method_capabilities(options.method).family;
+      mean_field_ = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
+                    family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+      std::optional<generativeqc::System> auxiliary_system;
+      if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
+        if (!model.auxiliary_)
+          throw std::invalid_argument("DF-CCSD(T) requires an explicit auxiliary fitting basis.");
+        auxiliary_system.emplace(context_, local_atoms, model.auxiliary_->descriptor(),
+                                 model.charge_, model.multiplicity_,
+                                 model.auxiliary_->representation);
+        options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+        options.density_fitting_auxiliary_basis = auxiliary_system->get();
+      } else if (model.auxiliary_) {
+        if (!mean_field_)
+          throw std::invalid_argument(
+              "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
+        auxiliary_system.emplace(context_, local_atoms, model.auxiliary_->descriptor(),
+                                 model.charge_, model.multiplicity_,
+                                 model.auxiliary_->representation);
+        options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+        options.density_fitting_auxiliary_basis = auxiliary_system->get();
+      }
+      const generativeqc_system* systems[]{system.get()};
+      generativeqc_status status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      if (named) {
+        generativeqc::KsGrid grid;
+        grid.radial_points = model.grid_level_;
+        generativeqc_ks_options ks_options{};
+        ks_options.struct_size = sizeof(ks_options);
+        ks_options.abi_version = GENERATIVEQC_ABI_VERSION;
+        ks_options.grid_version = grid.version;
+        ks_options.radial_points = grid.radial_points;
+        ks_options.angular_polar = grid.angular_polar;
+        ks_options.angular_azimuth = grid.angular_azimuth;
+        ks_options.partition_iterations = grid.partition_iterations;
+        ks_options.coincident_tolerance = grid.coincident_tolerance;
+        ks_options.tile_points = grid.tile_points;
+        ks_options.force_tile_points = grid.force_tile_points;
+        ks_options.xc_execution_schedule = GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED;
+        ks_options.nonlocal_maximum_bytes = 256ull << 20;
+        options.ks_options = &ks_options;
+        const std::string name_copy(named->name);
+        const generativeqc_named_ks_descriptor named_desc{
+            sizeof(named_desc), GENERATIVEQC_ABI_VERSION, name_copy.c_str(), nullptr, 256ull << 20};
+        status = generativeqc_batch_prepare_named_ks_v1(
+            context_.get(), systems, 1, &options, &named_desc,
+            GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, &batch_);
+      } else {
+        status = generativeqc_batch_prepare(context_.get(), systems, 1, &options,
+                                            GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, &batch_);
+      }
+      if (status != GENERATIVEQC_STATUS_SUCCESS) {
+        // Methods without a batch owner cleanly fall back to per-step Model::evaluate.
+        if (batch_) {
+          generativeqc_batch_destroy(batch_);
+          batch_ = nullptr;
+        }
+      }
+    }
+
+    ~WarmOptimizeSession() {
+      if (batch_) generativeqc_batch_destroy(batch_);
+    }
+    WarmOptimizeSession(const WarmOptimizeSession&) = delete;
+    WarmOptimizeSession& operator=(const WarmOptimizeSession&) = delete;
+
+    [[nodiscard]] bool active() const noexcept { return batch_ != nullptr; }
+    [[nodiscard]] std::size_t warm_start_steps() const noexcept { return warm_start_steps_; }
+
+    generativeqc::geometry::EnergyForces evaluate(std::span<const double> point,
+                                                  bool capture_outputs = true) {
+      std::vector<double> forces(atom_count_ * 3, 0.0);
+      const generativeqc_batch_input_descriptor input{sizeof(input), GENERATIVEQC_ABI_VERSION,
+                                                      point.data(),
+                                                      static_cast<std::uint32_t>(point.size())};
+      generativeqc_batch_item_result_descriptor item{sizeof(item),
+                                                     GENERATIVEQC_ABI_VERSION,
+                                                     GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                                                     0.0,
+                                                     forces.data(),
+                                                     static_cast<std::uint32_t>(forces.size()),
+                                                     0,
+                                                     0.0,
+                                                     0.0,
+                                                     0,
+                                                     GENERATIVEQC_BACKEND_CPU_REFERENCE,
+                                                     0,
+                                                     0,
+                                                     0};
+      if (capture_outputs) last_orbitals.reset();
+      orbital_preview::Capture capture(capture_outputs && mean_field_ ? save_orbitals : nullptr);
+      if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
+      const auto exec_status = generativeqc_batch_execute(batch_, &input, 1, &item, 1);
+      if (exec_status != GENERATIVEQC_STATUS_SUCCESS) {
+        const char* detail = generativeqc_context_get_last_detail(context_.get());
+        throw generativeqc::Error(exec_status,
+                                  detail && *detail ? detail : "Native batch execution failed.");
+      }
+      if (item.status != GENERATIVEQC_STATUS_SUCCESS) {
+        if (item.status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) {
+          throw std::invalid_argument(
+              "Analytic forces are unavailable for this method, basis and geometry. Try an "
+              "energy-only calculation.");
+        }
+        const char* detail = generativeqc_context_get_last_detail(context_.get());
+        throw generativeqc::Error(
+            item.status, detail && *detail ? detail : "Geometry optimization step failed.");
+      }
+      if (item.warm_start_used && !item.warm_start_fallback) ++warm_start_steps_;
+      if (!capture_outputs) {
+        return generativeqc::geometry::EnergyForces{item.energy, std::move(forces)};
+      }
+      job_progress::report(job_progress::Phase::Results);
+      std::ostringstream diagnostic;
+      diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << item.iterations;
+      generativeqc_scf_diagnostic scf_diag{sizeof(scf_diag), GENERATIVEQC_ABI_VERSION, 0, 0};
+      if (generativeqc_batch_get_scf_diagnostic(batch_, 0, &scf_diag) ==
+          GENERATIVEQC_STATUS_SUCCESS) {
+        diagnostic << ",\"scfPhysicalRms\":";
+        number(diagnostic, scf_diag.physical_residual_rms);
+      }
+      generativeqc_ks_diagnostic ks_summary{};
+      ks_summary.struct_size = sizeof(ks_summary);
+      ks_summary.abi_version = GENERATIVEQC_ABI_VERSION;
+      if (generativeqc_batch_get_ks_diagnostic(batch_, 0, &ks_summary, nullptr, 0) ==
+          GENERATIVEQC_STATUS_SUCCESS) {
+        generativeqc::KsDiagnostics ks;
+        ks.summary = ks_summary;
+        if (ks_summary.history_count > 0) {
+          ks.iterations.resize(ks_summary.history_count);
+          for (auto& row : ks.iterations) {
+            row.struct_size = sizeof(row);
+            row.abi_version = GENERATIVEQC_ABI_VERSION;
+          }
+          if (generativeqc_batch_get_ks_diagnostic(
+                  batch_, 0, &ks.summary, ks.iterations.data(),
+                  static_cast<std::uint32_t>(ks.iterations.size())) !=
+              GENERATIVEQC_STATUS_SUCCESS) {
+            ks.iterations.clear();
+          }
+        }
+        append_ks(diagnostic, ks);
+      }
+      generativeqc_correlation_diagnostic corr{};
+      corr.struct_size = sizeof(corr);
+      corr.abi_version = GENERATIVEQC_ABI_VERSION;
+      if (generativeqc_batch_get_correlation_diagnostic(batch_, 0, &corr) ==
+          GENERATIVEQC_STATUS_SUCCESS) {
+        append_correlation(diagnostic, corr);
+      }
+      if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+      diagnostic << '}';
+      last_diagnostics = diagnostic.str();
+      return generativeqc::geometry::EnergyForces{item.energy, std::move(forces)};
+    }
+
+   private:
+    generativeqc::Context context_;
+    generativeqc_batch* batch_{nullptr};
+    std::size_t atom_count_{0};
+    bool mean_field_{false};
+    std::size_t warm_start_steps_{0};
+  };
+
   std::vector<double> coordinates;
 
  private:
@@ -592,6 +802,7 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     job_progress::Capture progress(forward_job_progress);
     Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                 {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+    Model::WarmOptimizeSession warm_session(model);
     generativeqc::geometry::Options options;
     options.max_steps = solver_overrides.max_opt_steps;
     std::vector<double> final_forces;
@@ -602,17 +813,22 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     const auto result =
         generativeqc::geometry::minimize(model.coordinates, options, [&](auto point) {
           job_progress::report(job_progress::Phase::Geometry, ++evaluation_count);
-          auto evaluation = model.evaluate(point, true);
-          final_forces = *evaluation.forces;
+          generativeqc::geometry::EnergyForces step_result;
+          if (warm_session.active()) {
+            step_result = warm_session.evaluate(point);
+          } else {
+            auto evaluation = model.evaluate(point, true);
+            step_result = {evaluation.energy, std::move(*evaluation.forces)};
+          }
+          final_forces = step_result.forces;
           if (comma) evaluations << ',';
           comma = true;
           evaluations << '[';
-          number(evaluations, evaluation.energy);
+          number(evaluations, step_result.energy);
           evaluations << ',';
           number(evaluations, generativeqc::geometry::maximum_atomic_norm(final_forces));
           evaluations << ']';
-          return generativeqc::geometry::EnergyForces{evaluation.energy,
-                                                      std::move(*evaluation.forces)};
+          return step_result;
         });
     summary[0] = result.energy;
     summary[1] = result.steps;
@@ -629,6 +845,9 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
                                                result.coordinates,
                                                final_forces};
     last_diagnostics.pop_back();
+    if (warm_session.warm_start_steps() > 0) {
+      last_diagnostics += ",\"warmStartSteps\":" + std::to_string(warm_session.warm_start_steps());
+    }
     last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]}";
   });
 }
@@ -645,6 +864,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         job_progress::Capture forward_scf(forward_vibration_scf_progress);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+        Model::WarmOptimizeSession warm_session(model);
         std::span<const double> precomputed_central;
         if (last_central_forces && last_central_forces->method == method &&
             last_central_forces->basis == basis && last_central_forces->charge == charge &&
@@ -667,6 +887,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         web_vibrations::write_modes(
             diagnostic, {numbers, count}, model.coordinates, temperature,
             [&](std::span<const double> point) {
+              if (warm_session.active()) return warm_session.evaluate(point, false).forces;
               auto evaluation = model.evaluate(point, true, false);
               if (!evaluation.forces)
                 throw std::runtime_error("A vibrational force evaluation did not return forces.");

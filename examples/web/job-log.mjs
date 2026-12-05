@@ -61,7 +61,7 @@ export function makeJobLog(job, {result, duration, state, error}) {
     } else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
       "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
-  const {ks, correlation, geometryEvaluations, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
+  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
   if (integralScratch) {
     const mib = bytes => (bytes / 2**20).toFixed(1);
     lines.push(`Local integral scratch (MiB): wrote ${mib(integralScratch.writtenBytes)}, read ${mib(integralScratch.readBytes)}`);
@@ -100,7 +100,8 @@ export function makeJobLog(job, {result, duration, state, error}) {
     });
   }
   if (result.optimized) {
-    lines.push("", `Accepted optimization steps: ${result.iterations}   Force evaluations: ${geometryEvaluations.length}`,
+    const warmNote = warmStartSteps ? `   Warm-start SCF reuses: ${warmStartSteps}` : "";
+    lines.push("", `Accepted optimization steps: ${result.iterations}   Force evaluations: ${geometryEvaluations.length}${warmNote}`,
       `Final maximum atomic force (Eh/Bohr): ${sci(result.residual)}`,
       "Optimization evaluations (including line-search trials)", " Eval             Energy (Eh)    Max force (Eh/Bohr)",
       ...geometryEvaluations.map(([energy, force], index) => `${String(index + 1).padStart(5)} ${fixed(energy).padStart(22)} ${sci(force).padStart(22)}`),

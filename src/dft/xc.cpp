@@ -307,9 +307,44 @@ RksAoCache prepare_rks_ao_cache(const AoBasis& basis, const MolecularGrid& grid,
   return cache;
 }
 
+namespace {
+template <class Evaluator>
+XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& grid,
+                                   const std::vector<double>& density, std::size_t tile_points,
+                                   XcDensitySource source, unsigned ingredient_mask,
+                                   Evaluator&& evaluate, const char* method,
+                                   RestrictedSemilocalPointEvaluator restricted = nullptr,
+                                   bool allow_panel = true, const RksAoCache* cache = nullptr,
+                                   RksGgaFeatureCache* retained_features = nullptr);
+
+template <class Evaluator>
+SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid& grid,
+                                       const std::vector<double>& alpha_density,
+                                       const std::vector<double>& beta_density,
+                                       std::size_t tile_points, unsigned ingredient_mask,
+                                       Evaluator&& evaluate, const char* method);
+}  // namespace
+
 XcIntegral integrate_lda_xc_pw_rks(const AoBasis& basis, const MolecularGrid& grid,
                                    const std::vector<double>& density, std::size_t tile_points,
                                    XcDensitySource source) {
+#ifdef __EMSCRIPTEN__
+  const auto evaluate = [](const double spin_rho[2], const double (&)[2][3], const double*) {
+    const double rho = spin_rho[0] + spin_rho[1];
+    if (!std::isfinite(rho) || rho < 0.0)
+      throw std::domain_error("LDA tail-v1 requires finite nonnegative density");
+    SemilocalPointValue value{};
+    if (rho == 0.0) return value;
+    const auto xc = generated::lda_xc_pw_unpolarized(rho);
+    if (!std::isfinite(xc.energy_density) || !std::isfinite(xc.density_derivative))
+      throw std::runtime_error("nonfinite generated LDA value");
+    value.energy = xc.energy_density;
+    value.rho[0] = value.rho[1] = xc.density_derivative;
+    return value;
+  };
+  return integrate_semilocal_rks(basis, grid, density, tile_points, source, 1U, evaluate, "LDA",
+                                 nullptr, false, nullptr, nullptr);
+#endif
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
 
@@ -357,6 +392,23 @@ SpinXcIntegral integrate_spin_xc(const AoBasis& basis, const MolecularGrid& grid
                                  const std::vector<double>& beta_density, std::size_t tile_points,
                                  bool pbe, double exchange_scale = 1.0,
                                  double correlation_scale = 1.0) {
+#ifdef __EMSCRIPTEN__
+  const auto evaluate = [&](const double rho[2], const double (&gradient)[2][3], const double*) {
+    const auto xc =
+        pbe ? evaluate_generated_pbe_point(rho, gradient, exchange_scale, correlation_scale)
+            : evaluate_generated_lda_point(rho);
+    if (!xc.valid) throw std::domain_error("invalid or unrepresentable semilocal spin features");
+    SemilocalPointValue value{};
+    value.energy = xc.energy;
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      value.rho[spin] = xc.rho[spin];
+      if (pbe) std::copy_n(xc.gradient[spin], 3, value.gradient[spin]);
+    }
+    return value;
+  };
+  return integrate_semilocal_uks(basis, grid, alpha_density, beta_density, tile_points,
+                                 pbe ? 7U : 1U, evaluate, pbe ? "PBE" : "LDA");
+#endif
   validate_density_matrix(basis, grid, alpha_density, tile_points);
   validate_density_matrix(basis, grid, beta_density, tile_points);
   const std::size_t n = basis.nao;
@@ -625,16 +677,25 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
                                    const std::vector<double>& density, std::size_t tile_points,
                                    XcDensitySource source, unsigned ingredient_mask,
                                    Evaluator&& evaluate, const char* method,
-                                   RestrictedSemilocalPointEvaluator restricted = nullptr,
-                                   bool allow_panel = true) try {
+                                   RestrictedSemilocalPointEvaluator restricted, bool allow_panel,
+                                   const RksAoCache* cache,
+                                   RksGgaFeatureCache* retained_features) try {
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   const bool need_first = (ingredient_mask & 14U) != 0;
   const bool need_tau = (ingredient_mask & 8U) != 0;
+  if (cache) validate_rks_ao_cache(basis, grid, *cache, need_first ? 1U : 0U);
 
   XcIntegral result;
   result.potential.assign(n * n, 0.0);
   result.points = grid.point_count();
+  if (retained_features) {
+    if (result.points > std::numeric_limits<std::size_t>::max() / 4)
+      throw std::invalid_argument("RKS GGA feature cache size overflow");
+    retained_features->points = result.points;
+    retained_features->nao = n;
+    retained_features->values.assign(4 * result.points, 0.0);
+  }
   auto& record = result.density_diagnostic;
   record.npoint = result.points;
   record.ingredient_mask = ingredient_mask;
@@ -656,8 +717,10 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
   const std::size_t tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t tile_ao_bytes =
-      host_xc_ao_tile_elements(n, std::min(tile_points, result.points), need_first ? 1U : 0U) *
-      sizeof(double);
+      cache ? 0
+            : host_xc_ao_tile_elements(n, std::min(tile_points, result.points),
+                                       need_first ? 1U : 0U) *
+                  sizeof(double);
   const std::size_t per_thread_bytes =
       tile_ao_bytes + (allow_panel ? panel_bytes : 0) + n * n * sizeof(double);
   const unsigned mem_cap =
@@ -682,17 +745,24 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
       for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
         const std::size_t begin = tile_idx * tile_points;
         const std::size_t count = std::min(tile_points, result.points - begin);
-        local_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
-        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
-                       local_ao.data(), local_ao.size());
+        const double* phi_tile = nullptr;
+        if (cache) {
+          phi_tile = cache->jets.data() + begin * n;
+        } else {
+          local_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+          basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
+                         local_ao.data(), local_ao.size());
+          phi_tile = local_ao.data();
+        }
         if (projection_norm && !local_panel.empty())
-          gemm('N', count, n, n, local_ao.data(), density.data(), local_panel.data(), 0.0);
+          gemm('N', count, n, n, phi_tile, density.data(), local_panel.data(), 0.0);
         for (std::size_t point = 0; point < count; ++point) {
-          const double* phi = local_ao.data() + point * n;
+          const double* phi = phi_tile + point * n;
           std::array<const double*, 3> jets{};
           if (need_first)
             for (unsigned k = 0; k < 3; ++k)
-              jets[k] = local_ao.data() + ((k + 1) * count + point) * n;
+              jets[k] = cache ? cache->jets.data() + ((k + 1) * cache->points + begin + point) * n
+                              : local_ao.data() + ((k + 1) * count + point) * n;
           std::array<double, 5> total{};
           if (projection_norm && !local_panel.empty() &&
               gga_projected_features(phi, jets, local_panel.data() + point * n, n, *projection_norm,
@@ -700,6 +770,9 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
             ++acc.field_points;
           else
             total = rks_features(phi, jets, n, density, factor, ingredient_mask);
+          if (retained_features) {
+            std::copy_n(total.begin(), 4, retained_features->values.begin() + 4 * (begin + point));
+          }
           double energy{};
           double rho_coefficient{};
           double kinetic_coefficient{};
@@ -750,7 +823,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
             }
         }
         if (!local_panel.empty())
-          gemm('T', n, n, count, local_ao.data(), local_panel.data(), acc.potential.data(), 1.0);
+          gemm('T', n, n, count, phi_tile, local_panel.data(), acc.potential.data(), 1.0);
       }
     });
     for (unsigned tid = 0; tid < nthreads; ++tid) {
@@ -771,25 +844,36 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
 #endif
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
-    ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
-    sample_xc_capacity(result, ao, count);
+    const double* phi_tile = nullptr;
+    if (cache) {
+      phi_tile = cache->jets.data() + begin * n;
+    } else {
+      ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+      sample_xc_capacity(result, ao, count);
+      basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, ao.data(),
+                     ao.size());
+      phi_tile = ao.data();
+    }
     if (!panel.empty())
       record.owned_numeric_bytes = std::max(
           record.owned_numeric_bytes, runtime::vector_capacities(ao, panel, result.potential));
-    basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, ao.data(),
-                   ao.size());
-    if (projection_norm) gemm('N', count, n, n, ao.data(), density.data(), panel.data(), 0.0);
+    if (projection_norm) gemm('N', count, n, n, phi_tile, density.data(), panel.data(), 0.0);
     for (std::size_t point = 0; point < count; ++point) {
-      const double* phi = ao.data() + point * n;
+      const double* phi = phi_tile + point * n;
       std::array<const double*, 3> jets{};
       if (need_first)
-        for (unsigned k = 0; k < 3; ++k) jets[k] = ao.data() + ((k + 1) * count + point) * n;
+        for (unsigned k = 0; k < 3; ++k)
+          jets[k] = cache ? cache->jets.data() + ((k + 1) * cache->points + begin + point) * n
+                          : ao.data() + ((k + 1) * count + point) * n;
       std::array<double, 5> total{};
       if (projection_norm &&
           gga_projected_features(phi, jets, panel.data() + point * n, n, *projection_norm, total))
         ++field_points;
       else
         total = rks_features(phi, jets, n, density, factor, ingredient_mask);
+      if (retained_features) {
+        std::copy_n(total.begin(), 4, retained_features->values.begin() + 4 * (begin + point));
+      }
       double energy{};
       double rho_coefficient{};
       double kinetic_coefficient{};
@@ -840,7 +924,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
         }
     }
     if (!panel.empty())
-      gemm('T', n, n, count, ao.data(), panel.data(), result.potential.data(), 1.0);
+      gemm('T', n, n, count, phi_tile, panel.data(), result.potential.data(), 1.0);
   }
   if (!panel.empty()) finish_gga_potential(result.potential, n);
   trace.number("grid_points", result.points);
@@ -852,7 +936,8 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
 } catch (const std::bad_alloc&) {
   if (!allow_panel) throw;
   return integrate_semilocal_rks(basis, grid, density, tile_points, source, ingredient_mask,
-                                 std::forward<Evaluator>(evaluate), method, restricted, false);
+                                 std::forward<Evaluator>(evaluate), method, restricted, false,
+                                 cache, retained_features);
 }
 
 template <class Evaluator>
@@ -1330,11 +1415,13 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
                                   const RksAoCache* cache = nullptr,
                                   RksGgaFeatureCache* retained_features = nullptr) {
 #ifdef __EMSCRIPTEN__
-  // Uncached full-range PBE and hybrids such as PBE0 use this legacy entry
-  // point. Share the bounded FP64 GGA contraction without changing the point
-  // program, its low-density tail, or the exchange and correlation scales.
-  if (allow_tail && !cache && !retained_features &&
-      gga_panel_bytes(basis.nao, std::min(tile_points, grid.point_count()), 1)) {
+  // Full-range PBE and hybrids such as PBE0 use this legacy entry point (both
+  // cached and uncached, including feature-retaining anchor builds). Always
+  // route through integrate_semilocal_rks on Emscripten so both small bases
+  // (nao < 32, scalar quadrature) and larger bases (FP64 GEMM panel path) get
+  // Web Worker parallelism without changing the point program, low-density
+  // tail, or scaling.
+  if (allow_tail) {
     const auto evaluate = [&](const double spin_rho[2], const double spin_gradient[2][3],
                               const double*) {
       const auto xc =
@@ -1348,8 +1435,8 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
       }
       return result;
     };
-    auto result =
-        integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate, "PBE");
+    auto result = integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate,
+                                          "PBE", nullptr, true, cache, retained_features);
     result.density_diagnostic.ingredient_mask = 3U;
     return result;
   }
@@ -1463,6 +1550,179 @@ ExactIncrementalXcIntegral integrate_pbe_rks_incremental_exact(
   std::vector<double> ao;
   const auto& points = grid.points();
   const auto& weights = grid.weights();
+#ifdef __EMSCRIPTEN__
+  RksGgaGemm gemm;
+  const auto panel_bytes = gga_panel_bytes(n, std::min(tile_points, result.total.points), 1);
+  const bool use_panel = panel_bytes && gemm.prepare();
+#if defined(__EMSCRIPTEN_PTHREADS__)
+  const std::size_t tile_count = (result.total.points + tile_points - 1) / tile_points;
+  const std::size_t tile_ao_bytes =
+      cache ? 0 : 4 * std::min(tile_points, result.total.points) * n * sizeof(double);
+  const std::size_t per_thread_bytes =
+      tile_ao_bytes + (use_panel ? 2 * panel_bytes : 0) + 2 * n * n * sizeof(double);
+  const unsigned mem_cap =
+      per_thread_bytes > 0
+          ? static_cast<unsigned>(std::max<std::size_t>(1, (24U << 20) / per_thread_bytes))
+          : 8U;
+  const unsigned nthreads = runtime::web_threads::worker_count(tile_count, mem_cap);
+#else
+  const std::size_t tile_count = (result.total.points + tile_points - 1) / tile_points;
+  const unsigned nthreads = 1U;
+#endif
+  if (use_panel || nthreads > 1U) {
+    const auto delta_projection_norm =
+        use_panel ? gga_projection_norm(delta_density, n) : std::nullopt;
+    const auto anchor_projection_norm =
+        (use_panel && !anchor_features) ? gga_projection_norm(anchor_density, n) : std::nullopt;
+    struct LocalIncAccum {
+      double anchor_energy{0.0};
+      double total_energy{0.0};
+      double electrons{0.0};
+      std::vector<double> total_potential;
+      std::vector<double> diff_potential;
+    };
+    std::vector<LocalIncAccum> locals(nthreads);
+    for (auto& local : locals) {
+      local.total_potential.assign(n * n, 0.0);
+      local.diff_potential.assign(n * n, 0.0);
+    }
+    const auto run_worker = [&](unsigned tid, unsigned total_workers) {
+      auto& acc = locals[tid];
+      std::vector<double> local_ao;
+      std::vector<double> panel_total;
+      std::vector<double> panel_diff;
+      std::vector<double> panel_anchor;
+      if (use_panel) {
+        panel_total.resize(panel_bytes / sizeof(double));
+        panel_diff.resize(panel_bytes / sizeof(double));
+        if (anchor_projection_norm) panel_anchor.resize(panel_bytes / sizeof(double));
+      }
+      for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+        const std::size_t begin = tile_idx * tile_points;
+        const std::size_t count = std::min(tile_points, result.total.points - begin);
+        const double* phi_tile = nullptr;
+        if (cache) {
+          phi_tile = cache->jets.data() + begin * n;
+        } else {
+          local_ao.resize(4 * count * n);
+          basis.evaluate(points.data() + 3 * begin, count, 1, 0, n, local_ao.data(),
+                         local_ao.size());
+          phi_tile = local_ao.data();
+        }
+        if (delta_projection_norm)
+          gemm('N', count, n, n, phi_tile, delta_density.data(), panel_diff.data(), 0.0);
+        if (anchor_projection_norm)
+          gemm('N', count, n, n, phi_tile, anchor_density.data(), panel_anchor.data(), 0.0);
+        for (std::size_t point = 0; point < count; ++point) {
+          const double* phi = phi_tile + point * n;
+          std::array<const double*, 3> jets{};
+          for (unsigned k = 0; k < 3; ++k)
+            jets[k] = cache ? cache->jets.data() + ((k + 1) * cache->points + begin + point) * n
+                            : local_ao.data() + ((k + 1) * count + point) * n;
+          std::array<double, 5> anchor{};
+          if (anchor_features) {
+            std::copy_n(anchor_features->values.begin() + 4 * (begin + point), 4, anchor.begin());
+          } else if (!anchor_projection_norm ||
+                     !gga_projected_features(phi, jets, panel_anchor.data() + point * n, n,
+                                             *anchor_projection_norm, anchor)) {
+            anchor = rks_features(phi, jets, n, anchor_density, nullptr, 7U);
+          }
+          std::array<double, 5> delta{};
+          if (!delta_projection_norm ||
+              !gga_projected_features(phi, jets, panel_diff.data() + point * n, n,
+                                      *delta_projection_norm, delta)) {
+            delta = rks_features(phi, jets, n, delta_density, nullptr, 7U);
+          }
+          std::array<double, 4> total{};
+          for (unsigned i = 0; i < 4; ++i) total[i] = anchor[i] + delta[i];
+          const double anchor_rho[2]{0.5 * anchor[0], 0.5 * anchor[0]};
+          const double total_rho[2]{0.5 * total[0], 0.5 * total[0]};
+          double anchor_gradient[2][3]{};
+          double total_gradient[2][3]{};
+          for (unsigned axis = 0; axis < 3; ++axis) {
+            anchor_gradient[0][axis] = anchor_gradient[1][axis] = 0.5 * anchor[axis + 1];
+            total_gradient[0][axis] = total_gradient[1][axis] = 0.5 * total[axis + 1];
+          }
+          const auto anchor_xc = evaluate_generated_pbe_point(anchor_rho, anchor_gradient,
+                                                              exchange_scale, correlation_scale);
+          const auto total_xc = evaluate_generated_pbe_point(total_rho, total_gradient,
+                                                             exchange_scale, correlation_scale);
+          if (!anchor_xc.valid || !total_xc.valid)
+            throw std::domain_error("invalid or unrepresentable incremental PBE features");
+          const double weight = weights[begin + point];
+          acc.anchor_energy += weight * anchor_xc.energy;
+          acc.total_energy += weight * total_xc.energy;
+          acc.electrons += weight * total[0];
+          const double diff_rho = total_xc.rho[0] - anchor_xc.rho[0];
+          const double diff_grad[3]{total_xc.gradient[0][0] - anchor_xc.gradient[0][0],
+                                    total_xc.gradient[0][1] - anchor_xc.gradient[0][1],
+                                    total_xc.gradient[0][2] - anchor_xc.gradient[0][2]};
+          if (use_panel) {
+            write_gga_weighted_jet(panel_total.data() + point * n, phi, jets, n, weight,
+                                   total_xc.rho[0], total_xc.gradient[0]);
+            write_gga_weighted_jet(panel_diff.data() + point * n, phi, jets, n, weight, diff_rho,
+                                   diff_grad);
+          } else {
+            for (std::size_t mu = 0; mu < n; ++mu) {
+              for (std::size_t nu = mu; nu < n; ++nu) {
+                const double phi_pair = phi[mu] * phi[nu];
+                const double grad_x_pair = jets[0][mu] * phi[nu] + phi[mu] * jets[0][nu];
+                const double grad_y_pair = jets[1][mu] * phi[nu] + phi[mu] * jets[1][nu];
+                const double grad_z_pair = jets[2][mu] * phi[nu] + phi[mu] * jets[2][nu];
+                const double total_contrib =
+                    weight *
+                    (total_xc.rho[0] * phi_pair + total_xc.gradient[0][0] * grad_x_pair +
+                     total_xc.gradient[0][1] * grad_y_pair + total_xc.gradient[0][2] * grad_z_pair);
+                const double diff_contrib =
+                    weight * (diff_rho * phi_pair + diff_grad[0] * grad_x_pair +
+                              diff_grad[1] * grad_y_pair + diff_grad[2] * grad_z_pair);
+                acc.total_potential[mu * n + nu] += total_contrib;
+                acc.diff_potential[mu * n + nu] += diff_contrib;
+                if (nu != mu) {
+                  acc.total_potential[nu * n + mu] += total_contrib;
+                  acc.diff_potential[nu * n + mu] += diff_contrib;
+                }
+              }
+            }
+          }
+        }
+        if (use_panel) {
+          gemm('T', n, n, count, phi_tile, panel_total.data(), acc.total_potential.data(), 1.0);
+          gemm('T', n, n, count, phi_tile, panel_diff.data(), acc.diff_potential.data(), 1.0);
+        }
+      }
+    };
+#if defined(__EMSCRIPTEN_PTHREADS__)
+    if (nthreads > 1U)
+      runtime::web_threads::run_parallel(nthreads,
+                                         [&](unsigned tid, unsigned w) { run_worker(tid, w); });
+    else
+#endif
+      run_worker(0U, 1U);
+    for (unsigned tid = 0; tid < nthreads; ++tid) {
+      result.anchor_energy += locals[tid].anchor_energy;
+      result.total.energy += locals[tid].total_energy;
+      result.total.electrons += locals[tid].electrons;
+      for (std::size_t idx = 0; idx < n * n; ++idx) {
+        result.total.potential[idx] += locals[tid].total_potential[idx];
+        result.potential_difference[idx] += locals[tid].diff_potential[idx];
+      }
+    }
+    if (use_panel) {
+      finish_gga_potential(result.total.potential, n);
+      finish_gga_potential(result.potential_difference, n);
+    }
+    result.energy_difference = result.total.energy - result.anchor_energy;
+    const auto finite = [](double value) { return std::isfinite(value); };
+    if (!std::isfinite(result.total.energy) || !std::isfinite(result.anchor_energy) ||
+        !std::isfinite(result.energy_difference) || !std::isfinite(result.total.electrons) ||
+        !std::all_of(result.total.potential.begin(), result.total.potential.end(), finite) ||
+        !std::all_of(result.potential_difference.begin(), result.potential_difference.end(),
+                     finite))
+      throw std::runtime_error("nonfinite incremental PBE result");
+    return result;
+  }
+#endif
   for (std::size_t begin = 0; begin < result.total.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.total.points - begin);
     if (!cache) {
