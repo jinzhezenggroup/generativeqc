@@ -77,8 +77,10 @@ The completion status and log include WASM job time separately from page/Worker
 startup. Compare the same method, grid, basis and force setting across devices.
 On Windows Edge, check whether enhanced security is active for the site if the
 same WASM job is unexpectedly slower than in another browser on that computer.
-There is no 16-atom limit. Native per-method basis/spin/property checks and the
-512 MiB WASM linear-memory budget still apply; unsupported inputs are errors.
+There is no 16-atom limit. Native per-method basis/spin/property checks, the
+512 MiB job-size budget (`examples/web/engine.mjs`), and the WASM linear-memory
+maximum (512 MiB single-threaded, 1 GiB with `GENERATIVEQC_WEB_THREADS=ON`)
+still apply; unsupported inputs are errors.
 For full-range exact CPU Fock builds through f that do not retain dense ERI
 derivatives, the WASM engine automatically uses symmetry-packed FP64 values
 when the dense Cartesian tensor would exceed 64 MiB. The packed values have a

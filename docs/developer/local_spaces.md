@@ -1,4 +1,86 @@
-# Restricted local occupied and pair spaces
+# Local spaces and native Smooth PNO/DLPNO
+
+GenerativeQC contains two distinct local-correlation layers:
+
+1. **Native C++/CUDA Smooth PNO / Smooth DLPNO runtime** (`generativeqc::local_cc`
+   under `src/posthf/smooth_dlpno*.{hpp,cpp,cu}`), which uses build-time
+   TensorIR AOT kernels for smooth spectral PNO filtering, Pipek–Mezey coupled-perturbed
+   localization (CPL), closed-shell and open-shell UHF analytic nuclear forces,
+   local `(T0)`/`(T1)`/`(T+)` triples, and multi-cardinal Smooth DLPNO-F12/ECP
+   focal-point execution.
+2. **Experimental Python local-space prototype** (`tools.generativeqc_local_cc`),
+   which builds immutable local occupied/pair spaces on CPU from canonical RHF
+   references for standalone inspection and benchmarking.
+
+Neither layer is registered as a public Python `Calculator` selector yet.
+
+## Native Smooth PNO / Smooth DLPNO runtime
+
+The native `generativeqc::local_cc` runtime eliminates discontinuous potential
+energy surfaces from hard PNO rank cutoffs by replacing step truncation with a
+$C^2$ quintic spectral filter and propagating exact reverse-mode Fréchet
+derivatives through the localization, pair-density, amplitude, Lambda, and
+coupled-perturbed response stages.
+
+### Core components and source ownership
+
+- **Compiler-owned AOT kernels**: `python/generativeqc_compiler/cc/smooth_pno.py`
+  and `python/generativeqc_compiler/cc/smooth_uhf_pno.py` define the smooth
+  PNO filter, pair-density, weighted-residual, and reverse-mode VJP TensorIR
+  programs emitted to CPU/BLAS and CUDA/cuBLAS headers by
+  `tools/generate_f12_aot.py`.
+- **Closed-shell Smooth PNO DF-CCSD** (`src/posthf/smooth_dlpno.{hpp,cpp,cuda.cu}`):
+  - Native Mulliken Pipek–Mezey occupied localization
+    (`localize_pipek_mezey_mulliken`) with analytic Jacobi sweeps and exact
+    CPL response for gradients.
+  - `SmoothPnoMode` supports `FullCanonical`, `HardPnoMp2Recovery`,
+    `StepWeight`, and `SmoothQuintic` ($f(x) = 6x^5 - 15x^4 + 10x^3$ on
+    finite $[n_{\text{lo}}, n_{\text{hi}}]$ with $n_{\text{lo}} < n_{\text{hi}}$),
+    with calibrated `SmoothPnoPreset` windows (`SmoothNormal`:
+    `(1.0e-7, 3.33e-7)`, `SmoothTight`: `(5.0e-8, 1.0e-7)`).
+  - `compute_smooth_pno_ccsd_cpu` evaluates energies, per-pair occupation and
+    weight diagnostics, and relaxed analytic Cartesian forces (`-dE/dR`,
+    Hartree/Bohr); analytic forces require a full-rank OBS overlap and reject
+    reduced-rank overlaps.
+- **Spatial screening and local triples**
+  (`src/posthf/smooth_dlpno_spatial.{hpp,cpp,cuda.cu}`,
+  `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): smooth pair/triple
+  screening weights and semicanonical local `(T0)` plus iterative local `(T1)`
+  with full off-diagonal localized occupied Fock couplings. For spatial
+  calculations with `include_ccsd=true`, analytic forces require
+  `SmoothQuintic` (with finite $n_{\text{lo}} < n_{\text{hi}}$) or
+  `FullCanonical`; `HardPnoMp2Recovery` and `StepWeight` reject analytic force
+  requests.
+- **Open-shell Smooth DLPNO-UHF**
+  (`src/posthf/smooth_dlpno_uhf.{hpp,cpp,cuda.cu}`):
+  - Uses atom-summed Mulliken support proxies
+    $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$, which are
+    strictly $SO(3)$-invariant for real-spherical AO shells so linear
+    degenerate radicals (such as $^2\Pi$ OH) preserve exact axial $SO(2)$
+    Goldstone invariance and avoid spurious orbital-rotation forces. The native
+    driver also accepts Cartesian AO input, where summing unmetricized
+    Cartesian component squares for $l \ge 2$ shells (such as Cartesian $d$
+    shells) does not retain strict $SO(3)$ invariance.
+  - Solves symmetric coupled UHF CPHF with preconditioned conjugate gradients
+    (PCG) and handles empty minority-spin channels ($n_{\text{occ},\beta} = 0$)
+    and small-core scalar MDF ECPs (`ECP10MDF`, `ECP28MDF`) analytically.
+- **Unified multi-cardinal focal-point driver**
+  (`src/posthf/smooth_dlpno_focal.{hpp,cpp}`):
+  - `execute_smooth_dlpno_focal_cpu` (E+F) and
+    `execute_smooth_dlpno_focal_energy_cpu` (strict energy-only) combine
+    multi-cardinal CBS HF(+CABS) and local MP2(-F12/3C(FIX)), local CCSD(-F12b)
+    increments, `SmoothFocalTriplesModel` (`None`, `LocalT0`, `LocalT1`,
+    `LocalT0Plus`, `LocalT1Plus` via build-time AOT `(T+)` with exact cotangents),
+    and optional additive `ΔCV` and closed-shell X2C-1e/DLU `ΔSR` slots.
+  - Open-shell UHF F12/CABS and UHF X2C-1e `ΔSR` currently reject explicitly
+    with `std::invalid_argument` (open-shell heavy-atom scalar relativity uses
+    small-core MDF ECPs).
+
+See the
+[Smooth DLPNO-UHF and focal decision note](../../.agents/notes/implemented/numerics/2026-12-04-smooth-dlpno-uhf-screening-and-focal.md)
+for the $SO(3)$ invariance analysis, ablation checks, and verification gates.
+
+## Experimental Python local-space prototype
 
 `tools.generativeqc_local_cc` builds experimental local spaces from the immutable
 canonical RHF reference and bounded integral providers. It implements Mulliken
@@ -6,7 +88,7 @@ Pipek–Mezey occupied localization, projected AO virtual domains, and restricte
 pair-natural orbitals (PNOs). It does not register local MP2, local CCSD(T), or
 local-correlation gradients as production methods.
 
-## Mathematical conventions
+### Mathematical conventions
 
 Occupied localization maximizes `sum(A,i) q[A,i]**2`, where `q` contains spatial
 orbital Mulliken atomic populations. Symmetrized atomic population operators
@@ -65,7 +147,7 @@ same Hamiltonian. With truncation, this is a projection of canonical MP2 into
 pair spaces. It does not solve the coupled approximate local-MP2 equations and
 is not marketed as DLPNO-MP2 or another established local method.
 
-## Ownership, identities and budgets
+### Ownership, identities and budgets
 
 Records own immutable FP64 arrays. Parent reference, Hamiltonian, localization,
 domain, pair labels, spectra, thresholds and ranks remain explicit. Projectors

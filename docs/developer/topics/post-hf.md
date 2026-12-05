@@ -1,8 +1,8 @@
 # Post-HF subsystem
 
-MP2, RCCSD, UCCSD, triples, Lambda and correlated nuclear gradients. Read the shared post-HF architecture before an individual solver or response stage.
+MP2, RCCSD, UCCSD, triples, Lambda, correlated nuclear gradients, explicitly correlated F12 methods, and native smooth local correlation. Read the shared post-HF architecture before an individual solver or response stage.
 
-**Suggested starting path:** [Post-HF overview](../posthf.md) → [RCCSD](../rccsd.md) → [DF-CCSD(T)](../df_ccsdt.md).
+**Suggested starting path:** [Post-HF overview](../posthf.md) → [RCCSD](../rccsd.md) → [DF-CCSD(T)](../df_ccsdt.md) → [F12 methods](../f12.md). For local occupied/pair spaces and native Smooth PNO/DLPNO, see [Local spaces and Smooth PNO](../local_spaces.md).
 
 ## Browse this subsystem
 
@@ -30,4 +30,5 @@ MP2, RCCSD, UCCSD, triples, Lambda and correlated nuclear gradients. Read the sh
 ../df_ccsdt
 ../df_ccsdt_gradient
 ../df_hf_preconvergence
+../f12
 ```

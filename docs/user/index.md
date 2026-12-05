@@ -16,6 +16,7 @@ quickstart
 methods
 native_cli
 native_cpp
+web_workbench
 ```
 
 ## Set up the electronic state

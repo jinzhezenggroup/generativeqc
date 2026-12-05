@@ -1,10 +1,18 @@
 # Native C and C++ API
 
-The stable native declarations live in
-[`generativeqc.h`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/generativeqc.h).
+The stable native C declarations are exposed through the umbrella header
+[`generativeqc.h`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/generativeqc.h),
+which includes the modular domain headers under
+[`include/generativeqc/c_api/`](https://github.com/jinzhezenggroup/generativeqc/tree/master/include/generativeqc/c_api)
+(`types.h`, `scf_dft_types.h`, `resources_cbs.h`, `response.h`, `system_hf.h`,
+`calculation_batch.h`, and `dispersion_nonlocal.h`). Standalone public headers
+provide specialized domain APIs, including explicitly correlated F12
+([`f12.h`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/f12.h)),
+native Fock/geometry-optimization helpers (`fock.h`, `geometry_optimizer.hpp`),
+and generated method identifiers (`generated_method_ids.h`).
 The move-only C++ convenience wrappers are in
-[`generativeqc.hpp`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/generativeqc.hpp).
-The explicit Kohn-Sham composition builder is in
+[`generativeqc.hpp`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/generativeqc.hpp),
+and the explicit Kohn-Sham composition builder is in
 [`ks.hpp`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/ks.hpp).
 Internal `src/` headers are not public API declarations.
 
@@ -251,6 +259,28 @@ summary is written only on API success. These schedules bound their own numeric
 storage, not physical operator/provider allocations. See the
 [response architecture](../developer/response.md#installed-solver-policies)
 for the narrower Python admission gate and compatibility paths.
+
+## Explicitly correlated F12 C ABI
+
+[`include/generativeqc/f12.h`](https://github.com/jinzhezenggroup/generativeqc/blob/master/include/generativeqc/f12.h)
+exposes build-time AOT explicitly correlated F12 entry points using the same
+versioned `struct_size` / `abi_version` descriptor discipline as
+`generativeqc.h`:
+
+| Entry point | Contract |
+| --- | --- |
+| `generativeqc_df_mp2_f12_energy_v1` | Synchronous closed-shell `DF-MP2-F12/3C(FIX)` energy breakdown (HF, CABS singles, ordinary MP2, F12 correction, total) and contraction work on CPU or CUDA. Requires matching OBS, CABS+, and DF auxiliary systems on the same geometry; returns `NOT_IMPLEMENTED` for open-shell (`multiplicity != 1`) or unsupported backends. |
+| `generativeqc_df_mp2_f12_forces_v1` | Same closed-shell `DF-MP2-F12/3C(FIX)` contract plus analytic Cartesian nuclear forces (`-dE/dR`, Hartree/Bohr, length `3 * natoms`) into `total_forces` and optional per-component force buffers (`hf_forces`, `cabs_singles_forces`, `mp2_ordinary_forces`, `f12_correction_forces`). All non-NULL force buffers must be disjoint. |
+| `generativeqc_f12_tplus_v1` | Context-free host AOT evaluation of the scale-invariant `(T+)` triples correction and optional cotangents (`mp2_cotangent`, `f12_cotangent`, `triples_cotangent`) over active channels. |
+| `generativeqc_f12_focal_combine_v1` | Context-free host BLAS AOT linear combination of focal-point component energies and Cartesian forces. |
+
+Energies are in Hartree, forces in Hartree/Bohr, and Slater geminal exponents
+(`slater_beta`, defaulting to `1.0` when `0`) in $\text{bohr}^{-1}$. All input
+and output buffers are borrowed for the synchronous call only; `energy_v1` and
+`forces_v1` serialize on the supplied context lock and run with zero Python
+execution. See [F12 methods and focal-point execution](../developer/f12.md) for
+the full native C++/CUDA architecture (including internal C++ `CCSD-F12b` and
+open-shell UHF pipelines).
 
 ## Native basis projection
 
