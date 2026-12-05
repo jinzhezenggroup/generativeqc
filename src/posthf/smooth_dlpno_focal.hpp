@@ -21,11 +21,19 @@ enum class SmoothFocalTriplesModel {
   LocalT0 = 1,
   /** Iterative local (T1) with full off-diagonal localized occupied Fock couplings. */
   LocalT1 = 2,
-  /** Kállay (T+) scaling built explicitly on top of the local (T0) parent and matched
-   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  /** Per-localized-orbital Kállay (T+) scaling built explicitly on top of the local (T0)
+   * parent and matched local-MP2 / localized semicanonical diagonal-Fock MP2-F12 ratios (with
+   * exact AOT cotangent chain-rule forces). The localized F12 per-orbital input F_i uses the
+   * rotated occupied Fock diagonal, so it is a separate semicanonical approximation whose sum
+   * generally differs from the separately evaluated canonical f12_correction_energy under
+   * non-degenerate occupied mixing. */
   LocalT0Plus = 3,
-  /** Kállay (T+) scaling built explicitly on top of the local (T1) parent and matched
-   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  /** Per-localized-orbital Kállay (T+) scaling built explicitly on top of the local (T1)
+   * parent and matched local-MP2 / localized semicanonical diagonal-Fock MP2-F12 ratios (with
+   * exact AOT cotangent chain-rule forces). The localized F12 per-orbital input F_i uses the
+   * rotated occupied Fock diagonal, so it is a separate semicanonical approximation whose sum
+   * generally differs from the separately evaluated canonical f12_correction_energy under
+   * non-degenerate occupied mixing. */
   LocalT1Plus = 4,
 };
 
