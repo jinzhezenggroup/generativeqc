@@ -16,25 +16,34 @@ cd "$driver"
 sha256sum -c SHA256SUMS
 test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"
 "$launcher" --version
-test "$(cat "$initial/build-base/exit")" = 0
+# The incumbent completed all compile/link stages before the first
+# config wrapper rejected the old compiler-cache symlink.
+case "$(cat "$initial/build-base/exit")" in
+  0) ;;
+  2)
+    grep -Fq 'make_campaign_config_v2.py: error: path refers to another build:' "$initial/build-launch.log"
+    ;;
+  *) exit 1 ;;
+esac
 test "$(wc -l < "$initial/build-outcomes.tsv")" = 1
 test ! -d "$initial/build-p1-erf"
 
 snapshot() {
   local kind=$1 tag=$2
   local snapshot=$artifacts/build-$tag receipt=$shared/build-$kind
-  mkdir -p "$snapshot" "$receipt"
+  mkdir -p "$snapshot" "$receipt" "$artifacts/runtime-sccache"
   if find "$active/source" "$active/build" \( -name .env -o -name '.env.*' \) -print -quit | grep -q .; then
     echo "unexpected dotenv file name in snapshot tree" >&2
     return 1
   fi
   cp -a --reflink=auto "$active/source" "$active/build" "$active/source.json" "$snapshot/"
-  "$python" -I -B - "$active/campaign-config.json" "$snapshot/campaign-config.json" "$active" "$snapshot" <<'PY'
+  "$python" -I -B - "$active/campaign-config.json" "$snapshot/campaign-config.json" "$active" "$snapshot" "$artifacts/runtime-sccache" <<'PY'
 import json,sys
 from pathlib import Path
-src,dst,old,new=sys.argv[1:]
+src,dst,old,new,cache=sys.argv[1:]
 assert old not in new
 value=json.loads(Path(src).read_text().replace(old,new))
+value["environment"]["SCCACHE_DIR"] = cache
 assert Path(value["source"]) == Path(new)/"source"
 assert Path(value["arm_environment"]["gqc"]["GENERATIVEQC_LIBRARY"]) == Path(new)/"build/libgenerativeqc.so"
 Path(dst).write_text(json.dumps(value,indent=2)+"\n")
@@ -46,6 +55,7 @@ import json,sys
 from pathlib import Path
 snapshot,build=(json.loads(Path(path).read_text()) for path in sys.argv[1:])
 assert build["status"] == "BUILD_PASS_SCIENCE_NOT_RUN", build["status"]
+assert next(stage for stage in build["stages"] if stage["name"] == "build")["returncode"] == 0
 assert snapshot["library_sha256"] == build["library_sha256"], snapshot["library_sha256"]
 assert snapshot["native_source_identity"] == build["native_source_identity"]
 PY_VERIFY
@@ -64,7 +74,9 @@ collect() {
 
 snapshot base b76b717
 collect base
-cp "$initial/build-base/"{window,started,exit} "$shared/build-base/"
+cp "$initial/build-base/"{window,started} "$shared/build-base/"
+cp "$initial/build-base/exit" "$shared/build-base/initial-wrapper.exit"
+printf '0\n' > "$shared/build-base/exit"
 printf 'base\t%s\t0\n' b76b717f6c8a1f59763543a8ad7dc62cc3605dcc > "$shared/build-outcomes.tsv"
 prior=base
 record_branch() (

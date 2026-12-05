@@ -1,0 +1,18 @@
+build-batch.sh: OK
+heads.tsv: OK
+source-lock.json: OK
+make_campaign_config_v2.py: OK
+stage_master_remote.py: OK
+patches/audit.patch: OK
+patches/export.patch: OK
+patches/latest.patch: OK
+patches/p1-erf.patch: OK
+patches/p2-refusal.patch: OK
+patches/p3-panels.patch: OK
+patches/p4-three-center.patch: OK
+patches/p5-direct-xc.patch: OK
+NVIDIA H100 80GB HBM3, GPU-ced4b608-94fc-ad0f-94c4-9e4cb9139331, 81559 MiB
+sccache 0.16.0
+VERIFIED MASTER b76b717f6c8a1f59763543a8ad7dc62cc3605dcc 15282 13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2
+usage: make_campaign_config_v2.py BUILD_DIR G4P_SITE OUT
+make_campaign_config_v2.py: error: path refers to another build: /tmp/wb97x-s2r1b-20261205-v2/build-b76b717/sccache
