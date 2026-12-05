@@ -1,0 +1,18 @@
+t1x:C6H12O/rxn5941:1941
+baseline peak_device_sample 19299041280
+{'cuda_ks_xc_shared': {'count': 12, 'gpu_ms': 1786.7124489999999}, 'ks_jk': {'count': 12, 'gpu_ms': 7621.590821}, 'ks_xc': {'count': 12, 'gpu_ms': 1850.3189539999996}}
+candidate peak_device_sample 19303235584
+{'cuda_ks_xc_shared': {'count': 12, 'gpu_ms': 1845.1510309999996}, 'ks_jk': {'count': 12, 'gpu_ms': 33081.416020000004}, 'ks_xc': {'count': 12, 'gpu_ms': 1909.5597050000003}}
+t1x:C6H12O/rxn5941:9
+baseline peak_device_sample 19299041280
+{'cuda_ks_xc_shared': {'count': 14, 'gpu_ms': 2036.9604199999999}, 'ks_jk': {'count': 14, 'gpu_ms': 8046.694885000001}, 'ks_xc': {'count': 14, 'gpu_ms': 2112.317655}}
+candidate peak_device_sample 19303235584
+{'cuda_ks_xc_shared': {'count': 14, 'gpu_ms': 2043.5486449999999}, 'ks_jk': {'count': 14, 'gpu_ms': 33524.50169999999}, 'ks_xc': {'count': 14, 'gpu_ms': 2116.677994}}
+t1x:C2H4O2/rxn1312:1065
+baseline peak_device_sample 19259195392
+{'cuda_ks_xc_shared': {'count': 11, 'gpu_ms': 685.4706611999999}, 'ks_jk': {'count': 11, 'gpu_ms': 1463.785323}, 'ks_xc': {'count': 11, 'gpu_ms': 717.6892128999999}}
+candidate peak_device_sample 19263389696
+{'cuda_ks_xc_shared': {'count': 11, 'gpu_ms': 677.1517106}, 'ks_jk': {'count': 11, 'gpu_ms': 3989.6041889999997}, 'ks_xc': {'count': 11, 'gpu_ms': 702.8223306000001}}
+receipt_bytes 27592
+
+OK
