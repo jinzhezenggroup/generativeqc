@@ -1,0 +1,4 @@
+{"role": "exact", "incumbent": 6.396723977755755, "candidate": 25.30989324168947, "n": 13, "pairs": 39, "mean_saving": -18.908831181935966, "wins_above_spread": 0, "losses_above_spread": 13}
+{"role": "fitted", "incumbent": 1.185490393138025, "candidate": 1.193672754918225, "n": 8, "pairs": 52, "mean_saving": -0.00508513895329088, "wins_above_spread": 0, "losses_above_spread": 1}
+
+OK
