@@ -1,0 +1,17 @@
+manifest-v3.json: OK
+stage2/devset-v1.json: OK
+stream/dft_stream.py: OK
+stream/bse_inputs.py: OK
+stream/run_streams.py: OK
+stream/stream_analyze.py: OK
+stream/engine_agreement.py: OK
+stream/gates-tune.json: OK
+stream/gates-measure-wb97x-l3-589b5c1.json: OK
+stream/gates-measure-wb97x-l5-589b5c1.json: OK
+stream/caps-measure-wb97x-l3-589b5c1.json: OK
+stream/caps-measure-wb97x-l5-589b5c1.json: OK
+stream/preliminary_estimate.py: OK
+tune 12 275 counted ID and coordinate hashes verified
+dev 180 3600 counted ID and coordinate hashes verified
+Read-only qz preflight; no worker executed.
+exit=0

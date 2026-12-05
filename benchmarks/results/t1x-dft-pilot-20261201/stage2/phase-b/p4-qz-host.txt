@@ -1,0 +1,10 @@
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'
+Collecting ziglang==0.15.2
+  Downloading ziglang-0.15.2-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl.metadata (3.2 kB)
+Downloading ziglang-0.15.2-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl (93.5 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 93.5/93.5 MB 8.7 MB/s eta 0:00:00
+Installing collected packages: ziglang
+Successfully installed ziglang-0.15.2
+0.15.2
+P4 host packing: independent planes, ragged panels, repanelled reader, exact budget and overflow passed

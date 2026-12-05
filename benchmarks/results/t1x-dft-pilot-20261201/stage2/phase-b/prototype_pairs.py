@@ -14,7 +14,18 @@ from pathlib import Path
 DIAGNOSTIC_PREFIX = "GENERATIVEQC_DIAG_"
 ISOLATED_KNOBS = {
     "P1a": {"GENERATIVEQC_DIAG_BOUNDED_ERF": "1"},
-    "P1b-df": {"GENERATIVEQC_DIAG_ERF_REPLAY": "df"},
+    "P1b-df": {
+        "GENERATIVEQC_DIAG_ERF_REPLAY": "df",
+        "GENERATIVEQC_DIAG_ERF_REPLAY_POPULATE": "component",
+    },
+    "P1b-df-shared": {
+        "GENERATIVEQC_DIAG_ERF_REPLAY": "df",
+        "GENERATIVEQC_DIAG_ERF_REPLAY_POPULATE": "shared",
+    },
+    "P1b-df-shared-audit": {
+        "GENERATIVEQC_DIAG_ERF_REPLAY": "df",
+        "GENERATIVEQC_DIAG_ERF_REPLAY_POPULATE": "shared-audit",
+    },
     "P1b-direct-control": {"GENERATIVEQC_DIAG_ERF_REPLAY": "direct-control"},
     "P2": {"GENERATIVEQC_DIAG_EARLY_ERF_REFUSAL": "1"},
     "P3-raw": {"GENERATIVEQC_DIAG_ERF_RAW_LEASE": "1"},
@@ -24,6 +35,7 @@ ISOLATED_KNOBS = {
         "GENERATIVEQC_DIAG_ERF_RESPONSE_TILE_128": "1",
     },
     "P4-attribution": {},
+    "P4-paired": {"GENERATIVEQC_DIAG_PAIRED_RAW_DF": "1"},
     "P5": {"GENERATIVEQC_DIAG_COMPACT_DIRECT_XC": "1"},
 }
 TUNE = "C6H12O/rxn5941"
@@ -87,10 +99,10 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--trace-only", action="store_true")
     args = parser.parse_args()
-    if args.prototype == "P4-attribution" and not args.trace_only:
-        parser.error("P4-attribution times isolated trace components")
-    if args.prototype == "P1b-df" and args.jk != "df":
-        parser.error("P1b-df requires the DF arm")
+    if args.prototype in {"P4-attribution", "P1b-df-shared-audit"} and not args.trace_only:
+        parser.error("this prototype is a trace-only diagnostic")
+    if (args.prototype.startswith("P1b-df") or args.prototype == "P4-paired") and args.jk != "df":
+        parser.error("this prototype requires the DF arm")
     if args.prototype in {"P1b-direct-control", "P5"} and args.jk != "direct":
         parser.error("this prototype requires the Direct arm")
     if (args.jk == "mixed" or args.arm != "gqc") and ISOLATED_KNOBS[args.prototype]:

@@ -1,5 +1,5 @@
 diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
-index 9739d2fb2..a511ae53d 100644
+index 9739d2fb2..e38b76a21 100644
 --- a/src/methods/dft_method.cpp
 +++ b/src/methods/dft_method.cpp
 @@ -836,7 +836,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
@@ -11,7 +11,7 @@ index 9739d2fb2..a511ae53d 100644
        if (options_.automatic_xc_tile_points) {
          // Resolve the two consumers independently. Explicit SCF tiles retain
          // force inheritance; an explicit force tile always wins over this policy.
-@@ -869,13 +869,27 @@ class KsPreparedState final : public KsSingleOwnerPort {
+@@ -869,13 +869,28 @@ class KsPreparedState final : public KsSingleOwnerPort {
          const bool compact_fitted =
              fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
              dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
@@ -36,11 +36,12 @@ index 9739d2fb2..a511ae53d 100644
                                      basis_.nao < 512 &&
                                      options_.application_precision_budget[0] == 0.0;
 -        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
-+        if (unconstrained && (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
++        if (unconstrained &&
++            (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
            runtime::CudaTargetInfo target;
            char device_name[256]{};
            auto status = runtime::cuda_device_facts(device, target, device_name);
-@@ -891,11 +905,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
+@@ -891,11 +906,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
              if (status != cudaSuccess)
                throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
              const bool headroom = available >= (1ULL << 30);
@@ -54,7 +55,7 @@ index 9739d2fb2..a511ae53d 100644
              } else if (headroom || large_nonlocal) {
                options_.xc_tile_points = dft::automatic_ks_scf_tile(
                    0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
-@@ -937,7 +951,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+@@ -937,7 +952,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
            const auto pending = cudaGetLastError();
            if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
              throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));

@@ -20,10 +20,10 @@ index 5a5d72f2e..afa35d967 100644
        if (!fitted_occupied_requested) whitened = {};
        runtime::cuda_trace::trace_counter("response_borrowed_radial_occupied_factor", 1);
 diff --git a/src/scf/cuda/df_gradient_bridge.cu b/src/scf/cuda/df_gradient_bridge.cu
-index a90edb3cc..5192b1d82 100644
+index a90edb3cc..80fe713ca 100644
 --- a/src/scf/cuda/df_gradient_bridge.cu
 +++ b/src/scf/cuda/df_gradient_bridge.cu
-@@ -1079,11 +1079,14 @@ generativeqc_status execute_cuda_df_hf_gradient(
+@@ -1079,11 +1079,15 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                   terms.size() == 1 && terms[0].coulomb_coefficient == 0.0 &&
                                   terms[0].exchange_coefficient != 0.0 &&
                                   occupied->factors[0].rank && !whitened;
@@ -36,11 +36,12 @@ index a90edb3cc..5192b1d82 100644
 -        occupied->nbf != n || occupied->naux != a || !source || borrowed || packed_raw ||
 -        (whitened && !whitened->packed_pairs) || terms.size() > occupied->factors.size()) {
 +        occupied->nbf != n || occupied->naux != a || !source || borrowed ||
-+        (packed_raw && !spectral_raw_lease) || (whitened && !whitened->packed_pairs) || terms.size() > occupied->factors.size()) {
++        (packed_raw && !spectral_raw_lease) || (whitened && !whitened->packed_pairs) ||
++        terms.size() > occupied->factors.size()) {
        detail = "streamed occupied DF factors differ from the full-rank metric owner";
        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
      }
-@@ -1317,7 +1320,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
+@@ -1317,7 +1321,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
      // adjoints. Shell folding does not require a full-rank metric or an occupied
      // lease; retain its existing FP64 algebra, warp schedule and strict screen.
      const bool range_shell_eligible =
@@ -50,7 +51,7 @@ index a90edb3cc..5192b1d82 100644
          (!source_algebra || std::string_view(source_algebra) == "blas");
      runtime::cuda_trace::trace_counter("response_source_derivative_qualification_requested",
                                         source_schedule == "qualify");
-@@ -1706,8 +1710,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
+@@ -1706,8 +1711,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
        const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
                                          !raw_coulomb && panel_capacity / 2 < a &&
                                          panel_capacity > a;
@@ -65,15 +66,16 @@ index a90edb3cc..5192b1d82 100644
                ? std::min(occupied_tile,
                           (recycle_projection ? occupied->recyclable_final_projection_elements
 diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
-index e671e16fb..59079476a 100644
+index e671e16fb..9d28604bb 100644
 --- a/src/scf/fock_prepared.cpp
 +++ b/src/scf/fock_prepared.cpp
-@@ -736,6 +736,33 @@ struct PreparedFockPlan::Impl {
+@@ -736,6 +736,35 @@ struct PreparedFockPlan::Impl {
            }
          }
        }
 +      // Local ablation: retain physical A within the existing value allowance.
 +      // Never borrow from the response budget or change the metric policy.
++      std::optional<DensityFittingTilePlan> incumbent_raw_lease_tiles;
 +      const char* raw_lease = std::getenv("GENERATIVEQC_DIAG_ERF_RAW_LEASE");
 +      if (raw_lease && std::string_view(raw_lease) == "1" && data.range_omega > 0.0 &&
 +          df_derivatives && reserved_rank && strategy.spec.spin == FockSpin::Restricted &&
@@ -91,6 +93,7 @@ index e671e16fb..59079476a 100644
 +          if (candidate.stores_full_three_center &&
 +              candidate.value_storage.rank_capacity == tiles.value_storage.rank_capacity &&
 +              candidate.peak_workspace_bytes <= plan_budget) {
++            incumbent_raw_lease_tiles = tiles;
 +            tiles = candidate;
 +            retained = true;
 +          }
@@ -102,3 +105,64 @@ index e671e16fb..59079476a 100644
  #endif
        data.resolved_budget = resolved;
        data.df_gradient_budget = resolved.response_bytes;
+@@ -771,16 +800,52 @@ struct PreparedFockPlan::Impl {
+           tiles.stores_full_three_center &&
+           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
+           tiles.value_storage.rank_capacity == 0;
++      CudaDensityFittingJkPlan* raw_plan{};
++      const auto prepare_plan = [&] {
++        // The plan factory takes ownership of the source even on refusal.
++        auto* transferred = source.release();
++        return create_cuda_density_fitting_jk_plan_from_source(
++            device, &transferred, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
++            tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
++            tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace);
++      };
++#if GENERATIVEQC_HAS_CUDA
++      const auto original_source_bytes =
++          incumbent_raw_lease_tiles ? cuda_density_fitting_integral_source_device_bytes(source.get())
++                                    : 0;
++#endif
++      auto status = prepare_plan();
++#if GENERATIVEQC_HAS_CUDA
++      if (status == GENERATIVEQC_STATUS_OUT_OF_MEMORY && incumbent_raw_lease_tiles) {
++        const auto pending = cudaGetLastError();
++        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) {
++          checked(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
++        }
++        runtime::df_progress::Scope retry("diagnostic_erf_raw_lease_capacity_retry");
++        tiles = *incumbent_raw_lease_tiles;
++        raw_source = nullptr;
++        std::size_t recreated_nbf{}, recreated_naux{};
++        checked(create_cuda_density_fitting_integral_source(
++                    device, {system}, {*auxiliary}, &raw_source, metrics, recreated_nbf,
++                    recreated_naux, detail, &source_policy),
++                detail);
++        source.reset(raw_source);
++        if (recreated_nbf != nbf || recreated_naux != naux)
++          throw std::logic_error("raw-lease retry recreated an incompatible DF source");
++        if (source_allowance)
++          checked(try_prepare_cuda_df_md_raw_source(source.get(), system, *auxiliary,
++                                                     source_allowance, host_allowance, detail),
++                  detail);
++        if (cuda_density_fitting_integral_source_device_bytes(source.get()) > original_source_bytes)
++          throw std::bad_alloc();
++        diagnostic.fitted_source = cuda_density_fitting_integral_source_diagnostic(source.get());
++        status = prepare_plan();
++        retry.finish();
++      }
++#endif
++      checked(status, detail);
+       data.value_storage = tiles.value_storage.pairs;
+       diagnostic.variant.df_pair_storage = data.value_storage;
+-      CudaDensityFittingJkPlan* raw_plan{};
+-      // from_source owns the transferred handle on both success and failure.
+-      raw_source = source.release();
+-      checked(create_cuda_density_fitting_jk_plan_from_source(
+-                  device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
+-                  tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
+-                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
+-              detail);
+       cuda_df.reset(raw_plan);
+ #if GENERATIVEQC_HAS_CUDA
+       if (coulomb_only_packing && diagnostic.variant.df_md_coulomb_requested) {
