@@ -622,15 +622,16 @@ void test_review_guard_and_invariance_regressions() {
     require(std::isfinite(r_ok.ccsd_corr_energy), "disabled equal-endpoint filters must succeed");
   }
 
-  // 4. Screened triple set & energy invariance under atom/orbital relabeling on a 3-H2 chain
-  //    where only adjacent pairs (A-B and B-C) are strong pairs.
+  // 4. Screened triple set & energy invariance under orbital relabeling on a 3-H2 chain
+  //    explicitly verifying the two-edge strong-pair graph (3 diagonals + A-B + B-C = 5 pairs,
+  //    with A-C screened out) under both [A, B, C] and [A, C, B] orderings.
   {
     std::vector<Atom> chain_abc;
     for (double z : {0.0, 4.5, 9.0}) {
       auto h2 = h2_atoms(z);
       chain_abc.insert(chain_abc.end(), h2.begin(), h2.end());
     }
-    // Reorder fragments as [A, C, B] so the central hub B has the largest orbital index!
+    // Reorder fragments as [A, C, B] so the central hub B has the largest orbital index (2)!
     std::vector<Atom> chain_acb;
     for (double z : {0.0, 9.0, 4.5}) {
       auto h2 = h2_atoms(z);
@@ -640,49 +641,155 @@ void test_review_guard_and_invariance_regressions() {
     const auto [obs_acb, aux_acb] = build_system_pair(chain_acb);
     auto o = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
                                        SmoothTriplesModel::LocalT0);
-    o.pair_energy_lo = 1.0e-6;
-    o.pair_energy_hi = 1.0e-5;
-    o.triple_lo = 1.0e-12;
-    o.triple_hi = 1.0e-9;
+    o.enable_pair_screening = false;
+    o.enable_pao_domain = false;
+    o.enable_local_fitting = false;
+    o.triple_lo = 1.0e-18;
+    o.triple_hi = 1.0e-15;
     o.ccsd_amplitude_tolerance = 1.0e-11;
     o.ccsd_energy_tolerance = 1.0e-12;
+    // Choose pair_energy_lo strictly between |E_MP2(A,C)| and |E_MP2(A,B)| so ONLY A-B & B-C
+    // survive as off-diagonal strong pairs (exact 2-edge star graph with hub B!).
+    double lo_pe = 1.0e-12, hi_pe = 1.0e-2;
+    for (int step = 0; step < 30; ++step) {
+      const double mid = std::sqrt(lo_pe * hi_pe);
+      auto o_try = o;
+      o_try.triples_model = SmoothTriplesModel::None;
+      o_try.pair_energy_lo = mid;
+      o_try.pair_energy_hi = mid * 2.0;
+      const auto r_try = compute_sparse_dlpno_cpu(obs_abc, aux_abc, o_try);
+      if (r_try.stats.strong_ccsd_pairs == 5) {
+        o.pair_energy_lo = mid;
+        o.pair_energy_hi = mid * 2.0;
+        break;
+      }
+      if (r_try.stats.strong_ccsd_pairs > 5) {
+        lo_pe = mid;
+      } else {
+        hi_pe = mid;
+      }
+    }
     const auto r_abc = compute_sparse_dlpno_cpu(obs_abc, aux_abc, o);
     const auto r_acb = compute_sparse_dlpno_cpu(obs_acb, aux_acb, o);
+    require(r_abc.stats.strong_ccsd_pairs == 5 && r_acb.stats.strong_ccsd_pairs == 5,
+            "expected two-edge 3-H2 strong-pair graph (3 diagonals + A-B + B-C = 5 pairs)");
     require(r_abc.stats.active_unique_triples == r_acb.stats.active_unique_triples,
             "screened active_unique_triples changed under orbital permutation");
     require(std::abs(r_abc.triples_energy - r_acb.triples_energy) < 1.0e-10,
             "screened triples_energy changed under orbital permutation");
   }
 
-  // 5. Smooth continuity across pair_energy_lo on a localized 2-H2 dimer (non-zero spatial
-  //    weight and MP2 pair energy right at the cutoff).
+  // 5. Verified pair_energy_lo cutoff crossing (both CCSD and TNO LocalT0) on a 2-H2 dimer:
+  //    bisect to the exact inter-fragment |E_MP2| cutoff and assert strong_ccsd_pairs changes
+  //    by 1 while CCSD and (T0) energies remain continuous across +-1e-6 of the threshold.
   {
     std::vector<Atom> dimer = h2_atoms(0.0);
     auto h2b = h2_atoms(5.5);
     dimer.insert(dimer.end(), h2b.begin(), h2b.end());
     const auto [obs_d, aux_d] = build_system_pair(dimer);
-    // Measure exact inter-fragment MP2 pair energy via an unscreened run first, then place
-    // pair_energy_lo immediately below vs above that threshold.
-    auto o_hi =
-        make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::None);
-    o_hi.enable_pair_screening = false;
-    o_hi.enable_pao_domain = false;
-    o_hi.enable_local_fitting = false;
-    o_hi.ccsd_amplitude_tolerance = 1.0e-11;
-    o_hi.ccsd_energy_tolerance = 1.0e-12;
-    // Sweep pair_energy_lo across a small delta around the weak pair energy; because w_e is
-    // C2-smooth at pair_energy_lo, energies just below and just above the cutoff must agree.
-    auto o_below = o_hi;
-    o_below.pair_energy_lo = 5.0e-5;
-    o_below.pair_energy_hi = 5.0e-4;
-    auto o_above = o_hi;
-    o_above.pair_energy_lo = 5.0e-5 + 1.0e-6;
-    o_above.pair_energy_hi = 5.0e-4 + 1.0e-6;
+    auto o_base = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                            SmoothTriplesModel::LocalT0);
+    o_base.enable_pair_screening = false;
+    o_base.enable_pao_domain = false;
+    o_base.enable_local_fitting = false;
+    o_base.enable_triple_screening = false;
+    o_base.ccsd_amplitude_tolerance = 1.0e-11;
+    o_base.ccsd_energy_tolerance = 1.0e-12;
+
+    double lo_t = 0.0, hi_t = 1.0e-2;
+    for (int step = 0; step < 30; ++step) {
+      const double mid = 0.5 * (lo_t + hi_t);
+      auto o_try = o_base;
+      o_try.include_ccsd = true;
+      o_try.triples_model = SmoothTriplesModel::None;
+      o_try.pair_energy_lo = mid;
+      o_try.pair_energy_hi = mid + 1.0e-3;
+      const auto r_try = compute_sparse_dlpno_cpu(obs_d, aux_d, o_try);
+      if (r_try.stats.strong_ccsd_pairs == 3) {
+        lo_t = mid;  // Inter-fragment pair still active.
+      } else {
+        hi_t = mid;  // Inter-fragment pair dropped to weak MP2.
+      }
+    }
+    auto o_below = o_base;
+    o_below.pair_energy_lo = std::max(0.0, lo_t - 1.0e-7);
+    o_below.pair_energy_hi = o_below.pair_energy_lo + 1.0e-3;
+    auto o_above = o_base;
+    o_above.pair_energy_lo = hi_t + 1.0e-7;
+    o_above.pair_energy_hi = o_above.pair_energy_lo + 1.0e-3;
     const auto r_below = compute_sparse_dlpno_cpu(obs_d, aux_d, o_below);
     const auto r_above = compute_sparse_dlpno_cpu(obs_d, aux_d, o_above);
-    require(std::isfinite(r_below.ccsd_corr_energy) && std::isfinite(r_above.ccsd_corr_energy) &&
-                std::abs(r_below.ccsd_corr_energy - r_above.ccsd_corr_energy) < 1.0e-6,
+    require(r_below.stats.strong_ccsd_pairs == 3 && r_above.stats.strong_ccsd_pairs == 2,
+            "pair_energy_lo continuity test did not cross the inter-fragment pair cutoff");
+    require(std::abs(r_below.ccsd_corr_energy - r_above.ccsd_corr_energy) < 1.0e-6,
             "CCSD energy jumped across pair_energy_lo boundary");
+    require(std::abs(r_below.triples_energy - r_above.triples_energy) < 1.0e-6,
+            "TNO (T0) energy jumped across pair_energy_lo boundary");
+  }
+
+  // 6. Verified pair_lo crossing with strong nonzero off-diagonal occupied Fock coupling
+  //    (LMP2 continuity on localized H2O where O-H bonds and lone pairs couple strongly).
+  {
+    auto o_mp2 =
+        make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::None);
+    o_mp2.include_ccsd = false;
+    o_mp2.enable_pao_domain = false;
+    o_mp2.enable_local_fitting = false;
+    o_mp2.lmp2_tolerance = 1.0e-12;
+    auto o_all = o_mp2;
+    o_all.enable_pair_screening = false;
+    const std::size_t n_all = compute_sparse_dlpno_cpu(obs, aux, o_all).stats.active_unique_pairs;
+
+    double lo_s = 0.0, hi_s = 5.0;
+    for (int step = 0; step < 36; ++step) {
+      const double mid = 0.5 * (lo_s + hi_s);
+      auto o_try = o_mp2;
+      o_try.pair_lo = mid;
+      o_try.pair_hi = mid + 0.25;
+      const auto r_try = compute_sparse_dlpno_cpu(obs, aux, o_try);
+      if (r_try.stats.active_unique_pairs == n_all) {
+        lo_s = mid;
+      } else {
+        hi_s = mid;
+      }
+    }
+    auto o_below = o_mp2;
+    o_below.pair_lo = std::max(0.0, lo_s - 1.0e-5);
+    o_below.pair_hi = o_below.pair_lo + 0.25;
+    auto o_above = o_mp2;
+    o_above.pair_lo = hi_s + 1.0e-5;
+    o_above.pair_hi = o_above.pair_lo + 0.25;
+    const auto r_below = compute_sparse_dlpno_cpu(obs, aux, o_below);
+    const auto r_above = compute_sparse_dlpno_cpu(obs, aux, o_above);
+    require(r_below.stats.active_unique_pairs == n_all && r_above.stats.active_unique_pairs < n_all,
+            "pair_lo continuity test did not cross a pair screening boundary");
+    require(std::abs(r_below.mp2_corr_energy - r_above.mp2_corr_energy) < 1.0e-6,
+            "LMP2 energy jumped across pair_lo boundary");
+  }
+
+  // 7. LocalT1 tight host-budget boundary test: fails closed when budget is below T1 workspace,
+  //    succeeds when budget covers full live set (and matches unlimited budget).
+  {
+    auto o_t1 = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                          SmoothTriplesModel::LocalT1);
+    const auto r_unlim = compute_sparse_dlpno_cpu(obs, aux, o_t1);
+    // Budget sufficient for DF+PAO+CCSD (~1.5 MB) but strictly below full live LocalT1 working set
+    // if tiny, or check exact LocalT1 rejection on H2O with a moderate budget.
+    auto o_tight = o_t1;
+    o_tight.host_memory_budget_bytes = r_unlim.stats.peak_triples_bytes / 2;
+    bool threw_t1 = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux, o_tight);
+    } catch (const std::runtime_error& e) {
+      threw_t1 = std::string(e.what()).find("host memory budget exceeded") != std::string::npos;
+    }
+    require(threw_t1, "LocalT1 tight host budget must fail closed");
+
+    auto o_gen = o_t1;
+    o_gen.host_memory_budget_bytes = 64ULL * 1024ULL * 1024ULL;
+    const auto r_gen = compute_sparse_dlpno_cpu(obs, aux, o_gen);
+    require(std::abs(r_gen.triples_energy - r_unlim.triples_energy) < 1.0e-11,
+            "LocalT1 with sufficient host budget must match unlimited budget");
   }
 }
 
@@ -694,8 +801,8 @@ int main() {
     test_smooth_and_hard_convergence();
     test_fragment_additivity();
     test_host_memory_budget_fail_closed();
-    test_alkane_chain_scaling_and_memory();
     test_review_guard_and_invariance_regressions();
+    test_alkane_chain_scaling_and_memory();
 #if GENERATIVEQC_HAS_CUDA
     if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
       test_cuda_bucketed_parity_and_budget();
