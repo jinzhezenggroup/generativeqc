@@ -1334,6 +1334,11 @@ class _CalculatorExecutionMixin:
                     precision=item.precision,
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
+                    fock_builds=(
+                        item.fock_builds
+                        if item.executed_backend == "cuda" and self._ks_options is not None
+                        else None
+                    ),
                     exchange_provider=item.exchange_provider,
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
@@ -1623,6 +1628,11 @@ class _CalculatorExecutionMixin:
                 cc_performance=cc_performance,
                 physical_residual_rms=physical_residual_rms,
                 ks_diagnostic=ks_diagnostic,
+                fock_builds=(
+                    ks_diagnostic.fock_builds
+                    if backend == "cuda" and ks_diagnostic is not None
+                    else None
+                ),
                 exchange_provider=self._ks_options.exchange_provider
                 if self._ks_options
                 else None,

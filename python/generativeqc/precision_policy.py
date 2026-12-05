@@ -439,7 +439,7 @@ def _solve_record(
             "post_scf_fock_builds",
         )
         if work.get("operator_work_counters_valid") is True and all(
-            name in work for name in counters
+            type(work.get(name)) is int for name in counters
         ):
             fock_builds = sum(work[name] for name in counters)
     return PrecisionSolve(
@@ -889,6 +889,11 @@ class PrecisionCalculator:
                     incremental_direct_jk=item.incremental_direct_jk,
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
+                    fock_builds=(
+                        item.fock_builds
+                        if item.executed_backend == "cuda" and item.ks_diagnostic is not None
+                        else None
+                    ),
                     exchange_provider=item.exchange_provider,
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
