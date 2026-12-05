@@ -40,7 +40,8 @@ coupled-perturbed response stages.
     `(1.0e-7, 3.33e-7)`, `SmoothTight`: `(5.0e-8, 1.0e-7)`).
   - `compute_smooth_pno_ccsd_cpu` evaluates energies, per-pair occupation and
     weight diagnostics, and relaxed analytic Cartesian forces (`-dE/dR`,
-    Hartree/Bohr).
+    Hartree/Bohr); analytic forces require a full-rank OBS overlap and reject
+    reduced-rank overlaps.
 - **Spatial screening and local triples**
   (`src/posthf/smooth_dlpno_spatial.{hpp,cpp,cuda.cu}`,
   `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): smooth pair/triple
