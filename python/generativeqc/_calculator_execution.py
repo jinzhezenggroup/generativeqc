@@ -1337,7 +1337,7 @@ class _CalculatorExecutionMixin:
                     fock_builds=(
                         item.fock_builds
                         if item.executed_backend == "cuda"
-                        and self._ks_options is not None
+                        and item.ks_diagnostic is not None
                         else None
                     ),
                     exchange_provider=item.exchange_provider,
