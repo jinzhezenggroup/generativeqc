@@ -570,9 +570,9 @@ def test_cpu_resident_rejects_non_c_contiguous_layout() -> None:
         TARGET,
         schedule=TensorSchedule(views=True, fuse=False, direct_gemm=True, layouts=True),
     )
-    if any(
+    assert any(
         not s.virtual and s.layout is not None and not s.layout.is_c_contiguous
         for s in plan.steps
-    ):
-        with pytest.raises(ValueError, match="C-contiguous"):
-            emit_cpu_resident_source(plan)
+    ), "expected planner to materialize at least one non-C-contiguous layout"
+    with pytest.raises(ValueError, match="C-contiguous"):
+        emit_cpu_resident_source(plan)
