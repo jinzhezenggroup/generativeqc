@@ -14,7 +14,8 @@
 GenerativeQC is a GPU-accelerated quantum chemistry program. Its
 [scientific compiler](docs/developer/compiler_architecture.md) turns
 declarative method definitions into specialized CPU and CUDA kernels. One
-native library serves Python, C, C++, and the standalone CLI.
+native library serves Python, C, C++, the standalone CLI, and a
+[browser WebAssembly workbench](docs/user/web_workbench.md).
 
 ## Highlights
 

@@ -3,9 +3,10 @@
 This inventory describes the README energy plus analytic-force paths and the
 public built-in versus explicit compilation boundary. Routing and module
 families were inspected at source commit
-`7f27810b9c08e23a198e4f1d8d47846641` (after `#2227` R0–R6 retirement, including
-`#3467`, `#3449`, `#3469`, `#3486`, `#3490`, and `#3498`); the
-[canonical source publisher][source-publication] defines the byte contract below.
+`7f27810b9c08e23a198e4f1d8d47846641` (following retirement of implicit
+calculation-time JIT across the public SCF, force, and second-order endpoints);
+the [canonical source publisher][source-publication] defines the byte contract
+below.
 This is source inspection, not a compilation-count, first-use latency, GPU execution or
 scientific qualification result. `NOT_OBSERVED` means no calculation-time
 compiler invocation was found in the traced route; it does not certify every
@@ -143,7 +144,7 @@ Public second-order endpoints (`Calculator.hessian`, `Calculator.hessian_vector_
 and `PreparedBatch.hessian_vector_products`) execute through the linked native
 CPU and CUDA second-order owners (`c_api_ks_host_hessian.cpp`,
 `c_api_ks_hessian.cpp`, `cuda_ks_wb97mv_hessian.cu`) and linked AOT D3(BJ)
-second-order HVP (`#3449`, `#3469`, `#3490`) with no calculation-time compiler
+second-order HVP with no calculation-time compiler
 invocation (**NOT_OBSERVED**). The retired Python `rks_hessian` fallback and
 default runtime D3 codegen are no longer invoked by public `Calculator`. The
 only retained bounded Python second-order exception is CPU-only
@@ -156,11 +157,11 @@ Runtime compilation remains **explicitly opt-in** for advanced extension and
 research surfaces, never activated by ordinary built-in execution:
 
 - **Public TensorIR JIT** (`generativeqc.extensions.tensor.compile`): explicit
-  bounded CPU and CUDA TensorIR compilation (`#1107`, `#3432`); inspection and
+  bounded CPU and CUDA TensorIR compilation; inspection and
   capability queries (`compile_capabilities`) never probe a toolchain.
 - **Custom user XC expressions** (`generativeqc.extensions.xc.compile_expression`
   and `compile_expression_method`): explicit host/CUDA scalar-expression point
-  compilation (`#3296`, `#3437`, `#3438`); `Calculator` refuses uncompiled
+  compilation; `Calculator` refuses uncompiled
   `UserExpression` graphs fail-closed and never invokes a compiler during
   preparation or execution.
 - **Experimental integral autodiff** (`generativeqc.experimental.integral_autodiff`)
