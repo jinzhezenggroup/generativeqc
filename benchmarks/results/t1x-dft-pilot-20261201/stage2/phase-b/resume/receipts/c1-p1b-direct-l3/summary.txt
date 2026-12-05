@@ -1,0 +1,3 @@
+{"incumbent": 6.956033018240261, "candidate": 3.4368598421015557, "n": 21, "pairs": 63, "mean_saving": 3.518114715925462, "wins_above_spread": 21, "losses_above_spread": 0}
+
+OK
