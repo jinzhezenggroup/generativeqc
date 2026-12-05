@@ -167,7 +167,17 @@ def _inspect_automatic_point_sources(
     case_pattern = re.compile(
         rf"case\s+0x{functional_code:x}U:\s*return\s+&cuda_xc_detail::([a-z0-9_]+)::program;"
     )
-    for shard_path in sorted(shard_dir.glob("shard_*.cu")):
+    # The generator and CMake both name numbered translation units this way.
+    # The unnumbered registry is a dispatcher and cannot prove a point binding.
+    shard_name = re.compile(r"generated_libxc_semilocal_cuda_[0-9]+\.cu")
+    shards = sorted(
+        path for path in shard_dir.glob("*.cu") if shard_name.fullmatch(path.name)
+    )
+    if not shards:
+        raise FileNotFoundError(
+            f"no generated automatic XC CUDA shard translation units in {shard_dir}"
+        )
+    for shard_path in shards:
         text = shard_path.read_text(encoding="utf-8")
         match = case_pattern.search(text)
         if match is None:
