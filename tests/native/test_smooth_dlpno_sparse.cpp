@@ -1,0 +1,565 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/types.hpp"
+#include "posthf/smooth_dlpno.hpp"
+#include "posthf/smooth_dlpno_sparse.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
+
+namespace {
+
+using generativeqc::core::Atom;
+using generativeqc::core::Primitive;
+using generativeqc::core::Shell;
+using generativeqc::core::System;
+using generativeqc::local_cc::compute_smooth_local_triples_cpu;
+using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::compute_sparse_dlpno_cpu;
+using generativeqc::local_cc::SmoothLocalTriplesOptions;
+using generativeqc::local_cc::SmoothPnoCcsdOptions;
+using generativeqc::local_cc::SmoothPnoMode;
+using generativeqc::local_cc::SmoothTriplesModel;
+using generativeqc::local_cc::SparseDlpnoOptions;
+using generativeqc::local_cc::SparseDlpnoResult;
+
+constexpr double kAngstromToBohr = 1.8897261246257702;
+
+void require(bool cond, const std::string& msg) {
+  if (!cond) {
+    throw std::runtime_error("test_smooth_dlpno_sparse failure: " + msg);
+  }
+}
+
+void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,
+               const std::vector<std::pair<double, double>>& prims) {
+  Shell sh{};
+  sh.atom_index = atom;
+  sh.angular_momentum = l;
+  for (const auto& [e, c] : prims) sh.primitives.push_back(Primitive{e, c});
+  sys.shells.push_back(std::move(sh));
+}
+
+void add_o_obs_dz(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}, {0.380389, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}, {0.380389, 0.39195739}});
+  add_shell(sys, atom, 1, {{0.25, 1.0}});
+}
+
+void add_c_obs_dz(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{71.61683735, 0.15432897}, {13.04509632, 0.53532814}, {3.53051216, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{2.94124936, -0.09996723}, {0.68348310, 0.39951283}, {0.22228992, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{2.94124936, 0.15591628}, {0.68348310, 0.60768372}, {0.22228992, 0.39195739}});
+  add_shell(sys, atom, 1, {{0.18, 1.0}});
+}
+
+void add_h_obs_dz(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0,
+            {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}});
+  add_shell(sys, atom, 0, {{0.12, 1.0}});
+}
+
+void add_o_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{40.0, 1.0}});
+  add_shell(sys, atom, 0, {{10.0, 1.0}});
+  add_shell(sys, atom, 0, {{2.5, 1.0}});
+  add_shell(sys, atom, 0, {{0.6, 1.0}});
+  add_shell(sys, atom, 1, {{8.0, 1.0}});
+  add_shell(sys, atom, 1, {{2.0, 1.0}});
+  add_shell(sys, atom, 1, {{0.5, 1.0}});
+  add_shell(sys, atom, 2, {{3.5, 1.0}});
+  add_shell(sys, atom, 2, {{0.9, 1.0}});
+}
+
+void add_c_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{25.0, 1.0}});
+  add_shell(sys, atom, 0, {{6.0, 1.0}});
+  add_shell(sys, atom, 0, {{1.5, 1.0}});
+  add_shell(sys, atom, 0, {{0.38, 1.0}});
+  add_shell(sys, atom, 1, {{5.0, 1.0}});
+  add_shell(sys, atom, 1, {{1.25, 1.0}});
+  add_shell(sys, atom, 1, {{0.32, 1.0}});
+  add_shell(sys, atom, 2, {{1.6, 1.0}});
+}
+
+void add_h_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{3.5, 1.0}});
+  add_shell(sys, atom, 0, {{0.85, 1.0}});
+  add_shell(sys, atom, 1, {{0.9, 1.0}});
+}
+
+std::pair<System, System> build_system_pair(const std::vector<Atom>& atoms) {
+  System obs{}, aux{};
+  obs.atoms = atoms;
+  aux.atoms = atoms;
+  obs.charge = aux.charge = 0;
+  obs.multiplicity = aux.multiplicity = 1;
+  obs.basis_representation = aux.basis_representation = generativeqc::core::kSphericalBasis;
+  for (std::uint32_t a = 0; a < atoms.size(); ++a) {
+    if (atoms[a].atomic_number == 8) {
+      add_o_obs_dz(obs, a);
+      add_o_aux(aux, a);
+    } else if (atoms[a].atomic_number == 6) {
+      add_c_obs_dz(obs, a);
+      add_c_aux(aux, a);
+    } else if (atoms[a].atomic_number == 1) {
+      add_h_obs_dz(obs, a);
+      add_h_aux(aux, a);
+    } else {
+      throw std::invalid_argument("Unsupported atomic number in test_smooth_dlpno_sparse");
+    }
+  }
+  return {obs, aux};
+}
+
+std::vector<Atom> h2o_atoms() {
+  return {
+      Atom{8, {0.0, 0.0, 0.0}},
+      Atom{1, {0.0, 0.757 * kAngstromToBohr, 0.586 * kAngstromToBohr}},
+      Atom{1, {0.0, -0.757 * kAngstromToBohr, 0.586 * kAngstromToBohr}},
+  };
+}
+
+std::vector<Atom> h2_atoms(double z_shift_bohr) {
+  return {
+      Atom{1, {0.0, 0.0, z_shift_bohr}},
+      Atom{1, {0.0, 0.0, z_shift_bohr + 0.74 * kAngstromToBohr}},
+  };
+}
+
+/** Build an all-trans linear alkane C_n H_{2n+2} with tetrahedral C-C (1.54 A) and C-H (1.09 A). */
+std::vector<Atom> linear_alkane_atoms(std::size_t n_carbons) {
+  const double r_cc = 1.54 * kAngstromToBohr;
+  const double r_ch = 1.09 * kAngstromToBohr;
+  const double sin_half = std::sqrt(2.0 / 3.0);  // sin(109.4712 deg / 2)
+  const double cos_half = std::sqrt(1.0 / 3.0);  // cos(109.4712 deg / 2)
+  const double dx = r_cc * sin_half;
+  const double dy = r_cc * cos_half;
+
+  std::vector<Atom> atoms;
+  atoms.reserve(3 * n_carbons + 2);
+  for (std::size_t m = 0; m < n_carbons; ++m) {
+    const double cx = static_cast<double>(m) * dx;
+    const double cy = (m % 2 == 0) ? 0.0 : dy;
+    atoms.push_back(Atom{6, {cx, cy, 0.0}});
+    const double h_y_dir = (m % 2 == 0) ? -1.0 : 1.0;
+    atoms.push_back(Atom{1, {cx, cy + h_y_dir * r_ch * cos_half, r_ch * sin_half}});
+    atoms.push_back(Atom{1, {cx, cy + h_y_dir * r_ch * cos_half, -r_ch * sin_half}});
+  }
+  // Terminal H on C_0 (along -x, +y) and on C_{n-1}.
+  atoms.push_back(Atom{1, {-r_ch * sin_half, r_ch * cos_half, 0.0}});
+  const double last_x = static_cast<double>(n_carbons - 1) * dx;
+  const double last_y = ((n_carbons - 1) % 2 == 0) ? 0.0 : dy;
+  const double last_dir = ((n_carbons - 1) % 2 == 0) ? 1.0 : -1.0;
+  atoms.push_back(Atom{1, {last_x + r_ch * sin_half, last_y + last_dir * r_ch * cos_half, 0.0}});
+  return atoms;
+}
+
+SparseDlpnoOptions make_full_canonical_options(bool localize, SmoothTriplesModel triples_model) {
+  SparseDlpnoOptions o{};
+  o.mode = SmoothPnoMode::FullCanonical;
+  o.localize_occupied = localize;
+  o.enable_pao_domain = false;
+  o.enable_local_fitting = false;
+  o.enable_pair_screening = false;
+  o.enable_pair_energy_screening = false;
+  o.enable_tno_filter = false;
+  o.enable_triple_screening = false;
+  o.filter_singles = false;
+  o.triples_model = triples_model;
+  o.ccsd_amplitude_tolerance = 1.0e-11;
+  o.ccsd_energy_tolerance = 1.0e-12;
+  o.lmp2_tolerance = 1.0e-12;
+  o.t1_tolerance = 1.0e-11;
+  return o;
+}
+
+SparseDlpnoOptions make_local_sparse_options(SmoothPnoMode mode, double pno_hi,
+                                             SmoothTriplesModel triples_model) {
+  SparseDlpnoOptions o{};
+  o.mode = mode;
+  o.pno_lo = 0.3 * pno_hi;
+  o.pno_hi = pno_hi;
+  o.localize_occupied = true;
+  o.enable_pao_domain = true;
+  o.pao_lo = 1.0e-4;
+  o.pao_hi = 1.0e-2;
+  o.enable_local_fitting = true;
+  o.fit_lo = 1.0e-4;
+  o.fit_hi = 1.0e-2;
+  o.enable_pair_screening = true;
+  o.pair_lo = 1.0e-6;
+  o.pair_hi = 1.0e-3;
+  o.enable_pair_energy_screening = true;
+  o.pair_energy_lo = 3.0e-5;
+  o.pair_energy_hi = 1.0e-4;
+  o.enable_tno_filter = true;
+  o.tno_lo = 3.0e-9;
+  o.tno_hi = 1.0e-8;
+  o.enable_triple_screening = true;
+  o.triple_lo = 1.0e-7;
+  o.triple_hi = 1.0e-4;
+  o.filter_singles = true;
+  o.triples_model = triples_model;
+  return o;
+}
+
+void test_canonical_parity() {
+  std::cout << "[Test 1] Full-space canonical DF-MP2 / DF-CCSD / (T0) / (T1) parity on H2O...\n";
+  const auto [obs, aux] = build_system_pair(h2o_atoms());
+
+  // Reference: existing dense canonical DF-CCSD(T) driver.
+  SmoothLocalTriplesOptions ref_opts{};
+  ref_opts.model = SmoothTriplesModel::LocalT0;
+  ref_opts.enable_tno_filter = false;
+  ref_opts.enable_triple_screening = false;
+  ref_opts.spatial_cc_options.enable_pao_domain = false;
+  ref_opts.spatial_cc_options.enable_local_fitting = false;
+  ref_opts.spatial_cc_options.enable_pair_screening = false;
+  ref_opts.spatial_cc_options.ccsd_options.mode = SmoothPnoMode::FullCanonical;
+  ref_opts.spatial_cc_options.ccsd_options.localize_occupied = false;
+  ref_opts.spatial_cc_options.ccsd_options.filter_singles = false;
+  ref_opts.spatial_cc_options.ccsd_options.ccsd_amplitude_tolerance = 1.0e-11;
+  ref_opts.spatial_cc_options.ccsd_options.ccsd_energy_tolerance = 1.0e-12;
+  const auto ref_can = compute_smooth_local_triples_cpu(obs, aux, ref_opts);
+
+  // Sparse engine in canonical occupied basis (T0):
+  const auto sp_can = compute_sparse_dlpno_cpu(
+      obs, aux, make_full_canonical_options(false, SmoothTriplesModel::LocalT0));
+
+  // Sparse engine in Pipek-Mezey localized occupied basis (T1) must recover identical canonical
+  // DF-MP2, DF-CCSD, and DF-CCSD(T) energies!
+  const auto sp_loc_t1 = compute_sparse_dlpno_cpu(
+      obs, aux, make_full_canonical_options(true, SmoothTriplesModel::LocalT1));
+
+  const double d_hf = std::abs(sp_can.hf_energy - ref_can.hf_energy);
+  const double d_mp2_can = std::abs(sp_can.mp2_corr_energy - ref_can.mp2_corr_energy);
+  const double d_cc_can = std::abs(sp_can.ccsd_corr_energy - ref_can.ccsd_corr_energy);
+  const double d_t0_can = std::abs(sp_can.triples_energy - ref_can.triples_energy);
+
+  const double d_mp2_loc = std::abs(sp_loc_t1.mp2_corr_energy - ref_can.mp2_corr_energy);
+  const double d_cc_loc = std::abs(sp_loc_t1.ccsd_corr_energy - ref_can.ccsd_corr_energy);
+  const double d_t1_loc = std::abs(sp_loc_t1.triples_energy - ref_can.triples_energy);
+
+  std::cout << std::scientific << std::setprecision(3) << "  canonical (T0) diffs: dHF=" << d_hf
+            << " dMP2=" << d_mp2_can << " dCCSD=" << d_cc_can << " dT0=" << d_t0_can << "\n"
+            << "  localized (T1) diffs: dMP2=" << d_mp2_loc << " dCCSD=" << d_cc_loc
+            << " dT1=" << d_t1_loc << " (LMP2 it=" << sp_loc_t1.lmp2_iterations
+            << ", CCSD it=" << sp_loc_t1.ccsd_iterations
+            << ", T1 it=" << sp_loc_t1.triples_iterations << ")\n";
+
+  require(d_hf < 1.0e-12, "HF canonical parity failed");
+  require(d_mp2_can < 1.0e-11, "MP2 canonical parity failed");
+  require(d_cc_can < 1.0e-10, "CCSD canonical parity failed");
+  require(d_t0_can < 1.0e-10, "(T0) canonical parity failed");
+  require(d_mp2_loc < 1.0e-10, "Localized LMP2 canonical recovery failed");
+  require(d_cc_loc < 1.0e-10, "Localized CCSD canonical recovery failed");
+  require(d_t1_loc < 1.0e-10, "Localized (T1) canonical recovery failed");
+}
+
+void test_smooth_and_hard_convergence() {
+  std::cout
+      << "[Test 2] SmoothQuintic & HardPnoMp2Recovery convergence toward canonical DF-CCSD(T)...\n";
+  const auto [obs, aux] = build_system_pair(h2o_atoms());
+  const auto ref = compute_sparse_dlpno_cpu(
+      obs, aux, make_full_canonical_options(false, SmoothTriplesModel::LocalT0));
+
+  for (const SmoothPnoMode mode :
+       {SmoothPnoMode::SmoothQuintic, SmoothPnoMode::HardPnoMp2Recovery}) {
+    const char* name = (mode == SmoothPnoMode::SmoothQuintic) ? "SmoothQuintic" : "HardPnoMp2";
+    double prev_err = 1.0e9;
+    for (const double pno_hi : {1.0e-4, 1.0e-6, 1.0e-8, 1.0e-10}) {
+      auto opts = make_local_sparse_options(mode, pno_hi, SmoothTriplesModel::LocalT1);
+      opts.enable_pao_domain = false;
+      opts.enable_local_fitting = false;
+      opts.enable_pair_screening = false;
+      opts.enable_pair_energy_screening = false;
+      opts.enable_triple_screening = false;
+      opts.tno_lo = 0.3 * pno_hi;
+      opts.tno_hi = pno_hi;
+      const auto r = compute_sparse_dlpno_cpu(obs, aux, opts);
+      const double err_cc = std::abs(r.ccsd_corr_energy - ref.ccsd_corr_energy);
+      const double err_tot = std::abs(r.total_corr_energy - ref.total_corr_energy);
+      std::cout << "  " << name << " pno_hi=" << std::scientific << std::setprecision(1) << pno_hi
+                << " mean_pno=" << std::fixed << std::setprecision(2) << r.stats.mean_pno_rank
+                << " mean_tno=" << r.stats.mean_tno_rank << " |dCCSD|=" << std::scientific
+                << std::setprecision(2) << err_cc << " |dCCSD(T)|=" << err_tot
+                << " mp2_rec=" << r.mp2_pno_recovery_energy << "\n";
+      require(err_tot <= prev_err + 1.0e-6,
+              "Total correlation error failed to decrease monotonically");
+      prev_err = err_tot;
+    }
+    require(prev_err < 1.0e-5, "Tight PNO/TNO did not converge within 1e-5 Eh of canonical");
+  }
+}
+
+void test_fragment_additivity() {
+  std::cout << "[Test 3] Fragment size consistency (H2O + H2 @ 1e7 bohr)...\n";
+  const auto a = h2o_atoms();
+  const auto b = h2_atoms(1.0e7);
+  std::vector<Atom> ab = a;
+  ab.insert(ab.end(), b.begin(), b.end());
+
+  const auto [obs_a, aux_a] = build_system_pair(a);
+  const auto [obs_b, aux_b] = build_system_pair(b);
+  const auto [obs_ab, aux_ab] = build_system_pair(ab);
+
+  for (const auto model : {SmoothTriplesModel::LocalT0, SmoothTriplesModel::LocalT1}) {
+    auto opts = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, model);
+    opts.lmp2_tolerance = 1.0e-12;
+    opts.ccsd_amplitude_tolerance = 1.0e-11;
+    opts.ccsd_energy_tolerance = 1.0e-12;
+    opts.t1_tolerance = 1.0e-11;
+    const auto ra = compute_sparse_dlpno_cpu(obs_a, aux_a, opts);
+    const auto rb = compute_sparse_dlpno_cpu(obs_b, aux_b, opts);
+    const auto rab = compute_sparse_dlpno_cpu(obs_ab, aux_ab, opts);
+
+    const double d_hf = std::abs(rab.hf_energy - (ra.hf_energy + rb.hf_energy));
+    const double d_mp2 = std::abs(rab.mp2_corr_energy - (ra.mp2_corr_energy + rb.mp2_corr_energy));
+    const double d_cc =
+        std::abs(rab.ccsd_corr_energy - (ra.ccsd_corr_energy + rb.ccsd_corr_energy));
+    const double d_tr = std::abs(rab.triples_energy - (ra.triples_energy + rb.triples_energy));
+    const char* mname = (model == SmoothTriplesModel::LocalT0) ? "(T0)" : "(T1)";
+    std::cout << "  " << mname << " additivity: dHF=" << std::scientific << std::setprecision(2)
+              << d_hf << " dMP2=" << d_mp2 << " dCCSD=" << d_cc << " dT=" << d_tr
+              << " pairs(A+B)=" << (ra.stats.active_unique_pairs + rb.stats.active_unique_pairs)
+              << " vs AB=" << rab.stats.active_unique_pairs << " triples(A+B)="
+              << (ra.stats.active_unique_triples + rb.stats.active_unique_triples)
+              << " vs AB=" << rab.stats.active_unique_triples << "\n";
+
+    require(d_hf < 1.0e-9, "HF additivity failed");
+    require(d_mp2 < 1.0e-9, "MP2 additivity failed");
+    require(d_cc < 1.0e-9, "CCSD additivity failed");
+    require(d_tr < 1.0e-9, "Triples additivity failed");
+    require(rab.stats.active_unique_pairs ==
+                ra.stats.active_unique_pairs + rb.stats.active_unique_pairs,
+            "Cross-fragment pairs were not screened out");
+    require(rab.stats.active_unique_triples ==
+                ra.stats.active_unique_triples + rb.stats.active_unique_triples,
+            "Cross-fragment triples were not screened out");
+  }
+}
+
+void test_host_memory_budget_fail_closed() {
+  std::cout << "[Test 4] Host memory budget preflight fail-closed enforcement...\n";
+  const auto [obs, aux] = build_system_pair(h2o_atoms());
+
+  auto opts =
+      make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::LocalT0);
+  opts.host_memory_budget_bytes = 1024;
+  bool threw = false;
+  try {
+    (void)compute_sparse_dlpno_cpu(obs, aux, opts);
+  } catch (const std::runtime_error& e) {
+    threw = std::string(e.what()).find("host memory budget exceeded") != std::string::npos;
+  }
+  require(threw, "Expected fail-closed host_memory_budget_bytes exception");
+  std::cout << "  fail-closed budget check passed.\n";
+}
+
+void test_alkane_chain_scaling_and_memory() {
+  std::cout
+      << "[Test 5] Linear alkane chain scaling & memory-boundedness (C4..C10 DZ, frozen C 1s)...\n";
+
+  // First measure sparse vs full-canonical accuracy and speedup on C4H10.
+  {
+    const auto [obs4, aux4] = build_system_pair(linear_alkane_atoms(4));
+    auto can_opts = make_full_canonical_options(false, SmoothTriplesModel::LocalT0);
+    can_opts.n_frozen_core = 4;
+    const auto r_can = compute_sparse_dlpno_cpu(obs4, aux4, can_opts);
+
+    auto sp_opts = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                             SmoothTriplesModel::LocalT0);
+    sp_opts.n_frozen_core = 4;
+    const auto r_sp = compute_sparse_dlpno_cpu(obs4, aux4, sp_opts);
+
+    const double cc_rec_pct = 100.0 * r_sp.ccsd_corr_energy / r_can.ccsd_corr_energy;
+    const double t0_rec_pct = 100.0 * r_sp.triples_energy / r_can.triples_energy;
+    const double speedup_corr = (r_can.timing.ccsd_sec + r_can.timing.triples_sec) /
+                                std::max(1.0e-9, r_sp.timing.ccsd_sec + r_sp.timing.triples_sec);
+    std::cout << std::fixed << std::setprecision(3)
+              << "  C4H10 accuracy vs canonical: CCSD recovery=" << cc_rec_pct
+              << "% (dE=" << (r_sp.ccsd_corr_energy - r_can.ccsd_corr_energy) * 1.0e3
+              << " mEh), (T0) recovery=" << t0_rec_pct << "% | CCSD+(T0) speedup=" << speedup_corr
+              << "x (" << (r_can.timing.ccsd_sec + r_can.timing.triples_sec) << "s -> "
+              << (r_sp.timing.ccsd_sec + r_sp.timing.triples_sec) << "s)\n";
+    require(cc_rec_pct > 99.0 && cc_rec_pct < 101.0,
+            "C4H10 CCSD correlation recovery out of range");
+  }
+
+  std::vector<std::size_t> chain_lengths = {4, 6, 8, 10};
+  std::vector<SparseDlpnoResult> results;
+  results.reserve(chain_lengths.size());
+
+  std::cout << "  Chain | nbf  naux  O_act  V  | cc_pairs/cand  triples(act/cand) | "
+               "meanPNO meanTNO | pairMB  tripMB | scf(s) lmp2(s) ccsd(s) t0(s) tot(s)\n";
+  for (std::size_t n_c : chain_lengths) {
+    const auto [obs, aux] = build_system_pair(linear_alkane_atoms(n_c));
+    auto opts = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                          SmoothTriplesModel::LocalT0);
+    opts.n_frozen_core = n_c;  // Freeze the n_c Carbon 1s core orbitals.
+    const auto r = compute_sparse_dlpno_cpu(obs, aux, opts);
+    results.push_back(r);
+
+    const double pair_mb = static_cast<double>(r.stats.peak_pair_state_bytes) / (1024.0 * 1024.0);
+    const double trip_mb = static_cast<double>(r.stats.peak_triples_bytes) / (1024.0 * 1024.0);
+    std::cout << "  C" << std::setw(2) << n_c << "   | " << std::setw(4) << r.stats.n_bf << " "
+              << std::setw(4) << r.stats.n_aux << " " << std::setw(5) << r.stats.n_act_occ << " "
+              << std::setw(3) << r.stats.n_vir << " | " << std::setw(4) << r.stats.strong_ccsd_pairs
+              << "/" << std::setw(4) << r.stats.candidate_unique_pairs << "     " << std::setw(5)
+              << r.stats.active_unique_triples << "/" << std::setw(5)
+              << r.stats.candidate_unique_triples << "      | " << std::fixed
+              << std::setprecision(2) << std::setw(6) << r.stats.mean_pno_rank << "  "
+              << std::setw(6) << r.stats.mean_tno_rank << "  | " << std::setw(6) << pair_mb << "  "
+              << std::setw(6) << trip_mb << " | " << std::setprecision(3) << r.timing.df_rhf_sec
+              << "  " << r.timing.lmp2_and_pno_sec << "   " << r.timing.ccsd_sec << "   "
+              << r.timing.triples_sec << "  " << r.timing.total_sec << "\n";
+  }
+
+  // Verify locality & bounded-memory invariants across C4 -> C10:
+  const auto& r4 = results.front();
+  const auto& r10 = results.back();
+  const double frac_pairs_4 = static_cast<double>(r4.stats.strong_ccsd_pairs) /
+                              static_cast<double>(r4.stats.candidate_unique_pairs);
+  const double frac_pairs_10 = static_cast<double>(r10.stats.strong_ccsd_pairs) /
+                               static_cast<double>(r10.stats.candidate_unique_pairs);
+  const double triple_ratio =
+      static_cast<double>(r10.stats.active_unique_triples) /
+      static_cast<double>(std::max<std::size_t>(1, r4.stats.active_unique_triples));
+  const double dense_triple_ratio = std::pow(
+      static_cast<double>(r10.stats.n_act_occ) / static_cast<double>(r4.stats.n_act_occ), 3.0);
+  const double exp_corr = std::log((r10.timing.ccsd_sec + r10.timing.triples_sec) /
+                                   std::max(1.0e-9, r4.timing.ccsd_sec + r4.timing.triples_sec)) /
+                          std::log(10.0 / 4.0);
+
+  std::cout << std::fixed << std::setprecision(2)
+            << "  C4->C10 pair active fraction: " << (100.0 * frac_pairs_4) << "% -> "
+            << (100.0 * frac_pairs_10) << "% | active triples ratio=" << triple_ratio
+            << "x (dense O^3=" << dense_triple_ratio
+            << "x) | CCSD+(T0) scaling exponent p=" << exp_corr << "\n";
+
+  require(frac_pairs_10 < frac_pairs_4, "Active pair fraction did not decrease on longer chain");
+  require(triple_ratio < 0.5 * dense_triple_ratio,
+          "Active triples did not scale sub-cubically on linear alkane chain");
+  require(r10.stats.peak_triples_bytes < 64ULL * 1024ULL * 1024ULL,
+          "C10H22 streaming (T0) exceeded 64 MB triples memory bound");
+}
+
+#if GENERATIVEQC_HAS_CUDA
+void test_cuda_bucketed_parity_and_budget() {
+  std::cout << "[Test 6] Live CUDA bucketed PP-ladder & triples batch parity + budget checks...\n";
+  const auto [obs, aux] = build_system_pair(linear_alkane_atoms(4));
+
+  auto opts_cpu =
+      make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::LocalT0);
+  opts_cpu.n_frozen_core = 4;
+  opts_cpu.use_cuda = false;
+  const auto r_cpu = compute_sparse_dlpno_cpu(obs, aux, opts_cpu);
+
+  auto opts_gpu = opts_cpu;
+  opts_gpu.use_cuda = true;
+  opts_gpu.gpu_bucket_alignment = 4;
+  const auto r_gpu = compute_sparse_dlpno_cpu(obs, aux, opts_gpu);
+
+  const double d_cc = std::abs(r_gpu.ccsd_corr_energy - r_cpu.ccsd_corr_energy);
+  const double d_t0 = std::abs(r_gpu.triples_energy - r_cpu.triples_energy);
+  std::cout << "  C4H10 CPU vs CUDA: dCCSD=" << std::scientific << std::setprecision(3) << d_cc
+            << " dT0=" << d_t0 << " buckets=" << r_gpu.stats.gpu_bucket_count
+            << " pad_overhead=" << std::fixed << std::setprecision(2)
+            << r_gpu.stats.gpu_padding_overhead_ratio
+            << "x | CCSD time CPU=" << std::setprecision(3) << r_cpu.timing.ccsd_sec
+            << "s GPU=" << r_gpu.timing.ccsd_sec << "s\n";
+
+  require(r_gpu.stats.used_cuda, "CUDA execution flag not set");
+  require(r_gpu.stats.gpu_bucket_count > 0, "Expected non-zero GPU bucket count");
+  require(d_cc < 1.0e-11, "CPU vs CUDA CCSD parity exceeded 1e-11 Eh");
+  require(d_t0 < 1.0e-11, "CPU vs CUDA (T0) parity exceeded 1e-11 Eh");
+
+  // Test device_memory_budget_bytes chunking parity (8 MB forces multi-chunk GPU execution).
+  auto opts_chunk = opts_gpu;
+  opts_chunk.device_memory_budget_bytes = 8ULL * 1024ULL * 1024ULL;
+  const auto r_chunk = compute_sparse_dlpno_cpu(obs, aux, opts_chunk);
+  require(std::abs(r_chunk.ccsd_corr_energy - r_cpu.ccsd_corr_energy) < 1.0e-11,
+          "Chunked GPU device budget parity failed");
+
+  // Test fail-closed tiny device budget.
+  auto opts_tiny = opts_gpu;
+  opts_tiny.device_memory_budget_bytes = 64;
+  bool threw_gpu = false;
+  try {
+    (void)compute_sparse_dlpno_cpu(obs, aux, opts_tiny);
+  } catch (const std::runtime_error& e) {
+    threw_gpu = std::string(e.what()).find("device_memory_budget_bytes") != std::string::npos;
+  }
+  require(threw_gpu, "Expected fail-closed device_memory_budget_bytes exception");
+
+  // Direct test of batched GPU triples GEMM helper against CPU reference.
+  generativeqc::local_cc::SparseCudaTriplesContractionBatch batch{};
+  batch.n_triples = 8;
+  batch.r_pad = 8;
+  batch.r_pair_pad = 6;
+  const std::size_t m_dim = batch.r_pad * batch.r_pad;
+  batch.lhs.resize(batch.n_triples * m_dim * batch.r_pair_pad);
+  batch.rhs.resize(batch.n_triples * batch.r_pair_pad * batch.r_pad);
+  for (std::size_t idx = 0; idx < batch.lhs.size(); ++idx) {
+    batch.lhs[idx] = std::sin(0.13 * static_cast<double>(idx + 1));
+  }
+  for (std::size_t idx = 0; idx < batch.rhs.size(); ++idx) {
+    batch.rhs[idx] = std::cos(0.17 * static_cast<double>(idx + 1));
+  }
+  const std::size_t flops =
+      generativeqc::local_cc::run_sparse_dlpno_triples_gemm_batch_cuda(batch, 64ULL * 1024ULL);
+  require(flops == 2 * batch.n_triples * m_dim * batch.r_pair_pad * batch.r_pad,
+          "Unexpected triples GPU batch FLOP count");
+  double max_diff = 0.0;
+  for (std::size_t t = 0; t < batch.n_triples; ++t) {
+    for (std::size_t r = 0; r < m_dim; ++r) {
+      for (std::size_t c = 0; c < batch.r_pad; ++c) {
+        double ref_val = 0.0;
+        for (std::size_t k = 0; k < batch.r_pair_pad; ++k) {
+          ref_val += batch.lhs[(t * m_dim + r) * batch.r_pair_pad + k] *
+                     batch.rhs[(t * batch.r_pair_pad + k) * batch.r_pad + c];
+        }
+        const double got = batch.out[(t * m_dim + r) * batch.r_pad + c];
+        max_diff = std::max(max_diff, std::abs(got - ref_val));
+      }
+    }
+  }
+  std::cout << "  Batched triples CUDA GEMM max_diff=" << std::scientific << std::setprecision(2)
+            << max_diff << "\n";
+  require(max_diff < 1.0e-12, "Batched triples CUDA GEMM parity failed");
+}
+#endif
+
+}  // namespace
+
+int main() {
+  try {
+    test_canonical_parity();
+    test_smooth_and_hard_convergence();
+    test_fragment_additivity();
+    test_host_memory_budget_fail_closed();
+    test_alkane_chain_scaling_and_memory();
+#if GENERATIVEQC_HAS_CUDA
+    test_cuda_bucketed_parity_and_budget();
+#endif
+    std::cout << "ALL test_smooth_dlpno_sparse TESTS PASSED!\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "ERROR: " << e.what() << "\n";
+    return 1;
+  }
+}
