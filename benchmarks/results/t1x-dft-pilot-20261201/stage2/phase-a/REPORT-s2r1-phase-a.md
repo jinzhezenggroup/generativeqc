@@ -503,3 +503,15 @@ Total logged H100 allocation during the windows was **3.287500 card-hours**, inc
 
 
 The ledger is `wb97x-20261203/windows.txt` on qz. The `s2r1-` windows, per-phase exits and raw command ledgers are under `stage2/phase-a`. The derived JSON files named in this report are also available under `stage2/phase-a/derived/` on qz. The reduction and projection scripts are in `/tmp/gqc-s2r1a` locally. The R* analysis and the development list are preserved in their original pilot worktree commits. No measure or extension reaction was run, profiled or diagnosed, and no production source patch or external submission was made. Phase A ends with this report for Claude's review.
+
+
+## Correction · 2026-12-05
+
+The master diagnostic audit error above is a regression in the check added by
+[#3544](https://github.com/jinzhezenggroup/generativeqc/pull/3544)
+(`28f5680e9`), which closed [#3512](https://github.com/jinzhezenggroup/generativeqc/issues/3512).
+The earlier #3512 reference does not track this later error. The audit searches
+`shard_*.cu`, while the generator emits
+`generated_libxc_semilocal_cuda_<index>.cu`. The follow-up is
+[#3565](https://github.com/jinzhezenggroup/generativeqc/issues/3565).
+The real-build acceptance still needs validation.

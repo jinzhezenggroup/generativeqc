@@ -1,0 +1,5 @@
+incumbent generated-source check: ValueError: generated automatic XC CUDA shards do not register functional 0x4000a
+numbered generator outputs: 32
+accepted source binding: ('range_4000a_point_provider',)
+Scope: generated-source inspection only; no native library or full package audit.
+exit=0

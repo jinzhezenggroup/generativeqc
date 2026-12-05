@@ -1,0 +1,104 @@
+diff --git a/src/scf/cuda/df_force_response.cpp b/src/scf/cuda/df_force_response.cpp
+index 5a5d72f2e..afa35d967 100644
+--- a/src/scf/cuda/df_force_response.cpp
++++ b/src/scf/cuda/df_force_response.cpp
+@@ -715,10 +715,12 @@ generativeqc_status execute_cuda_density_fitting_generated_force_response(
+       streamed_factors.nbf = plan->nbf;
+       streamed_factors.naux = plan->naux;
+       streamed_factors.owner_identity = plan->factor_basis_identity;
+-      // The bridge accepts either the occupied source or packed raw residency.
+-      // Retire only this call's view: a bounded retry may still use the plan's
+-      // immutable packed tensor after dropping the optional factor.
+-      packed_raw = {};
++      // The local ablation uses both authenticated C and immutable packed A.
++      // The ordinary path still regenerates A for spectral occupied response.
++      const char* raw_lease = std::getenv("GENERATIVEQC_DIAG_ERF_RAW_LEASE");
++      if (metric.full_rank || !raw_lease || std::string_view(raw_lease) != "1" ||
++          !plan->resident_raw_valid)
++        packed_raw = {};
+       fitted_occupied_requested = metric.full_rank && whitened.data && whitened.packed_pairs;
+       if (!fitted_occupied_requested) whitened = {};
+       runtime::cuda_trace::trace_counter("response_borrowed_radial_occupied_factor", 1);
+diff --git a/src/scf/cuda/df_gradient_bridge.cu b/src/scf/cuda/df_gradient_bridge.cu
+index a90edb3cc..5192b1d82 100644
+--- a/src/scf/cuda/df_gradient_bridge.cu
++++ b/src/scf/cuda/df_gradient_bridge.cu
+@@ -1079,11 +1079,14 @@ generativeqc_status execute_cuda_df_hf_gradient(
+                                  terms.size() == 1 && terms[0].coulomb_coefficient == 0.0 &&
+                                  terms[0].exchange_coefficient != 0.0 &&
+                                  occupied->factors[0].rank && !whitened;
++  const char* diagnostic_raw = std::getenv("GENERATIVEQC_DIAG_ERF_RAW_LEASE");
++  const bool spectral_raw_lease = spectral_occupied && packed_raw && range_omega > 0.0 &&
++                                  diagnostic_raw && std::string_view(diagnostic_raw) == "1";
+   if (occupied) {
+     if (!device_metric || (!device_metric->full_rank && !spectral_occupied) ||
+         !occupied->owner_identity || occupied->owner_identity != device_metric->owner_identity ||
+-        occupied->nbf != n || occupied->naux != a || !source || borrowed || packed_raw ||
+-        (whitened && !whitened->packed_pairs) || terms.size() > occupied->factors.size()) {
++        occupied->nbf != n || occupied->naux != a || !source || borrowed ||
++        (packed_raw && !spectral_raw_lease) || (whitened && !whitened->packed_pairs) || terms.size() > occupied->factors.size()) {
+       detail = "streamed occupied DF factors differ from the full-rank metric owner";
+       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+     }
+@@ -1317,7 +1320,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
+     // adjoints. Shell folding does not require a full-rank metric or an occupied
+     // lease; retain its existing FP64 algebra, warp schedule and strict screen.
+     const bool range_shell_eligible =
+-        range_omega > 0.0 && source && device_metric && !borrowed && !packed_raw && !whitened &&
++        range_omega > 0.0 && source && device_metric && !borrowed &&
++        (!packed_raw || spectral_raw_lease) && !whitened &&
+         (!source_algebra || std::string_view(source_algebra) == "blas");
+     runtime::cuda_trace::trace_counter("response_source_derivative_qualification_requested",
+                                        source_schedule == "qualify");
+@@ -1706,8 +1710,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
+       const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
+                                         !raw_coulomb && panel_capacity / 2 < a &&
+                                         panel_capacity > a;
++      const char* wider_panel = std::getenv("GENERATIVEQC_DIAG_ERF_RESPONSE_TILE_128");
++      const bool diagnostic_wider_panel =
++          wider_panel && std::string_view(wider_panel) == "1" && range_omega > 0.0 && spectral_occupied;
++      const std::size_t spectral_panel = diagnostic_wider_panel ? 128 : 64;
+       const auto capacity =
+-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
++          spectral_occupied ? std::min(spectral_panel, panel_capacity)
+           : owned_occupied
+               ? std::min(occupied_tile,
+                          (recycle_projection ? occupied->recyclable_final_projection_elements
+diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
+index e671e16fb..59079476a 100644
+--- a/src/scf/fock_prepared.cpp
++++ b/src/scf/fock_prepared.cpp
+@@ -736,6 +736,33 @@ struct PreparedFockPlan::Impl {
+           }
+         }
+       }
++      // Local ablation: retain physical A within the existing value allowance.
++      // Never borrow from the response budget or change the metric policy.
++      const char* raw_lease = std::getenv("GENERATIVEQC_DIAG_ERF_RAW_LEASE");
++      if (raw_lease && std::string_view(raw_lease) == "1" && data.range_omega > 0.0 &&
++          df_derivatives && reserved_rank && strategy.spec.spin == FockSpin::Restricted &&
++          !strategy.spec.coulomb.present &&
++          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
++          tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
++          tiles.stores_full_three_center) {
++        runtime::df_progress::Scope raw_lease_trace("diagnostic_erf_raw_lease_quote");
++        bool retained = false;
++        try {
++          const auto candidate = plan_requested_density_fitting_tiles(
++              DfPairStorageRequest::SymmetricLower, 1, nbf, naux, nbf,
++              tiles.value_storage.rank_capacity, plan_budget,
++              cuda_density_fitting_integral_source_device_bytes(source.get()), true, 0, true);
++          if (candidate.stores_full_three_center &&
++              candidate.value_storage.rank_capacity == tiles.value_storage.rank_capacity &&
++              candidate.peak_workspace_bytes <= plan_budget) {
++            tiles = candidate;
++            retained = true;
++          }
++        } catch (const DensityFittingBudgetError&) {
++          // The original single-B plan still fits.
++        }
++        runtime::df_progress::number("retained", retained);
++      }
+ #endif
+       data.resolved_budget = resolved;
+       data.df_gradient_budget = resolved.response_bytes;

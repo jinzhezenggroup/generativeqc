@@ -1,0 +1,51 @@
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index 9f3e19d29..6813b9ce3 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -165,8 +165,11 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
+                                                  const double* inverse, const double* eigenvectors,
+                                                  const double* scaled_eigenvectors,
+                                                  const double* eigenvalues, std::string& detail) {
+-  runtime::cuda_trace::TraceOperation trace("resident_three_center_materialization", plan.stream,
+-                                            {plan.batch_size, plan.nbf, plan.naux, true, false});
++  const bool erf = cuda_density_fitting_integral_source_range_omega(plan.integral_source) > 0.0;
++  runtime::cuda_trace::TraceOperation trace(
++      erf ? "resident_three_center_materialization_erf"
++          : "resident_three_center_materialization_full",
++      plan.stream, {plan.batch_size, plan.nbf, plan.naux, true, false});
+   if (df_packed_pairs(plan.value_storage.pairs)) {
+     // The packed source addresses the same contiguous lower-pair order as B.
+     // Submit whole bounded panels across row boundaries, rather than launching
+diff --git a/src/scf/cuda/df_source.cpp b/src/scf/cuda/df_source.cpp
+index 4b2909433..43dee49d1 100644
+--- a/src/scf/cuda/df_source.cpp
++++ b/src/scf/cuda/df_source.cpp
+@@ -164,12 +164,26 @@ generativeqc_status generate_cuda_density_fitting_transformed_tile_impl(
+                                 : derivative_coordinate + source->host_atom_offsets[system] * 3;
+   runtime::cuda_trace::trace_tile(system, pair_begin, pair_count, auxiliary_begin, auxiliary_count,
+                                   derivative_coordinate, apply_metric_transform);
++  const bool raw_values = derivative_coordinate < 0 && !apply_metric_transform;
++  const bool raw_hermite = packed_pairs && source->raw_hermite && !low_output;
++  const bool erf = source->batch.df_range_omega > 0.0;
+   runtime::cuda_trace::TraceRegion generation(
+       derivative_coordinate >= 0 ? "three_center_derivatives"
+       : apply_metric_transform   ? "transformed_three_center_generation"
+-                                 : "raw_three_center_generation",
++      : erf                      ? "raw_three_center_generation_erf"
++                                 : "raw_three_center_generation_full",
+       stream);
+-  if (packed_pairs && source->raw_hermite && !low_output) {
++  if (raw_values) {
++    runtime::cuda_trace::trace_counter(
++        erf ? "raw_erf_tiles" : "raw_full_tiles", 1);
++    runtime::cuda_trace::trace_counter(
++        erf ? "raw_erf_outputs" : "raw_full_outputs", tile_elements);
++    runtime::cuda_trace::trace_counter(
++        erf ? "raw_erf_hermite_tiles" : "raw_full_hermite_tiles", raw_hermite);
++    runtime::cuda_trace::trace_counter(
++        erf ? "raw_erf_packed_tiles" : "raw_full_packed_tiles", packed_pairs);
++  }
++  if (raw_hermite) {
+     cuda_error = cuda_df_md_raw_tile(source->raw_hermite, stream, pair_begin, pair_count,
+                                      auxiliary_begin, auxiliary_count, output);
+     if (cuda_error != cudaSuccess) return source_cuda_status(cuda_error);

@@ -1,0 +1,88 @@
+--- a/benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-a/local/profile_worker.py
++++ b/benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-a/local/profile_worker.py
+@@ -1,4 +1,4 @@
+-"""Off-block diagnostic sidecar around the frozen L3 E+F worker."""
++"""Evaluate one admitted counted geometry in an independent process."""
+ from gzip import open as gzopen
+ import inspect
+ import json
+@@ -10,8 +10,10 @@
+ 
+ import cupy as cp
+ 
+-root, work, local, mode, stream, level_text = sys.argv[1:]
++root, work, local, mode, stream, level_text, sid, trace_mode = sys.argv[1:]
+ level = int(level_text)
++if level not in (3, 5) or trace_mode not in ("plain", "trace"):
++    raise ValueError("invalid stage-two diagnostic level or trace mode")
+ root, work, local = map(Path, (root, work, local))
+ sys.path.insert(0, str(work / "stream"))
+ import dft_stream as base
+@@ -19,7 +21,9 @@
+ with gzopen(root / "stage2/phase-a/cases.json.gz", "rt") as f:
+     data = json.load(f)[stream]
+ symbols = data["symbols"]
+-frames = data["frames"]
++if sid == data["warmup"] or sid.endswith(":warmup"):
++    raise ValueError("stage-two diagnostics require a counted configuration")
++[row] = [row for row in data["frames"] if row["id"] == sid]
+ limits = json.loads((work/f"stream/gates-measure-wb97x-l{level}-589b5c1.json").read_text())
+ local.mkdir()
+ basis = root / "inputs/basis"
+@@ -242,47 +246,13 @@
+                     scf_ms=scf_ms, force_ms=force_ms, cycle_profile=cycles, post_cycle=post,
+                     force_profile=phases, gates=base.gates(atoms(sid),energy,forces,limits))
+ 
+-def included(row):
+-    labels = set(row["labels"])
+-    if mode == "scan":
+-        return True
+-    if mode in ("df", "df-latest", "direct", "direct-latest", "df-latest-legacy", "direct-latest-legacy"):
+-        return bool(labels & {"dev-exact", "build-control", "tune-exact", "tune-fitted"})
+-    if mode == "mixed":
+-        return bool(labels & {"oracle", "tune-exact"})
+-    if "rerun" in mode:
+-        return "build-control" in labels
+-    if "coarse" in mode or mode.endswith("-latest-endpoint"):
+-        return "endpoint-profile" in labels and "build-control" in labels and row["bin"] in (0,3,5)
+-    if "endpoint" in mode:
+-        return "endpoint-profile" in labels
+-    return bool(labels & {"dev-exact", "dev-matched", "tune-exact", "tune-fitted"})
+-
+-selected = [row for row in frames if included(row)]
+-if not selected:
+-    raise SystemExit(0)
+-bad = False
+-with (local/"results.jsonl").open("x") as f:
+-    cases = [{"id":data["warmup"], "labels":["warmup"]}, *selected]
+-    for row in cases:
+-        sid = row["id"]
+-        first = "warmup" in row["labels"]
+-        record = dict(row, level=level, mode=mode, role="warmup" if first else "production")
+-        try:
+-            value = evaluate(sid, False, first)
+-            record.update(value)
+-            if not first and ("trace" in mode or mode.endswith("-endpoint")):
+-                if mode.startswith(("gqc", "direct")):
+-                    value = evaluate(sid, True, False)
+-                    record["traced"] = value
+-                else:
+-                    record["traced"] = evaluate(sid, True, False)
+-            if not value["converged"] or not value["gates"]["G2_finite"]:
+-                bad = True
+-        except Exception as exc:
+-            record.update(error_type=type(exc).__name__, error=str(exc))
+-            bad = True
+-        f.write(json.dumps(base.plain(record), allow_nan=False)+"\n")
+-        f.flush()
+-        print(mode, sid, record.get("route"), record.get("timing", {}), record.get("error",""), flush=True)
++record = dict(row, level=level, mode=mode, role="production", diagnostic_pass=trace_mode)
++try:
++    record.update(evaluate(sid, trace_mode == "trace", False))
++    bad = not record["converged"] or not record["gates"]["G2_finite"]
++except Exception as exc:
++    record.update(error_type=type(exc).__name__, error=str(exc))
++    bad = True
++with (local / "results.jsonl").open("x") as f:
++    f.write(json.dumps(base.plain(record), allow_nan=False) + "\n")
+ raise SystemExit(int(bad))

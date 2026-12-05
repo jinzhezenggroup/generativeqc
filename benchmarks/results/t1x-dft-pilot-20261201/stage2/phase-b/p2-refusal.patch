@@ -1,0 +1,101 @@
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 9739d2fb2..1f2cb9227 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -56,6 +56,7 @@
+ #include "runtime/web_job_progress.hpp"
+ #include "scf/df_fock_capacity.hpp"
+ #include "scf/df_source_capacity.hpp"
++#include "scf/diagnostic_df_response_gate.hpp"
+ #include "scf/df_value_storage.hpp"
+ #include "scf/fock_precision.hpp"
+ #include "scf/fock_prepared.hpp"
+@@ -3532,7 +3533,31 @@ class KsPreparedState final : public KsSingleOwnerPort {
+       }
+     };
+     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
+-      prepare();
++      const auto* diagnostic = std::getenv("GENERATIVEQC_DIAG_EARLY_ERF_REFUSAL");
++      const bool early_response_refusal =
++          diagnostic && std::string_view(diagnostic) == "1" &&
++          fock_backend == scf::FockBackend::Cuda && cuda_stationary_shape_binding() &&
++          wb97x_lr_response_action(
++              initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
++              fock_.density_fitting_response_valid(), false) ==
++              Wb97xLrResponseAction::PrepareExact;
++      try {
++        const scf::DiagnosticDfResponseGate response_gate(early_response_refusal);
++        prepare();
++      } catch (const generativeqc::Error& error) {
++        if (!early_response_refusal || error.status() != GENERATIVEQC_STATUS_NOT_IMPLEMENTED ||
++            std::string_view(error.what()).find(scf::diagnostic_df_response_refusal) ==
++                std::string_view::npos)
++          throw;
++        // The refused correction has already retired its own allocations.
++        // Reuse the validated original full-range owner in the existing state.
++        execution_plan_.density_fitted_range_exchange = false;
++        execution_plan_.automatic_density_fitted_range_exchange = false;
++        runtime::df_progress::Scope trace("diagnostic_erf_refusal_reuse_primary");
++        prepare();
++        trace.finish();
++        return;
++      }
+       if (!range_correction_)
+         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                           "WB97X fitted LR preparation did not construct a correction");
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index 9f3e19d29..e4e1e2b32 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -1,5 +1,7 @@
+ #include "scf/cuda/df_plan_setup.hpp"
+ 
++#include "scf/diagnostic_df_response_gate.hpp"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+@@ -909,6 +911,12 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+   }
+ 
+   scale_transform.finish(cudaSuccess);
++  if (diagnostic_require_df_response_before_values &&
++      std::any_of(candidate->metric_response_valid.begin(), candidate->metric_response_valid.end(),
++                  [](auto valid) { return valid == 0; })) {
++    detail = diagnostic_df_response_refusal;
++    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
++  }
+ 
+   // Keep raw A only after the unchanged metric cutoff has proved full rank.
+   // The factor-first vector solve borrows existing K panel scratch. A rank or
+diff --git a/src/scf/diagnostic_df_response_gate.hpp b/src/scf/diagnostic_df_response_gate.hpp
+new file mode 100644
+index 000000000..acf19f42a
+--- /dev/null
++++ b/src/scf/diagnostic_df_response_gate.hpp
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include <utility>
++
++namespace generativeqc::scf {
++
++// The diagnostic scope surrounds one synchronous fitted LR construction only.
++// It never changes the computed cutoff, rank, or response decision.
++inline thread_local bool diagnostic_require_df_response_before_values = false;
++inline constexpr char diagnostic_df_response_refusal[] =
++    "diagnostic: DF metric response refused before materialization";
++
++class DiagnosticDfResponseGate {
++ public:
++  explicit DiagnosticDfResponseGate(bool require_response)
++      : previous_(std::exchange(diagnostic_require_df_response_before_values, require_response)) {}
++  ~DiagnosticDfResponseGate() { diagnostic_require_df_response_before_values = previous_; }
++  DiagnosticDfResponseGate(const DiagnosticDfResponseGate&) = delete;
++  DiagnosticDfResponseGate& operator=(const DiagnosticDfResponseGate&) = delete;
++
++ private:
++  bool previous_;
++};
++
++}  // namespace generativeqc::scf

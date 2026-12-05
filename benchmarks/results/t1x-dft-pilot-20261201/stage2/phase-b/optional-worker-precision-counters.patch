@@ -1,0 +1,14 @@
+--- a/benchmarks/results/t1x-dft-pilot-20261201/stream/dft_stream.py
++++ b/benchmarks/results/t1x-dft-pilot-20261201/stream/dft_stream.py
+@@ -215,7 +215,11 @@
+                     "point_count_source": "ks_diagnostic.grid_points" if measured else "resolved GridSpec.point_count",
+                     "shared_with_xc": shared,
+                 }))
++            precision = value.precision or {}
+             return {"iterations": value.iterations, "fock_builds": getattr(value, "fock_builds", None),
++                    "mixed_stage_fock_builds": precision.get("mixed_stage_fock_builds"),
++                    "strict_stage_fock_builds": precision.get("strict_stage_fock_builds"),
++                    "post_scf_fock_builds": precision.get("post_scf_fock_builds"),
+                     "executed_backend": value.executed_backend,
+                     "final_energy_change": value.energy_change, "final_density_rms": value.density_rms,
+                     "final_physical_residual_rms": value.physical_residual_rms,

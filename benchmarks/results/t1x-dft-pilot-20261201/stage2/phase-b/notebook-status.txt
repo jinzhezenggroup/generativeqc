@@ -1,0 +1,5 @@
+2026-12-05T07:35:08Z
+inspire --no-env-file --account default notebook status gqc-dft-t1x-wb97x-1203 --workspace 分布式训练空间
+Error: Not logged in; run inspire login.
+Hint: Run `inspire login` (add `--account <name>` for another account; a missing account is created).
+platform_exit=10

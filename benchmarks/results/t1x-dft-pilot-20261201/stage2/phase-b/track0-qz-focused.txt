@@ -1,0 +1,9 @@
+s..........ssss...ssssssss                                               [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/python/test_stationary_aot_package_audit.py:15: native probe requires a host C++ compiler and ccache
+SKIPPED [1] tests/python/test_stationary_aot_package_audit.py:396: native probe requires a host C++ compiler and ccache
+SKIPPED [1] tests/python/test_stationary_aot_package_audit.py:477: native probe requires a host C++ compiler and ccache
+SKIPPED [1] tests/python/test_stationary_aot_package_audit.py:598: native probe requires a host C++ compiler and ccache
+SKIPPED [1] tests/python/test_stationary_aot_package_audit.py:640: native probe requires a host C++ compiler and ccache
+SKIPPED [8] tests/python/test_cuda_ks_result_work.py:49: requires explicit CUDA KS qualification
+13 passed, 13 skipped in 3.16s

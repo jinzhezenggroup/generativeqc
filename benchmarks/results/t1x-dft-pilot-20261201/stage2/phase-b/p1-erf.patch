@@ -1,0 +1,212 @@
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index 2a2954309..bb33ff699 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -590,9 +590,21 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // quartic source for a retained one-step replay, or compose it with the
+     // incremental or device-chunk solvers. Precision-bound leases are retired
+     // before strict refinement rather than excluding mixed recurrence sources.
++    // C1-only experiment. Ordinary Direct is an information-only control.
++    const auto* diagnostic = std::getenv("GENERATIVEQC_DIAG_ERF_REPLAY");
++    const std::string_view diagnostic_mode = diagnostic ? diagnostic : "";
++    const bool diagnostic_route =
++        (diagnostic_mode == "df" && fitted_coulomb && fitted_exchange && range_provider) ||
++        (diagnostic_mode == "direct-control" && !fitted_coulomb && !fitted_exchange);
++    const bool diagnostic_replay =
++        diagnostic_route && cold && !frozen_warm && has_range_correction &&
++        !nonlocal_correlation && !mixed_source && spins == 1 &&
++        !precision_schedule.any_lower_precision() && following_force_requested &&
++        xc_layout.npoint >= (1U << 16);
+     const auto* selection =
+-        std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"
+-                                         : "GENERATIVEQC_KS_RESIDENT_VALUES");
++        diagnostic_replay ? "1"
++                          : std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"
++                                                             : "GENERATIVEQC_KS_RESIDENT_VALUES");
+     // Unset follows the same bounded cold policy as explicit auto; 0 restores
+     // the incumbent schedule without preparing any optional source storage.
+     const auto requested = direct_jk_source_selection(selection);
+@@ -600,9 +612,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       throw std::invalid_argument("invalid KS resident value selection (expected auto, 0 or 1)");
+     if (requested == DirectJkSourceSelection::disabled) return;
+     if (has_range_correction &&
+-        (frozen_warm || spins != 1 || !device_nonlocal || !nonlocal_correlation ||
+-         nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10 ||
+-         configured_chunk_width() != 1 ||
++        (frozen_warm || spins != 1 || configured_chunk_width() != 1 ||
++         (!diagnostic_replay && (!device_nonlocal || !nonlocal_correlation ||
++           nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10)) ||
+          (precision_schedule.any_lower_precision() && !mixed_source && !strict_refinement)))
+       return;
+     const auto& strategy = provider.strategy();
+@@ -633,7 +645,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     if (((fitted_coulomb || fitted_exchange) && !separate_direct_range) || incremental_direct_jk ||
+         (precision_schedule.any_lower_precision() && !strict_refinement &&
+          !experimental_mixed_point && !mixed_source) ||
+-        (runtime::active_device_resource_ledger && !managed_source) ||
++        (runtime::active_device_resource_ledger && !managed_source && !diagnostic_replay) ||
+         strategy.spec.coulomb.op != scf::FockOperator::FullRange ||
+         strategy.spec.exchange.op != scf::FockOperator::FullRange)
+       return;
+@@ -641,6 +653,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     for (const auto& shell : system.shells)
+       maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+     if (managed_source && maximum_angular > 1) return;
++    if (diagnostic_replay && (maximum_angular > 2 || direct_nbf > 256)) return;
+     // The fitted composition qualifies generated SPD consumers only. Higher
+     // angular sources require their own primary-provider census/consumer proof.
+     if ((fitted_coulomb || fitted_exchange) && separate_direct_range && maximum_angular > 2) return;
+@@ -773,6 +786,23 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     }
+     required = sum(required, runtime::vector_capacities(basis.packed, grid.points(), grid.weights(),
+                                                         grid.owners()));
++    if (diagnostic_replay) {
++      // Cap the optional owner by both physical headroom and unpromised ledger
++      // capacity. The existing lease adds its complete layout/workspace quote.
++      if (runtime::active_device_resource_ledger && !unpromised)
++        unpromised.emplace();
++      std::size_t free{}, total{};
++      check(cudaMemGetInfo(&free, &total));
++      const auto force_and_reserve = sum(following_force_device_bytes, 256ULL << 20);
++      const auto physical_surplus = free > force_and_reserve ? free - force_and_reserve : 0;
++      const auto optional_bytes =
++          std::min(physical_surplus, runtime::device_resource_available(device));
++      if (!optional_bytes) return;
++      source_budget = std::min(source_budget, sum(required, optional_bytes));
++      runtime::cuda_trace::trace_counter("diagnostic_erf_force_reserve_bytes",
++                                        following_force_device_bytes);
++      runtime::cuda_trace::trace_counter("diagnostic_erf_optional_bytes", optional_bytes);
++    }
+     phase_source = std::make_unique<DirectJkSourceLease>(
+         stream,
+         has_range_correction ? source_strategy.spec.exchange.op : scf::FockOperator::FullRange,
+@@ -790,7 +820,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     const bool combine_source_requested =
+         combined_source ? std::strcmp(combined_source, "1") == 0 : automatic_range;
+     const bool combine_source_eligible =
+-        combine_source_requested && has_range_correction && has_exchange && !mixed_source &&
++        combine_source_requested && !diagnostic_replay && has_range_correction &&
++        has_exchange && !mixed_source &&
+         !fitted_coulomb && !fitted_exchange && spins == 1 && !incremental_direct_jk &&
+         configured_chunk_width() == 1 && !runtime::active_device_resource_ledger;
+     const char* composite_build = std::getenv("GENERATIVEQC_KS_COMBINED_RANGE_BUILD");
+@@ -807,8 +838,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
+                               (automatic_range || separate_direct_range ||
+                                (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                                   !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+-                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+-                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
++                              !diagnostic_replay && has_exchange && !mixed_source ? host.ceiling : 0,
++                              host.mask, host_tile.ceiling,
++                              !diagnostic_replay && has_exchange && !mixed_source ? disk.ceiling : 0,
+                               disk.mask, disk_directory, combination ? &*combination : nullptr),
+         phase_source->reason());
+     // Default only inside the existing repeated cold range-source admission;
+diff --git a/src/scf/cuda/direct_coulomb.cpp b/src/scf/cuda/direct_coulomb.cpp
+index 72003487f..ca6781a13 100644
+--- a/src/scf/cuda/direct_coulomb.cpp
++++ b/src/scf/cuda/direct_coulomb.cpp
+@@ -382,7 +382,13 @@ std::unique_ptr<GeneratedExchangePlan> prepare_generated_exchange(
+                                           indexed ? &bounded_schedule : nullptr);
+   if (!shared) return {};
+   const bool bounded_value_capability = allow_bounded_shell_fallback && !shared->value_capability;
+-  const bool bounded_resources = force_capability || bounded_value_capability;
++  const auto* diagnostic = std::getenv("GENERATIVEQC_DIAG_BOUNDED_ERF");
++  const bool diagnostic_bounded_erf =
++      diagnostic && std::string_view(diagnostic) == "1" && shared->value_capability &&
++      std::all_of(host.shell_angular.begin(), host.shell_angular.end(),
++                  [](auto angular) { return angular <= 2; });
++  const bool bounded_value_workspace = bounded_value_capability || diagnostic_bounded_erf;
++  const bool bounded_resources = force_capability || bounded_value_workspace;
+   const bool fp32_block_screening = bounded_resources && shared->batch.direct_fp32_block_screening;
+   const bool angular_force = force_capability && cuda_policy::bounded_angular_force_requested();
+ 
+@@ -424,7 +430,7 @@ std::unique_ptr<GeneratedExchangePlan> prepare_generated_exchange(
+     charge(host.system_shell_pair_block_quartet_offsets.size(), sizeof(std::int64_t));
+   }
+   if (force_capability) charge(product(atoms, 9), sizeof(double));
+-  if (bounded_value_capability) charge(quartet_classes, sizeof(std::uint32_t));
++  if (bounded_value_workspace) charge(quartet_classes, sizeof(std::uint32_t));
+   if (shared->device_bytes > budget || additional > budget - shared->device_bytes) return {};
+   if (!bounded_schedule.block_prefix.empty()) {
+     const auto prefix_bytes = product(bounded_schedule.block_prefix.size(), sizeof(std::uint64_t));
+@@ -475,6 +481,7 @@ std::unique_ptr<GeneratedExchangePlan> prepare_generated_exchange(
+       force_capability ? select_direct_spd_force_schedule(spd_selector ? spd_selector : "")
+                        : DirectSpdForceSchedule::Incumbent;
+   plan->bounded_value_capability = bounded_value_capability;
++  plan->diagnostic_bounded_erf = diagnostic_bounded_erf;
+   plan->device_bytes = plan->shared->device_bytes;
+   auto allocate = [&](std::size_t count, std::size_t width, const void* values = nullptr) {
+     void* pointer{};
+@@ -572,7 +579,7 @@ std::unique_ptr<GeneratedExchangePlan> prepare_generated_exchange(
+       release_partial_resident();
+     }
+   }
+-  if (bounded_value_capability) {
++  if (bounded_value_workspace) {
+     plan->bounded_value_overflow =
+         static_cast<std::uint32_t*>(allocate(quartet_classes, sizeof(std::uint32_t)));
+     check(cudaMemsetAsync(plan->bounded_value_overflow, 0, quartet_classes * sizeof(std::uint32_t),
+@@ -849,7 +856,9 @@ cudaError_t enqueue_generated_exchange_prepared(GeneratedExchangePlan& p, bool u
+       }
+     }
+   } else {
+-    if (direct_rys_values_enabled() && b.direct_maximum_shell_angular <= 3U) {
++    runtime::cuda_trace::trace_counter("diagnostic_bounded_erf", p.diagnostic_bounded_erf);
++    if (!p.diagnostic_bounded_erf && direct_rys_values_enabled() &&
++        b.direct_maximum_shell_angular <= 3U) {
+       DirectRysValueLaunch req{};
+       req.stream = shared.stream;
+       req.worker_blocks = shared.worker_blocks;
+@@ -939,7 +948,7 @@ cudaError_t enqueue_generated_exchange(GeneratedExchangePlan& p, bool unrestrict
+                                        const MatrixLibraryResources* matrices) {
+   const bool full_range = range == DirectCoulombRange::Full;
+   if (p.shared == nullptr || (!p.shared->value_capability && !p.bounded_value_capability) ||
+-      (!full_range && !p.bounded_value_capability))
++      (!full_range && !p.bounded_value_capability && !p.diagnostic_bounded_erf))
+     return cudaErrorNotSupported;
+   if (alpha_exchange == nullptr ||
+       (unrestricted ? beta_exchange == nullptr : beta_exchange != nullptr) ||
+diff --git a/src/scf/cuda/direct_coulomb.hpp b/src/scf/cuda/direct_coulomb.hpp
+index 710d91521..16ef60109 100644
+--- a/src/scf/cuda/direct_coulomb.hpp
++++ b/src/scf/cuda/direct_coulomb.hpp
+@@ -126,6 +126,7 @@ struct GeneratedExchangePlan {
+   // Optional bounded Direct-HF lease. Value fallback and stationary forces
+   // share immutable shell topology, screening metadata and one cursor.
+   bool force_capability{}, bounded_value_capability{};
++  bool diagnostic_bounded_erf{};
+   /** Experimental schedule only; false retains the qualified single traversal. */
+   bool angular_force_opt_in{};
+   /** Immutable owner choice; unsupported leases keep the incumbent scheduler. */
+diff --git a/src/scf/cuda/direct_jk.cpp b/src/scf/cuda/direct_jk.cpp
+index 92e4c8ca3..72b4e0394 100644
+--- a/src/scf/cuda/direct_jk.cpp
++++ b/src/scf/cuda/direct_jk.cpp
+@@ -2338,6 +2338,11 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
+     const double* beta, std::size_t elements, double* coulomb, double* full_alpha_exchange,
+     double* full_beta_exchange, double* range_alpha_exchange, double* range_beta_exchange,
+     int* primary_error, int* range_error, std::string& detail) {
++  if (plan && plan->generated_exchange && plan->generated_exchange->diagnostic_bounded_erf &&
++      correction.spin == FockSpin::Restricted && correction.exchange.op == FockOperator::LongRange) {
++    detail = "diagnostic: dispatch independent bounded-shell erf value";
++    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
++  }
+   const bool shared_canonical = plan && plan->canonical_cartesian && plan->canonical_pairs &&
+                                 plan->canonical_range_exchange &&
+                                 !direct_jk_generated_full_range_value_available(*plan);
+diff --git a/src/scf/cuda/direct_jk_plan.hpp b/src/scf/cuda/direct_jk_plan.hpp
+index 4154a3cf8..e1db896d0 100644
+--- a/src/scf/cuda/direct_jk_plan.hpp
++++ b/src/scf/cuda/direct_jk_plan.hpp
+@@ -169,6 +169,10 @@ inline bool direct_jk_generated_exchange_value_available(const CudaDirectJkPlan&
+     return false;
+   if (spec.exchange.op == FockOperator::FullRange)
+     return direct_jk_generated_full_range_value_available(plan);
++  // C1 diagnostic only: this separate source uses density-weighted screening.
++  if (plan.generated_exchange->diagnostic_bounded_erf && !spec.coulomb.present &&
++      spec.spin == FockSpin::Restricted && spec.exchange.op == FockOperator::LongRange)
++    return spec.exchange.omega > 0.0;
+   return direct_jk_bounded_value_enabled(plan) && spec.exchange.omega > 0.0 &&
+          (spec.exchange.op == FockOperator::ShortRange ||
+           spec.exchange.op == FockOperator::LongRange);
