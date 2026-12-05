@@ -1,0 +1,207 @@
+{
+  "scope": "internal projection, time-only substitution on completed L3 records",
+  "r_star": {
+    "r": 3.72,
+    "value": 1.0581889677797105,
+    "ci95": [
+      1.0301709089330322,
+      1.0877221026020638
+    ],
+    "ci95_relative_width": 0.05438649940736519,
+    "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "first_failing_cent": {
+    "r": 3.73,
+    "value": 1.0580454368337502,
+    "ci95": [
+      1.0299880224009477,
+      1.0876239867753914
+    ],
+    "ci95_relative_width": 0.05447399739931966,
+    "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "required_lower_bound": 1.03,
+  "exact_production_count": 16,
+  "current_ratio_of_mean_times": 6.830355214973384,
+  "projected_at_one": {
+    "r": 1.0,
+    "value": 1.0987306119264417,
+    "ci95": [
+      1.073857882620881,
+      1.1256567067301921
+    ],
+    "ci95_relative_width": 0.04714424404585432,
+    "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "projected_at_current_ratio": {
+    "r": 6.830355214973384,
+    "value": 1.0153473503698789,
+    "ci95": [
+      0.977793413710175,
+      1.0543149253053157
+    ],
+    "ci95_relative_width": 0.07536486067281781,
+    "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "observed_with_original_times": {
+    "value": 1.0174065324866433,
+    "ci95": [
+      0.9771059028224561,
+      1.058259343436499
+    ],
+    "ci95_relative_width": 0.07976500840396201,
+    "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "evaluations": [
+    {
+      "r": 1.0,
+      "value": 1.0987306119264417,
+      "ci95": [
+        1.073857882620881,
+        1.1256567067301921
+      ],
+      "ci95_relative_width": 0.04714424404585432,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 6.830355214973384,
+      "value": 1.0153473503698789,
+      "ci95": [
+        0.977793413710175,
+        1.0543149253053157
+      ],
+      "ci95_relative_width": 0.07536486067281781,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 0.0,
+      "value": 1.1144277743138236,
+      "ci95": [
+        1.0876095081128674,
+        1.1429989423462736
+      ],
+      "ci95_relative_width": 0.0497021301066466,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 6.84,
+      "value": 1.015219898763793,
+      "ci95": [
+        0.977637118972629,
+        1.0542301394713203
+      ],
+      "ci95_relative_width": 0.07544475890588498,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.42,
+      "value": 1.0625130781219179,
+      "ci95": [
+        1.0352501051418925,
+        1.091266011986637
+      ],
+      "ci95_relative_width": 0.05272020457739441,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 5.13,
+      "value": 1.0383282468019222,
+      "ci95": [
+        1.0060869011911406,
+        1.0712121450875691
+      ],
+      "ci95_relative_width": 0.06272124840773226,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 4.27,
+      "value": 1.050352166153517,
+      "ci95": [
+        1.0206012385342922,
+        1.0812307450043013
+      ],
+      "ci95_relative_width": 0.057723027022488785,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.84,
+      "value": 1.056469162414305,
+      "ci95": [
+        1.0281073773668061,
+        1.0861855687234965
+      ],
+      "ci95_relative_width": 0.05497386333924473,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.63,
+      "value": 1.0594825008194955,
+      "ci95": [
+        1.0316880893777471,
+        1.0887116967353392
+      ],
+      "ci95_relative_width": 0.05382213232732495,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.73,
+      "value": 1.0580454368337502,
+      "ci95": [
+        1.0299880224009477,
+        1.0876239867753914
+      ],
+      "ci95_relative_width": 0.05447399739931966,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.68,
+      "value": 1.058763481193647,
+      "ci95": [
+        1.030838858155534,
+        1.0881679121356296
+      ],
+      "ci95_relative_width": 0.05414717734263261,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.7,
+      "value": 1.0584761465289372,
+      "ci95": [
+        1.0304591087205262,
+        1.08794649900184
+      ],
+      "ci95_relative_width": 0.05431146509048152,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.71,
+      "value": 1.0583325376728212,
+      "ci95": [
+        1.0303393492806288,
+        1.0878128463454049
+      ],
+      "ci95_relative_width": 0.05430570734521231,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    },
+    {
+      "r": 3.72,
+      "value": 1.0581889677797105,
+      "ci95": [
+        1.0301709089330322,
+        1.0877221026020638
+      ],
+      "ci95_relative_width": 0.05438649940736519,
+      "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+    }
+  ],
+  "bootstrap": {
+    "draws": 10000,
+    "seed": 20261201
+  },
+  "inputs": {
+    "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/measure-wb97x-589b5c1-postmeasure/routes-l3.jsonl": "0e4ba5a2e338ce9e5c98d0063e6e551d6d2d92b712f4d126134b724212bc553a",
+    "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-out/manifest-v3.json": "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf",
+    "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/measure-wb97x-l3-589b5c1/stream_analyze.json": "5f0d09ab06705453a307bc831eff49e8278f331e210b24553a49a24cea16c022",
+    "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-wb97x-589b5c1/stream/stream_analyze.py": "2343ebe08aa7a2f53e72cd2e18bc318f95db7730d6a9f1446aed367fc86107f1"
+  }
+}
