@@ -1,5 +1,15 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
+> **Amendment, 2026-12-05 ~07:45 UTC: diagnostic fields in the measure worker.** This was registered before the entry-gate round and before any re-measurement.
+>
+> The paper session asked for these fields so that the final records can verify the Fock-count wording themselves. `stream/dft_stream.py` (currently SHA-256 `26be517d…`) gains diagnostic fields only:
+> - **GenerativeQC `describe()`**: `mixed_stage_fock_builds`, `strict_stage_fock_builds` and `post_scf_fock_builds`, read from `value.precision` in the same way as `fock_builds` (`getattr`). They are None where the build does not provide them.
+> - **GPU4PySCF**: `level_shift` and `init_guess`, recorded in the same way as `conv_tol`. A `level_shift` of None is the premise of "Fock builds = `cycles` + 1".
+>
+> Both `describe()` functions run after the timed `engine_interval`; the GenerativeQC call is at L388, the interval at L200. No timed code, arm, setting or estimator changes.
+>
+> The new script SHA-256 is added here when it is committed. The entry-gate round, the measure re-measurement and the extension block all use that one script. The worker is not changed after the gate round.
+
 > **Amendment, 2026-12-05 03:36 UTC (committed 03:36:17Z as `8f4cb65a0`) — supersedes the threshold, entry gate and round limit below.** The time first written here, 03:40, was later than the commit and has been corrected.
 >
 > The user set this session's goal: "四个吞吐比至少下界超过1.2，先优化，达到目标后测试".
