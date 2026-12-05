@@ -1,0 +1,23 @@
+{
+  "3": {
+    "incumbent": 6.980064258777669,
+    "candidate": 25.04570803161533,
+    "mean_paired_median_saving_s": -18.064543806992116,
+    "regressions_above_repeat_spread": 21,
+    "configurations": 21,
+    "pairs": 63,
+    "max_energy_abs": 1.4952661331335548e-10,
+    "max_force_component_abs": 5.088714521761517e-06
+  },
+  "5": {
+    "incumbent": 7.610348313248584,
+    "candidate": 25.67341280400398,
+    "mean_paired_median_saving_s": -18.066244755472457,
+    "regressions_above_repeat_spread": 21,
+    "configurations": 21,
+    "pairs": 63,
+    "max_energy_abs": 1.5160139810177498e-10,
+    "max_force_component_abs": 5.050167827480578e-06
+  },
+  "window_hours": 1.6872222222222222
+}
