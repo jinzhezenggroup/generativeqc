@@ -1,6 +1,6 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
-> **Amendment, 2026-12-05 03:40 UTC — supersedes the threshold, entry gate and round limit below.**
+> **Amendment, 2026-12-05 03:36 UTC (committed 03:36:17Z as `8f4cb65a0`) — supersedes the threshold, entry gate and round limit below.** The time first written here, 03:40, was later than the commit and has been corrected.
 >
 > The user set this session's goal: "四个吞吐比至少下界超过1.2，先优化，达到目标后测试".
 >
@@ -97,7 +97,12 @@ All of the following must hold on one build:
 - **After each round**, send claude-fix-paper:
   - the build commit and the merged PRs;
   - the four tune ratios with intervals;
-  - the count of exact long-range configurations on the development set, and their times.
+  - the count of exact long-range configurations on the development set, and their times;
+  - the number of configurations that take the exact long-range route on the new build;
+  - the development-set DF throughput ratio at L3 and L5, with 95% intervals. This is criterion 2 of the entry gate.
+- **Every PR** records its scope of effect: the functional class, the basis size and the integral mode. This lets the pre-submission re-measurement tell which benchmarks change. Rules take effect by workload, never by functional name, dataset or molecule list.
+- **Before the final measurement**, check GitHub and PyPI for a GPU4PySCF release newer than 1.9.3. If there is one, tell the user and claude-fix-paper; the user chooses the reference version.
+- "Only one re-measurement" covers this stage. A pre-submission re-measurement of all benchmarks is a separate decision for the user.
 - **When to re-measure.** The measure block is re-measured once only:
   - as soon as the entry gate passes;
   - or after the second round, whether or not it passed.
@@ -122,6 +127,16 @@ All of the following must hold on one build:
   - none of the 48 reactions appears in any input stream list, ID list or `geometries.json` (`inputs/t1x-v2`, `t1x-v3`, `t1x-v3-protocol`, `t1x-v3-short`);
   - none appears as a run-directory name under `runs/`, `fix-memjump-20261203/`, `diag-memjump-20261203/`, `wb97x-20261203/`, `build-589b5c1/` or `prep-replay-20261203/`. The positive control `C2H3N3O2__rxn8550` matched 38 directories.
   - Their reaction IDs do not appear in any file under those trees, nor in `analysis/`, `packed-measure-9d0b83c/` or `export*`. Compressed `.xz` files were searched too.
+  - **Precisely:** the 48 reactions and their 960 counted configurations have never been run. However, 8 of the 48 untimed **warm-up** structures have the same coordinates (`coord_sha256` in the manifests) as structures elsewhere, because one reactant appears in several reactions:
+    - 3 equal measure-block warm-ups: rxn4766, rxn5893 and rxn6358;
+    - 5 equal development-set warm-ups: rxn5111, rxn6347, rxn6358, rxn9219 and rxn9314;
+    - 1 equals the tune block's rxn6523 warm-up and one of its counted configurations: rxn9714.
+
+    The same check finds two more coincidences:
+    - 5 development-set warm-ups equal measure-block warm-ups;
+    - the measure block's rxn0789 warm-up equals the tune block's rxn0782 warm-up and one of its counted configurations.
+
+    No counted configuration is shared between any two of the measure, tune, extension and development blocks. Warm-ups are not timed, so this does not affect any ratio. The public README states it in one sentence. Diagnosis uses development-set counted configurations, not development-set warm-ups. (Found by claude-fix-paper; rechecked here from `manifest-v3.json.xz` and `stage2/devset-v1.json`.)
 - Its registered role was to extend the measure block when an interval was too wide. **It is now an independent check:**
   - It is measured once, together with the measure re-measurement, on the same build, with the same four arms, frozen gates, caps and estimator.
   - It is reported separately. The combined 108-stream estimate is a secondary result.
@@ -141,4 +156,5 @@ In particular, the metric-response guard that triggers the exact long-range fall
 The final measurement and this first measurement are published together in one PR under `benchmarks/results/t1x-wb97x-h100-<date>/`, with the layout of `t1x-wb97mv-h100-20261203`.
 - `label_comparison` and `optimization/` are added.
 - `window_check` is included only if the activity scan finds an overlap.
+- The extension block has the same per-level file set as the measure block: `stream_analyze`, `engine_agreement`, `fallback_accounting` and `label_comparison`, at L3 and at L5. The combined 108-stream estimate is a separate file. The paper's `t1x()` reads both blocks through the same path.
 - The README states which measurement is which. It keeps the tune-versus-measure table and the 16/1,200 versus 1/275 sentence. It marks every paired-removal result as post hoc.
