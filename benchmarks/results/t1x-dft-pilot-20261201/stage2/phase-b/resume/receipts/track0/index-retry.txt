@@ -1,0 +1,3 @@
+Qz command: python3 -B build_receipt_index.py "$I" > verified-build-index.json
+Initial result: ValueError: Invalid isoformat string: '2026-12-05T13:17:54Z'
+Retry: normalized a UTC Z suffix to +00:00 for the qz system Python and verified all expected revisions.

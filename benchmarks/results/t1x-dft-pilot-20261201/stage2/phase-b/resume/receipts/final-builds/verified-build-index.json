@@ -1,0 +1,180 @@
+{
+  "builds": {
+    "base": {
+      "receipt_key": "base",
+      "source_revision": "b76b717f6c8a1f59763543a8ad7dc62cc3605dcc",
+      "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2",
+      "library_sha256": "23378c1c9b4b52019cc06f0f93d19b401bf091cee836114c93f772d9c7c830b3",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "p1-erf": {
+      "receipt_key": "p1-erf",
+      "source_revision": "a8af8dfe7a4648524acd3ede7f2115cf50399fa7",
+      "native_source_identity": "3173b651ac18a158dd5ad1f0fc09b604eacbbb5b11eabb3e74960d3f134afa50",
+      "library_sha256": "f3be98e2eb91dd072671d4450ba68058591f27d0b7418e7fd95500180fdf947f",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "p2-refusal": {
+      "receipt_key": "p2-refusal",
+      "source_revision": "258ea101e3c6342bc1d543fdda0f2c04de9db63b",
+      "native_source_identity": "3b0d21a8b59153d806612f905abb0de2fb06554e45b5a499d455c4d52348bd4c",
+      "library_sha256": "5ebe8f1c3d6f8300ff176947c60cbdc7f3713075e6cd39f25480dae513c4d051",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "p3-panels": {
+      "receipt_key": "p3-panels",
+      "source_revision": "009741aadf41b09c02758e9abeafab153da604e9",
+      "native_source_identity": "af12e2f9228ac4de25db54e51aac5d42c29f9c4e11608456ca74eaf1c972c800",
+      "library_sha256": "4facdbcd0e06734db0c130cab0a0e3cd00b1cb98e5a412f36b53bc637721daa5",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "p4-three-center": {
+      "receipt_key": "p4-typed",
+      "source_revision": "582a3bfba613f613e0d4e69a45d8e793afd66da0",
+      "native_source_identity": "ce0a1ae00ef9d468e1a1b06051ddea9ccb615e1ee7e8256223f1f44b0abeccd9",
+      "library_sha256": "469717bb06744c3802a85ae46d9becd582fa7560cd355ac8ea5e203ec39e2451",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "p5-direct-xc": {
+      "receipt_key": "p5-direct-xc",
+      "source_revision": "834ef05f82071f72a048f6e0be7285b9eff143bd",
+      "native_source_identity": "33199f4fc2e828f25d4396a4e06d1be86937f7090614328922d0912bcfc82e86",
+      "library_sha256": "5b4ab4c8f80dd29eba6e4129e355efe11e6cce6ef8e8080c8ccc1d7452c85a59",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "audit": {
+      "receipt_key": "audit",
+      "source_revision": "66dc401336d61eb78e277fad75886c21539f8a21",
+      "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2",
+      "library_sha256": "23378c1c9b4b52019cc06f0f93d19b401bf091cee836114c93f772d9c7c830b3",
+      "audit": "PASS"
+    },
+    "export": {
+      "receipt_key": "export-fixed",
+      "source_revision": "b7be5ebec1c637f76c1d4cc7f84332ef621e4c70",
+      "native_source_identity": "867a8a23065da6d816d215d573034dd416906c2eb5c661db2e6b397ac872486b",
+      "library_sha256": "95d02690cd869162512244e7f8ee3cc8b21bee0be073a08facefa1f28b70b260",
+      "audit": "FAILED: aot-audit failed"
+    },
+    "combined": {
+      "receipt_key": "combined",
+      "source_revision": "f852106e3320f9828521ad1886a55112a726e960",
+      "native_source_identity": "6d97c78f98fba8cff77c86c2312f34d80610f0cf15c87fa53cf1822308bb6600",
+      "library_sha256": "4623ab698dd6d56b06d1c848b129b693a9d347fdc2cd2f1119b4600bceb75fb6",
+      "audit": "FAILED: aot-audit failed"
+    }
+  },
+  "windows": [
+    {
+      "source": "build-audit/window",
+      "start": "2026-12-05T13:17:28Z",
+      "end": "2026-12-05T13:17:54Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-audit-66dc401",
+      "exit": 0,
+      "seconds": 26.0,
+      "card_hours": 0.007222222222222222
+    },
+    {
+      "source": "build-base/window",
+      "start": "2026-12-05T11:51:09Z",
+      "end": "2026-12-05T12:38:16Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-phase-b-base-b76b717",
+      "exit": 2,
+      "seconds": 2827.0,
+      "card_hours": 0.7852777777777777
+    },
+    {
+      "source": "build-combined/window",
+      "start": "2026-12-05T13:18:31Z",
+      "end": "2026-12-05T13:42:22Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-combined-f852106",
+      "exit": 0,
+      "seconds": 1431.0,
+      "card_hours": 0.3975
+    },
+    {
+      "source": "build-export/window",
+      "start": "2026-12-05T13:17:54Z",
+      "end": "2026-12-05T13:18:31Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-export-2e073b8",
+      "exit": 0,
+      "seconds": 37.0,
+      "card_hours": 0.010277777777777778
+    },
+    {
+      "source": "build-export-fixed/window",
+      "start": "2026-12-05T13:44:08Z",
+      "end": "2026-12-05T13:45:38Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-export-fixed-b7be5eb",
+      "exit": 0,
+      "seconds": 90.0,
+      "card_hours": 0.025
+    },
+    {
+      "source": "build-p1-erf/window",
+      "start": "2026-12-05T12:39:49Z",
+      "end": "2026-12-05T12:56:43Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p1-erf-a8af8df",
+      "exit": 0,
+      "seconds": 1014.0,
+      "card_hours": 0.2816666666666667
+    },
+    {
+      "source": "build-p2-refusal/window",
+      "start": "2026-12-05T12:56:44Z",
+      "end": "2026-12-05T12:57:56Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p2-refusal-258ea10",
+      "exit": 0,
+      "seconds": 72.0,
+      "card_hours": 0.02
+    },
+    {
+      "source": "build-p3-panels/window",
+      "start": "2026-12-05T12:57:56Z",
+      "end": "2026-12-05T12:58:35Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p3-panels-009741a",
+      "exit": 0,
+      "seconds": 39.0,
+      "card_hours": 0.010833333333333334
+    },
+    {
+      "source": "build-p4-three-center/window",
+      "start": "2026-12-05T12:58:35Z",
+      "end": "2026-12-05T13:15:51Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p4-three-center-1ed924d",
+      "exit": 1,
+      "seconds": 1036.0,
+      "card_hours": 0.2877777777777778
+    },
+    {
+      "source": "build-p4-typed/window",
+      "start": "2026-12-05T13:42:22Z",
+      "end": "2026-12-05T13:44:08Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p4-typed-582a3bf",
+      "exit": 0,
+      "seconds": 106.0,
+      "card_hours": 0.029444444444444443
+    },
+    {
+      "source": "build-p5-direct-xc/window",
+      "start": "2026-12-05T13:15:51Z",
+      "end": "2026-12-05T13:17:28Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p5-direct-xc-834ef05",
+      "exit": 0,
+      "seconds": 97.0,
+      "card_hours": 0.026944444444444444
+    }
+  ],
+  "build_card_hours": 1.8819444444444442
+}

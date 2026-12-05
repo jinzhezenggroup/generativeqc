@@ -1,0 +1,11 @@
+{
+  "base": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/campaign-config-g4p-latest.json",
+  "p1-erf": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-a8af8df/campaign-config-g4p-latest.json",
+  "p2-refusal": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-258ea10/campaign-config-g4p-latest.json",
+  "p3-panels": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-009741a/campaign-config-g4p-latest.json",
+  "p4-three-center": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-582a3bf/campaign-config-g4p-latest.json",
+  "p5-direct-xc": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-834ef05/campaign-config-g4p-latest.json",
+  "audit": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-66dc401/campaign-config-g4p-latest.json",
+  "export": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b7be5eb/campaign-config-g4p-latest.json",
+  "combined": "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-f852106/campaign-config-g4p-latest.json"
+}

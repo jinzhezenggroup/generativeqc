@@ -71,8 +71,11 @@ PY
   ;;
 track0-e*)
   config=$(cfg_path "$export_sha")
+  if [[ "$phase" == track0-e-pbe ]]; then
+    config=$(cat "$shared/track0-e-pbe-config")
+  fi
   arm "$config" gqc verify-e "$work/drivers/verify_build.py" "$config" "$export_sha" > "$shared/$phase.identity.json"
-  cd "$ROOT/build-${export_sha:0:7}/source"
+  cd "$(dirname "$config")/source"
   printf '%s\n' 'import pytest, sys; raise SystemExit(pytest.main(sys.argv[1:]))' > "$work/drivers/pytest_main.py"
   GENERATIVEQC_RESOURCE_CUDA_TEST=1 arm "$config" gqc pytest-e "$work/drivers/pytest_main.py" \
     -q -rs tests/python/test_cuda_ks_result_work.py > "$shared/$phase-pytest.log" 2>&1

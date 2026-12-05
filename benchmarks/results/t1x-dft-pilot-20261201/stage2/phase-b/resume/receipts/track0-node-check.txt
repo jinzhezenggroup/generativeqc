@@ -1,0 +1,15 @@
+Name: gqc-dft-t1x-wb97x-1203
+Status: RUNNING
+Project: CQ-NexChem
+Workspace: 分布式训练空间
+Compute Group: 开发区-H100-cuda13.2版本-183核
+Created By: 许圣瑞
+Image: generativeqc-science-py311-cuda129:20261015
+Resource: 1x H100, 20 CPU, 200 GiB
+Node: qb-prod-gpu119 (READY)
+Priority: 4
+Priority Level: NORMAL
+Shared Memory: 16 GiB
+Uptime: 2h
+Created: 2026-12-03 02:29:40
+Updated: 2026-12-03 02:29:40

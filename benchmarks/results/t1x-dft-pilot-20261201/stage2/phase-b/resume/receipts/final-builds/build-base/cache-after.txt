@@ -1,0 +1,38 @@
+Compile requests                          577
+Compile requests executed                1813
+Cache hits                                198
+Cache hits (CUBIN)                        126
+Cache hits (CUDA)                          72
+Cache misses                             1306
+Cache misses (C/C++)                      268
+Cache misses (CUBIN)                      183
+Cache misses (CUDA)                       237
+Cache misses (CUDA (Device code))         309
+Cache misses (PTX)                        309
+Cache hits rate                         13.16 %
+Cache hits rate (C/C++)                  0.00 %
+Cache hits rate (CUBIN)                 40.78 %
+Cache hits rate (CUDA)                  23.30 %
+Cache hits rate (CUDA (Device code))     0.00 %
+Cache hits rate (PTX)                    0.00 %
+Cache timeouts                              0
+Cache read errors                           0
+Forced recaches                             0
+Cache write errors                          0
+Cache errors                                0
+Compilations                             1615
+Compilation failures                        0
+Non-cacheable compilations                309
+Non-cacheable calls                         0
+Non-compilation calls                       0
+Unsupported compiler calls                  0
+Average cache write                     0.001 s
+Average compiler                       13.625 s
+Average cache read hit                  0.000 s
+Failed distributed compilations             0
+Cache location                       Local disk: "/tmp/wb97x-s2r1b-20261205-v2/build-b76b717/sccache"
+Base directories                     (none)
+Use direct/preprocessor mode?        yes
+Version (client)                     0.16.0
+Cache size                                  2 GiB
+Max cache size                             10 GiB

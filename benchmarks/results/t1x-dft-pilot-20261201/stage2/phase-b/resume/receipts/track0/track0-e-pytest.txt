@@ -1,0 +1,275 @@
+.......FFFF                                                              [100%]
+=================================== FAILURES ===================================
+_ test_cuda_ks_scalar_and_prepared_work_receipts[properties1-pbe-rks-1-none-fp64] _
+
+method = 'pbe-rks', multiplicity = 1, fitting = 'none', precision = 'fp64'
+properties = ('energy', 'forces')
+
+    @pytest.mark.skipif(
+        os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
+        reason="requires explicit CUDA KS qualification",
+    )
+    @pytest.mark.parametrize(
+        ("method", "multiplicity", "fitting", "precision"),
+        (
+            ("pbe-rks", 1, "none", "fp64"),
+            ("pbe-rks", 1, "cuda", "fp64"),
+            ("pbe-uks", 2, "none", "fp64"),
+            ("pbe-rks", 1, "none", "auto"),
+        ),
+    )
+    @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
+    def test_cuda_ks_scalar_and_prepared_work_receipts(
+        method: str,
+        multiplicity: int,
+        fitting: str,
+        precision: str,
+        properties: tuple[str, ...],
+    ) -> None:
+        geometry = WATER if multiplicity == 1 else WATER[:2]
+        calculator = Calculator(
+            method=method,
+            device="cuda",
+            basis="sto-3g",
+            basis_representation="spherical",
+            density_fitting=fitting,
+            auxiliary_basis="sto-3g" if fitting == "cuda" else None,
+            precision=precision,
+        )
+    
+>       result = calculator.singlepoint(
+            geometry, multiplicity=multiplicity, properties=properties
+        )
+
+tests/python/test_cuda_ks_result_work.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/generativeqc/calculator.py:2304: in singlepoint
+    return self._singlepoint(
+python/generativeqc/_calculator_execution.py:1315: in _singlepoint
+    item = batch.execute(
+python/generativeqc/batch.py:2705: in execute
+    result.raise_for_failures()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = BatchResult(items=(BatchItemResult(index=0, status=3, status_message='requested capability is not implemented', energy...ne, status_detail='native DFT analytic forces are unqualified for this prepared context'),), precision_validation=None)
+
+    def raise_for_failures(self) -> None:
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
+        if failures:
+>           raise RuntimeError("batched item failures: " + "; ".join(failures))
+E           RuntimeError: batched item failures: 0: requested capability is not implemented (native DFT analytic forces are unqualified for this prepared context)
+
+python/generativeqc/batch.py:143: RuntimeError
+_ test_cuda_ks_scalar_and_prepared_work_receipts[properties1-pbe-rks-1-cuda-fp64] _
+
+method = 'pbe-rks', multiplicity = 1, fitting = 'cuda', precision = 'fp64'
+properties = ('energy', 'forces')
+
+    @pytest.mark.skipif(
+        os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
+        reason="requires explicit CUDA KS qualification",
+    )
+    @pytest.mark.parametrize(
+        ("method", "multiplicity", "fitting", "precision"),
+        (
+            ("pbe-rks", 1, "none", "fp64"),
+            ("pbe-rks", 1, "cuda", "fp64"),
+            ("pbe-uks", 2, "none", "fp64"),
+            ("pbe-rks", 1, "none", "auto"),
+        ),
+    )
+    @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
+    def test_cuda_ks_scalar_and_prepared_work_receipts(
+        method: str,
+        multiplicity: int,
+        fitting: str,
+        precision: str,
+        properties: tuple[str, ...],
+    ) -> None:
+        geometry = WATER if multiplicity == 1 else WATER[:2]
+        calculator = Calculator(
+            method=method,
+            device="cuda",
+            basis="sto-3g",
+            basis_representation="spherical",
+            density_fitting=fitting,
+            auxiliary_basis="sto-3g" if fitting == "cuda" else None,
+            precision=precision,
+        )
+    
+>       result = calculator.singlepoint(
+            geometry, multiplicity=multiplicity, properties=properties
+        )
+
+tests/python/test_cuda_ks_result_work.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/generativeqc/calculator.py:2304: in singlepoint
+    return self._singlepoint(
+python/generativeqc/_calculator_execution.py:1315: in _singlepoint
+    item = batch.execute(
+python/generativeqc/batch.py:2705: in execute
+    result.raise_for_failures()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = BatchResult(items=(BatchItemResult(index=0, status=3, status_message='requested capability is not implemented', energy...ne, status_detail='native DFT analytic forces are unqualified for this prepared context'),), precision_validation=None)
+
+    def raise_for_failures(self) -> None:
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
+        if failures:
+>           raise RuntimeError("batched item failures: " + "; ".join(failures))
+E           RuntimeError: batched item failures: 0: requested capability is not implemented (native DFT analytic forces are unqualified for this prepared context)
+
+python/generativeqc/batch.py:143: RuntimeError
+_ test_cuda_ks_scalar_and_prepared_work_receipts[properties1-pbe-uks-2-none-fp64] _
+
+method = 'pbe-uks', multiplicity = 2, fitting = 'none', precision = 'fp64'
+properties = ('energy', 'forces')
+
+    @pytest.mark.skipif(
+        os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
+        reason="requires explicit CUDA KS qualification",
+    )
+    @pytest.mark.parametrize(
+        ("method", "multiplicity", "fitting", "precision"),
+        (
+            ("pbe-rks", 1, "none", "fp64"),
+            ("pbe-rks", 1, "cuda", "fp64"),
+            ("pbe-uks", 2, "none", "fp64"),
+            ("pbe-rks", 1, "none", "auto"),
+        ),
+    )
+    @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
+    def test_cuda_ks_scalar_and_prepared_work_receipts(
+        method: str,
+        multiplicity: int,
+        fitting: str,
+        precision: str,
+        properties: tuple[str, ...],
+    ) -> None:
+        geometry = WATER if multiplicity == 1 else WATER[:2]
+        calculator = Calculator(
+            method=method,
+            device="cuda",
+            basis="sto-3g",
+            basis_representation="spherical",
+            density_fitting=fitting,
+            auxiliary_basis="sto-3g" if fitting == "cuda" else None,
+            precision=precision,
+        )
+    
+>       result = calculator.singlepoint(
+            geometry, multiplicity=multiplicity, properties=properties
+        )
+
+tests/python/test_cuda_ks_result_work.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/generativeqc/calculator.py:2304: in singlepoint
+    return self._singlepoint(
+python/generativeqc/_calculator_execution.py:1315: in _singlepoint
+    item = batch.execute(
+python/generativeqc/batch.py:2705: in execute
+    result.raise_for_failures()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = BatchResult(items=(BatchItemResult(index=0, status=3, status_message='requested capability is not implemented', energy...ne, status_detail='native DFT analytic forces are unqualified for this prepared context'),), precision_validation=None)
+
+    def raise_for_failures(self) -> None:
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
+        if failures:
+>           raise RuntimeError("batched item failures: " + "; ".join(failures))
+E           RuntimeError: batched item failures: 0: requested capability is not implemented (native DFT analytic forces are unqualified for this prepared context)
+
+python/generativeqc/batch.py:143: RuntimeError
+_ test_cuda_ks_scalar_and_prepared_work_receipts[properties1-pbe-rks-1-none-auto] _
+
+method = 'pbe-rks', multiplicity = 1, fitting = 'none', precision = 'auto'
+properties = ('energy', 'forces')
+
+    @pytest.mark.skipif(
+        os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
+        reason="requires explicit CUDA KS qualification",
+    )
+    @pytest.mark.parametrize(
+        ("method", "multiplicity", "fitting", "precision"),
+        (
+            ("pbe-rks", 1, "none", "fp64"),
+            ("pbe-rks", 1, "cuda", "fp64"),
+            ("pbe-uks", 2, "none", "fp64"),
+            ("pbe-rks", 1, "none", "auto"),
+        ),
+    )
+    @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
+    def test_cuda_ks_scalar_and_prepared_work_receipts(
+        method: str,
+        multiplicity: int,
+        fitting: str,
+        precision: str,
+        properties: tuple[str, ...],
+    ) -> None:
+        geometry = WATER if multiplicity == 1 else WATER[:2]
+        calculator = Calculator(
+            method=method,
+            device="cuda",
+            basis="sto-3g",
+            basis_representation="spherical",
+            density_fitting=fitting,
+            auxiliary_basis="sto-3g" if fitting == "cuda" else None,
+            precision=precision,
+        )
+    
+>       result = calculator.singlepoint(
+            geometry, multiplicity=multiplicity, properties=properties
+        )
+
+tests/python/test_cuda_ks_result_work.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/generativeqc/calculator.py:2304: in singlepoint
+    return self._singlepoint(
+python/generativeqc/_calculator_execution.py:1315: in _singlepoint
+    item = batch.execute(
+python/generativeqc/batch.py:2705: in execute
+    result.raise_for_failures()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = BatchResult(items=(BatchItemResult(index=0, status=3, status_message='requested capability is not implemented', energy...ne, status_detail='native DFT analytic forces are unqualified for this prepared context'),), precision_validation=None)
+
+    def raise_for_failures(self) -> None:
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
+        if failures:
+>           raise RuntimeError("batched item failures: " + "; ".join(failures))
+E           RuntimeError: batched item failures: 0: requested capability is not implemented (native DFT analytic forces are unqualified for this prepared context)
+
+python/generativeqc/batch.py:143: RuntimeError
+4 failed, 7 passed in 5.88s

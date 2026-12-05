@@ -1,0 +1,20 @@
+{"inspected_units": 0, "units": []}
+Traceback (most recent call last):
+  File "/tmp/wb97x-s2r1b-qual-track0-a/drivers/audit_observer.py", line 24, in <module>
+    runpy.run_path(script, run_name="__main__")
+  File "<frozen runpy>", line 291, in run_path
+  File "<frozen runpy>", line 98, in _run_module_code
+  File "<frozen runpy>", line 88, in _run_code
+  File "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/source/tools/audit_stationary_aot_package.py", line 736, in <module>
+    main()
+  File "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/source/tools/audit_stationary_aot_package.py", line 703, in main
+    primary = audit_stationary_aot_directory(
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/source/tools/audit_stationary_aot_package.py", line 565, in audit_stationary_aot_directory
+    _audit_native_only_profiles(
+  File "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/source/tools/audit_stationary_aot_package.py", line 408, in _audit_native_only_profiles
+    point_markers = _inspect_automatic_point_sources(directory, profile.functional)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/wb97x-s2r1b-20261205-artifacts-v2/build-b76b717/source/tools/audit_stationary_aot_package.py", line 194, in _inspect_automatic_point_sources
+    raise ValueError(
+ValueError: generated automatic XC CUDA shards do not register functional 0x4000a
