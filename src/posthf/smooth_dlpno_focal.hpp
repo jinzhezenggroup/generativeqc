@@ -21,11 +21,19 @@ enum class SmoothFocalTriplesModel {
   LocalT0 = 1,
   /** Iterative local (T1) with full off-diagonal localized occupied Fock couplings. */
   LocalT1 = 2,
-  /** Kállay (T+) scaling built explicitly on top of the local (T0) parent and matched
-   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  /** Per-localized-orbital Kállay (T+) scaling built explicitly on top of the local (T0)
+   * parent and matched local-MP2 / localized semicanonical diagonal-Fock MP2-F12 ratios (with
+   * exact AOT cotangent chain-rule forces). The localized F12 per-orbital input F_i uses the
+   * rotated occupied Fock diagonal, so it is a separate semicanonical approximation whose sum
+   * generally differs from the separately evaluated canonical f12_correction_energy under
+   * non-degenerate occupied mixing. */
   LocalT0Plus = 3,
-  /** Kállay (T+) scaling built explicitly on top of the local (T1) parent and matched
-   * MP2-F12 / MP2 ratios (with exact AOT cotangent chain-rule forces). */
+  /** Per-localized-orbital Kállay (T+) scaling built explicitly on top of the local (T1)
+   * parent and matched local-MP2 / localized semicanonical diagonal-Fock MP2-F12 ratios (with
+   * exact AOT cotangent chain-rule forces). The localized F12 per-orbital input F_i uses the
+   * rotated occupied Fock diagonal, so it is a separate semicanonical approximation whose sum
+   * generally differs from the separately evaluated canonical f12_correction_energy under
+   * non-degenerate occupied mixing. */
   LocalT1Plus = 4,
 };
 
@@ -101,12 +109,22 @@ struct SmoothDlpnoFocalComponent {
 struct SmoothDlpnoFocalProvenance {
   bool is_open_shell_uhf{false};
   bool f12_active{false};
+  /** Explicitly true when F12 is active alongside conventional local CCSD increments
+   * (hybrid recipe: molecular DF-MP2-F12/3C(FIX) + conventional local CCSD increment). */
+  bool is_hybrid_f12_conventional_cc{false};
   bool cbs_hf_mp2_active{false};
   bool cbs_ccsd_active{false};
   bool has_ecp{false};
+  std::size_t n_frozen_core{0};
+  std::vector<std::size_t> cabs_ranks;
+  double same_root_max_hf_diff{0.0};
+  double same_root_max_subspace_error{0.0};
   SmoothFocalTriplesModel triples_model{SmoothFocalTriplesModel::None};
   SmoothTriplesModel triples_parent_model{SmoothTriplesModel::None};
   double tplus_scale_factor{1.0};
+  double tplus_high_scale_factor{1.0};
+  std::vector<double> tplus_orbital_scales;
+  std::vector<double> tplus_high_orbital_scales;
   double tplus_cotangent_mp2{0.0};
   double tplus_cotangent_f12{0.0};
   double tplus_cotangent_triples{0.0};

@@ -9,6 +9,7 @@
 #include "integrals/s_integrals.hpp"
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_spatial.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
 
 namespace generativeqc::local_cc::detail {
 
@@ -127,7 +128,7 @@ std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_
 double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<double>& overlap,
                                 const std::vector<double>& bar_u, const tensor::CpuLinalgPlan& plan,
                                 std::vector<double>& bar_c_obs, std::size_t n_mo,
-                                std::vector<double>& bar_s_ao);
+                                std::vector<double>& bar_s_ao, std::size_t occ_col_offset = 0);
 
 /** Assemble complete correlation gradient (dE_corr/dR) from canonical DF/MO/AO adjoints via
  * Daleckii-Krein J^{-1/2} pullback, direct local-DF J/3c adjoints, and RHF CPHF Z-vector. */
@@ -140,16 +141,18 @@ std::vector<double> assemble_rhf_cphf_and_df_gradient(
 /** Converged moving-domain spatial+CCSD state passed to local triples evaluators. */
 struct SmoothTriplesHookInput {
   std::size_t nbf{0};
+  std::size_t n_atoms{0};
   std::size_t n_occ{0};
   std::size_t n_vir{0};
   std::size_t naux{0};
-  const std::vector<double>* d_ao{nullptr};                         // [n_occ, nbf]
+  const std::vector<double>* d_atom{nullptr};                       // [n_occ, n_atoms]
   const std::vector<std::vector<double>>* pair_densities{nullptr};  // [oo][vv]
   const std::vector<std::vector<double>>* w_eff{nullptr};           // [oo][vv]
   const std::vector<double>* b_loc{nullptr};                        // [naux, n_mo, n_mo]
   const std::vector<double>* f_loc{nullptr};                        // [n_mo, n_mo]
   const std::vector<double>* t1{nullptr};                           // [ov]
   const std::vector<double>* t2{nullptr};                           // [oo, vv]
+  const std::vector<double>* triples_orbital_weights{nullptr};      // optional [n_occ] for (T+)
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
 };
@@ -157,6 +160,7 @@ struct SmoothTriplesHookInput {
 /** Triples energy and raw reverse-mode adjoints returned to the spatial+CCSD relaxation driver. */
 struct SmoothTriplesHookOutput {
   double triples_energy{0.0};
+  std::vector<double> orbital_triples_energies;  // [n_occ] (sums to triples_energy)
   std::size_t triples_iterations{0};
   std::size_t triples_lambda_iterations{0};
   std::size_t active_triple_count{0};
@@ -169,18 +173,52 @@ struct SmoothTriplesHookOutput {
   std::vector<double> bar_f_loc;   // [n_mo, n_mo]
   std::vector<double> bar_w_eff;   // [oo, vv]
   std::vector<double> bar_d_pair;  // [oo, vv]
-  std::vector<double> bar_d_ao;    // [n_occ, nbf]
+  std::vector<double> bar_d_atom;  // [n_occ, n_atoms]
 };
 
 using SmoothTriplesHookFn =
     std::function<SmoothTriplesHookOutput(const SmoothTriplesHookInput&, bool need_adjoints)>;
 
-/** Run moving-domain spatial+CCSD with an optional local triples hook, returning both the base
- * SmoothSpatialDlpnoResult and exact relaxed triples energy + forces when hook is provided. */
+/** Converged state passed to an optional focal F12 / per-orbital Kállay (T+) evaluator. */
+struct SmoothFocalTPlusHookInput {
+  double hf_energy{0.0};
+  std::size_t nbf{0};
+  std::size_t n_mo_full{0};
+  std::size_t n_occ_tot{0};
+  std::size_t n_frozen_core{0};
+  std::size_t n_act{0};
+  const std::vector<double>* canonical_mo_coeffs{nullptr};       // [nbf, n_mo_full]
+  const std::vector<double>* obs_overlap{nullptr};               // [nbf, nbf]
+  const std::vector<double>* scf_density{nullptr};               // [nbf, nbf]
+  const std::vector<double>* u_loc{nullptr};                     // [n_act, n_act]
+  const std::vector<double>* orbital_mp2_energies{nullptr};      // [n_act]
+  const std::vector<double>* orbital_triples_energies{nullptr};  // [n_act] (empty when no triples)
+};
+
+/** Cotangent weights returned by a focal (T+) evaluator for exact relaxed force pullback. */
+struct SmoothFocalTPlusHookOutput {
+  bool active{false};
+  std::vector<double> mp2_orbital_weights;      // [n_act] = dE_(T+)/dM_i
+  std::vector<double> triples_orbital_weights;  // [n_act] = dE_(T+)/dT_i
+  std::vector<double> bar_u_loc;                // [n_act, n_act] = d(sum_i c_i F_i)/dU_loc
+};
+
+using SmoothFocalTPlusHookFn = std::function<SmoothFocalTPlusHookOutput(
+    const SmoothFocalTPlusHookInput&, bool compute_forces)>;
+
+/** Run moving-domain spatial+CCSD with optional local triples and focal (T+) hooks, returning
+ * both the base SmoothSpatialDlpnoResult and exact relaxed triples/(T+) energy + forces. */
 SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothSpatialDlpnoOptions& options, const SmoothTriplesHookFn* triples_hook,
-    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out);
+    SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out,
+    const SmoothFocalTPlusHookFn* tplus_hook = nullptr);
+
+/** Run closed-shell Smooth DLPNO local triples with an optional focal (T+) hook so per-orbital
+ * Kállay (T+) cotangents relax cleanly through CCSD Lambda, Pipek-Mezey CPL, and RHF CPHF. */
+SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const SmoothLocalTriplesOptions& options, const SmoothFocalTPlusHookFn* tplus_hook);
 
 }  // namespace generativeqc::local_cc::detail
 
