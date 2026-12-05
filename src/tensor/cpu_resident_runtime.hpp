@@ -11,7 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <vector>
+#include <limits>
+#include <new>
 
 #ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
 #include <Eigen/Core>
@@ -19,34 +20,61 @@
 
 namespace generativeqc_tensor_cpu_resident {
 
-// 16-byte-aligned storage blocks guarantee safe SIMD128 (wasm32) and native
-// vector alignment even when the arena holds mixed float32/float64/int64 slots.
-struct alignas(16) AlignedBlock {
-  unsigned char bytes[16];
-};
-
 struct BlobCopy {
   std::size_t arena_offset;
   std::size_t blob_offset;
   std::size_t nbytes;
 };
 
+// Byte-safe typed element loads/stores preserve object-lifetime and aliasing
+// rules on raw arena byte storage, matching src/tensor/cpu_runtime.hpp.
+template <class T>
+inline T load_elem(const unsigned char* arena, std::size_t byte_offset,
+                   std::size_t index = 0) noexcept {
+  T value{};
+  std::memcpy(&value, arena + byte_offset + index * sizeof(T), sizeof(T));
+  return value;
+}
+
+template <class T>
+inline void store_elem(unsigned char* arena, std::size_t byte_offset, std::size_t index,
+                       T value) noexcept {
+  std::memcpy(arena + byte_offset + index * sizeof(T), &value, sizeof(T));
+}
+
+// Single contiguous 16-byte-aligned byte storage for SIMD128 (wasm32) and
+// native vector alignment across mixed float32/float64/int64 arena slots.
 struct ResidentContext {
-  std::vector<AlignedBlock> arena_storage;
+  unsigned char* arena_ptr = nullptr;
+  std::size_t arena_alloc_bytes = 0;
   bool weights_loaded = false;
   int last_error = 0;
 
-  explicit ResidentContext(std::size_t arena_bytes) : arena_storage((arena_bytes + 15ULL) / 16ULL) {
-    if (!arena_storage.empty()) {
-      std::memset(arena_storage.data(), 0, arena_storage.size() * sizeof(AlignedBlock));
+  explicit ResidentContext(std::size_t arena_bytes) {
+    if (arena_bytes > 0) {
+      const std::size_t rem = arena_bytes % 16u;
+      const std::size_t pad = rem == 0u ? 0u : (16u - rem);
+      arena_alloc_bytes = (arena_bytes <= std::numeric_limits<std::size_t>::max() - pad)
+                              ? (arena_bytes + pad)
+                              : arena_bytes;
+      arena_ptr =
+          static_cast<unsigned char*>(::operator new(arena_alloc_bytes, std::align_val_t{16}));
+      std::memset(arena_ptr, 0, arena_alloc_bytes);
     }
   }
 
-  unsigned char* arena() noexcept { return reinterpret_cast<unsigned char*>(arena_storage.data()); }
-
-  const unsigned char* arena() const noexcept {
-    return reinterpret_cast<const unsigned char*>(arena_storage.data());
+  ~ResidentContext() {
+    if (arena_ptr) {
+      ::operator delete(arena_ptr, std::align_val_t{16});
+    }
   }
+
+  ResidentContext(const ResidentContext&) = delete;
+  ResidentContext& operator=(const ResidentContext&) = delete;
+
+  unsigned char* arena() noexcept { return arena_ptr; }
+
+  const unsigned char* arena() const noexcept { return arena_ptr; }
 };
 
 // Bitwise IEEE-754 exponent checks avoid libc calls and float->double promotion
@@ -122,9 +150,8 @@ inline T scaled_bilinear(T a, T b, T c, T d, T e, T f, int* error, int step) noe
 template <class T>
 inline void validate_real_span(const unsigned char* arena, std::size_t offset, std::size_t count,
                                int* error, int step) noexcept {
-  const auto* values = reinterpret_cast<const T*>(arena + offset);
   for (std::size_t z = 0; z < count; ++z) {
-    check_finite(values[z], error, step);
+    check_finite(load_elem<T>(arena, offset, z), error, step);
   }
 }
 
@@ -138,16 +165,35 @@ inline void validate_bool_span(const unsigned char* arena, std::size_t offset, s
   }
 }
 
+#ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
+// Implicitly start lifetime of a T[count] array in aligned raw byte storage
+// (C++17 + DR P0593) while preserving exact element bit patterns.
+template <class T>
+inline T* start_typed_array(unsigned char* arena, std::size_t offset, std::size_t count) noexcept {
+  void* dst = static_cast<void*>(arena + offset);
+  if (count > 0) {
+    std::memmove(dst, dst, count * sizeof(T));
+  }
+  return std::launder(static_cast<T*>(dst));
+}
+#endif
+
 template <class T, bool TransA, bool TransB>
-inline void gemm_rowmajor(const T* A, const T* B, T* C, std::int64_t batch, std::int64_t m,
-                          std::int64_t n, std::int64_t k, T alpha, int* error, int step) noexcept {
+inline void gemm_rowmajor(unsigned char* arena, std::size_t off_a, std::size_t off_b,
+                          std::size_t off_c, std::int64_t batch, std::int64_t m, std::int64_t n,
+                          std::int64_t k, T alpha, int* error, int step) noexcept {
+  const std::int64_t stride_a = m * k;
+  const std::int64_t stride_b = k * n;
+  const std::int64_t stride_c = m * n;
+  const std::int64_t total = batch * stride_c;
 #ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
   using MatRM = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
   using ConstMap = Eigen::Map<const MatRM>;
   using MutMap = Eigen::Map<MatRM>;
-  const std::int64_t stride_a = m * k;
-  const std::int64_t stride_b = k * n;
-  const std::int64_t stride_c = m * n;
+  const T* A = start_typed_array<T>(arena, off_a, static_cast<std::size_t>(batch * stride_a));
+  const T* B = start_typed_array<T>(arena, off_b, static_cast<std::size_t>(batch * stride_b));
+  T* C = total > 0 ? ::new (static_cast<void*>(arena + off_c)) T[static_cast<std::size_t>(total)]
+                   : nullptr;
   for (std::int64_t b = 0; b < batch; ++b) {
     MutMap cm(C + b * stride_c, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(n));
     if constexpr (!TransA && !TransB) {
@@ -168,31 +214,33 @@ inline void gemm_rowmajor(const T* A, const T* B, T* C, std::int64_t batch, std:
       cm.noalias() = alpha * (am.transpose() * bm.transpose());
     }
   }
+  for (std::int64_t idx = 0; idx < total; ++idx) {
+    check_finite(C[idx], error, step);
+  }
 #else
-  const std::int64_t stride_a = m * k;
-  const std::int64_t stride_b = k * n;
-  const std::int64_t stride_c = m * n;
   for (std::int64_t b = 0; b < batch; ++b) {
-    const T* ab = A + b * stride_a;
-    const T* bb = B + b * stride_b;
-    T* cb = C + b * stride_c;
+    const std::size_t ab_base = static_cast<std::size_t>(b * stride_a);
+    const std::size_t bb_base = static_cast<std::size_t>(b * stride_b);
+    const std::size_t cb_base = static_cast<std::size_t>(b * stride_c);
     for (std::int64_t i = 0; i < m; ++i) {
       for (std::int64_t j = 0; j < n; ++j) {
         T acc = static_cast<T>(0);
         for (std::int64_t l = 0; l < k; ++l) {
-          const T av = TransA ? ab[l * m + i] : ab[i * k + l];
-          const T bv = TransB ? bb[j * k + l] : bb[l * n + j];
+          const std::size_t a_idx =
+              ab_base + static_cast<std::size_t>(TransA ? l * m + i : i * k + l);
+          const std::size_t b_idx =
+              bb_base + static_cast<std::size_t>(TransB ? j * k + l : l * n + j);
+          const T av = load_elem<T>(arena, off_a, a_idx);
+          const T bv = load_elem<T>(arena, off_b, b_idx);
           acc += av * bv;
         }
-        cb[i * n + j] = alpha * acc;
+        const T out_val = alpha * acc;
+        store_elem<T>(arena, off_c, cb_base + static_cast<std::size_t>(i * n + j), out_val);
+        check_finite(out_val, error, step);
       }
     }
   }
 #endif
-  const std::int64_t total = batch * m * n;
-  for (std::int64_t idx = 0; idx < total; ++idx) {
-    check_finite(C[idx], error, step);
-  }
 }
 
 inline int load_blob(ResidentContext* ctx, const unsigned char* blob, std::size_t nbytes,

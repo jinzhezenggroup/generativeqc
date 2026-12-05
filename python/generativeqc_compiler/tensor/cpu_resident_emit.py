@@ -8,9 +8,10 @@ native CPUs and Emscripten WebAssembly (WASM32/WASM64 with optional Eigen
 SIMD128 GEMMs).
 
 Static constants, index tables, and optional persistent parameter inputs are
-packed into an external binary blob (``weights.bin``) accompanied by a
-SHA-256-verified JSON manifest so compiled code and model weights stay
-completely decoupled and zero heap allocations occur per evaluation step.
+packed into an external binary blob (``weights.bin``) accompanied by a JSON
+manifest recording its SHA-256 digest for external integrity checks (while the
+runtime loader checks exact byte length), keeping compiled code and model
+weights decoupled with zero heap allocations per evaluation step.
 """
 
 from __future__ import annotations
@@ -26,12 +27,12 @@ from math import prod
 from pathlib import Path
 
 from .cuda_dtype import scalar_type
-from .cuda_emit import _einsum_reduction_term, _reduce_source_index
+from .cuda_emit import _reduce_source_index
 from .cuda_gemm import gemm_contract
 from .cuda_plan import _index_table_values, strides
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
 
-_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$|^$")
+_PREFIX_RE = re.compile(r"\A(?:[A-Za-z_][A-Za-z0-9_]*)?\Z")
 _INT32_MAX = (1 << 31) - 1
 
 
@@ -103,8 +104,63 @@ def _read(i: int, index: str) -> str:
     return f"read_{i}(p, {index}, error)"
 
 
+def _accumulation_dtype(plan: typing.Any, i: int) -> str:
+    node = plan.steps[i].node
+    precision_map = getattr(plan, "precision_by_node", None)
+    if precision_map is not None and node in precision_map:
+        return str(precision_map[node].accumulation_dtype)
+    return str(node.spec.dtype)
+
+
+def _cast_expr(expr: str, source_dtype: str, target_dtype: str) -> str:
+    if source_dtype == target_dtype:
+        return expr
+    return f"static_cast<{_ctype(target_dtype)}>({expr})"
+
+
+def _cpu_einsum_reduction_term(
+    plan: typing.Any, i: int, *, use_i32: bool
+) -> tuple[str, int]:
+    """Emit a portable host-C++17 einsum reduction product and its reduction extent."""
+    step = plan.steps[i]
+    node = step.node
+    if node.op != "einsum":
+        raise ValueError("einsum reduction term requires a TensorIR einsum node")
+    domains: dict[str, int] = {}
+    for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
+        domains.update(zip(labels, child.spec.shape, strict=True))
+    reduced = tuple(
+        label for label in sorted(domains) if label not in node.attrs["output"]
+    )
+    reduction_shape = tuple(domains[label] for label in reduced)
+    output_coordinates = [
+        _coordinate("z", node.spec.shape, axis, use_i32=use_i32)
+        for axis in range(len(node.spec.shape))
+    ]
+    mapping = dict(zip(node.attrs["output"], output_coordinates, strict=True))
+    mapping.update(
+        (label, _coordinate("r", reduction_shape, axis, use_i32=use_i32))
+        for axis, label in enumerate(reduced)
+    )
+    values = [
+        _read(
+            child,
+            _flat(
+                [mapping[label] for label in labels],
+                plan.steps[child].node.spec.shape,
+                use_i32=use_i32,
+            ),
+        )
+        for child, labels in zip(step.inputs, node.attrs["labels"], strict=True)
+    ]
+    term = values[0]
+    for value in values[1:]:
+        term = f"({term} * {value})"
+    return term, int(prod(reduction_shape))
+
+
 def _can_use_i32(plan: typing.Any) -> bool:
-    """Return True when every tensor element/reduction count fits safely in signed int32."""
+    """Return True when every tensor element/reduction/table count fits safely in signed int32."""
     for step in plan.steps:
         node = step.node
         if node.spec.size > _INT32_MAX:
@@ -125,6 +181,11 @@ def _can_use_i32(plan: typing.Any) -> bool:
                 if label not in node.attrs["output"]
             )
             if red > _INT32_MAX:
+                return False
+        if node.op == "scatter_add":
+            target_extent = node.spec.shape[node.attrs["axis"]]
+            src_extent = node.inputs[0].spec.shape[node.attrs["axis"]]
+            if target_extent + 1 + src_extent > _INT32_MAX:
                 return False
     return True
 
@@ -236,7 +297,7 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         else:
             table = dict(plan.index_tables)[i]
             c[a["axis"]] = (
-                f"static_cast<I>(reinterpret_cast<const std::int64_t*>(p + {table})[{c[a['axis']]}])"
+                f"static_cast<I>(load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>({c[a['axis']]})))"
             )
             index = _flat(c, src_shape, use_i32=use_i32)
         return f"return {_read(child, index)};"
@@ -286,17 +347,17 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             f"return check_finite(static_cast<{ty}>(std::{node.op}(y, x)), error, {i});"
         )
     if node.op == "einsum":
-        term, reduction_size = _einsum_reduction_term(
-            plan, i, "", read=lambda ch, idx, _p="": _read(ch, idx)
-        )
-        if use_i32:
-            term = term.replace("LL", "")
+        term, reduction_size = _cpu_einsum_reduction_term(plan, i, use_i32=use_i32)
+        acc_dtype = _accumulation_dtype(plan, i)
+        acc_ty = _ctype(acc_dtype)
+        contrib = _cast_expr(term, dtype, acc_dtype)
         coeff = _literal(dtype, a["coefficient"])
+        narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
         return (
-            f"{ty} value = {_zero(dtype)};\n"
+            f"{acc_ty} value = {_zero(acc_dtype)};\n"
             f"for (I r = 0; r < {_integer(reduction_size, use_i32=use_i32)}; ++r)\n"
-            f"    value = value + ({term});\n"
-            f"return check_finite(check_finite(value, error, {i}) * {coeff}, error, {i});"
+            f"    value = value + ({contrib});\n"
+            f"return check_finite({narrowed} * {coeff}, error, {i});"
         )
     if node.op == "runtime_indexed_select":
         child, maps = args[0], args[1:]
@@ -306,12 +367,14 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         lines = []
         err_code = -(2 * len(plan.steps) + i + 1)
         for ordinal, (axis, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+            raw_var = f"raw_{ordinal}"
             var = f"ri_{ordinal}"
-            lines.append(f"const I {var} = static_cast<I>({_read(mapping, domain)});")
+            lines.append(f"const std::int64_t {raw_var} = {_read(mapping, domain)};")
             lines.append(
-                f"if ({var} < 0 || {var} >= {_integer(src_shape[axis], use_i32=use_i32)}) "
+                f"if ({raw_var} < 0LL || {raw_var} >= {int(src_shape[axis])}LL) "
                 f"{{ if (*error == 0) *error = {err_code}; return {_zero(dtype)}; }}"
             )
+            lines.append(f"const I {var} = static_cast<I>({raw_var});")
             selected[axis] = var
         coords = []
         out_ax = 1
@@ -338,13 +401,15 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
                 lines.append(
                     f"for (I {pos} = 0; {pos} < {_integer(src_shape[axis], use_i32=use_i32)}; ++{pos}) {{"
                 )
+            raw_var = f"raw_{ordinal}"
             var = f"ri_{ordinal}"
-            lines.append(f"const I {var} = static_cast<I>({_read(mapping, pos)});")
+            lines.append(f"const std::int64_t {raw_var} = {_read(mapping, pos)};")
             extent = src_shape[axis] if select else shape[axis]
             lines.append(
-                f"if ({var} < 0 || {var} >= {_integer(extent, use_i32=use_i32)}) "
+                f"if ({raw_var} < 0LL || {raw_var} >= {int(extent)}LL) "
                 f"{{ if (*error == 0) *error = {err_code}; return {_zero(dtype)}; }}"
             )
+            lines.append(f"const I {var} = static_cast<I>({raw_var});")
             coords[axis] = var if select else pos
             if not select:
                 lines.append(f"if ({var} == {c[axis]}) {{")
@@ -383,10 +448,11 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         src[axis] = "r"
         return (
             f"{ty} value = {_zero(dtype)};\n"
-            f"const std::int64_t* index = reinterpret_cast<const std::int64_t*>(p + {table});\n"
-            f"const I begin = static_cast<I>(index[{target}]), end = static_cast<I>(index[{target} + 1]);\n"
-            "for (I q = begin; q < end; ++q) {\n"
-            f"    const I r = static_cast<I>(index[{_integer(target_extent + 1, use_i32=use_i32)} + q]);\n"
+            f"const std::int64_t t64 = static_cast<std::int64_t>({target});\n"
+            f"const std::int64_t begin = load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>(t64));\n"
+            f"const std::int64_t end = load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>(t64 + 1LL));\n"
+            "for (std::int64_t q = begin; q < end; ++q) {\n"
+            f"    const I r = static_cast<I>(load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>({int(target_extent) + 1}LL + q)));\n"
             f"    value = value + {_read(child, _flat(src, src_shape, use_i32=use_i32))};\n"
             "}\n"
             f"return check_finite(value, error, {i});"
@@ -401,8 +467,9 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         src[axis] = "r"
         return (
             f"{ty} value = {_zero(dtype)};\n"
-            f"const std::int64_t* index = reinterpret_cast<const std::int64_t*>(p + {table});\n"
-            f"const I begin = static_cast<I>(index[{seg}]), end = static_cast<I>(index[{seg} + 1]);\n"
+            f"const std::int64_t s64 = static_cast<std::int64_t>({seg});\n"
+            f"const I begin = static_cast<I>(load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>(s64)));\n"
+            f"const I end = static_cast<I>(load_elem<std::int64_t>(p, {table}ULL, static_cast<std::size_t>(s64 + 1LL)));\n"
             "for (I r = begin; r < end; ++r)\n"
             f"    value = value + {_read(child, _flat(src, src_shape, use_i32=use_i32))};\n"
             f"return check_finite(value, error, {i});"
@@ -412,13 +479,65 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         src_index, reduction_size = _reduce_source_index(node)
         if use_i32:
             src_index = src_index.replace("LL", "")
+        acc_dtype = _accumulation_dtype(plan, i)
+        acc_ty = _ctype(acc_dtype)
+        contrib = _cast_expr(_read(child, src_index), dtype, acc_dtype)
+        result_expr = _cast_expr("value", acc_dtype, dtype)
         return (
-            f"{ty} value = {_zero(dtype)};\n"
+            f"{acc_ty} value = {_zero(acc_dtype)};\n"
             f"for (I r = 0; r < {_integer(reduction_size, use_i32=use_i32)}; ++r)\n"
-            f"    value = value + {_read(child, src_index)};\n"
-            f"return check_finite(value, error, {i});"
+            f"    value = value + ({contrib});\n"
+            f"return check_finite({result_expr}, error, {i});"
         )
     raise ValueError(f"unsupported CPU/WASM resident primitive: {node.op}")
+
+
+def _emit_empty_map_validation_fn(
+    plan: typing.Any, i: int, *, use_i32: bool
+) -> str | None:
+    """Emit a standalone bounds-check step when a runtime-indexed op has 0 output/source iterations."""
+    step = plan.steps[i]
+    node, a, args = step.node, step.node.attrs, step.inputs
+    if node.op in ("runtime_indexed_select", "runtime_cartesian_select"):
+        if node.spec.size != 0:
+            return None
+        maps = args[1:]
+        extents = [plan.steps[args[0]].node.spec.shape[ax] for ax in a["axes"]]
+    elif node.op == "runtime_cartesian_scatter_add":
+        if node.spec.size != 0:
+            return None
+        maps = args[1:]
+        extents = [node.spec.shape[ax] for ax in a["axes"]]
+    elif node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
+        is_max = node.op == "runtime_indexed_max"
+        src_step = args[1] if is_max else args[0]
+        if plan.steps[src_step].node.spec.size != 0:
+            return None
+        maps = args[2:] if is_max else args[1:]
+        extents = [node.spec.shape[ax] for ax in a["axes"]]
+    else:
+        return None
+    checks: list[str] = []
+    err_code = -(2 * len(plan.steps) + i + 1)
+    for ordinal, (mapping, extent) in enumerate(zip(maps, extents, strict=True)):
+        map_size = plan.steps[mapping].node.spec.size
+        if not map_size:
+            continue
+        size_lit = _integer(map_size, use_i32=use_i32)
+        checks.append(
+            f"    for (I d = 0; d < {size_lit}; ++d) {{\n"
+            f"        const std::int64_t raw_{ordinal} = {_read(mapping, 'd')};\n"
+            f"        if (raw_{ordinal} < 0LL || raw_{ordinal} >= {int(extent)}LL) "
+            f"{{ if (*error == 0) *error = {err_code}; return; }}\n"
+            "    }"
+        )
+    if not checks:
+        return None
+    return (
+        f"static void validate_maps_{i}(const unsigned char* p, int* error) noexcept {{\n"
+        f"{chr(10).join(checks)}\n"
+        "}"
+    )
 
 
 def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
@@ -428,7 +547,8 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
     ty = _ctype(dtype)
 
     # 1. Direct GEMM -> RowMajor Eigen SIMD (or portable scalar fallback)
-    if step.gemm.startswith("direct-"):
+    # Only use direct GEMM when accumulation dtype matches storage dtype.
+    if step.gemm.startswith("direct-") and _accumulation_dtype(plan, i) == dtype:
         g = gemm_contract(node)
         if g is None:  # pragma: no cover - planner invariant
             raise ValueError("direct GEMM step missing GemmContract")
@@ -449,9 +569,7 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         return (
             f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
             f"    gemm_rowmajor<{ty}, {ta}, {tb}>(\n"
-            f"        reinterpret_cast<const {ty}*>(p + {off_a}ULL),\n"
-            f"        reinterpret_cast<const {ty}*>(p + {off_b}ULL),\n"
-            f"        reinterpret_cast<{ty}*>(p + {off_c}ULL),\n"
+            f"        p, {off_a}ULL, {off_b}ULL, {off_c}ULL,\n"
             f"        {g.batch}LL, {m_dim}LL, {n_dim}LL, {k_dim}LL, {alpha}, error, {i});\n"
             "}"
         )
@@ -474,14 +592,16 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         selected: dict[int, str] = {}
         body = []
         for ordinal, (axis, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+            raw_var = f"raw_{ordinal}"
             var = f"ri_{ordinal}"
             body.append(
-                f"        const I {var} = static_cast<I>({_read(mapping, domain)});"
+                f"        const std::int64_t {raw_var} = {_read(mapping, domain)};"
             )
             body.append(
-                f"        if ({var} < 0 || {var} >= {_integer(dst_shape[axis], use_i32=use_i32)}) "
+                f"        if ({raw_var} < 0LL || {raw_var} >= {int(dst_shape[axis])}LL) "
                 f"{{ if (*error == 0) *error = {err_code}; return; }}"
             )
+            body.append(f"        const I {var} = static_cast<I>({raw_var});")
             selected[axis] = var
         dst_coords = []
         src_ax = 1
@@ -497,15 +617,23 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         if is_max:
             init_code = (
                 f"    for (I z = 0; z < {dst_lit}; ++z)\n"
-                f"        out[z] = {_read(args[0], 'z')};"
+                f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z), {_read(args[0], 'z')});"
             )
-            update_code = "        if (val > out[dst]) out[dst] = val;"
+            update_code = (
+                f"        const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst));\n"
+                f"        if (val > cur) store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst), val);"
+            )
         else:
-            init_code = f"    std::fill_n(out, {dst_lit}, {_zero(dtype)});"
-            update_code = "        out[dst] = out[dst] + val;"
+            init_code = (
+                f"    for (I z = 0; z < {dst_lit}; ++z)\n"
+                f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z), {_zero(dtype)});"
+            )
+            update_code = (
+                f"        const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst));\n"
+                f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst), cur + val);"
+            )
         return (
             f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
-            f"    auto* out = reinterpret_cast<{ty}*>(p + {step.offset}ULL);\n"
             f"{init_code}\n"
             f"    for (I z = 0; z < {src_lit}; ++z) {{\n"
             f"{chr(10).join(body)}\n"
@@ -513,7 +641,7 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             f"        const {ty} val = {_read(src_step, 'z')};\n"
             f"{update_code}\n"
             "    }\n"
-            f"    for (I z = 0; z < {dst_lit}; ++z) check_finite(out[z], error, {i});\n"
+            f"    for (I z = 0; z < {dst_lit}; ++z) check_finite(load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z)), error, {i});\n"
             "}"
         )
 
@@ -525,9 +653,8 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         f"{body}\n"
         "}\n"
         f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
-        f"    auto* out = reinterpret_cast<{ty}*>(p + {step.offset}ULL);\n"
         f"    for (I z = 0; z < {size_lit}; ++z) {{\n"
-        f"        out[z] = eval_{i}(p, z, error);\n"
+        f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z), eval_{i}(p, z, error));\n"
         "    }\n"
         "}"
     )
@@ -568,6 +695,7 @@ def emit_cpu_resident_source(
     static_input_names: typing.Iterable[str] = (),
     prefix: str = "gqc_",
     extra_cpp: str = "",
+    address_bits: int = 32,
 ) -> tuple[str, dict[str, typing.Any]]:
     """Emit portable C++17 / WASM resident source and static layout metadata.
 
@@ -584,9 +712,28 @@ def emit_cpu_resident_source(
     extra_cpp
         Optional C++ bridge code appended to the translation unit (for example,
         domain-specific neighbor builders or iterative drivers).
+    address_bits
+        Target ``std::size_t`` width in bits (32 for ``wasm32``/portable default,
+        or 64 for 64-bit native targets).
     """
     if not _PREFIX_RE.match(prefix):
         raise ValueError("CPU resident symbol prefix must be empty or a C identifier")
+    if address_bits not in (32, 64):
+        raise ValueError("address_bits must be 32 or 64")
+    max_size_t = (1 << address_bits) - 1
+    if int(plan.arena_bytes) > max_size_t:
+        raise ValueError(
+            f"plan arena_bytes ({plan.arena_bytes}) exceeds {address_bits}-bit std::size_t limit ({max_size_t})"
+        )
+    for step in plan.steps:
+        if (
+            not step.virtual
+            and step.layout is not None
+            and not step.layout.is_c_contiguous
+        ):
+            raise ValueError(
+                "CPU resident emitter requires C-contiguous materialized layouts; plan with layouts=False"
+            )
     for _, idx in plan.outputs:
         step = plan.steps[idx]
         if step.virtual or step.last_use != len(plan.steps):
@@ -664,6 +811,11 @@ def emit_cpu_resident_source(
                         f"validate_bool_span(p, {step.offset}ULL, {node.spec.size}ULL, &err, {step_idx});"
                     )
 
+    if blob_cursor > max_size_t:
+        raise ValueError(
+            f"weights blob ({blob_cursor} bytes) exceeds {address_bits}-bit std::size_t limit ({max_size_t})"
+        )
+
     outputs: dict[str, dict[str, typing.Any]] = {}
     for slot, (name, step_idx) in enumerate(plan.outputs):
         step = plan.steps[step_idx]
@@ -688,6 +840,7 @@ using I = {index_ctype};
     ]
 
     emitted_steps: list[int] = []
+    emitted_calls: list[str] = []
     for i, step in enumerate(plan.steps):
         node = step.node
         ty = _ctype(node.spec.dtype)
@@ -701,11 +854,16 @@ using I = {index_ctype};
         else:
             parts.append(
                 f"static inline {ty} read_{i}(const unsigned char* p, I z, int*) noexcept "
-                f"{{ return reinterpret_cast<const {ty}*>(p + {step.offset}ULL)[z]; }}\n"
+                f"{{ return load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z)); }}\n"
             )
             if node.op not in ("input", "constant") and node.spec.size:
                 parts.append(_emit_step_fn(plan, i, use_i32=use_i32) + "\n")
                 emitted_steps.append(i)
+                emitted_calls.append(f"step_{i}(p, &err); if (err) return err;")
+        empty_map_fn = _emit_empty_map_validation_fn(plan, i, use_i32=use_i32)
+        if empty_map_fn is not None:
+            parts.append(empty_map_fn + "\n")
+            emitted_calls.append(f"validate_maps_{i}(p, &err); if (err) return err;")
 
     all_copies = static_entries + [
         {
@@ -722,15 +880,17 @@ using I = {index_ctype};
     validate_block = "\n    ".join(
         f"{call} if (err) return err;" for call in validation_calls
     )
-    step_calls = "\n    ".join(
-        f"step_{i}(p, &err); if (err) return err;" for i in emitted_steps
-    )
+    step_calls = "\n    ".join(emitted_calls)
     needs_blob = bool(all_copies)
 
     parts.append(
         f"""
-static constexpr std::size_t kArenaBytes = {plan.arena_bytes}ULL;
-static constexpr std::size_t kWeightsBlobBytes = {blob_cursor}ULL;
+static_assert({plan.arena_bytes}ULL <= static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),
+              "CPU resident arena_bytes exceeds target std::size_t capacity");
+static_assert({blob_cursor}ULL <= static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),
+              "CPU resident weights blob exceeds target std::size_t capacity");
+static constexpr std::size_t kArenaBytes = static_cast<std::size_t>({plan.arena_bytes}ULL);
+static constexpr std::size_t kWeightsBlobBytes = static_cast<std::size_t>({blob_cursor}ULL);
 static constexpr std::size_t kBlobCopyCount = {len(all_copies)}ULL;
 static const BlobCopy kBlobCopies[{max(1, len(all_copies))}] = {{
     {copy_rows if copy_rows else "{0ULL, 0ULL, 0ULL}"}
@@ -797,7 +957,10 @@ int {prefix}model_run(void* ptr) {{
         "arena_bytes": int(plan.arena_bytes),
         "emitted_steps": len(emitted_steps),
         "gemm_steps": sum(
-            1 for i in emitted_steps if plan.steps[i].gemm.startswith("direct-")
+            1
+            for i in emitted_steps
+            if plan.steps[i].gemm.startswith("direct-")
+            and _accumulation_dtype(plan, i) == plan.steps[i].node.spec.dtype
         ),
         "weights_bin": {
             "nbytes": blob_cursor,
@@ -819,8 +982,9 @@ def pack_cpu_resident_bundle(
     prefix: str = "gqc_",
     extra_cpp: str = "",
     out_dir: str | Path | None = None,
+    address_bits: int = 32,
 ) -> CpuResidentBundle:
-    """Emit C++17 source and pack static data + persistent weights into one verified blob."""
+    """Emit C++17 source and pack static data + persistent weights into one blob + manifest."""
     import numpy as np
 
     weights = dict(weight_feeds or {})
@@ -829,6 +993,7 @@ def pack_cpu_resident_bundle(
         static_input_names=weights.keys(),
         prefix=prefix,
         extra_cpp=extra_cpp,
+        address_bits=address_bits,
     )
 
     blob_parts: list[bytes] = [raw for _, raw in _collect_static_records(plan)]
@@ -836,7 +1001,10 @@ def pack_cpu_resident_bundle(
         name = entry["name"]
         raw_input = weights[name]
         dtype = entry["dtype"]
-        arr = np.ascontiguousarray(raw_input, dtype=np.dtype(dtype))
+        raw_arr = np.asarray(raw_input)
+        if dtype == "int64" and raw_arr.dtype != np.dtype("int64"):
+            raise ValueError(f"weight {name!r} must be an int64 array")
+        arr = np.asarray(raw_arr, dtype=np.dtype(dtype))
         if list(arr.shape) != entry["shape"]:
             raise ValueError(
                 f"weight {name!r} shape mismatch: expected {entry['shape']}, got {list(arr.shape)}"

@@ -397,6 +397,8 @@ def test_cpu_resident_rejects_invalid_prefix_unknown_and_nonfinite_weights() -> 
 
     with pytest.raises(ValueError, match="prefix"):
         emit_cpu_resident_source(plan, prefix="bad-prefix!")
+    with pytest.raises(ValueError, match="prefix"):
+        emit_cpu_resident_source(plan, prefix="gqc_\n")
     with pytest.raises(ValueError, match="unknown static input"):
         emit_cpu_resident_source(plan, static_input_names=("missing",))
     with pytest.raises(ValueError, match="non-finite"):
@@ -407,3 +409,170 @@ def test_cpu_resident_rejects_invalid_prefix_unknown_and_nonfinite_weights() -> 
         pack_cpu_resident_bundle(
             plan, weight_feeds={"x": np.array([1.0, 2.0], dtype=np.float32)}
         )
+    # Reject non-int64 feeds for int64 weights and accept rank-0 scalar weights.
+    idx_in = input_tensor("idx", _spec((n,), dtype="int64"))
+    scalar_in = input_tensor("scale", _spec((), dtype="float32"))
+    picked_p = plan_cuda(
+        Program(
+            {
+                "y": runtime_indexed_select(x, ((0, idx_in),), n),
+                "s": add(scalar_in, scalar_in),
+            }
+        ),
+        TARGET,
+        schedule=SCHED,
+    )
+    with pytest.raises(ValueError, match="int64"):
+        pack_cpu_resident_bundle(
+            picked_p, weight_feeds={"idx": np.array([0.9, 1.0, 2.0], dtype=np.float64)}
+        )
+    rank0_bundle = pack_cpu_resident_bundle(
+        picked_p, weight_feeds={"scale": np.array(2.5, dtype=np.float32)}
+    )
+    assert rank0_bundle.manifest["weights_bin"]["weights"][0]["shape"] == []
+
+    # Reject plans whose arena_bytes exceed 32-bit std::size_t on the default target.
+    from dataclasses import replace
+
+    oversized = replace(plan, arena_bytes=1 << 32)
+    with pytest.raises(ValueError, match="32-bit std::size_t"):
+        emit_cpu_resident_source(oversized)
+
+
+@pytest.mark.parametrize("dtype", ("float32", "float64"))
+def test_cpu_resident_multi_input_einsum_and_fp64_accumulation(
+    tmp_path: Path, required_native_cxx: typing.Any, dtype: str
+) -> None:
+    """Verify host-C++17 multi-input einsum and FP64 accumulation on FP32 storage."""
+    from generativeqc_compiler.common.precision import PrecisionDirective
+    from generativeqc_compiler.tensor.precision import lower_precision
+
+    m, k = _idx("m", 2), _idx("k", 3)
+    in_dtype = "float64" if dtype == "float32" else dtype
+    a = input_tensor("a", _spec((m, k), dtype=in_dtype))
+    b = input_tensor("b", _spec((m, k), dtype=in_dtype))
+    c = input_tensor("c", _spec((m, k), dtype=in_dtype))
+    # 3-input einsum bypasses direct GEMM and exercises host-C++17 multiplication.
+    tri = einsum("mk,mk,mk->m", a, b, c)
+    red = reduce_sum(a, (1,))
+    prog = Program({"tri": tri, "red": red})
+    if dtype == "float32":
+        directive = PrecisionDirective(
+            "float32", "float32", "float64", qualification="unit/cpu-res-fp64-accum"
+        )
+        prog = lower_precision(
+            prog,
+            {
+                prog.debug_names[tri]: directive,
+                prog.debug_names[red]: directive,
+            },
+        )
+    plan = plan_cuda(prog, TARGET, schedule=SCHED)
+    bundle = pack_cpu_resident_bundle(plan, prefix="acc_")
+    lib = _compile_resident_so(
+        bundle, tmp_path / dtype, required_native_cxx, prefix="acc_"
+    )
+    ctx = lib.acc_model_create()
+    try:
+        arena_addr = lib.acc_model_arena_ptr(ctx)
+        dt = np.dtype(in_dtype)
+        av = np.array([[16777216.0, 1.0, -16777216.0], [1.0, 2.0, 3.0]], dtype=dt)
+        bv = np.ones((2, 3), dtype=dt)
+        cv = np.ones((2, 3), dtype=dt)
+        for name, arr in (("a", av), ("b", bv), ("c", cv)):
+            _write_arena(arena_addr, bundle.manifest["dynamic_inputs"][name], arr)
+        assert lib.acc_model_run(ctx) == 0
+        got_red = _read_arena(arena_addr, bundle.manifest["outputs"]["red"])
+        got_tri = _read_arena(arena_addr, bundle.manifest["outputs"]["tri"])
+        # FP64 accumulation preserves 16777216 + 1 - 16777216 == 1.0 even with FP32 storage.
+        np.testing.assert_allclose(
+            got_red, np.array([1.0, 6.0], dtype=dt), rtol=0, atol=0
+        )
+        np.testing.assert_allclose(
+            got_tri, np.array([1.0, 6.0], dtype=dt), rtol=0, atol=0
+        )
+    finally:
+        lib.acc_model_destroy(ctx)
+
+
+def test_cpu_resident_int64_narrowing_and_empty_select_validation(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Reject 2**32 wrapping on int32-indexed plans and validate maps on empty select outputs."""
+    n, zero, one = _idx("n", 4), _idx("zero", 0), _idx("one", 1)
+    x = input_tensor("x", _spec((n,), dtype="float32"))
+    empty_src = input_tensor("empty_src", _spec((n, zero), dtype="float32"))
+    idx_wrap = input_tensor("idx_wrap", _spec((one,), dtype="int64"))
+    idx_empty = input_tensor("idx_empty", _spec((one,), dtype="int64"))
+
+    out_wrap = runtime_indexed_select(x, ((0, idx_wrap),), one)
+    out_empty = runtime_indexed_select(empty_src, ((0, idx_empty),), one)
+    plan = plan_cuda(
+        Program({"out_wrap": out_wrap, "out_empty": out_empty}),
+        TARGET,
+        schedule=SCHED,
+    )
+    bundle = pack_cpu_resident_bundle(plan, prefix="idx_")
+    assert bundle.manifest["index_type"] == "int32"
+    lib = _compile_resident_so(bundle, tmp_path, required_native_cxx, prefix="idx_")
+    ctx = lib.idx_model_create()
+    try:
+        arena_addr = lib.idx_model_arena_ptr(ctx)
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["x"],
+            np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32),
+        )
+        # Valid maps succeed (including empty output).
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["idx_wrap"],
+            np.array([0], dtype=np.int64),
+        )
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["idx_empty"],
+            np.array([0], dtype=np.int64),
+        )
+        assert lib.idx_model_run(ctx) == 0
+        # 2**32 must fail bounds validation rather than narrowing to 0.
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["idx_wrap"],
+            np.array([1 << 32], dtype=np.int64),
+        )
+        assert lib.idx_model_run(ctx) < -2 * len(plan.steps)
+        # Out-of-bounds map on empty (1, 0) output must still fail bounds validation.
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["idx_wrap"],
+            np.array([0], dtype=np.int64),
+        )
+        _write_arena(
+            arena_addr,
+            bundle.manifest["dynamic_inputs"]["idx_empty"],
+            np.array([9], dtype=np.int64),
+        )
+        assert lib.idx_model_run(ctx) < -2 * len(plan.steps)
+    finally:
+        lib.idx_model_destroy(ctx)
+
+
+def test_cpu_resident_rejects_non_c_contiguous_layout() -> None:
+    """Reject plans with non-C-contiguous materialized producer layouts before emission."""
+    b, m, k, n = _idx("b", 2), _idx("m", 3), _idx("k", 4), _idx("n", 5)
+    a = input_tensor("a", _spec((m, b, k), dtype="float64"))
+    w = input_tensor("w", _spec((b, k, n), dtype="float64"))
+    prod_t = multiply(a, a)
+    out = einsum("mbk,bkn->bmn", prod_t, w)
+    plan = plan_cuda(
+        Program({"out": out}),
+        TARGET,
+        schedule=TensorSchedule(views=True, fuse=False, direct_gemm=True, layouts=True),
+    )
+    if any(
+        not s.virtual and s.layout is not None and not s.layout.is_c_contiguous
+        for s in plan.steps
+    ):
+        with pytest.raises(ValueError, match="C-contiguous"):
+            emit_cpu_resident_source(plan)

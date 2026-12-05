@@ -19,8 +19,10 @@ or inside WebAssembly browsers requires:
 3. Direct row-major GEMM lowering to SIMD-vectorized Eigen (when available,
    including Emscripten `-msimd128`) with a portable C++17 fallback.
 4. Decoupling compiled operator code from large parameter arrays via an external
-   SHA-256-verified `weights.bin` + `manifest.json` resident ABI instead of
-   embedding parameter literals into C++ source files.
+   `weights.bin` + `manifest.json` resident ABI (recording the SHA-256 digest in
+   `manifest.json` for external verification while the C runtime checks exact
+   byte length on load) instead of embedding parameter literals into C++ source
+   files.
 
 ## Decision
 
@@ -44,8 +46,9 @@ or inside WebAssembly browsers requires:
      `model_arena_ptr`, `model_load_weights`, `model_run`) plus optional
      caller-supplied C++ bridge code (`extra_cpp`).
    - `pack_cpu_resident_bundle` serializes static constants, index tables, and
-     validated persistent weight feeds into a single SHA-256-verified binary
-     blob and JSON manifest.
+     validated persistent weight feeds into a single binary blob and JSON
+     manifest recording its SHA-256 digest for external verification (while
+     `model_load_weights` validates the exact byte length at runtime).
 
 ## Rejected alternatives
 
