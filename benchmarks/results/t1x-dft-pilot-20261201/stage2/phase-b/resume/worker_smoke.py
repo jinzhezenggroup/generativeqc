@@ -33,6 +33,18 @@ args = SimpleNamespace(
 )
 atoms = [("O", (0., 0., 0.)), ("H", (1.43, 0., 1.11)), ("H", (-1.43, 0., 1.11))]
 factory = worker.gqc_runner if engine == "gqc" else worker.gpu4pyscf_runner
+captured = None
+if engine == "gqc":
+    from generativeqc import PrecisionCalculator
+
+    original = PrecisionCalculator.singlepoint
+
+    def observe(self, *args, **kwargs):
+        global captured
+        captured = original(self, *args, **kwargs)
+        return captured
+
+    PrecisionCalculator.singlepoint = observe
 run, settings = factory(args, [symbol for symbol, _ in atoms])
 timing = {}
 energy, _, converged, describe, _ = run(atoms, timing, True)
@@ -42,8 +54,11 @@ names = ("mixed_stage_fock_builds", "strict_stage_fock_builds", "post_scf_fock_b
 observed = {key: description[key] for key in names} if engine == "gqc" else {
     key: settings[key] for key in ("level_shift", "init_guess")
 }
+precision = getattr(captured, "precision", None) or {}
 print(json.dumps(dict(engine=engine, energy_eh=energy, converged=converged,
-                      values=observed, versions=settings.get("versions")), sort_keys=True), flush=True)
+                      values=observed, versions=settings.get("versions"),
+                      native_counters_valid=precision.get("operator_work_counters_valid")),
+                 sort_keys=True), flush=True)
 assert converged
 if engine == "gqc":
     assert all(observed[name] is None for name in names), observed

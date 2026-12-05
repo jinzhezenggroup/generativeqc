@@ -30,7 +30,7 @@ finish() {
 trap finish EXIT
 nvidia-smi --query-gpu=name,uuid --format=csv,noheader
 test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"
-ROOT=$(cut -f3 "$shared/build-base/started" | xargs dirname)
+ROOT=$(dirname "$(cat "$shared/build-base/artifact")")
 base=$(source_dir base)
 audit=$(source_dir audit)
 export_sha=$(source_dir export)
@@ -75,10 +75,15 @@ worker*)
   config=$project/build-589b5c1/campaign-config-g4p-latest.json
   old=589b5c13e5328cdb108712a7b17f0d97cde2325e
   arm "$config" gqc verify-worker "$work/drivers/verify_build.py" "$config" "$old" > "$shared/$phase.identity.json"
+  worker_rc=0
   for engine in gqc gpu4pyscf; do
-    arm "$config" "$engine" "worker-$engine" "$work/drivers/worker_smoke.py" "$engine" "$project/inputs/basis" "$work/$engine" |
-      tee "$shared/$phase-$engine.jsonl"
+    rc=0
+    arm "$config" "$engine" "worker-$engine" "$work/drivers/worker_smoke.py" "$engine" "$project/inputs/basis" "$work/$engine" 2>&1 |
+      tee "$shared/$phase-$engine.jsonl" || rc=$?
+    printf '%s\n' "$rc" > "$shared/$phase-$engine.exit"
+    (( rc == 0 )) || worker_rc=$rc
   done
+  exit "$worker_rc"
   ;;
 *) exit 2 ;;
 esac

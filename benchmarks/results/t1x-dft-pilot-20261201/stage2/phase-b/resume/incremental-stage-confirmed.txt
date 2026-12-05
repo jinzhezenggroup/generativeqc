@@ -1,0 +1,12 @@
+incremental.sh: OK
+heads.tsv: OK
+source-lock.json: OK
+make_campaign_config_v2.py: OK
+patches/audit.patch: OK
+patches/combined.patch: OK
+patches/export.patch: OK
+patches/p1-erf.patch: OK
+patches/p2-refusal.patch: OK
+patches/p3-panels.patch: OK
+patches/p4-three-center.patch: OK
+patches/p5-direct-xc.patch: OK

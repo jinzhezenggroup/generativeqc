@@ -1,0 +1,9 @@
+base	refs/remotes/origin/master	b76b717f6c8a1f59763543a8ad7dc62cc3605dcc
+p1-erf	diag/s2r1-p1-erf	a8af8dfe7a4648524acd3ede7f2115cf50399fa7
+p2-refusal	diag/s2r1-p2-refusal	258ea101e3c6342bc1d543fdda0f2c04de9db63b
+p3-panels	diag/s2r1-p3-panels	009741aadf41b09c02758e9abeafab153da604e9
+p4-three-center	diag/s2r1-p4-three-center	1ed924dd881dcea32d6590f5c4c4df9ede53633d
+p5-direct-xc	diag/s2r1-p5-direct-xc	834ef05f82071f72a048f6e0be7285b9eff143bd
+audit	fix/automatic-xc-audit-shard-filenames	66dc401336d61eb78e277fad75886c21539f8a21
+export	feat/cuda-ks-result-fock-work	2e073b80870f0d3926de0d46d72a50d3facccc29
+combined	diag/s2r1-paired-combined	f88e1907256fc91a0f8bcbb96b399af0f17703ea

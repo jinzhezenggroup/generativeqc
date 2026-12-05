@@ -1,0 +1,47 @@
+{
+  "base": {
+    "revision": "b76b717f6c8a1f59763543a8ad7dc62cc3605dcc",
+    "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2",
+    "tree": "bd6bb8247e514a4ee9ee4d2a83a2540ed4d1e068"
+  },
+  "p1-erf": {
+    "revision": "a8af8dfe7a4648524acd3ede7f2115cf50399fa7",
+    "native_source_identity": "3173b651ac18a158dd5ad1f0fc09b604eacbbb5b11eabb3e74960d3f134afa50",
+    "tree": "07a40081982fcb87090a3620acdb076a0fd475cd"
+  },
+  "p2-refusal": {
+    "revision": "258ea101e3c6342bc1d543fdda0f2c04de9db63b",
+    "native_source_identity": "3b0d21a8b59153d806612f905abb0de2fb06554e45b5a499d455c4d52348bd4c",
+    "tree": "634eeb4ecfc3dbd11ca41d62c801a708e028171f"
+  },
+  "p3-panels": {
+    "revision": "009741aadf41b09c02758e9abeafab153da604e9",
+    "native_source_identity": "af12e2f9228ac4de25db54e51aac5d42c29f9c4e11608456ca74eaf1c972c800",
+    "tree": "6bd744a6c65db5026f11dc09be7437b828abce66"
+  },
+  "p4-three-center": {
+    "revision": "1ed924dd881dcea32d6590f5c4c4df9ede53633d",
+    "tree": "269e2b3d99b0ba0c43b9b8730a2f66fa59ebb30d",
+    "native_source_identity": "b785ead7a208947ad04cbf535d1603888c7dcd45df0424ba4f851166a5ed68ba"
+  },
+  "p5-direct-xc": {
+    "revision": "834ef05f82071f72a048f6e0be7285b9eff143bd",
+    "native_source_identity": "33199f4fc2e828f25d4396a4e06d1be86937f7090614328922d0912bcfc82e86",
+    "tree": "deedae7f23504c53c2ae4977e17a89d6d788b69a"
+  },
+  "audit": {
+    "revision": "66dc401336d61eb78e277fad75886c21539f8a21",
+    "tree": "7bfa45d6123421b51ae0f112e0bd2e7f3032e604",
+    "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2"
+  },
+  "export": {
+    "revision": "2e073b80870f0d3926de0d46d72a50d3facccc29",
+    "tree": "2391dae08dd9d4c3627959761425bf38be874519",
+    "native_source_identity": "aaaa73fec5f903facffd781468cb5a1c08317757a2ea2c150406d6511db1ead6"
+  },
+  "combined": {
+    "revision": "f88e1907256fc91a0f8bcbb96b399af0f17703ea",
+    "tree": "7560eb84ebf67e3f9963de633bb4555fb35ff346",
+    "native_source_identity": "c9e292213703640bee24a91cc72903120457131240859688d53bbfbe2245c110"
+  }
+}
