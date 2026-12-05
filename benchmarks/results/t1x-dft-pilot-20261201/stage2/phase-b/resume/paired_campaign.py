@@ -161,6 +161,15 @@ def main():
     work = args.project / "work-wb97x-589b5c1"
     root = args.out
     root.mkdir()
+    # The two timed GQC arms stay cold and are rerun in every pair.
+    # Reuse only the independent reference within this controller's /tmp tree.
+    oracle_cache = root.parent.parent / "oracle-receipts"
+    oracle_cache.mkdir(exist_ok=True)
+    oracle_contract = {
+        "base_config": hashlib.sha256(configs["base"].read_bytes()).hexdigest(),
+        "worker": hashlib.sha256((HERE / "dft_stream.py").read_bytes()).hexdigest(),
+        "profile": hashlib.sha256((HERE / "profile_one.py").read_bytes()).hexdigest(),
+    }
     rows = cohort(args.project)
     write(root / "cohort.json", rows)
     command_log = (root / "commands.jsonl").open("x", buffering=1)
@@ -302,7 +311,20 @@ def main():
         for row in rows:
             oracle_mode = ("g4p-direct" if jk == "direct" else
                            "mixed" if row["role"] == "exact" else "g4p")
-            oracle, *_ = run(row, level, oracle_mode, "base")
+            key = dict(oracle_contract, id=row["id"], coord_sha256=row["coord_sha256"],
+                       level=level, mode=oracle_mode)
+            digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+            oracle_file = oracle_cache / f"{digest}.json"
+            if oracle_file.is_file():
+                cached = read(oracle_file)
+                if cached["key"] != key:
+                    raise ValueError(f"independent reference identity changed for {row['id']}")
+                oracle = cached["record"]
+                print(json.dumps(dict(status="oracle-reuse", source=str(oracle_file),
+                                      key_sha256=digest)), file=command_log)
+            else:
+                oracle, _, independent = run(row, level, oracle_mode, "base")
+                write(oracle_file, dict(key=key, source=str(independent), record=oracle))
             pairs = []
             for repetition in range(7):
                 sequence = ("candidate", "incumbent") if repetition % 2 else ("incumbent", "candidate")
