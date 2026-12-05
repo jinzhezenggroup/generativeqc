@@ -1,16 +1,68 @@
-#include <cublas_v2.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "posthf/smooth_dlpno_sparse.hpp"
+#include "tensor/cuda_contraction.cuh"
 
 namespace generativeqc::local_cc {
+
+/** Concrete stream-bound contraction context delegating cuBLAS ownership to
+ *  generativeqc::tensor::CudaContractionContext. */
+struct SparseCudaContext {
+  cudaStream_t stream{nullptr};
+  tensor::CudaContractionContext contraction{};
+
+  SparseCudaContext() {
+    const cudaError_t err = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+    if (err != cudaSuccess) {
+      throw std::runtime_error(std::string("SparseDlpno failed to create CUDA stream: ") +
+                               cudaGetErrorString(err));
+    }
+    try {
+      if (!contraction.prepare(stream)) {
+        throw std::runtime_error(
+            "SparseDlpno failed to prepare CudaContractionContext within provider allowance");
+      }
+    } catch (...) {
+      contraction.reset();
+      if (stream != nullptr) {
+        (void)cudaStreamDestroy(stream);
+        stream = nullptr;
+      }
+      throw;
+    }
+  }
+
+  ~SparseCudaContext() {
+    contraction.reset();
+    if (stream != nullptr) {
+      (void)cudaStreamDestroy(stream);
+      stream = nullptr;
+    }
+  }
+
+  SparseCudaContext(const SparseCudaContext&) = delete;
+  SparseCudaContext& operator=(const SparseCudaContext&) = delete;
+};
+
+void SparseCudaContextDeleter::operator()(SparseCudaContext* ptr) const noexcept { delete ptr; }
+
+SparseCudaContextPtr create_sparse_cuda_context() {
+  return SparseCudaContextPtr(new SparseCudaContext());
+}
+
+bool has_visible_cuda_device_sparse() noexcept {
+  int count = 0;
+  return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+}
+
 namespace {
 
 void check_cuda_call(cudaError_t err, const char* what) {
@@ -20,11 +72,25 @@ void check_cuda_call(cudaError_t err, const char* what) {
   }
 }
 
-void check_cublas_call(cublasStatus_t st, const char* what) {
-  if (st != CUBLAS_STATUS_SUCCESS) {
-    throw std::runtime_error(std::string("SparseDlpno cuBLAS error in ") + what +
-                             " (status=" + std::to_string(static_cast<int>(st)) + ")");
+std::size_t checked_mul_cu(std::size_t a, std::size_t b, const char* what) {
+  if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+    throw std::overflow_error(std::string("SparseDlpno CUDA size overflow in ") + what);
   }
+  return a * b;
+}
+
+std::size_t checked_add_cu(std::size_t a, std::size_t b, const char* what) {
+  if (b > std::numeric_limits<std::size_t>::max() - a) {
+    throw std::overflow_error(std::string("SparseDlpno CUDA size overflow in ") + what);
+  }
+  return a + b;
+}
+
+int checked_int_dim(std::size_t v, const char* what) {
+  if (v > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    throw std::overflow_error(std::string("SparseDlpno CUDA int dimension overflow in ") + what);
+  }
+  return static_cast<int>(v);
 }
 
 /** RAII device buffer wrapper ensuring deterministic cudaFree cleanup on normal or error exit. */
@@ -34,12 +100,13 @@ class DeviceBuffer {
   DeviceBuffer() = default;
   explicit DeviceBuffer(std::size_t count) : count_(count) {
     if (count_ > 0) {
-      check_cuda_call(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
+      const std::size_t bytes = checked_mul_cu(count_, sizeof(T), "DeviceBuffer allocation");
+      check_cuda_call(cudaMalloc(&ptr_, bytes), "cudaMalloc");
     }
   }
   ~DeviceBuffer() {
     if (ptr_ != nullptr) {
-      cudaFree(ptr_);
+      (void)cudaFree(ptr_);
     }
   }
   DeviceBuffer(const DeviceBuffer&) = delete;
@@ -54,27 +121,9 @@ class DeviceBuffer {
   std::size_t count_{0};
 };
 
-/** RAII cuBLAS handle wrapper. */
-class CublasHandleGuard {
- public:
-  CublasHandleGuard() { check_cublas_call(cublasCreate(&handle_), "cublasCreate"); }
-  ~CublasHandleGuard() {
-    if (handle_ != nullptr) {
-      cublasDestroy(handle_);
-    }
-  }
-  CublasHandleGuard(const CublasHandleGuard&) = delete;
-  CublasHandleGuard& operator=(const CublasHandleGuard&) = delete;
-
-  cublasHandle_t get() const noexcept { return handle_; }
-
- private:
-  cublasHandle_t handle_{nullptr};
-};
-
 /** Fused transpose of two batched [B, m, r, r] row-major tensors into [B, r, m, r] row-major
  *  layout so the second PP-ladder contraction sum_q X[p,q] * B[p,q]^T executes as a single
- *  strided-batched cuBLAS GEMM across all B pairs and all m auxiliary indices.
+ *  strided-batched GEMM across all B pairs and all m auxiliary indices.
  */
 __global__ void transpose_bmrr_to_brmr_pair_kernel(const double* __restrict__ b_in,
                                                    const double* __restrict__ x_in,
@@ -103,34 +152,41 @@ __global__ void transpose_bmrr_to_brmr_pair_kernel(const double* __restrict__ b_
 
 std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBucket>& buckets,
                                                  std::size_t device_memory_budget_bytes,
-                                                 cublasHandle_t existing_handle) {
+                                                 SparseCudaContext* existing_context) {
   if (buckets.empty()) return 0;
 
-  std::unique_ptr<CublasHandleGuard> owned_handle;
-  cublasHandle_t handle = existing_handle;
-  if (handle == nullptr) {
-    owned_handle = std::make_unique<CublasHandleGuard>();
-    handle = owned_handle->get();
+  SparseCudaContextPtr owned_ctx;
+  SparseCudaContext* ctx = existing_context;
+  if (ctx == nullptr) {
+    owned_ctx = create_sparse_cuda_context();
+    ctx = owned_ctx.get();
   }
+  const cudaStream_t stream = ctx->stream;
+  const cublasHandle_t handle = ctx->contraction.handle();
   std::size_t total_flops = 0;
-  const double one = 1.0;
-  const double zero = 0.0;
 
   for (auto& bucket : buckets) {
     if (bucket.n_pairs == 0 || bucket.r_pad == 0 || bucket.m_pad == 0) continue;
 
     const std::size_t r = bucket.r_pad;
     const std::size_t m = bucket.m_pad;
-    const std::size_t rr = r * r;
-    const std::size_t mrr = m * rr;
+    const std::size_t rr = checked_mul_cu(r, r, "ladder r_pad^2");
+    const std::size_t mr = checked_mul_cu(m, r, "ladder m_pad * r_pad");
+    const std::size_t mrr = checked_mul_cu(m, rr, "ladder m_pad * r_pad^2");
+    const std::size_t expected_bvv = checked_mul_cu(bucket.n_pairs, mrr, "ladder b_vv payload");
+    const std::size_t expected_t2 = checked_mul_cu(bucket.n_pairs, rr, "ladder t2 payload");
 
-    if (bucket.b_vv.size() != bucket.n_pairs * mrr || bucket.t2.size() != bucket.n_pairs * rr) {
+    if (bucket.b_vv.size() != expected_bvv || bucket.t2.size() != expected_t2) {
       throw std::invalid_argument("SparseCudaLadderBucket payload dimensions mismatch");
     }
-    bucket.r_pp.assign(bucket.n_pairs * rr, 0.0);
+    bucket.r_pp.assign(expected_t2, 0.0);
 
     // Device memory per pair: d_b, d_x, d_b_perm, d_x_perm (4 * mrr) + d_t, d_r (2 * rr).
-    const std::size_t bytes_per_pair = (4 * mrr + 2 * rr) * sizeof(double);
+    const std::size_t elems_per_pair =
+        checked_add_cu(checked_mul_cu(4, mrr, "ladder 4*mrr"), checked_mul_cu(2, rr, "ladder 2*rr"),
+                       "ladder elems_per_pair");
+    const std::size_t bytes_per_pair =
+        checked_mul_cu(elems_per_pair, sizeof(double), "ladder bytes_per_pair");
     std::size_t chunk_pairs = bucket.n_pairs;
     if (device_memory_budget_bytes > 0) {
       const std::size_t max_pairs = device_memory_budget_bytes / bytes_per_pair;
@@ -144,56 +200,49 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
       chunk_pairs = std::min(chunk_pairs, max_pairs);
     }
 
-    DeviceBuffer<double> d_b(chunk_pairs * mrr);
-    DeviceBuffer<double> d_x(chunk_pairs * mrr);
-    DeviceBuffer<double> d_b_perm(chunk_pairs * mrr);
-    DeviceBuffer<double> d_x_perm(chunk_pairs * mrr);
-    DeviceBuffer<double> d_t(chunk_pairs * rr);
-    DeviceBuffer<double> d_r(chunk_pairs * rr);
+    const int r_i = checked_int_dim(r, "ladder r_pad");
+    const int mr_i = checked_int_dim(mr, "ladder m_pad * r_pad");
+    const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
+    const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
 
-    const int r_i = static_cast<int>(r);
-    const int mr_i = static_cast<int>(m * r);
-    const long long stride_t = static_cast<long long>(rr);
-    const long long stride_mrr = static_cast<long long>(mrr);
+    DeviceBuffer<double> d_b(checked_mul_cu(chunk_pairs, mrr, "d_b"));
+    DeviceBuffer<double> d_x(checked_mul_cu(chunk_pairs, mrr, "d_x"));
+    DeviceBuffer<double> d_b_perm(checked_mul_cu(chunk_pairs, mrr, "d_b_perm"));
+    DeviceBuffer<double> d_x_perm(checked_mul_cu(chunk_pairs, mrr, "d_x_perm"));
+    DeviceBuffer<double> d_t(checked_mul_cu(chunk_pairs, rr, "d_t"));
+    DeviceBuffer<double> d_r(checked_mul_cu(chunk_pairs, rr, "d_r"));
 
     for (std::size_t offset = 0; offset < bucket.n_pairs; offset += chunk_pairs) {
       const std::size_t batch = std::min(chunk_pairs, bucket.n_pairs - offset);
-      const int batch_i = static_cast<int>(batch);
+      const int batch_i = checked_int_dim(batch, "ladder batch");
 
-      check_cuda_call(cudaMemcpy(d_b.data(), bucket.b_vv.data() + offset * mrr,
-                                 batch * mrr * sizeof(double), cudaMemcpyHostToDevice),
-                      "cudaMemcpy(b_vv H2D)");
-      check_cuda_call(cudaMemcpy(d_t.data(), bucket.t2.data() + offset * rr,
-                                 batch * rr * sizeof(double), cudaMemcpyHostToDevice),
-                      "cudaMemcpy(t2 H2D)");
+      check_cuda_call(cudaMemcpyAsync(d_b.data(), bucket.b_vv.data() + offset * mrr,
+                                      batch * mrr * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(b_vv H2D)");
+      check_cuda_call(cudaMemcpyAsync(d_t.data(), bucket.t2.data() + offset * rr,
+                                      batch * rr * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(t2 H2D)");
 
-      // Step 1: Row-major X[p] [(m*r) x r] = B_vv[p] [(m*r) x r] * T[p] [r x r]
-      // Col-major: X^T [r x (m*r)] = T^T [r x r] * B_vv^T [r x (m*r)].
-      check_cublas_call(
-          cublasDgemmStridedBatched(handle, CUBLAS_OP_N, CUBLAS_OP_N, r_i, mr_i, r_i, &one,
-                                    d_t.data(), r_i, stride_t, d_b.data(), r_i, stride_mrr, &zero,
-                                    d_x.data(), r_i, stride_mrr, batch_i),
-          "cublasDgemmStridedBatched(PP ladder step 1)");
+      // Step 1: Row-major X[p] [(m*r) x r] = B_vv[p] [(m*r) x r] * T[p] [r x r] on context stream.
+      generativeqc_tensor::gemm(handle, 'N', 'N', mr_i, r_i, r_i, d_b.data(), d_t.data(),
+                                d_x.data(), stride_mrr, stride_t, stride_mrr, batch_i, 1.0, 0.0);
 
-      // Transpose [batch, m, r, r] -> [batch, r, m, r] for single-call reduction over (q, d).
+      // Transpose [batch, m, r, r] -> [batch, r, m, r] on the exact same stream.
       const std::size_t total_elems = batch * mrr;
       constexpr int kBlock = 256;
-      const int grid = static_cast<int>((total_elems + kBlock - 1) / kBlock);
-      transpose_bmrr_to_brmr_pair_kernel<<<grid, kBlock>>>(d_b.data(), d_x.data(), d_b_perm.data(),
-                                                           d_x_perm.data(), batch, m, r);
+      const int grid = checked_int_dim((total_elems + kBlock - 1) / kBlock, "transpose grid");
+      transpose_bmrr_to_brmr_pair_kernel<<<grid, kBlock, 0, stream>>>(
+          d_b.data(), d_x.data(), d_b_perm.data(), d_x_perm.data(), batch, m, r);
       check_cuda_call(cudaGetLastError(), "transpose_bmrr_to_brmr_pair_kernel");
 
-      // Step 2: Row-major R_pp[p] [r x r] = X_perm[p] [r x (m*r)] * B_perm[p]^T [(m*r) x r]
-      // Col-major: R_pp^T [r x r] = (B_perm^T)^T [r x (m*r)] * X_perm^T [(m*r) x r].
-      check_cublas_call(
-          cublasDgemmStridedBatched(handle, CUBLAS_OP_T, CUBLAS_OP_N, r_i, r_i, mr_i, &one,
-                                    d_b_perm.data(), mr_i, stride_mrr, d_x_perm.data(), mr_i,
-                                    stride_mrr, &zero, d_r.data(), r_i, stride_t, batch_i),
-          "cublasDgemmStridedBatched(PP ladder step 2)");
+      // Step 2: Row-major R_pp[p] [r x r] = X_perm[p] [r x (m*r)] * B_perm[p]^T [(m*r) x r].
+      generativeqc_tensor::gemm(handle, 'N', 'T', r_i, r_i, mr_i, d_x_perm.data(), d_b_perm.data(),
+                                d_r.data(), stride_mrr, stride_mrr, stride_t, batch_i, 1.0, 0.0);
 
-      check_cuda_call(cudaMemcpy(bucket.r_pp.data() + offset * rr, d_r.data(),
-                                 batch * rr * sizeof(double), cudaMemcpyDeviceToHost),
-                      "cudaMemcpy(r_pp D2H)");
+      check_cuda_call(cudaMemcpyAsync(bucket.r_pp.data() + offset * rr, d_r.data(),
+                                      batch * rr * sizeof(double), cudaMemcpyDeviceToHost, stream),
+                      "cudaMemcpyAsync(r_pp D2H)");
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(ladder chunk)");
       total_flops += 4 * batch * m * r * r * r;
     }
   }
@@ -205,20 +254,26 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
                                                      std::size_t device_memory_budget_bytes) {
   if (batch.n_triples == 0 || batch.r_pad == 0 || batch.r_pair_pad == 0) return 0;
 
-  const std::size_t m_dim = batch.r_pad * batch.r_pad;
+  const std::size_t m_dim = checked_mul_cu(batch.r_pad, batch.r_pad, "triples r_pad^2");
   const std::size_t k_dim = batch.r_pair_pad;
   const std::size_t n_dim = batch.r_pad;
-  const std::size_t lhs_stride = m_dim * k_dim;
-  const std::size_t rhs_stride = k_dim * n_dim;
-  const std::size_t out_stride = m_dim * n_dim;
+  const std::size_t lhs_stride = checked_mul_cu(m_dim, k_dim, "triples lhs_stride");
+  const std::size_t rhs_stride = checked_mul_cu(k_dim, n_dim, "triples rhs_stride");
+  const std::size_t out_stride = checked_mul_cu(m_dim, n_dim, "triples out_stride");
+  const std::size_t expected_lhs = checked_mul_cu(batch.n_triples, lhs_stride, "triples lhs");
+  const std::size_t expected_rhs = checked_mul_cu(batch.n_triples, rhs_stride, "triples rhs");
+  const std::size_t expected_out = checked_mul_cu(batch.n_triples, out_stride, "triples out");
 
-  if (batch.lhs.size() != batch.n_triples * lhs_stride ||
-      batch.rhs.size() != batch.n_triples * rhs_stride) {
+  if (batch.lhs.size() != expected_lhs || batch.rhs.size() != expected_rhs) {
     throw std::invalid_argument("SparseCudaTriplesContractionBatch payload dimensions mismatch");
   }
-  batch.out.assign(batch.n_triples * out_stride, 0.0);
+  batch.out.assign(expected_out, 0.0);
 
-  const std::size_t bytes_per_triple = (lhs_stride + rhs_stride + out_stride) * sizeof(double);
+  const std::size_t elems_per_triple =
+      checked_add_cu(checked_add_cu(lhs_stride, rhs_stride, "triples lhs+rhs"), out_stride,
+                     "triples elems_per_triple");
+  const std::size_t bytes_per_triple =
+      checked_mul_cu(elems_per_triple, sizeof(double), "triples bytes_per_triple");
   std::size_t chunk_triples = batch.n_triples;
   if (device_memory_budget_bytes > 0) {
     const std::size_t max_triples = device_memory_budget_bytes / bytes_per_triple;
@@ -232,39 +287,43 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
     chunk_triples = std::min(chunk_triples, max_triples);
   }
 
-  CublasHandleGuard handle;
-  DeviceBuffer<double> d_lhs(chunk_triples * lhs_stride);
-  DeviceBuffer<double> d_rhs(chunk_triples * rhs_stride);
-  DeviceBuffer<double> d_out(chunk_triples * out_stride);
+  SparseCudaContextPtr ctx = create_sparse_cuda_context();
+  const cudaStream_t stream = ctx->stream;
+  const cublasHandle_t handle = ctx->contraction.handle();
 
-  const int m_i = static_cast<int>(m_dim);
-  const int k_i = static_cast<int>(k_dim);
-  const int n_i = static_cast<int>(n_dim);
-  const double one = 1.0;
-  const double zero = 0.0;
+  const int m_i = checked_int_dim(m_dim, "triples m_dim");
+  const int k_i = checked_int_dim(k_dim, "triples k_dim");
+  const int n_i = checked_int_dim(n_dim, "triples n_dim");
+  const auto lhs_s = static_cast<generativeqc_tensor::I>(lhs_stride);
+  const auto rhs_s = static_cast<generativeqc_tensor::I>(rhs_stride);
+  const auto out_s = static_cast<generativeqc_tensor::I>(out_stride);
+
+  DeviceBuffer<double> d_lhs(checked_mul_cu(chunk_triples, lhs_stride, "d_lhs"));
+  DeviceBuffer<double> d_rhs(checked_mul_cu(chunk_triples, rhs_stride, "d_rhs"));
+  DeviceBuffer<double> d_out(checked_mul_cu(chunk_triples, out_stride, "d_out"));
 
   std::size_t total_flops = 0;
   for (std::size_t offset = 0; offset < batch.n_triples; offset += chunk_triples) {
     const std::size_t cur = std::min(chunk_triples, batch.n_triples - offset);
-    check_cuda_call(cudaMemcpy(d_lhs.data(), batch.lhs.data() + offset * lhs_stride,
-                               cur * lhs_stride * sizeof(double), cudaMemcpyHostToDevice),
-                    "cudaMemcpy(triples lhs H2D)");
-    check_cuda_call(cudaMemcpy(d_rhs.data(), batch.rhs.data() + offset * rhs_stride,
-                               cur * rhs_stride * sizeof(double), cudaMemcpyHostToDevice),
-                    "cudaMemcpy(triples rhs H2D)");
+    const int cur_i = checked_int_dim(cur, "triples chunk");
+    check_cuda_call(
+        cudaMemcpyAsync(d_lhs.data(), batch.lhs.data() + offset * lhs_stride,
+                        cur * lhs_stride * sizeof(double), cudaMemcpyHostToDevice, stream),
+        "cudaMemcpyAsync(triples lhs H2D)");
+    check_cuda_call(
+        cudaMemcpyAsync(d_rhs.data(), batch.rhs.data() + offset * rhs_stride,
+                        cur * rhs_stride * sizeof(double), cudaMemcpyHostToDevice, stream),
+        "cudaMemcpyAsync(triples rhs H2D)");
 
-    // Row-major out[m_dim x n_dim] = lhs[m_dim x k_dim] * rhs[k_dim x n_dim]
-    // Col-major: out^T[n_dim x m_dim] = rhs^T[n_dim x k_dim] * lhs^T[k_dim x m_dim].
-    check_cublas_call(cublasDgemmStridedBatched(
-                          handle.get(), CUBLAS_OP_N, CUBLAS_OP_N, n_i, m_i, k_i, &one, d_rhs.data(),
-                          n_i, static_cast<long long>(rhs_stride), d_lhs.data(), k_i,
-                          static_cast<long long>(lhs_stride), &zero, d_out.data(), n_i,
-                          static_cast<long long>(out_stride), static_cast<int>(cur)),
-                      "cublasDgemmStridedBatched(triples)");
+    // Row-major out[m_dim x n_dim] = lhs[m_dim x k_dim] * rhs[k_dim x n_dim] on context stream.
+    generativeqc_tensor::gemm(handle, 'N', 'N', m_i, n_i, k_i, d_lhs.data(), d_rhs.data(),
+                              d_out.data(), lhs_s, rhs_s, out_s, cur_i, 1.0, 0.0);
 
-    check_cuda_call(cudaMemcpy(batch.out.data() + offset * out_stride, d_out.data(),
-                               cur * out_stride * sizeof(double), cudaMemcpyDeviceToHost),
-                    "cudaMemcpy(triples out D2H)");
+    check_cuda_call(
+        cudaMemcpyAsync(batch.out.data() + offset * out_stride, d_out.data(),
+                        cur * out_stride * sizeof(double), cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync(triples out D2H)");
+    check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(triples chunk)");
     total_flops += 2 * cur * m_dim * k_dim * n_dim;
   }
   return total_flops;

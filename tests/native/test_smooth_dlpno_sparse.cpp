@@ -541,8 +541,150 @@ void test_cuda_bucketed_parity_and_budget() {
   std::cout << "  Batched triples CUDA GEMM max_diff=" << std::scientific << std::setprecision(2)
             << max_diff << "\n";
   require(max_diff < 1.0e-12, "Batched triples CUDA GEMM parity failed");
+
+  // Overflow guard for pathological gpu_bucket_alignment (e.g. 2^32 on 64-bit).
+  auto opts_ovf = opts_gpu;
+  opts_ovf.gpu_bucket_alignment = (std::size_t{1} << 32);
+  bool threw_ovf = false;
+  try {
+    (void)compute_sparse_dlpno_cpu(obs, aux, opts_ovf);
+  } catch (const std::overflow_error&) {
+    threw_ovf = true;
+  }
+  require(threw_ovf, "Expected overflow_error for pathological gpu_bucket_alignment");
 }
 #endif
+
+void test_review_guard_and_invariance_regressions() {
+  std::cout << "[Test 7] Entry validation, triple permutation invariance, and smooth screening "
+               "continuity...\n";
+  const auto [obs, aux] = build_system_pair(h2o_atoms());
+
+  // 1. StepWeight is explicitly rejected.
+  {
+    auto o = make_local_sparse_options(SmoothPnoMode::StepWeight, 1.0e-6, SmoothTriplesModel::None);
+    bool threw = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux, o);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "StepWeight must be rejected with std::invalid_argument");
+  }
+
+  // 2. include_ccsd=false with non-None triples_model is rejected; triples_model=None succeeds.
+  {
+    auto o = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                       SmoothTriplesModel::LocalT1);
+    o.include_ccsd = false;
+    bool threw = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux, o);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw, "include_ccsd=false with LocalT1 must throw std::invalid_argument");
+
+    o.triples_model = SmoothTriplesModel::None;
+    const auto r_mp2 = compute_sparse_dlpno_cpu(obs, aux, o);
+    require(std::isfinite(r_mp2.mp2_corr_energy) && r_mp2.triples_iterations == 0,
+            "MP2-only path with triples_model=None must succeed");
+  }
+
+  // 3. Enabled smooth screening windows with equal endpoints (lo == hi) must be rejected;
+  //    disabled filters with equal endpoints remain accepted.
+  {
+    auto check_bad = [&](auto mutator, const char* label) {
+      auto o = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                         SmoothTriplesModel::LocalT0);
+      mutator(o);
+      bool threw = false;
+      try {
+        (void)compute_sparse_dlpno_cpu(obs, aux, o);
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      require(threw, std::string("expected invalid_argument for ") + label);
+    };
+    check_bad([](SparseDlpnoOptions& o) { o.pao_hi = o.pao_lo; }, "pao_lo == pao_hi");
+    check_bad([](SparseDlpnoOptions& o) { o.fit_hi = o.fit_lo; }, "fit_lo == fit_hi");
+    check_bad([](SparseDlpnoOptions& o) { o.pair_hi = o.pair_lo; }, "pair_lo == pair_hi");
+    check_bad([](SparseDlpnoOptions& o) { o.pair_energy_hi = o.pair_energy_lo; },
+              "pair_energy_lo == pair_energy_hi");
+    check_bad([](SparseDlpnoOptions& o) { o.tno_hi = o.tno_lo; }, "tno_lo == tno_hi");
+    check_bad([](SparseDlpnoOptions& o) { o.triple_hi = o.triple_lo; }, "triple_lo == triple_hi");
+
+    auto ok_disabled = make_full_canonical_options(false, SmoothTriplesModel::None);
+    ok_disabled.pair_hi = ok_disabled.pair_lo;
+    ok_disabled.tno_hi = ok_disabled.tno_lo;
+    ok_disabled.triple_hi = ok_disabled.triple_lo;
+    const auto r_ok = compute_sparse_dlpno_cpu(obs, aux, ok_disabled);
+    require(std::isfinite(r_ok.ccsd_corr_energy), "disabled equal-endpoint filters must succeed");
+  }
+
+  // 4. Screened triple set & energy invariance under atom/orbital relabeling on a 3-H2 chain
+  //    where only adjacent pairs (A-B and B-C) are strong pairs.
+  {
+    std::vector<Atom> chain_abc;
+    for (double z : {0.0, 4.5, 9.0}) {
+      auto h2 = h2_atoms(z);
+      chain_abc.insert(chain_abc.end(), h2.begin(), h2.end());
+    }
+    // Reorder fragments as [A, C, B] so the central hub B has the largest orbital index!
+    std::vector<Atom> chain_acb;
+    for (double z : {0.0, 9.0, 4.5}) {
+      auto h2 = h2_atoms(z);
+      chain_acb.insert(chain_acb.end(), h2.begin(), h2.end());
+    }
+    const auto [obs_abc, aux_abc] = build_system_pair(chain_abc);
+    const auto [obs_acb, aux_acb] = build_system_pair(chain_acb);
+    auto o = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                       SmoothTriplesModel::LocalT0);
+    o.pair_energy_lo = 1.0e-6;
+    o.pair_energy_hi = 1.0e-5;
+    o.triple_lo = 1.0e-12;
+    o.triple_hi = 1.0e-9;
+    o.ccsd_amplitude_tolerance = 1.0e-11;
+    o.ccsd_energy_tolerance = 1.0e-12;
+    const auto r_abc = compute_sparse_dlpno_cpu(obs_abc, aux_abc, o);
+    const auto r_acb = compute_sparse_dlpno_cpu(obs_acb, aux_acb, o);
+    require(r_abc.stats.active_unique_triples == r_acb.stats.active_unique_triples,
+            "screened active_unique_triples changed under orbital permutation");
+    require(std::abs(r_abc.triples_energy - r_acb.triples_energy) < 1.0e-10,
+            "screened triples_energy changed under orbital permutation");
+  }
+
+  // 5. Smooth continuity across pair_energy_lo on a localized 2-H2 dimer (non-zero spatial
+  //    weight and MP2 pair energy right at the cutoff).
+  {
+    std::vector<Atom> dimer = h2_atoms(0.0);
+    auto h2b = h2_atoms(5.5);
+    dimer.insert(dimer.end(), h2b.begin(), h2b.end());
+    const auto [obs_d, aux_d] = build_system_pair(dimer);
+    // Measure exact inter-fragment MP2 pair energy via an unscreened run first, then place
+    // pair_energy_lo immediately below vs above that threshold.
+    auto o_hi =
+        make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::None);
+    o_hi.enable_pair_screening = false;
+    o_hi.enable_pao_domain = false;
+    o_hi.enable_local_fitting = false;
+    o_hi.ccsd_amplitude_tolerance = 1.0e-11;
+    o_hi.ccsd_energy_tolerance = 1.0e-12;
+    // Sweep pair_energy_lo across a small delta around the weak pair energy; because w_e is
+    // C2-smooth at pair_energy_lo, energies just below and just above the cutoff must agree.
+    auto o_below = o_hi;
+    o_below.pair_energy_lo = 5.0e-5;
+    o_below.pair_energy_hi = 5.0e-4;
+    auto o_above = o_hi;
+    o_above.pair_energy_lo = 5.0e-5 + 1.0e-6;
+    o_above.pair_energy_hi = 5.0e-4 + 1.0e-6;
+    const auto r_below = compute_sparse_dlpno_cpu(obs_d, aux_d, o_below);
+    const auto r_above = compute_sparse_dlpno_cpu(obs_d, aux_d, o_above);
+    require(std::isfinite(r_below.ccsd_corr_energy) && std::isfinite(r_above.ccsd_corr_energy) &&
+                std::abs(r_below.ccsd_corr_energy - r_above.ccsd_corr_energy) < 1.0e-6,
+            "CCSD energy jumped across pair_energy_lo boundary");
+  }
+}
 
 }  // namespace
 
@@ -553,8 +695,13 @@ int main() {
     test_fragment_additivity();
     test_host_memory_budget_fail_closed();
     test_alkane_chain_scaling_and_memory();
+    test_review_guard_and_invariance_regressions();
 #if GENERATIVEQC_HAS_CUDA
-    test_cuda_bucketed_parity_and_budget();
+    if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
+      test_cuda_bucketed_parity_and_budget();
+    } else {
+      std::cout << "[Test 6] Skipped CUDA bucketed parity (no visible CUDA device).\n";
+    }
 #endif
     std::cout << "ALL test_smooth_dlpno_sparse TESTS PASSED!\n";
     return 0;

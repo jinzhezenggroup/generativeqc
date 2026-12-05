@@ -2,17 +2,13 @@
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_HPP
 
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include "core/types.hpp"
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 #include "tensor/cpu_linalg.hpp"
-
-#if GENERATIVEQC_HAS_CUDA
-#include <cublas_v2.h>
-#include <cuda_runtime_api.h>
-#endif
 
 namespace generativeqc::local_cc {
 
@@ -178,7 +174,21 @@ struct SparseDlpnoResult {
                                                          const SparseDlpnoOptions& options = {});
 
 #if GENERATIVEQC_HAS_CUDA
-/** Bucketed CUDA/cuBLAS batch payload for sparse particle-particle DF ladder:
+/** Opaque RAII owner of a prepared stream-bound CudaContractionContext reused across sparse
+ *  CCSD iterations so direct cuBLAS ownership stays inside src/tensor/. */
+struct SparseCudaContext;
+struct SparseCudaContextDeleter {
+  void operator()(SparseCudaContext* ptr) const noexcept;
+};
+using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContextDeleter>;
+
+/** Create a prepared stream-bound CUDA contraction context for sparse DLPNO execution. */
+[[nodiscard]] SparseCudaContextPtr create_sparse_cuda_context();
+
+/** Runtime probe returning true iff at least one CUDA device is currently visible. */
+[[nodiscard]] bool has_visible_cuda_device_sparse() noexcept;
+
+/** Bucketed CUDA batch payload for sparse particle-particle DF ladder:
  *   For each active pair p in a bucket (padded to rank r_pad, aux m_pad):
  *     R_pp[p] = sum_{q=0}^{m_pad-1} B_vv[p, q] * T[p] * B_vv[p, q]^T.
  */
@@ -191,16 +201,18 @@ struct SparseCudaLadderBucket {
   std::vector<double> r_pp;  // [n_pairs, r_pad, r_pad] output
 };
 
-/** Execute bucketed sparse particle-particle DF ladder contractions on GPU via batched cuBLAS,
- * enforcing device_memory_budget_bytes (0 = unlimited). Optional caller-owned cublasHandle_t
- * avoids per-iteration handle creation overhead. Returns contraction FLOPs executed. */
+/** Execute bucketed sparse particle-particle DF ladder contractions on GPU via the shared
+ * tensor batched-GEMM provider, enforcing device_memory_budget_bytes (0 = unlimited). All H2D
+ * transfers, transpose kernels, batched GEMMs, and D2H transfers execute on the same context
+ * stream and synchronize before returning. Optional caller-owned SparseCudaContext avoids
+ * per-iteration context creation overhead. Returns contraction FLOPs executed. */
 [[nodiscard]] std::size_t run_sparse_dlpno_ladder_buckets_cuda(
     std::vector<SparseCudaLadderBucket>& buckets, std::size_t device_memory_budget_bytes = 0,
-    cublasHandle_t existing_handle = nullptr);
+    SparseCudaContext* existing_context = nullptr);
 
-/** Bucketed CUDA/cuBLAS batch payload for sparse local TNO (T0)/(T1) numerator contractions:
- *   For each active triple t (padded to TNO rank r_pad, aux m_pad), contracts local DF factors
- *   with projected pair amplitudes via strided-batched cuBLAS GEMMs.
+/** Bucketed CUDA batch payload for sparse local TNO (T0)/(T1) numerator contractions:
+ *   For each active triple t (padded to TNO rank r_pad, pair rank r_pair_pad), contracts local
+ *   factors with projected pair amplitudes via strided-batched GPU GEMMs.
  */
 struct SparseCudaTriplesContractionBatch {
   std::size_t n_triples{0};
@@ -211,7 +223,8 @@ struct SparseCudaTriplesContractionBatch {
   std::vector<double> out;  // [n_triples, r_pad * r_pad, r_pad]
 };
 
-/** Execute batched triples contractions on GPU via strided-batched cuBLAS with budget preflight. */
+/** Execute batched triples contractions on GPU via the shared tensor batched-GEMM provider with
+ * stream-ordered transfers and explicit device_memory_budget_bytes preflight. */
 [[nodiscard]] std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(
     SparseCudaTriplesContractionBatch& batch, std::size_t device_memory_budget_bytes = 0);
 #endif
