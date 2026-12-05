@@ -531,6 +531,109 @@ void test_distorted_benzene_near_degeneracy() {
   require(max_err < 1.0e-6, "distorted benzene near-degeneracy FD failed");
 }
 
+void test_uhf_size_consistency_and_dm0_handoff() {
+  // 1. UHF zero-weight distant partner / fragment additivity inside active PNO + pair-screening
+  //    transition band (proves W_singles normalization is independent of distant fragments!).
+  //    Non-symmetric bent H3 doublet (2a, 1b) has a unique PM localization minimum and active
+  //    singles/doubles/triples; adding distant H2@5000 must leave H3 energy & forces invariant.
+  const std::vector<Atom> h3_atoms = {
+      Atom{1, {0.0, 0.0, 0.0}},
+      Atom{1, {1.65, 0.18, 0.05}},
+      Atom{1, {0.42, 1.52, -0.10}},
+  };
+  const std::vector<Atom> h2_atoms = {
+      Atom{1, {0.0, 0.0, 5000.0}},
+      Atom{1, {0.0, 0.0, 5001.40}},
+  };
+  std::vector<Atom> super_atoms = h3_atoms;
+  super_atoms.insert(super_atoms.end(), h2_atoms.begin(), h2_atoms.end());
+
+  SmoothUhfDlpnoOptions opts{};
+  opts.mode = SmoothPnoMode::SmoothQuintic;
+  opts.n_lo = 1.0e-5;
+  opts.n_hi = 1.0e-3;
+  opts.enable_pair_screening = true;
+  opts.pair_lo = 1.0e-6;
+  opts.pair_hi = 1.0e-3;
+  opts.filter_singles = true;
+  opts.localize_occupied = true;
+  opts.include_ccsd = true;
+  opts.triples_model = SmoothTriplesModel::LocalT0;
+  opts.compute_forces = true;
+
+  auto [obs_h3, aux_h3] = build_system(h3_atoms, 0, 2, false, /*sto3g_light=*/false);
+  auto [obs_h2, aux_h2] = build_system(h2_atoms, 0, 1, false, /*sto3g_light=*/false);
+  auto [obs_sup, aux_sup] = build_system(super_atoms, 0, 2, false, /*sto3g_light=*/false);
+  const auto r_h3 = compute_smooth_uhf_dlpno_cpu(obs_h3, aux_h3, opts);
+  const auto r_h2 = compute_smooth_uhf_dlpno_cpu(obs_h2, aux_h2, opts);
+  // Seed the supermolecule with the block-diagonal neutral density dm0(H3) (+) dm0(H2).
+  const std::size_t nbf_h3 = r_h3.n_occ_alpha + r_h3.n_vir_alpha;
+  const std::size_t nbf_h2 = r_h2.n_occ_alpha + r_h2.n_vir_alpha;
+  const std::size_t nbf_sup = nbf_h3 + nbf_h2;
+  SmoothUhfDlpnoOptions sup_opts = opts;
+  sup_opts.initial_density_alpha.assign(nbf_sup * nbf_sup, 0.0);
+  sup_opts.initial_density_beta.assign(nbf_sup * nbf_sup, 0.0);
+  for (std::size_t r = 0; r < nbf_h3; ++r) {
+    for (std::size_t c = 0; c < nbf_h3; ++c) {
+      sup_opts.initial_density_alpha[r * nbf_sup + c] = r_h3.scf_density_alpha[r * nbf_h3 + c];
+      sup_opts.initial_density_beta[r * nbf_sup + c] = r_h3.scf_density_beta[r * nbf_h3 + c];
+    }
+  }
+  for (std::size_t r = 0; r < nbf_h2; ++r) {
+    for (std::size_t c = 0; c < nbf_h2; ++c) {
+      sup_opts.initial_density_alpha[(nbf_h3 + r) * nbf_sup + (nbf_h3 + c)] =
+          r_h2.scf_density_alpha[r * nbf_h2 + c];
+      sup_opts.initial_density_beta[(nbf_h3 + r) * nbf_sup + (nbf_h3 + c)] =
+          r_h2.scf_density_beta[r * nbf_h2 + c];
+    }
+  }
+  const auto r_sup = compute_smooth_uhf_dlpno_cpu(obs_sup, aux_sup, sup_opts);
+
+  const double de_hf = std::abs(r_sup.hf_energy - (r_h3.hf_energy + r_h2.hf_energy));
+  const double de_mp2 =
+      std::abs(r_sup.mp2_corr_energy - (r_h3.mp2_corr_energy + r_h2.mp2_corr_energy));
+  const double de_tot = std::abs(r_sup.total_energy - (r_h3.total_energy + r_h2.total_energy));
+  const double de_cc = std::abs(r_sup.local_cc_increment_energy -
+                                (r_h3.local_cc_increment_energy + r_h2.local_cc_increment_energy));
+  const double de_t = std::abs(r_sup.triples_energy - (r_h3.triples_energy + r_h2.triples_energy));
+  double max_df_h3_corr = 0.0, max_df_h3_tot = 0.0;
+  for (std::size_t c = 0; c < 9; ++c) {
+    const double f_corr_sup =
+        r_sup.mp2_forces[c] + r_sup.cc_increment_forces[c] + r_sup.triples_forces[c];
+    const double f_corr_h3 =
+        r_h3.mp2_forces[c] + r_h3.cc_increment_forces[c] + r_h3.triples_forces[c];
+    max_df_h3_corr = std::max(max_df_h3_corr, std::abs(f_corr_sup - f_corr_h3));
+    max_df_h3_tot = std::max(max_df_h3_tot, std::abs(r_sup.total_forces[c] - r_h3.total_forces[c]));
+  }
+  std::cout << "[uhf-size-consistency] H3+H2@5000 dE(HF=" << de_hf << ", MP2=" << de_mp2
+            << ", CC=" << de_cc << ", T0=" << de_t << ", tot=" << de_tot
+            << ") max_dF_H3(corr=" << max_df_h3_corr << ", tot=" << max_df_h3_tot << ")\n";
+  require(de_mp2 < 1.0e-8 && de_cc < 1.0e-8 && de_t < 1.0e-8 && de_tot < 1.0e-7 &&
+              max_df_h3_corr < 1.0e-8 && max_df_h3_tot < 1.0e-7,
+          "UHF smooth singles/PNO violated fragment additivity with distant zero-weight partner");
+
+  // 2. External dm0 (initial_density_alpha/beta) warm-start handoff (e.g., from UKS -> DF-UHF).
+  {
+    std::vector<double> dm_a(nbf_h3 * nbf_h3, 0.0), dm_b(nbf_h3 * nbf_h3, 0.0);
+    for (std::size_t mu = 0; mu < nbf_h3; ++mu) {
+      dm_a[mu * nbf_h3 + mu] = static_cast<double>(r_h3.n_occ_alpha) / static_cast<double>(nbf_h3);
+      dm_b[mu * nbf_h3 + mu] = static_cast<double>(r_h3.n_occ_beta) / static_cast<double>(nbf_h3);
+    }
+    SmoothUhfDlpnoOptions dm0_opts = opts;
+    dm0_opts.initial_density_alpha = dm_a;
+    dm0_opts.initial_density_beta = dm_b;
+    const auto r_dm0 = compute_smooth_uhf_dlpno_cpu(obs_h3, aux_h3, dm0_opts);
+    const double de_dm0 = std::abs(r_dm0.total_energy - r_h3.total_energy);
+    double max_df_dm0 = 0.0;
+    for (std::size_t c = 0; c < 9; ++c) {
+      max_df_dm0 = std::max(max_df_dm0, std::abs(r_dm0.total_forces[c] - r_h3.total_forces[c]));
+    }
+    std::cout << "[uhf-dm0-handoff] dE=" << de_dm0 << " max_dF=" << max_df_dm0 << "\n";
+    require(de_dm0 < 1.0e-10 && max_df_dm0 < 1.0e-9,
+            "UHF external dm0 warm-start failed to converge to identical DF-UHF root/forces");
+  }
+}
+
 #if GENERATIVEQC_HAS_CUDA
 void test_cuda_uhf_pno_aot_parity() {
   int count = 0;
@@ -560,6 +663,7 @@ int main() {
     test_oh_doublet_pno_crossing_and_triples();
     test_heavy_halogen_ecp_closed_and_open_shell();
     test_distorted_benzene_near_degeneracy();
+    test_uhf_size_consistency_and_dm0_handoff();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_uhf_pno_aot_parity();
 #endif

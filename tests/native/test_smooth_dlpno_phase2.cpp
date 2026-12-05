@@ -509,6 +509,120 @@ void test_review_edge_cases() {
   std::cout << "[PASS] Spatial review edge cases (validation + truncated global J^+ FD)\n";
 }
 
+void test_so3_rotation_invariance_and_frozen_core() {
+  // 1. Strict SO(3) rigid-body rotation invariance inside active PAO + fit + pair + MP2-PNO +
+  //    CC-PNO transition bands.
+  {
+    const auto atoms = make_h2o_h2_complex(4.2);
+    // Orthonormal 3D rotation matrix R = Rz(1.12) * Ry(-0.49) * Rx(0.73).
+    const double ax = 0.73, ay = -0.49, az = 1.12;
+    const double cx = std::cos(ax), sx = std::sin(ax);
+    const double cy = std::cos(ay), sy = std::sin(ay);
+    const double cz = std::cos(az), sz = std::sin(az);
+    const std::array<std::array<double, 3>, 3> rot = {{
+        {cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx},
+        {sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx},
+        {-sy, cy * sx, cy * cx},
+    }};
+    std::vector<Atom> atoms_rot = atoms;
+    for (auto& a : atoms_rot) {
+      const auto p = a.position;
+      for (int r = 0; r < 3; ++r) {
+        a.position[r] = rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2];
+      }
+    }
+
+    SmoothSpatialDlpnoOptions opts{};
+    opts.enable_pao_domain = true;
+    opts.pao_lo = 1.0e-3;
+    opts.pao_hi = 0.35;
+    opts.enable_local_fitting = true;
+    opts.fit_lo = 1.0e-3;
+    opts.fit_hi = 0.35;
+    opts.fit_gamma = 1.0;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 0.25;
+    opts.mp2_mode = SmoothMp2Mode::SmoothMp2Pno;
+    opts.mp2_n_lo = 1.0e-5;
+    opts.mp2_n_hi = 2.0e-3;
+    opts.include_ccsd = true;
+    opts.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
+    opts.ccsd_options.n_lo = 1.0e-5;
+    opts.ccsd_options.n_hi = 2.0e-3;
+    opts.ccsd_options.compute_forces = true;
+
+    const auto [obs0, aux0] = build_pair(atoms);
+    const auto [obs1, aux1] = build_pair(atoms_rot);
+    const auto r0 = compute_smooth_spatial_dlpno_cpu(obs0, aux0, opts);
+    const auto r1 = compute_smooth_spatial_dlpno_cpu(obs1, aux1, opts);
+
+    const double de_tot = std::abs(r1.total_energy - r0.total_energy);
+    const double de_mp2 = std::abs(r1.mp2_corr_energy - r0.mp2_corr_energy);
+    const double de_cc = std::abs(r1.local_cc_increment_energy - r0.local_cc_increment_energy);
+    double max_df_tot = 0.0, max_df_mp2 = 0.0, max_df_cc = 0.0;
+    for (std::size_t a = 0; a < atoms.size(); ++a) {
+      for (int r = 0; r < 3; ++r) {
+        double f0_rot_tot = 0.0, f0_rot_mp2 = 0.0, f0_rot_cc = 0.0;
+        for (int c = 0; c < 3; ++c) {
+          f0_rot_tot += rot[r][c] * r0.total_forces[3 * a + c];
+          f0_rot_mp2 += rot[r][c] * r0.mp2_forces[3 * a + c];
+          f0_rot_cc += rot[r][c] * r0.cc_increment_forces[3 * a + c];
+        }
+        update_max_finite_diff(max_df_tot, r1.total_forces[3 * a + r], f0_rot_tot, "SO3 tot");
+        update_max_finite_diff(max_df_mp2, r1.mp2_forces[3 * a + r], f0_rot_mp2, "SO3 mp2");
+        update_max_finite_diff(max_df_cc, r1.cc_increment_forces[3 * a + r], f0_rot_cc, "SO3 cc");
+      }
+    }
+    std::cout << "[INFO] SO(3) rigid-rotation invariance (spatial+PNO active): dE(tot="
+              << std::scientific << std::setprecision(3) << de_tot << ", mp2=" << de_mp2
+              << ", cc=" << de_cc << ") max_dF(tot=" << max_df_tot << ", mp2=" << max_df_mp2
+              << ", cc=" << max_df_cc << ")" << std::defaultfloat << "\n";
+    require(de_tot < 1.0e-10 && de_mp2 < 1.0e-10 && de_cc < 1.0e-10,
+            "SO(3) rigid rotation energy invariance failed");
+    require(max_df_tot < 1.0e-9 && max_df_mp2 < 1.0e-9 && max_df_cc < 1.0e-9,
+            "SO(3) rigid rotation force covariance failed");
+  }
+
+  // 2. Closed-shell RHF frozen-core (n_frozen_core = 1, O 1s frozen) coupled analytic forces vs FD!
+  {
+    const auto [obs, aux] = build_pair(make_h2o_atoms());
+    SmoothSpatialDlpnoOptions opts{};
+    opts.enable_pao_domain = true;
+    opts.pao_lo = 1.0e-3;
+    opts.pao_hi = 0.35;
+    opts.enable_local_fitting = true;
+    opts.fit_lo = 1.0e-3;
+    opts.fit_hi = 0.35;
+    opts.fit_gamma = 1.0;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 0.25;
+    opts.mp2_mode = SmoothMp2Mode::SmoothMp2Pno;
+    opts.mp2_n_lo = 1.0e-5;
+    opts.mp2_n_hi = 2.0e-3;
+    opts.include_ccsd = true;
+    opts.ccsd_options.n_frozen_core = 1;
+    opts.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
+    opts.ccsd_options.n_lo = 1.0e-5;
+    opts.ccsd_options.n_hi = 2.0e-3;
+
+    const auto r_fc = compute_smooth_spatial_dlpno_cpu(obs, aux, opts);
+    require(r_fc.n_occ == 5 && r_fc.n_frozen_core == 1 && r_fc.n_active_occ == 4,
+            "unexpected frozen-core orbital counts on H2O");
+    require(r_fc.orbital_mp2_energies.size() == 4,
+            "orbital_mp2_energies must have length n_active_occ");
+    double sum_orb = 0.0;
+    for (double v : r_fc.orbital_mp2_energies) sum_orb += v;
+    require(std::abs(sum_orb - r_fc.mp2_corr_energy) < 1.0e-13,
+            "orbital_mp2_energies must sum to mp2_corr_energy");
+
+    verify_forces_vs_fd("H2O frozen-core (n_frozen=1) spatial+MP2-PNO+CC-PNO", obs, aux, opts,
+                        {0, 1, 2, 3, 4, 5, 6, 7, 8});
+  }
+  std::cout << "[PASS] SO(3) rigid-rotation invariance and RHF frozen-core analytic forces\n";
+}
+
 #if GENERATIVEQC_HAS_CUDA
 void test_cuda_spatial_aot_parity() {
   int count = 0;
@@ -540,6 +654,7 @@ int main() {
     test_isolated_spatial_and_mp2_pno_crossings();
     test_coupled_simultaneous_spatial_and_pno_crossing();
     test_review_edge_cases();
+    test_so3_rotation_invariance_and_frozen_core();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_spatial_aot_parity();
 #endif

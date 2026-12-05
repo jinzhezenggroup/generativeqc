@@ -44,13 +44,15 @@ coupled-perturbed response stages.
     reduced-rank overlaps.
 - **Spatial screening and local triples**
   (`src/posthf/smooth_dlpno_spatial.{hpp,cpp,cuda.cu}`,
-  `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): smooth pair/triple
-  screening weights and semicanonical local `(T0)` plus iterative local `(T1)`
-  with full off-diagonal localized occupied Fock couplings. For spatial
-  calculations with `include_ccsd=true`, analytic forces require
-  `SmoothQuintic` (with finite $n_{\text{lo}} < n_{\text{hi}}$) or
-  `FullCanonical`; `HardPnoMp2Recovery` and `StepWeight` reject analytic force
-  requests.
+  `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): atom-summed
+  $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$ PAO, local-fitting,
+  pair, and triple screening weights (strictly $SO(3)$-invariant on real-spherical
+  AO shells), active-space `n_frozen_core` support, and semicanonical local
+  `(T0)` plus iterative local `(T1)` with full off-diagonal localized occupied
+  Fock couplings. For spatial calculations with `include_ccsd=true`, analytic
+  forces require `SmoothQuintic` (with finite $n_{\text{lo}} < n_{\text{hi}}$)
+  or `FullCanonical`; `HardPnoMp2Recovery` and `StepWeight` reject analytic
+  force requests.
 - **Open-shell Smooth DLPNO-UHF**
   (`src/posthf/smooth_dlpno_uhf.{hpp,cpp,cuda.cu}`):
   - Uses atom-summed Mulliken support proxies
@@ -61,6 +63,11 @@ coupled-perturbed response stages.
     driver also accepts Cartesian AO input, where summing unmetricized
     Cartesian component squares for $l \ge 2$ shells (such as Cartesian $d$
     shells) does not retain strict $SO(3)$ invariance.
+  - Normalizes per-orbital singles filters $W_{s,\sigma}[i]$ by the smooth
+    partner-weight sum $S_i = \sum_j w_{ij}$ (with a $C^2$ quintic floor for
+    $S_i < 10^{-3}$) so distant zero-weight fragments preserve size consistency,
+    and accepts optional external `initial_density_alpha` / `initial_density_beta`
+    (`dm0`) initial guesses for DF-UHF reconvergence.
   - Solves symmetric coupled UHF CPHF with preconditioned conjugate gradients
     (PCG) and handles empty minority-spin channels ($n_{\text{occ},\beta} = 0$)
     and small-core scalar MDF ECPs (`ECP10MDF`, `ECP28MDF`) analytically.
@@ -68,17 +75,29 @@ coupled-perturbed response stages.
   (`src/posthf/smooth_dlpno_focal.{hpp,cpp}`):
   - `execute_smooth_dlpno_focal_cpu` (E+F) and
     `execute_smooth_dlpno_focal_energy_cpu` (strict energy-only) combine
-    multi-cardinal CBS HF(+CABS) and local MP2(-F12/3C(FIX)), local CCSD(-F12b)
-    increments, `SmoothFocalTriplesModel` (`None`, `LocalT0`, `LocalT1`,
-    `LocalT0Plus`, `LocalT1Plus` via build-time AOT `(T+)` with exact cotangents),
-    and optional additive `ΔCV` and closed-shell X2C-1e/DLU `ΔSR` slots.
+    multi-cardinal CBS HF(+CABS) and local MP2 + molecular DF-MP2-F12/3C(FIX)
+    corrections, conventional local CCSD increments (explicitly flagged in
+    `provenance.is_hybrid_f12_conventional_cc` when paired with F12),
+    `SmoothFocalTriplesModel` (`None`, `LocalT0`, `LocalT1`, `LocalT0Plus`,
+    `LocalT1Plus` via per-occupied-orbital build-time AOT Kállay `(T+)` in the
+    shared localized active occupied frame with exact cotangents and CPL
+    pullback), and optional additive `ΔCV` and closed-shell X2C-1e/DLU `ΔSR`
+    slots.
+  - Closed-shell Smooth focal slots enforce same-root HF and active occupied
+    subspace agreement between F12 and Smooth RHF, reject mismatched
+    `n_frozen_core` vs `delta_cv_slot.options.n_frozen_valence` to prevent
+    core-valence double counting, and reject unshared separate
+    `df_jk_aux_system` on Smooth F12 slots.
   - Open-shell UHF F12/CABS and UHF X2C-1e `ΔSR` currently reject explicitly
     with `std::invalid_argument` (open-shell heavy-atom scalar relativity uses
     small-core MDF ECPs).
 
 See the
 [Smooth DLPNO-UHF and focal decision note](../../.agents/notes/implemented/numerics/2026-12-04-smooth-dlpno-uhf-screening-and-focal.md)
-for the $SO(3)$ invariance analysis, ablation checks, and verification gates.
+and the
+[Smooth DLPNO invariants and per-orbital (T+) note](../../.agents/notes/implemented/numerics/2026-12-05-smooth-dlpno-invariants-and-per-orbital-tplus.md)
+for the $SO(3)$ invariance analysis, size-consistency derivations, ablation
+checks, and verification gates.
 
 ## Experimental Python local-space prototype
 

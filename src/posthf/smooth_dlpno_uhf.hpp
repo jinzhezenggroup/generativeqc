@@ -79,6 +79,11 @@ struct SmoothUhfDlpnoOptions {
   std::vector<double> initial_rotation_alpha;
   std::vector<double> initial_rotation_beta;
 
+  /** Optional external initial AO spin-density matrices dm0_alpha / dm0_beta [nbf, nbf]
+   * (e.g., from upstream DF-GPU UKS or DF-UHF) to warm-start DF-UHF reconvergence. */
+  std::vector<double> initial_density_alpha;
+  std::vector<double> initial_density_beta;
+
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -120,6 +125,8 @@ struct SmoothUhfDlpnoResult {
   double cpl_residual_beta{0.0};
   std::vector<double> rotation_alpha;
   std::vector<double> rotation_beta;
+  std::vector<double> scf_density_alpha;
+  std::vector<double> scf_density_beta;
   std::size_t contraction_work{0};
 };
 

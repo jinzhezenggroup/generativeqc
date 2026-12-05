@@ -178,12 +178,50 @@ SmoothDfUhfRef solve_df_uhf_ref(const core::System& obs_system, const core::Syst
   };
 
   std::vector<double> c_a, c_b, eps_a, eps_b, co_a, co_b, p_a, p_b;
-  diag_fock(one_e.hcore, c_a, eps_a);
-  c_b = c_a;
-  eps_b = eps_a;
-  // Break spatial-spin symmetry slightly on initial guess if singlet UHF were requested.
-  build_density(c_a, n_occ_a, co_a, p_a);
-  build_density(c_b, n_occ_b, co_b, p_b);
+  const bool has_dm0 = !opts.initial_density_alpha.empty() || !opts.initial_density_beta.empty();
+  if (has_dm0) {
+    if (opts.initial_density_alpha.size() != nbf_sq) {
+      throw std::invalid_argument(
+          "SmoothUhfDlpno initial_density_alpha must have size nbf * nbf when supplied");
+    }
+    if (n_occ_b > 0 && opts.initial_density_beta.size() != nbf_sq) {
+      throw std::invalid_argument(
+          "SmoothUhfDlpno initial_density_beta must have size nbf * nbf when n_occ_beta > 0");
+    }
+    if (n_occ_b == 0 && !opts.initial_density_beta.empty() &&
+        opts.initial_density_beta.size() != nbf_sq) {
+      throw std::invalid_argument(
+          "SmoothUhfDlpno initial_density_beta must be empty or size nbf * nbf");
+    }
+    p_a.assign(nbf_sq, 0.0);
+    p_b.assign(nbf_sq, 0.0);
+    for (std::size_t r = 0; r < nbf; ++r) {
+      for (std::size_t c = 0; c < nbf; ++c) {
+        const double va = 0.5 * (opts.initial_density_alpha[r * nbf + c] +
+                                 opts.initial_density_alpha[c * nbf + r]);
+        if (!std::isfinite(va)) {
+          throw std::invalid_argument(
+              "SmoothUhfDlpno initial_density_alpha contains non-finite value");
+        }
+        p_a[r * nbf + c] = va;
+        if (!opts.initial_density_beta.empty()) {
+          const double vb = 0.5 * (opts.initial_density_beta[r * nbf + c] +
+                                   opts.initial_density_beta[c * nbf + r]);
+          if (!std::isfinite(vb)) {
+            throw std::invalid_argument(
+                "SmoothUhfDlpno initial_density_beta contains non-finite value");
+          }
+          p_b[r * nbf + c] = vb;
+        }
+      }
+    }
+  } else {
+    diag_fock(one_e.hcore, c_a, eps_a);
+    c_b = c_a;
+    eps_b = eps_a;
+    build_density(c_a, n_occ_a, co_a, p_a);
+    build_density(c_b, n_occ_b, co_b, p_b);
+  }
 
   constexpr std::size_t kMaxDiis = 8;
   std::vector<std::vector<double>> diis_f, diis_e;
@@ -205,22 +243,41 @@ SmoothDfUhfRef solve_df_uhf_ref(const core::System& obs_system, const core::Syst
 
     ka.assign(nbf_sq, 0.0);
     if (n_occ_a > 0) {
-      std::vector<double> b_occ(nbf * n_occ_a, 0.0);
-      for (std::size_t p = 0; p < naux; ++p) {
-        tensor::cpu_gemm('N', 'N', nbf, n_occ_a, nbf, b_ao.data() + p * nbf_sq, co_a.data(),
-                         b_occ.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_a, b_occ.data(), b_occ.data(), ka.data(), 1.0,
-                         1.0, plan);
+      if (iter == 1 && has_dm0) {
+        // First Fock build from arbitrary external dm0_alpha (e.g. UKS density) uses P_a directly.
+        std::vector<double> bp_tmp(nbf_sq, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double* bp = b_ao.data() + p * nbf_sq;
+          tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, p_a.data(), bp_tmp.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, bp_tmp.data(), bp, ka.data(), 1.0, 1.0, plan);
+        }
+      } else {
+        std::vector<double> b_occ(nbf * n_occ_a, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          tensor::cpu_gemm('N', 'N', nbf, n_occ_a, nbf, b_ao.data() + p * nbf_sq, co_a.data(),
+                           b_occ.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_a, b_occ.data(), b_occ.data(), ka.data(), 1.0,
+                           1.0, plan);
+        }
       }
     }
     kb.assign(nbf_sq, 0.0);
     if (n_occ_b > 0) {
-      std::vector<double> b_occ(nbf * n_occ_b, 0.0);
-      for (std::size_t p = 0; p < naux; ++p) {
-        tensor::cpu_gemm('N', 'N', nbf, n_occ_b, nbf, b_ao.data() + p * nbf_sq, co_b.data(),
-                         b_occ.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_b, b_occ.data(), b_occ.data(), kb.data(), 1.0,
-                         1.0, plan);
+      if (iter == 1 && has_dm0) {
+        std::vector<double> bp_tmp(nbf_sq, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double* bp = b_ao.data() + p * nbf_sq;
+          tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, p_b.data(), bp_tmp.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, bp_tmp.data(), bp, kb.data(), 1.0, 1.0, plan);
+        }
+      } else {
+        std::vector<double> b_occ(nbf * n_occ_b, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          tensor::cpu_gemm('N', 'N', nbf, n_occ_b, nbf, b_ao.data() + p * nbf_sq, co_b.data(),
+                           b_occ.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_b, b_occ.data(), b_occ.data(), kb.data(), 1.0,
+                           1.0, plan);
+        }
       }
     }
 
@@ -3187,45 +3244,55 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     }
   }
 
-  // Singles filters W_singles_a[i] [va, va] = average of pair filters containing i_a (so at
-  // pure-MP2 endpoint W_pno == 0 => W_singles == 0 => t1 == 0 identically, and at FullCanonical
-  // W_singles == I!).
+  // Size-consistent smooth singles filters W_singles_a[i] [va, va] and W_singles_b[i] [vb, vb]:
+  // Normalize by the smooth partner-weight sum S_i = sum_j w_pair[i, j] (with a C2 quintic floor
+  // only for S_i < delta = 1e-3) rather than total occupied partner count, so adding distant
+  // zero-weight fragments leaves W_singles, energies, and forces strictly invariant while
+  // preserving W_singles == 0 at pure-MP2 and W_singles == I at all-ones (S_i >= delta).
+  constexpr double kSinglesNormEps = 1.0e-6;
+  constexpr double kSinglesNormDelta = 1.0e-3;
   const bool use_singles_filter =
       options.filter_singles && (options.mode != SmoothPnoMode::FullCanonical);
   std::vector<std::vector<double>> w_s_a(na, std::vector<double>(vaa, 0.0));
   std::vector<std::vector<double>> w_s_b(nb, std::vector<double>(vbb, 0.0));
+  std::vector<double> s_sum_a(na, 0.0), s_den_a(na, 1.0);
+  std::vector<double> s_sum_b(nb, 0.0), s_den_b(nb, 1.0);
   for (std::size_t i = 0; i < na; ++i) {
-    int cnt = 0;
+    double s_tot = 0.0;
     for (std::size_t j = 0; j < na; ++j) {
       if (i == j) continue;
+      s_tot += w_pair_aa[i * na + j];
       for (std::size_t m = 0; m < vaa; ++m) w_s_a[i][m] += w_eff_aa[i * na + j][m];
-      ++cnt;
     }
     for (std::size_t j = 0; j < nb; ++j) {
+      s_tot += w_pair_ab[i * nb + j];
       for (std::size_t m = 0; m < vaa; ++m) w_s_a[i][m] += w_eff_ab_a[i * nb + j][m];
-      ++cnt;
     }
-    if (cnt > 0) {
-      const double inv = 1.0 / static_cast<double>(cnt);
-      for (double& v : w_s_a[i]) v *= inv;
-    }
+    s_sum_a[i] = s_tot;
+    const double den =
+        s_tot + kSinglesNormEps * (1.0 - quintic_smoothstep(s_tot, 0.0, kSinglesNormDelta));
+    s_den_a[i] = den;
+    const double inv = 1.0 / den;
+    for (double& v : w_s_a[i]) v *= inv;
   }
   for (std::size_t i = 0; i < nb; ++i) {
-    int cnt = 0;
+    double s_tot = 0.0;
     for (std::size_t j = 0; j < nb; ++j) {
       if (i == j) continue;
+      s_tot += w_pair_bb[i * nb + j];
       for (std::size_t m = 0; m < vbb; ++m) w_s_b[i][m] += w_eff_bb[i * nb + j][m];
-      ++cnt;
     }
     for (std::size_t j = 0; j < na; ++j) {
+      s_tot += w_pair_ab[j * nb + i];
       for (std::size_t m = 0; m < vbb; ++m)
         w_s_b[i][m] += w_pair_ab[j * nb + i] * w_eff_ab_b[j * nb + i][m];
-      ++cnt;
     }
-    if (cnt > 0) {
-      const double inv = 1.0 / static_cast<double>(cnt);
-      for (double& v : w_s_b[i]) v *= inv;
-    }
+    s_sum_b[i] = s_tot;
+    const double den =
+        s_tot + kSinglesNormEps * (1.0 - quintic_smoothstep(s_tot, 0.0, kSinglesNormDelta));
+    s_den_b[i] = den;
+    const double inv = 1.0 / den;
+    for (double& v : w_s_b[i]) v *= inv;
   }
 
   // 5. Coupled weighted DF-UCCSD solver (when include_ccsd == true).
@@ -3554,6 +3621,8 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   res.hard_tno_rank_sum = triples_out.hard_tno_rank_sum;
   res.rotation_alpha = u_a;
   res.rotation_beta = u_b;
+  res.scf_density_alpha = ref.p_a;
+  res.scf_density_beta = ref.p_b;
   res.contraction_work = total_work;
 
   if (!options.compute_forces) {
@@ -4443,6 +4512,9 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     if (bar_weff_ab_a.empty()) bar_weff_ab_a.assign(na * nb, std::vector<double>(vaa, 0.0));
     if (bar_weff_ab_b.empty()) bar_weff_ab_b.assign(na * nb, std::vector<double>(vbb, 0.0));
     std::vector<double> bwp_aa = extra_bwp_aa, bwp_bb = extra_bwp_bb, bwp_ab = extra_bwp_ab;
+    if (bwp_aa.empty()) bwp_aa.assign(na * na, 0.0);
+    if (bwp_bb.empty()) bwp_bb.assign(nb * nb, 0.0);
+    if (bwp_ab.empty()) bwp_ab.assign(na * nb, 0.0);
 
     if (use_singles_filter) {
       std::vector<double> wl(va, 0.0);
@@ -4450,21 +4522,31 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
         tensor::cpu_gemv('T', va, va, w_s_a[i].data(), l1a.data() + i * va, wl.data(), 1.0, 0.0,
                          plan);
         for (std::size_t a = 0; a < va; ++a) br1a[i * va + a] = wl[a];
-        int cnt = static_cast<int>((na > 0 ? na - 1 : 0) + nb);
-        if (cnt > 0) {
-          const double inv = 1.0 / static_cast<double>(cnt);
-          for (std::size_t a = 0; a < va; ++a) {
-            for (std::size_t b = 0; b < va; ++b) {
-              const double bw =
-                  l1a[i * va + a] * (r1a_c[i * va + b] - options.kappa * t1a[i * va + b]) * inv;
-              for (std::size_t j = 0; j < na; ++j) {
-                if (j != i) bar_weff_aa[i * na + j][a * va + b] += bw;
-              }
-              for (std::size_t j = 0; j < nb; ++j) {
-                bar_weff_ab_a[i * nb + j][a * va + b] += bw;
-              }
+        const double inv = 1.0 / s_den_a[i];
+        double dot_bw_ws = 0.0;
+        for (std::size_t a = 0; a < va; ++a) {
+          for (std::size_t b = 0; b < va; ++b) {
+            const double bw_raw =
+                l1a[i * va + a] * (r1a_c[i * va + b] - options.kappa * t1a[i * va + b]);
+            dot_bw_ws += bw_raw * w_s_a[i][a * va + b];
+            const double bw = bw_raw * inv;
+            for (std::size_t j = 0; j < na; ++j) {
+              if (j != i) bar_weff_aa[i * na + j][a * va + b] += bw;
+            }
+            for (std::size_t j = 0; j < nb; ++j) {
+              bar_weff_ab_a[i * nb + j][a * va + b] += bw;
             }
           }
+        }
+        const double bar_den = -dot_bw_ws * inv;
+        const double bar_s =
+            bar_den *
+            (1.0 - kSinglesNormEps * quintic_smoothstep_deriv(s_sum_a[i], 0.0, kSinglesNormDelta));
+        for (std::size_t j = 0; j < na; ++j) {
+          if (j != i) bwp_aa[i * na + j] += bar_s;
+        }
+        for (std::size_t j = 0; j < nb; ++j) {
+          bwp_ab[i * nb + j] += bar_s;
         }
       }
       std::vector<double> wlb(vb, 0.0);
@@ -4472,22 +4554,32 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
         tensor::cpu_gemv('T', vb, vb, w_s_b[i].data(), l1b.data() + i * vb, wlb.data(), 1.0, 0.0,
                          plan);
         for (std::size_t a = 0; a < vb; ++a) br1b[i * vb + a] = wlb[a];
-        int cnt = static_cast<int>((nb > 0 ? nb - 1 : 0) + na);
-        if (cnt > 0) {
-          const double inv = 1.0 / static_cast<double>(cnt);
-          for (std::size_t a = 0; a < vb; ++a) {
-            for (std::size_t b = 0; b < vb; ++b) {
-              const double bw =
-                  l1b[i * vb + a] * (r1b_c[i * vb + b] - options.kappa * t1b[i * vb + b]) * inv;
-              for (std::size_t j = 0; j < nb; ++j) {
-                if (j != i) bar_weff_bb[i * nb + j][a * vb + b] += bw;
-              }
-              for (std::size_t j = 0; j < na; ++j) {
-                bar_weff_ab_b[j * nb + i][a * vb + b] += bw * w_pair_ab[j * nb + i];
-                bwp_ab[j * nb + i] += bw * w_eff_ab_b[j * nb + i][a * vb + b];
-              }
+        const double inv = 1.0 / s_den_b[i];
+        double dot_bw_ws = 0.0;
+        for (std::size_t a = 0; a < vb; ++a) {
+          for (std::size_t b = 0; b < vb; ++b) {
+            const double bw_raw =
+                l1b[i * vb + a] * (r1b_c[i * vb + b] - options.kappa * t1b[i * vb + b]);
+            dot_bw_ws += bw_raw * w_s_b[i][a * vb + b];
+            const double bw = bw_raw * inv;
+            for (std::size_t j = 0; j < nb; ++j) {
+              if (j != i) bar_weff_bb[i * nb + j][a * vb + b] += bw;
+            }
+            for (std::size_t j = 0; j < na; ++j) {
+              bar_weff_ab_b[j * nb + i][a * vb + b] += bw * w_pair_ab[j * nb + i];
+              bwp_ab[j * nb + i] += bw * w_eff_ab_b[j * nb + i][a * vb + b];
             }
           }
+        }
+        const double bar_den = -dot_bw_ws * inv;
+        const double bar_s =
+            bar_den *
+            (1.0 - kSinglesNormEps * quintic_smoothstep_deriv(s_sum_b[i], 0.0, kSinglesNormDelta));
+        for (std::size_t j = 0; j < nb; ++j) {
+          if (j != i) bwp_bb[i * nb + j] += bar_s;
+        }
+        for (std::size_t j = 0; j < na; ++j) {
+          bwp_ab[j * nb + i] += bar_s;
         }
       }
     } else {

@@ -12,6 +12,7 @@
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "posthf/smooth_dlpno_internal.hpp"
 
 namespace generativeqc::local_cc {
 namespace {
@@ -97,9 +98,13 @@ struct SlotEval {
   double cc_inc_e{0.0};
   double triples_e{0.0};
   double tplus_scale{1.0};
+  std::vector<double> tplus_orbital_scales;
   double tplus_c_mp2{0.0};
   double tplus_c_f12{0.0};
   double tplus_c_t{0.0};
+  std::size_t cabs_rank{0};
+  double same_root_hf_diff{0.0};
+  double same_root_subspace_error{0.0};
   std::vector<double> hf_cabs_f;
   std::vector<double> mp2_local_f;
   std::vector<double> f12_inc_f;
@@ -110,9 +115,21 @@ struct SlotEval {
   std::size_t work{0};
 };
 
+std::vector<double> extract_active_occ_mo(const std::vector<double>& c_mo, std::size_t nbf,
+                                          std::size_t n_mo_full, std::size_t n_frz,
+                                          std::size_t n_act) {
+  std::vector<double> out(nbf * n_act, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t i = 0; i < n_act; ++i) {
+      out[mu * n_act + i] = c_mo[mu * n_mo_full + (n_frz + i)];
+    }
+  }
+  return out;
+}
+
 SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalRequest& req,
                    bool run_ccsd, SmoothFocalTriplesModel t_model, bool use_uhf,
-                   bool compute_forces) {
+                   bool compute_forces, bool contribute_f12_energy) {
   const std::size_t ncoord = slot.obs_system.atoms.size() * 3;
   SlotEval out{};
   if (compute_forces) {
@@ -162,35 +179,68 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   }
 
   // Closed-shell RHF slot: optional matched CABS singles + F12/3C(FIX) on the identical
-  // determinant!
-  const bool do_f12 = req.enable_f12 && slot.cabs_system.has_value();
-  if (want_tplus && !do_f12) {
+  // determinant (same DF auxiliary basis, warm-started from the same SCF density, and verified
+  // for same-root HF energy and active occupied subspace agreement). Skip F12 evaluation on
+  // dedicated conventional CC slots when neither HF/MP2-F12 nor (T+) uses F12 outputs.
+  const bool f12_available = req.enable_f12 && slot.cabs_system.has_value();
+  if (want_tplus && !f12_available) {
     throw std::invalid_argument(
         "SmoothDlpnoFocal local (T+) requires enable_f12=true and cabs_system on the CC slot");
   }
+  const bool do_f12 = f12_available && (contribute_f12_energy || want_tplus);
+  if (do_f12 && slot.df_jk_aux_system.has_value()) {
+    throw std::invalid_argument(
+        "SmoothDlpnoFocal closed-shell Smooth slots require a shared DF auxiliary basis; "
+        "separate df_jk_aux_system is not supported because Smooth spatial RHF uses df_aux_system");
+  }
   out.used_f12 = do_f12;
 
+  const std::size_t n_frz = req.rhf_options.spatial_cc_options.ccsd_options.n_frozen_core;
   double cabs_e = 0.0;
   std::vector<double> cabs_f(ncoord, 0.0);
-  if (do_f12) {
-    f12::MolecularDfMp2F12Options f12_opts{};
-    f12_opts.slater_beta = slot.slater_beta;
-    f12_opts.metric_relative_threshold = req.metric_relative_threshold;
-    f12_opts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
-    f12_opts.compute_forces = compute_forces;
-    f12_opts.df_jk_aux_system =
-        slot.df_jk_aux_system.has_value() ? &(*slot.df_jk_aux_system) : nullptr;
-    f12_opts.linalg_plan = req.linalg_plan;
-    const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
-                                                          slot.df_aux_system, f12_opts);
-    cabs_e = fr.cabs_singles_energy;
-    out.f12_inc_e = fr.f12_correction_energy;
-    out.work += fr.contraction_work;
-    if (compute_forces) {
-      cabs_f = fr.cabs_singles_forces;
-      out.f12_inc_f = fr.f12_correction_forces;
-    }
-  }
+
+  auto run_matched_f12 =
+      [&](double ref_hf_e, const std::vector<double>& ref_c_mo, std::size_t n_mo_full,
+          std::size_t n_act, const std::vector<double>& ref_density,
+          const std::vector<double>& u_loc,
+          std::function<std::vector<double>(const std::vector<double>&)> weight_cb) {
+        f12::MolecularDfMp2F12Options f12_opts{};
+        f12_opts.slater_beta = slot.slater_beta;
+        f12_opts.metric_relative_threshold = req.metric_relative_threshold;
+        f12_opts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
+        f12_opts.compute_forces = compute_forces;
+        f12_opts.n_frozen_core = n_frz;
+        f12_opts.initial_density = ref_density;
+        const std::size_t nbf = ref_c_mo.size() / n_mo_full;
+        f12_opts.reference_active_occ_mo =
+            extract_active_occ_mo(ref_c_mo, nbf, n_mo_full, n_frz, n_act);
+        if (!u_loc.empty()) {
+          f12_opts.active_occupied_rotation = u_loc;
+        }
+        if (weight_cb) {
+          f12_opts.f12_orbital_weight_callback = std::move(weight_cb);
+        }
+        f12_opts.linalg_plan = req.linalg_plan;
+        const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
+                                                              slot.df_aux_system, f12_opts);
+        const double hf_diff = std::abs(fr.hf_energy - ref_hf_e);
+        if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
+          throw std::runtime_error(
+              "SmoothDlpnoFocal F12/Smooth same-root HF energy mismatch: |dE_HF| = " +
+              std::to_string(hf_diff));
+        }
+        out.cabs_rank = fr.n_cabs;
+        out.same_root_hf_diff = hf_diff;
+        out.same_root_subspace_error = fr.same_root_subspace_error;
+        cabs_e = fr.cabs_singles_energy;
+        out.f12_inc_e = fr.f12_correction_energy;
+        out.work += fr.contraction_work;
+        if (compute_forces) {
+          cabs_f = fr.cabs_singles_forces;
+          out.f12_inc_f = fr.f12_correction_forces;
+        }
+        return fr;
+      };
 
   if (!run_ccsd) {
     SmoothSpatialDlpnoOptions sp_opts = req.rhf_options.spatial_cc_options;
@@ -199,6 +249,10 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     sp_opts.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
     sp_opts.ccsd_options.linalg_plan = req.linalg_plan;
     const auto sr = compute_smooth_spatial_dlpno_cpu(slot.obs_system, slot.df_aux_system, sp_opts);
+    if (do_f12) {
+      (void)run_matched_f12(sr.hf_energy, sr.canonical_mo_coeffs, sr.n_occ + sr.n_vir,
+                            sr.n_active_occ, sr.scf_density, {}, {});
+    }
     out.hf_cabs_e = sr.hf_energy + cabs_e;
     out.mp2_local_e = sr.mp2_corr_energy;
     out.mp2_f12_e = sr.mp2_corr_energy + out.f12_inc_e;
@@ -220,12 +274,125 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   topts.spatial_cc_options.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
   topts.spatial_cc_options.ccsd_options.linalg_plan = req.linalg_plan;
 
-  const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
+  if (!want_tplus) {
+    const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
+    if (do_f12) {
+      (void)run_matched_f12(tr.hf_energy, tr.canonical_mo_coeffs, tr.n_occ + tr.n_vir,
+                            tr.n_active_occ, tr.scf_density, {}, {});
+    }
+    out.hf_cabs_e = tr.hf_energy + cabs_e;
+    out.mp2_local_e = tr.mp2_corr_energy;
+    out.mp2_f12_e = tr.mp2_corr_energy + out.f12_inc_e;
+    out.cc_inc_e = tr.local_cc_increment_energy;
+    out.triples_e = tr.triples_energy;
+    out.work += tr.contraction_work;
+    if (compute_forces) {
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        out.hf_cabs_f[c] = tr.hf_forces[c] + cabs_f[c];
+        out.mp2_local_f[c] = tr.mp2_forces[c];
+        out.mp2_f12_f[c] = tr.mp2_forces[c] + out.f12_inc_f[c];
+        out.cc_inc_f[c] = tr.cc_increment_forces[c];
+        out.triples_f[c] = tr.triples_forces[c];
+      }
+    }
+    return out;
+  }
+
+  // Exact per-occupied-orbital Kállay (T+) in the shared localized active occupied frame:
+  //   E_(T+) = sum_i q_i T_i,  q_i = (M_i + F_i) / M_i
+  // using build-time AOT f12::evaluate_tplus_cpu with structural-zero packing and exact relaxed
+  // force pullbacks through local triples, CCSD Lambda, local MP2, localized F12, CPL, and CPHF.
+  double tplus_e = 0.0;
+  std::vector<double> f12_weighted_forces(ncoord, 0.0);
+  detail::SmoothFocalTPlusHookFn tplus_hook =
+      [&](const detail::SmoothFocalTPlusHookInput& tpin,
+          bool need_forces) -> detail::SmoothFocalTPlusHookOutput {
+    detail::SmoothFocalTPlusHookOutput h_out{};
+    const std::size_t n_act = tpin.n_act;
+    const auto& mp2_occ = *tpin.orbital_mp2_energies;
+    const auto& tri_occ = *tpin.orbital_triples_energies;
+    std::vector<double> mp2_cot_full(n_act, 0.0);
+    std::vector<double> f12_cot_full(n_act, 0.0);
+    std::vector<double> tri_cot_full(n_act, 0.0);
+    std::vector<double> orb_scales(n_act, 1.0);
+
+    auto weight_cb = [&](const std::vector<double>& f12_occ) -> std::vector<double> {
+      if (f12_occ.size() != n_act) {
+        throw std::runtime_error("SmoothDlpnoFocal orbital F12 energy count mismatch for (T+)");
+      }
+      std::vector<std::size_t> active_idx;
+      std::vector<double> p_mp2, p_f12, p_tri;
+      active_idx.reserve(n_act);
+      p_mp2.reserve(n_act);
+      p_f12.reserve(n_act);
+      p_tri.reserve(n_act);
+      for (std::size_t i = 0; i < n_act; ++i) {
+        if (tri_occ[i] == 0.0 && mp2_occ[i] == 0.0) {
+          orb_scales[i] = 1.0;
+          continue;
+        }
+        if (!std::isfinite(mp2_occ[i]) || std::abs(mp2_occ[i]) <= 1.0e-15) {
+          throw std::invalid_argument(
+              "SmoothDlpnoFocal per-orbital (T+) encountered zero MP2 denominator on active "
+              "orbital");
+        }
+        active_idx.push_back(i);
+        p_mp2.push_back(mp2_occ[i]);
+        p_f12.push_back(f12_occ[i]);
+        p_tri.push_back(tri_occ[i]);
+      }
+      if (!active_idx.empty()) {
+        const auto tp = f12::evaluate_tplus_cpu(p_mp2, p_f12, p_tri, {},
+                                                /*compute_cotangents=*/need_forces);
+        tplus_e = tp.energy;
+        out.work += tp.contraction_work;
+        for (std::size_t k = 0; k < active_idx.size(); ++k) {
+          const std::size_t i = active_idx[k];
+          orb_scales[i] = (p_mp2[k] + p_f12[k]) / p_mp2[k];
+          if (need_forces) {
+            mp2_cot_full[i] = tp.mp2_cotangent[k];
+            f12_cot_full[i] = tp.f12_cotangent[k];
+            tri_cot_full[i] = tp.triples_cotangent[k];
+          }
+        }
+      } else {
+        tplus_e = 0.0;
+      }
+      return need_forces ? f12_cot_full : std::vector<double>{};
+    };
+
+    const auto fr = run_matched_f12(tpin.hf_energy, *tpin.canonical_mo_coeffs, tpin.n_mo_full,
+                                    n_act, *tpin.scf_density, *tpin.u_loc, weight_cb);
+    double sum_tri = 0.0;
+    for (double v : tri_occ) sum_tri += v;
+    out.tplus_scale = (std::abs(sum_tri) > 1.0e-15) ? (tplus_e / sum_tri) : 1.0;
+    out.tplus_orbital_scales = std::move(orb_scales);
+    if (need_forces) {
+      f12_weighted_forces = fr.weighted_f12_forces;
+      double c_mp2_sum = 0.0, c_f12_sum = 0.0, c_t_sum = 0.0;
+      for (std::size_t i = 0; i < n_act; ++i) {
+        c_mp2_sum += mp2_cot_full[i];
+        c_f12_sum += f12_cot_full[i];
+        c_t_sum += tri_cot_full[i];
+      }
+      out.tplus_c_mp2 = c_mp2_sum;
+      out.tplus_c_f12 = c_f12_sum;
+      out.tplus_c_t = (n_act > 0) ? (c_t_sum / static_cast<double>(n_act)) : 1.0;
+      h_out.active = true;
+      h_out.mp2_orbital_weights = std::move(mp2_cot_full);
+      h_out.triples_orbital_weights = std::move(tri_cot_full);
+      h_out.bar_u_loc = fr.bar_active_occupied_rotation;
+    }
+    return h_out;
+  };
+
+  const auto tr = detail::compute_smooth_local_triples_with_tplus_hook(
+      slot.obs_system, slot.df_aux_system, topts, &tplus_hook);
   out.hf_cabs_e = tr.hf_energy + cabs_e;
   out.mp2_local_e = tr.mp2_corr_energy;
   out.mp2_f12_e = tr.mp2_corr_energy + out.f12_inc_e;
   out.cc_inc_e = tr.local_cc_increment_energy;
-  out.triples_e = tr.triples_energy;
+  out.triples_e = tplus_e;
   out.work += tr.contraction_work;
   if (compute_forces) {
     for (std::size_t c = 0; c < ncoord; ++c) {
@@ -233,30 +400,7 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       out.mp2_local_f[c] = tr.mp2_forces[c];
       out.mp2_f12_f[c] = tr.mp2_forces[c] + out.f12_inc_f[c];
       out.cc_inc_f[c] = tr.cc_increment_forces[c];
-      out.triples_f[c] = tr.triples_forces[c];
-    }
-  }
-
-  // Exact Kállay (T+) scaling built on the matched local MP2, F12 increment, and local (T0)/(T1)
-  // via build-time AOT f12::evaluate_tplus_cpu with exact chain-rule force cotangents!
-  if (want_tplus) {
-    const std::array<double, 1> mp2_arr = {out.mp2_local_e};
-    const std::array<double, 1> f12_arr = {out.f12_inc_e};
-    const std::array<double, 1> tri_arr = {tr.triples_energy};
-    const auto tp = f12::evaluate_tplus_cpu(mp2_arr, f12_arr, tri_arr, {},
-                                            /*compute_cotangents=*/compute_forces);
-    out.triples_e = tp.energy;
-    out.tplus_scale = (out.mp2_local_e + out.f12_inc_e) / out.mp2_local_e;
-    out.work += tp.contraction_work;
-    if (compute_forces) {
-      out.tplus_c_mp2 = tp.mp2_cotangent[0];
-      out.tplus_c_f12 = tp.f12_cotangent[0];
-      out.tplus_c_t = tp.triples_cotangent[0];
-      for (std::size_t c = 0; c < ncoord; ++c) {
-        out.triples_f[c] = out.tplus_c_mp2 * out.mp2_local_f[c] +
-                           out.tplus_c_f12 * out.f12_inc_f[c] +
-                           out.tplus_c_t * tr.triples_forces[c];
-      }
+      out.triples_f[c] = tr.triples_forces[c] + f12_weighted_forces[c];
     }
   }
   return out;
@@ -288,11 +432,33 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   const bool use_uhf = request.force_uhf || (ref_sys.multiplicity != 1);
   const bool do_forces = request.compute_forces;
   const std::size_t ncoord = ref_sys.atoms.size() * 3;
+  const std::size_t main_n_frozen_core =
+      use_uhf ? request.uhf_options.n_frozen_core
+              : request.rhf_options.spatial_cc_options.ccsd_options.n_frozen_core;
+  if (request.delta_cv_slot.has_value() &&
+      request.delta_cv_slot->options.n_frozen_valence != main_n_frozen_core) {
+    throw std::invalid_argument("SmoothDlpnoFocal delta_cv_slot.options.n_frozen_valence (" +
+                                std::to_string(request.delta_cv_slot->options.n_frozen_valence) +
+                                ") must match primary frozen-core count (" +
+                                std::to_string(main_n_frozen_core) +
+                                ") to prevent core-valence double counting");
+  }
 
   SmoothDlpnoFocalResult res{};
   res.provenance.is_open_shell_uhf = use_uhf;
+  res.provenance.n_frozen_core = main_n_frozen_core;
   res.provenance.triples_model = request.triples_model;
   res.provenance.triples_parent_model = parent_triples_model(request.triples_model);
+  auto record_slot_prov = [&](const SlotEval& ev) {
+    if (ev.used_f12) {
+      res.provenance.f12_active = true;
+      res.provenance.cabs_ranks.push_back(ev.cabs_rank);
+      res.provenance.same_root_max_hf_diff =
+          std::max(res.provenance.same_root_max_hf_diff, ev.same_root_hf_diff);
+      res.provenance.same_root_max_subspace_error =
+          std::max(res.provenance.same_root_max_subspace_error, ev.same_root_subspace_error);
+    }
+  };
   for (const auto& a : ref_sys.atoms) {
     if (a.ecp_core > 0) res.provenance.has_ecp = true;
   }
@@ -322,8 +488,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   const auto prim = eval_slot(request.primary_slot, request,
                               /*run_ccsd=*/request.include_ccsd && cc_on_primary,
                               cc_on_primary ? request.triples_model : SmoothFocalTriplesModel::None,
-                              use_uhf, do_forces);
-  res.provenance.f12_active = prim.used_f12;
+                              use_uhf, do_forces, /*contribute_f12_energy=*/true);
+  record_slot_prov(prim);
   res.provenance.contraction_work += prim.work;
 
   if (request.high_cardinal_slot.has_value()) {
@@ -334,8 +500,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         power_cbs_weights(request.primary_slot.cardinal, request.high_cardinal_slot->cardinal,
                           request.corr_cbs_exponent);
     const auto hi = eval_slot(*request.high_cardinal_slot, request, /*run_ccsd=*/false,
-                              SmoothFocalTriplesModel::None, use_uhf, do_forces);
-    res.provenance.f12_active = res.provenance.f12_active || hi.used_f12;
+                              SmoothFocalTriplesModel::None, use_uhf, do_forces,
+                              /*contribute_f12_energy=*/true);
+    record_slot_prov(hi);
     res.provenance.contraction_work += hi.work;
 
     push_comp("hf_cabs_low", w_hf_lo, prim.hf_cabs_e, prim.hf_cabs_f, res.hf_cabs_energy,
@@ -357,12 +524,14 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   if (request.include_ccsd) {
     const SlotEval cc_lo = cc_on_primary ? prim
                                          : eval_slot(*request.ccsd_slot, request, /*run_ccsd=*/true,
-                                                     request.triples_model, use_uhf, do_forces);
+                                                     request.triples_model, use_uhf, do_forces,
+                                                     /*contribute_f12_energy=*/false);
     if (!cc_on_primary) {
-      res.provenance.f12_active = res.provenance.f12_active || cc_lo.used_f12;
+      record_slot_prov(cc_lo);
       res.provenance.contraction_work += cc_lo.work;
     }
     res.provenance.tplus_scale_factor = cc_lo.tplus_scale;
+    res.provenance.tplus_orbital_scales = cc_lo.tplus_orbital_scales;
     res.provenance.tplus_cotangent_mp2 = cc_lo.tplus_c_mp2;
     res.provenance.tplus_cotangent_f12 = cc_lo.tplus_c_f12;
     res.provenance.tplus_cotangent_triples = cc_lo.tplus_c_t;
@@ -373,7 +542,11 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       const auto [w_cc_lo, w_cc_hi] =
           power_cbs_weights(n_lo, request.high_ccsd_slot->cardinal, request.corr_cbs_exponent);
       const auto cc_hi = eval_slot(*request.high_ccsd_slot, request, /*run_ccsd=*/true,
-                                   request.triples_model, use_uhf, do_forces);
+                                   request.triples_model, use_uhf, do_forces,
+                                   /*contribute_f12_energy=*/false);
+      record_slot_prov(cc_hi);
+      res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
+      res.provenance.tplus_high_orbital_scales = cc_hi.tplus_orbital_scales;
       res.provenance.contraction_work += cc_hi.work;
       push_comp("local_cc_increment_low", w_cc_lo, cc_lo.cc_inc_e, cc_lo.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces);
@@ -451,6 +624,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     push_comp("delta_sr", 1.0, sr.delta_sr_total_energy, sr.delta_sr_total_forces,
               res.delta_sr_energy, res.delta_sr_forces);
   }
+
+  res.provenance.is_hybrid_f12_conventional_cc = res.provenance.f12_active && request.include_ccsd;
 
   // 5. Linear focal combination via build-time AOT `f12_focal_combine` kernel!
   const std::size_t ncomp = res.components.size();

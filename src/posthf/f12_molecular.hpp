@@ -2,6 +2,7 @@
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -93,6 +94,30 @@ struct MolecularDfMp2F12Options {
   bool check_external_stability{false};
   /** Tuning controls for Seeger-Pople internal/external orbital stability checks (#3528). */
   scf::UhfStabilityOptions stability_options{};
+  /** Number of lowest canonical occupied spatial orbitals frozen from MP2/F12 correlation
+   * pairs (0 = all active). Core orbitals remain in HF, Fock, CABS singles, and Q_12.
+   * Currently supported on closed-shell CPU RHF; open-shell UHF CPU and CUDA fail closed if
+   * nonzero. */
+  std::size_t n_frozen_core{0};
+  /** Optional active occupied orthogonal rotation U [n_act, n_act] (row-major: L = C_act * U)
+   * to evaluate semicanonical per-localized-orbital F12/3C(FIX) energies F_i in the caller's
+   * localized frame using the rotated occupied Fock diagonal (e.g., for size-consistent
+   * per-orbital Kállay (T+)). Under identity or degenerate-subspace rotations, sum_i F_i equals
+   * canonical f12_correction_energy; under non-degenerate occupied mixing, F_i is a separate
+   * semicanonical localized approximation whose sum generally differs from the canonical total
+   * f12_correction_energy (which is still computed and returned unchanged). Closed-shell CPU
+   * RHF only; open-shell UHF CPU and CUDA fail closed if non-empty. */
+  std::vector<double> active_occupied_rotation{};
+  /** Optional caller canonical active occupied MOs C_act [n_obs_ao, n_act] used to align sign
+   * and degenerate canonical gauges between two SCF solves via O = (C_f12_act)^T S C_act.
+   * Closed-shell CPU RHF only; open-shell UHF CPU and CUDA fail closed if non-empty. */
+  std::vector<double> reference_active_occ_mo{};
+  /** Optional callback receiving per-active-orbital F12 energies F_i [n_act] (in the rotated
+   * active frame when active_occupied_rotation is supplied, otherwise in canonical order) and
+   * returning per-orbital weights w_i [n_act] whose weighted force -d(sum_i w_i F_i)/dR and
+   * rotation cotangent d/dU_loc are computed on the same prepared F12 bundle when compute_forces
+   * is true. Closed-shell CPU RHF only; open-shell UHF CPU and CUDA fail closed if set. */
+  std::function<std::vector<double>(const std::vector<double>&)> f12_orbital_weight_callback{};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -143,6 +168,23 @@ struct MolecularDfMp2F12Result {
   std::size_t stability_restarts{0};
   std::optional<scf::UhfStabilityResult> internal_stability;
   std::optional<scf::UhfStabilityResult> external_stability;
+  /** Number of frozen-core occupied orbitals excluded from MP2/F12 correlation pairs. */
+  std::size_t n_frozen_core{0};
+  /** Per-active-orbital F12/3C(FIX) energies F_i [n_occ - n_frozen_core] in the active occupied
+   * frame (canonical when active_occupied_rotation is empty, summing to f12_correction_energy;
+   * semicanonical diagonal-Fock approximation in the rotated frame when active_occupied_rotation
+   * is supplied, whose sum may differ from canonical f12_correction_energy under non-degenerate
+   * occupied mixing). */
+  std::vector<double> orbital_f12_energies;
+  /** Weighted nuclear forces -d(sum_i w_i F_i)/dR [3*natoms] when f12_orbital_weight_callback
+   * returns non-empty weights and compute_forces is true. */
+  std::vector<double> weighted_f12_forces;
+  /** Exact cotangent d(sum_i w_i F_i)/dU_loc [n_act, n_act] in the caller's
+   * active_occupied_rotation basis for Coupled-Perturbed Localization (CPL) pullback. */
+  std::vector<double> bar_active_occupied_rotation;
+  /** Maximum entrywise subspace alignment error max_{i,j} |(O^T O - I)_{ij}| when
+   * reference_active_occ_mo is provided. */
+  double same_root_subspace_error{0.0};
 };
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.

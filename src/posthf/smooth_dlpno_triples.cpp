@@ -55,7 +55,7 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     return out;
   }
 
-  const std::size_t nbf = in.nbf;
+  const std::size_t n_atoms = in.n_atoms;
   const std::size_t n_occ = in.n_occ;
   const std::size_t n_vir = in.n_vir;
   const std::size_t naux = in.naux;
@@ -67,7 +67,7 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   const std::size_t vvv = vv * n_vir;
   const auto& plan = *in.plan;
   std::size_t& work_acc = *in.work_acc;
-  const auto& d_ao = *in.d_ao;
+  const auto& d_atom = *in.d_atom;
   const auto& pair_dens = *in.pair_densities;
   const auto& w_eff = *in.w_eff;
   const auto& b_loc = *in.b_loc;
@@ -107,7 +107,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   tensor::cpu_gemm('T', 'N', vv, ov, naux, b_vv.data(), b_ov.data(), g_vvov.data(), 1.0, 0.0, plan);
   tensor::cpu_gemm('T', 'N', oo, ov, naux, b_oo.data(), b_ov.data(), g_ooov.data(), 1.0, 0.0, plan);
 
-  // 2. Smooth occupied-triple screening w_trip[i, j, k] on s_trip[ijk] = sum_mu d_i d_j d_k >= 0.
+  // 2. Smooth occupied-triple screening w_trip[i, j, k] on SO(3)-invariant
+  //    s_trip[ijk] = sum_A d_atom[i, A] * d_atom[j, A] * d_atom[k, A] >= 0.
   std::vector<double> s_trip(ooo, 0.0);
   std::vector<double> w_trip(ooo, 1.0);
   for (std::size_t i = 0; i < n_occ; ++i) {
@@ -115,8 +116,9 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
       for (std::size_t k = 0; k < n_occ; ++k) {
         const std::size_t ijk = (i * n_occ + j) * n_occ + k;
         double acc = 0.0;
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          acc += d_ao[i * nbf + mu] * d_ao[j * nbf + mu] * d_ao[k * nbf + mu];
+        for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+          acc +=
+              d_atom[i * n_atoms + atom] * d_atom[j * n_atoms + atom] * d_atom[k * n_atoms + atom];
         }
         s_trip[ijk] = acc;
         if (opts.enable_triple_screening) {
@@ -393,16 +395,27 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     }
   }
 
-  // 7. Evaluate spin-adapted triples energy E_3 via build-time AOT smooth_triples_spin_energy!
+  // 7. Evaluate spin-adapted triples energy E_3 and per-active-orbital allocation T_i via AOT!
   double e3 = 0.0;
   std::vector<double> e3_per_triple(ooo, 0.0);
-  for (std::size_t ijk = 0; ijk < ooo; ++ijk) {
-    t_aot::smooth_triples_spin_energy_Inputs ein{t3.data() + ijk * vvv, v_bar.data() + ijk * vvv};
-    const auto eout = t_aot::run_smooth_triples_spin_energy_cpu(
-        n_vir, ein, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-    work_acc += t_aot::smooth_triples_spin_energy_contraction_work(n_vir);
-    e3_per_triple[ijk] = eout.energy[0];
-    e3 += w_trip[ijk] * eout.energy[0];
+  out.orbital_triples_energies.assign(n_occ, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        const std::size_t ijk = (i * n_occ + j) * n_occ + k;
+        t_aot::smooth_triples_spin_energy_Inputs ein{t3.data() + ijk * vvv,
+                                                     v_bar.data() + ijk * vvv};
+        const auto eout = t_aot::run_smooth_triples_spin_energy_cpu(
+            n_vir, ein, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+        work_acc += t_aot::smooth_triples_spin_energy_contraction_work(n_vir);
+        e3_per_triple[ijk] = eout.energy[0];
+        const double contrib = w_trip[ijk] * eout.energy[0];
+        e3 += contrib;
+        out.orbital_triples_energies[i] += contrib / 3.0;
+        out.orbital_triples_energies[j] += contrib / 3.0;
+        out.orbital_triples_energies[k] += contrib / 3.0;
+      }
+    }
   }
   out.triples_energy = e3;
 
@@ -419,22 +432,33 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   out.bar_f_loc.assign(n_mo * n_mo, 0.0);
   out.bar_w_eff.assign(oo * vv, 0.0);
   out.bar_d_pair.assign(oo * vv, 0.0);
-  out.bar_d_ao.assign(n_occ * nbf, 0.0);
+  out.bar_d_atom.assign(n_occ * n_atoms, 0.0);
 
   // Step 7 pullback: AOT smooth_triples_spin_energy_vjp -> bar_t3_direct, bar_v_bar, bar_w_trip!
+  // Supports optional per-occupied-orbital Kállay (T+) cotangent weights (c_i + c_j + c_k) / 3.
+  const double* w_orb =
+      (in.triples_orbital_weights != nullptr && in.triples_orbital_weights->size() == n_occ)
+          ? in.triples_orbital_weights->data()
+          : nullptr;
   std::vector<double> bar_t3_direct(ooo * vvv, 0.0);
   std::vector<double> bar_v_bar(ooo * vvv, 0.0);
   std::vector<double> bar_w_trip(ooo, 0.0);
-  for (std::size_t ijk = 0; ijk < ooo; ++ijk) {
-    bar_w_trip[ijk] = e3_per_triple[ijk];
-    const double be = w_trip[ijk];
-    t_aot::smooth_triples_spin_energy_vjp_Inputs evin{&be, t3.data() + ijk * vvv,
-                                                      v_bar.data() + ijk * vvv};
-    const auto evout = t_aot::run_smooth_triples_spin_energy_vjp_cpu(
-        n_vir, evin, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-    work_acc += t_aot::smooth_triples_spin_energy_vjp_contraction_work(n_vir);
-    std::copy_n(evout.bar_t, vvv, bar_t3_direct.data() + ijk * vvv);
-    std::copy_n(evout.bar_v, vvv, bar_v_bar.data() + ijk * vvv);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        const std::size_t ijk = (i * n_occ + j) * n_occ + k;
+        const double scale_ijk = w_orb ? ((w_orb[i] + w_orb[j] + w_orb[k]) / 3.0) : 1.0;
+        bar_w_trip[ijk] = scale_ijk * e3_per_triple[ijk];
+        const double be = scale_ijk * w_trip[ijk];
+        t_aot::smooth_triples_spin_energy_vjp_Inputs evin{&be, t3.data() + ijk * vvv,
+                                                          v_bar.data() + ijk * vvv};
+        const auto evout = t_aot::run_smooth_triples_spin_energy_vjp_cpu(
+            n_vir, evin, t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+        work_acc += t_aot::smooth_triples_spin_energy_vjp_contraction_work(n_vir);
+        std::copy_n(evout.bar_t, vvv, bar_t3_direct.data() + ijk * vvv);
+        std::copy_n(evout.bar_v, vvv, bar_v_bar.data() + ijk * vvv);
+      }
+    }
   }
 
   // Step 6 pullback: (T0) direct OR (T1) iterative Lambda_3 linear adjoint!
@@ -738,7 +762,7 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     }
   }
 
-  // Step 2 pullback: bar_w_trip[ijk] -> bar_d_ao!
+  // Step 2 pullback: bar_w_trip[ijk] -> bar_d_atom!
   if (opts.enable_triple_screening) {
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = 0; j < n_occ; ++j) {
@@ -747,13 +771,13 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
           const double bs = bar_w_trip[ijk] *
                             quintic_smoothstep_deriv(s_trip[ijk], opts.triple_lo, opts.triple_hi);
           if (bs == 0.0) continue;
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            const double di = d_ao[i * nbf + mu];
-            const double dj = d_ao[j * nbf + mu];
-            const double dk = d_ao[k * nbf + mu];
-            out.bar_d_ao[i * nbf + mu] += bs * dj * dk;
-            out.bar_d_ao[j * nbf + mu] += bs * di * dk;
-            out.bar_d_ao[k * nbf + mu] += bs * di * dj;
+          for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+            const double di = d_atom[i * n_atoms + atom];
+            const double dj = d_atom[j * n_atoms + atom];
+            const double dk = d_atom[k * n_atoms + atom];
+            out.bar_d_atom[i * n_atoms + atom] += bs * dj * dk;
+            out.bar_d_atom[j * n_atoms + atom] += bs * di * dk;
+            out.bar_d_atom[k * n_atoms + atom] += bs * di * dj;
           }
         }
       }
@@ -806,6 +830,15 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
 SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothLocalTriplesOptions& options) {
+  return detail::compute_smooth_local_triples_with_tplus_hook(obs_system, df_aux_system, options,
+                                                              nullptr);
+}
+
+namespace detail {
+
+SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
+    const core::System& obs_system, const core::System& df_aux_system,
+    const SmoothLocalTriplesOptions& options, const SmoothFocalTPlusHookFn* tplus_hook) {
   if (options.enable_tno_filter &&
       (!std::isfinite(options.tno_lo) || !std::isfinite(options.tno_hi) ||
        options.tno_hi <= options.tno_lo)) {
@@ -827,10 +860,11 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
   SmoothTriplesHookOutput t_summary{};
   std::vector<double> triples_forces;
   const bool run_triples = (options.model != SmoothTriplesModel::None);
-  const auto base = detail::compute_smooth_spatial_dlpno_with_triples_hook(
+  const auto base = compute_smooth_spatial_dlpno_with_triples_hook(
       obs_system, df_aux_system, sp_opts, run_triples ? &hook : nullptr,
       run_triples ? &t_summary : nullptr,
-      (run_triples && sp_opts.ccsd_options.compute_forces) ? &triples_forces : nullptr);
+      (run_triples && sp_opts.ccsd_options.compute_forces) ? &triples_forces : nullptr,
+      run_triples ? tplus_hook : nullptr);
 
   SmoothLocalTriplesResult res{};
   res.hf_energy = base.hf_energy;
@@ -843,8 +877,16 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
 
   res.model = options.model;
   res.n_occ = base.n_occ;
+  res.n_frozen_core = base.n_frozen_core;
+  res.n_active_occ = base.n_active_occ;
   res.n_vir = base.n_vir;
   res.n_aux = base.n_aux;
+  res.orbital_mp2_energies = base.orbital_mp2_energies;
+  res.orbital_triples_energies = t_summary.orbital_triples_energies;
+  res.localization_rotation = base.localization_rotation;
+  res.canonical_mo_coeffs = base.canonical_mo_coeffs;
+  res.obs_overlap = base.obs_overlap;
+  res.scf_density = base.scf_density;
   res.ccsd_iterations = base.ccsd_iterations;
   res.lambda_iterations = base.lambda_iterations;
   res.triples_iterations = t_summary.triples_iterations;
@@ -869,5 +911,7 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
   }
   return res;
 }
+
+}  // namespace detail
 
 }  // namespace generativeqc::local_cc

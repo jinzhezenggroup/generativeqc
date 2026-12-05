@@ -83,6 +83,10 @@ struct SmoothPnoCcsdOptions {
   std::vector<double> initial_localization_rotation;
   /** Skip occupied localization (keep canonical occupied orbitals, e.g. for controls). */
   bool localize_occupied{true};
+  /** Number of lowest canonical occupied spatial orbitals frozen from correlation (0 = all active).
+   * Honored by the spatial, triples, and focal drivers; standalone `compute_smooth_pno_ccsd_cpu`
+   * fails closed with std::invalid_argument when nonzero. */
+  std::size_t n_frozen_core{0};
   /** Compute full relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr). */
   bool compute_forces{false};
   /** Diagnostic ablation flag: omit Fréchet filter derivative dW/dD (must fail FD inside band). */

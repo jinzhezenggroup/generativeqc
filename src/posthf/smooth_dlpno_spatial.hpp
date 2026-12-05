@@ -44,7 +44,9 @@ enum class SmoothMp2Preset {
 struct SmoothSpatialDlpnoOptions {
   // (A) Smooth PAO virtual domain via A_ij = U_v^T diag(w_pao[ij]) U_v, U_v = S^{1/2} C_vir.
   bool enable_pao_domain{false};
-  /** Quintic transition window on d_i(mu) = (S L)_{mu, i}^2 for PAO admission. */
+  /** Quintic transition window on SO(3)-invariant atom-summed d_atom[i, A] = sum_{mu in A}
+   * (S L)_{mu, i}^2 for per-atom PAO admission (all AOs on atom A share weight w_pao_atom[i, A]).
+   */
   double pao_lo{1.0e-4};
   double pao_hi{1.0e-2};
   /** Optional smoothstep on eigenvalues of A_ij (false => identity F_sp = A_ij). */
@@ -61,7 +63,8 @@ struct SmoothSpatialDlpnoOptions {
   /** Positive diagonal regularization gamma (Hartree) in M_ij = W J W + gamma (I - W^2). */
   double fit_gamma{1.0};
 
-  // (C) Smooth occupied-pair screening on s_pair[ij] = sum_mu d_i(mu) d_j(mu).
+  // (C) Smooth occupied-pair screening on SO(3)-invariant s_pair[ij] = sum_A d_atom[i,A]
+  // d_atom[j,A].
   bool enable_pair_screening{false};
   double pair_lo{1.0e-6};
   double pair_hi{1.0e-3};
@@ -113,6 +116,8 @@ struct SmoothSpatialDlpnoResult {
   std::vector<double> total_forces;         // [3*natoms] = hf_forces + corr_forces
 
   std::size_t n_occ{0};
+  std::size_t n_frozen_core{0};
+  std::size_t n_active_occ{0};
   std::size_t n_vir{0};
   std::size_t n_aux{0};
   std::size_t scf_iterations{0};
@@ -120,7 +125,11 @@ struct SmoothSpatialDlpnoResult {
   std::size_t ccsd_iterations{0};
   std::size_t lambda_iterations{0};
   double cpl_residual_norm{0.0};
-  std::vector<double> localization_rotation;
+  std::vector<double> localization_rotation;  // [n_active_occ, n_active_occ]
+  std::vector<double> orbital_mp2_energies;   // [n_active_occ], sums to mp2_corr_energy
+  std::vector<double> canonical_mo_coeffs;    // [nbf, n_occ + n_vir]
+  std::vector<double> obs_overlap;            // [nbf, nbf]
+  std::vector<double> scf_density;            // [nbf, nbf] = C_occ C_occ^T
   std::vector<SmoothSpatialPairDiagnostic> pair_diagnostics;
   std::size_t contraction_work{0};
 };
