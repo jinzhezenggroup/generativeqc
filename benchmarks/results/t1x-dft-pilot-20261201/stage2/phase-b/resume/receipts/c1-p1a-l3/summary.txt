@@ -1,0 +1,3 @@
+{"count": 21, "mean_paired_median_saving_s": -18.064543806992116, "confirmed_saving": 0, "min_saving_s": -28.95540116727352, "max_saving_s": -2.6029030894860625}
+
+OK

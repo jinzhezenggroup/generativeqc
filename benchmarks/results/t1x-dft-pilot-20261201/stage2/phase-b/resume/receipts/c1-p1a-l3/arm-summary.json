@@ -1,0 +1,8 @@
+{
+  "incumbent": 6.980064258777669,
+  "candidate": 25.04570803161533,
+  "pairs": 63,
+  "regressions_above_repeat_spread": 21,
+  "max_energy_abs": 1.4952661331335548e-10,
+  "max_force_component_abs": 5.088714521761517e-06
+}
