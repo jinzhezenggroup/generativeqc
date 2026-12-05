@@ -1,5 +1,33 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
+> **Amendment, 2026-12-05 03:40 UTC — supersedes the threshold, entry gate and round limit below.**
+>
+> The user set this session's goal: "四个吞吐比至少下界超过1.2，先优化，达到目标后测试".
+>
+> Since the original text was committed in `306ebf3b3`, two things were done, and nothing was timed:
+> - R\* was computed from the first-round records (`9dd66f600`, R\* = 3.72 for a 1.03 bound, now kept only as a record);
+> - the development set was registered (`86aa62382`: 180 off-block streams, 20 configurations each, seed 2026120501).
+>
+> - **Final goal.** On the single re-measurement of the 60-stream measure block, all four throughput ratios have a 95% lower bound **above 1.2**: DF and Direct, each at L3 and L5. The estimator is unchanged.
+> - **Entry gate.** The measure block is re-measured only after all of the following hold on one build ("先优化，达到目标后测试"):
+>   1. **Tune block.** On one complete four-arm run at L3 and L5, all four throughput ratios have a 95% lower bound above 1.2.
+>   2. **Development set, DF.** The tune block under-samples the exact long-range fallback (1/275, against 16/1,200 in the measure block), so DF also passes a natural-rate check:
+>      - Both DF arms are timed on all 180 development streams, with the measure worker, at L3 and L5.
+>      - The DF throughput ratio has a 95% lower bound above 1.2 at both levels.
+>      - The estimator is the frozen `dataset_estimate` with the development set's own bin weights.
+>      - Direct has no route fallback and is gated by the tune block alone.
+>   3. **Accuracy.** The frozen caps hold on the tune block and the development set.
+> - **Rounds.** The two-round limit is lifted. Rounds continue until the entry gate passes. After each round, claude-fix-paper is still sent the round's data as listed below.
+> - Unchanged:
+>   - the single re-measurement;
+>   - the extension block as an independent check;
+>   - isolation from the measure and extension blocks;
+>   - the numerics rules;
+>   - publication together with the final measurement;
+>   - the rule that the final measurement goes in the main text whatever its ratios.
+>
+> The development set is also used for diagnosis, so passing its DF check is an entry condition only, not a result.
+
 Recorded 2026-12-05 03:30 UTC, before any new timing. Since the first measure block (`measure/RESULTS-wb97x-measure-589b5c1.md`, local commit `aea57dbdf`), nothing new has been timed:
 - no new build;
 - no tune run;
