@@ -215,7 +215,11 @@ def gqc_runner(args, symbols):
                     "point_count_source": "ks_diagnostic.grid_points" if measured else "resolved GridSpec.point_count",
                     "shared_with_xc": shared,
                 }))
+            precision = getattr(value, "precision", None) or {}
             return {"iterations": value.iterations, "fock_builds": getattr(value, "fock_builds", None),
+                    "mixed_stage_fock_builds": precision.get("mixed_stage_fock_builds"),
+                    "strict_stage_fock_builds": precision.get("strict_stage_fock_builds"),
+                    "post_scf_fock_builds": precision.get("post_scf_fock_builds"),
                     "executed_backend": value.executed_backend,
                     "final_energy_change": value.energy_change, "final_density_rms": value.density_rms,
                     "final_physical_residual_rms": value.physical_residual_rms,
@@ -290,6 +294,8 @@ def gpu4pyscf_runner(args, symbols):
                                    "point_count_first": len(weights) if weights is not None else None}))
             settings.setdefault("conv_tol", float(mf.conv_tol))
             settings.setdefault("conv_tol_grad", None if mf.conv_tol_grad is None else float(mf.conv_tol_grad))
+            settings.setdefault("level_shift", None if mf.level_shift is None else float(mf.level_shift))
+            settings.setdefault("init_guess", mf.init_guess)
             if "grid_points_first" not in settings:
                 settings["grid_points_first"] = len(mf.grids.weights)
             if "nao" not in settings:
