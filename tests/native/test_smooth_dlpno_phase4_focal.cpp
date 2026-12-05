@@ -47,6 +47,33 @@ void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,
   sys.shells.push_back(std::move(sh));
 }
 
+void add_li_obs_cardinal(System& sys, std::uint32_t atom, int cardinal) {
+  add_shell(sys, atom, 0,
+            {{16.119575, 0.15432897}, {2.9362007, 0.53532814}, {0.7946505, 0.44463454}});
+  add_shell(sys, atom, 0,
+            {{0.6362897, -0.09996723}, {0.1478601, 0.39951283}, {0.0480887, 0.70011547}});
+  add_shell(sys, atom, 1,
+            {{0.6362897, 0.15591627}, {0.1478601, 0.60768372}, {0.0480887, 0.39195739}});
+  if (cardinal >= 3) {
+    add_shell(sys, atom, 0, {{0.025, 1.0}});
+  }
+}
+
+void add_li_cabs(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{4.0, 1.0}});
+  add_shell(sys, atom, 1, {{1.2, 1.0}});
+}
+
+void add_li_aux(System& sys, std::uint32_t atom) {
+  add_shell(sys, atom, 0, {{12.0, 1.0}});
+  add_shell(sys, atom, 0, {{3.0, 1.0}});
+  add_shell(sys, atom, 0, {{0.7, 1.0}});
+  add_shell(sys, atom, 0, {{0.18, 1.0}});
+  add_shell(sys, atom, 1, {{2.0, 1.0}});
+  add_shell(sys, atom, 1, {{0.5, 1.0}});
+  add_shell(sys, atom, 2, {{1.0, 1.0}});
+}
+
 void add_o_obs_cardinal(System& sys, std::uint32_t atom, int cardinal) {
   add_shell(sys, atom, 0,
             {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}});
@@ -146,7 +173,11 @@ SmoothDlpnoFocalSlot build_slot(const std::vector<Atom>& atoms, int charge, unsi
 
   for (std::uint32_t a = 0; a < atoms.size(); ++a) {
     const int z = atoms[a].atomic_number;
-    if (z == 8) {
+    if (z == 3) {
+      add_li_obs_cardinal(slot.obs_system, a, cardinal);
+      add_li_aux(slot.df_aux_system, a);
+      if (with_cabs) add_li_cabs(cabs, a);
+    } else if (z == 8) {
       add_o_obs_cardinal(slot.obs_system, a, cardinal);
       add_o_aux(slot.df_aux_system, a);
       if (with_cabs) add_o_cabs(cabs, a);
@@ -200,18 +231,20 @@ void test_closed_shell_multicardinal_f12_focal_crossing() {
     req.triples_model = t_model;
     req.compute_forces = compute_forces;
 
-    // Smooth moving-domain spatial + PNO + triple + TNO crossing on the CC slot:
+    // Smooth moving-domain spatial + PNO + triple + TNO crossing on the CC slot (O 1s frozen
+    // to match delta_cv_slot.options.n_frozen_valence = 1 and prevent core double counting):
     auto& sp = req.rhf_options.spatial_cc_options;
     sp.enable_pao_domain = true;
     sp.pao_lo = 1.0e-3;
-    sp.pao_hi = 0.08;
+    sp.pao_hi = 0.35;
     sp.enable_local_fitting = true;
     sp.fit_lo = 5.0e-3;
-    sp.fit_hi = 0.15;
+    sp.fit_hi = 0.35;
     sp.fit_gamma = 1.0;
     sp.enable_pair_screening = true;
     sp.pair_lo = 1.0e-4;
-    sp.pair_hi = 0.02;
+    sp.pair_hi = 0.25;
+    sp.ccsd_options.n_frozen_core = 1;
     sp.ccsd_options.localize_occupied = true;
     sp.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
     sp.ccsd_options.n_lo = 1.0e-6;
@@ -221,7 +254,7 @@ void test_closed_shell_multicardinal_f12_focal_crossing() {
     req.rhf_options.tno_hi = 5.0e-5;
     req.rhf_options.enable_triple_screening = true;
     req.rhf_options.triple_lo = 1.0e-6;
-    req.rhf_options.triple_hi = 2.0e-3;
+    req.rhf_options.triple_hi = 0.2;
 
     // Additive ΔCV (correlate O 1s core) and ΔSR (spin-free X2C-1e)!
     F12AdditiveSlot cv_slot{};
@@ -258,8 +291,15 @@ void test_closed_shell_multicardinal_f12_focal_crossing() {
     require(std::abs(r_ef.total_energy - r_eonly.total_energy) < 1.0e-12,
             "E+F and energy-only focal endpoints must return identical total energy");
     require(r_eonly.total_forces.empty(), "energy-only endpoint must not emit forces");
-    require(r_ef.provenance.f12_active && r_ef.provenance.cbs_hf_mp2_active,
-            "expected active F12 and multi-cardinal CBS provenance");
+    require(r_ef.provenance.f12_active && r_ef.provenance.cbs_hf_mp2_active &&
+                r_ef.provenance.is_hybrid_f12_conventional_cc,
+            "expected active F12, multi-cardinal CBS, and explicit hybrid F12/CC provenance");
+    require(r_ef.provenance.n_frozen_core == 1 && !r_ef.provenance.cabs_ranks.empty() &&
+                r_ef.provenance.same_root_max_hf_diff < 1.0e-9 &&
+                r_ef.provenance.same_root_max_subspace_error < 1.0e-8,
+            "expected verified frozen-core, CABS rank, and same-root subspace provenance");
+    require(r_ef.provenance.tplus_orbital_scales.size() == 5,
+            "expected per-active-orbital Kállay (T+) scales (5 active orbitals on H2O+H2 fc=1)");
     require(r_ef.provenance.triples_parent_model == (t_model == SmoothFocalTriplesModel::LocalT0Plus
                                                          ? SmoothTriplesModel::LocalT0
                                                          : SmoothTriplesModel::LocalT1),
@@ -328,6 +368,121 @@ void test_closed_shell_multicardinal_f12_focal_crossing() {
     require(max_tplus_err < 1.0e-7 && max_cv_err < 1.0e-7 && max_sr_err < 1.0e-7 &&
                 max_tot_err < 1.0e-6,
             "closed-shell multi-cardinal DLPNO-F12 focal FD failed");
+  }
+  // 4. Fail-closed guards: mismatched n_frozen_core vs delta_cv n_frozen_valence, and separate
+  //    df_jk_aux_system on closed-shell Smooth F12 slots must throw std::invalid_argument.
+  {
+    auto bad_cv = build_request(atoms, SmoothFocalTriplesModel::LocalT0Plus, false);
+    bad_cv.rhf_options.spatial_cc_options.ccsd_options.n_frozen_core = 0;
+    bool threw_cv = false;
+    try {
+      (void)execute_smooth_dlpno_focal_energy_cpu(bad_cv);
+    } catch (const std::invalid_argument&) {
+      threw_cv = true;
+    }
+    require(threw_cv, "mismatched n_frozen_core vs delta_cv n_frozen_valence must throw");
+
+    auto bad_jk = build_request(atoms, SmoothFocalTriplesModel::LocalT0, false);
+    bad_jk.primary_slot.df_jk_aux_system = bad_jk.primary_slot.df_aux_system;
+    bool threw_jk = false;
+    try {
+      (void)execute_smooth_dlpno_focal_energy_cpu(bad_jk);
+    } catch (const std::invalid_argument&) {
+      threw_jk = true;
+    }
+    require(threw_jk, "separate df_jk_aux_system on closed-shell Smooth F12 slot must throw");
+  }
+}
+
+void test_per_orbital_tplus_fragment_additivity_and_high_ccsd_cbs() {
+  // 1. Strict fragment additivity (size-consistency) of per-occupied-orbital Kállay (T+):
+  //    LiH (equil, fragment A, 2 active occ) + LiH-stretched (fragment B, 2 active occ, distinct q)
+  //    at 5000 bohr separation! A single global-ratio (T+) would mix q_A and q_B and create
+  //    spurious forces on A proportional to (dq/dR_A) * T_B.
+  const std::vector<Atom> frag_a = {
+      Atom{3, {0.0, 0.0, 0.0}},
+      Atom{1, {0.0, 0.0, 2.60}},
+  };
+  const std::vector<Atom> frag_b = {
+      Atom{3, {0.0, 0.0, 5000.0}},
+      Atom{1, {0.0, 0.0, 5003.25}},
+  };
+  std::vector<Atom> super_atoms = frag_a;
+  super_atoms.insert(super_atoms.end(), frag_b.begin(), frag_b.end());
+
+  auto make_tplus_req = [&](const std::vector<Atom>& geom, bool forces) {
+    SmoothDlpnoFocalRequest req{};
+    req.primary_slot = build_slot(geom, 0, 1, /*cardinal=*/2, /*with_cabs=*/true, false, 1.0);
+    req.enable_f12 = true;
+    req.include_ccsd = true;
+    req.triples_model = SmoothFocalTriplesModel::LocalT0Plus;
+    req.compute_forces = forces;
+    auto& sp = req.rhf_options.spatial_cc_options;
+    sp.enable_pair_screening = true;
+    sp.pair_lo = 1.0e-6;
+    sp.pair_hi = 1.0e-3;
+    sp.ccsd_options.n_frozen_core = 0;
+    sp.ccsd_options.localize_occupied = true;
+    sp.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
+    sp.ccsd_options.n_lo = 1.0e-6;
+    sp.ccsd_options.n_hi = 5.0e-5;
+    req.rhf_options.enable_triple_screening = true;
+    req.rhf_options.triple_lo = 1.0e-6;
+    req.rhf_options.triple_hi = 1.0e-3;
+    return req;
+  };
+
+  const auto ra = execute_smooth_dlpno_focal_cpu(make_tplus_req(frag_a, true));
+  const auto rb = execute_smooth_dlpno_focal_cpu(make_tplus_req(frag_b, true));
+  const auto rab = execute_smooth_dlpno_focal_cpu(make_tplus_req(super_atoms, true));
+
+  const double de_tp =
+      std::abs(rab.local_triples_energy - (ra.local_triples_energy + rb.local_triples_energy));
+  const double de_tot = std::abs(rab.total_energy - (ra.total_energy + rb.total_energy));
+  double max_df_tp_a = 0.0, max_df_tot_a = 0.0;
+  for (std::size_t c = 0; c < 6; ++c) {
+    max_df_tp_a =
+        std::max(max_df_tp_a, std::abs(rab.local_triples_forces[c] - ra.local_triples_forces[c]));
+    max_df_tot_a = std::max(max_df_tot_a, std::abs(rab.total_forces[c] - ra.total_forces[c]));
+  }
+  std::cout << std::scientific << std::setprecision(3)
+            << "[per-orbital-(T+)-size-consistency] E_T+(A)=" << ra.local_triples_energy
+            << " E_T+(B)=" << rb.local_triples_energy << " q_A=" << ra.provenance.tplus_scale_factor
+            << " q_B=" << rb.provenance.tplus_scale_factor << " dE_T+=" << de_tp
+            << " dE_tot=" << de_tot << " max_dF_T+(A)=" << max_df_tp_a
+            << " max_dF_tot(A)=" << max_df_tot_a << "\n";
+  require(
+      std::abs(ra.local_triples_energy) > 5.0e-8 && std::abs(rb.local_triples_energy) > 5.0e-8 &&
+          std::abs(ra.provenance.tplus_scale_factor - rb.provenance.tplus_scale_factor) > 1.0e-3,
+      "fragments A and B must have nontrivial triples and distinct (T+) ratios");
+  require(de_tp < 1.0e-8 && de_tot < 1.0e-8 && max_df_tp_a < 1.0e-8 && max_df_tot_a < 1.0e-8,
+          "per-orbital Kállay (T+) failed fragment additivity for energy or forces");
+
+  // 2. Two-cardinal high_ccsd_slot CC+triples CBS analytic force FD check on LiH!
+  {
+    auto build_hi_cc = [&](const std::vector<Atom>& geom, bool forces) {
+      SmoothDlpnoFocalRequest req = make_tplus_req(geom, forces);
+      req.high_cardinal_slot =
+          build_slot(geom, 0, 1, /*cardinal=*/3, /*with_cabs=*/true, false, 1.2);
+      req.high_ccsd_slot = build_slot(geom, 0, 1, /*cardinal=*/3, /*with_cabs=*/true, false, 1.2);
+      return req;
+    };
+    const auto r0 = execute_smooth_dlpno_focal_cpu(build_hi_cc(frag_a, true));
+    require(r0.provenance.cbs_ccsd_active && !r0.provenance.tplus_high_orbital_scales.empty(),
+            "expected high_ccsd_slot CBS and high-cardinal (T+) provenance");
+    constexpr double h = 2.5e-4;
+    const std::size_t axis = 5;
+    auto dp = frag_a, dm = frag_a;
+    dp[axis / 3].position[axis % 3] += h;
+    dm[axis / 3].position[axis % 3] -= h;
+    const auto rp = execute_smooth_dlpno_focal_energy_cpu(build_hi_cc(dp, false));
+    const auto rm = execute_smooth_dlpno_focal_energy_cpu(build_hi_cc(dm, false));
+    const double f_tot_fd = -(rp.total_energy - rm.total_energy) / (2.0 * h);
+    const double f_tp_fd = -(rp.local_triples_energy - rm.local_triples_energy) / (2.0 * h);
+    const double err_tot = std::abs(r0.total_forces[axis] - f_tot_fd);
+    const double err_tp = std::abs(r0.local_triples_forces[axis] - f_tp_fd);
+    std::cout << "[high-ccsd-slot-CBS-FD] err_T+=" << err_tp << " err_tot=" << err_tot << "\n";
+    require(err_tp < 1.0e-6 && err_tot < 1.0e-6, "high_ccsd_slot CBS (T0+) FD failed");
   }
 }
 
@@ -430,6 +585,7 @@ void test_open_shell_uhf_ecp_multicardinal_focal_crossing() {
 int main() {
   try {
     test_closed_shell_multicardinal_f12_focal_crossing();
+    test_per_orbital_tplus_fragment_additivity_and_high_ccsd_cbs();
     test_open_shell_uhf_ecp_multicardinal_focal_crossing();
     std::cout << "ALL PHASE 4B UNIFIED SMOOTH DLPNO-F12 / UHF-ECP FOCAL TESTS PASSED\n";
     return 0;

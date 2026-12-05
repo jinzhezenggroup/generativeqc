@@ -370,7 +370,7 @@ void test_simultaneous_spatial_pno_tno_and_triple_crossing() {
       auto [obs0, aux0] = build_system_pair(atoms, /*compact_sto3g=*/false);
       const auto r0 = compute_smooth_local_triples_cpu(obs0, aux0, opts);
       const auto fd =
-          check_triples_richardson_fd(atoms, opts, /*compact_sto3g=*/false, /*step=*/2.0e-3);
+          check_triples_richardson_fd(atoms, opts, /*compact_sto3g=*/false, /*step=*/4.0e-4);
       std::cout << "[all-coupled-H2O] model="
                 << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
                 << " E_cc_inc=" << r0.local_cc_increment_energy << " E_3=" << r0.triples_energy
@@ -448,6 +448,83 @@ void test_simultaneous_spatial_pno_tno_and_triple_crossing() {
   }
 }
 
+void test_triples_so3_rotation_and_frozen_core() {
+  // 1. SO(3) rigid-rotation invariance for (T0) and (T1) with full spatial + triple + TNO active.
+  const auto atoms = make_h2o_h2_atoms(3.5);
+  const double ax = 0.61, ay = -0.37, az = 0.94;
+  const double cx = std::cos(ax), sx = std::sin(ax);
+  const double cy = std::cos(ay), sy = std::sin(ay);
+  const double cz = std::cos(az), sz = std::sin(az);
+  const std::array<std::array<double, 3>, 3> rot = {{
+      {cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx},
+      {sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx},
+      {-sy, cy * sx, cy * cx},
+  }};
+  std::vector<Atom> atoms_rot = atoms;
+  for (auto& a : atoms_rot) {
+    const auto p = a.position;
+    for (int r = 0; r < 3; ++r) {
+      a.position[r] = rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2];
+    }
+  }
+
+  SmoothLocalTriplesOptions opts{};
+  opts.spatial_cc_options.enable_pao_domain = true;
+  opts.spatial_cc_options.pao_lo = 1.0e-3;
+  opts.spatial_cc_options.pao_hi = 0.35;
+  opts.spatial_cc_options.enable_local_fitting = true;
+  opts.spatial_cc_options.fit_lo = 5.0e-3;
+  opts.spatial_cc_options.fit_hi = 0.35;
+  opts.spatial_cc_options.fit_gamma = 1.0;
+  opts.spatial_cc_options.enable_pair_screening = true;
+  opts.spatial_cc_options.pair_lo = 1.0e-4;
+  opts.spatial_cc_options.pair_hi = 0.25;
+  opts.spatial_cc_options.ccsd_options.n_frozen_core = 1;
+  opts.spatial_cc_options.ccsd_options.compute_forces = true;
+  opts.spatial_cc_options.ccsd_options.localize_occupied = true;
+  opts.spatial_cc_options.ccsd_options.mode = SmoothPnoMode::SmoothQuintic;
+  opts.spatial_cc_options.ccsd_options.n_lo = 1.0e-6;
+  opts.spatial_cc_options.ccsd_options.n_hi = 5.0e-5;
+  opts.enable_tno_filter = true;
+  opts.tno_lo = 1.0e-6;
+  opts.tno_hi = 5.0e-5;
+  opts.enable_triple_screening = true;
+  opts.triple_lo = 1.0e-6;
+  opts.triple_hi = 0.2;
+
+  for (const auto model : {SmoothTriplesModel::LocalT0, SmoothTriplesModel::LocalT1}) {
+    opts.model = model;
+    auto [obs0, aux0] = build_system_pair(atoms, /*compact_sto3g=*/true);
+    auto [obs1, aux1] = build_system_pair(atoms_rot, /*compact_sto3g=*/true);
+    const auto r0 = compute_smooth_local_triples_cpu(obs0, aux0, opts);
+    const auto r1 = compute_smooth_local_triples_cpu(obs1, aux1, opts);
+    require(r0.n_frozen_core == 1 && r0.n_active_occ == 5,
+            "expected n_frozen_core=1 and n_active_occ=5 on H2O+H2");
+    double sum_t_orb = 0.0;
+    for (double v : r0.orbital_triples_energies) sum_t_orb += v;
+    require(std::abs(sum_t_orb - r0.triples_energy) < 1.0e-13,
+            "orbital_triples_energies must sum to triples_energy");
+
+    const double de3 = std::abs(r1.triples_energy - r0.triples_energy);
+    double max_df3 = 0.0;
+    for (std::size_t a = 0; a < atoms.size(); ++a) {
+      for (int r = 0; r < 3; ++r) {
+        double f0_rot = 0.0;
+        for (int c = 0; c < 3; ++c) f0_rot += rot[r][c] * r0.triples_forces[3 * a + c];
+        max_df3 = std::max(max_df3, std::abs(r1.triples_forces[3 * a + r] - f0_rot));
+      }
+    }
+    const auto fd =
+        check_triples_richardson_fd(atoms, opts, /*compact_sto3g=*/true, /*step=*/2.0e-3);
+    std::cout << "[triples-SO3-fc] model=" << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
+              << " dE3_rot=" << de3 << " dF3_rot=" << max_df3 << " T_fd_err=" << fd.max_triples_err
+              << " tot_fd_err=" << fd.max_total_err << "\n";
+    require(de3 < 1.0e-10 && max_df3 < 1.0e-9, "triples SO(3) rigid-rotation invariance failed");
+    require(fd.max_triples_err < 1.0e-7 && fd.max_total_err < 1.0e-7,
+            "frozen-core local triples analytic force FD failed");
+  }
+}
+
 #if GENERATIVEQC_HAS_CUDA
 void test_cuda_triples_aot_parity() {
   int count = 0;
@@ -477,6 +554,7 @@ int main() {
     test_pure_mp2_endpoint_vanishing();
     test_isolated_tno_crossing_and_ablation();
     test_simultaneous_spatial_pno_tno_and_triple_crossing();
+    test_triples_so3_rotation_and_frozen_core();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_triples_aot_parity();
 #endif

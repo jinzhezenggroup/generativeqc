@@ -40,7 +40,8 @@ struct SmoothLocalTriplesOptions {
   double tno_lo{1.0e-7};
   double tno_hi{1.0e-5};
 
-  /** Enable smooth C2 quintic occupied-triple screening on s_trip[ijk] = sum_mu d_i d_j d_k. */
+  /** Enable smooth C2 quintic occupied-triple screening on SO(3)-invariant
+   * s_trip[ijk] = sum_A d_atom[i, A] d_atom[j, A] d_atom[k, A]. */
   bool enable_triple_screening{false};
   double triple_lo{1.0e-7};
   double triple_hi{1.0e-4};
@@ -69,8 +70,16 @@ struct SmoothLocalTriplesResult {
 
   SmoothTriplesModel model{SmoothTriplesModel::None};
   std::size_t n_occ{0};
+  std::size_t n_frozen_core{0};
+  std::size_t n_active_occ{0};
   std::size_t n_vir{0};
   std::size_t n_aux{0};
+  std::vector<double> orbital_mp2_energies;
+  std::vector<double> orbital_triples_energies;
+  std::vector<double> localization_rotation;
+  std::vector<double> canonical_mo_coeffs;
+  std::vector<double> obs_overlap;
+  std::vector<double> scf_density;
   std::size_t ccsd_iterations{0};
   std::size_t lambda_iterations{0};
   std::size_t triples_iterations{0};

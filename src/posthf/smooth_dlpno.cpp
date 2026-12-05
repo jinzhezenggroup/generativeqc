@@ -1887,11 +1887,11 @@ std::vector<double> frechet_filter_vjp(const tensor::CpuSymmetricEigenResult& d_
 // Given bar_u [n_occ, n_occ] (dE / dU where L = C_o * U), computes r_loc[p, q] for p > q:
 //   Tr(bar_U^T U K) = sum_{p > q} ((U^T bar_U)_{p, q} - (U^T bar_U)_{q, p}) K_{p, q}
 // solves H_loc * z = r_loc, and accumulates the exact Mulliken operator derivatives into
-// bar_c_obs [nbf, n_mo] (first n_occ cols) and bar_s_ao [nbf, nbf].
+// bar_c_obs [nbf, n_mo] (columns [occ_col_offset, occ_col_offset + n_occ)) and bar_s_ao [nbf, nbf].
 double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<double>& overlap,
                                 const std::vector<double>& bar_u, const tensor::CpuLinalgPlan& plan,
                                 std::vector<double>& bar_c_obs, std::size_t n_mo,
-                                std::vector<double>& bar_s_ao) {
+                                std::vector<double>& bar_s_ao, std::size_t occ_col_offset) {
   const std::size_t n_occ = pm.n_occ;
   const std::size_t n_ao = pm.n_ao;
   const std::size_t n_atoms = pm.n_atoms;
@@ -2068,7 +2068,7 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
                    1.0, 0.0, plan);
   for (std::size_t mu = 0; mu < n_ao; ++mu) {
     for (std::size_t i = 0; i < n_occ; ++i) {
-      bar_c_obs[mu * n_mo + i] += bar_c_o[mu * n_occ + i];
+      bar_c_obs[mu * n_mo + (occ_col_offset + i)] += bar_c_o[mu * n_occ + i];
     }
   }
   return std::sqrt(cpl_res_sq);
