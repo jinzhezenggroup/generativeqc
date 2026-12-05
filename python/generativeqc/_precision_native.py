@@ -274,15 +274,16 @@ def evidence(
     provenance.effective_bits = _uint(work.get("effective_bits") or 0, 32)
     provenance.strict_refinement_applied = work.get("strict_refinement_applied") is True
     provenance.operator_work_counters_valid = valid is True
-    for name in (
-        "strict_stage_fock_builds",
-        "final_residual_audits",
-        "skipped_final_fock_builds",
-    ):
+    for name in ("final_residual_audits", "skipped_final_fock_builds"):
         setattr(provenance, name, _uint(work.get(name, 0)))
+    strict_builds = work.get("strict_stage_fock_builds")
+    provenance.strict_stage_fock_builds = _uint(
+        0 if strict_builds is None else strict_builds
+    )
     # Missing must not become a measured zero for the strict warm/fallback paths.
+    mixed_builds = work.get("mixed_stage_fock_builds")
     provenance.mixed_stage_fock_builds = _uint(
-        work.get("mixed_stage_fock_builds", 2**64 - 1)
+        2**64 - 1 if mixed_builds is None else mixed_builds
     )
 
     rows = work.get("operators", ())

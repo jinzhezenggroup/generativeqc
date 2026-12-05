@@ -295,6 +295,16 @@ not an extra solve. `_bytes` means bytes; `_seconds` means seconds; counts are
 integer semantic events. Source field annotations and each record's docstring
 are authoritative for optionality and ordering.
 
+For CUDA KS, `Result.fock_builds` exposes the physical Fock work reported by
+the native solve owner. A scalar execution uses its KS diagnostic, and a
+prepared execution carries the batch item's execution-local total into any
+derived Result. The precision mapping separately records
+`mixed_stage_fock_builds`, `strict_stage_fock_builds` and `post_scf_fock_builds`
+when the native stage census is complete. Unavailable values are `None`.
+Stage counts describe the reported precision execution. A retry-aware total
+can include earlier work outside that stage receipt. Iterations and physical
+Fock builds are separate quantities.
+
 Opt-in single-point `Result.dipole` is xyz in e*Bohr about the coordinate origin;
 `dipole_debye` returns a detached Debye conversion. `charges` and `lowdin_charges`
 are atom-ordered Mulliken and Lowdin partial charges in elementary-charge units.

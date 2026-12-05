@@ -230,6 +230,7 @@ class Result:
     charges: np.ndarray | None = None
     lowdin_charges: np.ndarray | None = None
     density: ElectronicDensity | None = None
+    fock_builds: int | None = None
 
     @property
     def dipole_debye(self) -> np.ndarray | None:

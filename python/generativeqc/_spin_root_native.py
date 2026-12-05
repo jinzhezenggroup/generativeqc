@@ -397,6 +397,11 @@ class _NativeSpinModel:
             precision=item.precision,
             physical_residual_rms=item.physical_residual_rms,
             ks_diagnostic=item.ks_diagnostic,
+            fock_builds=(
+                item.fock_builds
+                if item.executed_backend == "cuda" and item.ks_diagnostic is not None
+                else None
+            ),
             initial_guess=item.initial_guess,
             ks_transport_diagnostic=self.batch.ks_transport_diagnostics[0],
         )
