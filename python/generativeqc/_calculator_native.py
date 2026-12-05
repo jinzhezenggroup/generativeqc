@@ -281,6 +281,21 @@ class _CalculatorNativeMixin:
         gradient = query_gradient_precision(self._library, calculation, index=index)
         if gradient is not None:
             report = {**(report or {}), "gradient": gradient}
+        if (
+            report is not None
+            and self._device_name == "cuda"
+            and self._ks_options is not None
+        ):
+            # The native aggregate certifies a complete stage census separately
+            # from the physical total reported by the solve owner.
+            complete = report.get("operator_work_counters_valid") is True
+            for name in (
+                "mixed_stage_fock_builds",
+                "strict_stage_fock_builds",
+                "post_scf_fock_builds",
+            ):
+                count = report.get(name)
+                report[name] = count if complete and count != 2**64 - 1 else None
         return report
 
     def _incremental_direct_jk_diagnostic(
