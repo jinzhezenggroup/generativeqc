@@ -191,12 +191,17 @@ TriplesFdErrors check_triples_richardson_fd(const std::vector<Atom>& atoms,
                                            rp2.triples_energy, rm2.triples_energy);
     const double f_tot_fd =
         richardson_force(rp1.total_energy, rm1.total_energy, rp2.total_energy, rm2.total_energy);
-    errs.max_mp2_err = std::max(errs.max_mp2_err, std::abs(res0.mp2_forces[c] - f_mp2_fd));
-    errs.max_cc_inc_err =
-        std::max(errs.max_cc_inc_err, std::abs(res0.cc_increment_forces[c] - f_cc_fd));
-    errs.max_triples_err =
-        std::max(errs.max_triples_err, std::abs(res0.triples_forces[c] - f_t_fd));
-    errs.max_total_err = std::max(errs.max_total_err, std::abs(res0.total_forces[c] - f_tot_fd));
+    const double mp2_err = std::abs(res0.mp2_forces[c] - f_mp2_fd);
+    const double cc_err = std::abs(res0.cc_increment_forces[c] - f_cc_fd);
+    const double t_err = std::abs(res0.triples_forces[c] - f_t_fd);
+    const double tot_err = std::abs(res0.total_forces[c] - f_tot_fd);
+    require(std::isfinite(mp2_err) && std::isfinite(cc_err) && std::isfinite(t_err) &&
+                std::isfinite(tot_err),
+            "nonfinite Richardson FD force error in check_triples_richardson_fd");
+    errs.max_mp2_err = std::max(errs.max_mp2_err, mp2_err);
+    errs.max_cc_inc_err = std::max(errs.max_cc_inc_err, cc_err);
+    errs.max_triples_err = std::max(errs.max_triples_err, t_err);
+    errs.max_total_err = std::max(errs.max_total_err, tot_err);
   }
   return errs;
 }
@@ -506,12 +511,15 @@ void test_triples_so3_rotation_and_frozen_core() {
             "orbital_triples_energies must sum to triples_energy");
 
     const double de3 = std::abs(r1.triples_energy - r0.triples_energy);
+    require(std::isfinite(de3), "nonfinite triples rotation energy difference");
     double max_df3 = 0.0;
     for (std::size_t a = 0; a < atoms.size(); ++a) {
       for (int r = 0; r < 3; ++r) {
         double f0_rot = 0.0;
         for (int c = 0; c < 3; ++c) f0_rot += rot[r][c] * r0.triples_forces[3 * a + c];
-        max_df3 = std::max(max_df3, std::abs(r1.triples_forces[3 * a + r] - f0_rot));
+        const double df3 = std::abs(r1.triples_forces[3 * a + r] - f0_rot);
+        require(std::isfinite(df3), "nonfinite triples rotation force difference");
+        max_df3 = std::max(max_df3, df3);
       }
     }
     const auto fd =

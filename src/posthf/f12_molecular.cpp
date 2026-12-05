@@ -2675,6 +2675,13 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
                                                          const core::System& df_aux_system,
                                                          const MolecularDfMp2F12Options& options) {
   if (options.unrestricted || obs_system.multiplicity != 1) {
+    if (options.n_frozen_core != 0 || !options.active_occupied_rotation.empty() ||
+        !options.reference_active_occ_mo.empty() ||
+        static_cast<bool>(options.f12_orbital_weight_callback)) {
+      throw std::invalid_argument(
+          "compute_molecular_df_mp2_f12_cpu open-shell UHF does not support n_frozen_core, "
+          "active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
+    }
     return detail::compute_molecular_df_mp2_f12_uhf_cpu(obs_system, cabs_system, df_aux_system,
                                                         options);
   }
@@ -3018,12 +3025,18 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
     for (std::size_t i = 0; i < n_act; ++i) {
       for (std::size_t j = 0; j < n_act; ++j) {
         const double target = (i == j) ? 1.0 : 0.0;
-        same_root_err = std::max(same_root_err, std::abs(oto[i * n_act + j] - target));
+        const double residual = std::abs(oto[i * n_act + j] - target);
+        if (!std::isfinite(residual)) {
+          throw std::runtime_error(
+              "MolecularDfMp2F12 same-root active occupied subspace overlap contains nonfinite "
+              "entry");
+        }
+        same_root_err = std::max(same_root_err, residual);
       }
     }
     if (!std::isfinite(same_root_err) || same_root_err > 1.0e-7) {
       throw std::runtime_error(
-          "MolecularDfMp2F12 same-root active occupied subspace mismatch: ||O^T O - I||_inf = " +
+          "MolecularDfMp2F12 same-root active occupied subspace mismatch: max|O^T O - I| = " +
           std::to_string(same_root_err));
     }
   }
@@ -3042,7 +3055,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
                        options.active_occupied_rotation.data(), u_eff.data(), 1.0, 0.0,
                        options.linalg_plan);
     } else {
-      u_eff = o_align;
+      // Keep callback-only orbital weights in canonical order even when reference_active_occ_mo
+      // was supplied solely for same-root subspace verification.
+      for (std::size_t i = 0; i < n_act; ++i) u_eff[i * n_act + i] = 1.0;
     }
 
     std::vector<double> u_full(n_occ * n_occ, 0.0);
@@ -3334,8 +3349,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
         }
       }
       bar_active_occ_rot.assign(n_act * n_act, 0.0);
-      tensor::cpu_gemm('T', 'N', n_act, n_act, n_act, o_align.data(), bar_u_eff.data(),
-                       bar_active_occ_rot.data(), 1.0, 0.0, options.linalg_plan);
+      if (has_rot) {
+        tensor::cpu_gemm('T', 'N', n_act, n_act, n_act, o_align.data(), bar_u_eff.data(),
+                         bar_active_occ_rot.data(), 1.0, 0.0, options.linalg_plan);
+      } else {
+        bar_active_occ_rot = bar_u_eff;
+      }
 
       bool used_ozaki_w = false;
       weighted_f12_forces = pullback_ri_cotangents_to_forces(bundle, w_cot_can, options.linalg_plan,

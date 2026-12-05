@@ -118,6 +118,13 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     throw std::invalid_argument(
         "compute_molecular_df_mp2_f12_cuda supports only restricted closed-shell references");
   }
+  if (options.n_frozen_core != 0 || !options.active_occupied_rotation.empty() ||
+      !options.reference_active_occ_mo.empty() ||
+      static_cast<bool>(options.f12_orbital_weight_callback)) {
+    throw std::invalid_argument(
+        "compute_molecular_df_mp2_f12_cuda does not support n_frozen_core, "
+        "active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
+  }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
   const std::size_t n_vir = state.n_vir;

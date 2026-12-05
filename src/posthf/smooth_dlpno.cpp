@@ -2643,6 +2643,11 @@ SmoothPnoCcsdResult compute_smooth_pno_ccsd_cpu(const core::System& obs_system,
   if (!std::isfinite(options.kappa) || options.kappa <= 0.0) {
     throw std::invalid_argument("SmoothPnoCcsd requires finite positive kappa");
   }
+  if (options.n_frozen_core != 0) {
+    throw std::invalid_argument(
+        "compute_smooth_pno_ccsd_cpu does not support nonzero n_frozen_core "
+        "(use compute_smooth_spatial_dlpno_cpu or execute_smooth_dlpno_focal_cpu for frozen core)");
+  }
   if (options.compute_forces && (options.mode == SmoothPnoMode::HardPnoMp2Recovery ||
                                  options.mode == SmoothPnoMode::StepWeight)) {
     throw std::invalid_argument(

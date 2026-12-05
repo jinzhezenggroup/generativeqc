@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -12,21 +13,25 @@
 #include "core/types.hpp"
 #include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_molecular.hpp"
 #include "posthf/smooth_dlpno_focal.hpp"
 
 namespace {
 
+namespace f12 = generativeqc::f12;
 using generativeqc::core::Atom;
 using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
 using generativeqc::core::System;
 using generativeqc::f12::F12AdditiveSlot;
+using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
 using generativeqc::local_cc::execute_smooth_dlpno_focal_cpu;
 using generativeqc::local_cc::execute_smooth_dlpno_focal_energy_cpu;
 using generativeqc::local_cc::SmoothDlpnoFocalRequest;
 using generativeqc::local_cc::SmoothDlpnoFocalSlot;
 using generativeqc::local_cc::SmoothFocalTriplesModel;
 using generativeqc::local_cc::SmoothMp2Mode;
+using generativeqc::local_cc::SmoothPnoCcsdOptions;
 using generativeqc::local_cc::SmoothPnoMode;
 using generativeqc::local_cc::SmoothTriplesModel;
 
@@ -439,11 +444,16 @@ void test_per_orbital_tplus_fragment_additivity_and_high_ccsd_cbs() {
   const double de_tp =
       std::abs(rab.local_triples_energy - (ra.local_triples_energy + rb.local_triples_energy));
   const double de_tot = std::abs(rab.total_energy - (ra.total_energy + rb.total_energy));
+  require(std::isfinite(de_tp) && std::isfinite(de_tot),
+          "nonfinite fragment-additivity energy difference");
   double max_df_tp_a = 0.0, max_df_tot_a = 0.0;
   for (std::size_t c = 0; c < 6; ++c) {
-    max_df_tp_a =
-        std::max(max_df_tp_a, std::abs(rab.local_triples_forces[c] - ra.local_triples_forces[c]));
-    max_df_tot_a = std::max(max_df_tot_a, std::abs(rab.total_forces[c] - ra.total_forces[c]));
+    const double df_tp = std::abs(rab.local_triples_forces[c] - ra.local_triples_forces[c]);
+    const double df_tot = std::abs(rab.total_forces[c] - ra.total_forces[c]);
+    require(std::isfinite(df_tp) && std::isfinite(df_tot),
+            "nonfinite fragment-additivity force difference");
+    max_df_tp_a = std::max(max_df_tp_a, df_tp);
+    max_df_tot_a = std::max(max_df_tot_a, df_tot);
   }
   std::cout << std::scientific << std::setprecision(3)
             << "[per-orbital-(T+)-size-consistency] E_T+(A)=" << ra.local_triples_energy
@@ -580,6 +590,121 @@ void test_open_shell_uhf_ecp_multicardinal_focal_crossing() {
           "open-shell UHF+ECP multi-cardinal focal FD failed");
 }
 
+void test_f12_rotation_and_guard_regressions() {
+  // Two-active-orbital RHF case (LiH, n_occ = 2, nondegenerate 1sigma/2sigma).
+  const std::vector<Atom> lih = {{3, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 3.015}}};
+  const auto slot = build_slot(lih, 0, 1, /*cardinal=*/2, /*with_cabs=*/true, false, 1.0);
+  const auto& obs = slot.obs_system;
+  const auto& cabs = *slot.cabs_system;
+  const auto& aux = slot.df_aux_system;
+
+  // 1. Identity vs 45-degree occupied rotation for orbital_f12_energies vs f12_correction_energy.
+  f12::MolecularDfMp2F12Options base_opts{};
+  base_opts.n_frozen_core = 0;
+  base_opts.active_occupied_rotation = {1.0, 0.0, 0.0, 1.0};
+  const auto r_id = f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, base_opts);
+  require(r_id.orbital_f12_energies.size() == 2, "expected 2 active orbital F12 energies");
+  const double sum_id = r_id.orbital_f12_energies[0] + r_id.orbital_f12_energies[1];
+  require(std::isfinite(sum_id) && std::abs(sum_id - r_id.f12_correction_energy) < 1.0e-12,
+          "identity rotation orbital_f12_energies must sum to canonical f12_correction_energy");
+
+  const double c45 = std::sqrt(0.5);
+  f12::MolecularDfMp2F12Options rot_opts = base_opts;
+  rot_opts.active_occupied_rotation = {c45, -c45, c45, c45};
+  const auto r_rot = f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, rot_opts);
+  const double sum_rot = r_rot.orbital_f12_energies[0] + r_rot.orbital_f12_energies[1];
+  require(std::isfinite(sum_rot) &&
+              std::abs(r_rot.f12_correction_energy - r_id.f12_correction_energy) < 1.0e-12,
+          "canonical f12_correction_energy must remain unchanged under active_occupied_rotation");
+  // Under nondegenerate 45-degree mixing, semicanonical diagonal-Fock orbital_f12_energies
+  // are a separate localized approximation whose sum differs from canonical f12_correction_energy.
+  require(std::abs(sum_rot - r_rot.f12_correction_energy) > 1.0e-6,
+          "expected semicanonical rotated F12 sum to reflect diagonal-Fock non-invariance");
+
+  // 2. Callback-only path preserves canonical orbital order even with swapped reference columns.
+  const std::size_t n_obs = r_id.n_obs_ao;
+  const std::size_t n_mo_obs = r_id.n_occ + r_id.n_vir;
+  std::vector<double> swapped_ref(n_obs * 2, 0.0);
+  for (std::size_t mu = 0; mu < n_obs; ++mu) {
+    swapped_ref[mu * 2 + 0] = r_id.mo_coefficients_obs[mu * n_mo_obs + 1];
+    swapped_ref[mu * 2 + 1] = r_id.mo_coefficients_obs[mu * n_mo_obs + 0];
+  }
+  std::vector<double> seen_cb;
+  f12::MolecularDfMp2F12Options cb_opts{};
+  cb_opts.compute_forces = true;
+  cb_opts.reference_active_occ_mo = swapped_ref;
+  cb_opts.f12_orbital_weight_callback = [&](const std::vector<double>& e_orb) {
+    seen_cb = e_orb;
+    return std::vector<double>{1.0, 0.0};
+  };
+  const auto r_cb = f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, cb_opts);
+  f12::MolecularDfMp2F12Options cb_plain{};
+  cb_plain.compute_forces = true;
+  cb_plain.f12_orbital_weight_callback = [](const std::vector<double>&) {
+    return std::vector<double>{1.0, 0.0};
+  };
+  const auto r_cb_plain = f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, cb_plain);
+  require(seen_cb.size() == 2 && r_cb.orbital_f12_energies.size() == 2 &&
+              std::abs(seen_cb[0] - r_id.orbital_f12_energies[0]) < 1.0e-12 &&
+              std::abs(seen_cb[1] - r_id.orbital_f12_energies[1]) < 1.0e-12,
+          "callback-only F12 weights must stay in canonical order");
+  require(r_cb.weighted_f12_forces.size() == r_cb_plain.weighted_f12_forces.size() &&
+              r_cb.weighted_f12_forces.size() == 6,
+          "expected weighted F12 forces for 2-atom LiH");
+  for (std::size_t k = 0; k < r_cb.weighted_f12_forces.size(); ++k) {
+    require(std::isfinite(r_cb.weighted_f12_forces[k]) &&
+                std::abs(r_cb.weighted_f12_forces[k] - r_cb_plain.weighted_f12_forces[k]) < 1.0e-10,
+            "swapped reference_active_occ_mo must not permute callback-only weighted F12 forces");
+  }
+
+  // 3. Nonfinite reference_active_occ_mo must be rejected.
+  bool nan_rejected = false;
+  try {
+    f12::MolecularDfMp2F12Options nan_opts{};
+    nan_opts.reference_active_occ_mo = swapped_ref;
+    nan_opts.reference_active_occ_mo[0] = std::numeric_limits<double>::quiet_NaN();
+    (void)f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, nan_opts);
+  } catch (const std::runtime_error&) {
+    nan_rejected = true;
+  }
+  require(nan_rejected, "nonfinite reference_active_occ_mo must throw");
+
+  // 4. Open-shell UHF F12 and standalone compute_smooth_pno_ccsd_cpu fail closed on unsupported
+  // opts.
+  bool uhf_f12_rejected = false;
+  try {
+    f12::MolecularDfMp2F12Options uopts{};
+    uopts.unrestricted = true;
+    uopts.n_frozen_core = 1;
+    (void)f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, uopts);
+  } catch (const std::invalid_argument&) {
+    uhf_f12_rejected = true;
+  }
+  require(uhf_f12_rejected, "open-shell UHF F12 must reject nonzero n_frozen_core");
+
+  bool standalone_fc_rejected = false;
+  try {
+    SmoothPnoCcsdOptions sopts{};
+    sopts.n_frozen_core = 1;
+    (void)compute_smooth_pno_ccsd_cpu(obs, aux, sopts);
+  } catch (const std::invalid_argument&) {
+    standalone_fc_rejected = true;
+  }
+  require(standalone_fc_rejected,
+          "standalone compute_smooth_pno_ccsd_cpu must reject n_frozen_core");
+
+  // 5. Conventional ccsd_slot carrying CABS with LocalT0 must not set f12_active/hybrid flag.
+  SmoothDlpnoFocalRequest non_hybrid{};
+  non_hybrid.primary_slot = build_slot(lih, 0, 1, /*cardinal=*/2, /*with_cabs=*/false, false, 1.0);
+  non_hybrid.ccsd_slot = build_slot(lih, 0, 1, /*cardinal=*/2, /*with_cabs=*/true, false, 1.0);
+  non_hybrid.enable_f12 = true;
+  non_hybrid.include_ccsd = true;
+  non_hybrid.triples_model = SmoothFocalTriplesModel::LocalT0;
+  const auto r_nh = execute_smooth_dlpno_focal_energy_cpu(non_hybrid);
+  require(!r_nh.provenance.f12_active && !r_nh.provenance.is_hybrid_f12_conventional_cc,
+          "unused CABS on conventional ccsd_slot must not mark result as F12/hybrid");
+}
+
 }  // namespace
 
 int main() {
@@ -587,6 +712,7 @@ int main() {
     test_closed_shell_multicardinal_f12_focal_crossing();
     test_per_orbital_tplus_fragment_additivity_and_high_ccsd_cbs();
     test_open_shell_uhf_ecp_multicardinal_focal_crossing();
+    test_f12_rotation_and_guard_regressions();
     std::cout << "ALL PHASE 4B UNIFIED SMOOTH DLPNO-F12 / UHF-ECP FOCAL TESTS PASSED\n";
     return 0;
   } catch (const std::exception& ex) {

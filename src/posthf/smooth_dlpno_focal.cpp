@@ -129,7 +129,7 @@ std::vector<double> extract_active_occ_mo(const std::vector<double>& c_mo, std::
 
 SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalRequest& req,
                    bool run_ccsd, SmoothFocalTriplesModel t_model, bool use_uhf,
-                   bool compute_forces) {
+                   bool compute_forces, bool contribute_f12_energy) {
   const std::size_t ncoord = slot.obs_system.atoms.size() * 3;
   SlotEval out{};
   if (compute_forces) {
@@ -180,12 +180,14 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
   // Closed-shell RHF slot: optional matched CABS singles + F12/3C(FIX) on the identical
   // determinant (same DF auxiliary basis, warm-started from the same SCF density, and verified
-  // for same-root HF energy and active occupied subspace agreement).
-  const bool do_f12 = req.enable_f12 && slot.cabs_system.has_value();
-  if (want_tplus && !do_f12) {
+  // for same-root HF energy and active occupied subspace agreement). Skip F12 evaluation on
+  // dedicated conventional CC slots when neither HF/MP2-F12 nor (T+) uses F12 outputs.
+  const bool f12_available = req.enable_f12 && slot.cabs_system.has_value();
+  if (want_tplus && !f12_available) {
     throw std::invalid_argument(
         "SmoothDlpnoFocal local (T+) requires enable_f12=true and cabs_system on the CC slot");
   }
+  const bool do_f12 = f12_available && (contribute_f12_energy || want_tplus);
   if (do_f12 && slot.df_jk_aux_system.has_value()) {
     throw std::invalid_argument(
         "SmoothDlpnoFocal closed-shell Smooth slots require a shared DF auxiliary basis; "
@@ -486,7 +488,7 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   const auto prim = eval_slot(request.primary_slot, request,
                               /*run_ccsd=*/request.include_ccsd && cc_on_primary,
                               cc_on_primary ? request.triples_model : SmoothFocalTriplesModel::None,
-                              use_uhf, do_forces);
+                              use_uhf, do_forces, /*contribute_f12_energy=*/true);
   record_slot_prov(prim);
   res.provenance.contraction_work += prim.work;
 
@@ -498,7 +500,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         power_cbs_weights(request.primary_slot.cardinal, request.high_cardinal_slot->cardinal,
                           request.corr_cbs_exponent);
     const auto hi = eval_slot(*request.high_cardinal_slot, request, /*run_ccsd=*/false,
-                              SmoothFocalTriplesModel::None, use_uhf, do_forces);
+                              SmoothFocalTriplesModel::None, use_uhf, do_forces,
+                              /*contribute_f12_energy=*/true);
     record_slot_prov(hi);
     res.provenance.contraction_work += hi.work;
 
@@ -521,7 +524,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   if (request.include_ccsd) {
     const SlotEval cc_lo = cc_on_primary ? prim
                                          : eval_slot(*request.ccsd_slot, request, /*run_ccsd=*/true,
-                                                     request.triples_model, use_uhf, do_forces);
+                                                     request.triples_model, use_uhf, do_forces,
+                                                     /*contribute_f12_energy=*/false);
     if (!cc_on_primary) {
       record_slot_prov(cc_lo);
       res.provenance.contraction_work += cc_lo.work;
@@ -538,7 +542,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       const auto [w_cc_lo, w_cc_hi] =
           power_cbs_weights(n_lo, request.high_ccsd_slot->cardinal, request.corr_cbs_exponent);
       const auto cc_hi = eval_slot(*request.high_ccsd_slot, request, /*run_ccsd=*/true,
-                                   request.triples_model, use_uhf, do_forces);
+                                   request.triples_model, use_uhf, do_forces,
+                                   /*contribute_f12_energy=*/false);
       record_slot_prov(cc_hi);
       res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
       res.provenance.tplus_high_orbital_scales = cc_hi.tplus_orbital_scales;

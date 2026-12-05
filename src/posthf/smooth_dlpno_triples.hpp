@@ -40,8 +40,10 @@ struct SmoothLocalTriplesOptions {
   double tno_lo{1.0e-7};
   double tno_hi{1.0e-5};
 
-  /** Enable smooth C2 quintic occupied-triple screening on SO(3)-invariant
-   * s_trip[ijk] = sum_A d_atom[i, A] d_atom[j, A] d_atom[k, A]. */
+  /** Enable smooth C2 quintic occupied-triple screening on atom-summed descriptors
+   * s_trip[ijk] = sum_A d_atom[i, A] d_atom[j, A] d_atom[k, A], which are strictly
+   * SO(3)-invariant for real-spherical AO shells (Cartesian d and higher shells do not
+   * retain strict Euclidean invariance under unmetricized component summation). */
   bool enable_triple_screening{false};
   double triple_lo{1.0e-7};
   double triple_hi{1.0e-4};
