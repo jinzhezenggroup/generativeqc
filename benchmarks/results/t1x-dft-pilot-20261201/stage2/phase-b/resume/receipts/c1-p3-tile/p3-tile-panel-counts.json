@@ -1,0 +1,148 @@
+[
+  {
+    "level": 3,
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "peak_delta_bytes": 0,
+    "baseline": {},
+    "candidate": {}
+  },
+  {
+    "level": 3,
+    "id": "t1x:C6H12O/rxn5941:9",
+    "peak_delta_bytes": 4194304,
+    "baseline": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000273/trace-9.jsonl": {
+        "sha256": "4fb6a1bd04f1a2f1bfa53a5e7b26d5b226a57c9dc3c48302fb64f2f3beb775aa",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 12,
+              "response_spectral_packed_raw_slices": 743
+            }
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000274/trace-9.jsonl": {
+        "sha256": "9fb71f62eeb623ee81971dfd7b1447f895e8fd068d759a2e9b69f749113d9d1e",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 6,
+              "response_spectral_packed_raw_slices": 743
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "level": 3,
+    "id": "t1x:C2H4O2/rxn1312:1065",
+    "peak_delta_bytes": 0,
+    "baseline": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000275/trace-1065.jsonl": {
+        "sha256": "9a1a9e5b467780a3e7c440de9732c1551b385038e168790eb3e1df5e2b4cae29",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 6,
+              "response_spectral_packed_raw_slices": 376
+            }
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000276/trace-1065.jsonl": {
+        "sha256": "e53ed9d1226ad03799ab67cfd59908db2df9587ee2f7d4612ee935544ea35841",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 3,
+              "response_spectral_packed_raw_slices": 376
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "level": 5,
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "peak_delta_bytes": 0,
+    "baseline": {},
+    "candidate": {}
+  },
+  {
+    "level": 5,
+    "id": "t1x:C6H12O/rxn5941:9",
+    "peak_delta_bytes": 0,
+    "baseline": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000531/trace-9.jsonl": {
+        "sha256": "61bc207c6d4ab3a49b4b1b83b3de5977fdecf094452ebf9c316753537d294f45",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 12,
+              "response_spectral_packed_raw_slices": 743
+            }
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000532/trace-9.jsonl": {
+        "sha256": "700c61ee210b8778ccdc6d8354d90ee7312d335756d42a2a497c39a38db96bcf",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 6,
+              "response_spectral_packed_raw_slices": 743
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "level": 5,
+    "id": "t1x:C2H4O2/rxn1312:1065",
+    "peak_delta_bytes": -2097152,
+    "baseline": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000533/trace-1065.jsonl": {
+        "sha256": "21deb163166a690935875fe755d61472a2d09b08a1124eaab5da63e2223393af",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 6,
+              "response_spectral_packed_raw_slices": 376
+            }
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "/tmp/wb97x-s2r1b-c1/p3-tile/results/000534/trace-1065.jsonl": {
+        "sha256": "d513320bce1dff201ecfa1df4b53a54087edc6c06d26bc72bd6262dc6e3735da",
+        "operations": [
+          {
+            "name": "force_response",
+            "counters": {
+              "response_spectral_packed_raw_panels": 3,
+              "response_spectral_packed_raw_slices": 376
+            }
+          }
+        ]
+      }
+    }
+  }
+]
