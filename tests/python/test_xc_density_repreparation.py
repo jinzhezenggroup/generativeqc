@@ -46,6 +46,7 @@ PRELUDE = r"""
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include "runtime/lowering_binding.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -562,10 +563,20 @@ struct Region {
     ++invalidations;
   }
 };
+struct GeometryTopology {
+  std::size_t bytes;
+  explicit GeometryTopology(std::size_t bytes) : bytes(bytes) {}
+  ~GeometryTopology() {
+    if (provider_retirement_observer) provider_retirement_observer();
+    other_retained -= bytes;
+  }
+};
 struct ForceOwner {
   int stream{7};
   std::unique_ptr<CudaXcPlan> xc = std::make_unique<CudaXcPlan>();
   std::size_t fast_anchor_arena{}, nonlocal_anchor_arena{}, phase_source{}, phase_device_bytes{};
+  std::unique_ptr<GeometryTopology> geometry_lr;
+  std::size_t geometry_lr_device_bytes{};
   struct Resources {
     std::size_t state_device_bytes{4096}, xc_device_bytes{8192}, provider_device_bytes{},
                 retained_host_numeric_bytes{1024};
@@ -582,6 +593,7 @@ struct ForceOwner {
   }
   std::size_t retire_nonlocal_anchor_storage() { return retire_anchor(nonlocal_anchor_arena); }
   std::size_t retire_fast_anchor_storage() { return retire_anchor(fast_anchor_arena); }
+  std::size_t retire_geometry_lr();
   void retire_phase_source(bool) {
     device_chunk_region.invalidate(); solver_region_executor.invalidate();
     other_retained -= phase_device_bytes;
@@ -604,18 +616,21 @@ struct CudaKsPlan {
 FORCE_TESTS = r"""
 void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 constexpr std::size_t budget = provider_allowance + 2*3*3*sizeof(double);
-void prepare(CudaKsPlan& p, std::size_t anchors = 0, std::size_t phase = 0) {
+void prepare(CudaKsPlan& p, std::size_t anchors = 0, std::size_t phase = 0,
+             std::size_t geometry = 0) {
   auto& owner = *p.impl_;
   owner.xc->prepare_density(strict_fp64_precision(), 11, budget);
   owner.xc->evaluation_started_ = true;
   const auto& diag = *owner.xc->density_provider_diagnostic();
   owner.resource.xc_device_bytes += diag.matrix_bytes;
-  owner.resource.provider_device_bytes += diag.provider_allowance + phase;
+  owner.resource.provider_device_bytes += diag.provider_allowance + phase + geometry;
   owner.resource.retained_host_numeric_bytes += diag.host_bytes;
   owner.resource.state_device_bytes += anchors;
   owner.fast_anchor_arena = anchors;
   owner.phase_source = owner.phase_device_bytes = phase;
-  other_retained = anchors + phase;
+  if (geometry) owner.geometry_lr = std::make_unique<GeometryTopology>(geometry);
+  owner.geometry_lr_device_bytes = geometry;
+  other_retained = anchors + phase + geometry;
   free_capacity = live_cache + live_contexts*provider_allowance + other_retained + 128;
   retiring_owner = &owner;
   provider_retirement_observer = observe_retirement;
@@ -655,6 +670,25 @@ void pressure(bool release_prior) {
           GENERATIVEQC_STATUS_SUCCESS && receipt[3] == 0 &&
           synchronization_calls == syncs && graph_calls == invalidations,
           "repeated handoff retired or synchronized again");
+  provider_retirement_observer = nullptr;
+}
+void geometry_sufficient() {
+  CudaKsPlan p; prepare(p, 0, 0, 96);
+  auto& owner = *p.impl_;
+  const auto* density = owner.xc->density_provider_diagnostic();
+  const auto before = owner.resource;
+  const auto token = owner.token();
+  std::array<std::uint64_t, 4> receipt;
+  std::string detail;
+  require(p.prepare_force_memory(token, 129, receipt, detail) == GENERATIVEQC_STATUS_SUCCESS,
+          "geometry topology could not satisfy the additional force allowance");
+  require(receipt == std::array<std::uint64_t, 4>{129, 128, 224, 96} &&
+          !lifetime_violation && stream_drained && !owner.geometry_lr &&
+          owner.geometry_lr_device_bytes == 0 && synchronization_calls == 1 &&
+          !owner.device_chunk_region.live && !owner.solver_region_executor.live &&
+          owner.resource.provider_device_bytes == before.provider_device_bytes - 96 &&
+          owner.xc->density_provider_diagnostic() == density && owner.token() == token,
+          "geometry retirement lost capacity, completion, or the final-state token");
   provider_retirement_observer = nullptr;
 }
 void retained(bool reclaim_anchor, bool disabled) {
@@ -762,6 +796,7 @@ int main(int argc, char** argv) {
     else if (name == "prior_pressure") pressure(true);
     else if (name == "no_pressure") retained(false, false);
     else if (name == "anchor_sufficient") retained(true, false);
+    else if (name == "geometry_sufficient") geometry_sufficient();
     else if (name == "disabled") retained(false, true);
     else if (name == "refusals") refusals();
     else if (name == "release_allocation") release_failure(1);
@@ -785,15 +820,24 @@ def force_memory_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     directory = tmp_path_factory.mktemp("xc-force-memory")
     write_cuda_error_stub(directory)
     owner = (ROOT / "src/dft/cuda_xc.cpp").read_text()
+    force_owner = (ROOT / "src/dft/cuda_ks.cpp").read_text()
     handoff = _definition(
-        (ROOT / "src/dft/cuda_ks.cpp").read_text(),
-        "generativeqc_status CudaKsPlan::prepare_force_memory(",
+        force_owner, "generativeqc_status CudaKsPlan::prepare_force_memory("
+    )
+    geometry_retire = _definition(
+        force_owner, "std::size_t retire_geometry_lr("
+    ).replace(
+        "std::size_t retire_geometry_lr(",
+        "std::size_t ForceOwner::retire_geometry_lr(",
+        1,
     )
     source = directory / "force.cpp"
     source.write_text(
         PRELUDE
         + "\n".join(_definition(owner, sig) for sig in SIGNATURES)
         + FORCE_PRELUDE
+        + geometry_retire
+        + "\n"
         + handoff
         + FORCE_TESTS
     )
@@ -809,6 +853,7 @@ def force_memory_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "prior_pressure",
         "no_pressure",
         "anchor_sufficient",
+        "geometry_sufficient",
         "disabled",
         "refusals",
         "release_allocation",
