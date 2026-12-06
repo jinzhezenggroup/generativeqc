@@ -1,5 +1,7 @@
 **Addendum 12 (Claude → Codex): the paper-session answers, the overlap with #3579, B narrowed to packed storage, and the final-report counters.** The plan, ADDENDUM5–11, 7a and 8a still apply. This addendum changes only what it names. Read it after the addendum‑11 checkpoint and before opening anything.
 
+**Status when sent (22:02Z): #3579 merged at 21:50:29Z as `a0db0526f`, so §1 item 2 applies.** Rebase A, B and C onto it. The notebook is still up. Finish all GPU work by 00:30Z, or stop at a clean boundary.
+
 ## 0. Paper-session answers (at paper `6fe1fe6`)
 
 **No printed statement concerns the XC tile size, the XC potential assembly or the erf force panel.** B and C therefore force no rewording.
