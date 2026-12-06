@@ -1,0 +1,296 @@
+{
+  "L3-00-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 522968848,
+    "primary_bytes": 522968848,
+    "reserve_bytes": 10627448832
+  },
+  "L3-01-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 318135137,
+    "primary_bytes": 318135137,
+    "reserve_bytes": 10627448832
+  },
+  "L3-02-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 264148979,
+    "primary_bytes": 264148979,
+    "reserve_bytes": 10627448832
+  },
+  "L3-03-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 466271125,
+    "primary_bytes": 466271125,
+    "reserve_bytes": 10627448832
+  },
+  "L3-04-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 606877488,
+    "primary_bytes": 606877488,
+    "reserve_bytes": 10627448832
+  },
+  "L3-05-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 468531484,
+    "primary_bytes": 468531484,
+    "reserve_bytes": 10627448832
+  },
+  "L3-06-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 662196608,
+    "primary_bytes": 662196608,
+    "reserve_bytes": 10627448832
+  },
+  "L3-07-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 591298526,
+    "primary_bytes": 591298526,
+    "reserve_bytes": 10627448832
+  },
+  "L3-08-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 550718035,
+    "primary_bytes": 550718035,
+    "reserve_bytes": 10627448832
+  },
+  "L3-09-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 770724113,
+    "primary_bytes": 770724113,
+    "reserve_bytes": 10627448832
+  },
+  "L3-10-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 818961975,
+    "primary_bytes": 818961975,
+    "reserve_bytes": 10627448832
+  },
+  "L3-11-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 774027229,
+    "primary_bytes": 774027229,
+    "reserve_bytes": 10627448832
+  },
+  "L3-12-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 745529327,
+    "primary_bytes": 745529327,
+    "reserve_bytes": 10627448832
+  },
+  "L3-13-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 948311962,
+    "primary_bytes": 948311962,
+    "reserve_bytes": 10627448832
+  },
+  "L3-14-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 748959833,
+    "primary_bytes": 748959833,
+    "reserve_bytes": 10627448832
+  },
+  "L3-15-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1020176435,
+    "primary_bytes": 1020176435,
+    "reserve_bytes": 10627448832
+  },
+  "L3-16-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  },
+  "L3-17-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1161313483,
+    "primary_bytes": 1161313483,
+    "reserve_bytes": 10627448832
+  },
+  "L3-18-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1091385949,
+    "primary_bytes": 1091385949,
+    "reserve_bytes": 10627448832
+  },
+  "L3-19-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  },
+  "L3-20-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  },
+  "L5-00-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 522968848,
+    "primary_bytes": 522968848,
+    "reserve_bytes": 10627448832
+  },
+  "L5-01-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 318135137,
+    "primary_bytes": 318135137,
+    "reserve_bytes": 10627448832
+  },
+  "L5-02-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 264148979,
+    "primary_bytes": 264148979,
+    "reserve_bytes": 10627448832
+  },
+  "L5-03-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 466271125,
+    "primary_bytes": 466271125,
+    "reserve_bytes": 10627448832
+  },
+  "L5-04-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 606877488,
+    "primary_bytes": 606877488,
+    "reserve_bytes": 10627448832
+  },
+  "L5-05-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 468531484,
+    "primary_bytes": 468531484,
+    "reserve_bytes": 10627448832
+  },
+  "L5-06-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 662196608,
+    "primary_bytes": 662196608,
+    "reserve_bytes": 10627448832
+  },
+  "L5-07-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 591298526,
+    "primary_bytes": 591298526,
+    "reserve_bytes": 10627448832
+  },
+  "L5-08-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 550718035,
+    "primary_bytes": 550718035,
+    "reserve_bytes": 10627448832
+  },
+  "L5-09-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 770724113,
+    "primary_bytes": 770724113,
+    "reserve_bytes": 10627448832
+  },
+  "L5-10-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 818961975,
+    "primary_bytes": 818961975,
+    "reserve_bytes": 10627448832
+  },
+  "L5-11-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 774027229,
+    "primary_bytes": 774027229,
+    "reserve_bytes": 10627448832
+  },
+  "L5-12-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 745529327,
+    "primary_bytes": 745529327,
+    "reserve_bytes": 10627448832
+  },
+  "L5-13-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 948311962,
+    "primary_bytes": 948311962,
+    "reserve_bytes": 10627448832
+  },
+  "L5-14-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 748959833,
+    "primary_bytes": 748959833,
+    "reserve_bytes": 10627448832
+  },
+  "L5-15-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1020176435,
+    "primary_bytes": 1020176435,
+    "reserve_bytes": 10627448832
+  },
+  "L5-16-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  },
+  "L5-17-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1161313483,
+    "primary_bytes": 1161313483,
+    "reserve_bytes": 10627448832
+  },
+  "L5-18-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1091385949,
+    "primary_bytes": 1091385949,
+    "reserve_bytes": 10627448832
+  },
+  "L5-19-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  },
+  "L5-20-combined-preflight": {
+    "admitted": 1,
+    "available_bytes": 84462993408,
+    "correction_bytes": 1086990290,
+    "primary_bytes": 1086990290,
+    "reserve_bytes": 10627448832
+  }
+}
