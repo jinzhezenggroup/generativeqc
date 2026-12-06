@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -168,6 +169,7 @@ def test_native_range_cuda_force_matches_reconverged_energy(
 
 def test_wb97x_rks_spherical_d_direct_force(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Check bounded native replay and the D-shell force against PySCF and FD."""
     if not os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA"):
@@ -232,6 +234,43 @@ def test_wb97x_rks_spherical_d_direct_force(
     }
     calculator = Calculator(method="wb97x-rks", basis=basis, **controls)
     properties = ("energy", "forces")
+
+    endpoints = []
+    for canonical in (False, True):
+        path = tmp_path / f"erf-actions-{canonical}.jsonl"
+        with monkeypatch.context() as env:
+            env.setenv("GENERATIVEQC_DF_TRACE", str(path))
+            if canonical:
+                env.setenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", "1")
+            else:
+                env.delenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", raising=False)
+            endpoint = Calculator(
+                method="wb97x-rks", basis=basis, **controls
+            ).singlepoint(atoms, properties=properties)
+        records = [
+            row
+            for line in path.read_text().splitlines()
+            if (row := json.loads(line)).get("operation") == "cuda_lr_eri_action"
+        ]
+        assert (
+            endpoint.converged
+            and endpoint.ks_diagnostic.range_exchange_route == "exact"
+        )
+        assert endpoint.fock_builds and len(records) == endpoint.fock_builds
+        for row in records:
+            assert row["valid"]
+            assert (
+                bool(row["counters"].get("geometry_rys_recompute_actions"))
+                is not canonical
+            )
+            assert all("replay" not in region["name"] for region in row["regions"])
+        endpoints.append(endpoint)
+    rys, scalar = endpoints
+    assert rys.iterations == scalar.iterations
+    assert rys.fock_builds == scalar.fock_builds
+    assert rys.energy == pytest.approx(scalar.energy, abs=1e-10, rel=0)
+    np.testing.assert_allclose(rys.forces, scalar.forces, atol=1e-7, rtol=0)
+
     peak = (
         calculator.estimate_resources([atoms], properties=properties)
         .require_feasible()

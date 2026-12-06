@@ -41,6 +41,10 @@ struct DirectRysValueLaunch {
   // density-symmetry flag during restricted exchange dispatch; otherwise untouched and never a
   // Rys work census).
   std::uint32_t* class_heads{};
+  // Diagnostic singleton restricted erf action, with mirrored canonical AO
+  // bounds and shell maxima sorted by those same bounds.
+  bool geometry_only{};
+  std::uint64_t* diagnostic_launched_classes{};  // host bitset
 };
 
 cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req);

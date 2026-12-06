@@ -200,10 +200,10 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
     const DeviceBatch& batch, std::size_t first_pair, std::size_t second_pair,
     double screening_tolerance, const double* shell_pair_bounds,
     const ShellPairDensityBounds* shell_pair_density_bounds, bool unrestricted, bool want_j,
-    bool want_k) {
+    bool want_k, bool geometry_only = false) {
   const double quartet_bound = shell_pair_bounds[first_pair] * shell_pair_bounds[second_pair];
   if (quartet_bound < screening_tolerance) return false;
-  if (screening_tolerance <= 0.0) return true;
+  if (geometry_only || screening_tolerance <= 0.0) return true;
 
   const std::int32_t system = batch.shell_pair_systems[first_pair];
   const std::int32_t first_shell = batch.shell_pair_first[first_pair];
@@ -239,6 +239,12 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
     density_bound = want_j ? fmax(density_bound, exch_bound) : exch_bound;
   }
   return !(quartet_bound * density_bound < screening_tolerance);
+}
+
+__device__ __forceinline__ std::size_t geometry_probe_pair(std::size_t a, std::size_t b) {
+  const auto hi = a > b ? a : b;
+  const auto lo = a > b ? b : a;
+  return hi * (hi + 1) / 2 + lo;
 }
 
 /** Direct non-symmetric global scatter of one box component (i,j,k,l) with weight v.
@@ -1419,7 +1425,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
     const double* schwarz_bounds, bool unrestricted, const double* total_density,
     const double* spin_density, const std::uint8_t* active, double* coulomb_out, double* full_k_out,
     double* range_k_out, DirectCoulombRange range_op, double omega, bool half_scatter_j,
-    const std::uint32_t* sym_k_flag) {
+    const std::uint32_t* sym_k_flag, bool geometry_only) {
   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
   constexpr bool kSameClass = (kBraClass == kKetClass);
@@ -1534,7 +1540,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
 
     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
     const double q_bra = topo.shell_pair_bounds[bra_pair];
-    const double sys_d_max = topo.system_density_bounds[system];
+    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
     if (screening_tolerance > 0.0) {
       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
       if (q_bra * q_ket0 < screening_tolerance) continue;
@@ -1592,7 +1598,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
           s_state = 2;
         } else if (rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
                                               topo.shell_pair_bounds, density_bounds, unrestricted,
-                                              want_j, want_any_k)) {
+                                              want_j, want_any_k, geometry_only)) {
           s_state = 1;
         } else {
           s_state = 0;
@@ -1697,7 +1703,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
       const bool sym_k_smem = want_any_k && (s_sym_d != 0);
 
       // Primitive quartet loop
-      const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
+      const double prim_tol =
+          !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
       for (std::int64_t pb = pb_begin; pb < pb_end; ++pb) {
         for (std::int64_t pk = pk_begin; pk < pk_end; ++pk) {
           if (tid < 2U) {
@@ -1715,7 +1722,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
             const double prefactor = kTwoPi52 * bra.weighted_coefficient *
                                      ket.weighted_coefficient / (p * q * sqrt(pq_sum));
             const bool lr_eq =
-                need_lr && direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
+                !geometry_only && need_lr &&
+                direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
             if (tid == 0U) {
               s_prim[0] = p;
               s_prim[1] = q;
@@ -2487,8 +2495,8 @@ template <int LA, int LB, int LC, int LD>
 __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr_kernel(
     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
-    const std::uint8_t* active, double* range_k_out, double omega,
-    const std::uint32_t* sym_k_flag) {
+    const std::uint8_t* active, double* range_k_out, double omega, const std::uint32_t* sym_k_flag,
+    bool geometry_only) {
   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
   constexpr bool kSameClass = (kBraClass == kKetClass);
@@ -2509,7 +2517,8 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
   const std::size_t mat_size = n * n;
   const auto* density_bounds =
       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
+  const double prim_tol =
+      !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
   const double omega2 = omega * omega;
 
   std::uint64_t total_bra = 0;
@@ -2554,7 +2563,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
     if (ket_begin >= ket_end) continue;
     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
     const double q_bra = topo.shell_pair_bounds[bra_pair];
-    const double sys_d_max = topo.system_density_bounds[system];
+    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
     if (screening_tolerance > 0.0) {
       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
       if (q_bra * q_ket0 < screening_tolerance ||
@@ -2608,7 +2617,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
       }
       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
-                                      true)) {
+                                      true, geometry_only)) {
         continue;
       }
 
@@ -2864,8 +2873,8 @@ template <int LA, int LB, int LC, int LD, int kSubwarpsPerBlock>
 __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_subwarp_lr_kernel(
     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
-    const std::uint8_t* active, double* range_k_out, double omega,
-    const std::uint32_t* sym_k_flag) {
+    const std::uint8_t* active, double* range_k_out, double omega, const std::uint32_t* sym_k_flag,
+    bool geometry_only) {
   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
   constexpr bool kSameClass = (kBraClass == kKetClass);
@@ -2910,7 +2919,8 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
   const auto* density_bounds =
       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
   const unsigned spin_count = unrestricted ? 2U : 1U;
-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
+  const double prim_tol =
+      !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
   const double omega2 = omega * omega;
 
   std::uint64_t total_bra = 0;
@@ -2954,7 +2964,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
 
     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
     const double q_bra = topo.shell_pair_bounds[bra_pair];
-    const double sys_d_max = topo.system_density_bounds[system];
+    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
     if (screening_tolerance > 0.0) {
       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
       if (q_bra * q_ket0 < screening_tolerance ||
@@ -3003,7 +3013,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
       }
       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
-                                      true)) {
+                                      true, geometry_only)) {
         continue;
       }
 
@@ -3246,8 +3256,8 @@ __global__
 __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_value_warp_lr_kernel(
     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
-    const std::uint8_t* active, double* range_k_out, double omega,
-    const std::uint32_t* sym_k_flag) {
+    const std::uint8_t* active, double* range_k_out, double omega, const std::uint32_t* sym_k_flag,
+    bool geometry_only) {
   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
   constexpr bool kSameClass = (kBraClass == kKetClass);
@@ -3293,7 +3303,8 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
   const auto* density_bounds =
       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
   const unsigned spin_count = unrestricted ? 2U : 1U;
-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
+  const double prim_tol =
+      !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
   const double omega2 = omega * omega;
 
   std::uint64_t total_bra = 0;
@@ -3337,7 +3348,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
 
     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
     const double q_bra = topo.shell_pair_bounds[bra_pair];
-    const double sys_d_max = topo.system_density_bounds[system];
+    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
     if (screening_tolerance > 0.0) {
       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
       if (q_bra * q_ket0 < screening_tolerance ||
@@ -3386,7 +3397,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
       }
       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
-                                      true)) {
+                                      true, geometry_only)) {
         continue;
       }
 
@@ -3632,23 +3643,23 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
       direct_rys_value_small_lr_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
+          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag, req.geometry_only);
     } else if constexpr (kNTotal <= 81) {
       const unsigned blocks = (raw_blocks * 2U) < 1360U ? (raw_blocks * 2U) : 1360U;
       direct_rys_value_subwarp_lr_kernel<LA, LB, LC, LD, 8><<<blocks, 64U, 0, req.stream>>>(
           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
+          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag, req.geometry_only);
     } else if constexpr (kNTotal <= 360) {
       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
       direct_rys_value_warp_lr_kernel<LA, LB, LC, LD, 4><<<blocks, 128U, 0, req.stream>>>(
           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
+          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag, req.geometry_only);
     } else {
       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
       direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
           req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
-          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
+          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, req.geometry_only);
     }
     return cudaGetLastError();
   }
@@ -3681,7 +3692,7 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
     direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
         req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
         req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
-        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
+        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, false, nullptr);
   }
   return cudaGetLastError();
 }
@@ -3699,6 +3710,10 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
   const bool is_lr_only = (req.coulomb_out == nullptr) && (req.full_k_out == nullptr) &&
                           (req.range_k_out != nullptr) &&
                           (req.range_op == DirectCoulombRange::Long);
+
+  if (req.geometry_only && (!is_lr_only || req.unrestricted || req.batch.batch_size != 1 ||
+                            req.batch.direct_maximum_shell_angular > 2U))
+    return cudaErrorInvalidValue;
 
   // When this Rys launch owns all active classes (skip_class_mask == 0),
   // use half-scatter (1 atomicAdd instead of 2) + 5 us post-symmetrization!
@@ -3730,6 +3745,8 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
       err = launch_one_rys_value_class<LA, LB, LC, LD>(req, CLS, half_scatter_j, sym_k_flag, \
                                                        is_lr_only);                          \
       if (err != cudaSuccess) return err;                                                    \
+      if (req.diagnostic_launched_classes)                                                   \
+        *req.diagnostic_launched_classes |= std::uint64_t{1} << (CLS);                       \
     }                                                                                        \
   } while (0)
 

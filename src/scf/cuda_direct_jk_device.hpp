@@ -16,6 +16,23 @@ namespace cuda_execution {
 struct MatrixLibraryResources;
 }
 
+struct CudaDirectGeometryLr;
+
+/** Optional geometry-only topology for the same exact Cartesian LR operator.
+ * No ERI values are retained. The ordinary Direct owner and its stream must
+ * outlive this lease. Capacity or shape refusal leaves output null. */
+generativeqc_status prepare_cuda_direct_geometry_lr(CudaDirectJkPlan* plan,
+                                                    std::size_t maximum_bytes,
+                                                    CudaDirectGeometryLr** output,
+                                                    std::size_t& bytes, std::string& detail);
+void destroy_cuda_direct_geometry_lr(CudaDirectGeometryLr* source) noexcept;
+
+generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& source,
+                                                    CudaDirectJkPlan* plan, FockBuildSpec spec,
+                                                    const double* density, std::size_t elements,
+                                                    double* exchange, int* numerical_error,
+                                                    std::string& detail);
+
 /** Borrow the provider's ordinary nonblocking stream. Density producers,
  * XC and matrix consumers can enqueue on it without an intervening host
  * transfer or fence. The plan must outlive all borrowers; destruction drains

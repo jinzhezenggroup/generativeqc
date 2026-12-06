@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "scf/cuda/direct_pair_cache.hpp"
 #include "scf/cuda/direct_response_pair_kernels.hpp"
 #include "scf/cuda/direct_response_row_capacity.hpp"
+#include "scf/cuda/direct_rys_values.hpp"
 #include "scf/cuda/metadata_upload.hpp"
 #include "scf/cuda/topology.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
@@ -1764,7 +1766,8 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
     double fixed_threshold, std::uint64_t* census, std::string& detail,
     double* correction = nullptr, std::size_t correction_elements = 0, bool allow_resident = true,
     bool allow_materialized_fixed = false, bool mixed_exchange = false, bool mixed_resident = false,
-    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr) {
+    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr,
+    const DirectRysValueLaunch* geometry_lr = nullptr) {
   return direct_jk_guard(plan, detail, [&] {
     direct_jk_require(plan != nullptr, "null direct J/K plan");
     if (allow_resident && plan->host_cache) {
@@ -1810,7 +1813,7 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
         }
       }
     } profile_census{plan->stream};
-    if (source_profile && !census) {
+    if (source_profile && !census && !geometry_lr) {
       cudaStreamCaptureStatus capture{};
       direct_jk_check(cudaStreamIsCapturing(plan->stream, &capture));
       if (capture == cudaStreamCaptureStatusNone) {
@@ -2085,8 +2088,25 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
         if (dispatch.canonical_exchange)
           direct_jk_check(
               cudaMemsetAsync(plan->canonical_exchange, 0, scratch_bytes, plan->stream));
+        if (geometry_lr) {
+          direct_jk_require(long_range_action && dispatch.canonical_exchange && !unrestricted &&
+                                !fixed && !resident && !census && !plan->canonical_work_count,
+                            "geometry-only Rys LR does not match this Direct action");
+          std::unique_ptr<runtime::cuda_trace::TraceRegion> rys_profile;
+          if (source_profile) {
+            rys_profile = std::make_unique<runtime::cuda_trace::TraceRegion>(
+                "lr_geometry_rys_recompute", plan->stream);
+            runtime::cuda_trace::trace_counter("geometry_rys_recompute_actions", 1);
+          }
+          auto rys = *geometry_lr;
+          rys.spin_density = plan->canonical_density;
+          rys.range_k_out = plan->canonical_exchange;
+          rys.omega = spec.exchange.omega;
+          direct_jk_check(launch_direct_rys_values(rys));
+        }
         std::size_t value_offset = 0;
-        for (std::size_t item = 0; item < plan->diagnostic.batch_size; ++item) {
+        const auto canonical_items = geometry_lr ? 0U : plan->diagnostic.batch_size;
+        for (std::size_t item = 0; item < canonical_items; ++item) {
           const auto& offsets = plan->canonical_pair_offsets[item];
           for (unsigned first = 0; first < 7U; ++first)
             for (unsigned second = 0; second <= first; ++second) {
@@ -2483,6 +2503,8 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
       }
   });
 }
+
+#include "scf/cuda/direct_lr_geometry_lease.inc"
 
 generativeqc_status enqueue_cuda_direct_jk_device(
     CudaDirectJkPlan* plan, FockBuildSpec spec, const double* density, const double* beta,
