@@ -294,7 +294,7 @@ struct PreparedFockPlan::Impl {
        unsigned retained_fitted_derivative_order_input,
        FockOccupiedProjectionReservation projection_reservation_input,
        std::optional<CpuPackedEriPreparation> packed_request,
-       std::optional<CpuShellEriPreparation> shell_request)
+       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
@@ -771,6 +771,7 @@ struct PreparedFockPlan::Impl {
           tiles.stores_full_three_center &&
           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
           tiles.value_storage.rank_capacity == 0;
+      tiles.value_storage.stationary_response_refused = stationary_response_refused;
       data.value_storage = tiles.value_storage.pairs;
       diagnostic.variant.df_pair_storage = data.value_storage;
       CudaDensityFittingJkPlan* raw_plan{};
@@ -830,10 +831,12 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    unsigned retained_fitted_derivative_order,
                                    FockOccupiedProjectionReservation projection_reservation,
                                    std::optional<CpuPackedEriPreparation> packed_eri,
-                                   std::optional<CpuShellEriPreparation> shell_eri)
-    : impl_(std::make_unique<Impl>(
-          system, auxiliary, strategy, device, budget, retained_direct_derivative_order,
-          retained_fitted_derivative_order, projection_reservation, packed_eri, shell_eri)) {}
+                                   std::optional<CpuShellEriPreparation> shell_eri,
+                                   bool* stationary_response_refused)
+    : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
+                                   retained_direct_derivative_order, retained_fitted_derivative_order,
+                                   projection_reservation, packed_eri, shell_eri,
+                                   stationary_response_refused)) {}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,

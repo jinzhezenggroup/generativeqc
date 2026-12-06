@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -20,6 +21,7 @@ def test_wb97x_fitted_lr_response_policy(
     source.write_text(
         r"""
 #include "methods/dft_method_preparation.hpp"
+#include "scf/cuda/direct_jk_source_policy.hpp"
 
 using generativeqc::methods::detail::Wb97xLrResponseAction;
 using generativeqc::methods::detail::wb97x_lr_response_action;
@@ -34,6 +36,12 @@ static_assert(wb97x_lr_response_action(false, true, false) ==
               Wb97xLrResponseAction::RequireFreshPreparation);
 static_assert(wb97x_lr_response_action(false, true, true) ==
               Wb97xLrResponseAction::KeepFitted);
+using generativeqc::scf::cuda_execution::canonical_lr_source_fits;
+constexpr std::size_t values = 524288, inverse = 16384;
+static_assert(canonical_lr_source_fits(values, inverse, values + inverse));
+static_assert(!canonical_lr_source_fits(values, inverse, values + inverse - 1));
+static_assert(!canonical_lr_source_fits(values, inverse, values - 1));
+static_assert(!canonical_lr_source_fits(0, inverse, values + inverse));
 int main() {}
 """
     )
@@ -121,3 +129,53 @@ def test_wb97x_erf_response_refusal_pins_the_native_route() -> None:
             [[pos for _, pos in ordinary]], properties=("energy", "forces"), strict=True
         ).items
         assert recovered.ks_diagnostic.range_exchange_route == "fitted"
+
+
+
+def test_wb97x_ordinary_direct_recomputes_each_lr_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    if os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA") != "1":
+        pytest.skip("opt-in native range analytic force gate")
+
+    from generativeqc import Calculator, GridSpec, KsOptions
+
+    # Separate water monomers provide a compact through-p Direct workload
+    # above the reuse grid/work thresholds.
+    atoms = tuple(
+        (symbol, (x + displacement, y, z))
+        for displacement in (0.0, 7.0, 14.0, 21.0)
+        for symbol, (x, y, z) in (
+            ("O", (0.0, 0.0, 0.0)),
+            ("H", (1.42, 0.0, 1.10)),
+            ("H", (-1.42, 0.0, 1.10)),
+        )
+    )
+    journal = tmp_path / "direct-lr.jsonl"
+    monkeypatch.setenv("GENERATIVEQC_DF_TRACE", str(journal))
+    monkeypatch.setenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", "1")
+    monkeypatch.delenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", raising=False)
+    calc = Calculator(
+        method="wb97x-rks",
+        device="cuda",
+        basis="sto-3g",
+        basis_representation="spherical",
+        density_fitting="none",
+        precision="fp64",
+        ks_options=KsOptions(grid=GridSpec.treutler(5)),
+    )
+    result = calc.singlepoint(atoms, properties=("energy", "forces"))
+    assert result.converged and result.fock_builds is not None
+    assert result.ks_diagnostic.grid_points >= 65536
+    assert result.ks_diagnostic.range_exchange_route == "exact"
+    records = [
+        row
+        for line in journal.read_text().splitlines()
+        if (row := json.loads(line)).get("operation") == "cuda_lr_eri_action"
+    ]
+    assert len(records) == result.fock_builds
+    for row in records:
+        assert row["valid"] and row["counters"]["canonical_values_visited"] > 0
+        names = [region["name"] for region in row["regions"]]
+        assert any(name.startswith("lr_direct_recompute/") for name in names)
+        assert all("replay" not in name for name in names)

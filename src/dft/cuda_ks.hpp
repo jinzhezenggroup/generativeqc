@@ -266,7 +266,8 @@ class CudaKsPlan {
              nlc::Vv10DensityDomain nonlocal_domain = nlc::Vv10DensityDomain::StrictPositive,
              CudaXcPreparationBudget xc_budget = {},
              const scf::PreparedFockPlan* range_provider = nullptr,
-             const CudaXcPointProgram* user_program = nullptr);
+             const CudaXcPointProgram* user_program = nullptr,
+             bool fitted_lr_response_refused = false);
   CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis, const MolecularGrid& grid,
              const scf::ScfOptions& options, SemilocalFamily functional,
              std::size_t tile_points = 256,
