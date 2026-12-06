@@ -1,5 +1,15 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
+> **Addendum 13, 2026-12-06.** The entry gate, final measure and any
+> extension use the diagnostic-only worker with SHA-256
+> `75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2`.
+> It reads the native CUDA KS execution selections in `describe()` after
+> `engine_interval`. The existing inputs, settings, timed block, caps and
+> estimator remain as registered. The gate reports missing execution
+> selections as diagnostic failures. Counts for the final report come
+> from the original untraced worker records, with missing records and
+> non-returns listed by ID. The final measure block is executed once.
+
 > **User decisions, 2026-12-06 (recorded verbatim from the dft-t1x session transcript).**
 >
 > 1. **2026-12-06T00:45:14Z.** Claude asked whether ordinary Direct should keep the long-range erf four-centre integrals resident in GPU memory and replay them each SCF cycle instead of recomputing them. The C1 off-block control saved about 3.5 s per configuration within caps; the paper and SI texts are silent on storage. The user chose the option labelled **"暂不采用，先试 P5/P6 (Recommended)"**.

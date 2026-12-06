@@ -227,6 +227,8 @@ def gqc_runner(args, symbols):
                     "final_density_change_max": getattr(k, "density_change_max", None),
                     "initial_guess": getattr(value, "initial_guess", None),
                     "incremental_direct_jk": getattr(value, "incremental_direct_jk", None),
+                    "range_exchange_route": getattr(k, "range_exchange_route", None),
+                    "native_ks_execution": getattr(k, "execution_selection", None),
                     "nonlocal_work": getattr(k, "nonlocal_work", None)}
 
         forces = None if args.energy_only else [list(map(float, f)) for f in value.forces]

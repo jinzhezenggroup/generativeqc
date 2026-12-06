@@ -26,7 +26,7 @@ ENGINES = ("gqc", "gpu4pyscf")
 LEVELS = (3, 5)
 MANIFEST_SHA = "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf"
 DEV_SHA = "0ccb0a2756447e823704435f5d13f32d2f8d60276fcbcc374f3a90df11112300"
-WORKER_SHA = "8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de"
+WORKER_SHA = "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
 RECORD_FILES = ("summary.json", "records.jsonl")
 
 
@@ -237,6 +237,7 @@ def analyze(args: argparse.Namespace) -> None:
     registry = manifests()
     sys.path.insert(0, str(HERE / "stream"))
     import engine_agreement
+    import ks_execution_readback
     import preliminary_estimate
     import stream_analyze
 
@@ -286,6 +287,13 @@ def analyze(args: argparse.Namespace) -> None:
             diagnostics[step] = {}
             for jk in treatments:
                 records = [row for stream in arms[f"gqc-{jk}"].values() for row in stream["records"]]
+                unavailable_selections = []
+                for row in records:
+                    try:
+                        ks_execution_readback.execution_observation(row, f"gqc-{jk}")
+                    except ValueError as error:
+                        unavailable_selections.append({"id": row["id"], "reason": str(error)})
+                write(args.out / f"{step}-gqc-{jk}-execution-missing.json", unavailable_selections)
                 diagnostics[step][jk] = {
                     "records": len(records),
                     "missing_stage_fock_builds": sum(
@@ -296,6 +304,7 @@ def analyze(args: argparse.Namespace) -> None:
                     ),
                     "missing_fock_builds": sum(row.get("fock_builds") is None for row in records),
                     "diagnostic_errors": sum("diagnostic_errors" in row for row in records),
+                    "unavailable_execution_selections": len(unavailable_selections),
                 }
             for jk in treatments:
                 values = agreement[jk]["per_structure"]

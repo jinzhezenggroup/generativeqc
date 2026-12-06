@@ -1,0 +1,27 @@
+2026-12-06T23:50:19Z
+Python 3.13.12
+$ sha256sum -c stage2/phase-b/gate-inputs.sha256
+manifest-v3.json: OK
+stage2/devset-v1.json: OK
+stream/dft_stream.py: OK
+stream/ks_execution_readback.py: OK
+stream/bse_inputs.py: OK
+stream/run_streams.py: OK
+stream/stream_analyze.py: OK
+stream/engine_agreement.py: OK
+stream/gates-tune.json: OK
+stream/gates-measure-wb97x-l3-589b5c1.json: OK
+stream/gates-measure-wb97x-l5-589b5c1.json: OK
+stream/caps-measure-wb97x-l3-589b5c1.json: OK
+stream/caps-measure-wb97x-l5-589b5c1.json: OK
+stream/preliminary_estimate.py: OK
+stage2/phase-b/gate_run.py: OK
+remote/launch_streams_checked.py: OK
+$ bash -n stage2/phase-b/gate-run.sh
+$ python -m py_compile <five Python drivers>
+$ python <AST comparison of archived and registered workers>
+PASS: the worker AST only adds two fields to GenerativeQC describe()
+$ python check-worker-readback.py worker-host-fixture.json
+PASS: both archived grids, synthetic exact replay, descent, warm rebase and Direct
+PASS: missing and non-returned selections are emitted separately from non-engagement
+exit_code=0

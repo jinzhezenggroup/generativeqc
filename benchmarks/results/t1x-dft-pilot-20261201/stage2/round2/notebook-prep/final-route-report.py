@@ -6,6 +6,41 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import re
+import sys
+
+
+def read_worker_run(directory, build, cohort):
+    """Read the original completed calls, with build and worker provenance."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "stream"))
+    from ks_execution_readback import execution_observation
+
+    summary = json.loads((directory / "summary.json").read_text())
+    if summary["engine"] != "gqc":
+        raise ValueError("worker readback expects native GQC arm directories")
+    if (summary["library_sha256"] != build["library_sha256"]
+            or summary["script_sha256"] != build["worker_sha256"]):
+        raise ValueError(f"{directory}: run identity differs from the final build or worker")
+    grid = re.fullmatch(r"treutler\(([35])\)", summary["settings"]["grid"])
+    if not grid:
+        raise ValueError(f"{directory}: missing grid level in worker summary")
+    arm = "gqc-" + summary["jk"]
+    metadata = {
+        "method": summary["method"], "arm": arm, "level": int(grid[1]),
+        "cohort": cohort, "library_sha256": build["library_sha256"],
+        "native_source_identity": build["native_source_identity"],
+        "source_revision": build["revision"], "evidence_source": "worker",
+    }
+    with (directory / "records.jsonl").open() as stream:
+        for line in stream:
+            raw = json.loads(line)
+            row = {**metadata, **{key: raw.get(key) for key in ("id", "role", "status", "fock_builds")}}
+            try:
+                row.update(execution_observation(raw, arm))
+                row["observed"] = True
+            except ValueError as error:
+                row.update(observed=False, reason=str(error))
+            yield row
 
 
 def summarize(rows):
@@ -24,12 +59,14 @@ def summarize(rows):
     result = []
     for (method, arm, level), cases in sorted(groups.items()):
         builds = {(row["library_sha256"], row["native_source_identity"],
-                   row["source_revision"], row["cohort"]) for row in cases}
+                   row["source_revision"], row["cohort"],
+                   row.get("evidence_source", "trace")) for row in cases}
         if len(builds) != 1:
             raise ValueError(f"mixed builds or cohorts for {method} {arm} L{level}")
         (build,) = builds
+        unit = "record" if build[4] == "worker" else "trace"
         observed = [row for row in cases if row["observed"]]
-        missing = [{"id": row["id"], "reason": row["reason"]}
+        missing = [{"id": row["id"], "status": row.get("status"), "reason": row["reason"]}
                    for row in cases if not row["observed"]]
         fields = [set(row["engaged"]) for row in observed]
         if fields and any(field != fields[0] for field in fields[1:]):
@@ -44,7 +81,8 @@ def summarize(rows):
             "method": method, "arm": arm, "level": level,
             "library_sha256": build[0], "native_source_identity": build[1],
             "source_revision": build[2], "cohort": build[3],
-            "attempted": len(cases), "trace_observed": len(observed), "trace_missing": missing,
+            "attempted": len(cases), f"{unit}_observed": len(observed), f"{unit}_missing": missing,
+            "non_returns": sum(row["status"] == "failed" for row in missing),
             "counts": counts,
             "physical_fock_builds_observed": sum(row["fock_builds"] for row in observed),
             "physical_xc_builds_observed": sum(
@@ -65,11 +103,24 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--inventory", type=Path,
                         help="printed arms from the final run ledger, with production_ids")
+    parser.add_argument("--worker-records", action="store_true",
+                        help="read original run directories with summary.json and records.jsonl")
+    parser.add_argument("--build-identity", type=Path,
+                        help="pinned build-identity.json for ordinary worker records")
+    parser.add_argument("--cohort", default="final-measurement",
+                        help="cohort label for ordinary worker records")
     args = parser.parse_args()
     rows = []
-    for path in args.readbacks:
-        with path.open() as stream:
-            rows.extend(json.loads(line) for line in stream)
+    if args.worker_records:
+        if args.build_identity is None:
+            parser.error("--worker-records requires --build-identity")
+        build = json.loads(args.build_identity.read_text())
+        for directory in args.readbacks:
+            rows.extend(read_worker_run(directory, build, args.cohort))
+    else:
+        for path in args.readbacks:
+            with path.open() as stream:
+                rows.extend(json.loads(line) for line in stream)
     reports = summarize(rows)
     if args.inventory:
         inventory = json.loads(args.inventory.read_text())
@@ -89,23 +140,24 @@ def main():
                 raise ValueError(f"duplicate production ID in final ledger for {group!r}")
             if entry["arm"].startswith("gqc-"):
                 if ids != actual_ids[group]:
-                    raise ValueError(f"trace inventory differs from the final ledger for {group!r}")
+                    raise ValueError(f"selection inventory differs from the final ledger for {group!r}")
             elif entry["arm"].startswith("gpu4pyscf-"):
                 by_group[group] = {
                     "method": group[0], "arm": group[1], "level": group[2],
-                    "attempted": len(ids), "counts": None, "trace_missing": [],
+                    "attempted": len(ids), "counts": None,
+                    ("record_missing" if args.worker_records else "trace_missing"): [],
                     "reason": "native GQC controls do not apply to this engine",
                 }
             else:
                 raise ValueError(f"unknown printed arm {group!r}")
         if seen != by_group.keys():
-            raise ValueError("a traced arm is absent from the printed final ledger")
+            raise ValueError("an observed arm is absent from the printed final ledger")
         reports = [by_group[key] for key in sorted(by_group)]
     if not reports:
-        raise ValueError("no production trace records")
+        raise ValueError("no production selection records")
     args.out.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
-    if any(row["trace_missing"] for row in reports):
-        raise SystemExit("incomplete native route coverage; see trace_missing in the report")
+    if any(row.get("record_missing", row.get("trace_missing", [])) for row in reports):
+        raise SystemExit("incomplete native route coverage; see missing records in the report")
 
 
 if __name__ == "__main__":

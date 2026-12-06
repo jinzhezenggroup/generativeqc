@@ -144,6 +144,9 @@ timed Jobs finish.
 
 ### Stage-2 final native route readback
 
+The following applies to the stage-2 final run. The replay procedure
+above describes the first measurement on `589b5c1`.
+
 For each printed arm and grid, report the configuration counts for #3577
 geometry-only Direct erf recomputation and #3575 retained exact DF erf
 correction, and the corresponding incumbent selections. Also report
@@ -151,28 +154,24 @@ packed-single separately for the full-range and erf value owners, including
 which packed owners were selected by the compact rule A. Report B's executed
 capacity-sized panel, and C's executed 8,192-point SCF tile, matched force
 tile and indexed Vxc. List below-8,192 descents among eligible fitted calls
-separately from ordinary ineligible calls. Report missing traces and
+separately from ordinary ineligible calls. Report missing selections and
 non-returns separately from observed non-engagement.
 
-Use native runtime traces keyed to the final measured configurations and
-their build identity. Capture the readback in the untimed final-build
-route replay, with the same settings and configuration IDs as the
-measurement. Keep the registered worker and the timed environment
-unchanged. The trace wrapper scopes one CUDA and progress pair per call.
-The indexed-Vxc fact comes from executed physical XC builds. Trace and
-report fixed-density warm rebase builds separately because they reuse XC. The matched
-force fact comes from the executed stationary force tile. Per-owner counts
-use the published value owner rather than the proposed layout on a refused
-fit. The report groups by printed method, arm and grid, checks coverage
-against the final run ledger, and marks the native counters inapplicable
-to GPU4PySCF.
+Use the original untraced worker `records.jsonl` and check the worker and
+library digests against the final build receipt. CUDA trace and DF progress
+trace destinations stay unset. The final run visits the block once.
+The indexed-Vxc counts come from actual physical XC builds. The worker
+also records provisional occupied-XC builds and fixed-density warm rebase
+builds, which reuse XC. The matched force count comes from the executed
+stationary force tile. Per-owner counts use the published value owner
+after route selection. The report groups by printed method, arm and grid,
+checks production ID coverage against the final run ledger, and marks
+the native counters inapplicable to GPU4PySCF.
 
 The stated basis bounds put four-atom structures at no more than 56 AOs
 and structures with at least 21 atoms at no fewer than 126 AOs. Both fall
-outside the applicability limits. Use only the runtime traces
-to count selections. Do not
-compute measure- or extension-block shape statistics in advance.
+outside the applicability limits. Counts come from the original worker
+records. Measure and extension shapes remain unopened before their runs.
 
-[Trace worker](stage2/round2/notebook-prep/trace-frozen-worker.py) ·
-[Readback](stage2/round2/notebook-prep/final-route-readback.py) ·
+[Worker readback](stream/ks_execution_readback.py) ·
 [Report](stage2/round2/notebook-prep/final-route-report.py)
