@@ -1,0 +1,7 @@
+dft_stream.py: OK
+NVIDIA H100 80GB HBM3, GPU-ced4b608-94fc-ad0f-94c4-9e4cb9139331
+C6H12O/rxn5941
+t1x:C6H12O/rxn5941:1941
+Traceback (most recent call last):
+  File "<stdin>", line 39, in <module>
+ValueError: bounded exact erf census or kernel timing did not execute
