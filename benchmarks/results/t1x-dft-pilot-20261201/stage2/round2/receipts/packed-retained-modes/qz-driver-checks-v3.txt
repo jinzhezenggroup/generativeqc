@@ -1,0 +1,13 @@
+check-route-report.py: OK
+check-worker-counters.py: OK
+final-route-readback.py: OK
+final-route-report.py: OK
+packed-planner-campaign.py: OK
+prepare-worker-fixture.py: OK
+qualify-production.py: OK
+qualify-retained.py: OK
+resident-ao-campaign.py: OK
+trace-frozen-worker.py: OK
+run-retained-checks.sh: OK
+d10-qualification.json.gz: OK
+PASS fitted, exact, eligible descent, warm energy rebase, warmup omission and missing traces

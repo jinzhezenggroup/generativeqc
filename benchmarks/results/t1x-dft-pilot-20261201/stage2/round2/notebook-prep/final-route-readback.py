@@ -28,14 +28,20 @@ def read_call(trace, progress, call, arm):
     scf = [t["counters"] for t in trace if t["operation"] == "cuda_ks_xc_shared"]
     (force,) = [t["counters"] for t in trace if t["operation"] == "stationary_force"]
     counts = call["fock_builds"]
-    if type(counts) is not int or counts <= 0 or len(scf) != counts:
-        raise ValueError(f"execution shows {len(scf)} XC records for {counts} physical Fock builds")
+    warm_rebases = sum(row["name"] == "cuda_ks_warm_energy_rebase" and
+                      row["event"] == "END" and row["status"] == "returned" for row in progress)
+    # The incumbent warm-energy rebase can rebuild J/K at fixed D while
+    # retaining the preceding XC. Count it as Fock work without a new Vxc.
+    xc_builds = len(scf)
+    if type(counts) is not int or not xc_builds or xc_builds + warm_rebases != counts:
+        raise ValueError(f"execution shows {xc_builds} XC records and {warm_rebases} warm rebases "
+                         f"for {counts} physical Fock builds")
     (scf_tile,) = {row["xc_scf_tile_points"] for row in scf}
     if scf_tile != tile_policy["selected_scf_tile"]:
         raise ValueError("prepared and executed SCF tiles disagree")
     force_tile = force["grid_tile_points"]
     vxc_count = sum(row["xc_indexed_fp64_vxc"] == 1 for row in scf)
-    if vxc_count not in (0, counts):
+    if vxc_count not in (0, xc_builds):
         raise ValueError("potential binding changed across physical builds")
     (allowance,) = {row["xc_potential_provider_allowance"] for row in scf}
     bindings = [
@@ -99,12 +105,13 @@ def read_call(trace, progress, call, arm):
             "c_scf_tile_8192": compact and scf_tile == 8192,
             "c_matched_force_tile": compact and matched_force,
             "c_matched_force_tile_8192": compact and matched_force and force_tile == 8192,
-            "c_indexed_vxc": compact and scf_tile == 8192 and vxc_count == counts,
+            "c_indexed_vxc": compact and scf_tile == 8192 and vxc_count == xc_builds,
             "c_descent_below_8192": compact and scf_tile < 8192,
         },
         "execution": {
             "owners": owners, "erf_force_panels": panels, "scf_tile": scf_tile,
             "force_tile": force_tile, "tile_policy": tile_policy, "point_binding": point,
+            "physical_xc_builds": xc_builds, "warm_energy_rebase_builds": warm_rebases,
             "indexed_physical_builds": vxc_count, "geometry_rys_actions": geometry_direct,
             "exact_gpu_replay_actions": replay_count, "total_erf_actions": lr_count,
             "occupied_xc_provisional": sum(row.get("occupied_xc_provisional", 0) for row in scf),

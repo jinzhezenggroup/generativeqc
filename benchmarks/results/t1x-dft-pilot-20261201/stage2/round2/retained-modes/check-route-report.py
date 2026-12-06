@@ -18,7 +18,7 @@ def scope(name, ident, **fields):
     return [dict(name=name, id=ident, event="VALUE", key=k, value=v) for k, v in fields.items()]
 
 
-def fixture(*, tile=8192, exact=False):
+def fixture(*, tile=8192, exact=False, rebase=False):
     fitted = not exact
     f4 = fitted
     indexed = fitted and tile == 8192
@@ -46,7 +46,9 @@ def fixture(*, tile=8192, exact=False):
     if fitted:
         progress += scope("prepared_df_value_owner", 4, long_range_operator=1, value_storage=2,
                           compact_ks_packing_selected=1)
-    return readback.read_call(trace, progress, {"fock_builds": 1}, "gqc-df")
+    if rebase:
+        progress.append(dict(name="cuda_ks_warm_energy_rebase", event="END", status="returned"))
+    return readback.read_call(trace, progress, {"fock_builds": 1 + int(rebase)}, "gqc-df")
 
 
 def main():
@@ -55,6 +57,10 @@ def main():
     assert exact["engaged"]["df_retained_exact_erf"] and not exact["engaged"]["erf_packed_single"]
     assert descent["engaged"]["c_descent_below_8192"] and descent["engaged"]["c_matched_force_tile"]
     assert not descent["engaged"]["c_indexed_vxc"] and not descent["engaged"]["c_matched_force_tile_8192"]
+    rebase = fixture(rebase=True)
+    assert rebase["execution"]["physical_xc_builds"] == 1
+    assert rebase["execution"]["warm_energy_rebase_builds"] == 1
+    assert rebase["engaged"]["c_indexed_vxc"]
     common = dict(method="test", arm="gqc-df", level=3, source_revision="fixture", cohort="tune-smoke",
                   library_sha256="fixture", native_source_identity="fixture", fock_builds=1)
     cases = [dict(common, **row, id=str(i), role="production")
@@ -65,7 +71,7 @@ def main():
     assert row["attempted"] == 4 and row["trace_observed"] == 3
     assert row["counts"]["c_descent_below_8192"] == {"engaged": 1, "not_engaged": 2}
     assert row["trace_missing"] == [{"id": "missing", "reason": "missing file"}]
-    print("PASS fitted, exact, eligible descent, warmup omission and missing-trace separation")
+    print("PASS fitted, exact, eligible descent, warm energy rebase, warmup omission and missing traces")
 
 
 if __name__ == "__main__":

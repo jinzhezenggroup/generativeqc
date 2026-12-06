@@ -159,7 +159,8 @@ their build identity. Capture the readback in the untimed final-build
 route replay, with the same settings and configuration IDs as the
 measurement. Keep the registered worker and the timed environment
 unchanged. The trace wrapper scopes one CUDA and progress pair per call.
-The indexed-Vxc fact comes from executed physical XC builds. The matched
+The indexed-Vxc fact comes from executed physical XC builds. Trace and
+report fixed-density warm rebase builds separately because they reuse XC. The matched
 force fact comes from the executed stationary force tile. Per-owner counts
 use the published value owner rather than the proposed layout on a refused
 fit. The report groups by printed method, arm and grid, checks coverage
@@ -167,8 +168,8 @@ against the final run ledger, and marks the native counters inapplicable
 to GPU4PySCF.
 
 The stated basis bounds put four-atom structures at no more than 56 AOs
-and structures with at least 21 atoms at no fewer than 126 AOs. Both exceed
-the applicability limits on opposite sides. Use only the runtime traces
+and structures with at least 21 atoms at no fewer than 126 AOs. Both fall
+outside the applicability limits. Use only the runtime traces
 to count selections. Do not
 compute measure- or extension-block shape statistics in advance.
 

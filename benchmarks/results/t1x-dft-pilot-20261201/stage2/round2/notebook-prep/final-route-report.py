@@ -47,6 +47,10 @@ def summarize(rows):
             "attempted": len(cases), "trace_observed": len(observed), "trace_missing": missing,
             "counts": counts,
             "physical_fock_builds_observed": sum(row["fock_builds"] for row in observed),
+            "physical_xc_builds_observed": sum(
+                row["execution"]["physical_xc_builds"] for row in observed),
+            "warm_energy_rebase_builds_observed": sum(
+                row["execution"]["warm_energy_rebase_builds"] for row in observed),
             "indexed_xc_builds_observed": sum(
                 row["execution"]["indexed_physical_builds"] for row in observed),
             "occupied_xc_provisional_builds_observed": sum(
