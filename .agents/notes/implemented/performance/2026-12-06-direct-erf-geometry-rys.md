@@ -22,7 +22,10 @@ stationary owner.
 Reserve the topology alongside the pending force workspace. Keep the
 canonical recurrence when the topology cannot be admitted, for explicit
 resource-controlled calls, or outside the qualified workload. The existing
-generated-Rys opt-out also disables this route.
+generated-Rys opt-out also disables this route on subsequent actions using
+an already prepared owner. A later force request can reclaim the optional
+topology after the stream drain, keeping the final-state token and its
+stationary consumers intact.
 
 Avoid caching the quartic erf value inventory for ordinary Direct. Fitted
 range corrections have a separate ownership policy and retain their existing

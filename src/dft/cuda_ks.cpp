@@ -16,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "dft/application_precision.hpp"
 #include "dft/cuda_ks_cold_factor_policy.hpp"
@@ -490,6 +491,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool following_force_requested{};
   std::unique_ptr<scf::CudaDirectGeometryLr, decltype(&scf::destroy_cuda_direct_geometry_lr)>
       geometry_lr{nullptr, &scf::destroy_cuda_direct_geometry_lr};
+  std::size_t geometry_lr_device_bytes{};
   unsigned pending_iterations{};
   std::uint64_t pending_residual_matrix_products{};
   std::array<std::uint64_t, kCudaKsChunkCapacity> pending_generations{};
@@ -609,11 +611,22 @@ struct CudaKsPlan::Impl : KsStateStorage {
           detail);
     geometry_lr.reset(source);
     if (geometry_lr) {
-      resource.provider_device_bytes = sum(resource.provider_device_bytes, geometry_bytes);
+      geometry_lr_device_bytes = geometry_bytes;
+      resource.provider_device_bytes = sum(resource.provider_device_bytes, geometry_lr_device_bytes);
       runtime::df_progress::Scope event("cuda_ks_geometry_lr_prepare");
       runtime::df_progress::Scope::number("geometry_lr_device_bytes", geometry_bytes);
       event.finish();
     }
+  }
+
+  std::size_t retire_geometry_lr() {
+    if (!geometry_lr) return 0;
+    device_chunk_region.invalidate();
+    solver_region_executor.invalidate();
+    geometry_lr.reset();
+    const auto bytes = std::exchange(geometry_lr_device_bytes, 0);
+    resource.provider_device_bytes -= bytes;
+    return bytes;
   }
 
   void prepare_phase_source(bool cold, bool frozen_warm = false) {
@@ -6310,7 +6323,7 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
         impl_->xc && impl_->xc->density_provider_retirement_pending();
     if ((additional_device_bytes > free_before || density_retirement_pending) &&
         (impl_->fast_anchor_arena || impl_->nonlocal_anchor_arena || impl_->phase_source ||
-         density_storage)) {
+         impl_->geometry_lr || density_storage)) {
       // The final-state token excludes active/pending SCF work. Drain its
       // producer before freeing optional cold-SCF storage. Downstream D/W/XC
       // leases borrow neither the anchor nor the independently owned ERIs.
@@ -6327,6 +6340,10 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
       if (additional_device_bytes > free_after && impl_->phase_source) {
         retired += impl_->phase_device_bytes;
         impl_->retire_phase_source(false);  // Successful SCF already audited it.
+        check(cudaMemGetInfo(&free_after, &total));
+      }
+      if (additional_device_bytes > free_after && impl_->geometry_lr) {
+        retired += impl_->retire_geometry_lr();
         check(cudaMemGetInfo(&free_after, &total));
       }
       if ((additional_device_bytes > free_after || density_retirement_pending) && density_storage) {
