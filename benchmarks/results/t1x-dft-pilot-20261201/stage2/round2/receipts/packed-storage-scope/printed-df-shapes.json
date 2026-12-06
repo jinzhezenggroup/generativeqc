@@ -1,0 +1,1536 @@
+{
+  "cbs_ri_jk": {
+    "qm7_full_df": {
+      "1": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 1498176,
+          "nao": 34,
+          "naux": 162,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 11774432,
+          "nao": 86,
+          "naux": 199,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "2": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 7481536,
+          "nao": 58,
+          "naux": 278,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 56070144,
+          "nao": 144,
+          "naux": 338,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "3": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 21194048,
+          "nao": 82,
+          "naux": 394,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 155708064,
+          "nao": 202,
+          "naux": 477,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "4": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 45842880,
+          "nao": 106,
+          "naux": 510,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 333132800,
+          "nao": 260,
+          "naux": 616,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "5": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 84635200,
+          "nao": 130,
+          "naux": 626,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 610788960,
+          "nao": 318,
+          "naux": 755,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "6": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 140778176,
+          "nao": 154,
+          "naux": 742,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 1011121152,
+          "nao": 376,
+          "naux": 894,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "7": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 217478976,
+          "nao": 178,
+          "naux": 858,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 1556573984,
+          "nao": 434,
+          "naux": 1033,
+          "orbital": "cc-pvtz"
+        }
+      ]
+    },
+    "routine_full_df": {
+      "ammonia": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 935192,
+          "nao": 29,
+          "naux": 139,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 7008768,
+          "nao": 72,
+          "naux": 169,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "ammonium": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 1498176,
+          "nao": 34,
+          "naux": 162,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 11774432,
+          "nao": 86,
+          "naux": 199,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "formaldehyde": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 2148672,
+          "nao": 38,
+          "naux": 186,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 13505536,
+          "nao": 88,
+          "naux": 218,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "hydrogen-stretched": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 36800,
+          "nao": 10,
+          "naux": 46,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 376320,
+          "nao": 28,
+          "naux": 60,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "hydroxide": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 268584,
+          "nao": 19,
+          "naux": 93,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 1688192,
+          "nao": 44,
+          "naux": 109,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "hydroxide-diffuse": [
+        {
+          "auxiliary": "aug-cc-pvdz-jkfit",
+          "dense_raw_bytes": 966656,
+          "nao": 32,
+          "naux": 118,
+          "orbital": "aug-cc-pvdz"
+        },
+        {
+          "auxiliary": "aug-cc-pvtz-jkfit",
+          "dense_raw_bytes": 5713200,
+          "nao": 69,
+          "naux": 150,
+          "orbital": "aug-cc-pvtz"
+        }
+      ],
+      "nitrogen": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 878080,
+          "nao": 28,
+          "naux": 140,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 4550400,
+          "nao": 60,
+          "naux": 158,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "nitrogen-stretched": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 878080,
+          "nao": 28,
+          "naux": 140,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 4550400,
+          "nao": 60,
+          "naux": 158,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "water": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 534528,
+          "nao": 24,
+          "naux": 116,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 3740768,
+          "nao": 58,
+          "naux": 139,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "water-dimer": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 4276224,
+          "nao": 48,
+          "naux": 232,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 29926144,
+          "nao": 116,
+          "naux": 278,
+          "orbital": "cc-pvtz"
+        }
+      ],
+      "water-stretched": [
+        {
+          "auxiliary": "cc-pvdz-jkfit",
+          "dense_raw_bytes": 534528,
+          "nao": 24,
+          "naux": 116,
+          "orbital": "cc-pvdz"
+        },
+        {
+          "auxiliary": "cc-pvtz-jkfit",
+          "dense_raw_bytes": 3740768,
+          "nao": 58,
+          "naux": 139,
+          "orbital": "cc-pvtz"
+        }
+      ]
+    }
+  },
+  "crbh20": {
+    "basis_sha256": {
+      "cc-pvdz": "44480f0d2a2b40514ad84fbbf205e140e83cb8fa00ca84087ef99090aeec2e2a",
+      "cc-pvdz-jkfit": "5b2ee540b3f5b392a9490cb34f916aa5638c4b7881d855e5c631f16dfe175ac8",
+      "cc-pvqz": "649681c2e61793c941829754b1cae7dc830bffe49d7be48dd1d0b56f43db697c",
+      "cc-pvqz-jkfit": "5261c0a1212f2695a31a38b8c78e00c4f3852dab44057905c321635d133d6c2b",
+      "cc-pvtz": "d70fdddd82adfed76169234de638a3dd9cc0a4d57aa5d1d6121733b531e7eea2",
+      "cc-pvtz-jkfit": "20f4dd001b527f44872c6590571748b0727888779a2f80cb764bebacb567f52c"
+    },
+    "owners": {
+      "CRBH20/01react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 24218200,
+          "nao": 85,
+          "naux": 419,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 727941400,
+          "nao": 365,
+          "naux": 683,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 143032320,
+          "nao": 192,
+          "naux": 485,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/01ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 24218200,
+          "nao": 85,
+          "naux": 419,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 727941400,
+          "nao": 365,
+          "naux": 683,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 143032320,
+          "nao": 192,
+          "naux": 485,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/02react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 50850680,
+          "nao": 109,
+          "naux": 535,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1642291200,
+          "nao": 480,
+          "naux": 891,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 312000000,
+          "nao": 250,
+          "naux": 624,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/02ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 50850680,
+          "nao": 109,
+          "naux": 535,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1642291200,
+          "nao": 480,
+          "naux": 891,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 312000000,
+          "nao": 250,
+          "naux": 624,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/03react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 92124312,
+          "nao": 133,
+          "naux": 651,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3112587800,
+          "nao": 595,
+          "naux": 1099,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 579049856,
+          "nao": 308,
+          "naux": 763,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/03ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 92124312,
+          "nao": 133,
+          "naux": 651,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3112587800,
+          "nao": 595,
+          "naux": 1099,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 579049856,
+          "nao": 308,
+          "naux": 763,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/04react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 64830144,
+          "nao": 118,
+          "naux": 582,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1930029200,
+          "nao": 505,
+          "naux": 946,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 380950304,
+          "nao": 266,
+          "naux": 673,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/04ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 64830144,
+          "nao": 118,
+          "naux": 582,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1930029200,
+          "nao": 505,
+          "naux": 946,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 380950304,
+          "nao": 266,
+          "naux": 673,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/05react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 92124312,
+          "nao": 133,
+          "naux": 651,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3112587800,
+          "nao": 595,
+          "naux": 1099,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 579049856,
+          "nao": 308,
+          "naux": 763,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/05ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 92124312,
+          "nao": 133,
+          "naux": 651,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3112587800,
+          "nao": 595,
+          "naux": 1099,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 579049856,
+          "nao": 308,
+          "naux": 763,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/06react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 73224360,
+          "nao": 123,
+          "naux": 605,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2282930600,
+          "nao": 535,
+          "naux": 997,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 440921600,
+          "nao": 280,
+          "naux": 703,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/06ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 73224360,
+          "nao": 123,
+          "naux": 605,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2282930600,
+          "nao": 535,
+          "naux": 997,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 440921600,
+          "nao": 280,
+          "naux": 703,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/07react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 82313216,
+          "nao": 128,
+          "naux": 628,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2676382400,
+          "nao": 565,
+          "naux": 1048,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 506860704,
+          "nao": 294,
+          "naux": 733,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/07ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 82313216,
+          "nao": 128,
+          "naux": 628,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2676382400,
+          "nao": 565,
+          "naux": 1048,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 506860704,
+          "nao": 294,
+          "naux": 733,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/08react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 64830144,
+          "nao": 118,
+          "naux": 582,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1930029200,
+          "nao": 505,
+          "naux": 946,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 380950304,
+          "nao": 266,
+          "naux": 673,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/08ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 64830144,
+          "nao": 118,
+          "naux": 582,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1930029200,
+          "nao": 505,
+          "naux": 946,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 380950304,
+          "nao": 266,
+          "naux": 673,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/09react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 151246264,
+          "nao": 157,
+          "naux": 767,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 5270869600,
+          "nao": 710,
+          "naux": 1307,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 966626496,
+          "nao": 366,
+          "naux": 902,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/09ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 151246264,
+          "nao": 157,
+          "naux": 767,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 5270869600,
+          "nao": 710,
+          "naux": 1307,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 966626496,
+          "nao": 366,
+          "naux": 902,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/10react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 57102968,
+          "nao": 113,
+          "naux": 559,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1615475000,
+          "nao": 475,
+          "naux": 895,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 326664576,
+          "nao": 252,
+          "naux": 643,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/10ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 57102968,
+          "nao": 113,
+          "naux": 559,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1615475000,
+          "nao": 475,
+          "naux": 895,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 326664576,
+          "nao": 252,
+          "naux": 643,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/11react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 29212648,
+          "nao": 89,
+          "naux": 461,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 789733800,
+          "nao": 369,
+          "naux": 725,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 161961856,
+          "nao": 196,
+          "naux": 527,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/11ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 29212648,
+          "nao": 89,
+          "naux": 461,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 789733800,
+          "nao": 369,
+          "naux": 725,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 161961856,
+          "nao": 196,
+          "naux": 527,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/12react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 58941704,
+          "nao": 113,
+          "naux": 577,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1748486784,
+          "nao": 484,
+          "naux": 933,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 343741248,
+          "nao": 254,
+          "naux": 666,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/12ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 58941704,
+          "nao": 113,
+          "naux": 577,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1748486784,
+          "nao": 484,
+          "naux": 933,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 343741248,
+          "nao": 254,
+          "naux": 666,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/13react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 104055336,
+          "nao": 137,
+          "naux": 693,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3275135528,
+          "nao": 599,
+          "naux": 1141,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 626895360,
+          "nao": 312,
+          "naux": 805,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/13ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 104055336,
+          "nao": 137,
+          "naux": 693,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3275135528,
+          "nao": 599,
+          "naux": 1141,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 626895360,
+          "nao": 312,
+          "naux": 805,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/14react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 74300928,
+          "nao": 122,
+          "naux": 624,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2047776224,
+          "nao": 509,
+          "naux": 988,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 416988000,
+          "nao": 270,
+          "naux": 715,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/14ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 74300928,
+          "nao": 122,
+          "naux": 624,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2047776224,
+          "nao": 509,
+          "naux": 988,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 416988000,
+          "nao": 270,
+          "naux": 715,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/15react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 104055336,
+          "nao": 137,
+          "naux": 693,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3275135528,
+          "nao": 599,
+          "naux": 1141,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 626895360,
+          "nao": 312,
+          "naux": 805,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/15ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 104055336,
+          "nao": 137,
+          "naux": 693,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 3275135528,
+          "nao": 599,
+          "naux": 1141,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 626895360,
+          "nao": 312,
+          "naux": 805,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/16react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 83483704,
+          "nao": 127,
+          "naux": 647,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2414810552,
+          "nao": 539,
+          "naux": 1039,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 480709760,
+          "nao": 284,
+          "naux": 745,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/16ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 83483704,
+          "nao": 127,
+          "naux": 647,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2414810552,
+          "nao": 539,
+          "naux": 1039,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 480709760,
+          "nao": 284,
+          "naux": 745,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/17react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 93392640,
+          "nao": 132,
+          "naux": 670,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2823195920,
+          "nao": 569,
+          "naux": 1090,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 550584800,
+          "nao": 298,
+          "naux": 775,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/17ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 93392640,
+          "nao": 132,
+          "naux": 670,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2823195920,
+          "nao": 569,
+          "naux": 1090,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 550584800,
+          "nao": 298,
+          "naux": 775,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/18react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 74300928,
+          "nao": 122,
+          "naux": 624,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2047776224,
+          "nao": 509,
+          "naux": 988,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 416988000,
+          "nao": 270,
+          "naux": 715,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/18ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 74300928,
+          "nao": 122,
+          "naux": 624,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 2047776224,
+          "nao": 509,
+          "naux": 988,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 416988000,
+          "nao": 270,
+          "naux": 715,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/19react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 167760712,
+          "nao": 161,
+          "naux": 809,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 5501718432,
+          "nao": 714,
+          "naux": 1349,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 1033868800,
+          "nao": 370,
+          "naux": 944,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/19ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 167760712,
+          "nao": 161,
+          "naux": 809,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 5501718432,
+          "nao": 714,
+          "naux": 1349,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 1033868800,
+          "nao": 370,
+          "naux": 944,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/20react": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 65816712,
+          "nao": 117,
+          "naux": 601,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1719889736,
+          "nao": 479,
+          "naux": 937,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 359137280,
+          "nao": 256,
+          "naux": 685,
+          "orbital_l_max": 3
+        }
+      },
+      "CRBH20/20ts": {
+        "cc-pvdz": {
+          "auxiliary_l_max": 3,
+          "dense_raw_bytes": 65816712,
+          "nao": 117,
+          "naux": 601,
+          "orbital_l_max": 2
+        },
+        "cc-pvqz": {
+          "auxiliary_l_max": 5,
+          "dense_raw_bytes": 1719889736,
+          "nao": 479,
+          "naux": 937,
+          "orbital_l_max": 4
+        },
+        "cc-pvtz": {
+          "auxiliary_l_max": 4,
+          "dense_raw_bytes": 359137280,
+          "nao": 256,
+          "naux": 685,
+          "orbital_l_max": 3
+        }
+      }
+    }
+  },
+  "df_ccsdt_single_basis": {
+    "C1": {
+      "dense_raw_bytes": 1498176,
+      "nao": 34,
+      "naux": 162
+    },
+    "C2": {
+      "dense_raw_bytes": 7481536,
+      "nao": 58,
+      "naux": 278
+    },
+    "C3": {
+      "dense_raw_bytes": 21194048,
+      "nao": 82,
+      "naux": 394
+    },
+    "C4": {
+      "dense_raw_bytes": 45842880,
+      "nao": 106,
+      "naux": 510
+    },
+    "C5": {
+      "dense_raw_bytes": 84635200,
+      "nao": 130,
+      "naux": 626
+    },
+    "C6": {
+      "dense_raw_bytes": 140778176,
+      "nao": 154,
+      "naux": 742
+    },
+    "C7": {
+      "dense_raw_bytes": 217478976,
+      "nao": 178,
+      "naux": 858
+    },
+    "ammonia": {
+      "dense_raw_bytes": 935192,
+      "nao": 29,
+      "naux": 139
+    },
+    "formaldehyde": {
+      "dense_raw_bytes": 2148672,
+      "nao": 38,
+      "naux": 186
+    },
+    "water": {
+      "dense_raw_bytes": 534528,
+      "nao": 24,
+      "naux": 116
+    }
+  },
+  "sgdml_full_df": {
+    "benzene": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 58014144,
+      "nao": 114,
+      "naux": 558,
+      "orbital_l_max": 2
+    },
+    "ethanol": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 101000736,
+      "nao": 174,
+      "naux": 417,
+      "orbital_l_max": 3
+    },
+    "malonaldehyde": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 28641600,
+      "nao": 90,
+      "naux": 442,
+      "orbital_l_max": 2
+    },
+    "toluene": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 102685248,
+      "nao": 138,
+      "naux": 674,
+      "orbital_l_max": 2
+    }
+  },
+  "water_clusters": {
+    "b3lyp/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "b3lyp/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "b3lyp/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "b3lyp/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "hf/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "hf/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "hf/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "hf/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "m06-2x/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "m06-2x/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "m06-2x/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "m06-2x/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "pbe/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "pbe/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "pbe/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "pbe/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "pbe0/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "pbe0/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "pbe0/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "pbe0/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "r2scan-3c/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 126068736,
+      "nao": 136,
+      "naux": 852,
+      "orbital_l_max": 2
+    },
+    "r2scan-3c/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 1969824,
+      "nao": 34,
+      "naux": 213,
+      "orbital_l_max": 2
+    },
+    "r2scan-3c/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 8068399104,
+      "nao": 544,
+      "naux": 3408,
+      "orbital_l_max": 2
+    },
+    "r2scan-3c/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 64547192832,
+      "nao": 1088,
+      "naux": 6816,
+      "orbital_l_max": 2
+    },
+    "r2scan/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "r2scan/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "r2scan/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "r2scan/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    },
+    "wb97m-v/12": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "wb97m-v/3": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 520704,
+      "nao": 24,
+      "naux": 113,
+      "orbital_l_max": 2
+    },
+    "wb97m-v/48": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 2132803584,
+      "nao": 384,
+      "naux": 1808,
+      "orbital_l_max": 2
+    },
+    "wb97m-v/96": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 17062428672,
+      "nao": 768,
+      "naux": 3616,
+      "orbital_l_max": 2
+    }
+  }
+}
