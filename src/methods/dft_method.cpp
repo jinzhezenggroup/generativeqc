@@ -836,7 +836,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       const auto domain = execution_plan_.nonlocal_correlation
                               ? dft::nlc::Vv10DensityDomain::MolecularV1
                               : dft::nlc::Vv10DensityDomain::StrictPositive;
-      bool enlarged_fitted_scf = false;
+      bool enlarged_compact_scf = false;
       if (options_.automatic_xc_tile_points) {
         // Resolve the two consumers independently. Explicit SCF tiles retain
         // force inheritance; an explicit force tile always wins over this policy.
@@ -868,14 +868,27 @@ class KsPreparedState final : public KsSingleOwnerPort {
             dft::compact_gga_grid(basis_.nao, grid_.point_count());
         const bool compact_fitted =
             fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
-            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
+            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
+        // The public AO width bounds even the largest active-AO union.
+        // Select exact Direct by workload independently of XC identity.
+        const bool compact_direct =
+            fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+            !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
+            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau) &&
+            system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+            system_.ecp_terms.empty() &&
+            std::none_of(system_.atoms.begin(), system_.atoms.end(),
+                         [](const auto& atom) { return atom.ecp_core != 0; }) &&
+            std::all_of(system_.shells.begin(), system_.shells.end(),
+                        [](const auto& shell) { return shell.angular_momentum <= 2; });
         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
         const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
                                     basis_.nao < 512 &&
                                     options_.application_precision_budget[0] == 0.0;
-        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
+        if (unconstrained &&
+            (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
           runtime::CudaTargetInfo target;
           char device_name[256]{};
           auto status = runtime::cuda_device_facts(device, target, device_name);
@@ -891,11 +904,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
             if (status != cudaSuccess)
               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
             const bool headroom = available >= (1ULL << 30);
-            if (compact_fitted) {
-              options_.xc_tile_points = dft::compact_fitted_scf_tile(
+            if (compact_fitted || compact_direct) {
+              options_.xc_tile_points = dft::compact_gradient_scf_tile(
                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
                   target.compute_capability_major, target.fp32_fp64_ratio);
-              enlarged_fitted_scf = options_.xc_tile_points > 1024;
+              enlarged_compact_scf = options_.xc_tile_points > 1024;
             } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
@@ -937,7 +950,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
           const auto pending = cudaGetLastError();
           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
             throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
-          if (enlarged_fitted_scf && options_.xc_tile_points > 1024)
+          if (enlarged_compact_scf && options_.xc_tile_points > 1024)
             options_.xc_tile_points /= 2;
           else
             options_.xc_tile_points = 256;
