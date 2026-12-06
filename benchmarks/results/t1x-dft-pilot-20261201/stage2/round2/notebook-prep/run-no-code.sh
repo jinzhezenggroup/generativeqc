@@ -95,7 +95,7 @@ stage() (
               probe_one "$probe" "$mode" "$level" "$sid" engagement \
                 GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM=1 \
                 GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM_REDUCTION=ordered \
-                "GENERATIVEQC_DF_TRACE=$work/$probe/diis-$mode-$level-${sid##*:}.jsonl"
+                "GENERATIVEQC_DF_PROGRESS_TRACE=$work/$probe/diis-$mode-$level-${sid##*:}.jsonl"
             fi
           done
         done ;;
