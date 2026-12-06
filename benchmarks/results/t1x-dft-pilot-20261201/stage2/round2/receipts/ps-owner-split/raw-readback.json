@@ -1,0 +1,69 @@
+{
+  "commands": 1218,
+  "config_sha256": "48c8f9221a20aa4f4c74aed76d9ac5d47e385da3220fe1b9e2696372000645ef",
+  "max_candidate_minus_automatic": {
+    "L3/exact/both": {
+      "energy_abs": 5.684341886080801e-13,
+      "force_component_abs": 2.05773176276125e-11
+    },
+    "L3/exact/erf-only": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.2612133559741778e-13
+    },
+    "L3/exact/full-only": {
+      "energy_abs": 5.684341886080801e-13,
+      "force_component_abs": 2.0595081196006504e-11
+    },
+    "L3/fitted/both": {
+      "energy_abs": 2.3305801732931286e-12,
+      "force_component_abs": 5.508793421427072e-11
+    },
+    "L3/fitted/erf-only": {
+      "energy_abs": 1.7053025658242404e-12,
+      "force_component_abs": 4.2012615608655324e-11
+    },
+    "L3/fitted/full-only": {
+      "energy_abs": 7.389644451905042e-13,
+      "force_component_abs": 5.7917226570225466e-11
+    },
+    "L5/exact/both": {
+      "energy_abs": 7.389644451905042e-13,
+      "force_component_abs": 2.27027285859549e-11
+    },
+    "L5/exact/erf-only": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.936228954946273e-13
+    },
+    "L5/exact/full-only": {
+      "energy_abs": 7.389644451905042e-13,
+      "force_component_abs": 2.2725821224867104e-11
+    },
+    "L5/fitted/both": {
+      "energy_abs": 2.2168933355715126e-12,
+      "force_component_abs": 5.150768700445951e-11
+    },
+    "L5/fitted/erf-only": {
+      "energy_abs": 1.9895196601282805e-12,
+      "force_component_abs": 5.2305271225350225e-11
+    },
+    "L5/fitted/full-only": {
+      "energy_abs": 6.252776074688882e-13,
+      "force_component_abs": 6.211742231698736e-11
+    }
+  },
+  "pair_counts": {
+    "L3/exact/both": 43,
+    "L3/exact/erf-only": 83,
+    "L3/exact/full-only": 51,
+    "L3/fitted/both": 24,
+    "L3/fitted/erf-only": 24,
+    "L3/fitted/full-only": 24,
+    "L5/exact/both": 43,
+    "L5/exact/erf-only": 91,
+    "L5/exact/full-only": 43,
+    "L5/fitted/both": 24,
+    "L5/fitted/erf-only": 26,
+    "L5/fitted/full-only": 28
+  },
+  "status": "PASS"
+}

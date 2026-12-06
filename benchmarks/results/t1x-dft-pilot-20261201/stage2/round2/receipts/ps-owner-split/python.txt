@@ -1,0 +1,4 @@
+Python 3.13.12
+656668206853efbf8aeda2788d8af3dace1620a8ce635639040d7536962721e5  revised/project-round2.py
+d190909bf036711a3d1bab2d3c70e3bc5a5d8f200562c377582d3217558a0e58  revised/owner-split-reduction.py
+7d6fdec32c9d2a22747cc1707e83967c60012f3242a270fa6d3001aae25e65ce  revised/read-back-owner-split.py

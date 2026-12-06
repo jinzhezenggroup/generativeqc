@@ -1,0 +1,6 @@
+2026-12-06T12:36:06Z
+Status: RUNNING
+Resource: 1x H100, 20 CPU, 200 GiB
+Node: qb-prod-gpu100 (READY)
+Priority: 4
+Uptime: 5h 43m
