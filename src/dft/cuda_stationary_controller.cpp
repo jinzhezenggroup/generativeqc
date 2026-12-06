@@ -234,9 +234,12 @@ CudaStationaryController::CudaStationaryController(const core::System& system, c
     // A dense ablation must use this same complete native endpoint, rather
     // than changing the scientific model or routing through Python forces.
     // This control can only decline an otherwise admitted optional map.
+    // The exact AO active-set map screens Gaussian basis functions on the DFT
+    // quadrature grid and does not depend on ECP terms, so ECP-bearing heavy-atom
+    // and transition-metal systems safely reuse the same sparse grid path.
     const auto* ao_map_control = std::getenv("GENERATIVEQC_CUDA_FORCE_ACTIVE_AO");
     const bool ao_map_enabled = !ao_map_control || std::string_view(ao_map_control) != "0";
-    if (ao_map_enabled && admit_map && capacity.ao_map_bytes && system.ecp_terms.empty()) {
+    if (ao_map_enabled && admit_map && capacity.ao_map_bytes) {
       // The controller owns an immutable basis and borrows its parent's frozen
       // quadrature for its entire lifetime. Geometry updates replace that parent
       // and controller. The grid owner additionally checks its geometry epoch,

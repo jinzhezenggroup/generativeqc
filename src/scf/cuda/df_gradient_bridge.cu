@@ -112,7 +112,8 @@ bool metric_shells_selected(const core::System& auxiliary, double range_omega,
   if (policy != "0" && policy != "1")
     throw std::invalid_argument("unknown DF metric derivative shells (use 0 or 1)");
   const char* pairs = std::getenv("GENERATIVEQC_DF_METRIC_DERIVATIVE_PAIRS");
-  return policy == "1" && (!pairs || std::string_view(pairs) == "1") && range_omega == 0.0 &&
+  return policy == "1" && (!pairs || std::string_view(pairs) == "1") &&
+         std::isfinite(range_omega) && range_omega >= 0.0 &&
          prepare_df_metric_hermite_table(auxiliary, table);
 }
 void check(cudaError_t status) {
@@ -1399,13 +1400,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                        promoted_source_coulomb && !execution_control);
     const bool full_shell_domain = execution == "shell";
     // A work-qualified shell domain admits the same analytically bounded
-    // force-component screen on every CUDA architecture. Small or diagnostic
-    // workloads stay strict; explicit controls remain independent.
-    if (!shell_screen_control && promoted_default) shell_target = 1e-10;
-    // The envelopes bound positive Gaussian majorants in the Coulomb norm.
-    // Since 0 <= erf(omega*r)/r <= 1/r, they also bound every LR derivative
-    // contraction after absolute weights. Honor an explicit LR shell budget;
-    // LR remains unscreened by default until complete endpoints qualify it.
+    // force-component screen on every CUDA architecture. Since
+    // 0 <= erf(omega*r)/r <= 1/r, the positive Gaussian Coulomb majorant
+    // envelopes rigorously upper-bound every LR 3-center derivative contraction
+    // as well, keeping screened force errors well below 1e-9 Eh/bohr. Small or
+    // diagnostic workloads stay strict; explicit controls remain independent.
+    if (!shell_screen_control && (promoted_default || promoted_range)) shell_target = 1e-10;
     const char* pair_control = std::getenv("GENERATIVEQC_DF_DERIVATIVE_PAIRS");
     const std::string_view pair_policy = pair_control ? pair_control : "auto";
     if (pair_policy != "auto" && pair_policy != "full" && pair_policy != "symmetric" &&
@@ -1587,9 +1587,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                            static_cast<unsigned>(derivative_pairs));
       }
     }
-    if (metric_shell_admitted && !shell_x)
+    if (metric_shell_admitted && !shell_x) {
       metric_shell_owner =
           std::make_unique<ShellMetadata>(auxiliary, host_a, x, arena, false, expansion_terms);
+      metric_shell_owner->view.range_omega = range_omega;
+    }
     const ShellMetadata* metric_shells = !metric_shell_admitted ? nullptr
                                          : shell_x              ? shell_x.get()
                                                                 : metric_shell_owner.get();

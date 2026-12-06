@@ -415,13 +415,14 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
                               : plan.exchange_contributions;
     runtime::df_progress::number("executed_auxiliary_tile", auxiliary_tile);
     runtime::cuda_trace::trace_counter("dense_exchange_auxiliary_tile", auxiliary_tile);
-    for (std::size_t auxiliary_begin = 0; auxiliary_begin < plan.naux;
+    const auto stored_a = packed && plan.stored_naux ? plan.stored_naux : plan.naux;
+    for (std::size_t auxiliary_begin = 0; auxiliary_begin < stored_a;
          auxiliary_begin += auxiliary_tile) {
-      const std::size_t auxiliary_count = std::min(auxiliary_tile, plan.naux - auxiliary_begin);
+      const std::size_t auxiliary_count = std::min(auxiliary_tile, stored_a - auxiliary_begin);
       const std::size_t tile_elements = auxiliary_count * plan.matrix_elements;
       if (packed) {
         runtime::cuda_trace::TraceRegion unpack("ri_k_packed_unpack", plan.stream);
-        launch_unpack_df_values(plan.stream, plan.nbf, plan.naux, 0, plan.nbf, auxiliary_begin,
+        launch_unpack_df_values(plan.stream, plan.nbf, stored_a, 0, plan.nbf, auxiliary_begin,
                                 auxiliary_count, true,
                                 plan.three_center + system * plan.stored_tensor_elements_per_system,
                                 plan.auxiliary_tile_values);

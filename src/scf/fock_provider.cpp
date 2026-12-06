@@ -145,12 +145,28 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
     result.coulomb_exchange_work.add(k.coulomb_exchange_work);
     return result;
   }
+  const auto symmetrize_square = [](std::vector<double>& matrix, std::size_t n) {
+    if (matrix.size() != n * n) return;
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = i + 1; j < n; ++j) {
+        const double avg = 0.5 * (matrix[i * n + j] + matrix[j * n + i]);
+        matrix[i * n + j] = avg;
+        matrix[j * n + i] = avg;
+      }
+  };
   const JkTermSelection terms{spec.coulomb.present, spec.exchange.present};
   if (spec.spin == FockSpin::Restricted) {
     auto jk = build_density_fitting_rhf_jk(fitted_->three_center, density, terms);
+    // Physical DF J/K matrices are strictly symmetric; remove FP64 roundoff
+    // asymmetry amplified by ill-conditioned M^(-1/2) on heavy-atom jkfit bases.
+    symmetrize_square(jk.coulomb, jk.nbf);
+    symmetrize_square(jk.exchange, jk.nbf);
     return {jk.nbf, std::move(jk.coulomb), std::move(jk.exchange), {}, jk.coulomb_exchange_work};
   }
   auto jk = build_density_fitting_uhf_jk(fitted_->three_center, density, beta, terms);
+  symmetrize_square(jk.coulomb, jk.nbf);
+  symmetrize_square(jk.alpha_exchange, jk.nbf);
+  symmetrize_square(jk.beta_exchange, jk.nbf);
   return {jk.nbf, std::move(jk.coulomb), std::move(jk.alpha_exchange), std::move(jk.beta_exchange),
           jk.coulomb_exchange_work};
 }
