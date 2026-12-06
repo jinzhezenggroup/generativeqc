@@ -84,10 +84,10 @@ index 92e4c8ca3..5dd111f50 100644
                                              nullptr, -1.0, census, detail, nullptr, 0, true, false,
 diff --git a/src/scf/cuda/direct_lr_geometry_probe.inc b/src/scf/cuda/direct_lr_geometry_probe.inc
 new file mode 100644
-index 000000000..2069ff9ee
+index 000000000..fc0a3510e
 --- /dev/null
 +++ b/src/scf/cuda/direct_lr_geometry_probe.inc
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,275 @@
 +// D1-alpha diagnostic. The public Direct action still runs canonical; this
 +// helper runs both kernels on its first eager LR density into private buffers.
 +namespace {
@@ -187,6 +187,7 @@ index 000000000..2069ff9ee
 +    const auto shell_pairs = static_cast<std::size_t>(batch.total_shell_pairs);
 +    const auto starts = owner.download(batch.shell_direct_ao_offsets, shell_count);
 +    const auto angular = owner.download(batch.shell_angular, shell_count);
++    const auto ao_shells = owner.download(batch.direct_ao_shells, n);
 +    const auto first = owner.download(batch.shell_pair_first, shell_pairs);
 +    const auto second = owner.download(batch.shell_pair_second, shell_pairs);
 +    constexpr auto pair_classes = detail::kDirectShellPairClassCount;
@@ -270,6 +271,17 @@ index 000000000..2069ff9ee
 +    direct_jk_require(!owner.download(error, 1).front(), "geometry-only Rys K was nonfinite");
 +    rys.diagnostic_quartet_bits = nullptr;
 +    rys.diagnostic_launched_classes = nullptr;
++    std::vector<std::uint8_t> pair_orders(npairs);
++    for (std::size_t i = 0, pair = 0; i < n; ++i) {
++      const auto si = static_cast<std::size_t>(ao_shells[i]);
++      direct_jk_require(si < shell_count && angular[si] <= 2U, "invalid D1 source AO class");
++      for (std::size_t j = 0; j <= i; ++j, ++pair)
++        pair_orders[pair] = angular[si] + angular[ao_shells[j]];
++    }
++    struct BucketCensus {
++      std::size_t canonical{}, rys{}, missing{}, extra{};
++    };
++    std::array<BucketCensus, 15> buckets{};
 +    std::size_t canonical_retained{}, rys_retained{}, missing{}, extra{};
 +    for (auto word : visited) rys_retained += std::popcount(word);
 +    for (std::size_t a = 0, slot = 0; a < npairs; ++a)
@@ -279,6 +291,13 @@ index 000000000..2069ff9ee
 +        canonical_retained += expected;
 +        missing += expected && !observed;
 +        extra += observed && !expected;
++        const unsigned first_order = std::max(pair_orders[a], pair_orders[b]);
++        const unsigned second_order = std::min(pair_orders[a], pair_orders[b]);
++        auto& bucket = buckets[first_order * (first_order + 1U) / 2U + second_order];
++        bucket.canonical += expected;
++        bucket.rys += observed;
++        bucket.missing += expected && !observed;
++        bucket.extra += observed && !expected;
 +      }
 +    double max_abs{}, canonical_norm{}, delta_norm{};
 +    for (std::size_t i = 0; i < elements; ++i) {
@@ -332,6 +351,12 @@ index 000000000..2069ff9ee
 +    std::fputs("],\"rys_ms\":[", fp.get());
 +    for (std::size_t i = 0; i < repeats; ++i)
 +      std::fprintf(fp.get(), "%s%.9g", i ? "," : "", rys_ms[i]);
++    std::fputs("],\"coverage_by_angular_bucket\":[", fp.get());
++    for (std::size_t i = 0; i < buckets.size(); ++i) {
++      const auto& bucket = buckets[i];
++      std::fprintf(fp.get(), "%s{\"canonical\":%zu,\"rys\":%zu,\"missing\":%zu,\"extra\":%zu}",
++                   i ? "," : "", bucket.canonical, bucket.rys, bucket.missing, bucket.extra);
++    }
 +    if (std::fputs("]}\n", fp.get()) < 0 || std::fflush(fp.get()) != 0)
 +      throw std::runtime_error("write D1 geometry probe receipt");
 +  });
