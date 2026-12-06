@@ -1,9 +1,12 @@
 #include "posthf/smooth_dlpno_triples.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,6 +50,127 @@ std::vector<double> apply_p6_sym(const std::vector<double>& src, std::size_t n_o
   return dst;
 }
 
+struct TripleFitCache {
+  std::size_t u0{0};
+  std::size_t u1{0};
+  std::size_t u2{0};
+  std::vector<std::size_t> active_indices;  // [m]
+  std::vector<double> w_act;                // [m]
+  std::vector<double> j_act;                // [m, m]
+  std::vector<double> z_act;                // M_act^{-1} W_act [m, m]
+  std::vector<double> k_fit_act;            // W_act M_act^{-1} W_act [m, m]
+  std::vector<double> e_ov_t;               // [m, 3 * n_vir]
+  std::vector<double> e_oo_t;               // [m, n_occ * 3]
+  std::vector<double> e_vv_t;               // [m, vv]
+  std::vector<double> k_eov_t;              // [m, 3 * n_vir]
+  std::vector<double> g_ovov_t;             // [3 * n_vir, 3 * n_vir]
+  std::vector<double> g_vvov_t;             // [vv, 3 * n_vir]
+  std::vector<double> g_ooov_t;             // [n_occ * 3, 3 * n_vir]
+};
+
+TripleFitCache build_triple_local_fit(
+    std::size_t u0, std::size_t u1, std::size_t u2, const std::vector<double>& j_ao,
+    const std::vector<int>& aux_atoms, std::size_t n_atoms, const std::vector<double>& w_fit_i,
+    double gamma, std::size_t n_occ, std::size_t n_vir, std::size_t naux,
+    const std::vector<double>& e_oo, const std::vector<double>& e_ov,
+    const std::vector<double>& e_vv, const tensor::CpuLinalgPlan& plan) {
+  const std::size_t vv = n_vir * n_vir;
+  const std::size_t v3 = 3 * n_vir;
+  const std::size_t o3 = 3 * n_occ;
+  TripleFitCache out{};
+  out.u0 = u0;
+  out.u1 = u1;
+  out.u2 = u2;
+  out.g_ovov_t.assign(v3 * v3, 0.0);
+  out.g_vvov_t.assign(vv * v3, 0.0);
+  out.g_ooov_t.assign(o3 * v3, 0.0);
+
+  for (std::size_t p = 0; p < naux; ++p) {
+    const std::size_t atom = static_cast<std::size_t>(aux_atoms[p]);
+    const double wi = w_fit_i[u0 * n_atoms + atom];
+    const double wj = w_fit_i[u1 * n_atoms + atom];
+    const double wk = w_fit_i[u2 * n_atoms + atom];
+    const double w_ijk = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
+    if (w_ijk > 0.0) {
+      out.active_indices.push_back(p);
+      out.w_act.push_back(w_ijk);
+    }
+  }
+  const std::size_t m = out.active_indices.size();
+  if (m == 0) return out;
+
+  out.j_act.assign(m * m, 0.0);
+  std::vector<double> m_mat(m * m, 0.0);
+  for (std::size_t a = 0; a < m; ++a) {
+    const std::size_t pa = out.active_indices[a];
+    for (std::size_t b = 0; b < m; ++b) {
+      const std::size_t pb = out.active_indices[b];
+      const double jab = 0.5 * (j_ao[pa * naux + pb] + j_ao[pb * naux + pa]);
+      out.j_act[a * m + b] = jab;
+      m_mat[a * m + b] = out.w_act[a] * jab * out.w_act[b];
+    }
+    m_mat[a * m + a] += gamma * (1.0 - out.w_act[a] * out.w_act[a]);
+  }
+
+  std::vector<double> chol = m_mat;
+  out.z_act.assign(m * m, 0.0);
+  out.k_fit_act.assign(m * m, 0.0);
+  if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+    for (std::size_t a = 0; a < m; ++a) out.z_act[a * m + a] = out.w_act[a];
+    tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+    tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+    for (std::size_t a = 0; a < m; ++a) {
+      for (std::size_t b = 0; b < m; ++b) {
+        out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+      }
+    }
+  } else {
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
+    const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
+    const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
+    std::vector<double> vs(m * m, 0.0), m_inv(m * m, 0.0);
+    for (std::size_t r = 0; r < m; ++r) {
+      for (std::size_t k = 0; k < m; ++k) {
+        vs[r * m + k] = eig.vectors[r * m + k] * (eig.values[k] > cut ? 1.0 / eig.values[k] : 0.0);
+      }
+    }
+    tensor::cpu_gemm('N', 'T', m, m, m, vs.data(), eig.vectors.data(), m_inv.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t a = 0; a < m; ++a) {
+      for (std::size_t b = 0; b < m; ++b) {
+        out.z_act[a * m + b] = m_inv[a * m + b] * out.w_act[b];
+        out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+      }
+    }
+  }
+
+  const std::size_t u_arr[3] = {u0, u1, u2};
+  out.e_ov_t.assign(m * v3, 0.0);
+  out.e_oo_t.assign(m * o3, 0.0);
+  out.e_vv_t.assign(m * vv, 0.0);
+  for (std::size_t q = 0; q < m; ++q) {
+    const std::size_t p = out.active_indices[q];
+    for (std::size_t s = 0; s < 3; ++s) {
+      std::copy_n(e_ov.data() + (p * n_occ + u_arr[s]) * n_vir, n_vir,
+                  out.e_ov_t.data() + q * v3 + s * n_vir);
+      for (std::size_t l = 0; l < n_occ; ++l) {
+        out.e_oo_t[q * o3 + (l * 3 + s)] = e_oo[(p * n_occ + l) * n_occ + u_arr[s]];
+      }
+    }
+    std::copy_n(e_vv.data() + p * vv, vv, out.e_vv_t.data() + q * vv);
+  }
+  out.k_eov_t.assign(m * v3, 0.0);
+  tensor::cpu_gemm('N', 'N', m, v3, m, out.k_fit_act.data(), out.e_ov_t.data(), out.k_eov_t.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', v3, v3, m, out.e_ov_t.data(), out.k_eov_t.data(), out.g_ovov_t.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', vv, v3, m, out.e_vv_t.data(), out.k_eov_t.data(), out.g_vvov_t.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', o3, v3, m, out.e_oo_t.data(), out.k_eov_t.data(), out.g_ooov_t.data(),
+                   1.0, 0.0, plan);
+  return out;
+}
+
 SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
                                                const SmoothLocalTriplesOptions& opts,
                                                bool need_adjoints) {
@@ -84,28 +208,100 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   });
   std::vector<double> t_arena(t_arena_sz, 0.0);
 
-  // 1. Extract localized DF factors b_oo, b_ov, b_vv and form g_ovov, g_vvov, g_ooov.
-  std::vector<double> b_oo(naux * oo, 0.0), b_ov(naux * ov, 0.0), b_vv(naux * vv, 0.0);
-  for (std::size_t p = 0; p < naux; ++p) {
-    const double* bp = b_loc.data() + p * n_mo * n_mo;
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t j = 0; j < n_occ; ++j) {
-        b_oo[(p * n_occ + i) * n_occ + j] = bp[i * n_mo + j];
+  // 1. Extract localized DF factors b_oo, b_ov, b_vv and form g_ovov, g_vvov, g_ooov
+  //    (or per-unique-triple regularized local DF factors when enable_triple_local_fitting).
+  const bool use_trip_fit = opts.enable_triple_local_fitting;
+  std::vector<double> b_oo, b_ov, b_vv;
+  std::vector<double> g_ovov, g_vvov, g_ooov;
+  std::vector<double> e_oo, e_ov, e_vv;
+  std::vector<double> w_fit_i;
+  std::vector<TripleFitCache> triple_fits;
+  std::map<std::tuple<std::size_t, std::size_t, std::size_t>, std::size_t> unique_trip_id;
+
+  auto map_ordered_triple = [&](std::size_t i, std::size_t j, std::size_t k, std::size_t& tid_out,
+                                int slots_out[3]) {
+    std::pair<std::size_t, int> arr[3] = {{i, 0}, {j, 1}, {k, 2}};
+    std::sort(arr, arr + 3, [](const auto& a, const auto& b) { return a.first < b.first; });
+    tid_out = unique_trip_id.at({arr[0].first, arr[1].first, arr[2].first});
+    for (int s = 0; s < 3; ++s) slots_out[arr[s].second] = s;
+  };
+
+  if (!use_trip_fit) {
+    b_oo.assign(naux * oo, 0.0);
+    b_ov.assign(naux * ov, 0.0);
+    b_vv.assign(naux * vv, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_loc.data() + p * n_mo * n_mo;
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          b_oo[(p * n_occ + i) * n_occ + j] = bp[i * n_mo + j];
+        }
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          b_ov[(p * n_occ + i) * n_vir + a] = bp[i * n_mo + (n_occ + a)];
+        }
       }
       for (std::size_t a = 0; a < n_vir; ++a) {
-        b_ov[(p * n_occ + i) * n_vir + a] = bp[i * n_mo + (n_occ + a)];
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          b_vv[(p * n_vir + a) * n_vir + b] = bp[(n_occ + a) * n_mo + (n_occ + b)];
+        }
       }
     }
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t b = 0; b < n_vir; ++b) {
-        b_vv[(p * n_vir + a) * n_vir + b] = bp[(n_occ + a) * n_mo + (n_occ + b)];
+    g_ovov.assign(ov * ov, 0.0);
+    g_vvov.assign(vv * ov, 0.0);
+    g_ooov.assign(oo * ov, 0.0);
+    tensor::cpu_gemm('T', 'N', ov, ov, naux, b_ov.data(), b_ov.data(), g_ovov.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', vv, ov, naux, b_vv.data(), b_ov.data(), g_vvov.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', oo, ov, naux, b_oo.data(), b_ov.data(), g_ooov.data(), 1.0, 0.0,
+                     plan);
+  } else {
+    if (in.aux_atoms == nullptr || in.j_ao == nullptr || in.three_center_ao == nullptr ||
+        in.l_occ == nullptr || in.c_vir == nullptr) {
+      throw std::invalid_argument("SmoothLocalTriples triple_local_fitting missing AO DF inputs");
+    }
+    const std::size_t nbf = in.nbf;
+    const std::size_t nbf_sq = nbf * nbf;
+    e_oo.assign(naux * oo, 0.0);
+    e_ov.assign(naux * ov, 0.0);
+    e_vv.assign(naux * vv, 0.0);
+    std::vector<double> ao_slice(nbf_sq, 0.0), half_o(nbf * n_occ, 0.0), half_v(nbf * n_vir, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          ao_slice[mu * nbf + nu] = (*in.three_center_ao)[(mu * nbf + nu) * naux + p];
+        }
+      }
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, ao_slice.data(), in.l_occ->data(), half_o.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, nbf, ao_slice.data(), in.c_vir->data(), half_v.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_occ, n_occ, nbf, in.l_occ->data(), half_o.data(),
+                       e_oo.data() + p * oo, 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_occ, n_vir, nbf, in.l_occ->data(), half_v.data(),
+                       e_ov.data() + p * ov, 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_vir, n_vir, nbf, in.c_vir->data(), half_v.data(),
+                       e_vv.data() + p * vv, 1.0, 0.0, plan);
+    }
+
+    w_fit_i.assign(n_occ * n_atoms, 1.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+        w_fit_i[i * n_atoms + atom] =
+            quintic_smoothstep(d_atom[i * n_atoms + atom], opts.triple_fit_lo, opts.triple_fit_hi);
+      }
+    }
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = i; j < n_occ; ++j) {
+        for (std::size_t k = j; k < n_occ; ++k) {
+          unique_trip_id[{i, j, k}] = triple_fits.size();
+          triple_fits.push_back(build_triple_local_fit(i, j, k, *in.j_ao, *in.aux_atoms, n_atoms,
+                                                       w_fit_i, opts.triple_fit_gamma, n_occ, n_vir,
+                                                       naux, e_oo, e_ov, e_vv, plan));
+        }
       }
     }
   }
-  std::vector<double> g_ovov(ov * ov, 0.0), g_vvov(vv * ov, 0.0), g_ooov(oo * ov, 0.0);
-  tensor::cpu_gemm('T', 'N', ov, ov, naux, b_ov.data(), b_ov.data(), g_ovov.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', vv, ov, naux, b_vv.data(), b_ov.data(), g_vvov.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', oo, ov, naux, b_oo.data(), b_ov.data(), g_ooov.data(), 1.0, 0.0, plan);
 
   // 2. Smooth occupied-triple screening w_trip[i, j, k] on SO(3)-invariant
   //    s_trip[ijk] = sum_A d_atom[i, A] * d_atom[j, A] * d_atom[k, A] >= 0.
@@ -203,9 +399,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
 
   // 4. Raw connected numerator w_raw[i,j,k,a,b,c] -> W = P_6(w_raw) and V = W + disconnected T1.
   std::vector<double> w_raw(ooo * vvv, 0.0);
-  {
+  if (!use_trip_fit) {
     // Term 1: sum_d t2[i, j, a, d] * g_vvov[b, d, k, c].
-    // Repack g_vvov -> g_bd_kc [V, V, OV] as g_kc_bd [OV, V, V] for fast BLAS DGEMM!
     std::vector<double> g_kc_bd(ov * vv, 0.0);
     for (std::size_t kc = 0; kc < ov; ++kc) {
       for (std::size_t b = 0; b < n_vir; ++b) {
@@ -243,6 +438,47 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
         }
       }
     }
+  } else {
+    const std::size_t v3 = 3 * n_vir;
+    std::vector<double> g_bd(vv, 0.0), tmp_ab(vv, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        const double* t_ij = t2.data() + (i * n_occ + j) * vv;
+        for (std::size_t k = 0; k < n_occ; ++k) {
+          std::size_t tid = 0;
+          int slots[3] = {0, 1, 2};
+          map_ordered_triple(i, j, k, tid, slots);
+          const auto& tf = triple_fits[tid];
+          double* wr_ijk = w_raw.data() + ((i * n_occ + j) * n_occ + k) * vvv;
+          for (std::size_t c = 0; c < n_vir; ++c) {
+            const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              for (std::size_t d = 0; d < n_vir; ++d) {
+                g_bd[b * n_vir + d] = tf.g_vvov_t[(b * n_vir + d) * v3 + sc];
+              }
+            }
+            tensor::cpu_gemm('N', 'T', n_vir, n_vir, n_vir, t_ij, g_bd.data(), tmp_ab.data(), 1.0,
+                             0.0, plan);
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                wr_ijk[(a * n_vir + b) * n_vir + c] += tmp_ab[a * n_vir + b];
+              }
+            }
+          }
+          for (std::size_t l = 0; l < n_occ; ++l) {
+            const double* t_il = t2.data() + (i * n_occ + l) * vv;
+            const std::size_t lsj = l * 3 + static_cast<std::size_t>(slots[1]);
+            for (std::size_t c = 0; c < n_vir; ++c) {
+              const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+              const double g_ljkc = tf.g_ooov_t[lsj * v3 + sc];
+              for (std::size_t ab = 0; ab < vv; ++ab) {
+                wr_ijk[ab * n_vir + c] -= t_il[ab] * g_ljkc;
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   const std::vector<double> w_full = apply_p6_sym(w_raw, n_occ, n_vir);
@@ -251,16 +487,39 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     for (std::size_t j = 0; j < n_occ; ++j) {
       for (std::size_t k = 0; k < n_occ; ++k) {
         double* v_ijk = v_full.data() + ((i * n_occ + j) * n_occ + k) * vvv;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          const double t1_ia = t1[i * n_vir + a];
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            const double t1_jb = t1[j * n_vir + b];
-            const double g_iajb = g_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
-            for (std::size_t c = 0; c < n_vir; ++c) {
-              v_ijk[(a * n_vir + b) * n_vir + c] +=
-                  g_iajb * t1[k * n_vir + c] +
-                  g_ovov[(i * n_vir + a) * ov + (k * n_vir + c)] * t1_jb +
-                  g_ovov[(j * n_vir + b) * ov + (k * n_vir + c)] * t1_ia;
+        if (!use_trip_fit) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            const double t1_ia = t1[i * n_vir + a];
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double t1_jb = t1[j * n_vir + b];
+              const double g_iajb = g_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
+              for (std::size_t c = 0; c < n_vir; ++c) {
+                v_ijk[(a * n_vir + b) * n_vir + c] +=
+                    g_iajb * t1[k * n_vir + c] +
+                    g_ovov[(i * n_vir + a) * ov + (k * n_vir + c)] * t1_jb +
+                    g_ovov[(j * n_vir + b) * ov + (k * n_vir + c)] * t1_ia;
+              }
+            }
+          }
+        } else {
+          const std::size_t v3 = 3 * n_vir;
+          std::size_t tid = 0;
+          int slots[3] = {0, 1, 2};
+          map_ordered_triple(i, j, k, tid, slots);
+          const auto& tf = triple_fits[tid];
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            const double t1_ia = t1[i * n_vir + a];
+            const std::size_t sa = static_cast<std::size_t>(slots[0]) * n_vir + a;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double t1_jb = t1[j * n_vir + b];
+              const std::size_t sb = static_cast<std::size_t>(slots[1]) * n_vir + b;
+              const double g_iajb = tf.g_ovov_t[sa * v3 + sb];
+              for (std::size_t c = 0; c < n_vir; ++c) {
+                const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+                v_ijk[(a * n_vir + b) * n_vir + c] += g_iajb * t1[k * n_vir + c] +
+                                                      tf.g_ovov_t[sa * v3 + sc] * t1_jb +
+                                                      tf.g_ovov_t[sb * v3 + sc] * t1_ia;
+              }
             }
           }
         }
@@ -621,28 +880,72 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   }
 
   // Step 4 pullback: V = W + disconnected T1 -> W = P_6(w_raw) -> (bar_t1, bar_t2, bar_g_*)!
-  std::vector<double> bar_g_ovov(ov * ov, 0.0), bar_g_vvov(vv * ov, 0.0), bar_g_ooov(oo * ov, 0.0);
+  std::vector<double> bar_g_ovov, bar_g_vvov, bar_g_ooov;
+  std::vector<std::vector<double>> bar_g_ovov_t, bar_g_vvov_t, bar_g_ooov_t;
+  if (!use_trip_fit) {
+    bar_g_ovov.assign(ov * ov, 0.0);
+    bar_g_vvov.assign(vv * ov, 0.0);
+    bar_g_ooov.assign(oo * ov, 0.0);
+  } else {
+    const std::size_t nt = triple_fits.size();
+    const std::size_t v3 = 3 * n_vir;
+    const std::size_t o3 = 3 * n_occ;
+    bar_g_ovov_t.assign(nt, std::vector<double>(v3 * v3, 0.0));
+    bar_g_vvov_t.assign(nt, std::vector<double>(vv * v3, 0.0));
+    bar_g_ooov_t.assign(nt, std::vector<double>(o3 * v3, 0.0));
+  }
+
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
       for (std::size_t k = 0; k < n_occ; ++k) {
         const std::size_t ijk = (i * n_occ + j) * n_occ + k;
         const double* bv = bar_v_full.data() + ijk * vvv;
         double* bw = bar_w_full.data() + ijk * vvv;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          const std::size_t ia = i * n_vir + a;
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            const std::size_t jb = j * n_vir + b;
-            const double g_iajb = g_ovov[ia * ov + jb];
-            for (std::size_t c = 0; c < n_vir; ++c) {
-              const std::size_t kc = k * n_vir + c;
-              const double bv_val = bv[(a * n_vir + b) * n_vir + c];
-              bw[(a * n_vir + b) * n_vir + c] += bv_val;
-              out.bar_t1[kc] += bv_val * g_iajb;
-              bar_g_ovov[ia * ov + jb] += bv_val * t1[kc];
-              out.bar_t1[jb] += bv_val * g_ovov[ia * ov + kc];
-              bar_g_ovov[ia * ov + kc] += bv_val * t1[jb];
-              out.bar_t1[ia] += bv_val * g_ovov[jb * ov + kc];
-              bar_g_ovov[jb * ov + kc] += bv_val * t1[ia];
+        if (!use_trip_fit) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            const std::size_t ia = i * n_vir + a;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const std::size_t jb = j * n_vir + b;
+              const double g_iajb = g_ovov[ia * ov + jb];
+              for (std::size_t c = 0; c < n_vir; ++c) {
+                const std::size_t kc = k * n_vir + c;
+                const double bv_val = bv[(a * n_vir + b) * n_vir + c];
+                bw[(a * n_vir + b) * n_vir + c] += bv_val;
+                out.bar_t1[kc] += bv_val * g_iajb;
+                bar_g_ovov[ia * ov + jb] += bv_val * t1[kc];
+                out.bar_t1[jb] += bv_val * g_ovov[ia * ov + kc];
+                bar_g_ovov[ia * ov + kc] += bv_val * t1[jb];
+                out.bar_t1[ia] += bv_val * g_ovov[jb * ov + kc];
+                bar_g_ovov[jb * ov + kc] += bv_val * t1[ia];
+              }
+            }
+          }
+        } else {
+          const std::size_t v3 = 3 * n_vir;
+          std::size_t tid = 0;
+          int slots[3] = {0, 1, 2};
+          map_ordered_triple(i, j, k, tid, slots);
+          const auto& tf = triple_fits[tid];
+          auto& bg_ov = bar_g_ovov_t[tid];
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            const std::size_t ia = i * n_vir + a;
+            const std::size_t sa = static_cast<std::size_t>(slots[0]) * n_vir + a;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const std::size_t jb = j * n_vir + b;
+              const std::size_t sb = static_cast<std::size_t>(slots[1]) * n_vir + b;
+              const double g_iajb = tf.g_ovov_t[sa * v3 + sb];
+              for (std::size_t c = 0; c < n_vir; ++c) {
+                const std::size_t kc = k * n_vir + c;
+                const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+                const double bv_val = bv[(a * n_vir + b) * n_vir + c];
+                bw[(a * n_vir + b) * n_vir + c] += bv_val;
+                out.bar_t1[kc] += bv_val * g_iajb;
+                bg_ov[sa * v3 + sb] += bv_val * t1[kc];
+                out.bar_t1[jb] += bv_val * tf.g_ovov_t[sa * v3 + sc];
+                bg_ov[sa * v3 + sc] += bv_val * t1[jb];
+                out.bar_t1[ia] += bv_val * tf.g_ovov_t[sb * v3 + sc];
+                bg_ov[sb * v3 + sc] += bv_val * t1[ia];
+              }
             }
           }
         }
@@ -651,7 +954,7 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   }
 
   const std::vector<double> bar_w_raw = apply_p6_sym(bar_w_full, n_occ, n_vir);
-  {
+  if (!use_trip_fit) {
     std::vector<double> g_kc_bd(ov * vv, 0.0);
     for (std::size_t kc = 0; kc < ov; ++kc) {
       for (std::size_t b = 0; b < n_vir; ++b) {
@@ -675,10 +978,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
             }
             const std::size_t kc = k * n_vir + c;
             const double* g_bd = g_kc_bd.data() + kc * vv;
-            // bt_ij[a, d] += sum_b bwr_ab[a, b] * g_bd[b, d]
             tensor::cpu_gemm('N', 'N', n_vir, n_vir, n_vir, bwr_ab.data(), g_bd, bt_ij, 1.0, 1.0,
                              plan);
-            // bg_bd[b, d] = sum_a bwr_ab[a, b] * t_ij[a, d]
             tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_vir, bwr_ab.data(), t_ij, bg_bd.data(), 1.0,
                              0.0, plan);
             for (std::size_t b = 0; b < n_vir; ++b) {
@@ -687,7 +988,6 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
               }
             }
           }
-          // Term 2 pullback: -sum_l t2[i, l, a, b] * g_ooov[l, j, k, c].
           for (std::size_t l = 0; l < n_occ; ++l) {
             const double* t_il = t2.data() + (i * n_occ + l) * vv;
             double* bt_il = out.bar_t2.data() + (i * n_occ + l) * vv;
@@ -701,6 +1001,62 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
                 g_acc -= bwv * t_il[ab];
               }
               bar_g_ooov[lj_kc] += g_acc;
+            }
+          }
+        }
+      }
+    }
+  } else {
+    const std::size_t v3 = 3 * n_vir;
+    std::vector<double> g_bd(vv, 0.0), bwr_ab(vv, 0.0), bg_bd(vv, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        const double* t_ij = t2.data() + (i * n_occ + j) * vv;
+        double* bt_ij = out.bar_t2.data() + (i * n_occ + j) * vv;
+        for (std::size_t k = 0; k < n_occ; ++k) {
+          std::size_t tid = 0;
+          int slots[3] = {0, 1, 2};
+          map_ordered_triple(i, j, k, tid, slots);
+          const auto& tf = triple_fits[tid];
+          auto& bg_vv = bar_g_vvov_t[tid];
+          auto& bg_oo = bar_g_ooov_t[tid];
+          const double* bwr = bar_w_raw.data() + ((i * n_occ + j) * n_occ + k) * vvv;
+          for (std::size_t c = 0; c < n_vir; ++c) {
+            const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                bwr_ab[a * n_vir + b] = bwr[(a * n_vir + b) * n_vir + c];
+              }
+            }
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              for (std::size_t d = 0; d < n_vir; ++d) {
+                g_bd[b * n_vir + d] = tf.g_vvov_t[(b * n_vir + d) * v3 + sc];
+              }
+            }
+            tensor::cpu_gemm('N', 'N', n_vir, n_vir, n_vir, bwr_ab.data(), g_bd.data(), bt_ij, 1.0,
+                             1.0, plan);
+            tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_vir, bwr_ab.data(), t_ij, bg_bd.data(), 1.0,
+                             0.0, plan);
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              for (std::size_t d = 0; d < n_vir; ++d) {
+                bg_vv[(b * n_vir + d) * v3 + sc] += bg_bd[b * n_vir + d];
+              }
+            }
+          }
+          for (std::size_t l = 0; l < n_occ; ++l) {
+            const double* t_il = t2.data() + (i * n_occ + l) * vv;
+            double* bt_il = out.bar_t2.data() + (i * n_occ + l) * vv;
+            const std::size_t lsj = l * 3 + static_cast<std::size_t>(slots[1]);
+            for (std::size_t c = 0; c < n_vir; ++c) {
+              const std::size_t sc = static_cast<std::size_t>(slots[2]) * n_vir + c;
+              const double g_ljkc = tf.g_ooov_t[lsj * v3 + sc];
+              double g_acc = 0.0;
+              for (std::size_t ab = 0; ab < vv; ++ab) {
+                const double bwv = bwr[ab * n_vir + c];
+                bt_il[ab] -= bwv * g_ljkc;
+                g_acc -= bwv * t_il[ab];
+              }
+              bg_oo[lsj * v3 + sc] += g_acc;
             }
           }
         }
@@ -784,8 +1140,9 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
     }
   }
 
-  // Step 1 pullback: bar_g_ovov, bar_g_vvov, bar_g_ooov -> bar_b_loc!
-  {
+  // Step 1 pullback: global DF -> bar_b_loc, OR triple-local DF ->
+  // bar_j/bar_3c/bar_l/bar_cv/bar_d_atom!
+  if (!use_trip_fit) {
     std::vector<double> bg_ovov_s(ov * ov, 0.0);
     for (std::size_t p = 0; p < ov; ++p) {
       for (std::size_t q = 0; q < ov; ++q) {
@@ -820,6 +1177,175 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
         }
       }
     }
+  } else {
+    const std::size_t nbf = in.nbf;
+    const std::size_t nbf_sq = nbf * nbf;
+    const std::size_t v3 = 3 * n_vir;
+    const std::size_t o3 = 3 * n_occ;
+    out.bar_j_ao_extra.assign(naux * naux, 0.0);
+    out.bar_3c_ao_extra.assign(nbf_sq * naux, 0.0);
+    out.bar_l_occ_extra.assign(nbf * n_occ, 0.0);
+    out.bar_c_vir_extra.assign(nbf * n_vir, 0.0);
+
+    std::vector<double> bar_e_oo(naux * oo, 0.0), bar_e_ov(naux * ov, 0.0),
+        bar_e_vv(naux * vv, 0.0);
+    std::vector<double> bar_w_fit_i(n_occ * n_atoms, 0.0);
+
+    for (std::size_t tid = 0; tid < triple_fits.size(); ++tid) {
+      const auto& tf = triple_fits[tid];
+      const std::size_t m = tf.active_indices.size();
+      if (m == 0) continue;
+
+      const auto& bg_ov = bar_g_ovov_t[tid];
+      const auto& bg_vv = bar_g_vvov_t[tid];
+      const auto& bg_oo = bar_g_ooov_t[tid];
+
+      // 1) bar_e_vv_t = k_eov_t * bg_vv^T, bar_e_oo_t = k_eov_t * bg_oo^T.
+      std::vector<double> be_vv_t(m * vv, 0.0), be_oo_t(m * o3, 0.0);
+      tensor::cpu_gemm('N', 'T', m, vv, v3, tf.k_eov_t.data(), bg_vv.data(), be_vv_t.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'T', m, o3, v3, tf.k_eov_t.data(), bg_oo.data(), be_oo_t.data(), 1.0,
+                       0.0, plan);
+
+      // 2) rhs_m_v3 = e_vv_t * bg_vv + e_oo_t * bg_oo + e_ov_t * bg_ov  (for bar_k_fit)
+      //    bar_k_eov_tot = rhs_m_v3 + e_ov_t * bg_ov^T  (for bar_e_ov_t = k_fit * bar_k_eov_tot).
+      std::vector<double> rhs_mv3(m * v3, 0.0);
+      tensor::cpu_gemm('N', 'N', m, v3, vv, tf.e_vv_t.data(), bg_vv.data(), rhs_mv3.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'N', m, v3, o3, tf.e_oo_t.data(), bg_oo.data(), rhs_mv3.data(), 1.0,
+                       1.0, plan);
+      tensor::cpu_gemm('N', 'N', m, v3, v3, tf.e_ov_t.data(), bg_ov.data(), rhs_mv3.data(), 1.0,
+                       1.0, plan);
+
+      std::vector<double> bk_raw(m * m, 0.0);
+      tensor::cpu_gemm('N', 'T', m, m, v3, rhs_mv3.data(), tf.e_ov_t.data(), bk_raw.data(), 1.0,
+                       0.0, plan);
+
+      std::vector<double> rhs_eov = rhs_mv3;
+      tensor::cpu_gemm('N', 'T', m, v3, v3, tf.e_ov_t.data(), bg_ov.data(), rhs_eov.data(), 1.0,
+                       1.0, plan);
+      std::vector<double> be_ov_t(m * v3, 0.0);
+      tensor::cpu_gemm('N', 'N', m, v3, m, tf.k_fit_act.data(), rhs_eov.data(), be_ov_t.data(), 1.0,
+                       0.0, plan);
+
+      // Scatter active auxiliaries back into global raw-MO adjoints.
+      const std::size_t u_arr[3] = {tf.u0, tf.u1, tf.u2};
+      for (std::size_t q = 0; q < m; ++q) {
+        const std::size_t p = tf.active_indices[q];
+        for (std::size_t ab = 0; ab < vv; ++ab) bar_e_vv[p * vv + ab] += be_vv_t[q * vv + ab];
+        for (std::size_t s = 0; s < 3; ++s) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            bar_e_ov[(p * n_occ + u_arr[s]) * n_vir + a] += be_ov_t[q * v3 + s * n_vir + a];
+          }
+          for (std::size_t l = 0; l < n_occ; ++l) {
+            bar_e_oo[(p * n_occ + l) * n_occ + u_arr[s]] += be_oo_t[q * o3 + (l * 3 + s)];
+          }
+        }
+      }
+
+      // 3) Pull back bk_sym through K_fit = W M^{-1} W, M = W J W + gamma (I - W^2).
+      std::vector<double> bk_sym(m * m, 0.0);
+      for (std::size_t a = 0; a < m; ++a) {
+        for (std::size_t b = 0; b < m; ++b) {
+          bk_sym[a * m + b] = 0.5 * (bk_raw[a * m + b] + bk_raw[b * m + a]);
+        }
+      }
+      std::vector<double> z_bk(m * m, 0.0), bar_m(m * m, 0.0);
+      tensor::cpu_gemm('N', 'N', m, m, m, tf.z_act.data(), bk_sym.data(), z_bk.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', m, m, m, z_bk.data(), tf.z_act.data(), bar_m.data(), -1.0, 0.0,
+                       plan);
+      for (std::size_t a = 0; a < m; ++a) {
+        const std::size_t pa = tf.active_indices[a];
+        for (std::size_t b = 0; b < m; ++b) {
+          const std::size_t pb = tf.active_indices[b];
+          out.bar_j_ao_extra[pa * naux + pb] += tf.w_act[a] * bar_m[a * m + b] * tf.w_act[b];
+        }
+      }
+      for (std::size_t a = 0; a < m; ++a) {
+        double bm_wj_aa = 0.0;
+        for (std::size_t b = 0; b < m; ++b) {
+          bm_wj_aa += bar_m[a * m + b] * tf.w_act[b] * tf.j_act[b * m + a];
+        }
+        const double bw_p = 2.0 * z_bk[a * m + a] + 2.0 * bm_wj_aa -
+                            2.0 * opts.triple_fit_gamma * tf.w_act[a] * bar_m[a * m + a];
+        const std::size_t p = tf.active_indices[a];
+        const std::size_t atom = static_cast<std::size_t>((*in.aux_atoms)[p]);
+        const double wi = w_fit_i[tf.u0 * n_atoms + atom];
+        const double wj = w_fit_i[tf.u1 * n_atoms + atom];
+        const double wk = w_fit_i[tf.u2 * n_atoms + atom];
+        bar_w_fit_i[tf.u0 * n_atoms + atom] += bw_p * (1.0 - wj) * (1.0 - wk);
+        bar_w_fit_i[tf.u1 * n_atoms + atom] += bw_p * (1.0 - wi) * (1.0 - wk);
+        bar_w_fit_i[tf.u2 * n_atoms + atom] += bw_p * (1.0 - wi) * (1.0 - wj);
+      }
+    }
+
+    // Pull back bar_w_fit_i -> out.bar_d_atom.
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t atom = 0; atom < n_atoms; ++atom) {
+        out.bar_d_atom[i * n_atoms + atom] +=
+            bar_w_fit_i[i * n_atoms + atom] * quintic_smoothstep_deriv(d_atom[i * n_atoms + atom],
+                                                                       opts.triple_fit_lo,
+                                                                       opts.triple_fit_hi);
+      }
+    }
+
+    // Pull back raw MO 3-center adjoints (bar_e_oo, bar_e_ov, bar_e_vv) ->
+    // (out.bar_3c_ao_extra, out.bar_l_occ_extra, out.bar_c_vir_extra).
+    std::vector<double> ao_slice(nbf_sq, 0.0), half_o(nbf * n_occ, 0.0), half_v(nbf * n_vir, 0.0);
+    std::vector<double> tmp_lo(nbf * n_occ, 0.0), tmp_lv(nbf * n_vir, 0.0), bar_ao(nbf_sq, 0.0);
+    std::vector<double> boo_sym(oo, 0.0), bvv_sym(vv, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          ao_slice[mu * nbf + nu] = (*in.three_center_ao)[(mu * nbf + nu) * naux + p];
+        }
+      }
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, ao_slice.data(), in.l_occ->data(), half_o.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, nbf, ao_slice.data(), in.c_vir->data(), half_v.data(),
+                       1.0, 0.0, plan);
+
+      const double* beoo = bar_e_oo.data() + p * oo;
+      const double* beov = bar_e_ov.data() + p * ov;
+      const double* bevv = bar_e_vv.data() + p * vv;
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = 0; j < n_occ; ++j) {
+          boo_sym[i * n_occ + j] = beoo[i * n_occ + j] + beoo[j * n_occ + i];
+        }
+      }
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          bvv_sym[a * n_vir + b] = bevv[a * n_vir + b] + bevv[b * n_vir + a];
+        }
+      }
+
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, n_occ, half_o.data(), boo_sym.data(),
+                       out.bar_l_occ_extra.data(), 1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'T', nbf, n_occ, n_vir, half_v.data(), beov, out.bar_l_occ_extra.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, n_occ, half_o.data(), beov, out.bar_c_vir_extra.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, n_vir, half_v.data(), bvv_sym.data(),
+                       out.bar_c_vir_extra.data(), 1.0, 1.0, plan);
+
+      std::fill(bar_ao.begin(), bar_ao.end(), 0.0);
+      tensor::cpu_gemm('N', 'N', nbf, n_occ, n_occ, in.l_occ->data(), beoo, tmp_lo.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, tmp_lo.data(), in.l_occ->data(), bar_ao.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, n_occ, in.l_occ->data(), beov, tmp_lv.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, n_vir, tmp_lv.data(), in.c_vir->data(), bar_ao.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', nbf, n_vir, n_vir, in.c_vir->data(), bevv, tmp_lv.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, n_vir, tmp_lv.data(), in.c_vir->data(), bar_ao.data(),
+                       1.0, 1.0, plan);
+      for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
+        out.bar_3c_ao_extra[mn * naux + p] += bar_ao[mn];
+      }
+    }
   }
 
   return out;
@@ -848,6 +1374,15 @@ SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
       (!std::isfinite(options.triple_lo) || !std::isfinite(options.triple_hi) ||
        options.triple_hi <= options.triple_lo)) {
     throw std::invalid_argument("SmoothLocalTriples requires finite triple_lo < triple_hi");
+  }
+
+  if (options.enable_triple_local_fitting &&
+      (!std::isfinite(options.triple_fit_lo) || !std::isfinite(options.triple_fit_hi) ||
+       options.triple_fit_hi <= options.triple_fit_lo || !std::isfinite(options.triple_fit_gamma) ||
+       options.triple_fit_gamma <= 0.0)) {
+    throw std::invalid_argument(
+        "SmoothLocalTriples requires finite triple_fit_lo < triple_fit_hi and triple_fit_gamma > "
+        "0");
   }
 
   SmoothSpatialDlpnoOptions sp_opts = options.spatial_cc_options;

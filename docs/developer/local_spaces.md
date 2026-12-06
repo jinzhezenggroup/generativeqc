@@ -46,15 +46,27 @@ coupled-perturbed response stages.
   (`src/posthf/smooth_dlpno_spatial.{hpp,cpp,cuda.cu}`,
   `src/posthf/smooth_dlpno_triples.{hpp,cpp,cuda.cu}`): atom-summed
   $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$ PAO, local-fitting,
-  pair, and triple screening weights (strictly $SO(3)$-invariant on real-spherical
-  AO shells), active-space `n_frozen_core` support, and semicanonical local
+  pair, triple screening, and smooth triple-local DF fitting
+  (`enable_triple_local_fitting`, `triple_fit_lo/hi/gamma`) weights (strictly
+  $SO(3)$-invariant on real-spherical AO shells), active-space `n_frozen_core`
+  support, energy-only `hard_spatial_domain` control for 4-way hard/smooth
+  crossing audits, per-pair PNO spectrum diagnostics, and semicanonical local
   `(T0)` plus iterative local `(T1)` with full off-diagonal localized occupied
-  Fock couplings. For spatial calculations with `include_ccsd=true`, analytic
-  forces require `SmoothQuintic` (with finite $n_{\text{lo}} < n_{\text{hi}}$)
-  or `FullCanonical`; `HardPnoMp2Recovery` and `StepWeight` reject analytic
-  force requests.
+  Fock couplings and exact reverse-mode triple-local-fit adjoints. For spatial
+  calculations with `include_ccsd=true`, analytic forces require `SmoothQuintic`
+  (with finite $n_{\text{lo}} < n_{\text{hi}}$) or `FullCanonical`;
+  `HardPnoMp2Recovery`, `StepWeight`, and `hard_spatial_domain=true` reject
+  analytic force requests.
 - **Open-shell Smooth DLPNO-UHF**
   (`src/posthf/smooth_dlpno_uhf.{hpp,cpp,cuda.cu}`):
+  - Supports full open-shell dual-domain smooth locality: spin-resolved moving
+    PAO virtual domains (`enable_pao_domain`, `pao_lo/hi` via $U_v = S^{1/2}
+    C_{\text{vir}}$), regularized local DF fitting (`enable_local_fitting`,
+    `fit_lo/hi/gamma`), independent smooth UMP2-PNO compression
+    (`mp2_mode = SmoothMp2Pno`, `mp2_n_lo/hi`), and Smooth CC-PNO / `(T0)` /
+    `(T1)` with separate `mp2_anchor_forces` for $E_{\text{CC,inc}} =
+    E_{\text{CC,pair}} - E_{\text{MP2,anchor}}$ and exact reverse-mode analytic
+    forces.
   - Uses atom-summed Mulliken support proxies
     $d_{\text{atom}}[i, A] = \sum_{\mu \in A} ((SL)_{\mu i})^2$, which are
     strictly $SO(3)$-invariant for real-spherical AO shells so linear
@@ -66,31 +78,36 @@ coupled-perturbed response stages.
   - Normalizes per-orbital singles filters $W_{s,\sigma}[i]$ by the smooth
     partner-weight sum $S_i = \sum_j w_{ij}$ (with a $C^2$ quintic floor for
     $S_i < 10^{-3}$) so distant zero-weight fragments preserve size consistency,
-    and accepts optional external `initial_density_alpha` / `initial_density_beta`
-    (`dm0`) initial guesses for DF-UHF reconvergence.
+    and accepts external `initial_density_alpha` / `initial_density_beta`
+    (`dm0`) initial guesses (including converged native CPU/CUDA DF-UKS spin
+    densities) for DF-UHF reconvergence.
   - Solves symmetric coupled UHF CPHF with preconditioned conjugate gradients
     (PCG) and handles empty minority-spin channels ($n_{\text{occ},\beta} = 0$)
     and small-core scalar MDF ECPs (`ECP10MDF`, `ECP28MDF`) analytically.
-- **Unified multi-cardinal focal-point driver**
-  (`src/posthf/smooth_dlpno_focal.{hpp,cpp}`):
+- **Unified multi-cardinal focal-point driver & upstream P4 integration**
+  (`src/posthf/smooth_dlpno_focal.{hpp,cpp}`, `src/posthf/f12_focal.{hpp,cpp}`):
   - `execute_smooth_dlpno_focal_cpu` (E+F) and
     `execute_smooth_dlpno_focal_energy_cpu` (strict energy-only) combine
     multi-cardinal CBS HF(+CABS) and local MP2 + molecular DF-MP2-F12/3C(FIX)
-    corrections, conventional local CCSD increments (explicitly flagged in
+    corrections (both closed-shell RHF and open-shell UHF), conventional local
+    CCSD increments (explicitly flagged in
     `provenance.is_hybrid_f12_conventional_cc` when paired with F12),
     `SmoothFocalTriplesModel` (`None`, `LocalT0`, `LocalT1`, `LocalT0Plus`,
     `LocalT1Plus` via per-occupied-orbital build-time AOT Kállay `(T+)` in the
     shared localized active occupied frame with exact cotangents and CPL
-    pullback), and optional additive `ΔCV` and closed-shell X2C-1e/DLU `ΔSR`
-    slots.
-  - Closed-shell Smooth focal slots enforce same-root HF and active occupied
-    subspace agreement between F12 and Smooth RHF, reject mismatched
-    `n_frozen_core` vs `delta_cv_slot.options.n_frozen_valence` to prevent
-    core-valence double counting, and reject unshared separate
-    `df_jk_aux_system` on Smooth F12 slots.
-  - Open-shell UHF F12/CABS and UHF X2C-1e `ΔSR` currently reject explicitly
-    with `std::invalid_argument` (open-shell heavy-atom scalar relativity uses
-    small-core MDF ECPs).
+    pullback), and optional additive `ΔCV` and closed-shell/open-shell X2C-1e/DLU
+    `ΔSR` slots.
+  - Upstream `f12::execute_f12_focal_cpu` directly supports Smooth DLPNO
+    dispatch via `F12FocalRequest::smooth_dlpno` (including dual-cardinal
+    `high_ccsd_slot` and `(T+)`), preserving exact parity with the canonical
+    F12 focal path when `full_canonical=true`.
+  - Smooth focal slots enforce same-root HF and active occupied subspace
+    agreement (both RHF and UHF $\alpha/\beta$) between F12 and Smooth local
+    solvers, reject mismatched `n_frozen_core` vs
+    `delta_cv_slot.options.n_frozen_valence` to prevent core-valence double
+    counting, and reject unshared separate `df_jk_aux_system` on Smooth F12
+    slots. Open-shell UHF F12/CABS fails closed on `n_frozen_core != 0` and
+    `(T+)` (use `LocalT0`/`LocalT1` with `n_frozen_core == 0`).
 - **Bounded sparse-block Smooth/Hard DLPNO execution core**
   (`src/posthf/smooth_dlpno_sparse.{hpp,cpp}`,
   `src/posthf/smooth_dlpno_sparse_cuda.cu`):
@@ -98,31 +115,35 @@ coupled-perturbed response stages.
     stack without dense $O^2 V^2$ or $O^3 V^3$ allocations when spatial/PNO/TNO
     locality is active, supporting `FullCanonical`, `HardPnoMp2Recovery`, and
     `SmoothQuintic` modes with `LocalT0` (streaming $O(r_{\text{tno}}^3)$ scratch,
-    zero persistent $T_3$) and iterative `LocalT1` (bounded active compressed
-    $r_{\text{tno}}^3$ blocks).
+    zero persistent $T_3$, and contiguous local-fitting AO transform when
+    $m_{\text{aux}}(ijk) < 0.75 N_{\text{aux}}$) and iterative `LocalT1`
+    (bounded active compressed $r_{\text{tno}}^3$ blocks).
   - Combines $SO(3)$-invariant atom-summed PAO/fit/pair/triple domains,
     compact $m_{\text{ao}} \times m_{\text{ao}}$ Gram PAO orthogonalization,
     1-orbital-slice BLAS-3 iterative LMP2, smooth $C^2$ MP2 pair-energy
     screening (`enable_pair_energy_screening`, retaining 100% of weak-pair
-    LMP2 dispersion energy in `mp2_pno_recovery_energy`), outer-$k$ BLAS-3
-    exchange-ring CCSD, and CSR strong-pair triple enumeration with 3-split
-    shared $T_3$ contractions.
+    LMP2 dispersion energy in `mp2_pno_recovery_energy`), local-AO Löwdin
+    neighborhood outer-$k$ BLAS-3 exchange-ring CCSD, and CSR strong-pair triple
+    enumeration with 3-split shared $T_3$ contractions.
   - Enforces explicit `host_memory_budget_bytes` (fail-closed preflight) and
     `device_memory_budget_bytes` (automatic multi-chunk batching, fail-closed if
     a single padded pair/triple exceeds budget), and provides bucketed GPU
     acceleration (`use_cuda=true`, `run_sparse_dlpno_ladder_buckets_cuda`,
     `run_sparse_dlpno_triples_gemm_batch_cuda`) through the shared
-    `CudaContractionContext` / `generativeqc_tensor::gemm` provider with aligned
-    rank/aux bucketing.
+    `CudaContractionContext` / `generativeqc_tensor::gemm` provider with
+    resident reusable device workspace buffers and aligned rank/aux bucketing.
 
 See the
 [Smooth DLPNO-UHF and focal decision note](../../.agents/notes/implemented/numerics/2026-12-04-smooth-dlpno-uhf-screening-and-focal.md),
 the
 [Smooth DLPNO invariants and per-orbital (T+) note](../../.agents/notes/implemented/numerics/2026-12-05-smooth-dlpno-invariants-and-per-orbital-tplus.md),
+the
+[Sparse-block Smooth DLPNO performance note](../../.agents/notes/implemented/performance/2026-12-05-sparse-block-smooth-dlpno-core.md),
 and the
-[Sparse-block Smooth DLPNO performance note](../../.agents/notes/implemented/performance/2026-12-05-sparse-block-smooth-dlpno-core.md)
-for the $SO(3)$ invariance analysis, size-consistency derivations, ablation
-checks, sparse memory/scaling evidence, and verification gates.
+[Smooth DLPNO audit completion and 4-way crossing note](../../.agents/notes/implemented/numerics/2026-12-06-smooth-dlpno-audit-completion.md)
+for the $SO(3)$ invariance analysis, 4-way hard/smooth crossing methodology,
+UHF dual-domain/F12/SR integration, calibration benchmarks, sparse scaling
+evidence, and verification gates.
 
 ## Experimental Python local-space prototype
 

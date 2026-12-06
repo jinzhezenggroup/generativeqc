@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
@@ -145,15 +146,24 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   const bool want_tplus = is_tplus_model(t_model);
 
   if (use_uhf) {
-    if (req.enable_f12 && slot.cabs_system.has_value()) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal open-shell UHF F12/CABS is not enabled; omit cabs_system or set "
-          "enable_f12=false on UHF slots");
-    }
     if (want_tplus) {
       throw std::invalid_argument(
-          "SmoothDlpnoFocal local (T+) requires an F12/CABS slot with matched MP2-F12/MP2 ratio");
+          "SmoothDlpnoFocal open-shell local (T+) requires localized per-orbital UHF-F12 "
+          "decomposition, which is not yet supported");
     }
+    const bool f12_available = req.enable_f12 && slot.cabs_system.has_value();
+    const bool do_f12 = f12_available && contribute_f12_energy;
+    if (do_f12 && req.uhf_options.n_frozen_core != 0) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal open-shell UHF F12/CABS requires n_frozen_core == 0");
+    }
+    if (do_f12 && slot.df_jk_aux_system.has_value()) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal open-shell Smooth slots require a shared DF auxiliary basis; "
+          "separate df_jk_aux_system is not supported");
+    }
+    out.used_f12 = do_f12;
+
     SmoothUhfDlpnoOptions uopts = req.uhf_options;
     uopts.include_ccsd = run_ccsd;
     uopts.triples_model = run_ccsd ? t_parent : SmoothTriplesModel::None;
@@ -162,18 +172,92 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     uopts.linalg_plan = req.linalg_plan;
 
     const auto ur = compute_smooth_uhf_dlpno_cpu(slot.obs_system, slot.df_aux_system, uopts);
-    out.hf_cabs_e = ur.hf_energy;
+    double cabs_e = 0.0;
+    std::vector<double> cabs_f(ncoord, 0.0);
+    if (do_f12) {
+      f12::MolecularDfMp2F12Options f12_opts{};
+      f12_opts.slater_beta = slot.slater_beta;
+      f12_opts.metric_relative_threshold = req.metric_relative_threshold;
+      f12_opts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
+      f12_opts.compute_forces = compute_forces;
+      f12_opts.unrestricted = true;
+      f12_opts.n_frozen_core = 0;
+      f12_opts.linalg_plan = req.linalg_plan;
+      const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
+                                                            slot.df_aux_system, f12_opts);
+      const double hf_diff = std::abs(fr.hf_energy - ur.hf_energy);
+      if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal UHF F12/Smooth same-root HF energy mismatch: |dE_HF| = " +
+            std::to_string(hf_diff));
+      }
+      // Verify alpha & beta occupied subspace agreement: ||O^T O - I||_max where O = C_f12^T S
+      // C_uhf.
+      const std::size_t nbf = fr.n_obs_ao;
+      std::vector<double> s_ao(nbf * nbf, 0.0);
+      integrals::cross_overlap(slot.obs_system, slot.obs_system, s_ao);
+      const std::size_t n_mo_ur = ur.n_occ_alpha + ur.n_vir_alpha;
+      auto subspace_err = [&](const std::vector<double>& c_f12, const std::vector<double>& c_ur,
+                              std::size_t n_o) -> double {
+        if (n_o == 0) return 0.0;
+        const std::size_t n_mo_f12 = c_f12.size() / nbf;
+        std::vector<double> ca(nbf * n_o, 0.0), cb(nbf * n_o, 0.0), scb(nbf * n_o, 0.0),
+            ov(n_o * n_o, 0.0), oto(n_o * n_o, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t i = 0; i < n_o; ++i) {
+            ca[mu * n_o + i] = c_f12[mu * n_mo_f12 + i];
+            cb[mu * n_o + i] = c_ur[mu * n_mo_ur + i];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', nbf, n_o, nbf, s_ao.data(), cb.data(), scb.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        tensor::cpu_gemm('T', 'N', n_o, n_o, nbf, ca.data(), scb.data(), ov.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        tensor::cpu_gemm('T', 'N', n_o, n_o, n_o, ov.data(), ov.data(), oto.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        double merr = 0.0;
+        for (std::size_t i = 0; i < n_o; ++i) {
+          for (std::size_t j = 0; j < n_o; ++j) {
+            merr = std::max(merr, std::abs(oto[i * n_o + j] - ((i == j) ? 1.0 : 0.0)));
+          }
+        }
+        return merr;
+      };
+      const double err_a =
+          subspace_err(fr.mo_coefficients_obs, ur.canonical_mo_alpha, ur.n_occ_alpha);
+      const double err_b =
+          subspace_err(fr.mo_coefficients_obs_beta, ur.canonical_mo_beta, ur.n_occ_beta);
+      const double sub_err = std::max(err_a, err_b);
+      if (!std::isfinite(sub_err) || sub_err > 1.0e-5) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal UHF F12/Smooth occupied subspace mismatch: max_err = " +
+            std::to_string(sub_err));
+      }
+      out.cabs_rank = fr.n_cabs;
+      out.same_root_hf_diff = hf_diff;
+      out.same_root_subspace_error = sub_err;
+      cabs_e = fr.cabs_singles_energy;
+      out.f12_inc_e = fr.f12_correction_energy;
+      out.work += fr.contraction_work;
+      if (compute_forces) {
+        cabs_f = fr.cabs_singles_forces;
+        out.f12_inc_f = fr.f12_correction_forces;
+      }
+    }
+    out.hf_cabs_e = ur.hf_energy + cabs_e;
     out.mp2_local_e = ur.mp2_corr_energy;
-    out.mp2_f12_e = ur.mp2_corr_energy;
+    out.mp2_f12_e = ur.mp2_corr_energy + out.f12_inc_e;
     out.cc_inc_e = ur.local_cc_increment_energy;
     out.triples_e = ur.triples_energy;
     out.work += ur.contraction_work;
     if (compute_forces) {
-      out.hf_cabs_f = ur.hf_forces;
-      out.mp2_local_f = ur.mp2_forces;
-      out.mp2_f12_f = ur.mp2_forces;
-      out.cc_inc_f = ur.cc_increment_forces;
-      out.triples_f = ur.triples_forces;
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        out.hf_cabs_f[c] = ur.hf_forces[c] + cabs_f[c];
+        out.mp2_local_f[c] = ur.mp2_forces[c];
+        out.mp2_f12_f[c] = ur.mp2_forces[c] + out.f12_inc_f[c];
+        out.cc_inc_f[c] = ur.cc_increment_forces[c];
+        out.triples_f[c] = ur.triples_forces[c];
+      }
     }
     return out;
   }
@@ -607,22 +691,19 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     }
   }
 
-  // 4. Optional additive ΔSR (spin-free X2C-1e / DLU-X2C-1e scalar-relativistic) correction!
+  // 4. Optional additive ΔSR (spin-free X2C-1e / DLU-X2C-1e scalar-relativistic) correction
+  //    for both closed-shell RHF and open-shell UHF slots!
   if (request.delta_sr_slot.has_value()) {
-    if (use_uhf) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal additive X2C ΔSR is currently supported for closed-shell RHF slots "
-          "(heavy-atom open-shell scalar relativity is provided by small-core MDF ECPs)");
-    }
     const auto& sr_slot = *request.delta_sr_slot;
     f12::F12CorrectionOptions sr_opts = sr_slot.options;
+    sr_opts.unrestricted = use_uhf;
     sr_opts.compute_forces = do_forces;
     sr_opts.metric_relative_threshold = request.metric_relative_threshold;
     sr_opts.linalg_plan = request.linalg_plan;
     const auto sr =
         f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
-    push_comp("delta_sr", 1.0, sr.delta_sr_total_energy, sr.delta_sr_total_forces,
-              res.delta_sr_energy, res.delta_sr_forces);
+    push_comp(use_uhf ? "delta_sr_uhf" : "delta_sr", 1.0, sr.delta_sr_total_energy,
+              sr.delta_sr_total_forces, res.delta_sr_energy, res.delta_sr_forces);
   }
 
   res.provenance.is_hybrid_f12_conventional_cc = res.provenance.f12_active && request.include_ccsd;

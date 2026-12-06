@@ -34,6 +34,44 @@ struct F12AdditiveSlot {
   F12CorrectionOptions options{};
 };
 
+/** Optional Smooth DLPNO provider settings for dispatching upstream `execute_f12_focal_cpu`
+ * through the unified native `generativeqc::local_cc` Smooth DLPNO focal engine.
+ * When `enabled == false` (default), canonical F12 focal execution is 100% unchanged. */
+struct F12FocalSmoothDlpnoOptions {
+  bool enabled{false};
+  /** Run all-ones FullCanonical limit (disables PNO/spatial truncation for regression parity). */
+  bool full_canonical{false};
+  bool localize_occupied{true};
+  std::size_t n_frozen_core{0};
+  double pno_n_lo{1.0e-7};
+  double pno_n_hi{3.33e-7};
+  bool enable_mp2_pno{false};
+  double mp2_n_lo{5.0e-9};
+  double mp2_n_hi{1.0e-8};
+  bool enable_pao_domain{false};
+  double pao_lo{1.0e-4};
+  double pao_hi{1.0e-2};
+  bool enable_local_fitting{false};
+  double fit_lo{1.0e-4};
+  double fit_hi{1.0e-2};
+  double fit_gamma{1.0};
+  bool enable_pair_screening{false};
+  double pair_lo{1.0e-6};
+  double pair_hi{1.0e-3};
+  /** Use iterative local (T1) / (T1+) instead of semicanonical (T0) / (T0+). */
+  bool use_local_t1{false};
+  bool enable_tno_filter{false};
+  double tno_lo{1.0e-7};
+  double tno_hi{1.0e-5};
+  bool enable_triple_screening{false};
+  double triple_lo{1.0e-7};
+  double triple_hi{1.0e-4};
+  bool enable_triple_local_fitting{false};
+  double triple_fit_lo{1.0e-4};
+  double triple_fit_hi{1.0e-2};
+  double triple_fit_gamma{1.0};
+};
+
 /** Componentwise F12 focal-point transaction request (#3206).
  *
  * Supports single-cardinal or two-point CBS extrapolation for HF+CABS
@@ -55,8 +93,13 @@ struct F12FocalRequest {
   /** Optional slot for high-level ΔCCSD-F12b = E(CCSD-F12b) - E(MP2-F12) + triples (#3201/#3202).
    */
   std::optional<F12BasisSlot> ccsd_slot;
+  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of high-level CC+triples
+   * (supported when `smooth_dlpno.enabled == true`). */
+  std::optional<F12BasisSlot> high_ccsd_slot;
   bool ccsd_enable_f12{true};
   F12TriplesModel triples_model{F12TriplesModel::None};
+  /** Optional Smooth DLPNO provider configuration (default disabled => canonical F12 focal). */
+  F12FocalSmoothDlpnoOptions smooth_dlpno{};
   /** Optional additive core-valence DF-MP2 correction slot (#3205). */
   std::optional<F12AdditiveSlot> delta_cv_slot;
   /** Optional additive scalar-relativistic (X2C/DLU) DF-MP2 correction slot (#3205). */
@@ -182,6 +225,11 @@ struct F12FocalResult {
   double delta_cv_energy{0.0};
   double delta_sr_energy{0.0};
   bool is_unrestricted{false};
+  /** True when executed through the Smooth DLPNO focal provider (`request.smooth_dlpno.enabled`).
+   */
+  bool used_smooth_dlpno{false};
+  /** Explicit provenance flag when Smooth DLPNO uses molecular F12 + conventional local CC. */
+  bool is_hybrid_f12_conventional_cc{false};
   std::vector<F12FocalComponentRecord> components;
   std::size_t contraction_work{0};
   /** Reference primary-slot state for same-root displacement validation (#3206). */

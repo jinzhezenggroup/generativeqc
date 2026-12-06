@@ -48,6 +48,15 @@ struct SmoothLocalTriplesOptions {
   double triple_lo{1.0e-7};
   double triple_hi{1.0e-4};
 
+  /** Enable smooth C2 triple-local regularized density fitting
+   * M_ijk = W_ijk J W_ijk + gamma (I - W_ijk^2), K_fit[ijk] = W_ijk M_ijk^{-1} W_ijk,
+   * where w_ijk[A] = 1 - (1 - w_i[A])(1 - w_j[A])(1 - w_k[A]) is SO(3)-invariant and
+   * reduces identically to global DF in the all-unit limit. */
+  bool enable_triple_local_fitting{false};
+  double triple_fit_lo{1.0e-4};
+  double triple_fit_hi{1.0e-2};
+  double triple_fit_gamma{1.0};
+
   /** Iterative (T1) amplitude and Lambda_3 convergence controls. */
   double t1_tolerance{1.0e-11};
   std::size_t t1_max_iterations{80};

@@ -73,6 +73,13 @@ struct SmoothSpatialDlpnoOptions {
    * Must be invariant (< 1e-14) vs false for value, residuals, and analytic forces. */
   bool drop_zero_weight_sparse{true};
 
+  /** Hard spatial-domain control (energy-only): replaces C2 quintic spatial weights
+   * (PAO atom weights, PAO Gram spectral filter, local fitting weights, and pair weights)
+   * with step indicators at the upper thresholds (pao_hi, pao_spec_hi, fit_hi, pair_hi),
+   * genuinely changing parent domain membership, local metric M_ij, and integrals.
+   * Analytic force requests fail closed when hard_spatial_domain == true. */
+  bool hard_spatial_domain{false};
+
   // Local MP2 virtual compression settings.
   SmoothMp2Mode mp2_mode{SmoothMp2Mode::FullParent};
   SmoothMp2Preset mp2_preset{SmoothMp2Preset::Custom};
@@ -96,8 +103,11 @@ struct SmoothSpatialPairDiagnostic {
   double pair_weight{1.0};
   bool hard_pair_kept{true};
   std::size_t mp2_hard_pno_rank{0};
+  std::size_t mp2_partial_pno_count{0};
   std::size_t cc_hard_pno_rank{0};
   std::size_t cc_partial_pno_count{0};
+  std::size_t pao_gram_hard_rank{0};
+  std::vector<double> pno_occupations;
 };
 
 /** Complete energy, componentwise analytic forces, and spatial/PNO diagnostics. */

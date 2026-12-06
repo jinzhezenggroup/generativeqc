@@ -705,6 +705,193 @@ void test_f12_rotation_and_guard_regressions() {
           "unused CABS on conventional ccsd_slot must not mark result as F12/hybrid");
 }
 
+void test_uhf_f12_sr_and_upstream_f12_focal_integration() {
+  // 1. Open-shell UHF bent H2O+ doublet (non-degenerate ground state, avoiding diatomic pi_x/pi_y
+  //    orbital degeneracy!): F12/CABS + X2C-1e ΔSR + dual-domain Smooth UHF (PAO + local-fit
+  //    + SmoothMp2Pno + SmoothQuintic CC-PNO + LocalT0) with ALL 9/9-axis FD!
+  const std::vector<Atom> h2o_plus_atoms = {
+      Atom{8, {0.0, 0.0, 0.0}},
+      Atom{1, {1.42, 1.12, 0.06}},
+      Atom{1, {-1.38, 1.15, -0.05}},
+  };
+  auto build_uhf_f12_sr_req = [&](const std::vector<Atom>& geom, bool forces) {
+    SmoothDlpnoFocalRequest req{};
+    req.primary_slot =
+        build_slot(geom, /*charge=*/1, /*mult=*/2, /*cardinal=*/2, /*with_cabs=*/true,
+                   /*ecp=*/false);
+    req.enable_f12 = true;
+    req.include_ccsd = true;
+    req.triples_model = SmoothFocalTriplesModel::LocalT0;
+    req.compute_forces = forces;
+    req.uhf_options.mode = SmoothPnoMode::SmoothQuintic;
+    req.uhf_options.n_lo = 1.0e-5;
+    req.uhf_options.n_hi = 1.0e-3;
+    req.uhf_options.enable_pao_domain = true;
+    req.uhf_options.pao_lo = 0.05;
+    req.uhf_options.pao_hi = 0.85;
+    req.uhf_options.enable_local_fitting = true;
+    req.uhf_options.fit_lo = 0.05;
+    req.uhf_options.fit_hi = 0.85;
+    req.uhf_options.fit_gamma = 0.1;
+    req.uhf_options.mp2_mode = SmoothMp2Mode::SmoothMp2Pno;
+    req.uhf_options.mp2_n_lo = 5.0e-6;
+    req.uhf_options.mp2_n_hi = 5.0e-4;
+    req.uhf_options.n_frozen_core = 0;
+
+    F12AdditiveSlot sr_slot{};
+    sr_slot.obs_system = req.primary_slot.obs_system;
+    sr_slot.df_aux_system = req.primary_slot.df_aux_system;
+    sr_slot.options.n_frozen_valence = 0;
+    req.delta_sr_slot = sr_slot;
+    return req;
+  };
+
+  const auto r_uhf_ef = execute_smooth_dlpno_focal_cpu(build_uhf_f12_sr_req(h2o_plus_atoms, true));
+  const auto r_uhf_e =
+      execute_smooth_dlpno_focal_energy_cpu(build_uhf_f12_sr_req(h2o_plus_atoms, true));
+  require(r_uhf_ef.provenance.is_open_shell_uhf && r_uhf_ef.provenance.f12_active &&
+              r_uhf_ef.provenance.is_hybrid_f12_conventional_cc &&
+              !r_uhf_ef.provenance.cabs_ranks.empty() && r_uhf_ef.provenance.cabs_ranks[0] > 0 &&
+              r_uhf_ef.provenance.same_root_max_hf_diff < 1.0e-9 &&
+              r_uhf_ef.provenance.same_root_max_subspace_error < 1.0e-7,
+          "UHF F12+ΔSR provenance/same-root verification failed");
+  require(std::abs(r_uhf_ef.delta_sr_energy) > 1.0e-6, "expected nonzero open-shell X2C ΔSR");
+  require(std::abs(r_uhf_ef.total_energy - r_uhf_e.total_energy) < 1.0e-11,
+          "UHF F12+ΔSR E+F vs E-only energy mismatch");
+
+  const double h = 4.0e-4;
+  double max_tot_err = 0.0, max_sr_err = 0.0, max_mp2_err = 0.0;
+  for (std::size_t c = 0; c < 9; ++c) {
+    auto eval = [&](double d) {
+      auto g = h2o_plus_atoms;
+      g[c / 3].position[c % 3] += d;
+      return execute_smooth_dlpno_focal_energy_cpu(build_uhf_f12_sr_req(g, false));
+    };
+    const auto pc = eval(+h);
+    const auto mc = eval(-h);
+    const auto pf = eval(+0.5 * h);
+    const auto mf = eval(-0.5 * h);
+    auto rich = [&](double epc, double emc, double epf, double emf) {
+      return (4.0 * (-(epf - emf) / h) - (-(epc - emc) / (2.0 * h))) / 3.0;
+    };
+    max_tot_err = std::max(
+        max_tot_err, std::abs(r_uhf_ef.total_forces[c] - rich(pc.total_energy, mc.total_energy,
+                                                              pf.total_energy, mf.total_energy)));
+    max_sr_err = std::max(max_sr_err, std::abs(r_uhf_ef.delta_sr_forces[c] -
+                                               rich(pc.delta_sr_energy, mc.delta_sr_energy,
+                                                    pf.delta_sr_energy, mf.delta_sr_energy)));
+    max_mp2_err =
+        std::max(max_mp2_err, std::abs(r_uhf_ef.local_mp2_f12_forces[c] -
+                                       rich(pc.local_mp2_f12_energy, mc.local_mp2_f12_energy,
+                                            pf.local_mp2_f12_energy, mf.local_mp2_f12_energy)));
+  }
+  std::cout << std::scientific << std::setprecision(3)
+            << "[UHF-F12+SR-Focal-9/9] cabs_rank=" << r_uhf_ef.provenance.cabs_ranks[0]
+            << " E_sr=" << r_uhf_ef.delta_sr_energy << " MP2F12_err=" << max_mp2_err
+            << " SR_err=" << max_sr_err << " TOT_err=" << max_tot_err << "\n";
+  require(max_mp2_err < 1.0e-7 && max_sr_err < 1.0e-7 && max_tot_err < 1.0e-7,
+          "open-shell UHF F12 + X2C ΔSR 9/9-axis focal FD failed");
+
+  // 2. Upstream P4 `f12::execute_f12_focal_cpu` Smooth DLPNO integration:
+  //    (a) FullCanonical regression parity vs canonical `execute_f12_focal_cpu`
+  //    (HF+CABS+MP2-F12+ΔSR)
+  const std::vector<Atom> lih = {
+      Atom{3, {0.0, 0.0, 0.0}},
+      Atom{1, {0.0, 0.0, 3.05}},
+  };
+  auto to_f12_slot = [](const SmoothDlpnoFocalSlot& s) {
+    f12::F12BasisSlot out{};
+    out.obs_system = s.obs_system;
+    out.cabs_system = *s.cabs_system;
+    out.df_aux_system = s.df_aux_system;
+    out.cardinal = s.cardinal;
+    out.slater_beta = s.slater_beta;
+    return out;
+  };
+  const auto slot2 = build_slot(lih, 0, 1, /*cardinal=*/2, /*with_cabs=*/true, false, 1.0);
+  const auto slot3 = build_slot(lih, 0, 1, /*cardinal=*/3, /*with_cabs=*/true, false, 1.1);
+  {
+    f12::F12FocalRequest can_req{};
+    can_req.primary_slot = to_f12_slot(slot2);
+    can_req.high_cardinal_slot = to_f12_slot(slot3);
+    can_req.compute_forces = true;
+    F12AdditiveSlot sr{};
+    sr.obs_system = slot2.obs_system;
+    sr.df_aux_system = slot2.df_aux_system;
+    can_req.delta_sr_slot = sr;
+    const auto r_can = f12::execute_f12_focal_cpu(can_req);
+
+    f12::F12FocalRequest sm_req = can_req;
+    sm_req.smooth_dlpno.enabled = true;
+    sm_req.smooth_dlpno.full_canonical = true;
+    const auto r_sm = f12::execute_f12_focal_cpu(sm_req);
+    const double dE = std::abs(r_sm.total_energy - r_can.total_energy);
+    double max_dF = 0.0;
+    for (std::size_t c = 0; c < 6; ++c) {
+      max_dF = std::max(max_dF, std::abs(r_sm.total_forces[c] - r_can.total_forces[c]));
+    }
+    std::cout << "[upstream-f12-focal-canonical-parity] |dE|=" << dE << " max|dF|=" << max_dF
+              << "\n";
+    require(r_sm.used_smooth_dlpno && !r_can.used_smooth_dlpno && dE < 1.0e-10 && max_dF < 1.0e-9,
+            "upstream execute_f12_focal_cpu Smooth FullCanonical parity mismatch");
+  }
+
+  //    (b) Dual-cardinal high_ccsd_slot + TPlus directly through upstream `execute_f12_focal_cpu`!
+  {
+    f12::F12FocalRequest req{};
+    req.primary_slot = to_f12_slot(slot2);
+    req.high_cardinal_slot = to_f12_slot(slot3);
+    req.ccsd_slot = to_f12_slot(slot2);
+    req.high_ccsd_slot = to_f12_slot(slot3);
+    req.triples_model = f12::F12TriplesModel::TPlus;
+    req.compute_forces = true;
+    req.smooth_dlpno.enabled = true;
+    req.smooth_dlpno.full_canonical = false;
+    req.smooth_dlpno.pno_n_lo = 1.0e-5;
+    req.smooth_dlpno.pno_n_hi = 1.0e-3;
+    req.smooth_dlpno.enable_pao_domain = true;
+    req.smooth_dlpno.pao_lo = 0.05;
+    req.smooth_dlpno.pao_hi = 0.85;
+    req.smooth_dlpno.enable_local_fitting = true;
+    req.smooth_dlpno.fit_lo = 0.05;
+    req.smooth_dlpno.fit_hi = 0.85;
+    req.smooth_dlpno.fit_gamma = 0.1;
+    req.smooth_dlpno.enable_mp2_pno = true;
+    req.smooth_dlpno.mp2_n_lo = 5.0e-6;
+    req.smooth_dlpno.mp2_n_hi = 5.0e-4;
+    const auto r_ef = f12::execute_f12_focal_cpu(req);
+    require(r_ef.used_smooth_dlpno && r_ef.is_hybrid_f12_conventional_cc,
+            "expected Smooth hybrid provenance through upstream execute_f12_focal_cpu");
+
+    const std::vector<std::size_t> all6 = {0, 1, 2, 3, 4, 5};
+    const double hc = 4.0e-4;
+    double max_err = 0.0;
+    for (std::size_t c : all6) {
+      auto eval = [&](double d) {
+        auto g = lih;
+        g[c / 3].position[c % 3] += d;
+        f12::F12FocalRequest r = req;
+        r.compute_forces = false;
+        const auto s2 = build_slot(g, 0, 1, 2, true, false, 1.0);
+        const auto s3 = build_slot(g, 0, 1, 3, true, false, 1.1);
+        r.primary_slot = to_f12_slot(s2);
+        r.high_cardinal_slot = to_f12_slot(s3);
+        r.ccsd_slot = to_f12_slot(s2);
+        r.high_ccsd_slot = to_f12_slot(s3);
+        return f12::execute_f12_focal_cpu(r).total_energy;
+      };
+      const double f_fd = (4.0 * (-(eval(+0.5 * hc) - eval(-0.5 * hc)) / hc) -
+                           (-(eval(+hc) - eval(-hc)) / (2.0 * hc))) /
+                          3.0;
+      max_err = std::max(max_err, std::abs(r_ef.total_forces[c] - f_fd));
+    }
+    std::cout << "[upstream-f12-focal-Smooth-highCCSD-CBS-6/6] E_tot=" << std::setprecision(10)
+              << r_ef.total_energy << std::setprecision(3) << " max_fd_err=" << max_err << "\n";
+    require(max_err < 1.0e-7,
+            "upstream execute_f12_focal_cpu Smooth dual-cardinal high_ccsd_slot FD failed");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -713,6 +900,7 @@ int main() {
     test_per_orbital_tplus_fragment_additivity_and_high_ccsd_cbs();
     test_open_shell_uhf_ecp_multicardinal_focal_crossing();
     test_f12_rotation_and_guard_regressions();
+    test_uhf_f12_sr_and_upstream_f12_focal_integration();
     std::cout << "ALL PHASE 4B UNIFIED SMOOTH DLPNO-F12 / UHF-ECP FOCAL TESTS PASSED\n";
     return 0;
   } catch (const std::exception& ex) {

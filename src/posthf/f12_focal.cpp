@@ -11,6 +11,7 @@
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "posthf/smooth_dlpno_focal.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -47,6 +48,9 @@ F12FocalRequest shifted_request(const F12FocalRequest& base, std::size_t coord, 
   }
   if (req.ccsd_slot.has_value()) {
     shift_slot_coord(*req.ccsd_slot, coord, delta);
+  }
+  if (req.high_ccsd_slot.has_value()) {
+    shift_slot_coord(*req.high_ccsd_slot, coord, delta);
   }
   if (req.delta_cv_slot.has_value()) {
     shift_additive_slot_coord(*req.delta_cv_slot, coord, delta);
@@ -108,6 +112,9 @@ void validate_focal_request_geometry(const F12FocalRequest& request) {
   }
   if (request.ccsd_slot.has_value()) {
     validate_f12_slot_geometry(ref, *request.ccsd_slot, "ccsd_slot");
+  }
+  if (request.high_ccsd_slot.has_value()) {
+    validate_f12_slot_geometry(ref, *request.high_ccsd_slot, "high_ccsd_slot");
   }
   if (request.delta_cv_slot.has_value()) {
     validate_same_ordered_geometry(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
@@ -519,6 +526,145 @@ SameRootDiagnostic check_same_root_continuity_cpu(
 F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   validate_focal_request_geometry(request);
   const bool use_uhf = request.unrestricted || (request.primary_slot.obs_system.multiplicity != 1);
+
+  // Optional Smooth DLPNO provider dispatch through the unified native local_cc focal engine.
+  if (request.smooth_dlpno.enabled) {
+    if (request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+      throw std::invalid_argument(
+          "F12FocalRequest smooth_dlpno provider does not support KohnTf12EnergyOnly; "
+          "use None, OrdinaryT, or TPlus");
+    }
+    auto to_smooth_slot = [](const F12BasisSlot& s) {
+      local_cc::SmoothDlpnoFocalSlot out{};
+      out.obs_system = s.obs_system;
+      if (!s.cabs_system.shells.empty()) {
+        out.cabs_system = s.cabs_system;
+      }
+      out.df_aux_system = s.df_aux_system;
+      out.df_jk_aux_system = s.df_jk_aux_system;
+      out.cardinal = s.cardinal;
+      out.slater_beta = s.slater_beta;
+      return out;
+    };
+    const auto& sd = request.smooth_dlpno;
+    local_cc::SmoothDlpnoFocalRequest sreq{};
+    sreq.primary_slot = to_smooth_slot(request.primary_slot);
+    if (request.high_cardinal_slot.has_value()) {
+      sreq.high_cardinal_slot = to_smooth_slot(*request.high_cardinal_slot);
+    }
+    sreq.hf_cbs_alpha = request.hf_cbs_alpha;
+    sreq.corr_cbs_exponent = request.corr_cbs_exponent;
+    if (request.ccsd_slot.has_value()) {
+      sreq.ccsd_slot = to_smooth_slot(*request.ccsd_slot);
+    }
+    if (request.high_ccsd_slot.has_value()) {
+      sreq.high_ccsd_slot = to_smooth_slot(*request.high_ccsd_slot);
+    }
+    sreq.enable_f12 = request.ccsd_enable_f12 || !request.primary_slot.cabs_system.shells.empty();
+    sreq.include_ccsd = request.ccsd_slot.has_value();
+    if (request.triples_model == F12TriplesModel::ConventionalT) {
+      sreq.triples_model = sd.use_local_t1 ? local_cc::SmoothFocalTriplesModel::LocalT1
+                                           : local_cc::SmoothFocalTriplesModel::LocalT0;
+    } else if (request.triples_model == F12TriplesModel::TPlus) {
+      sreq.triples_model = sd.use_local_t1 ? local_cc::SmoothFocalTriplesModel::LocalT1Plus
+                                           : local_cc::SmoothFocalTriplesModel::LocalT0Plus;
+    } else {
+      sreq.triples_model = local_cc::SmoothFocalTriplesModel::None;
+    }
+    // Configure RHF & UHF Smooth DLPNO options from F12FocalSmoothDlpnoOptions.
+    auto& ro = sreq.rhf_options;
+    ro.spatial_cc_options.enable_pao_domain = !sd.full_canonical && sd.enable_pao_domain;
+    ro.spatial_cc_options.pao_lo = sd.pao_lo;
+    ro.spatial_cc_options.pao_hi = sd.pao_hi;
+    ro.spatial_cc_options.enable_local_fitting = !sd.full_canonical && sd.enable_local_fitting;
+    ro.spatial_cc_options.fit_lo = sd.fit_lo;
+    ro.spatial_cc_options.fit_hi = sd.fit_hi;
+    ro.spatial_cc_options.fit_gamma = sd.fit_gamma;
+    ro.spatial_cc_options.enable_pair_screening = !sd.full_canonical && sd.enable_pair_screening;
+    ro.spatial_cc_options.pair_lo = sd.pair_lo;
+    ro.spatial_cc_options.pair_hi = sd.pair_hi;
+    ro.spatial_cc_options.mp2_mode = (!sd.full_canonical && sd.enable_mp2_pno)
+                                         ? local_cc::SmoothMp2Mode::SmoothMp2Pno
+                                         : local_cc::SmoothMp2Mode::FullParent;
+    ro.spatial_cc_options.mp2_n_lo = sd.mp2_n_lo;
+    ro.spatial_cc_options.mp2_n_hi = sd.mp2_n_hi;
+    ro.spatial_cc_options.ccsd_options.mode = sd.full_canonical
+                                                  ? local_cc::SmoothPnoMode::FullCanonical
+                                                  : local_cc::SmoothPnoMode::SmoothQuintic;
+    ro.spatial_cc_options.ccsd_options.n_lo = sd.pno_n_lo;
+    ro.spatial_cc_options.ccsd_options.n_hi = sd.pno_n_hi;
+    ro.spatial_cc_options.ccsd_options.localize_occupied = sd.localize_occupied;
+    ro.spatial_cc_options.ccsd_options.n_frozen_core = sd.n_frozen_core;
+    ro.enable_tno_filter = !sd.full_canonical && sd.enable_tno_filter;
+    ro.tno_lo = sd.tno_lo;
+    ro.tno_hi = sd.tno_hi;
+    ro.enable_triple_screening = !sd.full_canonical && sd.enable_triple_screening;
+    ro.triple_lo = sd.triple_lo;
+    ro.triple_hi = sd.triple_hi;
+    ro.enable_triple_local_fitting = !sd.full_canonical && sd.enable_triple_local_fitting;
+    ro.triple_fit_lo = sd.triple_fit_lo;
+    ro.triple_fit_hi = sd.triple_fit_hi;
+    ro.triple_fit_gamma = sd.triple_fit_gamma;
+
+    auto& uo = sreq.uhf_options;
+    uo.mode = sd.full_canonical ? local_cc::SmoothPnoMode::FullCanonical
+                                : local_cc::SmoothPnoMode::SmoothQuintic;
+    uo.n_lo = sd.pno_n_lo;
+    uo.n_hi = sd.pno_n_hi;
+    uo.enable_pao_domain = !sd.full_canonical && sd.enable_pao_domain;
+    uo.pao_lo = sd.pao_lo;
+    uo.pao_hi = sd.pao_hi;
+    uo.enable_local_fitting = !sd.full_canonical && sd.enable_local_fitting;
+    uo.fit_lo = sd.fit_lo;
+    uo.fit_hi = sd.fit_hi;
+    uo.fit_gamma = sd.fit_gamma;
+    uo.enable_pair_screening = !sd.full_canonical && sd.enable_pair_screening;
+    uo.pair_lo = sd.pair_lo;
+    uo.pair_hi = sd.pair_hi;
+    uo.mp2_mode = (!sd.full_canonical && sd.enable_mp2_pno) ? local_cc::SmoothMp2Mode::SmoothMp2Pno
+                                                            : local_cc::SmoothMp2Mode::FullParent;
+    uo.mp2_n_lo = sd.mp2_n_lo;
+    uo.mp2_n_hi = sd.mp2_n_hi;
+    uo.localize_occupied = sd.localize_occupied;
+    uo.n_frozen_core = sd.n_frozen_core;
+    uo.enable_tno_filter = !sd.full_canonical && sd.enable_tno_filter;
+    uo.tno_lo = sd.tno_lo;
+    uo.tno_hi = sd.tno_hi;
+    uo.enable_triple_screening = !sd.full_canonical && sd.enable_triple_screening;
+    uo.triple_lo = sd.triple_lo;
+    uo.triple_hi = sd.triple_hi;
+
+    sreq.force_uhf = request.unrestricted;
+    sreq.delta_cv_slot = request.delta_cv_slot;
+    sreq.delta_sr_slot = request.delta_sr_slot;
+    sreq.compute_forces = request.compute_forces;
+    sreq.metric_relative_threshold = request.metric_relative_threshold;
+    sreq.cabs_eigenvalue_threshold = request.cabs_eigenvalue_threshold;
+    sreq.linalg_plan = request.linalg_plan;
+
+    const auto sres = local_cc::execute_smooth_dlpno_focal_cpu(sreq);
+    F12FocalResult out{};
+    out.total_energy = sres.total_energy;
+    out.total_forces = sres.total_forces;
+    out.hf_cabs_energy = sres.hf_cabs_energy;
+    out.mp2_f12_corr_energy = sres.local_mp2_f12_energy;
+    out.delta_ccsd_f12b_energy = sres.local_cc_increment_energy;
+    out.triples_energy = sres.local_triples_energy;
+    out.delta_cv_energy = sres.delta_cv_energy;
+    out.delta_sr_energy = sres.delta_sr_energy;
+    out.is_unrestricted = sres.provenance.is_open_shell_uhf;
+    out.used_smooth_dlpno = true;
+    out.is_hybrid_f12_conventional_cc = sres.provenance.is_hybrid_f12_conventional_cc;
+    out.contraction_work = sres.provenance.contraction_work;
+    if (!sres.provenance.cabs_ranks.empty()) {
+      out.primary_n_cabs = sres.provenance.cabs_ranks.front();
+    }
+    for (const auto& c : sres.components) {
+      out.components.push_back(F12FocalComponentRecord{c.name, c.weight, c.energy, c.forces});
+    }
+    return out;
+  }
+
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
     throw std::invalid_argument(
         "Köhn (T)-F12 is energy-only; use evaluate_focal_richardson_fd_forces_cpu (#3202/#3206)");
