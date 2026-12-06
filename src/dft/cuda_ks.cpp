@@ -3880,17 +3880,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
           next_generation, true};
       // Do not start a provisional epoch without useful projection work and
       // two strict submits for a fresh energy comparison inside the caller's budget.
-      // Meta-GGA occupied-MO XC is algebraically exact in FP64 (O(N_occ) vs
-      // O(N_ao)) and still hands off to strict stored-D iterations for closure;
-      // keep it active down to 1e-6 residual so large diffuse systems do not
-      // spend 10-15 tail iterations in O(N_ao^2) dense XC.
-      const double occupied_xc_residual_floor = xc_layout.feature_terms == 5 ? 1e-6 : 1e-4;
       if (occupied_xc_requested && occupied_xc_frame_ready && !strict_refinement &&
           output.iterations < options.max_iterations &&
           options.max_iterations - output.iterations > 2 &&
           candidate.projection_fits(prepared_ao_work.max_active, xc_layout.jets,
                                     xc_layout.work_jets) &&
-          output.physical_residual_rms > occupied_xc_residual_floor &&
+          output.physical_residual_rms > 1e-4 &&
           phase == generativeqc::runtime::PrecisionPhase::Admitted && !device_chunk_mode &&
           !device_nonlocal && !precision_schedule.any_lower_precision() &&
           (xc_layout.feature_terms == 1 || xc_layout.feature_terms == 4 ||
@@ -4809,9 +4804,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // two strict submits, while retaining the established 11-proposal cap.
     // Switch before the nearly stationary tail: a late energy-epoch reset can
     // otherwise add a Fock solely to obtain a second comparable strict energy.
-    const MixedPrecisionWarmup occupied_warmup = xc_layout.feature_terms == 5
-                                                     ? MixedPrecisionWarmup{1e-6, 32}
-                                                     : MixedPrecisionWarmup{1e-4, 12};
+    const MixedPrecisionWarmup occupied_warmup{1e-4, 12};
     const bool enter_occupied_audit =
         occupied_warmup.enter_refinement(occupied_stage, converged, output.iterations,
                                          options.max_iterations, physical.residual_rms) ||

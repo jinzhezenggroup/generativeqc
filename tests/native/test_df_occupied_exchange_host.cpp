@@ -51,7 +51,8 @@ namespace runtime::df_progress {
 void number(const char*, std::size_t) {}
 }  // namespace runtime::df_progress
 struct CudaDensityFittingJkPlan : BorrowedBlasPlan {
-  std::size_t nbf{}, naux{}, batch_size{1}, matrix_elements{}, panel_capacity{};
+  std::size_t nbf{}, naux{}, stored_naux{}, batch_size{1}, matrix_elements{}, panel_capacity{};
+  std::size_t projection_capacity{};
   std::size_t row_tile{}, auxiliary_tile{}, ao_pair_tile{}, stored_pair_count{};
   std::size_t stored_tensor_elements_per_system{}, tensor_elements_per_system{};
   std::size_t completed_occupied_projection_rank{};
@@ -62,12 +63,14 @@ struct CudaDensityFittingJkPlan : BorrowedBlasPlan {
   bool occupied_gram_library_capable{};
   void* integral_source{};
   std::vector<bool> metric_full_rank;
+  std::vector<std::size_t> metric_effective_rank;
   struct {
     int pairs{};
     std::size_t rank_capacity{};
   } value_storage;
   double *three_center{}, *auxiliary_tile_values{}, *exchange_contributions{};
   double *exchange_intermediate{}, *exchange_tile_output{};
+  double *metric_eigenvectors{}, *metric_eigenvalues{};
   std::vector<double> streamed_raw_three_center, streamed_inverse_square_roots;
   void revoke_projection_leases() { completed_occupied_projection_rank = 0; }
 };

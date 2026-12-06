@@ -145,6 +145,13 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
     result.coulomb_exchange_work.add(k.coulomb_exchange_work);
     return result;
   }
+  const auto is_symmetric_square = [](const std::vector<double>& matrix, std::size_t n) {
+    if (matrix.size() != n * n) return false;
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = i + 1; j < n; ++j)
+        if (std::abs(matrix[i * n + j] - matrix[j * n + i]) > 1e-12) return false;
+    return true;
+  };
   const auto symmetrize_square = [](std::vector<double>& matrix, std::size_t n) {
     if (matrix.size() != n * n) return;
     for (std::size_t i = 0; i < n; ++i)
@@ -157,16 +164,18 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
   const JkTermSelection terms{spec.coulomb.present, spec.exchange.present};
   if (spec.spin == FockSpin::Restricted) {
     auto jk = build_density_fitting_rhf_jk(fitted_->three_center, density, terms);
-    // Physical DF J/K matrices are strictly symmetric; remove FP64 roundoff
-    // asymmetry amplified by ill-conditioned M^(-1/2) on heavy-atom jkfit bases.
+    // Physical DF J/K matrices are strictly symmetric for symmetric densities;
+    // remove FP64 roundoff asymmetry amplified by ill-conditioned M^(-1/2)
+    // while preserving exact nonsymmetric K(D) semantics if a caller passes
+    // a nonsymmetric test matrix.
     symmetrize_square(jk.coulomb, jk.nbf);
-    symmetrize_square(jk.exchange, jk.nbf);
+    if (is_symmetric_square(density, jk.nbf)) symmetrize_square(jk.exchange, jk.nbf);
     return {jk.nbf, std::move(jk.coulomb), std::move(jk.exchange), {}, jk.coulomb_exchange_work};
   }
   auto jk = build_density_fitting_uhf_jk(fitted_->three_center, density, beta, terms);
   symmetrize_square(jk.coulomb, jk.nbf);
-  symmetrize_square(jk.alpha_exchange, jk.nbf);
-  symmetrize_square(jk.beta_exchange, jk.nbf);
+  if (is_symmetric_square(density, jk.nbf)) symmetrize_square(jk.alpha_exchange, jk.nbf);
+  if (is_symmetric_square(beta, jk.nbf)) symmetrize_square(jk.beta_exchange, jk.nbf);
   return {jk.nbf, std::move(jk.coulomb), std::move(jk.alpha_exchange), std::move(jk.beta_exchange),
           jk.coulomb_exchange_work};
 }

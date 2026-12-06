@@ -86,6 +86,10 @@ struct DfValueStorageOptions {
   // Synchronous preparation out-parameter for a caller that owns an exact
   // stationary fallback. A response refusal leaves the candidate unpublished.
   bool* stationary_response_refused{};
+  // Permit automatic-budget streamed rank-deficient plans to promote to
+  // compressed resident packed storage when live VRAM headroom permits.
+  // Explicit user memory caps leave this false to strictly honor the cap.
+  bool allow_compressed_promotion{};
 };
 
 /** Checked capacities shared by the common planner and native allocator.

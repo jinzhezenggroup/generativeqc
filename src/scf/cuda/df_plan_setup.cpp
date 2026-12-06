@@ -978,8 +978,12 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     } catch (const Error& error) {
       detail = error.what();
       return fail_plan(candidate, error.status());
+    } catch (const std::bad_alloc&) {
+      detail = "allocate compressed Coulomb lowering metadata";
+      return fail_plan(candidate, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
     }
-  } else if (candidate->streamed && candidate->integral_source != nullptr && batch_size == 1 &&
+  } else if (storage.allow_compressed_promotion && candidate->streamed &&
+             candidate->integral_source != nullptr && batch_size == 1 &&
              !candidate->metric_full_rank[0] && candidate->metric_effective_rank[0] > 0 &&
              candidate->metric_effective_rank[0] < naux &&
              !runtime::active_device_resource_ledger) {
@@ -1041,6 +1045,9 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
           } catch (const Error& error) {
             detail = error.what();
             return fail_plan(candidate, error.status());
+          } catch (const std::bad_alloc&) {
+            detail = "allocate promoted Coulomb lowering metadata";
+            return fail_plan(candidate, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
           }
         } else if (alloc_err == cudaErrorMemoryAllocation && !host_oom) {
           // Fragmentation or concurrent allocation race: keep streamed mode.

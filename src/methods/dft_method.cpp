@@ -4856,11 +4856,11 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto& fitted_basis = auxiliary ? *auxiliary : orbital;
   const auto auxiliary_shape = scf::df_source_capacity::shape(fitted_basis);
   const auto& strategy = *options.resolved_fock_build;
-  const auto restricted_rank =
-      ks_fitted_projection_reservation(orbital, plan, strategy).restricted_rank;
+  const auto reservation = ks_fitted_projection_reservation(orbital, plan, strategy);
+  const auto projected_rank = std::max(reservation.restricted_rank, reservation.unrestricted_rank);
   const auto full_df_host = [&](std::size_t cap) {
     const auto device = scf::prepared_df_fock_device_capacity(
-        orbital_shape, auxiliary_shape, cap, 0, restricted_rank, true, false,
+        orbital_shape, auxiliary_shape, cap, 0, projected_rank, true, false,
         scf::requested_df_pair_storage_request() == scf::DfPairStorageRequest::Automatic);
     const auto host = scf::prepared_df_fock_host_capacity(orbital_shape, auxiliary_shape,
                                                           device.retained_response_bytes);

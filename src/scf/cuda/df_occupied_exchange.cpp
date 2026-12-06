@@ -233,9 +233,10 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
   cudaError_t error = cudaSuccess;
 
   const bool has_effective_metric =
-      plan.metric_eigenvectors != nullptr && plan.metric_eigenvalues != nullptr &&
+      system < plan.metric_full_rank.size() &&
       (plan.metric_full_rank[system] ||
-       (system < plan.metric_effective_rank.size() && plan.metric_effective_rank[system] > 0));
+       (plan.metric_eigenvectors != nullptr && plan.metric_eigenvalues != nullptr &&
+        system < plan.metric_effective_rank.size() && plan.metric_effective_rank[system] > 0));
   if (plan.integral_source && plan.streamed && has_effective_metric &&
       rank <= static_cast<std::size_t>(std::numeric_limits<int>::max()) / plan.naux) {
     // Allocation, automatic SCF qualification and execution share this compiler

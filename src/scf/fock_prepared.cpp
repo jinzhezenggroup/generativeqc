@@ -799,6 +799,7 @@ struct PreparedFockPlan::Impl {
           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
           tiles.value_storage.rank_capacity == 0;
       tiles.value_storage.stationary_response_refused = stationary_response_refused;
+      tiles.value_storage.allow_compressed_promotion = resolved.live_resource;
       data.value_storage = tiles.value_storage.pairs;
       diagnostic.variant.df_pair_storage = data.value_storage;
       CudaDensityFittingJkPlan* raw_plan{};
@@ -832,7 +833,8 @@ struct PreparedFockPlan::Impl {
         // reflect the promoted resident allowance before checking peak_device_bytes
         // so automatic RSH preparation does not spuriously throw std::bad_alloc
         // and fall back to exact 4-center direct ERIs.
-        if (!tiles.stores_full_three_center && !diagnostic.fitted[0].streamed &&
+        if (resolved.live_resource && !tiles.stores_full_three_center &&
+            !diagnostic.fitted[0].streamed &&
             diagnostic.fitted[0].device_resident_bytes > resolved.value_bytes) {
           resolved.value_bytes = diagnostic.fitted[0].device_resident_bytes;
           resolved.total_bytes = add_size(resolved.value_bytes, resolved.response_bytes);
