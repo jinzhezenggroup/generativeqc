@@ -1,5 +1,13 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
+> **User decisions, 2026-12-06 (recorded verbatim from the dft-t1x session transcript).**
+>
+> 1. **2026-12-06T00:45:14Z.** Claude asked whether ordinary Direct should keep the long-range erf four-centre integrals resident in GPU memory and replay them each SCF cycle instead of recomputing them. The C1 off-block control saved about 3.5 s per configuration within caps; the paper and SI texts are silent on storage. The user chose the option labelled **"暂不采用，先试 P5/P6 (Recommended)"**.
+>    - Ordinary Direct keeps per-cycle recomputation. The replay control stays information-only, and no build or default may admit replay on ordinary Direct.
+>    - P5 (compact Direct XC) comes first, then P6 (incremental ΔD J/K for range-separated Direct). Claude asks the user again only if both fall short.
+> 2. **Same answer.** When asked who executes while Codex was over its usage limit, the user wrote: "codex额度重制了，继续".
+> 3. **2026-12-06T00:46:44Z.** "主要由你提出详细的改进方案，codex去执行". Claude designs the detailed optimization plan; Codex executes and measures.
+
 > **Amendment, 2026-12-05 15:32 UTC: gate-round acceptance of the diagnostic fields, and a launch environment receipt.** Registered before the entry-gate round, the measure re-measurement and the extension block. The paper session proposed both. The worker does not change; its SHA-256 stays `8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de`.
 >
 > 1. **Diagnostic-field acceptance, read from the entry-gate round.** Count over all GenerativeQC records of the entry-gate round (same build, same worker hash, both arms, the real stream settings):
