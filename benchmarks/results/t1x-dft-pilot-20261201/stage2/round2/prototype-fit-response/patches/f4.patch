@@ -1,0 +1,973 @@
+diff --git a/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md b/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md
+new file mode 100644
+index 000000000..89c9f8f26
+--- /dev/null
++++ b/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md
+@@ -0,0 +1,31 @@
++# Decision — Compact exact Direct SCF XC tiles
++
++Status: implemented
++Date: 2026-12-06
++
++## Decision
++
++Reuse the compact gradient SCF tile selection for restricted all-electron
++FP64 exact Direct with spherical shells through d and automatic resource
++selection. Gradient-dependent XC without a kinetic-energy-density
++term uses the selector for 65,536 to 1,048,576 points and at most 128
++public AOs. The public width bounds the active AO union in each tile.
++The device must support the existing full-rate FP64 matrix policy.
++
++Observe free bytes at preparation. Keep 1 GiB plus two four-jet FP64 AO
++windows at the selected width. Choose 4096, then 2048, then 1024 according
++to that observation. An allocation error retires the partial owner before
++a bounded smaller retry. Larger Direct workloads retain their 1024-point
++local SCF schedule. The force owner selects its tile independently.
++Explicit resource plans and caller-selected tiles retain their schedules.
++
++## Evidence
++
++The host policy exercises both headroom boundaries and the AO and grid
++limits. Matched cold energy-and-force controls exercise the compact Direct
++owner on both grid levels. See the implementing PR for the result and
++resource checks.
++
++## References
++
++#3521, #3522 and [the fitted tile decision](2026-12-03-compact-fitted-scf-xc-tiles.md).
+diff --git a/src/dft/ks_tile_policy.hpp b/src/dft/ks_tile_policy.hpp
+index c52732ab9..188566bd4 100644
+--- a/src/dft/ks_tile_policy.hpp
++++ b/src/dft/ks_tile_policy.hpp
+@@ -27,21 +27,21 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
+   return nao > 0 && nao <= 256 && points >= (1U << 19);
+ }
+ 
+-/** Compact, grid-heavy fitted RKS can amortize XC dispatch across larger panels.
++/** Compact, gradient-dependent RKS can amortize XC dispatch across larger panels.
+  * Kinetic-energy-density work uses more AO jets and retains the incumbent tile.
+- * Nonlocal, Direct, unrestricted and budgeted workloads keep their schedules. */
+-constexpr bool compact_fitted_scf_grid(std::size_t nao, std::size_t points,
+-                                       bool requires_tau) noexcept {
++ * The caller admits the fitted and exact Direct owners independently. */
++constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
++                                         bool requires_tau) noexcept {
+   return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
+ }
+ 
+ /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
+  * The reservation is advisory and uses live free bytes at preparation.
+  * A raced allocation can still fall back to a smaller tile. */
+-constexpr std::size_t compact_fitted_scf_tile(std::size_t nao, std::size_t points,
+-                                              bool requires_tau, std::size_t available,
+-                                              int compute_major, int fp32_fp64_ratio) noexcept {
+-  if (!compact_fitted_scf_grid(nao, points, requires_tau) ||
++constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
++                                                bool requires_tau, std::size_t available,
++                                                int compute_major, int fp32_fp64_ratio) noexcept {
++  if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
+       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
+     return 1024;
+   constexpr std::size_t reserve = 1ULL << 30;
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 9739d2fb2..73e55e27b 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -836,7 +836,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+       const auto domain = execution_plan_.nonlocal_correlation
+                               ? dft::nlc::Vv10DensityDomain::MolecularV1
+                               : dft::nlc::Vv10DensityDomain::StrictPositive;
+-      bool enlarged_fitted_scf = false;
++      bool enlarged_compact_scf = false;
+       if (options_.automatic_xc_tile_points) {
+         // Resolve the two consumers independently. Explicit SCF tiles retain
+         // force inheritance; an explicit force tile always wins over this policy.
+@@ -868,14 +868,28 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             dft::compact_gga_grid(basis_.nao, grid_.point_count());
+         const bool compact_fitted =
+             fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+-            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
++            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
++        // The public AO width bounds even the largest active-AO union.
++        // Select exact Direct by workload independently of XC identity.
++        const bool compact_direct =
++            fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
++            !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
++            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
++                                           metadata.requires_tau) &&
++            system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
++            system_.ecp_terms.empty() &&
++            std::none_of(system_.atoms.begin(), system_.atoms.end(),
++                         [](const auto& atom) { return atom.ecp_core != 0; }) &&
++            std::all_of(system_.shells.begin(), system_.shells.end(),
++                        [](const auto& shell) { return shell.angular_momentum <= 2; });
+         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
+                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
+                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
+         const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
+                                     basis_.nao < 512 &&
+                                     options_.application_precision_budget[0] == 0.0;
+-        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
++        if (unconstrained &&
++            (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
+           runtime::CudaTargetInfo target;
+           char device_name[256]{};
+           auto status = runtime::cuda_device_facts(device, target, device_name);
+@@ -891,11 +905,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             if (status != cudaSuccess)
+               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
+             const bool headroom = available >= (1ULL << 30);
+-            if (compact_fitted) {
+-              options_.xc_tile_points = dft::compact_fitted_scf_tile(
++            if (compact_fitted || compact_direct) {
++              options_.xc_tile_points = dft::compact_gradient_scf_tile(
+                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
+                   target.compute_capability_major, target.fp32_fp64_ratio);
+-              enlarged_fitted_scf = options_.xc_tile_points > 1024;
++              enlarged_compact_scf = options_.xc_tile_points > 1024;
+             } else if (headroom || large_nonlocal) {
+               options_.xc_tile_points = dft::automatic_ks_scf_tile(
+                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
+@@ -937,7 +951,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+           const auto pending = cudaGetLastError();
+           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
+             throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
+-          if (enlarged_fitted_scf && options_.xc_tile_points > 1024)
++          if (enlarged_compact_scf && options_.xc_tile_points > 1024)
+             options_.xc_tile_points /= 2;
+           else
+             options_.xc_tile_points = 256;
+diff --git a/src/scf/cuda/df_force_response.cpp b/src/scf/cuda/df_force_response.cpp
+index 5a5d72f2e..6dbb64c87 100644
+--- a/src/scf/cuda/df_force_response.cpp
++++ b/src/scf/cuda/df_force_response.cpp
+@@ -723,6 +723,12 @@ generativeqc_status execute_cuda_density_fitting_generated_force_response(
+       if (!fitted_occupied_requested) whitened = {};
+       runtime::cuda_trace::trace_counter("response_borrowed_radial_occupied_factor", 1);
+     }
++    if (!metric.full_rank && plan->truncated_raw_valid && matching_source &&
++        streamed_factors.owner_identity == plan->factor_basis_identity &&
++        plan->batch_size == 1 && system == 0 && enabled("GENERATIVEQC_DF_RAW_REUSE")) {
++      streamed_factors.spectral_raw = plan->truncated_raw;
++      streamed_factors.spectral_raw_pairs = plan->truncated_raw_pairs;
++    }
+     if (fitted_occupied_requested &&
+         (!streamed_factors.owner_identity || !whitened.data || !metric.full_rank)) {
+       detail = "fitted occupied response has no current full-rank canonical factor";
+diff --git a/src/scf/cuda/df_gradient_bridge.cu b/src/scf/cuda/df_gradient_bridge.cu
+index a90edb3cc..a455c3de3 100644
+--- a/src/scf/cuda/df_gradient_bridge.cu
++++ b/src/scf/cuda/df_gradient_bridge.cu
+@@ -1,5 +1,6 @@
+ #include <algorithm>
+ #include <array>
++#include <charconv>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -1087,6 +1088,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
+       detail = "streamed occupied DF factors differ from the full-rank metric owner";
+       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+     }
++    if ((occupied->spectral_raw || occupied->spectral_raw_pairs) &&
++        (!spectral_occupied || range_omega <= 0.0 || !occupied->spectral_raw ||
++         occupied->spectral_raw_pairs != n * (n + 1) / 2)) {
++      detail = "truncated raw DF lease disagrees with the spectral occupied response";
++      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
++    }
+     for (const auto& factor : occupied->factors) {
+       if (factor.rank > n || (factor.rank && !factor.coefficients) ||
+           !std::isfinite(factor.density_scale) || factor.density_scale < 0 ||
+@@ -1706,8 +1713,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
+       const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
+                                         !raw_coulomb && panel_capacity / 2 < a &&
+                                         panel_capacity > a;
++      const char* spectral_tile_control = std::getenv("GENERATIVEQC_DIAG_DF_CAPACITY_SPECTRAL_TILE");
++      const bool capacity_spectral_tile = spectral_occupied && spectral_tile_control &&
++                                           std::string_view(spectral_tile_control) == "1";
++      const std::size_t spectral_tile_limit = capacity_spectral_tile ? 512 : 64;
+       const auto capacity =
+-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
++          spectral_occupied ? std::min(spectral_tile_limit, panel_capacity)
+           : owned_occupied
+               ? std::min(occupied_tile,
+                          (recycle_projection ? occupied->recyclable_final_projection_elements
+@@ -1715,6 +1726,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
+                              (n * n))
+               : (single_fitted_tensor ? panel_capacity - a : panel_capacity / 2);
+       auto tile = std::min({a, capacity, maximum_auxiliary_tile ? maximum_auxiliary_tile : a});
++      if (spectral_occupied && occupied->spectral_raw) {
++        const auto bytes = occupied->spectral_raw_pairs * a * sizeof(double);
++        arena.stats.borrowed_device_bytes += bytes;
++        runtime::cuda_trace::trace_counter("response_spectral_raw_lease_bytes", bytes);
++      }
+       const double* densities = nullptr;
+       if (resident_force && terms.size() == 1) {
+         densities = resident_force->densities[0];
+@@ -1781,6 +1797,22 @@ generativeqc_status execute_cuda_df_hf_gradient(
+         runtime::cuda_trace::trace_counter("screening_shell_tile_reduced", tile < original_tile);
+       }
+       double* workspace = nullptr;
++      // An optional test ceiling only exercises the existing workspace
++      // retry; it never changes preceding decisions about the provider,
++      // algebra, derivative screening or metric rank.
++      auto test_workspace_ceiling = std::numeric_limits<std::size_t>::max();
++      if (capacity_spectral_tile) {
++        if (const auto* text = std::getenv("GENERATIVEQC_DIAG_DF_SPECTRAL_RETRY_COLUMNS")) {
++          const std::string_view value(text);
++          std::size_t columns{};
++          const auto end = value.data() + value.size();
++          const auto conversion = std::from_chars(value.data(), end, columns);
++          if (conversion.ec != std::errc{} || conversion.ptr != end || !columns || columns > a)
++            throw std::invalid_argument("invalid diagnostic DF spectral column ceiling");
++          test_workspace_ceiling = workspace_size(columns);
++        }
++        runtime::cuda_trace::trace_counter("response_spectral_requested_tile", tile);
++      }
+       // Free bytes are advisory: allocation granularity, fragmentation or a
+       // concurrent consumer can still refuse the proposed panel. No response
+       // work has begun, so halve only the auxiliary panel and retry the same
+@@ -1794,7 +1826,9 @@ generativeqc_status execute_cuda_df_hf_gradient(
+         // different retained tensor and lose a previously admitted small-cap
+         // fallback. Apply the same panel reduction as physical OOM recovery,
+         // but before making a request known to exceed the bound ledger.
+-        if (elements > runtime::device_resource_available(device) / sizeof(double)) {
++        if (elements >
++            std::min(test_workspace_ceiling, runtime::device_resource_available(device) /
++                                                 sizeof(double))) {
+           const auto smaller = std::max(std::size_t{1}, tile / 2);
+           if (tile <= 1 || workspace_size(smaller) >= elements) throw std::bad_alloc();
+           tile = smaller;
+@@ -1815,6 +1849,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
+           runtime::cuda_trace::trace_counter("response_allocation_panel_retries", 1);
+         }
+       }
++      if (capacity_spectral_tile) {
++        runtime::cuda_trace::trace_counter("response_spectral_executed_tile", tile);
++        runtime::cuda_trace::trace_counter("response_spectral_workspace_bytes",
++                                           workspace_size(tile) * sizeof(double));
++      }
+       // Occupied projection scratch is dead before derivative consumption.
+       // Borrow at most 64 auxiliary AO matrices from it: this bounds W
+       // independently of Naux and avoids fragmenting generated shell work.
+@@ -2338,6 +2377,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
+                                                packed_raw->data, values);
+               check(cudaGetLastError());
+               runtime::cuda_trace::trace_counter("raw_packed_unpacked_elements", n * n);
++            } else if (spectral_occupied && occupied->spectral_raw) {
++              cuda_df::launch_unpack_df_values(arena.stream, n, a, 0, n, p, 1, true,
++                                               occupied->spectral_raw, values);
++              check(cudaGetLastError());
++              runtime::cuda_trace::trace_counter("response_spectral_raw_lease_slices", 1);
+             } else if (spectral_occupied && source) {
+               // Generate a bounded panel once, then unpack each requested Q
+               // into the disjoint raw AO slice used by C^T*A*C. Auxiliary
+@@ -2537,7 +2581,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
+           owned_occupied ? &owned_buffers : nullptr,
+           coulomb_policy != "panels" ? whitened : nullptr, raw_coulomb, raw_coulomb_reader,
+           raw_charge_reader, raw_derivative_consumer, compact_fitted_metric_workspace,
+-          raw_metric_consumer, spectral_occupied ? &occupied->factors[0] : nullptr));
++          raw_metric_consumer, spectral_occupied ? &occupied->factors[0] : nullptr,
++          spectral_occupied ? occupied->spectral_raw : nullptr));
+       if (gradient_copies > 1) {
+         runtime::cuda_trace::TraceRegion reduction("gradient_probe_shard_reduction", arena.stream);
+         // Each column is already a complete contracted atom gradient, not an
+diff --git a/src/scf/cuda/df_packed_values.cu b/src/scf/cuda/df_packed_values.cu
+index c63e84e78..e1e945a09 100644
+--- a/src/scf/cuda/df_packed_values.cu
++++ b/src/scf/cuda/df_packed_values.cu
+@@ -24,6 +24,41 @@ __global__ void scatter_pairs(std::size_t n, const double* packed, double* matri
+   if (index < n * n) matrix[index] = packed[lower_pair(index / n, index % n).index];
+ }
+ 
++__global__ void gather_lower_pairs(std::size_t n, std::size_t a, std::size_t pair_begin,
++                                   std::size_t pairs, std::size_t qbegin, std::size_t qcount,
++                                   const double* dense, double* packed) {
++  const auto elements = pairs * qcount;
++  for (auto k = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; k < elements;
++       k += std::size_t{gridDim.x} * blockDim.x) {
++    const auto pair = pair_begin + k / qcount;
++    const auto mu = pair / n, nu = pair % n;
++    if (mu >= nu) packed[lower_pair(mu, nu).index * a + qbegin + k % qcount] = dense[k];
++  }
++}
++
++template <bool AuxiliaryMajor>
++__global__ void expand_packed_panel(std::size_t n, std::size_t a, std::size_t begin,
++                                    std::size_t pairs, const double* packed, double* dense) {
++  for (auto local = std::size_t{blockIdx.x}; local < pairs; local += gridDim.x) {
++    const auto pair = begin + local;
++    auto mu = static_cast<std::size_t>((sqrt(8.0 * static_cast<double>(pair) + 1.0) - 1.0) * 0.5);
++    if (mu * (mu + 1) / 2 > pair) --mu;
++    if ((mu + 1) * (mu + 2) / 2 <= pair) ++mu;
++    const auto nu = pair - mu * (mu + 1) / 2;
++    const auto lower = mu * n + nu, upper = nu * n + mu;
++    for (auto q = std::size_t{threadIdx.x}; q < a; q += blockDim.x) {
++      const auto value = packed[local * a + q];
++      if constexpr (AuxiliaryMajor) {
++        dense[q * n * n + lower] = value;
++        if (mu != nu) dense[q * n * n + upper] = value;
++      } else {
++        dense[lower * a + q] = value;
++        if (mu != nu) dense[upper * a + q] = value;
++      }
++    }
++  }
++}
++
+ __global__ void unpack_values(std::size_t n, std::size_t a, std::size_t row_begin, std::size_t rows,
+                               std::size_t qbegin, std::size_t qcount, bool auxiliary_major,
+                               const double* packed, double* output) {
+@@ -89,6 +124,27 @@ void launch_scatter_df_pairs(cudaStream_t stream, std::size_t n, const double* p
+   scatter_pairs<<<(n * n + 255) / 256, 256, 0, stream>>>(n, packed, matrix);
+ }
+ 
++void launch_gather_df_lower_pairs(cudaStream_t stream, std::size_t n, std::size_t a,
++                                  std::size_t pair_begin, std::size_t pairs,
++                                  std::size_t qbegin, std::size_t qcount,
++                                  const double* dense, double* packed) {
++  if (!pairs || !qcount) return;
++  const auto blocks = std::min<std::size_t>(4096, (pairs * qcount + 255) / 256);
++  gather_lower_pairs<<<blocks, 256, 0, stream>>>(n, a, pair_begin, pairs, qbegin, qcount, dense,
++                                                 packed);
++}
++
++void launch_expand_packed_df_panel(cudaStream_t stream, std::size_t n, std::size_t a,
++                                   std::size_t pair_begin, std::size_t pairs,
++                                   bool auxiliary_major, const double* packed, double* dense) {
++  if (!pairs || !a) return;
++  const auto blocks = std::min<std::size_t>(4096, pairs);
++  if (auxiliary_major)
++    expand_packed_panel<true><<<blocks, 128, 0, stream>>>(n, a, pair_begin, pairs, packed, dense);
++  else
++    expand_packed_panel<false><<<blocks, 128, 0, stream>>>(n, a, pair_begin, pairs, packed, dense);
++}
++
+ void launch_unpack_df_values(cudaStream_t stream, std::size_t n, std::size_t a,
+                              std::size_t row_begin, std::size_t rows, std::size_t qbegin,
+                              std::size_t qcount, bool auxiliary_major, const double* packed,
+diff --git a/src/scf/cuda/df_packed_values.hpp b/src/scf/cuda/df_packed_values.hpp
+index c62ec3011..ff998122e 100644
+--- a/src/scf/cuda/df_packed_values.hpp
++++ b/src/scf/cuda/df_packed_values.hpp
+@@ -16,6 +16,19 @@ void launch_pack_df_density(cudaStream_t stream, std::size_t n, const double* de
+ void launch_scatter_df_pairs(cudaStream_t stream, std::size_t n, const double* packed,
+                              double* matrix);
+ 
++/** Copy the lower AO pairs of a dense raw panel into a complete [pair,Q] lease.
++ * A panel may start or end inside an AO row. The caller owns both buffers on stream.
++ */
++void launch_gather_df_lower_pairs(cudaStream_t stream, std::size_t n, std::size_t a,
++                                  std::size_t pair_begin, std::size_t pairs,
++                                  std::size_t qbegin, std::size_t qcount,
++                                  const double* dense, double* packed);
++
++/** Scatter disjoint contiguous lower-pair panels into both dense AO orders. */
++void launch_expand_packed_df_panel(cudaStream_t stream, std::size_t n, std::size_t a,
++                                   std::size_t pair_begin, std::size_t pairs,
++                                   bool auxiliary_major, const double* packed, double* dense);
++
+ /** Expand a bounded raw/transformed lower-pair panel. Output is either
+  * [q,row,nu] or [row,nu,q], with compact active extents and no hidden padding.
+  * The caller checks offsets/capacity and owns all buffers on the same stream.
+diff --git a/src/scf/cuda/df_plan_internal.hpp b/src/scf/cuda/df_plan_internal.hpp
+index bc8ba3964..1ef5f8ca2 100644
+--- a/src/scf/cuda/df_plan_internal.hpp
++++ b/src/scf/cuda/df_plan_internal.hpp
+@@ -57,6 +57,9 @@ struct CudaDensityFittingJkPlan {
+   std::size_t stored_pair_count{}, stored_tensor_elements_per_system{};
+   std::size_t projection_capacity{}, panel_capacity{};
+   double* packed_raw{};
++  double* truncated_raw{};
++  std::size_t truncated_raw_pairs{}, truncated_raw_bytes{};
++  bool truncated_raw_valid{};
+   std::size_t auxiliary_tile{};
+   std::size_t ao_pair_tile{};
+   std::size_t row_tile{};
+diff --git a/src/scf/cuda/df_plan_lifetime.cpp b/src/scf/cuda/df_plan_lifetime.cpp
+index df8cbf1f3..00a78323e 100644
+--- a/src/scf/cuda/df_plan_lifetime.cpp
++++ b/src/scf/cuda/df_plan_lifetime.cpp
+@@ -52,6 +52,7 @@ void release(CudaDensityFittingJkPlan& plan) noexcept {
+   (void)runtime::resource_cuda_free(plan.cholesky_response_root);
+   (void)runtime::resource_cuda_free(plan.three_center);
+   (void)runtime::resource_cuda_free(plan.packed_raw);
++  (void)runtime::resource_cuda_free(plan.truncated_raw);
+   (void)runtime::resource_cuda_free(plan.primary_density);
+   (void)runtime::resource_cuda_free(plan.secondary_density);
+   (void)runtime::resource_cuda_free(plan.total_density);
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index 9f3e19d29..ced27391b 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -4,9 +4,11 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdlib>
++#include <fstream>
+ #include <limits>
+ #include <new>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -21,6 +23,7 @@
+ #include "scf/cuda/df_generated_tiles.hpp"
+ #include "scf/cuda/df_jk_kernels.hpp"
+ #include "scf/cuda/df_metric_kernels.hpp"
++#include "scf/cuda/df_packed_values.hpp"
+ #include "scf/cuda/df_plan_internal.hpp"
+ #include "scf/cuda/df_runtime.hpp"
+ #include "scf/cuda/df_scf_library.hpp"
+@@ -153,6 +156,84 @@ generativeqc_status whiten_factor_panel(CudaDensityFittingJkPlan& plan, std::siz
+   return GENERATIVEQC_STATUS_SUCCESS;
+ }
+ 
++generativeqc_status materialize_dense_from_lower_pairs(
++    CudaDensityFittingJkPlan& plan, std::size_t pair_capacity, bool retain_raw,
++    const double* inverse, const double* eigenvectors, const double* scaled_eigenvectors,
++    const double* eigenvalues, std::string& detail) {
++  const auto lower_pairs = plan.nbf * (plan.nbf + 1) / 2;
++  std::size_t generated_panels = 0;
++  for (std::size_t pair = 0; pair < lower_pairs; pair += pair_capacity) {
++    const auto count = std::min(pair_capacity, lower_pairs - pair);
++    auto* raw = plan.truncated_raw ? plan.truncated_raw + pair * plan.naux
++                                   : plan.auxiliary_tile_values;
++    auto status = generate_cuda_density_fitting_packed_raw_tile(
++        plan.integral_source, 0, pair, count, 0, plan.naux,
++        reinterpret_cast<void*>(plan.stream), raw, detail);
++    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
++    ++generated_panels;
++    if (retain_raw) {
++      launch_expand_packed_df_panel(plan.stream, plan.nbf, plan.naux, pair, count, true,
++                                    raw, plan.exchange_contributions);
++      const auto error = cudaGetLastError();
++      if (error != cudaSuccess)
++        return cuda_failure(error, "retain expanded raw DF tensor", detail);
++    }
++    auto* whitened = plan.exchange_intermediate;
++    if (plan.metric_full_rank[0]) {
++      // The first GEMM consumes raw before the second can reuse its scratch,
++      // on the same stream. The dense owner keeps its existing symmetric gauge.
++      whitened = plan.auxiliary_tile_values;
++      status = whiten_factor_panel(plan, 0, count, raw, whitened, eigenvectors,
++                                   scaled_eigenvectors, eigenvalues, detail);
++    } else {
++      status = runtime::cuda_trace::trace_call("resident_metric_transform", plan.stream, [&] {
++        return scf_matrix_product_view(plan, false, false, plan.naux, count, plan.naux,
++                                       inverse, plan.naux, raw, plan.naux, whitened, plan.naux,
++                                       1.0, 0.0, "whiten packed rows for dense CUDA DF", detail);
++      });
++    }
++    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
++    launch_expand_packed_df_panel(plan.stream, plan.nbf, plan.naux, pair, count, false,
++                                  whitened, plan.three_center);
++    const auto error = cudaGetLastError();
++    if (error != cudaSuccess)
++      return cuda_failure(error, "expand whitened packed rows for dense CUDA DF", detail);
++    runtime::cuda_trace::trace_tile(0, pair, count, 0, plan.naux, -1, true);
++  }
++  runtime::cuda_trace::trace_counter("resident_dense_packed_source_pairs", lower_pairs);
++  runtime::cuda_trace::trace_counter("resident_dense_packed_source_panels", generated_panels);
++  runtime::cuda_trace::trace_counter("resident_dense_packed_source_pair_capacity", pair_capacity);
++  return GENERATIVEQC_STATUS_SUCCESS;
++}
++
++// Separate qualification-only readback. The fixed density contraction is
++// evaluated outside this process. The plain endpoint never makes a host copy.
++generativeqc_status dump_diagnostic_dense_df_factor(const CudaDensityFittingJkPlan& plan,
++                                                    const char* prefix, std::string& detail) {
++  if (plan.batch_size != 1 || plan.value_storage.pairs != DfPairStorage::Dense ||
++      plan.nbf > 160) return GENERATIVEQC_STATUS_SUCCESS;
++  const auto radial = cuda_density_fitting_integral_source_range_omega(plan.integral_source);
++  std::ofstream output(std::string(prefix) + (radial > 0.0 ? ".erf.bin" : ".full.bin"),
++                       std::ios::binary);
++  constexpr std::size_t chunk = 32768;
++  std::vector<double> host(std::min(chunk, plan.tensor_elements_per_system));
++  const std::uint64_t shape[]{plan.nbf, plan.naux};
++  output.write(reinterpret_cast<const char*>(shape), sizeof(shape));
++  for (std::size_t begin = 0; begin < plan.tensor_elements_per_system; begin += chunk) {
++    const auto count = std::min(chunk, plan.tensor_elements_per_system - begin);
++    auto error = cudaMemcpyAsync(host.data(), plan.three_center + begin, count * sizeof(double),
++                                 cudaMemcpyDeviceToHost, plan.stream);
++    if (error == cudaSuccess) error = cudaStreamSynchronize(plan.stream);
++    if (error != cudaSuccess) return cuda_failure(error, "read diagnostic dense DF factor", detail);
++    output.write(reinterpret_cast<const char*>(host.data()), count * sizeof(double));
++    if (!output) {
++      detail = "write diagnostic dense DF factor";
++      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
++    }
++  }
++  return GENERATIVEQC_STATUS_SUCCESS;
++}
++
+ /** Materialize a fixed-geometry source once, reusing bounded resident K staging.
+  * Every raw (pair,P) is generated once and feeds ALL Q directly into retained
+  * B. The explicit single-factor variant transforms each lower-pair panel
+@@ -254,6 +335,33 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
+       plan.resident_exchange_enabled && plan.batch_size == 1 && plan.row_tile == plan.nbf &&
+       plan.auxiliary_tile == plan.naux &&
+       plan.nbf * plan.naux <= static_cast<std::size_t>(std::numeric_limits<int>::max());
++  const auto* packed_source = std::getenv("GENERATIVEQC_DIAG_DF_DENSE_PACKED_SOURCE");
++  const auto packed_capacity = std::min(plan.projection_capacity, plan.panel_capacity) / plan.naux;
++  const bool use_lower_pairs =
++      packed_source && std::string_view(packed_source) == "1" && plan.batch_size == 1 &&
++      plan.nbf <= 160 && plan.metric_response_valid[0] && packed_capacity &&
++      plan.resident_exchange_enabled;
++  const auto finish_dense = [&]() {
++    plan.truncated_raw_valid = plan.truncated_raw != nullptr;
++    runtime::cuda_trace::trace_counter("resident_truncated_raw_bytes", plan.truncated_raw_bytes);
++    if (retain_raw) {
++      plan.resident_raw_valid = true;
++      runtime::cuda_trace::trace_counter("resident_raw_bytes",
++                                        plan.tensor_elements_per_system * sizeof(double));
++    }
++    runtime::cuda_trace::trace_counter(
++        "resident_transformed_bytes",
++        plan.batch_size * plan.tensor_elements_per_system * sizeof(double));
++    if (const auto* prefix = std::getenv("GENERATIVEQC_DIAG_F2_DUMP_PREFIX"))
++      return dump_diagnostic_dense_df_factor(plan, prefix, detail);
++    return GENERATIVEQC_STATUS_SUCCESS;
++  };
++  if (use_lower_pairs) {
++    const auto status = materialize_dense_from_lower_pairs(
++        plan, packed_capacity, retain_raw, inverse, eigenvectors, scaled_eigenvectors,
++        eigenvalues, detail);
++    return status == GENERATIVEQC_STATUS_SUCCESS ? finish_dense() : status;
++  }
+   // Under retain_raw, capacity is exactly matrix_elements*naux, so both
+   // whitening branches generate one complete pair-major tensor (system=0,
+   // pair=0, begin=0). The gather converts that layout to A[Q,mu,nu]; bounded
+@@ -294,6 +402,13 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
+             plan.integral_source, system, pair, pairs, begin, count, -1,
+             reinterpret_cast<void*>(plan.stream), plan.auxiliary_tile_values, detail);
+         if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
++        if (plan.truncated_raw) {
++          launch_gather_df_lower_pairs(plan.stream, plan.nbf, plan.naux, pair, pairs, begin,
++                                       count, plan.auxiliary_tile_values, plan.truncated_raw);
++          const auto error = cudaGetLastError();
++          if (error != cudaSuccess)
++            return cuda_failure(error, "retain lower pairs of truncated raw DF", detail);
++        }
+         if (retain_raw) {
+           launch_gather_auxiliary_tile_kernel(blocks_for(pairs * plan.naux), kThreads, 0,
+                                               plan.stream, plan.matrix_elements, plan.naux, system,
+@@ -318,15 +433,7 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
+       runtime::cuda_trace::trace_tile(system, pair, pairs, 0, plan.naux, -1, true);
+     }
+   }
+-  if (retain_raw) {
+-    plan.resident_raw_valid = true;
+-    runtime::cuda_trace::trace_counter("resident_raw_bytes",
+-                                       plan.tensor_elements_per_system * sizeof(double));
+-  }
+-  runtime::cuda_trace::trace_counter(
+-      "resident_transformed_bytes",
+-      plan.batch_size * plan.tensor_elements_per_system * sizeof(double));
+-  return GENERATIVEQC_STATUS_SUCCESS;
++  return finish_dense();
+ }
+ }  // namespace
+ 
+@@ -421,6 +528,12 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+     detail = "raw Coulomb storage requires a method-owned single packed source without K";
+     return fail_before_plan(GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+   }
++  if (storage.truncated_raw_bytes &&
++      (storage.pairs != DfPairStorage::Dense || !integral_source || !retain_three_center ||
++       batch_size != 1 || cuda_density_fitting_integral_source_range_omega(integral_source) <= 0.0)) {
++    detail = "truncated raw DF lease needs one dense retained positive-erf source";
++    return fail_before_plan(GENERATIVEQC_STATUS_INVALID_ARGUMENT);
++  }
+ 
+   std::size_t matrix_bytes = 0;
+   std::size_t metric_bytes = 0;
+@@ -909,6 +1022,27 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+   }
+ 
+   scale_transform.finish(cudaSuccess);
++  if (storage.truncated_raw_bytes && !candidate->metric_full_rank[0] &&
++      candidate->metric_response_valid[0]) {
++    const auto layout = df_packed_value_capacity(1, nbf, naux, 0, 1, false);
++    if (storage.truncated_raw_bytes != layout.factor_bytes) {
++      detail = "truncated raw DF byte quote differs from its lower-pair extent";
++      return fail_plan(candidate, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
++    }
++    const auto allocated = allocate_permanent(&candidate->truncated_raw, layout.factor_bytes,
++                                               "allocate truncated raw DF lease");
++    if (allocated == GENERATIVEQC_STATUS_OUT_OF_MEMORY) {
++      const auto pending = cudaGetLastError();
++      if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
++        return fail_plan(candidate, cuda_failure(pending, "allocate truncated raw DF lease", detail));
++      detail.clear();
++    } else if (allocated != GENERATIVEQC_STATUS_SUCCESS) {
++      return fail_plan(candidate, allocated);
++    } else {
++      candidate->truncated_raw_bytes = layout.factor_bytes;
++      candidate->truncated_raw_pairs = layout.pairs;
++    }
++  }
+ 
+   // Keep raw A only after the unchanged metric cutoff has proved full rank.
+   // The factor-first vector solve borrows existing K panel scratch. A rank or
+@@ -1114,6 +1248,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+   const std::size_t persistent_device_bytes =
+       6 * matrix_bytes + auxiliary_bytes + (candidate->streamed ? 0 : tensor_bytes) +
+       projection_bytes + 2 * tile_bytes + (candidate->packed_raw ? tensor_bytes : 0) +
++      candidate->truncated_raw_bytes +
+       matrix_bytes + (candidate->streamed ? tile_bytes : 0) + persistent_scf_bytes +
+       (candidate->resident_cholesky_factors ? 3 : 2) * metric_bytes + auxiliary_vector_bytes +
+       (candidate->integral_source != nullptr
+@@ -1174,10 +1309,10 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+     diagnostic.pair_storage = storage.pairs;
+     diagnostic.stored_factor_bytes =
+         candidate->streamed || candidate->resident_raw_coulomb ? 0 : tensor_bytes;
+-    diagnostic.raw_factor_bytes = candidate->packed_raw || candidate->resident_raw_coulomb
+-                                      ? tensor_bytes
+-                                  : candidate->resident_raw_valid ? tile_bytes
+-                                                                  : 0;
++    diagnostic.raw_factor_bytes = candidate->truncated_raw_bytes +
++                                  (candidate->packed_raw || candidate->resident_raw_coulomb
++                                       ? tensor_bytes
++                                       : candidate->resident_raw_valid ? tile_bytes : 0);
+     diagnostic.contraction_scratch_bytes =
+         projection_bytes + 2 * tile_bytes + (candidate->streamed ? tile_bytes : 0);
+     diagnostic.occupied_rank_capacity = storage.rank_capacity;
+diff --git a/src/scf/cuda/df_response_weights.cu b/src/scf/cuda/df_response_weights.cu
+index e4623b8ae..effe55831 100644
+--- a/src/scf/cuda/df_response_weights.cu
++++ b/src/scf/cuda/df_response_weights.cu
+@@ -1,8 +1,10 @@
+ #include <algorithm>
++#include <cstdint>
+ #include <cstdlib>
+ #include <limits>
+ #include <stdexcept>
+ #include <string_view>
++#include <vector>
+ 
+ #include "generated_df_hf_response.cuh"
+ #include "generated_symmetric_matrix_function.cuh"
+@@ -742,6 +744,11 @@ static cudaError_t contract_streamed_coulomb_response(
+   return cudaSuccess;
+ }
+ 
++static bool df_batched_response_enabled() {
++  const auto* value = std::getenv("GENERATIVEQC_DIAG_DF_BATCHED_RESPONSE");
++  return value && std::string_view(value) == "1";
++}
++
+ static cudaError_t contract_full_rank_panels(
+     std::size_t n, std::size_t a, std::span<const DensityFittingDensityResponse> terms,
+     const double* densities, std::size_t tile, double* workspace, cudaStream_t stream,
+@@ -762,6 +769,13 @@ static cudaError_t contract_full_rank_panels(
+   const auto checked = [](cublasStatus_t status) {
+     if (status != CUBLAS_STATUS_SUCCESS) throw CudaDfResponseBlasFailure{status};
+   };
++  // The response adjoint lives at [aa, 2*aa). The other two intervals
++  // are dead across these products even when the metric adjoint accumulates
++  // across multiple auxiliary panels. No additional device allocation.
++  const auto batch_capacity =
++      blas_products && !serial_metric_dot && n <= 160 && df_batched_response_enabled()
++          ? aa / matrix
++          : 0;
+   auto error = cudaMemsetAsync(bar_metric, 0, aa * sizeof(double), stream);
+   if (error != cudaSuccess) return error;
+   for (std::size_t begin = 0; begin < a; begin += tile) {
+@@ -790,6 +804,27 @@ static cudaError_t contract_full_rank_panels(
+             potentials + t * a, weights);
+       const double coefficient = terms[t].exchange_coefficient;
+       if (coefficient == 0) continue;
++      if (batch_capacity > 1) {
++        const auto* density = densities + t * matrix;
++        auto* left = workspace;
++        auto* right = workspace + 2 * aa;
++        const auto stride = static_cast<long long>(matrix);
++        for (std::size_t p = 0; p < count; p += batch_capacity) {
++          const auto batch = std::min(batch_capacity, count - p);
++          checked(generativeqc_tensor::submit_column_batched_gemm(
++              {blas, false, false, ni, ni, ni, &one, density, ni, 0, fitted + p * matrix,
++               ni, stride, &zero, left, ni, stride, static_cast<int>(batch)}));
++          checked(generativeqc_tensor::submit_column_batched_gemm(
++              {blas, false, true, ni, ni, ni, &one, left, ni, stride, density, ni, 0,
++               &zero, right, ni, stride, static_cast<int>(batch)}));
++          fitted_exchange_weights_kernel<<<blocks(batch * matrix), threads, 0, stream>>>(
++              batch * matrix, coefficient, right, weights + p * matrix);
++          runtime::cuda_trace::trace_counter("response_full_rank_batched_ao_calls", 2);
++          runtime::cuda_trace::trace_counter("response_full_rank_batched_ao_slices", batch);
++          runtime::cuda_trace::trace_counter("response_ao_matrix_products", 2 * batch);
++        }
++        continue;
++      }
+       for (std::size_t p = 0; p < count; ++p) {
+         if (blas_products) {
+           checked(generativeqc_tensor::submit_column_gemm(
+@@ -1811,12 +1846,13 @@ static cudaError_t contract_occupied_response(
+ static cudaError_t contract_spectral_occupied_exchange(
+     std::size_t n, std::size_t a, double coefficient, CudaDfOccupiedResponseFactor factor,
+     CudaDfMetricView metric, std::size_t tile, double* workspace, cudaStream_t stream,
+-    cublasHandle_t blas, const std::function<void(std::size_t, double*)>& read_values,
++    cublasHandle_t blas, const double* packed_raw,
++    const std::function<void(std::size_t, double*)>& read_values,
+     const std::function<void(unsigned, runtime::StridedRange, std::size_t, const double*)>&
+         consume) {
+   const auto rank = factor.rank, rr = rank * rank, aa = a * a, nn = n * n;
+-  if (!tile || !factor.coefficients || !read_values ||
+-      !df_spectral_occupied_workspace(n, a, rank, tile))
++  const auto workspace_elements = df_spectral_occupied_workspace(n, a, rank, tile);
++  if (!tile || !factor.coefficients || !read_values || !workspace_elements)
+     return cudaErrorInvalidValue;
+   auto* bar_root = workspace;
+   auto* metric_temporary = bar_root + aa;
+@@ -1833,13 +1869,44 @@ static cudaError_t contract_spectral_occupied_exchange(
+   const auto checked = [](cublasStatus_t status) {
+     if (status != CUBLAS_STATUS_SUCCESS) throw CudaDfResponseBlasFailure{status};
+   };
+-  for (std::size_t q = 0; q < a; ++q) {
+-    read_values(q, raw);
++  const bool batched = n <= 160 && df_batched_response_enabled();
++  if (batched && packed_raw && a * rr <= 4 * aa &&
++      n * rank <= (workspace_elements - a * rr) / a &&
++      a * rank <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
++    // Before the metric adjoint all scratch is dead. Reserve [a*rr, ...)
++    // for U[Q,i,mu] and [0, a*rr) for its C contraction. Regroup into [i,j,Q]
++    // only after U's last read, on the same owning stream.
++    auto* all_u = workspace + a * rr;
++    const auto ar = static_cast<int>(a * rank);
++    cuda_df::launch_project_packed_df(stream, n, a, rank, true, packed_raw,
++                                      factor.coefficients, all_u);
+     checked(generativeqc_tensor::submit_column_gemm(
+-        {blas, false, false, ni, ri, ni, &one, raw, ni, factor.coefficients, ni, &zero, half, ni}));
+-    checked(generativeqc_tensor::submit_column_gemm({blas, true, false, ri, ri, ni, &one,
+-                                                     factor.coefficients, ni, half, ni, &zero,
+-                                                     raw_projected + q * rr, ri}));
++        {blas, false, false, ar, ri, ni, &one, all_u, ar, factor.coefficients, ni, &zero,
++         workspace, ar}));
++    cuda_df::launch_gather_auxiliary_tile_kernel(blocks(a * rr), threads, 0, stream, rr, a,
++                                                 0, 0, a, workspace, raw_projected);
++    runtime::cuda_trace::trace_counter("response_spectral_batched_projected_slices", a);
++  } else {
++    for (std::size_t q = 0; q < a; ++q) {
++      read_values(q, raw);
++      checked(generativeqc_tensor::submit_column_gemm(
++          {blas, false, false, ni, ri, ni, &one, raw, ni, factor.coefficients, ni, &zero, half, ni}));
++      checked(generativeqc_tensor::submit_column_gemm(
++          {blas, true, false, ri, ri, ni, &one, factor.coefficients, ni, half, ni, &zero,
++           raw_projected + q * rr, ri}));
++    }
++  }
++  if (const auto* trace = std::getenv("GENERATIVEQC_DIAG_DF_SPECTRAL_P_HASH");
++      trace && std::string_view(trace) == "1") {
++    std::vector<double> host(a * rr);
++    const auto bytes = host.size() * sizeof(double);
++    auto status = cudaMemcpyAsync(host.data(), raw_projected, bytes, cudaMemcpyDeviceToHost, stream);
++    if (status == cudaSuccess) status = cudaStreamSynchronize(stream);
++    if (status != cudaSuccess) return status;
++    const auto* data = reinterpret_cast<const unsigned char*>(host.data());
++    std::uint64_t hash = 14695981039346656037ULL;
++    for (std::size_t i = 0; i < bytes; ++i) hash = (hash ^ data[i]) * 1099511628211ULL;
++    runtime::cuda_trace::trace_counter("response_spectral_projected_bit_hash", hash);
+   }
+   checked(generativeqc_tensor::submit_column_gemm({blas, false, false, rri, ai, ai, &one,
+                                                    raw_projected, rri, metric.inverse_square_root,
+@@ -1859,13 +1926,29 @@ static cudaError_t contract_spectral_occupied_exchange(
+   consume(1, {}, aa, bar_root);
+   for (std::size_t begin = 0; begin < a; begin += tile) {
+     const auto count = std::min(tile, a - begin);
+-    for (std::size_t q = 0; q < count; ++q) {
++    if (batched && n * rank <= 4 * aa / count &&
++        count * rank <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
++      // Metric weights have been consumed on stream. Batch into the now
++      // dead metric arena, keeping bar_P and the outgoing W panel disjoint.
++      const auto nri = static_cast<int>(count * rank);
+       checked(generativeqc_tensor::submit_column_gemm(
+-          {blas, false, false, ni, ri, ri, &one, factor.coefficients, ni,
+-           raw_projected + (begin + q) * rr, ri, &zero, half, ni}));
+-      checked(generativeqc_tensor::submit_column_gemm({blas, false, true, ni, ni, ri, &one, half,
+-                                                       ni, factor.coefficients, ni, &zero,
+-                                                       weights + q * nn, ni}));
++          {blas, false, false, ni, nri, ri, &one, factor.coefficients, ni,
++           raw_projected + begin * rr, ri, &zero, workspace, ni}));
++      checked(generativeqc_tensor::submit_column_batched_gemm(
++          {blas, false, true, ni, ni, ri, &one, workspace, ni,
++           static_cast<long long>(n * rank), factor.coefficients, ni, 0, &zero, weights, ni,
++           static_cast<long long>(nn), static_cast<int>(count)}));
++      runtime::cuda_trace::trace_counter("response_spectral_batched_weight_blocks", 1);
++      runtime::cuda_trace::trace_counter("response_spectral_batched_weight_slices", count);
++    } else {
++      for (std::size_t q = 0; q < count; ++q) {
++        checked(generativeqc_tensor::submit_column_gemm(
++            {blas, false, false, ni, ri, ri, &one, factor.coefficients, ni,
++             raw_projected + (begin + q) * rr, ri, &zero, half, ni}));
++        checked(generativeqc_tensor::submit_column_gemm(
++            {blas, false, true, ni, ni, ri, &one, half, ni, factor.coefficients, ni, &zero,
++             weights + q * nn, ni}));
++      }
+     }
+     consume(0, {begin, nn, 1, a}, count * nn, weights);
+     runtime::cuda_trace::trace_counter("response_auxiliary_blocks", 1);
+@@ -1893,7 +1976,7 @@ cudaError_t contract_cuda_df_response_weights(
+     const std::function<void(const double*, const double*, double)>& consume_raw_derivative,
+     bool compact_fitted_metric_workspace,
+     const std::function<void(const double*, double)>& consume_raw_metric_derivative,
+-    const CudaDfOccupiedResponseFactor* spectral_occupied) {
++    const CudaDfOccupiedResponseFactor* spectral_occupied, const double* spectral_raw) {
+   if (spectral_occupied) {
+     if (metric.full_rank || terms.size() != 1 || terms[0].coulomb_coefficient != 0.0 ||
+         !terms[0].exchange_coefficient || borrowed || streamed_occupied || read_fitted ||
+@@ -1902,7 +1985,7 @@ cudaError_t contract_cuda_df_response_weights(
+       return cudaErrorInvalidValue;
+     return contract_spectral_occupied_exchange(n, a, terms[0].exchange_coefficient,
+                                                *spectral_occupied, metric, tile, workspace, stream,
+-                                               blas, read_values, consume);
++                                               blas, spectral_raw, read_values, consume);
+   }
+   if (compact_fitted_metric_workspace &&
+       (!streamed_occupied || !streamed_occupied->fitted_occupied_source || !metric.full_rank ||
+diff --git a/src/scf/cuda/df_response_weights.cuh b/src/scf/cuda/df_response_weights.cuh
+index 4e9cb45d0..7952e8a0d 100644
+--- a/src/scf/cuda/df_response_weights.cuh
++++ b/src/scf/cuda/df_response_weights.cuh
+@@ -119,7 +119,8 @@ cudaError_t contract_cuda_df_response_weights(
+     const std::function<void(const double*, double)>& consume_raw_metric_derivative = {},
+     // Exact restricted C only; raw projected values preserve truncated modes.
+     // Workspace is df_spectral_occupied_workspace, not the dense AO layout.
+-    const CudaDfOccupiedResponseFactor* spectral_occupied = nullptr);
++    const CudaDfOccupiedResponseFactor* spectral_occupied = nullptr,
++    const double* spectral_raw = nullptr);
+ 
+ }  // namespace generativeqc::scf
+ #endif
+diff --git a/src/scf/cuda_df_gradient.hpp b/src/scf/cuda_df_gradient.hpp
+index 6c678f3ff..23297082c 100644
+--- a/src/scf/cuda_df_gradient.hpp
++++ b/src/scf/cuda_df_gradient.hpp
+@@ -114,6 +114,10 @@ struct CudaDfOccupiedResponseView {
+    * SCF rebuilds it. Absence retains independently owned bounded scratch. */
+   double* recyclable_final_projection{};
+   std::size_t recyclable_final_projection_elements{};
++  // Read-only lower pairs of every raw auxiliary column for this spectral
++  // owner. This is independent of the general packed layout and its force route.
++  const double* spectral_raw{};
++  std::size_t spectral_raw_pairs{};
+ };
+ /** Immutable FP64 raw [Q,mu,nu] view borrowed from one resident value plan.
+  * Strides are in doubles. owner_identity is the process-unique immutable
+diff --git a/src/scf/df_value_storage.hpp b/src/scf/df_value_storage.hpp
+index 81a8e114a..0ef6a2ff1 100644
+--- a/src/scf/df_value_storage.hpp
++++ b/src/scf/df_value_storage.hpp
+@@ -83,6 +83,9 @@ struct DfValueStorageOptions {
+   // still requires a full-rank metric; all other cases retain fitted B.
+   bool coulomb_only_raw{};
+   DfMetricWhitening metric_whitening{DfMetricWhitening::Automatic};
++  // Diagnostic-only lease for the unchanged dense spectral force response.
++  // A zero byte quote keeps the bounded raw-panel regeneration.
++  std::size_t truncated_raw_bytes{};
+ };
+ 
+ /** Checked capacities shared by the common planner and native allocator.
+diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
+index e671e16fb..657e3d910 100644
+--- a/src/scf/fock_prepared.cpp
++++ b/src/scf/fock_prepared.cpp
+@@ -1,6 +1,7 @@
+ #include "scf/fock_prepared.hpp"
+ 
+ #include <algorithm>
++#include <charconv>
+ #include <cstdlib>
+ #include <limits>
+ #include <stdexcept>
+@@ -736,6 +737,32 @@ struct PreparedFockPlan::Impl {
+           }
+         }
+       }
++      const auto* truncated_raw = std::getenv("GENERATIVEQC_DIAG_DF_TRUNCATED_RAW");
++      const auto* raw_reuse = std::getenv("GENERATIVEQC_DF_RAW_REUSE");
++      if (truncated_raw && std::string_view(truncated_raw) == "1" &&
++          (!raw_reuse || std::string_view(raw_reuse) == "auto") &&
++          data.range_omega > 0.0 && retained_fitted_derivative_order && reserved_rank &&
++          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
++          tiles.stores_full_three_center && tiles.value_storage.pairs == DfPairStorage::Dense) {
++        auto ceiling = std::max(plan_budget, optional_ceiling);
++        const auto bytes = df_packed_value_capacity(1, nbf, naux, 0, 1, false).factor_bytes;
++        if (const auto* limit = std::getenv("GENERATIVEQC_DIAG_DF_TRUNCATED_RAW_MAX_BYTES")) {
++          const std::string_view text(limit);
++          std::size_t cap{};
++          const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), cap);
++          if (error != std::errc{} || end != text.data() + text.size())
++            throw std::invalid_argument(
++                "GENERATIVEQC_DIAG_DF_TRUNCATED_RAW_MAX_BYTES must be a byte count");
++          if (bytes > cap) ceiling = 0;
++        }
++        if (ceiling >= tiles.peak_workspace_bytes && bytes <= ceiling - tiles.peak_workspace_bytes) {
++          tiles.value_storage.truncated_raw_bytes = bytes;
++          tiles.peak_workspace_bytes += bytes;
++          plan_budget = std::max(plan_budget, tiles.peak_workspace_bytes);
++          resolved.value_bytes = plan_budget;
++          resolved.total_bytes = add_size(plan_budget, resolved.response_bytes);
++        }
++      }
+ #endif
+       data.resolved_budget = resolved;
+       data.df_gradient_budget = resolved.response_bytes;
+@@ -763,6 +790,8 @@ struct PreparedFockPlan::Impl {
+       runtime::df_progress::number("retained_occupied_rank", tiles.value_storage.rank_capacity);
+       runtime::df_progress::number("value_storage",
+                                    static_cast<unsigned>(tiles.value_storage.pairs));
++      runtime::df_progress::number("truncated_raw_quote_bytes",
++                                   tiles.value_storage.truncated_raw_bytes);
+       budget_trace.finish();
+       // Only the immutable pure-J method may request an unwhitened value
+       // representation. Keep the same capacity/panels and exact raw source.
+diff --git a/tests/python/test_ks_tile_policy.py b/tests/python/test_ks_tile_policy.py
+index 220508ef8..548b9e536 100644
+--- a/tests/python/test_ks_tile_policy.py
++++ b/tests/python/test_ks_tile_policy.py
+@@ -263,31 +263,31 @@ int main() {
+     assert list(map(int, result.stdout.split())) == [expected for _, expected in cases]
+ 
+ 
+-def test_compact_fitted_scf_uses_measured_headroom(
++def test_compact_gradient_scf_uses_measured_headroom(
+     tmp_path: Path, required_native_cxx: NativeCxx
+ ) -> None:
+-    """Compact fitted workloads step down through both bounded SCF tiles."""
+-    unit = tmp_path / "fitted_tiles.cpp"
++    """Compact gradient workloads step down through both bounded SCF tiles."""
++    unit = tmp_path / "compact_tiles.cpp"
+     unit.write_text(
+         r"""
+ #include "dft/ks_tile_policy.hpp"
+-using generativeqc::dft::compact_fitted_scf_tile;
++using generativeqc::dft::compact_gradient_scf_tile;
+ constexpr std::size_t reserve = 1ULL << 30;
+ constexpr std::size_t bytes_per_point = 2 * 4 * 8 * 128;
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
+ int main() {}
+ """
+     )
+     required_native_cxx.build_executable(
+         [unit],
+-        tmp_path / "fitted_tiles",
++        tmp_path / "compact_tiles",
+         compile_args=(
+             "-std=c++20",
+             "-I" + str(Path(__file__).resolve().parents[2] / "src"),

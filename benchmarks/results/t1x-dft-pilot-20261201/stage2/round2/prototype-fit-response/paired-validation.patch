@@ -1,0 +1,36 @@
+--- /tmp/gqc-s2r2/d1-beta-drivers/paired_campaign.py	2026-12-06 01:51:37
++++ paired_campaign.py	2026-12-06 02:08:05
+@@ -18,6 +18,7 @@
+ HERE = Path(__file__).resolve().parent
+ LEVELS = (3, 5)
+ PAIR_CHECK = None
++BASE_KNOBS = ()
+ BENCHMARKS = {
+     "p1a-direct": ("p1-erf", "direct", ("P1a",)),
+     "p1a-df": ("p1-erf", "df", ("P1a",)),
+@@ -93,6 +94,7 @@
+         "diagnostic_", "response_auxiliary_tile", "xc_tile", "proof", "stationary",
+         "ks_xc", "ks_jk", "ks_fock", "force", "metric", "peak_bytes", "capacity",
+         "canonical_", "generated_", "recurrence_", "geometry_rys", "geometry_lr",
++        "response_spectral_", "response_full_rank_batched_", "response_ledger_panel_replans",
+     )
+     counters, progress, progress_values, regions = {}, {}, {}, {}
+     hashes = {}
+@@ -335,7 +337,7 @@
+                 pair, endpoints = {}, {}
+                 for variant in sequence:
+                     receipt, *_ = run(row, level, mode, kind if variant == "candidate" else "base",
+-                                      knobs if variant == "candidate" else ())
++                                      knobs if variant == "candidate" else BASE_KNOBS)
+                     if PAIR_CHECK:
+                         endpoints[variant] = receipt
+                     errors = compare(receipt, oracle)
+@@ -375,7 +377,7 @@
+         candidates.append(next(row for row in rows if row["role"] == "fitted" and row["bin"] == 0))
+         level_checks[level] = []
+         for row in candidates:
+-            incumbent, _, base_dir = run(row, level, mode, "base", trace=True)
++            incumbent, _, base_dir = run(row, level, mode, "base", BASE_KNOBS, trace=True)
+             candidate, _, changed_dir = run(row, level, mode, kind, knobs, True)
+             level_checks[level].append(dict(id=row["id"], baseline=str(base_dir),
+                                             candidate=str(changed_dir),
