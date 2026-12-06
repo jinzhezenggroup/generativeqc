@@ -170,6 +170,7 @@ struct Spec { Term coulomb, exchange{true, -0.125}; };
 struct Strategy { Spec spec; double screening_tolerance{1e-12}; };
 struct Direct {};
 struct Fitted {};
+struct CudaDirectGeometryLr {};
 struct Provider {
   bool is_range{};
   Strategy model;
@@ -229,8 +230,10 @@ int execute_cuda_density_fitting_rhf_jk_device(Fitted* p, const double* density,
 int enqueue_prepared_cuda_exchange_correction(Provider& provider, const Strategy& strategy,
     const double* density, const double* beta, std::size_t matrix, double* k,
     double* kb, int* error, std::string&, bool mixed = false,
-    std::uint64_t* arithmetic_work = nullptr) {
+    std::uint64_t* arithmetic_work = nullptr,
+    const CudaDirectGeometryLr* geometry = nullptr) {
   assert(!mixed && !arithmetic_work && strategy.spec.exchange.coefficient == -0.375);
+  assert(!geometry);
   if (!provider.is_range) {
     assert(mode < 21 || mode >= 36);
     return enqueue('R', density, beta, matrix, nullptr, k, kb, error);
@@ -324,6 +327,7 @@ struct Impl {
   scf::Strategy correction;
   scf::Strategy* range_correction{&correction};
   scf::Provider provider;
+  std::unique_ptr<scf::CudaDirectGeometryLr> geometry_lr;
   std::unique_ptr<PhaseSource> phase_source;
   bool phase_source_range{};
 RANGE_ACTIVE
