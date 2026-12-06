@@ -114,12 +114,7 @@ def gate_file(block: str, level: int) -> Path:
 
 def clean_env() -> dict:
     controls = {"CACHE_ROOT", "GQC_CONV", "NLC_GRID", "RESIDUALS", "STEP_SAMPLER", "THREADS", "WARMUP"}
-    return {
-        key: value for key, value in os.environ.items()
-        if key not in controls and not key.startswith("GENERATIVEQC_DIAG_")
-        and key not in {"GENERATIVEQC_DF_TRACE", "GENERATIVEQC_DF_PROGRESS_TRACE",
-                        "GENERATIVEQC_DF_HOST_TRACE"}
-    }
+    return {key: value for key, value in os.environ.items() if key not in controls}
 
 
 def build_identity(args: argparse.Namespace) -> dict:
@@ -215,7 +210,9 @@ def run(args: argparse.Namespace) -> None:
                 env["RESIDUALS"] = "1"
             arms = ",".join(f"{engine}:{jk}" for jk in treatments for engine in ENGINES)
             target = args.out / f"{block}-l{level}"
-            argv = [sys.executable, "-I", "-B", str(HERE / "stream/run_streams.py"),
+            argv = [sys.executable, "-I", "-B", str(HERE / "launch_streams_checked.py"), "run",
+                    str(HERE / "stream/run_streams.py"), str(HERE / "container-baseline.json"),
+                    str(args.out / f"{label}.environment.jsonl"),
                     str(args.config), str(inputs[block]), str(args.root / "inputs/basis"), block,
                     "wb97x", str(level), str(gate_file(block, level)), str(target), "default", arms]
             write(args.out / f"{label}.command.json", argv)
@@ -248,6 +245,7 @@ def analyze(args: argparse.Namespace) -> None:
         raise ValueError("analysis input is from a different build or worker")
     args.out.mkdir()
     outcomes = {}
+    diagnostics = {}
     for block, treatments in TREATMENTS.items():
         manifest = registry[block]
         manifest_path = args.out / f"{block}-estimator-manifest.json"
@@ -285,6 +283,20 @@ def analyze(args: argparse.Namespace) -> None:
             agreement = engine_agreement.agreement(arms, caps)
             write(args.out / f"{step}-agreement.json", {jk: agreement[jk] for jk in treatments})
             outcomes[step] = {}
+            diagnostics[step] = {}
+            for jk in treatments:
+                records = [row for stream in arms[f"gqc-{jk}"].values() for row in stream["records"]]
+                diagnostics[step][jk] = {
+                    "records": len(records),
+                    "missing_stage_fock_builds": sum(
+                        any(row.get(key) is None for key in (
+                            "mixed_stage_fock_builds", "strict_stage_fock_builds", "post_scf_fock_builds"
+                        ))
+                        for row in records
+                    ),
+                    "missing_fock_builds": sum(row.get("fock_builds") is None for row in records),
+                    "diagnostic_errors": sum("diagnostic_errors" in row for row in records),
+                }
             for jk in treatments:
                 values = agreement[jk]["per_structure"]
                 incomplete = [
@@ -302,7 +314,18 @@ def analyze(args: argparse.Namespace) -> None:
                 }
     passed = all(row["passes_throughput"] and row["passes_caps"]
                  for step in outcomes.values() for row in step.values())
-    write(args.out / "gate-result.json", {"pass": passed, "build": build, "criteria": outcomes})
+    diagnostic_totals = {}
+    for arms in diagnostics.values():
+        for arm in arms.values():
+            for key, count in arm.items():
+                diagnostic_totals[key] = diagnostic_totals.get(key, 0) + count
+    diagnostics_pass = all(count == 0 for key, count in diagnostic_totals.items() if key != "records")
+    passed = passed and diagnostics_pass
+    write(args.out / "gate-result.json", {
+        "pass": passed, "build": build, "criteria": outcomes,
+        "diagnostics_pass": diagnostics_pass, "diagnostic_totals": diagnostic_totals,
+        "diagnostics": diagnostics,
+    })
     if not passed:
         raise SystemExit(1)
 

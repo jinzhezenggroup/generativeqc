@@ -11,6 +11,8 @@ shift 2
 local_bundle=$(mktemp -d /tmp/gqc-s2-gate-drivers.XXXXXX)
 trap 'rm -rf -- "$local_bundle"' EXIT
 install -m 600 "$bundle/gate_run.py" "$bundle/gate-inputs.sha256" "$local_bundle/"
+install -m 600 "$bundle/remote/launch_streams_checked.py" "$local_bundle/"
+"$python" -I -B "$local_bundle/launch_streams_checked.py" baseline "$local_bundle/container-baseline.json"
 while read -r hash file; do
     [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
     case "$file" in

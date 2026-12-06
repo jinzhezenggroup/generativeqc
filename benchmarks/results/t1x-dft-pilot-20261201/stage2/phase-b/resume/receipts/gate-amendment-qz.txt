@@ -1,0 +1,8 @@
+RUN {"stream": "a/b", "arm": "gqc:df", "returncode": 0, "wall_seconds": 0.031476736068725586, "start_unix": 1796518271.9978209, "cache": "empty", "arm_process_index": 0}
+RUN {"stream": "a/b", "arm": "gpu4pyscf:direct", "returncode": 0, "wall_seconds": 0.03171515464782715, "start_unix": 1796518272.0298557, "cache": "empty", "arm_process_index": 0}
+GENERATIVEQC_DIAG_TEST rejected before launch
+GPU4PYSCF_BAD rejected before launch
+PYSCF_BAD rejected before launch
+CUPY_BAD rejected before launch
+CUDA_BAD rejected before launch
+per-arm cache path, configured values and container baseline verified

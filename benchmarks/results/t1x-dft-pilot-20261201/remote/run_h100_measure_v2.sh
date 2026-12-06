@@ -60,6 +60,13 @@ for value in "${EXPECT_LIBRARY_SHA256:-}" "${EXPECT_NATIVE_SOURCE_IDENTITY:-}"; 
   fi
 done
 mkdir "$OUT" || exit 3
+if [ "$METHOD" = wb97x ]; then
+  LAUNCH_CHECK=$W/remote/launch_streams_checked.py
+  BASELINE=$OUT/container-baseline.json
+  "$PY" -I -B "$LAUNCH_CHECK" baseline "$BASELINE" || exit 1
+  "$PY" -I -B "$LAUNCH_CHECK" check "$C" "$BASELINE" "$ALL" \
+    > "$OUT/launch-env-preflight.log" 2>&1 || exit 1
+fi
 cd "$B/source" || exit 1
 
 verify_build() {
@@ -125,8 +132,14 @@ run_step() (
     if [ "$step" = startup-warm ]; then
       mkdir "$OUT/startup-cache" || exit 3
     fi
-    env "$@" "$PY" -I "$W/stream/run_streams.py" "$C" "$inputs" "$BS" "$block" \
-      "$METHOD" "$LEVEL" "$GATES" "$dir" default "$ALL"
+    if [ "$METHOD" = wb97x ]; then
+      env "$@" "$PY" -I -B "$LAUNCH_CHECK" run "$W/stream/run_streams.py" \
+        "$BASELINE" "$dir.environment.jsonl" "$C" "$inputs" "$BS" "$block" \
+        "$METHOD" "$LEVEL" "$GATES" "$dir" default "$ALL"
+    else
+      env "$@" "$PY" -I "$W/stream/run_streams.py" "$C" "$inputs" "$BS" "$block" \
+        "$METHOD" "$LEVEL" "$GATES" "$dir" default "$ALL"
+    fi
   ) > "$dir.log" 2>&1
   code=$?
   printf '%s\n' "$code" > "$dir.exit" || exit 1
