@@ -1,0 +1,13 @@
+PREFLIGHT_OK gqc
+PREFLIGHT_OK gpu4pyscf
+START cache-before
+END cache-before 0
+START configure
+END configure 0
+START build
+END build 0
+START aot-audit
+END aot-audit 0
+START cache-after
+END cache-after 0
+BUILD_COMPLETE
