@@ -17,7 +17,7 @@
 >
 >    All three counts must be 0. They go into the gate-round report. A nonzero count is reported as found, and the worker is not changed.
 >
->    *Tightened 2026-12-06 01:09 UTC, before any gate round:* a nonzero count **fails the entry gate**. This matches `gate_run.py` at `c5c62fb43`, which folds the three counts into `pass`. The 589b5c1 smoke check (water, Direct, energy only) records the old build's values; it is not this acceptance.
+>    *Tightened 2026-12-06 01:08 UTC (committed 01:08:57Z as `a17ca67e4`), before any gate round:* a nonzero count **fails the entry gate**. This matches `gate_run.py` at `c5c62fb43`, which folds the three counts into `pass`. The 589b5c1 smoke check (water, Direct, energy only) records the old build's values; it is not this acceptance.
 > 2. **Launch environment receipt.** At the launch of the entry-gate round, the measure re-measurement and the extension block, the launcher writes into its receipt the variables of the timed process's effective environment that match `GENERATIVEQC_*`, `GPU4PYSCF_*`, `PYSCF_*`, `CUPY_*` or `CUDA_*`, with their values.
 >    - `GENERATIVEQC_*`, `GPU4PYSCF_*` and `PYSCF_*`: only the launcher's configured variables may be present.
 >    - `CUPY_*` and `CUDA_*`: only the launcher's configured variables and the container's own baseline, recorded before the launcher sets anything, may be present.
