@@ -6,7 +6,7 @@ import json
 import os
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -178,3 +178,147 @@ def test_wb97x_ordinary_direct_recomputes_each_lr_build(
         names = [region["name"] for region in row["regions"]]
         assert any(name.startswith("lr_direct_recompute/") for name in names)
         assert all("replay" not in name for name in names)
+
+
+def test_wb97x_erf_response_refusal_replays_canonical_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Qualify cold fitted-LR refusal replay parity, trace counters, and DF-budget exclusion."""
+    if os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA") != "1":
+        pytest.skip("opt-in native range analytic force gate")
+    np = pytest.importorskip("numpy")
+    gto = pytest.importorskip("pyscf.gto")
+    from generativeqc import (
+        BasisProvenance,
+        BasisSet,
+        BasisShell,
+        Calculator,
+        ElementBasis,
+        GridSpec,
+        KsOptions,
+    )
+    from generativeqc.profiles import canonical_hash
+
+    # Two separated water monomers with def2-svp (50 Cartesian AOs, through-d) and
+    # Treutler-5 grid (>= 65,536 points) satisfy the unbudgeted replay domain.
+    atoms = tuple(
+        (symbol, (x + displacement, y, z))
+        for displacement in (0.0, 7.0)
+        for symbol, (x, y, z) in (
+            ("O", (0.0, 0.0, 0.0)),
+            ("H", (1.42, 0.0, 1.10)),
+            ("H", (-1.42, 0.0, 1.10)),
+        )
+    )
+    sym_to_z = {"H": 1, "O": 8}
+    raw = {}
+    elements = []
+    for sym in ("H", "O"):
+        loaded = gto.basis.load("def2-universal-jkfit", sym)
+        raw[sym] = loaded
+        shells = []
+        for entry in loaded:
+            rows = entry[1:]
+            exps = tuple(repr(float(r[0])) for r in rows)
+            coeffs = tuple(
+                tuple(repr(float(r[1 + k])) for r in rows)
+                for k in range(len(rows[0]) - 1)
+            )
+            shells.append(BasisShell(int(entry[0]), exps, coeffs))
+        elements.append(ElementBasis(sym_to_z[sym], tuple(shells)))
+    auxiliary_basis = BasisSet(
+        "def2-universal-jkfit",
+        tuple(elements),
+        BasisProvenance(
+            "PySCF def2-universal-jkfit", "1", "CC0-1.0", canonical_hash(raw)
+        ),
+        representation="spherical",
+    )
+    aux_mol = gto.M(
+        atom=list(atoms),
+        basis="def2-universal-jkfit",
+        unit="Bohr",
+        cart=False,
+        verbose=0,
+    )
+    full_eigs = np.linalg.eigvalsh(aux_mol.intor("int2c2e"))
+    with aux_mol.with_range_coulomb(0.3):
+        lr_eigs = np.linalg.eigvalsh(aux_mol.intor("int2c2e"))
+    full_ratios = full_eigs / float(full_eigs[-1])
+    lr_ratios = lr_eigs / float(lr_eigs[-1])
+    cutoff = next(
+        float(r)
+        for r in lr_ratios
+        if 1e-11 <= float(r) <= 1e-7
+        and float(np.min(np.abs(full_ratios - float(r)))) > 1e-10
+    )
+
+    def run_case(
+        name: str, *, resident_env: str | None, df_budget: int = 0
+    ) -> tuple[Any, list[dict[str, Any]]]:
+        journal = tmp_path / f"{name}.jsonl"
+        monkeypatch.setenv("GENERATIVEQC_DF_TRACE", str(journal))
+        if resident_env is None:
+            monkeypatch.delenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", raising=False)
+        else:
+            monkeypatch.setenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", resident_env)
+        kwargs: dict[str, object] = {
+            "method": "wb97x-rks",
+            "basis": "def2-svp",
+            "auxiliary_basis": auxiliary_basis,
+            "basis_representation": "spherical",
+            "device": "cuda",
+            "density_fitting": "cuda",
+            "density_fitting_relative_threshold": cutoff,
+            "precision": "fp64",
+            "initial_guess": None,
+            "ks_options": KsOptions(grid=GridSpec.treutler(5)),
+            "energy_tolerance": 1e-11,
+            "density_tolerance": 1e-9,
+        }
+        if df_budget:
+            kwargs["density_fitting_memory_budget_bytes"] = df_budget
+        calc = Calculator(**kwargs)
+        result = calc.singlepoint(atoms, properties=("energy", "forces"))
+        records = [
+            row
+            for line in journal.read_text().splitlines()
+            if (row := json.loads(line)).get("operation") == "cuda_lr_eri_action"
+        ]
+        return result, records
+
+    uncached, uncached_records = run_case("uncached", resident_env="0")
+    cached, cached_records = run_case("cached", resident_env=None)
+    budgeted, budgeted_records = run_case(
+        "budgeted", resident_env=None, df_budget=1 << 30
+    )
+
+    for res in (uncached, cached, budgeted):
+        assert res.converged and res.fock_builds is not None
+        assert res.ks_diagnostic.grid_points >= 65536
+        assert res.ks_diagnostic.range_exchange_route == "exact"
+
+    assert cached.fock_builds == uncached.fock_builds
+    assert len(cached_records) == cached.fock_builds
+    assert len(uncached_records) == uncached.fock_builds
+    assert abs(cached.energy - uncached.energy) < 1e-11
+    assert (
+        np.max(np.abs(np.asarray(cached.forces) - np.asarray(uncached.forces))) < 1e-9
+    )
+    assert abs(budgeted.energy - uncached.energy) < 1e-11
+
+    for row in uncached_records:
+        assert row["valid"]
+        assert row["counters"].get("gpu_cached_values", 0) == 0
+        assert row["counters"]["recurrence_evaluations"] > 0
+    for row in cached_records:
+        assert row["valid"] and row["source_backed"]
+        visited = row["counters"]["canonical_values_visited"]
+        assert visited > 0
+        assert row["counters"]["gpu_cached_values"] == visited
+        assert row["counters"]["recurrence_evaluations"] == 0
+        assert any(r["name"].startswith("lr_gpu_replay/") for r in row["regions"])
+    for row in budgeted_records:
+        assert row["valid"]
+        assert row["counters"].get("gpu_cached_values", 0) == 0
+        assert row["counters"]["recurrence_evaluations"] > 0
