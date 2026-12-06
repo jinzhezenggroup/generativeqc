@@ -1,0 +1,143 @@
+EEEEE                                                                    [100%]
+==================================== ERRORS ====================================
+_ ERROR at setup of test_automatic_tile_preserves_overrides_and_resource_fallbacks _
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+_ ERROR at setup of test_force_tile_has_independent_capability_and_no_atom_ceiling _
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+__ ERROR at setup of test_direct_scf_tiles_are_independent_of_gpu_generation ___
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+_ ERROR at setup of test_nonlocal_scf_tiles_distinguish_fitted_and_direct_owners _
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+______ ERROR at setup of test_compact_gradient_scf_uses_measured_headroom ______
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7fa4e66b8250>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+5 errors in 1.42s

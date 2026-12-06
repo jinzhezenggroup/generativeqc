@@ -1,0 +1,31 @@
+E..                                                                      [100%]
+==================================== ERRORS ====================================
+____________ ERROR at setup of test_wb97x_fitted_lr_response_policy ____________
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7f45eb936590>, _basetemp=None, _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="session")
+    def required_native_cxx(tmp_path_factory: pytest.TempPathFactory) -> NativeCxx:
+        """Fail mandatory native gates when compiler/cache prerequisites are absent."""
+>       return _native_cxx(tmp_path_factory, required=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/python/conftest.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7f45eb936590>, _basetemp=None, _retention_count=3, _retention_policy='all')
+required = True
+
+    def _native_cxx(
+        tmp_path_factory: pytest.TempPathFactory, *, required: bool
+    ) -> NativeCxx:
+        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        cache = shutil.which(os.environ.get("CCACHE", "ccache"))
+        if compiler is None or cache is None:
+            message = "native probe requires a host C++ compiler and ccache"
+            if required:
+>               pytest.fail(message)
+E               Failed: native probe requires a host C++ compiler and ccache
+
+tests/python/conftest.py:252: Failed
+2 passed, 1 error in 4.75s
