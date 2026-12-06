@@ -187,13 +187,11 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
 
   if (sub.truncated) {
     // Fixed global retained subspace solved in O(m^3) time and O(m^2) active-domain memory!
-    // Let U = E_A^T S_kept (m x r_kept), G = U U^T = E_A^T P E_A (m x m PSD), and
-    // B = W_act J_kept_AA W_act - gamma W_act^2 (m x m). By the push-through / Woodbury identity,
-    //   U M_tilde(w)^{-1} U^T = G^{1/2} (gamma I_m + G^{1/2} B G^{1/2})^{-1} G^{1/2},
-    // where H_m = gamma I_m + G^{1/2} B G^{1/2} is strictly SPD for all w in [0, 1]^m, preserving
-    // exact global J^+ at w = 1 with zero moving-mode cutoffs and strictly O(m^2) workspace.
+    // Assemble H_m as a cancellation-free sum of PSD terms so large gamma never cancels J_kept:
+    //   H_m = G^{1/2} W_act J_kept_AA W_act G^{1/2}
+    //         + gamma * [ (I_m - G) + G^{1/2} diag((1 - w_a)(1 + w_a)) G^{1/2} ].
     const std::size_t m = out.active_aux.size();
-    std::vector<double> w_act(m, 0.0), g_sub(m * m, 0.0), b_mat(m * m, 0.0);
+    std::vector<double> w_act(m, 0.0), g_sub(m * m, 0.0), wjw(m * m, 0.0);
     for (std::size_t a = 0; a < m; ++a) {
       w_act[a] = w_fit[out.active_aux[a]];
     }
@@ -203,11 +201,10 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
         const std::size_t pb = out.active_aux[b];
         g_sub[a * m + b] = 0.5 * (sub.p_proj[pa * naux + pb] + sub.p_proj[pb * naux + pa]);
         const double jab = 0.5 * (sub.j_kept[pa * naux + pb] + sub.j_kept[pb * naux + pa]);
-        b_mat[a * m + b] = w_act[a] * jab * w_act[b];
+        wjw[a * m + b] = w_act[a] * jab * w_act[b];
       }
-      b_mat[a * m + a] -= gamma * w_act[a] * w_act[a];
     }
-    const auto g_eig = tensor::cpu_symmetric_eigen(std::move(g_sub), m, plan);
+    const auto g_eig = tensor::cpu_symmetric_eigen(g_sub, m, plan);
     std::vector<double> v_s(m * m, 0.0), g_sqrt(m * m, 0.0);
     for (std::size_t row = 0; row < m; ++row) {
       for (std::size_t k = 0; k < m; ++k) {
@@ -218,10 +215,24 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
     tensor::cpu_gemm('N', 'T', m, m, m, v_s.data(), g_eig.vectors.data(), g_sqrt.data(), 1.0, 0.0,
                      plan);
     std::vector<double> tmp_hb(m * m, 0.0), h_mat(m * m, 0.0);
-    tensor::cpu_gemm('N', 'N', m, m, m, g_sqrt.data(), b_mat.data(), tmp_hb.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', m, m, m, g_sqrt.data(), wjw.data(), tmp_hb.data(), 1.0, 0.0, plan);
     tensor::cpu_gemm('N', 'N', m, m, m, tmp_hb.data(), g_sqrt.data(), h_mat.data(), 1.0, 0.0, plan);
+    // Add dimensionless PSD regularizer scaled by gamma: (I_m - G) + G^{1/2} diag(1 - w^2) G^{1/2}.
+    std::vector<double> g_reg(m * m, 0.0), reg_m(m * m, 0.0);
     for (std::size_t a = 0; a < m; ++a) {
-      h_mat[a * m + a] += gamma;
+      const double one_m_w2 = (1.0 - w_act[a]) * (1.0 + w_act[a]);
+      for (std::size_t b = 0; b < m; ++b) {
+        g_reg[a * m + b] = g_sqrt[a * m + b] * one_m_w2;
+      }
+    }
+    tensor::cpu_gemm('T', 'N', m, m, m, g_sqrt.data(), g_reg.data(), reg_m.data(), 1.0, 0.0, plan);
+    for (std::size_t a = 0; a < m; ++a) {
+      for (std::size_t b = 0; b < m; ++b) {
+        const double id_m_g = ((a == b) ? 1.0 : 0.0) - g_sub[a * m + b];
+        h_mat[a * m + b] += gamma * (id_m_g + reg_m[a * m + b]);
+      }
+    }
+    for (std::size_t a = 0; a < m; ++a) {
       for (std::size_t b = a + 1; b < m; ++b) {
         const double s = 0.5 * (h_mat[a * m + b] + h_mat[b * m + a]);
         h_mat[a * m + b] = h_mat[b * m + a] = s;

@@ -119,8 +119,8 @@ bool same_obs_basis(const core::System& a, const core::System& b) {
       return false;
     }
     for (std::size_t p = 0; p < sa.primitives.size(); ++p) {
-      if (std::abs(sa.primitives[p].exponent - sb.primitives[p].exponent) > 1.0e-12 ||
-          std::abs(sa.primitives[p].coefficient - sb.primitives[p].coefficient) > 1.0e-12) {
+      if (sa.primitives[p].exponent != sb.primitives[p].exponent ||
+          sa.primitives[p].coefficient != sb.primitives[p].coefficient) {
         return false;
       }
     }
@@ -216,6 +216,11 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     out.used_f12 = do_f12;
 
     SmoothUhfDlpnoOptions uopts = req.uhf_options;
+    if (seed_policy == SlotSeedPolicy::ForceCold &&
+        !same_obs_basis(req.primary_slot.obs_system, slot.obs_system)) {
+      uopts.initial_density_alpha.clear();
+      uopts.initial_density_beta.clear();
+    }
     uopts.include_ccsd = run_ccsd;
     uopts.triples_model = run_ccsd ? t_parent : SmoothTriplesModel::None;
     uopts.compute_forces = compute_forces;
