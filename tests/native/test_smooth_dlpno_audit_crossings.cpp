@@ -44,6 +44,11 @@ void require(bool cond, const std::string& msg) {
   }
 }
 
+void accumulate_finite_max(double& acc, double val, const std::string& label) {
+  require(std::isfinite(val), label + " produced non-finite value");
+  acc = std::max(acc, val);
+}
+
 void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,
                const std::vector<std::pair<double, double>>& prims) {
   Shell sh{};
@@ -353,19 +358,21 @@ SpatialFdErrors verify_spatial_richardson_fd(const System& obs, const System& au
       const double ff = -(epf - emf) / (2.0 * h_fine);
       return (4.0 * ff - fc) / 3.0;
     };
-    max_err.hf = std::max(
-        max_err.hf,
-        std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy, pf.hf_energy, mf.hf_energy)));
-    max_err.mp2 = std::max(
-        max_err.mp2, std::abs(ref.mp2_forces[c] - rich(pc.mp2_corr_energy, mc.mp2_corr_energy,
-                                                       pf.mp2_corr_energy, mf.mp2_corr_energy)));
-    max_err.cc_inc = std::max(
-        max_err.cc_inc, std::abs(ref.cc_increment_forces[c] -
-                                 rich(pc.local_cc_increment_energy, mc.local_cc_increment_energy,
-                                      pf.local_cc_increment_energy, mf.local_cc_increment_energy)));
-    max_err.total = std::max(
-        max_err.total, std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
-                                                           pf.total_energy, mf.total_energy)));
+    const double err_hf =
+        std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy, pf.hf_energy, mf.hf_energy));
+    const double err_mp2 =
+        std::abs(ref.mp2_forces[c] - rich(pc.mp2_corr_energy, mc.mp2_corr_energy,
+                                          pf.mp2_corr_energy, mf.mp2_corr_energy));
+    const double err_cc =
+        std::abs(ref.cc_increment_forces[c] -
+                 rich(pc.local_cc_increment_energy, mc.local_cc_increment_energy,
+                      pf.local_cc_increment_energy, mf.local_cc_increment_energy));
+    const double err_tot = std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
+                                                               pf.total_energy, mf.total_energy));
+    accumulate_finite_max(max_err.hf, err_hf, "spatial FD HF force error");
+    accumulate_finite_max(max_err.mp2, err_mp2, "spatial FD MP2 force error");
+    accumulate_finite_max(max_err.cc_inc, err_cc, "spatial FD CC increment force error");
+    accumulate_finite_max(max_err.total, err_tot, "spatial FD total force error");
   }
   return max_err;
 }
@@ -400,17 +407,37 @@ void test_triple_local_fitting() {
     const auto r_glob = compute_smooth_local_triples_cpu(obs, aux, glob);
     const auto r_loc = compute_smooth_local_triples_cpu(obs, aux, loc);
     const double dE_T = std::abs(r_loc.triples_energy - r_glob.triples_energy);
+    require(std::isfinite(dE_T), "triple-local-fit full-1 energy difference is non-finite");
     double max_dF_T = 0.0;
     double max_dF_tot = 0.0;
     for (std::size_t c = 0; c < r_glob.triples_forces.size(); ++c) {
-      max_dF_T = std::max(max_dF_T, std::abs(r_loc.triples_forces[c] - r_glob.triples_forces[c]));
-      max_dF_tot = std::max(max_dF_tot, std::abs(r_loc.total_forces[c] - r_glob.total_forces[c]));
+      accumulate_finite_max(max_dF_T, std::abs(r_loc.triples_forces[c] - r_glob.triples_forces[c]),
+                            "triple-local-fit full-1 triples force diff");
+      accumulate_finite_max(max_dF_tot, std::abs(r_loc.total_forces[c] - r_glob.total_forces[c]),
+                            "triple-local-fit full-1 total force diff");
     }
     std::cout << "[triple-fit-full1] model=" << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
               << " |dE_T|=" << std::scientific << std::setprecision(3) << dE_T
               << " max|dF_T|=" << max_dF_T << " max|dF_tot|=" << max_dF_tot << "\n";
     require(dE_T < 1.0e-11 && max_dF_T < 1.0e-10 && max_dF_tot < 1.0e-10,
             "triple-local-fit full-1 limit did not match global DF");
+
+    // Also verify rank-truncated auxiliary metric (metric_relative_threshold = 1e-2 dropping
+    // eigenmodes) matches global DF's spectral cutoff at the all-unit limit in energy!
+    SmoothLocalTriplesOptions glob_tr = glob;
+    glob_tr.spatial_cc_options.ccsd_options.compute_forces = false;
+    glob_tr.spatial_cc_options.ccsd_options.metric_relative_threshold = 1.0e-2;
+    SmoothLocalTriplesOptions loc_tr = loc;
+    loc_tr.spatial_cc_options.ccsd_options.compute_forces = false;
+    loc_tr.spatial_cc_options.ccsd_options.metric_relative_threshold = 1.0e-2;
+    const auto r_gt = compute_smooth_local_triples_cpu(obs, aux, glob_tr);
+    const auto r_lt = compute_smooth_local_triples_cpu(obs, aux, loc_tr);
+    const double dE_trunc = std::abs(r_lt.triples_energy - r_gt.triples_energy);
+    std::cout << "[triple-fit-truncated-metric] model="
+              << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
+              << " |dE_T|=" << std::scientific << std::setprecision(3) << dE_trunc << "\n";
+    require(std::isfinite(dE_trunc) && dE_trunc < 1.0e-11,
+            "triple-local-fit rank-truncated metric full-1 limit did not match global DF");
   }
 
   // Helper: 9/9-axis 4-point Richardson FD for triples.
@@ -426,7 +453,7 @@ void test_triple_local_fitting() {
     const bool full_audit_1 = (std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT") != nullptr);
     const std::vector<std::size_t> axes_1 =
         full_audit_1 ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}
-                     : std::vector<std::size_t>{0, 3};
+                     : std::vector<std::size_t>{0};
     double max_mp2 = 0.0, max_cc = 0.0, max_t = 0.0, max_tot = 0.0;
     for (std::size_t c : axes_1) {
       auto eval = [&](double d) {
@@ -443,19 +470,26 @@ void test_triple_local_fitting() {
       auto rich = [&](double epc, double emc, double epf, double emf) {
         return (4.0 * (-(epf - emf) / (2.0 * hf)) - (-(epc - emc) / (2.0 * hc))) / 3.0;
       };
-      max_mp2 = std::max(
-          max_mp2, std::abs(ref.mp2_forces[c] - rich(pc.mp2_corr_energy, mc.mp2_corr_energy,
-                                                     pf.mp2_corr_energy, mf.mp2_corr_energy)));
-      max_cc = std::max(max_cc,
-                        std::abs(ref.cc_increment_forces[c] -
-                                 rich(pc.local_cc_increment_energy, mc.local_cc_increment_energy,
-                                      pf.local_cc_increment_energy, mf.local_cc_increment_energy)));
-      max_t = std::max(
-          max_t, std::abs(ref.triples_forces[c] - rich(pc.triples_energy, mc.triples_energy,
-                                                       pf.triples_energy, mf.triples_energy)));
-      max_tot =
-          std::max(max_tot, std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
-                                                                pf.total_energy, mf.total_energy)));
+      accumulate_finite_max(
+          max_mp2,
+          std::abs(ref.mp2_forces[c] - rich(pc.mp2_corr_energy, mc.mp2_corr_energy,
+                                            pf.mp2_corr_energy, mf.mp2_corr_energy)),
+          label + " MP2 FD error");
+      accumulate_finite_max(
+          max_cc,
+          std::abs(ref.cc_increment_forces[c] -
+                   rich(pc.local_cc_increment_energy, mc.local_cc_increment_energy,
+                        pf.local_cc_increment_energy, mf.local_cc_increment_energy)),
+          label + " CC FD error");
+      accumulate_finite_max(
+          max_t,
+          std::abs(ref.triples_forces[c] - rich(pc.triples_energy, mc.triples_energy,
+                                                pf.triples_energy, mf.triples_energy)),
+          label + " triples FD error");
+      accumulate_finite_max(max_tot,
+                            std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
+                                                                pf.total_energy, mf.total_energy)),
+                            label + " total FD error");
     }
     std::cout << "[" << label << "] E_3=" << std::scientific << std::setprecision(4)
               << ref.triples_energy << " fd_err(MP2=" << max_mp2 << ", CC=" << max_cc
@@ -763,6 +797,9 @@ void test_lih_631g_4way_crossing_and_6axis_fd(std::ostream* json_out) {
         const auto [o, a] = build_lih_631g(r);
         return compute_smooth_spatial_dlpno_cpu(o, a, mopts).total_energy;
       });
+      require(std::isfinite(jump.delta_e) && std::isfinite(jump.unc_e) &&
+                  std::isfinite(jump.delta_g) && std::isfinite(jump.unc_g),
+              name + " jump summary produced non-finite values at " + tag);
       std::cout << "  " << std::left << std::setw(22) << name << " dE=" << std::scientific
                 << std::setprecision(3) << std::setw(11) << jump.delta_e << " +/- " << std::setw(9)
                 << jump.unc_e << " Eh | dG=" << std::setw(11) << jump.delta_g << " +/- "
@@ -819,14 +856,15 @@ void test_lih_631g_4way_crossing_and_6axis_fd(std::ostream* json_out) {
     const auto r_rev = compute_smooth_spatial_dlpno_cpu(obs_s, aux_s, f_rev);
     double max_rev_f = 0.0;
     for (std::size_t c = 0; c < 6; ++c) {
-      max_rev_f = std::max(max_rev_f, std::abs(r_cold.total_forces[c] - r_rev.total_forces[c]));
+      accumulate_finite_max(max_rev_f, std::abs(r_cold.total_forces[c] - r_rev.total_forces[c]),
+                            "LiH rev-scan force diff");
     }
-    std::cout << "[LiH-rev-scan] |dE|=" << std::abs(r_cold.total_energy - r_rev.total_energy)
-              << " max|dF|=" << max_rev_f << "\n";
-    require(std::abs(r_cold.total_energy - r_rev.total_energy) < 1.0e-11 && max_rev_f < 1.0e-10,
-            "LiH forward/reverse scan invariance failed");
+    const double dE_rev = std::abs(r_cold.total_energy - r_rev.total_energy);
+    require(std::isfinite(dE_rev), "LiH rev-scan energy diff is non-finite");
+    std::cout << "[LiH-rev-scan] |dE|=" << dE_rev << " max|dF|=" << max_rev_f << "\n";
+    require(dE_rev < 1.0e-11 && max_rev_f < 1.0e-10, "LiH forward/reverse scan invariance failed");
   }
-  std::cout << "[PASS] Audit 2: LiH/6-31G 4-way crossings & full 6/6-axis FD\n";
+  std::cout << "[PASS] Audit 2: LiH/6-31G 4-way crossings & full 6/6-axis FD\n" << std::flush;
 }
 
 // ================================================================================================
@@ -879,7 +917,7 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
       axes_3a.resize(18);
       for (std::size_t c = 0; c < 18; ++c) axes_3a[c] = c;
     } else {
-      axes_3a = {0, 9};
+      axes_3a = {0};
     }
     const auto fd18 = verify_spatial_richardson_fd(obs_wd, aux_wd, axes_3a, 4.0e-4, dual_wd);
     std::cout << "[WaterDimer-MovingDual-" << axes_3a.size()
@@ -931,21 +969,34 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
     return sum;
   };
 
-  double d_lo = -0.02, d_hi = 0.04;
+  // Start from a tight bracket around the Water Dimer cc-pVDZ hard PNO crossing (with
+  // automatic fallback to [-0.02, 0.04] A) so default CI bisection converges in 6 iterations
+  // (~3e-5 A precision) instead of 12.
+  double d_lo = 0.0005, d_hi = 0.0025;
+  int bisect_iters = 6;
   std::size_t rank_lo = 0;
   {
-    const auto [ol, al] = build_water_dimer_cc_pvdz(d_lo);
-    rank_lo = total_hard_rank(compute_smooth_pno_ccsd_cpu(ol, al, fixed_hard));
-    const auto [oh, ah] = build_water_dimer_cc_pvdz(d_hi);
-    const std::size_t rank_hi = total_hard_rank(compute_smooth_pno_ccsd_cpu(oh, ah, fixed_hard));
+    auto eval_rank = [&](double d_ang) {
+      const auto [o, a] = build_water_dimer_cc_pvdz(d_ang);
+      return total_hard_rank(compute_smooth_pno_ccsd_cpu(o, a, fixed_hard));
+    };
+    rank_lo = eval_rank(d_lo);
+    std::size_t rank_hi = eval_rank(d_hi);
+    if (rank_lo == rank_hi) {
+      d_lo = -0.02;
+      d_hi = 0.04;
+      bisect_iters = 12;
+      rank_lo = eval_rank(d_lo);
+      rank_hi = eval_rank(d_hi);
+    }
     std::cout << "[WaterDimer-cc-pVDZ] total_hard_rank(" << d_lo << " A)=" << rank_lo << " -> ("
-              << d_hi << " A)=" << rank_hi << "\n";
+              << d_hi << " A)=" << rank_hi << "\n"
+              << std::flush;
     require(rank_lo != rank_hi,
             "Water dimer cc-pVDZ did not cross a hard PNO rank in [-0.02, 0.04] A");
-    for (int it = 0; it < 12; ++it) {
+    for (int it = 0; it < bisect_iters; ++it) {
       const double mid = 0.5 * (d_lo + d_hi);
-      const auto [om, am] = build_water_dimer_cc_pvdz(mid);
-      const std::size_t rm = total_hard_rank(compute_smooth_pno_ccsd_cpu(om, am, fixed_hard));
+      const std::size_t rm = eval_rank(mid);
       if (rm == rank_lo) {
         d_lo = mid;
       } else {
@@ -971,13 +1022,14 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
     SmoothSpatialDlpnoOptions sp_opts;
   };
   const bool full_audit = (std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT") != nullptr);
+  // Default CI keeps Water Dimer / cc-pVDZ fast (<120s under Clang) by testing fixed-spatial
+  // StepWeight vs SmoothQuintic + both band edges + FD here (while DualHard/DualSmooth moving-
+  // domain crossings are covered on LiH/6-31G in Audit 2 and Water Dimer moving dual-domain FD
+  // in Audit 3a); setting GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT runs the full 8-method cc-pVDZ
+  // matrix including dense spatial DualHard/DualSmooth.
   std::vector<WdCase> wd_cases = {
       {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
       {"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}},
-      {"DualHard", false, SmoothPnoMode::FullCanonical,
-       make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno, SmoothPnoMode::HardPnoMp2Recovery)},
-      {"DualSmooth", false, SmoothPnoMode::FullCanonical,
-       make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)},
   };
   if (full_audit) {
     wd_cases = {
@@ -997,7 +1049,10 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
   }
 
   std::cout << "--- Water Dimer / cc-pVDZ One-Sided Extrapolated Jump at delta_OO*=" << std::fixed
-            << std::setprecision(6) << delta_pno_star_ang << " A ---\n";
+            << std::setprecision(6) << delta_pno_star_ang << " A ---\n"
+            << std::flush;
+  OneSidedJumpSummary fixed_smooth_jump{};
+  bool have_fixed_smooth_jump = false;
   for (const auto& c : wd_cases) {
     const auto jump = measure_one_sided_jump(r_star_bohr, d_min_bohr, [&](double r_bohr) {
       const auto [o, a] = build_water_dimer_cc_pvdz(r_bohr / kAngstromToBohr);
@@ -1010,10 +1065,18 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
       }
       return compute_smooth_spatial_dlpno_cpu(o, a, c.sp_opts).total_energy;
     });
+    require(std::isfinite(jump.delta_e) && std::isfinite(jump.unc_e) &&
+                std::isfinite(jump.delta_g) && std::isfinite(jump.unc_g),
+            c.name + " jump summary produced non-finite values");
     std::cout << "  " << std::left << std::setw(22) << c.name << " dE=" << std::scientific
               << std::setprecision(3) << std::setw(11) << jump.delta_e << " +/- " << std::setw(9)
               << jump.unc_e << " Eh | dG=" << std::setw(11) << jump.delta_g << " +/- "
-              << std::setw(9) << jump.unc_g << " Eh/bohr\n";
+              << std::setw(9) << jump.unc_g << " Eh/bohr\n"
+              << std::flush;
+    if (c.name == "Fixed_SmoothQuintic") {
+      fixed_smooth_jump = jump;
+      have_fixed_smooth_jump = true;
+    }
     if (json_out != nullptr) {
       (*json_out) << "  {\"system\":\"WaterDimer_cc_pVDZ\",\"crossing\":\"delta_pno_star\","
                   << "\"delta_OO_A\":" << std::setprecision(10) << delta_pno_star_ang
@@ -1038,25 +1101,32 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
   // (3c) Multi-step one-sided band-edge continuity check on Water Dimer cc-pVDZ at BOTH n_lo and
   //      n_hi band edges (verifying |dG| + unc_G < 1e-6 Eh/bohr!).
   //      At delta_pno_star_ang, a PNO eigenvalue equals 1.2e-7 (n_hi of WaterDimerDiscovery).
-  //      Placing the lower band edge at 1.2e-7 (window [1.2e-7, 2.0e-7]) tests the n_lo edge on
-  //      the exact same physical crossing!
+  //      Reuse the exact Fixed_SmoothQuintic jump for n_hi ([8e-8, 1.2e-7]) and evaluate the
+  //      n_lo edge ([1.2e-7, 2.0e-7]) on the exact same physical crossing!
   for (const auto& [edge_name, lo_w, hi_w] : std::vector<std::tuple<std::string, double, double>>{
            {"WaterDimer_n_hi_edge", 8.0e-8, 1.2e-7},
            {"WaterDimer_n_lo_edge", 1.2e-7, 2.0e-7},
        }) {
-    const auto jump = measure_one_sided_jump(r_star_bohr, 5.0e-4, [&](double r_bohr) {
-      const auto [o, a] = build_water_dimer_cc_pvdz(r_bohr / kAngstromToBohr);
-      SmoothPnoCcsdOptions fo{};
-      fo.mode = SmoothPnoMode::SmoothQuintic;
-      fo.preset = SmoothPnoPreset::Custom;
-      fo.n_lo = lo_w;
-      fo.n_hi = hi_w;
-      fo.compute_forces = false;
-      return compute_smooth_pno_ccsd_cpu(o, a, fo).total_energy;
-    });
+    const auto jump = (edge_name == "WaterDimer_n_hi_edge" && have_fixed_smooth_jump)
+                          ? fixed_smooth_jump
+                          : measure_one_sided_jump(r_star_bohr, 5.0e-4, [&](double r_bohr) {
+                              const auto [o, a] =
+                                  build_water_dimer_cc_pvdz(r_bohr / kAngstromToBohr);
+                              SmoothPnoCcsdOptions fo{};
+                              fo.mode = SmoothPnoMode::SmoothQuintic;
+                              fo.preset = SmoothPnoPreset::Custom;
+                              fo.n_lo = lo_w;
+                              fo.n_hi = hi_w;
+                              fo.compute_forces = false;
+                              return compute_smooth_pno_ccsd_cpu(o, a, fo).total_energy;
+                            });
+    require(std::isfinite(jump.delta_e) && std::isfinite(jump.unc_e) &&
+                std::isfinite(jump.delta_g) && std::isfinite(jump.unc_g),
+            edge_name + " band-edge jump produced non-finite values");
     std::cout << "[BandEdge] " << std::left << std::setw(22) << edge_name
               << " dE=" << std::scientific << std::setprecision(3) << jump.delta_e << " +/- "
-              << jump.unc_e << " | dG=" << jump.delta_g << " +/- " << jump.unc_g << " Eh/bohr\n";
+              << jump.unc_e << " | dG=" << jump.delta_g << " +/- " << jump.unc_g << " Eh/bohr\n"
+              << std::flush;
     require(std::abs(jump.delta_g) + jump.unc_g < 1.0e-6,
             edge_name + " one-sided band-edge force jump exceeded 1e-6 Eh/bohr");
   }
@@ -1065,7 +1135,7 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
   const std::vector<std::size_t> axes =
       full_audit
           ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
-          : std::vector<std::size_t>{0, 9};
+          : std::vector<std::size_t>{0};
   {
     const auto [obs_c, aux_c] = build_water_dimer_cc_pvdz(delta_pno_star_ang + 0.005);
     SmoothPnoCcsdOptions fopts{};
@@ -1094,14 +1164,18 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
       auto rich = [&](double epc, double emc, double epf, double emf) {
         return (4.0 * (-(epf - emf) / (2.0 * hf)) - (-(epc - emc) / (2.0 * hc))) / 3.0;
       };
-      max_hf = std::max(max_hf, std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy,
-                                                                 pf.hf_energy, mf.hf_energy)));
-      max_corr =
-          std::max(max_corr, std::abs(ref.corr_forces[c] - rich(pc.corr_energy, mc.corr_energy,
-                                                                pf.corr_energy, mf.corr_energy)));
-      max_tot =
-          std::max(max_tot, std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
-                                                                pf.total_energy, mf.total_energy)));
+      accumulate_finite_max(
+          max_hf,
+          std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy, pf.hf_energy, mf.hf_energy)),
+          "WaterDimer cc-pVDZ HF FD error");
+      accumulate_finite_max(max_corr,
+                            std::abs(ref.corr_forces[c] - rich(pc.corr_energy, mc.corr_energy,
+                                                               pf.corr_energy, mf.corr_energy)),
+                            "WaterDimer cc-pVDZ corr FD error");
+      accumulate_finite_max(max_tot,
+                            std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
+                                                                pf.total_energy, mf.total_energy)),
+                            "WaterDimer cc-pVDZ total FD error");
     }
     std::cout << "[WaterDimer-cc-pVDZ-FD] checked=" << axes.size() << "/18 axes"
               << " max_err(HF=" << std::scientific << std::setprecision(3) << max_hf

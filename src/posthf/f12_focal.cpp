@@ -12,6 +12,7 @@
 #include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "posthf/smooth_dlpno_focal.hpp"
+#include "solver/orbital_stability.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -561,11 +562,14 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       sreq.high_ccsd_slot = to_smooth_slot(*request.high_ccsd_slot);
     }
     sreq.enable_f12 = request.ccsd_enable_f12 || !request.primary_slot.cabs_system.shells.empty();
-    sreq.include_ccsd = request.ccsd_slot.has_value();
-    if (request.triples_model == F12TriplesModel::ConventionalT) {
+    sreq.include_ccsd = request.ccsd_slot.has_value() || request.high_ccsd_slot.has_value();
+    const bool use_tplus =
+        (request.triples_model == F12TriplesModel::TPlus) && request.ccsd_enable_f12;
+    if (request.triples_model == F12TriplesModel::ConventionalT ||
+        (request.triples_model == F12TriplesModel::TPlus && !request.ccsd_enable_f12)) {
       sreq.triples_model = sd.use_local_t1 ? local_cc::SmoothFocalTriplesModel::LocalT1
                                            : local_cc::SmoothFocalTriplesModel::LocalT0;
-    } else if (request.triples_model == F12TriplesModel::TPlus) {
+    } else if (use_tplus) {
       sreq.triples_model = sd.use_local_t1 ? local_cc::SmoothFocalTriplesModel::LocalT1Plus
                                            : local_cc::SmoothFocalTriplesModel::LocalT0Plus;
     } else {
@@ -656,13 +660,60 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     out.used_smooth_dlpno = true;
     out.is_hybrid_f12_conventional_cc = sres.provenance.is_hybrid_f12_conventional_cc;
     out.contraction_work = sres.provenance.contraction_work;
-    if (!sres.provenance.cabs_ranks.empty()) {
+    out.slot_continuity_states = sres.slot_continuity_states;
+    if (!out.slot_continuity_states.empty()) {
+      const auto& pstate = out.slot_continuity_states.front();
+      out.primary_n_occ = pstate.n_occ;
+      out.primary_n_occ_beta = pstate.n_occ_beta;
+      out.primary_n_cabs = pstate.n_cabs;
+      out.primary_n_obs_ao = pstate.n_obs_ao;
+      out.primary_mo_coefficients_obs = pstate.mo_coefficients_obs;
+      out.primary_mo_coefficients_obs_beta = pstate.mo_coefficients_obs_beta;
+    } else if (!sres.provenance.cabs_ranks.empty()) {
       out.primary_n_cabs = sres.provenance.cabs_ranks.front();
+    }
+    // Honor closed-shell SCF stability controls requested on F12FocalRequest so Smooth dispatch
+    // never silently ignores enforce_internal_stability / check_external_stability /
+    // stability_options.
+    if (!use_uhf && (request.enforce_internal_stability || request.check_external_stability)) {
+      scf::DfRhfStabilitySolveOptions scf_opts{};
+      scf_opts.metric_relative_threshold = request.metric_relative_threshold;
+      scf_opts.check_internal_stability = request.enforce_internal_stability;
+      scf_opts.follow_instability = request.enforce_internal_stability;
+      scf_opts.check_external_stability = request.check_external_stability;
+      scf_opts.stability = request.stability_options;
+      scf_opts.stability.linalg_plan = request.linalg_plan;
+      scf_opts.linalg_plan = request.linalg_plan;
+      const auto solved = scf::run_df_rhf_with_stability_cpu(
+          request.primary_slot.obs_system, request.primary_slot.df_aux_system, scf_opts);
+      out.diagnostics.homo_energy = solved.homo_energy;
+      out.diagnostics.lumo_energy = solved.lumo_energy;
+      out.diagnostics.primary_stability_restarts = solved.stability_restarts;
+      if (request.enforce_internal_stability) {
+        out.diagnostics.primary_internal_stability = solved.internal_stability;
+        const double hf_diff = std::abs(solved.total_energy - sres.primary_hf_energy);
+        if (solved.internal_stability.status == scf::OrbitalStabilityStatus::Unstable ||
+            !std::isfinite(hf_diff) || hf_diff > 1.0e-7) {
+          throw std::runtime_error(
+              "F12FocalRequest smooth_dlpno primary RHF root failed internal stability "
+              "verification "
+              "or diverged from stability-verified DF-RHF root (|dE_HF| = " +
+              std::to_string(hf_diff) + ")");
+        }
+      }
+      if (solved.external_stability_checked) {
+        out.diagnostics.primary_external_stability = solved.external_stability;
+      }
     }
     for (const auto& c : sres.components) {
       out.components.push_back(F12FocalComponentRecord{c.name, c.weight, c.energy, c.forces});
     }
     return out;
+  }
+
+  if (request.high_ccsd_slot.has_value()) {
+    throw std::invalid_argument(
+        "F12FocalRequest high_ccsd_slot is only supported when smooth_dlpno.enabled is true");
   }
 
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
@@ -982,6 +1033,10 @@ F12FocalRichardsonFdResult evaluate_focal_richardson_fd_forces_cpu(
   F12FocalRequest ref_req = request;
   ref_req.compute_forces = false;
   const auto ref = execute_f12_focal_cpu(ref_req);
+  if (ref.slot_continuity_states.empty()) {
+    throw std::runtime_error(
+        "same-root continuity states unavailable for focal Richardson FD request");
+  }
 
   const std::size_t n_coords = request.primary_slot.obs_system.atoms.size() * 3;
   F12FocalRichardsonFdResult out;
@@ -1003,6 +1058,9 @@ F12FocalRichardsonFdResult evaluate_focal_richardson_fd_forces_cpu(
       }
       if (slot_name == "ccsd" && req.ccsd_slot.has_value()) {
         return req.ccsd_slot->obs_system;
+      }
+      if (slot_name == "high_ccsd" && req.high_ccsd_slot.has_value()) {
+        return req.high_ccsd_slot->obs_system;
       }
       throw std::runtime_error("unknown focal continuity slot: " + slot_name);
     };

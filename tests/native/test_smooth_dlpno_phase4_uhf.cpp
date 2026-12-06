@@ -680,6 +680,31 @@ void test_uhf_full_dual_domain_forces() {
     require(dE < 1.0e-11 && max_dF < 1.0e-10, "UHF dual-domain full-1 limit mismatch vs global DF");
   }
 
+  // (1b) Rank-truncated auxiliary metric (metric_relative_threshold = 1e-2 dropping real modes):
+  //      local fit at w = 1 must match global DF's spectral cutoff in energy, and its analytic
+  //      forces (using Daleckii-Krein spectral pullback) must match 4-point Richardson FD!
+  {
+    SmoothUhfDlpnoOptions glob{};
+    glob.mode = SmoothPnoMode::FullCanonical;
+    glob.include_ccsd = false;
+    glob.metric_relative_threshold = 1.0e-2;
+    glob.compute_forces = false;
+    const auto rg = compute_smooth_uhf_dlpno_cpu(obs, aux, glob);
+
+    SmoothUhfDlpnoOptions loc = glob;
+    loc.enable_local_fitting = true;
+    loc.fit_lo = 1.0e-18;
+    loc.fit_hi = 1.0e-17;
+    loc.fit_gamma = 0.05;
+    loc.compute_forces = true;
+    const auto rl = compute_smooth_uhf_dlpno_cpu(obs, aux, loc);
+    const double dE = std::abs(rl.mp2_corr_energy - rg.mp2_corr_energy);
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, loc, false, {0, 5}, 4.0e-4, false, false);
+    std::cout << "[uhf-lfit-truncated-metric] |dE_mp2|=" << dE << " fd_mp2=" << fd.mp2 << "\n";
+    require(std::isfinite(dE) && dE < 1.0e-11 && fd.mp2 < 1.0e-7,
+            "UHF local-fit rank-truncated auxiliary metric parity/FD failed");
+  }
+
   // (2) Isolated moving PAO domain on OH doublet (6/6 axes):
   {
     SmoothUhfDlpnoOptions o{};

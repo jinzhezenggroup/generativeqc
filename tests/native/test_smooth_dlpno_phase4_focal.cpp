@@ -889,6 +889,90 @@ void test_uhf_f12_sr_and_upstream_f12_focal_integration() {
               << r_ef.total_energy << std::setprecision(3) << " max_fd_err=" << max_err << "\n";
     require(max_err < 1.0e-7,
             "upstream execute_f12_focal_cpu Smooth dual-cardinal high_ccsd_slot FD failed");
+    // Verify stability diagnostics and slot_continuity_states (including high_ccsd) are populated!
+    require(r_ef.diagnostics.primary_internal_stability.has_value(),
+            "expected primary_internal_stability diagnostic on Smooth execute_f12_focal_cpu");
+    require(r_ef.slot_continuity_states.size() == 4,
+            "expected 4 slot_continuity_states (primary, high_cardinal, ccsd, high_ccsd)");
+    const auto fd_cont = f12::evaluate_focal_richardson_fd_forces_cpu(req, {5}, 4.0e-4, 0.99);
+    require(fd_cont.min_observed_singular_value > 0.99 &&
+                std::abs(fd_cont.forces[5] - r_ef.total_forces[5]) < 1.0e-7,
+            "evaluate_focal_richardson_fd_forces_cpu same-root continuity check failed on Smooth");
+  }
+
+  //    (c) Regression guards: extreme CBS alpha stability, high_ccsd_slot without ccsd_slot,
+  //        canonical rejection of high_ccsd_slot, TPlus with ccsd_enable_f12=false, UHF
+  //        df_jk_aux_system rejection when do_f12=false, and delta_sr_slot.options.unrestricted.
+  {
+    // Extreme hf_cbs_alpha=1000 must stay finite (no 0/0 underflow).
+    f12::F12FocalRequest ext_req{};
+    ext_req.primary_slot = to_f12_slot(slot2);
+    ext_req.high_cardinal_slot = to_f12_slot(slot3);
+    ext_req.hf_cbs_alpha = 1000.0;
+    ext_req.corr_cbs_exponent = 1000.0;
+    ext_req.smooth_dlpno.enabled = true;
+    ext_req.smooth_dlpno.full_canonical = true;
+    const auto r_ext = f12::execute_f12_focal_cpu(ext_req);
+    require(std::isfinite(r_ext.total_energy) && std::isfinite(r_ext.hf_cabs_energy),
+            "extreme CBS alpha/exponent produced non-finite Smooth focal energy");
+
+    // high_ccsd_slot without ccsd_slot must run CC CBS on Smooth, and throw on canonical!
+    f12::F12FocalRequest hi_only{};
+    hi_only.primary_slot = to_f12_slot(slot2);
+    hi_only.high_ccsd_slot = to_f12_slot(slot3);
+    hi_only.triples_model = f12::F12TriplesModel::TPlus;
+    hi_only.ccsd_enable_f12 = false;
+    bool can_rejected_hi = false;
+    try {
+      (void)f12::execute_f12_focal_cpu(hi_only);
+    } catch (const std::invalid_argument&) {
+      can_rejected_hi = true;
+    }
+    require(can_rejected_hi, "canonical execute_f12_focal_cpu must reject high_ccsd_slot");
+
+    hi_only.smooth_dlpno.enabled = true;
+    hi_only.smooth_dlpno.full_canonical = true;
+    const auto r_hi_tplus_nof12 = f12::execute_f12_focal_cpu(hi_only);
+    f12::F12FocalRequest hi_conv = hi_only;
+    hi_conv.triples_model = f12::F12TriplesModel::ConventionalT;
+    const auto r_hi_conv = f12::execute_f12_focal_cpu(hi_conv);
+    require(std::abs(r_hi_tplus_nof12.delta_ccsd_f12b_energy) > 1.0e-6 &&
+                std::abs(r_hi_tplus_nof12.triples_energy - r_hi_conv.triples_energy) < 1.0e-12,
+            "high_ccsd_slot without ccsd_slot or TPlus with ccsd_enable_f12=false mismatch");
+
+    // UHF dedicated CC slot with separate df_jk_aux_system must throw even when do_f12=false.
+    SmoothDlpnoFocalRequest bad_uhf_jk{};
+    bad_uhf_jk.primary_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
+    bad_uhf_jk.ccsd_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
+    bad_uhf_jk.ccsd_slot->df_jk_aux_system = bad_uhf_jk.ccsd_slot->df_aux_system;
+    bad_uhf_jk.enable_f12 = false;
+    bad_uhf_jk.force_uhf = true;
+    bad_uhf_jk.include_ccsd = true;
+    bool uhf_jk_threw = false;
+    try {
+      (void)execute_smooth_dlpno_focal_energy_cpu(bad_uhf_jk);
+    } catch (const std::invalid_argument&) {
+      uhf_jk_threw = true;
+    }
+    require(uhf_jk_threw,
+            "UHF Smooth slot with df_jk_aux_system must throw even when do_f12=false");
+
+    // delta_sr_slot.options.unrestricted=true on closed-shell primary preserves delta_sr_uhf.
+    SmoothDlpnoFocalRequest sr_uhf_req{};
+    sr_uhf_req.primary_slot = slot2;
+    sr_uhf_req.include_ccsd = false;
+    sr_uhf_req.rhf_options.spatial_cc_options.ccsd_options.mode = SmoothPnoMode::FullCanonical;
+    F12AdditiveSlot sr_slot{};
+    sr_slot.obs_system = slot2.obs_system;
+    sr_slot.df_aux_system = slot2.df_aux_system;
+    sr_slot.options.unrestricted = true;
+    sr_uhf_req.delta_sr_slot = sr_slot;
+    const auto r_sr_uhf = execute_smooth_dlpno_focal_energy_cpu(sr_uhf_req);
+    bool found_sr_uhf = false;
+    for (const auto& c : r_sr_uhf.components) {
+      if (c.name == "delta_sr_uhf") found_sr_uhf = true;
+    }
+    require(found_sr_uhf, "delta_sr_slot.options.unrestricted=true must preserve delta_sr_uhf");
   }
 }
 

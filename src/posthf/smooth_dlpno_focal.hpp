@@ -152,6 +152,11 @@ struct SmoothDlpnoFocalResult {
 
   std::vector<SmoothDlpnoFocalComponent> components;
   SmoothDlpnoFocalProvenance provenance{};
+  /** Primary-slot bare HF energy (without CABS singles), used for SCF stability cross-checks. */
+  double primary_hf_energy{0.0};
+  /** Continuity state for every evaluated Smooth focal slot (primary, high_cardinal, ccsd,
+   * high_ccsd), enabling same-root validation in Richardson FD drivers. */
+  std::vector<f12::F12FocalSlotContinuityState> slot_continuity_states;
 };
 
 /** Execute the unified public Smooth DLPNO focal-point route (energy + optional analytic forces).

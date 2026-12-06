@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -58,9 +60,18 @@ double wall_sec() {
 }
 
 double peak_rss_mb() {
+#if defined(_WIN32)
+  // Diagnostic telemetry only; POSIX getrusage is unavailable on Windows/MSVC.
+  return 0.0;
+#else
   struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+#if defined(__APPLE__)
+  return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
+#else
   return static_cast<double>(ru.ru_maxrss) / 1024.0;
+#endif
+#endif
 }
 
 void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,

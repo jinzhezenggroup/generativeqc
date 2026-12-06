@@ -118,7 +118,8 @@ struct LocalFitFactor {
 
 LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size_t naux,
                                       const std::vector<double>& w_fit, double gamma,
-                                      bool enable_local_fitting,
+                                      bool enable_local_fitting, double metric_relative_threshold,
+                                      double j_metric_cut, bool j_has_truncated_modes,
                                       const tensor::CpuLinalgPlan& plan) {
   LocalFitFactor out;
   if (!enable_local_fitting) {
@@ -163,10 +164,12 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
     m_mat[a * m + a] += gamma * (1.0 - w_act[a] * w_act[a]);
   }
 
-  // Primary SPD Cholesky path: M = C C^T => L_fit = C^{-1} diag(w_act) satisfies L_fit^T L_fit =
-  // W M^{-1} W to machine precision.
-  std::vector<double> chol = m_mat;
-  if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+  // Primary SPD Cholesky path when the global DF metric has no truncated eigenmodes and gamma
+  // exceeds the global cutoff: M = C C^T => L_fit = C^{-1} diag(w_act) satisfies L_fit^T L_fit =
+  // W M^{-1} W to machine precision. Otherwise apply the global DF relative spectral cutoff.
+  const bool allow_cholesky = !j_has_truncated_modes && (gamma > j_metric_cut);
+  std::vector<double> chol = allow_cholesky ? m_mat : std::vector<double>{};
+  if (allow_cholesky && tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
     out.l_fit.assign(m * m, 0.0);
     for (std::size_t a = 0; a < m; ++a) {
       out.l_fit[a * m + a] = w_act[a];
@@ -175,10 +178,10 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
     return out;
   }
 
-  // Fallback symmetric spectral square-root for near-singular auxiliary sets.
+  // Spectral square-root matching global DF's metric_relative_threshold policy.
   const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
   const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
-  const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
+  const double cut = std::max(1.0e-14, metric_relative_threshold * max_eval);
   out.l_fit.assign(m * m, 0.0);
   for (std::size_t k = 0; k < m; ++k) {
     if (eig.values[k] <= cut) continue;
@@ -905,8 +908,12 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
     // Build local fitting factor transiently in Stage 2; persistent L_fit matrices are only
     // retained for strong CCSD pairs in Stage 4 to keep peak host memory bounded.
+    const double j_max_val = ref.j_eig.values.empty() ? 0.0 : ref.j_eig.values.back();
+    const double j_metric_cut = std::max(1.0e-14, options.metric_relative_threshold * j_max_val);
+    const bool j_has_truncated_modes = (ref.j_kept.size() < naux);
     LocalFitFactor local_fit = build_local_fit_factor(
-        ref.df.metric, naux, w_fit_ij, options.fit_gamma, options.enable_local_fitting, plan);
+        ref.df.metric, naux, w_fit_ij, options.fit_gamma, options.enable_local_fitting,
+        options.metric_relative_threshold, j_metric_cut, j_has_truncated_modes, plan);
     sp.fit.use_global_df = local_fit.use_global_df;
     sp.fit.active_aux = local_fit.active_aux;
 
@@ -1467,8 +1474,13 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const double wj = w_fit_atom[sp.j * n_atoms + atom];
           w_fit_ij[p] = wi + wj - wi * wj;
         }
-        sp.fit = build_local_fit_factor(ref.df.metric, naux, w_fit_ij, options.fit_gamma,
-                                        options.enable_local_fitting, plan);
+        const double j_max_val = ref.j_eig.values.empty() ? 0.0 : ref.j_eig.values.back();
+        const double j_metric_cut =
+            std::max(1.0e-14, options.metric_relative_threshold * j_max_val);
+        const bool j_has_truncated_modes = (ref.j_kept.size() < naux);
+        sp.fit = build_local_fit_factor(
+            ref.df.metric, naux, w_fit_ij, options.fit_gamma, options.enable_local_fitting,
+            options.metric_relative_threshold, j_metric_cut, j_has_truncated_modes, plan);
       }
       sp.b_vv_pno0.assign(m * r * r, 0.0);
       if (sp.fit.use_global_df) {
@@ -1679,13 +1691,28 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     }
   };
 
-  // Preflight CCSD live working set (dressed 3-index DF, X_r1, residuals, and DIIS history).
+  // Preflight CCSD live working set (dressed 3-index DF, X_r1, AO-ring caches, residuals, and
+  // DIIS history).
+  const bool use_ao_ring = options.enable_pao_domain && !u_v.empty();
+  std::size_t ao_ring_bytes = 0;
+  if (use_ao_ring) {
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      if (pairs[pid].r_pno == 0) continue;
+      ao_ring_bytes = checked_add_size(
+          ao_ring_bytes, checked_mul_size(nbf * pairs[pid].r_pno, sizeof(double), "u_pno bytes"),
+          "CCSD u_pno bytes");
+    }
+    ao_ring_bytes = checked_add_size(
+        ao_ring_bytes, checked_mul_size(n_occ * naux * nbf, sizeof(double), "b_ov_u bytes"),
+        "CCSD AO-ring bytes");
+  }
   const std::size_t ccsd_dof_bytes = (ov + t2_packed_len) * sizeof(double);
   const std::size_t ccsd_scratch_bytes =
       (naux * oo + 2 * naux * ov + naux * vv + n_mo * n_mo + 3 * (ov + t2_packed_len)) *
       sizeof(double);
   const std::size_t ccsd_base_live =
-      base_df_bytes + pno_state_bytes + bvv_pno_bytes + ccsd_scratch_bytes;
+      checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + ccsd_scratch_bytes,
+                       ao_ring_bytes, "CCSD live working set");
   check_host_budget(ccsd_base_live, options.host_memory_budget_bytes, "CCSD working set");
   std::size_t max_ccsd_diis = 8;
   if (options.host_memory_budget_bytes > 0 && ccsd_dof_bytes > 0) {
@@ -1749,7 +1776,6 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   // CCSD loop: U_pno[pid] = U_v * Q_pno [nbf, r] (localized on O(1) AOs!) and B_ov_u[k] =
   // B_ov[k] * U_v^T [naux, nbf] (exact since U_v^T U_v = I_vir!), cutting Step 4.4e exchange-ring
   // contraction from O(N_aux V^2) to O(N_aux m_ao^2) with m_ao = O(1)!
-  const bool use_ao_ring = options.enable_pao_domain && !u_v.empty();
   std::vector<std::vector<double>> u_pno(use_ao_ring ? n_pairs : 0);
   std::vector<std::vector<std::size_t>> ao_pno_u(use_ao_ring ? n_pairs : 0);
   std::vector<std::vector<double>> b_ov_u(use_ao_ring ? n_occ : 0);
@@ -2830,6 +2856,12 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   x_r1.clear();
   x_r1.shrink_to_fit();
   pno_overlaps.clear();
+  u_pno.clear();
+  u_pno.shrink_to_fit();
+  ao_pno_u.clear();
+  ao_pno_u.shrink_to_fit();
+  b_ov_u.clear();
+  b_ov_u.shrink_to_fit();
 
   // ============================================================================================
   // Stage 5: Sparse Bounded TNO Perturbative Triples (T0) and Iterative (T1)
@@ -3102,13 +3134,50 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         n_triples > 0 ? static_cast<double>(tno_rank_sum) / static_cast<double>(n_triples) : 0.0;
 
     // Precompute localized AO representations C_pno_ao[pid] = C_vir * Q_pno and contiguous
-    // e3_ao [naux, nbf, nbf] for O(1)-per-triple local-DF + local-AO contractions when local
-    // fitting drops >=25% of auxiliary functions!
-    const bool use_trip_lfit = options.enable_local_fitting;
+    // e3_ao [naux, nbf, nbf] for local-DF + local-AO contractions whenever any active triple
+    // has non-unit auxiliary fitting weights (w_p < 1). Always preflight against
+    // host_memory_budget_bytes BEFORE allocation.
+    bool any_non_unit_triple_fit = false;
+    if (options.enable_local_fitting) {
+      for (std::size_t tid = 0; tid < n_triples && !any_non_unit_triple_fit; ++tid) {
+        const auto& tr = triples[tid];
+        if (tr.r_tno == 0) continue;
+        for (std::size_t p = 0; p < naux; ++p) {
+          const std::size_t at = static_cast<std::size_t>(aux_atoms[p]);
+          const double wi = w_fit_atom[tr.i * n_atoms + at];
+          const double wj = w_fit_atom[tr.j * n_atoms + at];
+          const double wk = w_fit_atom[tr.k * n_atoms + at];
+          const double w = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
+          if (w < 1.0 - 1.0e-14) {
+            any_non_unit_triple_fit = true;
+            break;
+          }
+        }
+      }
+    }
+    const bool use_trip_lfit = options.enable_local_fitting && any_non_unit_triple_fit;
+    const double j_max_val_trip = ref.j_eig.values.empty() ? 0.0 : ref.j_eig.values.back();
+    const double j_metric_cut_trip =
+        std::max(1.0e-14, options.metric_relative_threshold * j_max_val_trip);
+    const bool j_has_truncated_modes_trip = (ref.j_kept.size() < naux);
     std::vector<std::vector<double>> c_pno_ao_t(use_trip_lfit ? n_pairs : 0);
     std::vector<std::vector<std::size_t>> ao_pno_t(use_trip_lfit ? n_pairs : 0);
     std::vector<double> e3_ao_contig;
+    std::size_t trip_lfit_bytes = 0;
     if (use_trip_lfit) {
+      trip_lfit_bytes = checked_mul_size(checked_mul_size(naux, nbf_sq, "e3_ao_contig elems"),
+                                         sizeof(double), "e3_ao_contig bytes");
+      for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+        if (pairs[pid].r_pno == 0) continue;
+        trip_lfit_bytes = checked_add_size(
+            trip_lfit_bytes,
+            checked_mul_size(nbf * pairs[pid].r_pno, sizeof(double), "c_pno_ao_t bytes"),
+            "triple local-fit AO bytes");
+      }
+      check_host_budget(
+          checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
+                           trip_lfit_bytes, "triple local-fit AO preflight"),
+          options.host_memory_budget_bytes, "triple local-fit AO intermediates");
       e3_ao_contig.assign(naux * nbf_sq, 0.0);
       for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
         const double* src = ref.df.three_center.data() + mn * naux;
@@ -3149,6 +3218,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       if (use_trip_lfit) {
         std::vector<double> w_aux_t(naux, 0.0);
         std::size_t nz_aux = 0;
+        bool all_unit = true;
         for (std::size_t p = 0; p < naux; ++p) {
           const std::size_t at = static_cast<std::size_t>(aux_atoms[p]);
           const double wi = w_fit_atom[tr.i * n_atoms + at];
@@ -3156,14 +3226,21 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const double wk = w_fit_atom[tr.k * n_atoms + at];
           const double w = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
           w_aux_t[p] = w;
-          if (w > 0.0) ++nz_aux;
+          if (w > 0.0) {
+            ++nz_aux;
+            if (w < 1.0 - 1.0e-14) all_unit = false;
+          } else {
+            all_unit = false;
+          }
         }
-        // Only pay per-triple local Cholesky when local fitting drops a meaningful fraction of
-        // auxiliary functions (strictly < 75% of naux); on small molecules reuse global b_vv!
+        // Only reuse global DF when every auxiliary weight is strictly 1.0; any non-unit weight
+        // uses build_local_fit_factor so the energy remains C^2-continuous across all support
+        // fractions without a branch jump.
         if (nz_aux == 0) return;
-        if (nz_aux * 4 < 3 * naux) {
-          t_fit =
-              build_local_fit_factor(ref.df.metric, naux, w_aux_t, options.fit_gamma, true, plan);
+        if (!all_unit) {
+          t_fit = build_local_fit_factor(ref.df.metric, naux, w_aux_t, options.fit_gamma, true,
+                                         options.metric_relative_threshold, j_metric_cut_trip,
+                                         j_has_truncated_modes_trip, plan);
           if (!t_fit.use_global_df) {
             use_lfit_this_triple = true;
             m_aux_t = t_fit.active_aux.size();

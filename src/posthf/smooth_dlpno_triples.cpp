@@ -57,23 +57,28 @@ struct TripleFitCache {
   std::vector<std::size_t> active_indices;  // [m]
   std::vector<double> w_act;                // [m]
   std::vector<double> j_act;                // [m, m]
-  std::vector<double> z_act;                // M_act^{-1} W_act [m, m]
-  std::vector<double> k_fit_act;            // W_act M_act^{-1} W_act [m, m]
-  std::vector<double> e_ov_t;               // [m, 3 * n_vir]
-  std::vector<double> e_oo_t;               // [m, n_occ * 3]
-  std::vector<double> e_vv_t;               // [m, vv]
-  std::vector<double> k_eov_t;              // [m, 3 * n_vir]
-  std::vector<double> g_ovov_t;             // [3 * n_vir, 3 * n_vir]
-  std::vector<double> g_vvov_t;             // [vv, 3 * n_vir]
-  std::vector<double> g_ooov_t;             // [n_occ * 3, 3 * n_vir]
+  std::vector<double> z_act;                // M_act^+ W_act [m, m]
+  std::vector<double> k_fit_act;            // W_act M_act^+ W_act [m, m]
+  bool used_spectral_truncation{false};
+  double spectral_cut{0.0};
+  std::vector<double> m_eig_values;   // [m], retained only when used_spectral_truncation
+  std::vector<double> m_eig_vectors;  // [m, m], retained only when used_spectral_truncation
+  std::vector<double> e_ov_t;         // [m, 3 * n_vir]
+  std::vector<double> e_oo_t;         // [m, n_occ * 3]
+  std::vector<double> e_vv_t;         // [m, vv]
+  std::vector<double> k_eov_t;        // [m, 3 * n_vir]
+  std::vector<double> g_ovov_t;       // [3 * n_vir, 3 * n_vir]
+  std::vector<double> g_vvov_t;       // [vv, 3 * n_vir]
+  std::vector<double> g_ooov_t;       // [n_occ * 3, 3 * n_vir]
 };
 
 TripleFitCache build_triple_local_fit(
     std::size_t u0, std::size_t u1, std::size_t u2, const std::vector<double>& j_ao,
     const std::vector<int>& aux_atoms, std::size_t n_atoms, const std::vector<double>& w_fit_i,
-    double gamma, std::size_t n_occ, std::size_t n_vir, std::size_t naux,
-    const std::vector<double>& e_oo, const std::vector<double>& e_ov,
-    const std::vector<double>& e_vv, const tensor::CpuLinalgPlan& plan) {
+    double gamma, double metric_relative_threshold, double j_metric_cut, bool j_has_truncated_modes,
+    std::size_t n_occ, std::size_t n_vir, std::size_t naux, const std::vector<double>& e_oo,
+    const std::vector<double>& e_ov, const std::vector<double>& e_vv,
+    const tensor::CpuLinalgPlan& plan) {
   const std::size_t vv = n_vir * n_vir;
   const std::size_t v3 = 3 * n_vir;
   const std::size_t o3 = 3 * n_occ;
@@ -112,10 +117,15 @@ TripleFitCache build_triple_local_fit(
     m_mat[a * m + a] += gamma * (1.0 - out.w_act[a] * out.w_act[a]);
   }
 
-  std::vector<double> chol = m_mat;
+  // Use Cholesky only when the global DF metric has no truncated eigenmodes and gamma exceeds
+  // the global spectral cutoff (guaranteeing M_act = W J W + gamma (I - W^2) has all eigenvalues
+  // strictly above the global DF cutoff). Otherwise apply the exact global-DF relative spectral
+  // cutoff so w -> 1 reproduces global DF J^+ even on rank-truncated auxiliary metrics.
+  const bool allow_cholesky = !j_has_truncated_modes && (gamma > j_metric_cut);
+  std::vector<double> chol = allow_cholesky ? m_mat : std::vector<double>{};
   out.z_act.assign(m * m, 0.0);
   out.k_fit_act.assign(m * m, 0.0);
-  if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+  if (allow_cholesky && tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
     for (std::size_t a = 0; a < m; ++a) out.z_act[a * m + a] = out.w_act[a];
     tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
     tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
@@ -127,8 +137,14 @@ TripleFitCache build_triple_local_fit(
   } else {
     const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
     const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
-    const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
+    const double cut = std::max(1.0e-14, metric_relative_threshold * max_eval);
+    bool any_dropped = false;
     std::vector<double> vs(m * m, 0.0), m_inv(m * m, 0.0);
+    for (std::size_t k = 0; k < m; ++k) {
+      if (eig.values[k] <= cut) {
+        any_dropped = true;
+      }
+    }
     for (std::size_t r = 0; r < m; ++r) {
       for (std::size_t k = 0; k < m; ++k) {
         vs[r * m + k] = eig.vectors[r * m + k] * (eig.values[k] > cut ? 1.0 / eig.values[k] : 0.0);
@@ -141,6 +157,12 @@ TripleFitCache build_triple_local_fit(
         out.z_act[a * m + b] = m_inv[a * m + b] * out.w_act[b];
         out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
       }
+    }
+    if (any_dropped) {
+      out.used_spectral_truncation = true;
+      out.spectral_cut = cut;
+      out.m_eig_values = eig.values;
+      out.m_eig_vectors = eig.vectors;
     }
   }
 
@@ -295,9 +317,10 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
       for (std::size_t j = i; j < n_occ; ++j) {
         for (std::size_t k = j; k < n_occ; ++k) {
           unique_trip_id[{i, j, k}] = triple_fits.size();
-          triple_fits.push_back(build_triple_local_fit(i, j, k, *in.j_ao, *in.aux_atoms, n_atoms,
-                                                       w_fit_i, opts.triple_fit_gamma, n_occ, n_vir,
-                                                       naux, e_oo, e_ov, e_vv, plan));
+          triple_fits.push_back(build_triple_local_fit(
+              i, j, k, *in.j_ao, *in.aux_atoms, n_atoms, w_fit_i, opts.triple_fit_gamma,
+              in.metric_relative_threshold, in.j_metric_cut, in.j_has_truncated_modes, n_occ, n_vir,
+              naux, e_oo, e_ov, e_vv, plan));
         }
       }
     }
@@ -1253,8 +1276,44 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
       std::vector<double> z_bk(m * m, 0.0), bar_m(m * m, 0.0);
       tensor::cpu_gemm('N', 'N', m, m, m, tf.z_act.data(), bk_sym.data(), z_bk.data(), 1.0, 0.0,
                        plan);
-      tensor::cpu_gemm('N', 'T', m, m, m, z_bk.data(), tf.z_act.data(), bar_m.data(), -1.0, 0.0,
-                       plan);
+      if (!tf.used_spectral_truncation) {
+        tensor::cpu_gemm('N', 'T', m, m, m, z_bk.data(), tf.z_act.data(), bar_m.data(), -1.0, 0.0,
+                         plan);
+      } else {
+        // Exact Daleckii-Krein spectral pullback for truncated pseudoinverse M_act^+:
+        // bar_{M^+} = W_act * bk_sym * W_act, including retained-discarded subspace couplings.
+        std::vector<double> bm_inv(m * m, 0.0), tmp_eig(m * m, 0.0), g_eig(m * m, 0.0);
+        for (std::size_t a = 0; a < m; ++a) {
+          for (std::size_t b = 0; b < m; ++b) {
+            bm_inv[a * m + b] = tf.w_act[a] * bk_sym[a * m + b] * tf.w_act[b];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', m, m, m, bm_inv.data(), tf.m_eig_vectors.data(), tmp_eig.data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', m, m, m, tf.m_eig_vectors.data(), tmp_eig.data(), g_eig.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t p = 0; p < m; ++p) {
+          const double lp = tf.m_eig_values[p];
+          const bool kp = (lp > tf.spectral_cut);
+          for (std::size_t q = 0; q < m; ++q) {
+            const double lq = tf.m_eig_values[q];
+            const bool kq = (lq > tf.spectral_cut);
+            double mult = 0.0;
+            if (kp && kq) {
+              mult = -1.0 / (lp * lq);
+            } else if (kp && !kq) {
+              mult = 1.0 / (lp * (lp - lq));
+            } else if (!kp && kq) {
+              mult = 1.0 / (lq * (lq - lp));
+            }
+            g_eig[p * m + q] *= mult;
+          }
+        }
+        tensor::cpu_gemm('N', 'N', m, m, m, tf.m_eig_vectors.data(), g_eig.data(), tmp_eig.data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', m, m, m, tmp_eig.data(), tf.m_eig_vectors.data(), bar_m.data(),
+                         1.0, 0.0, plan);
+      }
       for (std::size_t a = 0; a < m; ++a) {
         const std::size_t pa = tf.active_indices[a];
         for (std::size_t b = 0; b < m; ++b) {
