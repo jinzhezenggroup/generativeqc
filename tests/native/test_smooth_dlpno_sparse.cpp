@@ -833,6 +833,58 @@ void test_review_guard_and_invariance_regressions() {
     require(std::abs(r_pass.triples_energy - r_unlim.triples_energy) < 1.0e-9,
             "LocalT1 at minimal passing host budget must match unlimited budget");
   }
+
+  // 9. Triples local-fit continuity across non-unit weights (no discontinuous 75% support jump):
+  //    stretching a single H2O O-H bond continuously moves H-atom fitting weights across 0 -> 1
+  //    while O-atom auxiliaries remain active (~60%-100% of naux, crossing 75% support!).
+  {
+    auto eval_t0 = [&](double r_oh_bohr) {
+      const std::vector<Atom> geom = {
+          Atom{8, {0.0, 0.0, 0.0}},
+          Atom{1, {0.0, 1.43, 1.11}},
+          Atom{1, {0.0, -r_oh_bohr, 1.11}},
+      };
+      const auto [o_sys, a_sys] = build_system_pair(geom);
+      auto opts = make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6,
+                                            SmoothTriplesModel::LocalT0);
+      opts.enable_local_fitting = true;
+      opts.fit_lo = 0.05;
+      opts.fit_hi = 0.85;
+      opts.fit_gamma = 0.1;
+      opts.enable_tno_filter = false;
+      opts.enable_triple_screening = false;
+      opts.enable_pair_screening = false;
+      opts.enable_pao_domain = false;
+      return compute_sparse_dlpno_cpu(o_sys, a_sys, opts).triples_energy;
+    };
+    const double e_m = eval_t0(1.80 - 1.0e-3);
+    const double e_0 = eval_t0(1.80);
+    const double e_p = eval_t0(1.80 + 1.0e-3);
+    const double second_diff = std::abs(e_p - 2.0 * e_0 + e_m);
+    require(std::isfinite(second_diff) && second_diff < 1.0e-6,
+            "Sparse triples local-fit energy showed discontinuity across partial support");
+  }
+
+  // 10. Empty triple local-fitting domain (w_fit == 0 for every auxiliary on every active triple)
+  //     must remain on the local-fitting path and return zero triples energy rather than falling
+  //     back to global DF numerators.
+  {
+    auto o_empty = make_full_canonical_options(true, SmoothTriplesModel::LocalT0);
+    o_empty.enable_local_fitting = true;
+    o_empty.fit_lo = 1.0e4;
+    o_empty.fit_hi = 2.0e4;
+    o_empty.enable_tno_filter = false;
+    o_empty.enable_triple_screening = false;
+    o_empty.enable_pair_screening = false;
+    o_empty.enable_pao_domain = false;
+    const auto r_empty = compute_sparse_dlpno_cpu(obs, aux, o_empty);
+    require(r_empty.stats.max_fit_dim == 0 && std::isfinite(r_empty.triples_energy) &&
+                std::abs(r_empty.triples_energy) < 1.0e-14,
+            "Empty triple local-fitting domain must return zero triples energy (got " +
+                std::to_string(r_empty.triples_energy) +
+                ", max_fit_dim=" + std::to_string(r_empty.stats.max_fit_dim) +
+                ", active_triples=" + std::to_string(r_empty.stats.active_unique_triples) + ")");
+  }
 }
 
 }  // namespace

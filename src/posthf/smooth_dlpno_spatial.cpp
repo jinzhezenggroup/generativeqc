@@ -203,6 +203,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       (!std::isfinite(mp2_n_lo) || !std::isfinite(mp2_n_hi) || mp2_n_hi <= mp2_n_lo)) {
     throw std::invalid_argument("SmoothMp2Pno requires finite mp2_n_lo < mp2_n_hi");
   }
+  if (options.ccsd_options.compute_forces && options.hard_spatial_domain) {
+    throw std::invalid_argument("analytic forces are not supported with hard_spatial_domain");
+  }
   if (options.ccsd_options.compute_forces && options.mp2_mode == SmoothMp2Mode::HardMp2Pno) {
     throw std::invalid_argument("analytic forces are not supported with HardMp2Pno");
   }
@@ -312,14 +315,17 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     }
   }
 
-  // Per-orbital & per-pair smooth weights (all C2 quintic, SO(3)-invariant atom-summed):
+  // Per-orbital & per-pair spatial weights (C2 quintic or hard step control when
+  // hard_spatial_domain == true, all SO(3)-invariant atom-summed):
   std::vector<double> w_pao_atom(n_occ * n_atoms, 1.0);
   std::vector<double> w_pao_i(n_occ * nbf, 1.0);
   if (options.enable_pao_domain) {
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_atoms; ++a) {
+        const double d_ia = d_atom[i * n_atoms + a];
         w_pao_atom[i * n_atoms + a] =
-            quintic_smoothstep(d_atom[i * n_atoms + a], options.pao_lo, options.pao_hi);
+            options.hard_spatial_domain ? (d_ia >= options.pao_hi ? 1.0 : 0.0)
+                                        : quintic_smoothstep(d_ia, options.pao_lo, options.pao_hi);
       }
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         const std::size_t atom = static_cast<std::size_t>(ao_atoms[mu]);
@@ -331,8 +337,10 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   if (options.enable_local_fitting) {
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_atoms; ++a) {
-        w_fit_i[i * n_atoms + a] =
-            quintic_smoothstep(d_atom[i * n_atoms + a], options.fit_lo, options.fit_hi);
+        const double d_ia = d_atom[i * n_atoms + a];
+        w_fit_i[i * n_atoms + a] = options.hard_spatial_domain
+                                       ? (d_ia >= options.fit_hi ? 1.0 : 0.0)
+                                       : quintic_smoothstep(d_ia, options.fit_lo, options.fit_hi);
       }
     }
   }
@@ -346,7 +354,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       }
       s_pair[i * n_occ + j] = acc;
       if (options.enable_pair_screening) {
-        w_pair[i * n_occ + j] = quintic_smoothstep(acc, options.pair_lo, options.pair_hi);
+        w_pair[i * n_occ + j] = options.hard_spatial_domain
+                                    ? (acc >= options.pair_hi ? 1.0 : 0.0)
+                                    : quintic_smoothstep(acc, options.pair_lo, options.pair_hi);
       }
     }
   }
@@ -442,8 +452,11 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         std::vector<double> vw(vv, 0.0);
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t p = 0; p < n_vir; ++p) {
-            const double fp = quintic_smoothstep(a_pao_eigs[ij].values[p], options.pao_spec_lo,
-                                                 options.pao_spec_hi);
+            const double ev = a_pao_eigs[ij].values[p];
+            const double fp =
+                options.hard_spatial_domain
+                    ? (ev >= options.pao_spec_hi ? 1.0 : 0.0)
+                    : quintic_smoothstep(ev, options.pao_spec_lo, options.pao_spec_hi);
             vw[a * n_vir + p] = a_pao_eigs[ij].vectors[a * n_vir + p] * fp;
           }
         }
@@ -983,9 +996,21 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       diag.pair_strength = s_pair[ij];
       diag.pair_weight = w_pair[ij];
       diag.hard_pair_kept = !options.enable_pair_screening || (s_pair[ij] >= options.pair_hi);
+      diag.pno_occupations = pair_eigs[ij].values;
+      if (options.enable_pao_domain && options.use_pao_spectral_quintic) {
+        for (double ev : a_pao_eigs[ij].values) {
+          if (ev >= options.pao_spec_hi) ++diag.pao_gram_hard_rank;
+        }
+      } else {
+        diag.pao_gram_hard_rank = n_vir;
+      }
       for (double occ_n : pair_eigs[ij].values) {
         if (options.mp2_mode == SmoothMp2Mode::FullParent || occ_n >= mp2_n_hi) {
           ++diag.mp2_hard_pno_rank;
+        }
+        if (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno) {
+          const double wm = quintic_smoothstep(occ_n, mp2_n_lo, mp2_n_hi);
+          if (wm > 1.0e-3 && wm < 1.0 - 1.0e-3) ++diag.mp2_partial_pno_count;
         }
         if (options.include_ccsd) {
           if (ccopts.mode == SmoothPnoMode::FullCanonical || occ_n >= cc_n_hi) {
@@ -1023,6 +1048,13 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     hin.f_loc = &f_loc;
     hin.t1 = &t1;
     hin.t2 = &t2;
+    hin.aux_atoms = &aux_atoms;
+    hin.j_ao = &ref.df.metric;
+    hin.three_center_ao = &ref.df.three_center;
+    hin.l_occ = &l_occ;
+    hin.c_vir = &c_vir;
+    hin.j_eig = &ref.j_eig;
+    hin.j_kept = &ref.j_kept;
     hin.plan = &plan;
     hin.work_acc = &total_work;
     if (tplus_hook != nullptr) {
@@ -1076,7 +1108,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
                                       const std::vector<double>& bar_d_atom_extra,
                                       bool include_mp2_baseline,
                                       const std::vector<double>& mp2_orbital_weights,
-                                      const std::vector<double>& bar_u_extra, double& cpl_res_out) {
+                                      const std::vector<double>& bar_u_extra, double& cpl_res_out,
+                                      const SmoothTriplesHookOutput* extra_ao_adj = nullptr) {
     // 9a. Direct local MP2 baseline (or per-orbital weighted MP2 cotangent for Kállay (T+)):
     //     sum_{ij} scale_ij * w_pair[ij] <2 T_mp2_eff - T_mp2_eff^T, K_sp>.
     if (include_mp2_baseline || !mp2_orbital_weights.empty()) {
@@ -1463,6 +1496,31 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         }
       }
     }
+    if (extra_ao_adj != nullptr) {
+      if (extra_ao_adj->bar_j_ao_extra.size() == bar_j_ao_extra.size()) {
+        for (std::size_t k = 0; k < bar_j_ao_extra.size(); ++k) {
+          bar_j_ao_extra[k] += extra_ao_adj->bar_j_ao_extra[k];
+        }
+      }
+      if (extra_ao_adj->bar_3c_ao_extra.size() == bar_3c_ao_extra.size()) {
+        for (std::size_t k = 0; k < bar_3c_ao_extra.size(); ++k) {
+          bar_3c_ao_extra[k] += extra_ao_adj->bar_3c_ao_extra[k];
+        }
+      }
+      if (extra_ao_adj->bar_l_occ_extra.size() == bar_l.size()) {
+        for (std::size_t k = 0; k < bar_l.size(); ++k) {
+          bar_l[k] += extra_ao_adj->bar_l_occ_extra[k];
+        }
+      }
+      if (extra_ao_adj->bar_c_vir_extra.size() == nbf * n_vir) {
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            bar_c_obs[mu * n_mo_full + (n_occ_tot + a)] +=
+                extra_ao_adj->bar_c_vir_extra[mu * n_vir + a];
+          }
+        }
+      }
+    }
 
     // 9f. Pull back bar_f_sp through PAO spectral filter + AOT smooth_spatial_pao_gram_vjp
     //     -> bar_w_pao_i, bar_u_v -> (bar_c_obs[:, n_occ:], bar_s_ao via S^{1/2} Frechet)!
@@ -1674,7 +1732,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       double e_p = 0.0;
       for (std::size_t a = 0; a < n_vir; ++a) {
         const double v = weff_eigs[ij].vectors[a * n_vir + p];
-        e_p += v * v * ref.eps[n_occ + a];
+        e_p += v * v * ref.eps[n_occ_tot + a];
       }
       weff_vir_diag[ij][p] = e_p;
     }
@@ -2026,7 +2084,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         std::move(bar_t0_3), std::vector<double>(oo * vv, 0.0), std::move(bar_f_sp_3),
         std::move(bar_w_pair_3), std::move(bar_b_loc_3), std::move(bar_f_loc_3),
         triples_out.bar_d_atom, false, tplus_out.active ? tplus_out.mp2_orbital_weights : empty_vec,
-        tplus_out.active ? tplus_out.bar_u_loc : empty_vec, t3_cpl_res);
+        tplus_out.active ? tplus_out.bar_u_loc : empty_vec, t3_cpl_res, &triples_out);
     res.cpl_residual_norm = std::max(res.cpl_residual_norm, t3_cpl_res);
     triples_forces_out->assign(ncoord, 0.0);
     for (std::size_t c = 0; c < ncoord; ++c) {

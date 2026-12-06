@@ -379,6 +379,49 @@ SmoothDfUhfRef solve_df_uhf_ref(const core::System& obs_system, const core::Syst
   return ref;
 }
 
+// Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k kept}
+// (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv (dE = Tr(bar_j_inv * d(J^+))), returns
+// symmetric bar_J (dE = Tr(bar_J * dJ)) including all retained-discarded subspace couplings.
+std::vector<double> pullback_truncated_uhf_metric_inverse(const SmoothDfUhfRef& ref,
+                                                          const std::vector<double>& bar_j_inv,
+                                                          const tensor::CpuLinalgPlan& plan) {
+  const std::size_t naux = ref.naux;
+  std::vector<double> bar_sym(naux * naux, 0.0);
+  for (std::size_t p = 0; p < naux; ++p) {
+    for (std::size_t q = 0; q < naux; ++q) {
+      bar_sym[p * naux + q] = 0.5 * (bar_j_inv[p * naux + q] + bar_j_inv[q * naux + p]);
+    }
+  }
+  std::vector<double> tmp(naux * naux, 0.0), g_eig(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_sym.data(), ref.j_eig.vectors.data(), tmp.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp.data(), g_eig.data(),
+                   1.0, 0.0, plan);
+  for (std::size_t p = 0; p < naux; ++p) {
+    const double lp = ref.j_eig.values[p];
+    const bool kp = (lp > ref.j_cut);
+    for (std::size_t q = 0; q < naux; ++q) {
+      const double lq = ref.j_eig.values[q];
+      const bool kq = (lq > ref.j_cut);
+      double mult = 0.0;
+      if (kp && kq) {
+        mult = -1.0 / (lp * lq);
+      } else if (kp && !kq) {
+        mult = 1.0 / (lp * (lp - lq));
+      } else if (!kp && kq) {
+        mult = 1.0 / (lq * (lq - lp));
+      }
+      g_eig[p * naux + q] *= mult;
+    }
+  }
+  std::vector<double> bar_j(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), g_eig.data(), tmp.data(),
+                   1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), ref.j_eig.vectors.data(), bar_j.data(),
+                   1.0, 0.0, plan);
+  return bar_j;
+}
+
 std::vector<double> compute_df_uhf_forces(const SmoothDfUhfRef& ref,
                                           const tensor::CpuLinalgPlan& plan) {
   const std::size_t nbf = ref.nbf;
@@ -413,15 +456,25 @@ std::vector<double> compute_df_uhf_forces(const SmoothDfUhfRef& ref,
                    0.0, plan);
   tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), v_aux.data(), t_aux.data(), 1.0, 0.0, plan);
 
+  const bool j_truncated = !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
   std::vector<double> w_3c(nbf_sq * naux, 0.0), w_2c(naux * naux, 0.0);
+  std::vector<double> bar_j_inv(j_truncated ? (naux * naux) : 0, 0.0);
   for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
     for (std::size_t q = 0; q < naux; ++q) {
       w_3c[mn * naux + q] = p_tot[mn] * t_aux[q];
     }
   }
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      w_2c[p * naux + q] = -0.5 * t_aux[p] * t_aux[q];
+  if (j_truncated) {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        bar_j_inv[p * naux + q] = 0.5 * v_aux[p] * v_aux[q];
+      }
+    }
+  } else {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        w_2c[p * naux + q] = -0.5 * t_aux[p] * t_aux[q];
+      }
     }
   }
 
@@ -444,8 +497,13 @@ std::vector<double> compute_df_uhf_forces(const SmoothDfUhfRef& ref,
     std::vector<double> y_oo(naux * oo, 0.0);
     tensor::cpu_gemm('N', 'N', naux, oo, naux, ref.j_inv.data(), m_oo.data(), y_oo.data(), 1.0, 0.0,
                      plan);
-    tensor::cpu_gemm('N', 'T', naux, naux, oo, y_oo.data(), y_oo.data(), w_2c.data(), 0.5, 1.0,
-                     plan);
+    if (j_truncated) {
+      tensor::cpu_gemm('N', 'T', naux, naux, oo, m_oo.data(), m_oo.data(), bar_j_inv.data(), -0.5,
+                       1.0, plan);
+    } else {
+      tensor::cpu_gemm('N', 'T', naux, naux, oo, y_oo.data(), y_oo.data(), w_2c.data(), 0.5, 1.0,
+                       plan);
+    }
     std::vector<double> y_ao(nbf_sq, 0.0);
     for (std::size_t q = 0; q < naux; ++q) {
       tensor::cpu_gemm('N', 'N', nbf, n_o, n_o, co.data(), y_oo.data() + q * oo, tmp.data(), 1.0,
@@ -458,6 +516,9 @@ std::vector<double> compute_df_uhf_forces(const SmoothDfUhfRef& ref,
   };
   add_exch_df(ref.c_a, ref.n_occ_a);
   add_exch_df(ref.c_b, ref.n_occ_b);
+  if (j_truncated) {
+    w_2c = pullback_truncated_uhf_metric_inverse(ref, bar_j_inv, plan);
+  }
 
   std::vector<double> forces(ncoord, 0.0);
   for (std::size_t coord = 0; coord < ncoord; ++coord) {
@@ -502,16 +563,26 @@ void accumulate_uhf_skeleton_fock_gradient(const SmoothDfUhfRef& ref,
   tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), vp.data(), tp.data(), 1.0, 0.0, plan);
   tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), vd.data(), td.data(), 1.0, 0.0, plan);
 
-  // Coulomb: tr(P_tot * dJ(D_tot)) = sum_Q (P_tot|Q)' td_Q + (D_tot|Q)' tp_Q - tp^T dJ td.
+  // Coulomb: tr(P_tot * dJ(D_tot)) = sum_Q (P_tot|Q)' td_Q + (D_tot|Q)' tp_Q + vp^T d(J^+) vd.
+  const bool j_truncated = !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
   std::vector<double> w_3c(nbf_sq * naux, 0.0), w_2c(naux * naux, 0.0);
+  std::vector<double> bar_j_inv(j_truncated ? (naux * naux) : 0, 0.0);
   for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
     for (std::size_t q = 0; q < naux; ++q) {
       w_3c[mn * naux + q] = p_tot[mn] * td[q] + d_tot[mn] * tp[q];
     }
   }
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      w_2c[p * naux + q] = -tp[p] * td[q];
+  if (j_truncated) {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        bar_j_inv[p * naux + q] = vp[p] * vd[q];
+      }
+    }
+  } else {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        w_2c[p * naux + q] = -tp[p] * td[q];
+      }
     }
   }
 
@@ -532,17 +603,13 @@ void accumulate_uhf_skeleton_fock_gradient(const SmoothDfUhfRef& ref,
                      plan);
     tensor::cpu_gemm('N', 'N', naux, nbf_sq, naux, ref.j_inv.data(), md.data(), yd.data(), 1.0, 0.0,
                      plan);
-    // tr(P dK(D)) = sum_{mn,Q} ( (P S_Q D + D S_Q P)_{mn} ... ):
-    // Actually K_{mu,nu} = sum_{P,Q,l,s} (mu l|P) J^{-1}_{PQ} (nu s|Q) D_{ls}.
-    // So tr(P dK(D)) = sum_{P,Q} tr(P dM_P D M_Q^T + P M_P D dM_Q^T) J^{-1}_{PQ} - sum tr(P M_P D
-    // M_Q^T) (J^{-1} dJ J^{-1})_{PQ}. With mp[P] = P M_P D and yd[P] = sum_Q J^{-1}_{PQ} M_Q:
-    //   2c weight: +sum_{mn} mp_tilde[P, mn] * yd[Q, mn] where mp_tilde = J^{-1} mp = yp!
-    //   Wait: tr(P M_P D M_Q) = sum_{mu,nu} (P M_P D)_{mu,nu} M_{Q,mu,nu} (since M_Q symmetric!).
-    //   So sum_{mn} yp[P, mn] * yd[Q, mn] multiplies dJ[P, Q] with +1!
-    //   And for dM_Q[mu, nu]: coefficient is -(yp[Q, mu, nu] + yp[Q, nu, mu]) = -(P yd[Q] D + D
-    //   yd[Q] P)!
-    tensor::cpu_gemm('N', 'T', naux, naux, nbf_sq, yp.data(), yd.data(), w_2c.data(), 1.0, 1.0,
-                     plan);
+    if (j_truncated) {
+      tensor::cpu_gemm('N', 'T', naux, naux, nbf_sq, mp.data(), md.data(), bar_j_inv.data(), -1.0,
+                       1.0, plan);
+    } else {
+      tensor::cpu_gemm('N', 'T', naux, naux, nbf_sq, yp.data(), yd.data(), w_2c.data(), 1.0, 1.0,
+                       plan);
+    }
     for (std::size_t q = 0; q < naux; ++q) {
       const double* yq = yp.data() + q * nbf_sq;
       for (std::size_t r = 0; r < nbf; ++r) {
@@ -554,6 +621,9 @@ void accumulate_uhf_skeleton_fock_gradient(const SmoothDfUhfRef& ref,
   };
   add_exch(p_ao_a, ref.p_a);
   add_exch(p_ao_b, ref.p_b);
+  if (j_truncated) {
+    w_2c = pullback_truncated_uhf_metric_inverse(ref, bar_j_inv, plan);
+  }
 
   for (std::size_t coord = 0; coord < ncoord; ++coord) {
     double g = 0.0;
@@ -2819,6 +2889,26 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
        options.triple_hi <= options.triple_lo)) {
     throw std::invalid_argument("SmoothUhfDlpno requires finite triple_lo < triple_hi");
   }
+  if (options.enable_pao_domain &&
+      (!std::isfinite(options.pao_lo) || !std::isfinite(options.pao_hi) ||
+       options.pao_hi <= options.pao_lo)) {
+    throw std::invalid_argument("SmoothUhfDlpno requires finite pao_lo < pao_hi");
+  }
+  if (options.enable_local_fitting &&
+      (!std::isfinite(options.fit_lo) || !std::isfinite(options.fit_hi) ||
+       options.fit_hi <= options.fit_lo || !std::isfinite(options.fit_gamma) ||
+       options.fit_gamma <= 0.0)) {
+    throw std::invalid_argument("SmoothUhfDlpno requires finite fit_lo < fit_hi and fit_gamma > 0");
+  }
+  if (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno &&
+      (!std::isfinite(options.mp2_n_lo) || !std::isfinite(options.mp2_n_hi) ||
+       options.mp2_n_hi <= options.mp2_n_lo)) {
+    throw std::invalid_argument("SmoothUhfDlpno requires finite mp2_n_lo < mp2_n_hi");
+  }
+  if (options.mp2_mode == SmoothMp2Mode::HardMp2Pno && options.compute_forces) {
+    throw std::invalid_argument(
+        "SmoothUhfDlpno analytic forces require SmoothMp2Mode::FullParent or SmoothMp2Pno");
+  }
 
   const auto& plan = options.linalg_plan;
   ScopedSmoothPlan plan_guard(plan);
@@ -3037,59 +3127,453 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     }
   }
 
-  // 4. Semicanonical UHF MP2 amplitudes T0_{aa, bb, ab} and smooth PNO filters W_{aa, bb, ab_a,
-  // ab_b}!
-  std::vector<double> b_ov_a(naux * na * va, 0.0), b_ov_b(naux * nb * vb, 0.0);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t i = 0; i < na; ++i) {
-      for (std::size_t a = 0; a < va; ++a) {
-        b_ov_a[(p * na + i) * va + a] = b_a[(p * nma + i) * nma + (na + a)];
-      }
-    }
-    for (std::size_t i = 0; i < nb; ++i) {
-      for (std::size_t a = 0; a < vb; ++a) {
-        b_ov_b[(p * nb + i) * vb + a] = b_b[(p * nmb + i) * nmb + (nb + a)];
-      }
-    }
-  }
-  std::vector<double> g_aa(na * va * na * va, 0.0), g_bb(nb * vb * nb * vb, 0.0),
-      g_ab(na * va * nb * vb, 0.0);
-  if (na * va > 0) {
-    tensor::cpu_gemm('T', 'N', na * va, na * va, naux, b_ov_a.data(), b_ov_a.data(), g_aa.data(),
-                     1.0, 0.0, plan);
-  }
-  if (nb * vb > 0) {
-    tensor::cpu_gemm('T', 'N', nb * vb, nb * vb, naux, b_ov_b.data(), b_ov_b.data(), g_bb.data(),
-                     1.0, 0.0, plan);
-  }
-  if (na * va > 0 && nb * vb > 0) {
-    tensor::cpu_gemm('T', 'N', na * va, nb * vb, naux, b_ov_a.data(), b_ov_b.data(), g_ab.data(),
-                     1.0, 0.0, plan);
+  // 4. Optional spin-resolved moving PAO virtual domains (F_sp = U_v^T diag(w_pao) U_v),
+  //    regularized local DF fitting (M = W J W + gamma(I - W^2), K_fit = W M^{-1} W),
+  //    semicanonical UHF MP2 amplitudes T0_{aa, bb, ab}, independent smooth UMP2-PNO, and
+  //    smooth PNO filters W_{aa, bb, ab_a, ab_b}!
+  const bool use_pao = options.enable_pao_domain;
+  const bool use_lfit = options.enable_local_fitting;
+  const bool use_mp2_pno = (options.mp2_mode != SmoothMp2Mode::FullParent);
+
+  // Extract virtual canonical MO blocks C_vir_a [nbf, va], C_vir_b [nbf, vb].
+  std::vector<double> c_vir_a(nbf * va, 0.0), c_vir_b(nbf * vb, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t a = 0; a < va; ++a) c_vir_a[mu * va + a] = ref.c_a[mu * n_mo + (n_occ_a + a)];
+    for (std::size_t a = 0; a < vb; ++a) c_vir_b[mu * vb + a] = ref.c_b[mu * n_mo + (n_occ_b + a)];
   }
 
-  std::vector<double> v_aa(na * na * vaa, 0.0), t0_aa(na * na * vaa, 0.0),
-      den_aa(na * na * vaa, 1.0);
-  std::vector<double> v_bb(nb * nb * vbb, 0.0), t0_bb(nb * nb * vbb, 0.0),
-      den_bb(nb * nb * vbb, 1.0);
-  std::vector<double> v_ab(na * nb * vab, 0.0), t0_ab(na * nb * vab, 0.0),
-      den_ab(na * nb * vab, 1.0);
-  double e_mp2 = 0.0;
+  // (4a) Spin-resolved moving PAO operators F_sp_{aa, bb, ab_a, ab_b}.
+  tensor::CpuSymmetricEigenResult s_eig_pao{};
+  std::vector<double> s_half_ao;
+  std::vector<double> u_va, u_vb;
+  std::vector<double> w_pao_a, w_pao_b;
+  std::vector<std::vector<double>> f_sp_aa, f_sp_bb, f_sp_ab_a, f_sp_ab_b;
+  if (use_pao) {
+    s_eig_pao = tensor::cpu_symmetric_eigen(ref.one_e.overlap, nbf, plan);
+    s_half_ao.assign(nbf * nbf, 0.0);
+    {
+      std::vector<double> vs(nbf * nbf, 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t p = 0; p < nbf; ++p) {
+          const double sv = (s_eig_pao.values[p] > 0.0) ? std::sqrt(s_eig_pao.values[p]) : 0.0;
+          vs[mu * nbf + p] = s_eig_pao.vectors[mu * nbf + p] * sv;
+        }
+      }
+      tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, vs.data(), s_eig_pao.vectors.data(),
+                       s_half_ao.data(), 1.0, 0.0, plan);
+    }
+    u_va.assign(nbf * va, 0.0);
+    u_vb.assign(nbf * vb, 0.0);
+    if (va > 0) {
+      tensor::cpu_gemm('N', 'N', nbf, va, nbf, s_half_ao.data(), c_vir_a.data(), u_va.data(), 1.0,
+                       0.0, plan);
+    }
+    if (vb > 0) {
+      tensor::cpu_gemm('N', 'N', nbf, vb, nbf, s_half_ao.data(), c_vir_b.data(), u_vb.data(), 1.0,
+                       0.0, plan);
+    }
+    w_pao_a.assign(na * natoms, 0.0);
+    w_pao_b.assign(nb * natoms, 0.0);
+    for (std::size_t i = 0; i < na * natoms; ++i) {
+      w_pao_a[i] = quintic_smoothstep(d_ao_a[i], options.pao_lo, options.pao_hi);
+    }
+    for (std::size_t i = 0; i < nb * natoms; ++i) {
+      w_pao_b[i] = quintic_smoothstep(d_ao_b[i], options.pao_lo, options.pao_hi);
+    }
+    auto build_f_sp = [&](const std::vector<double>& uv, std::size_t nv_s, const double* wi_atom,
+                          const double* wj_atom) {
+      std::vector<double> out(nv_s * nv_s, 0.0);
+      if (nv_s == 0) return out;
+      std::vector<double> wu(nbf * nv_s, 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const std::size_t at = ao_atom[mu];
+        const double w = 1.0 - (1.0 - wi_atom[at]) * (1.0 - wj_atom[at]);
+        for (std::size_t a = 0; a < nv_s; ++a) wu[mu * nv_s + a] = w * uv[mu * nv_s + a];
+      }
+      tensor::cpu_gemm('T', 'N', nv_s, nv_s, nbf, uv.data(), wu.data(), out.data(), 1.0, 0.0, plan);
+      return out;
+    };
+    f_sp_aa.resize(na * na);
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < na; ++j) {
+        f_sp_aa[i * na + j] =
+            build_f_sp(u_va, va, w_pao_a.data() + i * natoms, w_pao_a.data() + j * natoms);
+      }
+    }
+    f_sp_bb.resize(nb * nb);
+    for (std::size_t i = 0; i < nb; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        f_sp_bb[i * nb + j] =
+            build_f_sp(u_vb, vb, w_pao_b.data() + i * natoms, w_pao_b.data() + j * natoms);
+      }
+    }
+    f_sp_ab_a.resize(na * nb);
+    f_sp_ab_b.resize(na * nb);
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        f_sp_ab_a[i * nb + j] =
+            build_f_sp(u_va, va, w_pao_a.data() + i * natoms, w_pao_b.data() + j * natoms);
+        f_sp_ab_b[i * nb + j] =
+            build_f_sp(u_vb, vb, w_pao_a.data() + i * natoms, w_pao_b.data() + j * natoms);
+      }
+    }
+  }
+
+  // (4b) Spin-resolved regularized local DF fitting (streamed per pair in O(m^2) scratch; never
+  //      retains O(O^2 N_aux^2) dense tables across all pairs).
+  struct UhfLocalFitEntry {
+    std::vector<std::size_t> active_indices;  // [m] strictly positive-weight auxiliaries
+    std::vector<double> w_act;                // [m]
+    std::vector<double> c_act;                // [m, m] M_act^{-1} or G^{1/2} H_m^{-1} G^{1/2}
+    std::vector<double> k_fit_act;            // [m, m] W_act * C_act * W_act
+    bool used_projected_subspace{false};      // true when global DF metric truncated modes
+    bool all_unit_weights{false};             // true when m == naux and every w_a == 1.0
+  };
+  std::vector<std::size_t> aux_atom(naux, 0);
+  if (use_lfit) {
+    std::size_t p_idx = 0;
+    const bool aux_sph = (df_aux_system.basis_representation == core::kSphericalBasis);
+    for (const auto& sh : df_aux_system.shells) {
+      const std::size_t l = sh.angular_momentum;
+      const std::size_t nf = aux_sph ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
+      for (std::size_t f = 0; f < nf && p_idx < naux; ++f, ++p_idx) aux_atom[p_idx] = sh.atom_index;
+    }
+  }
+  // When global DF truncates weak eigenmodes of J, precompute the fixed global retained subspace
+  // (S_kept, P = S_kept S_kept^T, J_kept = S_kept diag(lambda_kept) S_kept^T) ONCE so local fits
+  // solve M_tilde(w) = S_kept^T [W J_kept W + gamma (I - W^2)] S_kept, which is strictly SPD for
+  // ALL w in [0, 1]^naux (zero entering-aux cutoff jumps, zero moving-mode rank crossings, and
+  // exact global DF J^+ recovery at w = 1).
+  const bool j_has_truncated_modes =
+      !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
+  std::size_t r_kept_j = 0;
+  std::vector<bool> j_is_kept;
+  std::vector<double> p_proj_j, j_kept_mat, j_kept_pinv_mat;
+  if (use_lfit && j_has_truncated_modes) {
+    j_is_kept.assign(naux, false);
+    std::vector<std::size_t> kept_cols;
+    for (std::size_t k = 0; k < naux; ++k) {
+      if (ref.j_eig.values[k] > ref.j_cut) {
+        j_is_kept[k] = true;
+        kept_cols.push_back(k);
+      }
+    }
+    r_kept_j = kept_cols.size();
+    std::vector<double> s_kept_j(naux * r_kept_j, 0.0);
+    std::vector<double> s_scaled(naux * r_kept_j, 0.0);
+    std::vector<double> s_inv(naux * r_kept_j, 0.0);
+    for (std::size_t col = 0; col < r_kept_j; ++col) {
+      const std::size_t k = kept_cols[col];
+      const double lam = ref.j_eig.values[k];
+      const double inv_lam = 1.0 / lam;
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double u = ref.j_eig.vectors[p * naux + k];
+        s_kept_j[p * r_kept_j + col] = u;
+        s_scaled[p * r_kept_j + col] = u * lam;
+        s_inv[p * r_kept_j + col] = u * inv_lam;
+      }
+    }
+    p_proj_j.assign(naux * naux, 0.0);
+    j_kept_mat.assign(naux * naux, 0.0);
+    j_kept_pinv_mat.assign(naux * naux, 0.0);
+    if (r_kept_j > 0) {
+      tensor::cpu_gemm('N', 'T', naux, naux, r_kept_j, s_kept_j.data(), s_kept_j.data(),
+                       p_proj_j.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', naux, naux, r_kept_j, s_scaled.data(), s_kept_j.data(),
+                       j_kept_mat.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', naux, naux, r_kept_j, s_inv.data(), s_kept_j.data(),
+                       j_kept_pinv_mat.data(), 1.0, 0.0, plan);
+    }
+  }
+  std::vector<double> w_fit_a, w_fit_b;
+  std::vector<double> e_ov_a, e_ov_b;  // [naux, na*va], [naux, nb*vb]
+  auto build_lfit = [&](const double* wi_atom, const double* wj_atom,
+                        bool need_adjoints) -> UhfLocalFitEntry {
+    UhfLocalFitEntry e{};
+    std::size_t m_active = 0;
+    bool all_unit = true;
+    for (std::size_t p = 0; p < naux; ++p) {
+      const std::size_t at = aux_atom[p];
+      const double wp = 1.0 - (1.0 - wi_atom[at]) * (1.0 - wj_atom[at]);
+      if (wp > 0.0) {
+        ++m_active;
+        if (wp < 1.0) all_unit = false;
+      } else {
+        all_unit = false;
+      }
+    }
+    if (m_active == 0) return e;
+    e.active_indices.reserve(m_active);
+    e.w_act.reserve(m_active);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const std::size_t at = aux_atom[p];
+      const double wp = 1.0 - (1.0 - wi_atom[at]) * (1.0 - wj_atom[at]);
+      if (wp > 0.0) {
+        e.active_indices.push_back(p);
+        e.w_act.push_back(wp);
+      }
+    }
+    const std::size_t m = e.active_indices.size();
+    e.all_unit_weights = all_unit && (m == naux);
+
+    std::vector<double> c_tmp(m * m, 0.0);
+    if (j_has_truncated_modes) {
+      if (r_kept_j == 0) {
+        e.active_indices.clear();
+        e.w_act.clear();
+        return e;
+      }
+      e.used_projected_subspace = true;
+      if (e.all_unit_weights) {
+        // Exact all-unit endpoint: use global J_kept^+ directly with zero gamma cancellation.
+        c_tmp = j_kept_pinv_mat;
+      } else {
+        // Active-domain Schur/Woodbury reduction assembled as a cancellation-free sum of PSD terms:
+        //   H_m = G^{1/2} W_act J_kept_AA W_act G^{1/2}
+        //         + gamma * [ (I_m - G) + G^{1/2} diag((1 - w_a)(1 + w_a)) G^{1/2} ].
+        std::vector<double> g_sub(m * m, 0.0), wjw(m * m, 0.0);
+        for (std::size_t a = 0; a < m; ++a) {
+          const std::size_t pa = e.active_indices[a];
+          for (std::size_t b = 0; b < m; ++b) {
+            const std::size_t pb = e.active_indices[b];
+            g_sub[a * m + b] = 0.5 * (p_proj_j[pa * naux + pb] + p_proj_j[pb * naux + pa]);
+            const double jab = 0.5 * (j_kept_mat[pa * naux + pb] + j_kept_mat[pb * naux + pa]);
+            wjw[a * m + b] = e.w_act[a] * jab * e.w_act[b];
+          }
+        }
+        const auto g_eig = tensor::cpu_symmetric_eigen(g_sub, m, plan);
+        std::vector<double> v_s(m * m, 0.0), g_sqrt(m * m, 0.0);
+        for (std::size_t row = 0; row < m; ++row) {
+          for (std::size_t k = 0; k < m; ++k) {
+            const double sr = (g_eig.values[k] > 0.0) ? std::sqrt(g_eig.values[k]) : 0.0;
+            v_s[row * m + k] = g_eig.vectors[row * m + k] * sr;
+          }
+        }
+        tensor::cpu_gemm('N', 'T', m, m, m, v_s.data(), g_eig.vectors.data(), g_sqrt.data(), 1.0,
+                         0.0, plan);
+        std::vector<double> tmp_hb(m * m, 0.0), h_mat(m * m, 0.0);
+        tensor::cpu_gemm('N', 'N', m, m, m, g_sqrt.data(), wjw.data(), tmp_hb.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'N', m, m, m, tmp_hb.data(), g_sqrt.data(), h_mat.data(), 1.0, 0.0,
+                         plan);
+        std::vector<double> g_reg(m * m, 0.0), reg_m(m * m, 0.0);
+        for (std::size_t a = 0; a < m; ++a) {
+          const double one_m_w2 = (1.0 - e.w_act[a]) * (1.0 + e.w_act[a]);
+          for (std::size_t b = 0; b < m; ++b) {
+            g_reg[a * m + b] = g_sqrt[a * m + b] * one_m_w2;
+          }
+        }
+        tensor::cpu_gemm('T', 'N', m, m, m, g_sqrt.data(), g_reg.data(), reg_m.data(), 1.0, 0.0,
+                         plan);
+        for (std::size_t a = 0; a < m; ++a) {
+          for (std::size_t b = 0; b < m; ++b) {
+            const double id_m_g = ((a == b) ? 1.0 : 0.0) - g_sub[a * m + b];
+            h_mat[a * m + b] += options.fit_gamma * (id_m_g + reg_m[a * m + b]);
+          }
+        }
+        for (std::size_t a = 0; a < m; ++a) {
+          for (std::size_t b = a + 1; b < m; ++b) {
+            const double s = 0.5 * (h_mat[a * m + b] + h_mat[b * m + a]);
+            h_mat[a * m + b] = h_mat[b * m + a] = s;
+          }
+        }
+        std::vector<double> chol = h_mat;
+        if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+          std::vector<double> y0 = g_sqrt;
+          tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), y0.data(), 1.0, plan);
+          tensor::cpu_gemm('T', 'N', m, m, m, y0.data(), y0.data(), c_tmp.data(), 1.0, 0.0, plan);
+        } else {
+          const auto meig = tensor::cpu_symmetric_eigen(std::move(h_mat), m, plan);
+          const double max_eval =
+              std::max(options.fit_gamma, meig.values.empty() ? 0.0 : meig.values.back());
+          const double cut = 1.0e-15 * max_eval;
+          std::vector<double> vi(m * m, 0.0), h_inv(m * m, 0.0);
+          for (std::size_t row = 0; row < m; ++row) {
+            for (std::size_t k = 0; k < m; ++k) {
+              vi[row * m + k] =
+                  meig.vectors[row * m + k] * (meig.values[k] > cut ? (1.0 / meig.values[k]) : 0.0);
+            }
+          }
+          tensor::cpu_gemm('N', 'T', m, m, m, vi.data(), meig.vectors.data(), h_inv.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'N', m, m, m, g_sqrt.data(), h_inv.data(), tmp_hb.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', m, m, m, tmp_hb.data(), g_sqrt.data(), c_tmp.data(), 1.0, 0.0,
+                           plan);
+        }
+      }
+    } else {
+      std::vector<double> m_mat(m * m, 0.0);
+      for (std::size_t a = 0; a < m; ++a) {
+        const std::size_t pa = e.active_indices[a];
+        for (std::size_t b = 0; b < m; ++b) {
+          const std::size_t pb = e.active_indices[b];
+          const double jpq = 0.5 * (ref.df.metric[pa * naux + pb] + ref.df.metric[pb * naux + pa]);
+          m_mat[a * m + b] = e.w_act[a] * jpq * e.w_act[b];
+        }
+        m_mat[a * m + a] += options.fit_gamma * (1.0 - e.w_act[a] * e.w_act[a]);
+      }
+      // Full-rank global metric J: M_act is strictly SPD for every w in (0, 1]^m, so exact
+      // Cholesky has zero spectral cutoffs and zero rank jumps.
+      std::vector<double> chol = m_mat;
+      if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+        for (std::size_t a = 0; a < m; ++a) c_tmp[a * m + a] = 1.0;
+        tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), c_tmp.data(), 1.0, plan);
+        tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), c_tmp.data(), 1.0, plan);
+      } else {
+        const auto meig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
+        const double max_eval =
+            std::max(options.fit_gamma, meig.values.empty() ? 0.0 : meig.values.back());
+        const double cut = 1.0e-15 * max_eval;
+        std::vector<double> vi(m * m, 0.0);
+        for (std::size_t r = 0; r < m; ++r) {
+          for (std::size_t k = 0; k < m; ++k) {
+            const double inv = (meig.values[k] > cut) ? (1.0 / meig.values[k]) : 0.0;
+            vi[r * m + k] = meig.vectors[r * m + k] * inv;
+          }
+        }
+        tensor::cpu_gemm('N', 'T', m, m, m, vi.data(), meig.vectors.data(), c_tmp.data(), 1.0, 0.0,
+                         plan);
+      }
+    }
+    e.k_fit_act.assign(m * m, 0.0);
+    for (std::size_t a = 0; a < m; ++a) {
+      for (std::size_t b = 0; b < m; ++b) {
+        e.k_fit_act[a * m + b] = e.w_act[a] * c_tmp[a * m + b] * e.w_act[b];
+      }
+    }
+    if (need_adjoints) {
+      e.c_act = std::move(c_tmp);
+    }
+    return e;
+  };
+  if (use_lfit) {
+    w_fit_a.assign(na * natoms, 0.0);
+    w_fit_b.assign(nb * natoms, 0.0);
+    for (std::size_t i = 0; i < na * natoms; ++i) {
+      w_fit_a[i] = quintic_smoothstep(d_ao_a[i], options.fit_lo, options.fit_hi);
+    }
+    for (std::size_t i = 0; i < nb * natoms; ++i) {
+      w_fit_b[i] = quintic_smoothstep(d_ao_b[i], options.fit_lo, options.fit_hi);
+    }
+    e_ov_a.assign(naux * na * va, 0.0);
+    e_ov_b.assign(naux * nb * vb, 0.0);
+    std::vector<double> g_p(nbf * nbf, 0.0);
+    std::vector<double> tmp_a(nbf * va, 0.0), tmp_b(nbf * vb, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t mn = 0; mn < nbf * nbf; ++mn) g_p[mn] = ref.df.three_center[mn * naux + p];
+      if (na > 0 && va > 0) {
+        tensor::cpu_gemm('N', 'N', nbf, va, nbf, g_p.data(), c_vir_a.data(), tmp_a.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('T', 'N', na, va, nbf, l_a.data(), tmp_a.data(),
+                         e_ov_a.data() + p * na * va, 1.0, 0.0, plan);
+      }
+      if (nb > 0 && vb > 0) {
+        tensor::cpu_gemm('N', 'N', nbf, vb, nbf, g_p.data(), c_vir_b.data(), tmp_b.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('T', 'N', nb, vb, nbf, l_b.data(), tmp_b.data(),
+                         e_ov_b.data() + p * nb * vb, 1.0, 0.0, plan);
+      }
+    }
+  }
+
+  std::vector<double> b_ov_a(naux * na * va, 0.0), b_ov_b(naux * nb * vb, 0.0);
+  std::vector<double> g_aa, g_bb, g_ab;
+  if (!use_lfit) {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t a = 0; a < va; ++a) {
+          b_ov_a[(p * na + i) * va + a] = b_a[(p * nma + i) * nma + (na + a)];
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t a = 0; a < vb; ++a) {
+          b_ov_b[(p * nb + i) * vb + a] = b_b[(p * nmb + i) * nmb + (nb + a)];
+        }
+      }
+    }
+    g_aa.assign(na * va * na * va, 0.0);
+    g_bb.assign(nb * vb * nb * vb, 0.0);
+    g_ab.assign(na * va * nb * vb, 0.0);
+    if (na * va > 0) {
+      tensor::cpu_gemm('T', 'N', na * va, na * va, naux, b_ov_a.data(), b_ov_a.data(), g_aa.data(),
+                       1.0, 0.0, plan);
+    }
+    if (nb * vb > 0) {
+      tensor::cpu_gemm('T', 'N', nb * vb, nb * vb, naux, b_ov_b.data(), b_ov_b.data(), g_bb.data(),
+                       1.0, 0.0, plan);
+    }
+    if (na * va > 0 && nb * vb > 0) {
+      tensor::cpu_gemm('T', 'N', na * va, nb * vb, naux, b_ov_a.data(), b_ov_b.data(), g_ab.data(),
+                       1.0, 0.0, plan);
+    }
+  }
+
+  std::vector<double> v_aa(na * na * vaa, 0.0), t0_raw_aa(na * na * vaa, 0.0),
+      t0_aa(na * na * vaa, 0.0), den_aa(na * na * vaa, 1.0);
+  std::vector<double> v_bb(nb * nb * vbb, 0.0), t0_raw_bb(nb * nb * vbb, 0.0),
+      t0_bb(nb * nb * vbb, 0.0), den_bb(nb * nb * vbb, 1.0);
+  std::vector<double> v_ab(na * nb * vab, 0.0), t0_raw_ab(na * nb * vab, 0.0),
+      t0_ab(na * nb * vab, 0.0), den_ab(na * nb * vab, 1.0);
+
+  auto eval_local_pair_g = [&](const std::vector<double>& ei_all, std::size_t n_oi,
+                               std::size_t n_vi, std::size_t i, const std::vector<double>& ej_all,
+                               std::size_t n_oj, std::size_t n_vj, std::size_t j,
+                               const UhfLocalFitEntry& lf) {
+    std::vector<double> g_pair(n_vi * n_vj, 0.0);
+    const std::size_t m = lf.active_indices.size();
+    if (m == 0 || n_vi == 0 || n_vj == 0) return g_pair;
+    std::vector<double> ei(m * n_vi, 0.0), ej(m * n_vj, 0.0), ke(m * n_vj, 0.0);
+    for (std::size_t a = 0; a < m; ++a) {
+      const std::size_t p = lf.active_indices[a];
+      std::copy_n(ei_all.data() + (p * n_oi + i) * n_vi, n_vi, ei.data() + a * n_vi);
+      std::copy_n(ej_all.data() + (p * n_oj + j) * n_vj, n_vj, ej.data() + a * n_vj);
+    }
+    tensor::cpu_gemm('N', 'N', m, n_vj, m, lf.k_fit_act.data(), ej.data(), ke.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', n_vi, n_vj, m, ei.data(), ke.data(), g_pair.data(), 1.0, 0.0, plan);
+    return g_pair;
+  };
+
+  auto apply_bilateral = [&](const std::vector<double>& fl, const std::vector<double>& fr,
+                             const double* x, std::size_t m, std::size_t n, double* y) {
+    if (m == 0 || n == 0) return;
+    std::vector<double> tmp(m * n, 0.0);
+    tensor::cpu_gemm('N', 'N', m, n, m, fl.data(), x, tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', m, n, n, tmp.data(), fr.data(), y, 1.0, 0.0, plan);
+  };
+
+  double e_mp2_anchor = 0.0;
   for (std::size_t i = 0; i < na; ++i) {
     for (std::size_t j = 0; j < na; ++j) {
       const std::size_t ij = i * na + j;
       const double f_ij = f_a[i * nma + i] + f_a[j * nma + j];
       const double wp = w_pair_aa[ij];
+      std::vector<double> gloc;
+      if (use_lfit) {
+        const auto lf = build_lfit(w_fit_a.data() + i * natoms, w_fit_a.data() + j * natoms, false);
+        gloc = eval_local_pair_g(e_ov_a, na, va, i, e_ov_a, na, va, j, lf);
+      }
       for (std::size_t a = 0; a < va; ++a) {
         for (std::size_t b = 0; b < va; ++b) {
           const std::size_t pos = ij * vaa + a * va + b;
-          const double vv_val = g_aa[(i * va + a) * (na * va) + (j * va + b)] -
-                                g_aa[(i * va + b) * (na * va) + (j * va + a)];
+          const double vv_val = use_lfit ? (gloc[a * va + b] - gloc[b * va + a])
+                                         : (g_aa[(i * va + a) * (na * va) + (j * va + b)] -
+                                            g_aa[(i * va + b) * (na * va) + (j * va + a)]);
           const double d = f_ij - ref.eps_a[n_occ_a + a] - ref.eps_a[n_occ_a + b];
           v_aa[pos] = vv_val;
           den_aa[pos] = d;
-          t0_aa[pos] = (i == j) ? 0.0 : (vv_val / d);
-          e_mp2 += 0.25 * wp * t0_aa[pos] * vv_val;
+          t0_raw_aa[pos] = (i == j) ? 0.0 : (vv_val / d);
         }
+      }
+      if (use_pao) {
+        apply_bilateral(f_sp_aa[ij], f_sp_aa[ij], t0_raw_aa.data() + ij * vaa, va, va,
+                        t0_aa.data() + ij * vaa);
+      } else {
+        std::copy_n(t0_raw_aa.data() + ij * vaa, vaa, t0_aa.data() + ij * vaa);
+      }
+      for (std::size_t ab = 0; ab < vaa; ++ab) {
+        e_mp2_anchor += 0.25 * wp * t0_aa[ij * vaa + ab] * v_aa[ij * vaa + ab];
       }
     }
   }
@@ -3098,17 +3582,31 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       const std::size_t ij = i * nb + j;
       const double f_ij = f_b[i * nmb + i] + f_b[j * nmb + j];
       const double wp = w_pair_bb[ij];
+      std::vector<double> gloc;
+      if (use_lfit) {
+        const auto lf = build_lfit(w_fit_b.data() + i * natoms, w_fit_b.data() + j * natoms, false);
+        gloc = eval_local_pair_g(e_ov_b, nb, vb, i, e_ov_b, nb, vb, j, lf);
+      }
       for (std::size_t a = 0; a < vb; ++a) {
         for (std::size_t b = 0; b < vb; ++b) {
           const std::size_t pos = ij * vbb + a * vb + b;
-          const double vv_val = g_bb[(i * vb + a) * (nb * vb) + (j * vb + b)] -
-                                g_bb[(i * vb + b) * (nb * vb) + (j * vb + a)];
+          const double vv_val = use_lfit ? (gloc[a * vb + b] - gloc[b * vb + a])
+                                         : (g_bb[(i * vb + a) * (nb * vb) + (j * vb + b)] -
+                                            g_bb[(i * vb + b) * (nb * vb) + (j * vb + a)]);
           const double d = f_ij - ref.eps_b[n_occ_b + a] - ref.eps_b[n_occ_b + b];
           v_bb[pos] = vv_val;
           den_bb[pos] = d;
-          t0_bb[pos] = (i == j) ? 0.0 : (vv_val / d);
-          e_mp2 += 0.25 * wp * t0_bb[pos] * vv_val;
+          t0_raw_bb[pos] = (i == j) ? 0.0 : (vv_val / d);
         }
+      }
+      if (use_pao) {
+        apply_bilateral(f_sp_bb[ij], f_sp_bb[ij], t0_raw_bb.data() + ij * vbb, vb, vb,
+                        t0_bb.data() + ij * vbb);
+      } else {
+        std::copy_n(t0_raw_bb.data() + ij * vbb, vbb, t0_bb.data() + ij * vbb);
+      }
+      for (std::size_t ab = 0; ab < vbb; ++ab) {
+        e_mp2_anchor += 0.25 * wp * t0_bb[ij * vbb + ab] * v_bb[ij * vbb + ab];
       }
     }
   }
@@ -3117,19 +3615,34 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       const std::size_t ij = i * nb + j;
       const double f_ij = f_a[i * nma + i] + f_b[j * nmb + j];
       const double wp = w_pair_ab[ij];
+      std::vector<double> gloc;
+      if (use_lfit) {
+        const auto lf = build_lfit(w_fit_a.data() + i * natoms, w_fit_b.data() + j * natoms, false);
+        gloc = eval_local_pair_g(e_ov_a, na, va, i, e_ov_b, nb, vb, j, lf);
+      }
       for (std::size_t a = 0; a < va; ++a) {
         for (std::size_t b = 0; b < vb; ++b) {
           const std::size_t pos = ij * vab + a * vb + b;
-          const double vv_val = g_ab[(i * va + a) * (nb * vb) + (j * vb + b)];
+          const double vv_val =
+              use_lfit ? gloc[a * vb + b] : g_ab[(i * va + a) * (nb * vb) + (j * vb + b)];
           const double d = f_ij - ref.eps_a[n_occ_a + a] - ref.eps_b[n_occ_b + b];
           v_ab[pos] = vv_val;
           den_ab[pos] = d;
-          t0_ab[pos] = vv_val / d;
-          e_mp2 += wp * t0_ab[pos] * vv_val;
+          t0_raw_ab[pos] = vv_val / d;
         }
+      }
+      if (use_pao) {
+        apply_bilateral(f_sp_ab_a[ij], f_sp_ab_b[ij], t0_raw_ab.data() + ij * vab, va, vb,
+                        t0_ab.data() + ij * vab);
+      } else {
+        std::copy_n(t0_raw_ab.data() + ij * vab, vab, t0_ab.data() + ij * vab);
+      }
+      for (std::size_t ab = 0; ab < vab; ++ab) {
+        e_mp2_anchor += wp * t0_ab[ij * vab + ab] * v_ab[ij * vab + ab];
       }
     }
   }
+  double e_mp2 = e_mp2_anchor;
 
   // Build AOT arenas for smooth_pno (aa, bb) and smooth_uhf_pno (ab)!
   const std::size_t max_v = std::max<std::size_t>({va, vb, 1});
@@ -3166,7 +3679,35 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   std::vector<std::vector<double>> w_eff_ab_a(na * nb, std::vector<double>(vaa, 0.0));
   std::vector<std::vector<double>> w_eff_ab_b(na * nb, std::vector<double>(vbb, 0.0));
 
-  std::size_t partial_pnos = 0, hard_pnos = 0;
+  std::size_t partial_pnos = 0, hard_pnos = 0, mp2_partial_pnos = 0;
+  std::vector<std::vector<double>> w_mp2_aa(na * na), w_mp2_bb(nb * nb), w_mp2_ab_a(na * nb),
+      w_mp2_ab_b(na * nb);
+  auto build_mp2_filter_from_eig = [&](const tensor::CpuSymmetricEigenResult& eig, std::size_t n_v,
+                                       std::vector<double>& w_out) {
+    w_out.assign(n_v * n_v, 0.0);
+    if (!use_mp2_pno) {
+      for (std::size_t a = 0; a < n_v; ++a) w_out[a * n_v + a] = 1.0;
+      return;
+    }
+    std::vector<double> vw(n_v * n_v, 0.0);
+    for (std::size_t a = 0; a < n_v; ++a) {
+      for (std::size_t p = 0; p < n_v; ++p) {
+        const double occ = eig.values[p];
+        const double w = (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno)
+                             ? quintic_smoothstep(occ, options.mp2_n_lo, options.mp2_n_hi)
+                             : ((occ >= options.mp2_n_hi) ? 1.0 : 0.0);
+        vw[a * n_v + p] = eig.vectors[a * n_v + p] * w;
+      }
+    }
+    if (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno) {
+      for (std::size_t p = 0; p < n_v; ++p) {
+        const double w = quintic_smoothstep(eig.values[p], options.mp2_n_lo, options.mp2_n_hi);
+        if (w > 1.0e-3 && w < 1.0 - 1.0e-3) ++mp2_partial_pnos;
+      }
+    }
+    tensor::cpu_gemm('N', 'T', n_v, n_v, n_v, vw.data(), eig.vectors.data(), w_out.data(), 1.0, 0.0,
+                     plan);
+  };
   auto build_filter = [&](std::vector<double> dmat, std::size_t n_v,
                           tensor::CpuSymmetricEigenResult& eig, std::vector<double>& w_out) {
     for (std::size_t a = 0; a < n_v; ++a) {
@@ -3211,7 +3752,13 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                          d_aa[ij].data(), 1.0, 0.0, plan);
       }
       build_filter(d_aa[ij], va, eig_aa[ij], w_pno_aa[ij]);
-      for (std::size_t m = 0; m < vaa; ++m) w_eff_aa[ij][m] = w_pair_aa[ij] * w_pno_aa[ij][m];
+      build_mp2_filter_from_eig(eig_aa[ij], va, w_mp2_aa[ij]);
+      if (use_pao) {
+        apply_bilateral(f_sp_aa[ij], f_sp_aa[ij], w_pno_aa[ij].data(), va, va, w_eff_aa[ij].data());
+        for (std::size_t m = 0; m < vaa; ++m) w_eff_aa[ij][m] *= w_pair_aa[ij];
+      } else {
+        for (std::size_t m = 0; m < vaa; ++m) w_eff_aa[ij][m] = w_pair_aa[ij] * w_pno_aa[ij][m];
+      }
     }
   }
   for (std::size_t i = 0; i < nb; ++i) {
@@ -3222,7 +3769,13 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                          d_bb[ij].data(), 1.0, 0.0, plan);
       }
       build_filter(d_bb[ij], vb, eig_bb[ij], w_pno_bb[ij]);
-      for (std::size_t m = 0; m < vbb; ++m) w_eff_bb[ij][m] = w_pair_bb[ij] * w_pno_bb[ij][m];
+      build_mp2_filter_from_eig(eig_bb[ij], vb, w_mp2_bb[ij]);
+      if (use_pao) {
+        apply_bilateral(f_sp_bb[ij], f_sp_bb[ij], w_pno_bb[ij].data(), vb, vb, w_eff_bb[ij].data());
+        for (std::size_t m = 0; m < vbb; ++m) w_eff_bb[ij][m] *= w_pair_bb[ij];
+      } else {
+        for (std::size_t m = 0; m < vbb; ++m) w_eff_bb[ij][m] = w_pair_bb[ij] * w_pno_bb[ij][m];
+      }
     }
   }
   for (std::size_t i = 0; i < na; ++i) {
@@ -3238,9 +3791,53 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       }
       build_filter(d_ab_a[ij], va, eig_ab_a[ij], w_pno_ab_a[ij]);
       build_filter(d_ab_b[ij], vb, eig_ab_b[ij], w_pno_ab_b[ij]);
-      for (std::size_t m = 0; m < vaa; ++m) w_eff_ab_a[ij][m] = w_pair_ab[ij] * w_pno_ab_a[ij][m];
-      w_eff_ab_b[ij] =
-          w_pno_ab_b[ij];  // w_pair_ab applied cleanly on alpha leg (C^\infty, no sqrt!)
+      build_mp2_filter_from_eig(eig_ab_a[ij], va, w_mp2_ab_a[ij]);
+      build_mp2_filter_from_eig(eig_ab_b[ij], vb, w_mp2_ab_b[ij]);
+      if (use_pao) {
+        apply_bilateral(f_sp_ab_a[ij], f_sp_ab_a[ij], w_pno_ab_a[ij].data(), va, va,
+                        w_eff_ab_a[ij].data());
+        for (std::size_t m = 0; m < vaa; ++m) w_eff_ab_a[ij][m] *= w_pair_ab[ij];
+        apply_bilateral(f_sp_ab_b[ij], f_sp_ab_b[ij], w_pno_ab_b[ij].data(), vb, vb,
+                        w_eff_ab_b[ij].data());
+      } else {
+        for (std::size_t m = 0; m < vaa; ++m) w_eff_ab_a[ij][m] = w_pair_ab[ij] * w_pno_ab_a[ij][m];
+        w_eff_ab_b[ij] =
+            w_pno_ab_b[ij];  // w_pair_ab applied cleanly on alpha leg (C^\infty, no sqrt!)
+      }
+    }
+  }
+
+  // Independent Smooth/Hard UMP2-PNO energy (when mp2_mode != FullParent):
+  if (use_mp2_pno) {
+    e_mp2 = 0.0;
+    std::vector<double> tmp_aa(vaa, 0.0), tmp_bb(vbb, 0.0), tmp_ab(vab, 0.0);
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < na; ++j) {
+        const std::size_t ij = i * na + j;
+        if (i == j || va == 0) continue;
+        apply_bilateral(w_mp2_aa[ij], w_mp2_aa[ij], t0_aa.data() + ij * vaa, va, va, tmp_aa.data());
+        for (std::size_t m = 0; m < vaa; ++m)
+          e_mp2 += 0.25 * w_pair_aa[ij] * tmp_aa[m] * v_aa[ij * vaa + m];
+      }
+    }
+    for (std::size_t i = 0; i < nb; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        const std::size_t ij = i * nb + j;
+        if (i == j || vb == 0) continue;
+        apply_bilateral(w_mp2_bb[ij], w_mp2_bb[ij], t0_bb.data() + ij * vbb, vb, vb, tmp_bb.data());
+        for (std::size_t m = 0; m < vbb; ++m)
+          e_mp2 += 0.25 * w_pair_bb[ij] * tmp_bb[m] * v_bb[ij * vbb + m];
+      }
+    }
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        const std::size_t ij = i * nb + j;
+        if (va == 0 || vb == 0) continue;
+        apply_bilateral(w_mp2_ab_a[ij], w_mp2_ab_b[ij], t0_ab.data() + ij * vab, va, vb,
+                        tmp_ab.data());
+        for (std::size_t m = 0; m < vab; ++m)
+          e_mp2 += w_pair_ab[ij] * tmp_ab[m] * v_ab[ij * vab + m];
+      }
     }
   }
 
@@ -3252,7 +3849,8 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   constexpr double kSinglesNormEps = 1.0e-6;
   constexpr double kSinglesNormDelta = 1.0e-3;
   const bool use_singles_filter =
-      options.filter_singles && (options.mode != SmoothPnoMode::FullCanonical);
+      options.filter_singles &&
+      (options.mode != SmoothPnoMode::FullCanonical || use_pao || options.enable_pair_screening);
   std::vector<std::vector<double>> w_s_a(na, std::vector<double>(vaa, 0.0));
   std::vector<std::vector<double>> w_s_b(nb, std::vector<double>(vbb, 0.0));
   std::vector<double> s_sum_a(na, 0.0), s_den_a(na, 1.0);
@@ -3581,7 +4179,7 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     if (!ok) {
       throw std::runtime_error("SmoothUhfDlpno weighted DF-UCCSD failed to converge");
     }
-    e_cc_inc = eval_uhf_cc_pair_energy(t1a, t1b, t2aa, t2ab, t2bb) - e_mp2;
+    e_cc_inc = eval_uhf_cc_pair_energy(t1a, t1b, t2aa, t2ab, t2bb) - e_mp2_anchor;
   }
 
   // 6. Optional open-shell smooth local (T0) / (T1) perturbative triples!
@@ -3617,10 +4215,13 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   res.triples_lambda_iterations = triples_out.lambda3_iters;
   res.partial_pno_count = partial_pnos;
   res.hard_pno_rank_sum = hard_pnos;
+  res.mp2_partial_pno_count = mp2_partial_pnos;
   res.partial_tno_count = triples_out.partial_tno_count;
   res.hard_tno_rank_sum = triples_out.hard_tno_rank_sum;
   res.rotation_alpha = u_a;
   res.rotation_beta = u_b;
+  res.canonical_mo_alpha = ref.c_a;
+  res.canonical_mo_beta = ref.c_b;
   res.scf_density_alpha = ref.p_a;
   res.scf_density_beta = ref.p_b;
   res.contraction_work = total_work;
@@ -3638,11 +4239,34 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   const std::size_t ncoord = ref.one_e.nuclear_repulsion_derivative.size();
   res.hf_forces = compute_df_uhf_forces(ref, plan);
 
+  struct UhfExtraAoAdjoints {
+    std::vector<double> bar_3c_ao;    // [nbf * nbf * naux]
+    std::vector<double> bar_j_ao;     // [naux * naux]
+    std::vector<double> bar_s_ao;     // [nbf * nbf]
+    std::vector<double> bar_l_a;      // [nbf * na]
+    std::vector<double> bar_l_b;      // [nbf * nb]
+    std::vector<double> bar_c_vir_a;  // [nbf * va]
+    std::vector<double> bar_c_vir_b;  // [nbf * vb]
+    void init(std::size_t nbf_, std::size_t naux_, std::size_t na_, std::size_t nb_,
+              std::size_t va_, std::size_t vb_, bool alloc_lfit_ao) {
+      if (alloc_lfit_ao) {
+        bar_3c_ao.assign(nbf_ * nbf_ * naux_, 0.0);
+        bar_j_ao.assign(naux_ * naux_, 0.0);
+      }
+      bar_s_ao.assign(nbf_ * nbf_, 0.0);
+      bar_l_a.assign(nbf_ * na_, 0.0);
+      bar_l_b.assign(nbf_ * nb_, 0.0);
+      bar_c_vir_a.assign(nbf_ * va_, 0.0);
+      bar_c_vir_b.assign(nbf_ * vb_, 0.0);
+    }
+  };
+
   auto pullback_to_nuclear_gradient =
       [&](const std::vector<double>& bar_b_a, const std::vector<double>& bar_b_b,
           const std::vector<double>& bar_f_a, const std::vector<double>& bar_f_b,
           const std::vector<double>& bar_d_ao_a, const std::vector<double>& bar_d_ao_b,
-          double& cpl_res_a_out, double& cpl_res_b_out) -> std::vector<double> {
+          const UhfExtraAoAdjoints* extra_ao, double& cpl_res_a_out,
+          double& cpl_res_b_out) -> std::vector<double> {
     std::vector<double> grad(ncoord, 0.0);
     std::vector<double> bar_c_a(nbf * n_mo, 0.0), bar_c_b(nbf * n_mo, 0.0);
     std::vector<double> bar_eps_a(n_mo, 0.0), bar_eps_b(n_mo, 0.0);
@@ -3653,6 +4277,17 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     // 7a. Pull back bar_d_ao_{a,b} through d_atom[i, A] = sum_{mu in A} (S L)_{mu, i}^2 ->
     // bar_s_ao, bar_l_{a,b}.
     std::vector<double> bar_l_a(nbf * na, 0.0), bar_l_b(nbf * nb, 0.0);
+    if (extra_ao != nullptr) {
+      for (std::size_t k = 0; k < bar_s_ao.size(); ++k) bar_s_ao[k] += extra_ao->bar_s_ao[k];
+      for (std::size_t k = 0; k < bar_l_a.size(); ++k) bar_l_a[k] += extra_ao->bar_l_a[k];
+      for (std::size_t k = 0; k < bar_l_b.size(); ++k) bar_l_b[k] += extra_ao->bar_l_b[k];
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t a = 0; a < va; ++a)
+          bar_c_a[mu * n_mo + (n_occ_a + a)] += extra_ao->bar_c_vir_a[mu * va + a];
+        for (std::size_t a = 0; a < vb; ++a)
+          bar_c_b[mu * n_mo + (n_occ_b + a)] += extra_ao->bar_c_vir_b[mu * vb + a];
+      }
+    }
     if (na > 0) {
       std::vector<double> bar_sl(nbf * na, 0.0);
       for (std::size_t i = 0; i < na; ++i) {
@@ -3825,13 +4460,21 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                        tmp_j.data(), 1.0, 0.0, plan);
       tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp_j.data(), ref.j_eig.vectors.data(),
                        g_j.data(), 1.0, 0.0, plan);
+      // Exact Daleckii-Krein spectral pullback for truncated J^{-1/2}, including retained-discarded
+      // subspace couplings when metric_relative_threshold truncates weak metric eigenmodes.
       for (std::size_t p = 0; p < naux; ++p) {
         for (std::size_t q = 0; q < naux; ++q) {
           const double lp = ref.j_eig.values[p], lq = ref.j_eig.values[q];
-          if (lp > ref.j_cut && lq > ref.j_cut) {
+          const bool kp = (lp > ref.j_cut);
+          const bool kq = (lq > ref.j_cut);
+          if (kp && kq) {
             const double sp = std::sqrt(lp), sq = std::sqrt(lq);
             const double f_pq = -1.0 / (sp * sq * (sp + sq));
             g_j[p * naux + q] *= f_pq;
+          } else if (kp && !kq) {
+            g_j[p * naux + q] *= 1.0 / (std::sqrt(lp) * (lp - lq));
+          } else if (!kp && kq) {
+            g_j[p * naux + q] *= 1.0 / (std::sqrt(lq) * (lq - lp));
           } else {
             g_j[p * naux + q] = 0.0;
           }
@@ -3841,6 +4484,15 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                        tmp_j.data(), 1.0, 0.0, plan);
       tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp_j.data(), ref.j_eig.vectors.data(),
                        bar_j.data(), 1.0, 0.0, plan);
+
+      if (extra_ao != nullptr) {
+        if (!extra_ao->bar_3c_ao.empty()) {
+          for (std::size_t k = 0; k < bar_3c.size(); ++k) bar_3c[k] += extra_ao->bar_3c_ao[k];
+        }
+        if (!extra_ao->bar_j_ao.empty()) {
+          for (std::size_t k = 0; k < bar_j.size(); ++k) bar_j[k] += extra_ao->bar_j_ao[k];
+        }
+      }
 
       for (std::size_t coord = 0; coord < ncoord; ++coord) {
         const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
@@ -4059,424 +4711,1171 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     return grad;
   };
 
-  // Helper to pull back (bar_t0_aa, bar_t0_bb, bar_t0_ab, bar_v_aa, bar_v_bb, bar_v_ab,
-  // bar_w_pair_aa, bar_w_pair_bb, bar_w_pair_ab) -> (bar_b_a, bar_b_b, bar_f_a, bar_f_b,
-  // bar_d_ao_a, bar_d_ao_b)!
-  auto pullback_mp2_layer =
-      [&](const std::vector<double>& bt0_aa, const std::vector<double>& bt0_bb,
-          const std::vector<double>& bt0_ab, const std::vector<double>& bv_aa,
-          const std::vector<double>& bv_bb, const std::vector<double>& bv_ab,
-          const std::vector<double>& bwp_aa, const std::vector<double>& bwp_bb,
-          const std::vector<double>& bwp_ab, std::vector<double>& bar_b_a,
-          std::vector<double>& bar_b_b, std::vector<double>& bar_f_a, std::vector<double>& bar_f_b,
-          std::vector<double>& bar_d_ao_a, std::vector<double>& bar_d_ao_b) {
-        std::vector<double> bar_g_aa(na * va * na * va, 0.0), bar_g_bb(nb * vb * nb * vb, 0.0),
-            bar_g_ab(na * va * nb * vb, 0.0);
-
-        for (std::size_t i = 0; i < na; ++i) {
-          for (std::size_t j = 0; j < na; ++j) {
-            const std::size_t ij = i * na + j;
-            for (std::size_t a = 0; a < va; ++a) {
-              for (std::size_t b = 0; b < va; ++b) {
-                const std::size_t pos = ij * vaa + a * va + b;
-                double bv = bv_aa[pos];
-                if (i != j) {
-                  const double bt = bt0_aa[pos];
-                  bv += bt / den_aa[pos];
-                  const double bd = -bt * t0_aa[pos] / den_aa[pos];
-                  bar_f_a[i * nma + i] += bd;
-                  bar_f_a[j * nma + j] += bd;
-                  bar_f_a[(na + a) * nma + (na + a)] -= bd;
-                  bar_f_a[(na + b) * nma + (na + b)] -= bd;
-                }
-                bar_g_aa[(i * va + a) * (na * va) + (j * va + b)] += bv;
-                bar_g_aa[(i * va + b) * (na * va) + (j * va + a)] -= bv;
-              }
-            }
-          }
+  // Helper to pull back spin-resolved moving PAO cotangents bar_f_sp -> (bar_s_ao, bar_c_vir,
+  // bar_d_ao) via F_sp = U_v^T diag(w_pao) U_v and U_v = S^{1/2} C_vir!
+  auto pullback_pao_operators = [&](const std::vector<std::vector<double>>& bar_fsp_aa,
+                                    const std::vector<std::vector<double>>& bar_fsp_bb,
+                                    const std::vector<std::vector<double>>& bar_fsp_ab_a,
+                                    const std::vector<std::vector<double>>& bar_fsp_ab_b,
+                                    std::vector<double>& bar_d_ao_a,
+                                    std::vector<double>& bar_d_ao_b, UhfExtraAoAdjoints& extra_ao) {
+    if (!use_pao) return;
+    std::vector<double> bar_uva(nbf * va, 0.0), bar_uvb(nbf * vb, 0.0);
+    auto accum_one_fsp = [&](const std::vector<double>& bar_f, const std::vector<double>& uv,
+                             std::size_t nv_s, const double* wi_atom, const double* wj_atom,
+                             const double* di_atom, const double* dj_atom, double* bar_di,
+                             double* bar_dj, std::vector<double>& bar_uv) {
+      if (nv_s == 0 || bar_f.empty()) return;
+      std::vector<double> bfs(nv_s * nv_s, 0.0);
+      for (std::size_t r = 0; r < nv_s; ++r) {
+        for (std::size_t c = 0; c < nv_s; ++c) {
+          bfs[r * nv_s + c] = 0.5 * (bar_f[r * nv_s + c] + bar_f[c * nv_s + r]);
         }
-        for (std::size_t i = 0; i < nb; ++i) {
-          for (std::size_t j = 0; j < nb; ++j) {
-            const std::size_t ij = i * nb + j;
-            for (std::size_t a = 0; a < vb; ++a) {
-              for (std::size_t b = 0; b < vb; ++b) {
-                const std::size_t pos = ij * vbb + a * vb + b;
-                double bv = bv_bb[pos];
-                if (i != j) {
-                  const double bt = bt0_bb[pos];
-                  bv += bt / den_bb[pos];
-                  const double bd = -bt * t0_bb[pos] / den_bb[pos];
-                  bar_f_b[i * nmb + i] += bd;
-                  bar_f_b[j * nmb + j] += bd;
-                  bar_f_b[(nb + a) * nmb + (nb + a)] -= bd;
-                  bar_f_b[(nb + b) * nmb + (nb + b)] -= bd;
-                }
-                bar_g_bb[(i * vb + a) * (nb * vb) + (j * vb + b)] += bv;
-                bar_g_bb[(i * vb + b) * (nb * vb) + (j * vb + a)] -= bv;
-              }
-            }
-          }
+      }
+      // U_bf = U_v * bfs [nbf, nv_s]
+      std::vector<double> u_bf(nbf * nv_s, 0.0);
+      tensor::cpu_gemm('N', 'N', nbf, nv_s, nv_s, uv.data(), bfs.data(), u_bf.data(), 1.0, 0.0,
+                       plan);
+      std::vector<double> bar_w_atom(natoms, 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const std::size_t at = ao_atom[mu];
+        const double w = 1.0 - (1.0 - wi_atom[at]) * (1.0 - wj_atom[at]);
+        double bw_mu = 0.0;
+        for (std::size_t a = 0; a < nv_s; ++a) {
+          bw_mu += uv[mu * nv_s + a] * u_bf[mu * nv_s + a];
+          bar_uv[mu * nv_s + a] += 2.0 * w * u_bf[mu * nv_s + a];
         }
-        for (std::size_t i = 0; i < na; ++i) {
-          for (std::size_t j = 0; j < nb; ++j) {
-            const std::size_t ij = i * nb + j;
-            for (std::size_t a = 0; a < va; ++a) {
-              for (std::size_t b = 0; b < vb; ++b) {
-                const std::size_t pos = ij * vab + a * vb + b;
-                const double bt = bt0_ab[pos];
-                const double bv = bv_ab[pos] + bt / den_ab[pos];
-                const double bd = -bt * t0_ab[pos] / den_ab[pos];
-                bar_f_a[i * nma + i] += bd;
-                bar_f_b[j * nmb + j] += bd;
-                bar_f_a[(na + a) * nma + (na + a)] -= bd;
-                bar_f_b[(nb + b) * nmb + (nb + b)] -= bd;
-                bar_g_ab[(i * va + a) * (nb * vb) + (j * vb + b)] += bv;
-              }
-            }
-          }
-        }
-
-        // Pull back bar_g_{aa, bb, ab} -> bar_b_ov_{a,b} -> bar_b_{a,b}.
-        std::vector<double> bar_bov_a(naux * na * va, 0.0), bar_bov_b(naux * nb * vb, 0.0);
-        if (na * va > 0) {
-          std::vector<double> gs(na * va * na * va, 0.0);
-          for (std::size_t r = 0; r < na * va; ++r) {
-            for (std::size_t c = 0; c < na * va; ++c) {
-              gs[r * (na * va) + c] = bar_g_aa[r * (na * va) + c] + bar_g_aa[c * (na * va) + r];
-            }
-          }
-          tensor::cpu_gemm('N', 'N', naux, na * va, na * va, b_ov_a.data(), gs.data(),
-                           bar_bov_a.data(), 1.0, 1.0, plan);
-        }
-        if (nb * vb > 0) {
-          std::vector<double> gs(nb * vb * nb * vb, 0.0);
-          for (std::size_t r = 0; r < nb * vb; ++r) {
-            for (std::size_t c = 0; c < nb * vb; ++c) {
-              gs[r * (nb * vb) + c] = bar_g_bb[r * (nb * vb) + c] + bar_g_bb[c * (nb * vb) + r];
-            }
-          }
-          tensor::cpu_gemm('N', 'N', naux, nb * vb, nb * vb, b_ov_b.data(), gs.data(),
-                           bar_bov_b.data(), 1.0, 1.0, plan);
-        }
-        if (na * va > 0 && nb * vb > 0) {
-          tensor::cpu_gemm('N', 'T', naux, na * va, nb * vb, b_ov_b.data(), bar_g_ab.data(),
-                           bar_bov_a.data(), 1.0, 1.0, plan);
-          tensor::cpu_gemm('N', 'N', naux, nb * vb, na * va, b_ov_a.data(), bar_g_ab.data(),
-                           bar_bov_b.data(), 1.0, 1.0, plan);
-        }
-        for (std::size_t p = 0; p < naux; ++p) {
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t a = 0; a < va; ++a) {
-              bar_b_a[(p * nma + i) * nma + (na + a)] += bar_bov_a[(p * na + i) * va + a];
-            }
-          }
-          for (std::size_t i = 0; i < nb; ++i) {
-            for (std::size_t a = 0; a < vb; ++a) {
-              bar_b_b[(p * nmb + i) * nmb + (nb + a)] += bar_bov_b[(p * nb + i) * vb + a];
-            }
-          }
-        }
-
-        // Pull back bar_w_pair_{aa, bb, ab} -> bar_d_ao_{a,b} (atom-summed!).
-        if (options.enable_pair_screening) {
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < na; ++j) {
-              const double bs =
-                  bwp_aa[i * na + j] *
-                  quintic_smoothstep_deriv(s_pair_aa[i * na + j], options.pair_lo, options.pair_hi);
-              if (bs == 0.0) continue;
-              for (std::size_t a = 0; a < natoms; ++a) {
-                bar_d_ao_a[i * natoms + a] += bs * d_ao_a[j * natoms + a];
-                bar_d_ao_a[j * natoms + a] += bs * d_ao_a[i * natoms + a];
-              }
-            }
-          }
-          for (std::size_t i = 0; i < nb; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              const double bs =
-                  bwp_bb[i * nb + j] *
-                  quintic_smoothstep_deriv(s_pair_bb[i * nb + j], options.pair_lo, options.pair_hi);
-              if (bs == 0.0) continue;
-              for (std::size_t a = 0; a < natoms; ++a) {
-                bar_d_ao_b[i * natoms + a] += bs * d_ao_b[j * natoms + a];
-                bar_d_ao_b[j * natoms + a] += bs * d_ao_b[i * natoms + a];
-              }
-            }
-          }
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              const double bs =
-                  bwp_ab[i * nb + j] *
-                  quintic_smoothstep_deriv(s_pair_ab[i * nb + j], options.pair_lo, options.pair_hi);
-              if (bs == 0.0) continue;
-              for (std::size_t a = 0; a < natoms; ++a) {
-                bar_d_ao_a[i * natoms + a] += bs * d_ao_b[j * natoms + a];
-                bar_d_ao_b[j * natoms + a] += bs * d_ao_a[i * natoms + a];
-              }
-            }
-          }
-        }
-      };
-
-  // --- (A) Exact standalone smooth local UHF MP2 forces! ---
-  {
-    std::vector<double> bt0_aa(na * na * vaa, 0.0), bv_aa(na * na * vaa, 0.0), bwp_aa(na * na, 0.0);
-    std::vector<double> bt0_bb(nb * nb * vbb, 0.0), bv_bb(nb * nb * vbb, 0.0), bwp_bb(nb * nb, 0.0);
-    std::vector<double> bt0_ab(na * nb * vab, 0.0), bv_ab(na * nb * vab, 0.0), bwp_ab(na * nb, 0.0);
+        bar_w_atom[at] += bw_mu;
+      }
+      for (std::size_t at = 0; at < natoms; ++at) {
+        const double bwa = bar_w_atom[at];
+        if (bwa == 0.0) continue;
+        bar_di[at] += bwa * (1.0 - wj_atom[at]) *
+                      quintic_smoothstep_deriv(di_atom[at], options.pao_lo, options.pao_hi);
+        bar_dj[at] += bwa * (1.0 - wi_atom[at]) *
+                      quintic_smoothstep_deriv(dj_atom[at], options.pao_lo, options.pao_hi);
+      }
+    };
     for (std::size_t i = 0; i < na; ++i) {
       for (std::size_t j = 0; j < na; ++j) {
         const std::size_t ij = i * na + j;
-        for (std::size_t ab = 0; ab < vaa; ++ab) {
-          const std::size_t pos = ij * vaa + ab;
-          bt0_aa[pos] = 0.25 * w_pair_aa[ij] * v_aa[pos];
-          bv_aa[pos] = 0.25 * w_pair_aa[ij] * t0_aa[pos];
-          bwp_aa[ij] += 0.25 * t0_aa[pos] * v_aa[pos];
+        accum_one_fsp(bar_fsp_aa[ij], u_va, va, w_pao_a.data() + i * natoms,
+                      w_pao_a.data() + j * natoms, d_ao_a.data() + i * natoms,
+                      d_ao_a.data() + j * natoms, bar_d_ao_a.data() + i * natoms,
+                      bar_d_ao_a.data() + j * natoms, bar_uva);
+      }
+    }
+    for (std::size_t i = 0; i < nb; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        const std::size_t ij = i * nb + j;
+        accum_one_fsp(bar_fsp_bb[ij], u_vb, vb, w_pao_b.data() + i * natoms,
+                      w_pao_b.data() + j * natoms, d_ao_b.data() + i * natoms,
+                      d_ao_b.data() + j * natoms, bar_d_ao_b.data() + i * natoms,
+                      bar_d_ao_b.data() + j * natoms, bar_uvb);
+      }
+    }
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < nb; ++j) {
+        const std::size_t ij = i * nb + j;
+        accum_one_fsp(bar_fsp_ab_a[ij], u_va, va, w_pao_a.data() + i * natoms,
+                      w_pao_b.data() + j * natoms, d_ao_a.data() + i * natoms,
+                      d_ao_b.data() + j * natoms, bar_d_ao_a.data() + i * natoms,
+                      bar_d_ao_b.data() + j * natoms, bar_uva);
+        accum_one_fsp(bar_fsp_ab_b[ij], u_vb, vb, w_pao_a.data() + i * natoms,
+                      w_pao_b.data() + j * natoms, d_ao_a.data() + i * natoms,
+                      d_ao_b.data() + j * natoms, bar_d_ao_a.data() + i * natoms,
+                      bar_d_ao_b.data() + j * natoms, bar_uvb);
+      }
+    }
+    // Pull back U_v = S^{1/2} C_vir -> bar_c_vir and bar_s_half -> Daleckii-Krein -> bar_s_ao!
+    std::vector<double> bar_shalf(nbf * nbf, 0.0);
+    if (va > 0) {
+      tensor::cpu_gemm('N', 'T', nbf, nbf, va, bar_uva.data(), c_vir_a.data(), bar_shalf.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('T', 'N', nbf, va, nbf, s_half_ao.data(), bar_uva.data(),
+                       extra_ao.bar_c_vir_a.data(), 1.0, 1.0, plan);
+    }
+    if (vb > 0) {
+      tensor::cpu_gemm('N', 'T', nbf, nbf, vb, bar_uvb.data(), c_vir_b.data(), bar_shalf.data(),
+                       1.0, 1.0, plan);
+      tensor::cpu_gemm('T', 'N', nbf, vb, nbf, s_half_ao.data(), bar_uvb.data(),
+                       extra_ao.bar_c_vir_b.data(), 1.0, 1.0, plan);
+    }
+    std::vector<double> bs_sym(nbf * nbf, 0.0), tmp_s(nbf * nbf, 0.0), g_s(nbf * nbf, 0.0);
+    for (std::size_t r = 0; r < nbf; ++r) {
+      for (std::size_t c = 0; c < nbf; ++c) {
+        bs_sym[r * nbf + c] = 0.5 * (bar_shalf[r * nbf + c] + bar_shalf[c * nbf + r]);
+      }
+    }
+    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, s_eig_pao.vectors.data(), bs_sym.data(), tmp_s.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp_s.data(), s_eig_pao.vectors.data(), g_s.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t p = 0; p < nbf; ++p) {
+      for (std::size_t q = 0; q < nbf; ++q) {
+        const double lp = std::max(s_eig_pao.values[p], 0.0);
+        const double lq = std::max(s_eig_pao.values[q], 0.0);
+        const double den_s = std::sqrt(lp) + std::sqrt(lq);
+        g_s[p * nbf + q] = (den_s > 1.0e-14) ? (g_s[p * nbf + q] / den_s) : 0.0;
+      }
+    }
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, s_eig_pao.vectors.data(), g_s.data(), tmp_s.data(),
+                     1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, tmp_s.data(), s_eig_pao.vectors.data(),
+                     extra_ao.bar_s_ao.data(), 1.0, 1.0, plan);
+  };
+
+  // Helper to pull back (bar_t0_aa, bar_t0_bb, bar_t0_ab, bar_v_aa, bar_v_bb, bar_v_ab,
+  // bar_w_pair_aa, bar_w_pair_bb, bar_w_pair_ab) -> (bar_b_a, bar_b_b, bar_f_a, bar_f_b,
+  // bar_d_ao_a, bar_d_ao_b, extra_ao) including optional moving PAO & local DF fitting!
+  auto pullback_mp2_layer = [&](const std::vector<double>& bt0_aa,
+                                const std::vector<double>& bt0_bb,
+                                const std::vector<double>& bt0_ab, const std::vector<double>& bv_aa,
+                                const std::vector<double>& bv_bb, const std::vector<double>& bv_ab,
+                                const std::vector<double>& bwp_aa,
+                                const std::vector<double>& bwp_bb,
+                                const std::vector<double>& bwp_ab, std::vector<double>& bar_b_a,
+                                std::vector<double>& bar_b_b, std::vector<double>& bar_f_a,
+                                std::vector<double>& bar_f_b, std::vector<double>& bar_d_ao_a,
+                                std::vector<double>& bar_d_ao_b, UhfExtraAoAdjoints& extra_ao) {
+    // Step 1: if use_pao, pull back t0 = F_sp_L * t0_raw * F_sp_R -> bt0_raw & bar_fsp!
+    std::vector<double> bt0r_aa = bt0_aa, bt0r_bb = bt0_bb, bt0r_ab = bt0_ab;
+    if (use_pao) {
+      std::vector<std::vector<double>> bfsp_aa(na * na, std::vector<double>(vaa, 0.0));
+      std::vector<std::vector<double>> bfsp_bb(nb * nb, std::vector<double>(vbb, 0.0));
+      std::vector<std::vector<double>> bfsp_ab_a(na * nb, std::vector<double>(vaa, 0.0));
+      std::vector<std::vector<double>> bfsp_ab_b(na * nb, std::vector<double>(vbb, 0.0));
+      auto vjp_bilat = [&](const std::vector<double>& fl, const std::vector<double>& fr,
+                           const double* x, const double* by, std::size_t m, std::size_t n,
+                           double* bx, std::vector<double>& bfl, std::vector<double>& bfr) {
+        if (m == 0 || n == 0) return;
+        // bx = fl * by * fr
+        apply_bilateral(fl, fr, by, m, n, bx);
+        // bfl += (by * fr) * x^T
+        std::vector<double> tmp(m * n, 0.0);
+        tensor::cpu_gemm('N', 'N', m, n, n, by, fr.data(), tmp.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', m, m, n, tmp.data(), x, bfl.data(), 1.0, 1.0, plan);
+        // bfr += x^T * (fl * by)
+        tensor::cpu_gemm('N', 'N', m, n, m, fl.data(), by, tmp.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n, n, m, x, tmp.data(), bfr.data(), 1.0, 1.0, plan);
+      };
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < na; ++j) {
+          const std::size_t ij = i * na + j;
+          vjp_bilat(f_sp_aa[ij], f_sp_aa[ij], t0_raw_aa.data() + ij * vaa, bt0_aa.data() + ij * vaa,
+                    va, va, bt0r_aa.data() + ij * vaa, bfsp_aa[ij], bfsp_aa[ij]);
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const std::size_t ij = i * nb + j;
+          vjp_bilat(f_sp_bb[ij], f_sp_bb[ij], t0_raw_bb.data() + ij * vbb, bt0_bb.data() + ij * vbb,
+                    vb, vb, bt0r_bb.data() + ij * vbb, bfsp_bb[ij], bfsp_bb[ij]);
+        }
+      }
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const std::size_t ij = i * nb + j;
+          vjp_bilat(f_sp_ab_a[ij], f_sp_ab_b[ij], t0_raw_ab.data() + ij * vab,
+                    bt0_ab.data() + ij * vab, va, vb, bt0r_ab.data() + ij * vab, bfsp_ab_a[ij],
+                    bfsp_ab_b[ij]);
+        }
+      }
+      pullback_pao_operators(bfsp_aa, bfsp_bb, bfsp_ab_a, bfsp_ab_b, bar_d_ao_a, bar_d_ao_b,
+                             extra_ao);
+    }
+
+    // Step 2: pull back t0_raw = v / den -> bar_g_pair & bar_f_{a,b}!
+    std::vector<double> bar_g_aa, bar_g_bb, bar_g_ab;
+    if (!use_lfit) {
+      bar_g_aa.assign(na * va * na * va, 0.0);
+      bar_g_bb.assign(nb * vb * nb * vb, 0.0);
+      bar_g_ab.assign(na * va * nb * vb, 0.0);
+    }
+    std::vector<double> bar_eov_a(use_lfit ? (naux * na * va) : 0, 0.0);
+    std::vector<double> bar_eov_b(use_lfit ? (naux * nb * vb) : 0, 0.0);
+    std::vector<double> bar_p_global((use_lfit && j_has_truncated_modes) ? (naux * naux) : 0, 0.0);
+    std::vector<double> bar_j_kept_global((use_lfit && j_has_truncated_modes) ? (naux * naux) : 0,
+                                          0.0);
+
+    auto accum_lfit_pair_vjp = [&](const std::vector<double>& bar_g_loc, const UhfLocalFitEntry& lf,
+                                   const std::vector<double>& ei_all, std::size_t n_oi,
+                                   std::size_t n_vi, std::size_t i,
+                                   const std::vector<double>& ej_all, std::size_t n_oj,
+                                   std::size_t n_vj, std::size_t j, const double* wi_atom,
+                                   const double* wj_atom, const double* di_atom,
+                                   const double* dj_atom, std::vector<double>& be_i,
+                                   std::vector<double>& be_j, double* bar_di, double* bar_dj) {
+      const std::size_t m = lf.active_indices.size();
+      if (m == 0 || n_vi == 0 || n_vj == 0) return;
+      std::vector<double> ei(m * n_vi, 0.0), ej(m * n_vj, 0.0);
+      for (std::size_t a = 0; a < m; ++a) {
+        const std::size_t p = lf.active_indices[a];
+        std::copy_n(ei_all.data() + (p * n_oi + i) * n_vi, n_vi, ei.data() + a * n_vi);
+        std::copy_n(ej_all.data() + (p * n_oj + j) * n_vj, n_vj, ej.data() + a * n_vj);
+      }
+      // g_loc = ei^T * k_fit_act * ej:
+      // bar_k = ei * bar_g_loc * ej^T
+      std::vector<double> tmp_iv(m * n_vj, 0.0), bk_raw(m * m, 0.0), bk(m * m, 0.0);
+      tensor::cpu_gemm('N', 'N', m, n_vj, n_vi, ei.data(), bar_g_loc.data(), tmp_iv.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'T', m, m, n_vj, tmp_iv.data(), ej.data(), bk_raw.data(), 1.0, 0.0,
+                       plan);
+      for (std::size_t a = 0; a < m; ++a) {
+        for (std::size_t b = 0; b < m; ++b) {
+          bk[a * m + b] = 0.5 * (bk_raw[a * m + b] + bk_raw[b * m + a]);
+        }
+      }
+      // bar_ei += k_fit_act * ej * bar_g_loc^T, bar_ej += k_fit_act^T * ei * bar_g_loc
+      std::vector<double> kej(m * n_vj, 0.0), bei_loc(m * n_vi, 0.0), bej_loc(m * n_vj, 0.0);
+      tensor::cpu_gemm('N', 'N', m, n_vj, m, lf.k_fit_act.data(), ej.data(), kej.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'T', m, n_vi, n_vj, kej.data(), bar_g_loc.data(), bei_loc.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('T', 'N', m, n_vj, m, lf.k_fit_act.data(), tmp_iv.data(), bej_loc.data(),
+                       1.0, 0.0, plan);
+      for (std::size_t a = 0; a < m; ++a) {
+        const std::size_t p = lf.active_indices[a];
+        for (std::size_t v = 0; v < n_vi; ++v)
+          be_i[(p * n_oi + i) * n_vi + v] += bei_loc[a * n_vi + v];
+        for (std::size_t v = 0; v < n_vj; ++v)
+          be_j[(p * n_oj + j) * n_vj + v] += bej_loc[a * n_vj + v];
+      }
+      // Pull back bk through K_fit = W_act C_act W_act in O(m^3) active-domain work:
+      //   bar_C = W_act bk W_act, bar_B = -C_act bar_C C_act, and (when projected)
+      //   bar_G = (1/gamma)(I - B C_act) bar_C (I - C_act B) accumulated into shared bar_P &
+      //   bar_J_kept.
+      std::vector<double> bar_c(m * m, 0.0);
+      for (std::size_t a = 0; a < m; ++a) {
+        for (std::size_t b = 0; b < m; ++b) {
+          bar_c[a * m + b] = lf.w_act[a] * bk[a * m + b] * lf.w_act[b];
+        }
+      }
+      std::vector<double> tmp_c(m * m, 0.0), bar_b(m * m, 0.0);
+      tensor::cpu_gemm('N', 'N', m, m, m, lf.c_act.data(), bar_c.data(), tmp_c.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', m, m, m, tmp_c.data(), lf.c_act.data(), bar_b.data(), -1.0, 0.0,
+                       plan);
+      if (lf.used_projected_subspace) {
+        for (std::size_t a = 0; a < m; ++a) {
+          const std::size_t pa = lf.active_indices[a];
+          for (std::size_t b = 0; b < m; ++b) {
+            const std::size_t pb = lf.active_indices[b];
+            bar_j_kept_global[pa * naux + pb] += lf.w_act[a] * bar_b[a * m + b] * lf.w_act[b];
+          }
+        }
+        const double inv_gamma = 1.0 / options.fit_gamma;
+        if (lf.all_unit_weights) {
+          // Exact all-unit endpoint: bar_P += (I - P) bar_c J_kept^+ + J_kept^+ bar_c (I - P).
+          std::vector<double> i_minus_p(naux * naux, 0.0), tmp_p1(naux * naux, 0.0),
+              tmp_p2(naux * naux, 0.0);
+          for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+              i_minus_p[p * naux + q] = ((p == q) ? 1.0 : 0.0) - p_proj_j[p * naux + q];
+            }
+          }
+          tensor::cpu_gemm('N', 'N', naux, naux, naux, lf.c_act.data(), bar_c.data(), tmp_p1.data(),
+                           1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp_p1.data(), i_minus_p.data(),
+                           tmp_p2.data(), 1.0, 0.0, plan);
+          for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+              bar_p_global[p * naux + q] += tmp_p2[p * naux + q] + tmp_p2[q * naux + p];
+            }
+          }
+        } else if (std::isfinite(inv_gamma) &&
+                   std::isfinite(options.fit_gamma * options.fit_gamma)) {
+          std::vector<double> wjw(m * m, 0.0), t_mat(m * m, 0.0), tmp_g(m * m, 0.0),
+              bar_g(m * m, 0.0);
+          for (std::size_t a = 0; a < m; ++a) {
+            const std::size_t pa = lf.active_indices[a];
+            for (std::size_t b = 0; b < m; ++b) {
+              const std::size_t pb = lf.active_indices[b];
+              const double jab = 0.5 * (j_kept_mat[pa * naux + pb] + j_kept_mat[pb * naux + pa]);
+              wjw[a * m + b] = lf.w_act[a] * jab * lf.w_act[b];
+            }
+          }
+          tensor::cpu_gemm('N', 'N', m, m, m, wjw.data(), lf.c_act.data(), t_mat.data(), -1.0, 0.0,
+                           plan);
+          for (std::size_t a = 0; a < m; ++a) {
+            t_mat[a * m + a] += 1.0;
+            const double gw2 = options.fit_gamma * lf.w_act[a] * lf.w_act[a];
+            for (std::size_t b = 0; b < m; ++b) {
+              t_mat[a * m + b] += gw2 * lf.c_act[a * m + b];
+            }
+          }
+          tensor::cpu_gemm('N', 'N', m, m, m, t_mat.data(), bar_c.data(), tmp_g.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', m, m, m, tmp_g.data(), t_mat.data(), bar_g.data(), inv_gamma,
+                           0.0, plan);
+          for (std::size_t a = 0; a < m; ++a) {
+            const std::size_t pa = lf.active_indices[a];
+            for (std::size_t b = 0; b < m; ++b) {
+              const std::size_t pb = lf.active_indices[b];
+              bar_p_global[pa * naux + pb] += bar_g[a * m + b];
+            }
+          }
+        } else {
+          // Extreme subnormal/overflowing gamma fallback: direct retained-space projector
+          // pullback without 1 / gamma or gamma^2.
+          std::vector<double> s_kept(naux * r_kept_j, 0.0), w_full(naux, 0.0),
+              a_full(naux * naux, 0.0);
+          std::size_t col = 0;
+          for (std::size_t k = 0; k < naux; ++k) {
+            if (!j_is_kept[k]) continue;
+            for (std::size_t p = 0; p < naux; ++p)
+              s_kept[p * r_kept_j + col] = ref.j_eig.vectors[p * naux + k];
+            ++col;
+          }
+          for (std::size_t a = 0; a < m; ++a) w_full[lf.active_indices[a]] = lf.w_act[a];
+          for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+              a_full[p * naux + q] = w_full[p] * j_kept_mat[p * naux + q] * w_full[q];
+            }
+            a_full[p * naux + p] += options.fit_gamma * (1.0 - w_full[p]) * (1.0 + w_full[p]);
+          }
+          std::vector<double> a_s(naux * r_kept_j, 0.0), m_tilde(r_kept_j * r_kept_j, 0.0),
+              x_mat(r_kept_j * naux, 0.0);
+          tensor::cpu_gemm('N', 'N', naux, r_kept_j, naux, a_full.data(), s_kept.data(), a_s.data(),
+                           1.0, 0.0, plan);
+          tensor::cpu_gemm('T', 'N', r_kept_j, r_kept_j, naux, s_kept.data(), a_s.data(),
+                           m_tilde.data(), 1.0, 0.0, plan);
+          for (std::size_t c = 0; c < r_kept_j; ++c) {
+            for (std::size_t p = 0; p < naux; ++p) x_mat[c * naux + p] = s_kept[p * r_kept_j + c];
+          }
+          std::vector<double> chol = m_tilde;
+          if (tensor::cpu_cholesky_lower(chol.data(), r_kept_j, plan) == 0) {
+            tensor::cpu_trsm('L', 'L', 'N', 'N', r_kept_j, naux, chol.data(), x_mat.data(), 1.0,
+                             plan);
+            tensor::cpu_trsm('L', 'L', 'T', 'N', r_kept_j, naux, chol.data(), x_mat.data(), 1.0,
+                             plan);
+          } else {
+            const auto meig = tensor::cpu_symmetric_eigen(std::move(m_tilde), r_kept_j, plan);
+            const double me_max =
+                std::max(options.fit_gamma, meig.values.empty() ? 0.0 : meig.values.back());
+            const double cut = 1.0e-15 * me_max;
+            std::vector<double> vs(r_kept_j * r_kept_j, 0.0), minv(r_kept_j * r_kept_j, 0.0);
+            for (std::size_t row = 0; row < r_kept_j; ++row) {
+              for (std::size_t k = 0; k < r_kept_j; ++k) {
+                vs[row * r_kept_j + k] = meig.vectors[row * r_kept_j + k] *
+                                         (meig.values[k] > cut ? (1.0 / meig.values[k]) : 0.0);
+              }
+            }
+            tensor::cpu_gemm('N', 'T', r_kept_j, r_kept_j, r_kept_j, vs.data(), meig.vectors.data(),
+                             minv.data(), 1.0, 0.0, plan);
+            std::vector<double> x_rhs = x_mat;
+            tensor::cpu_gemm('N', 'N', r_kept_j, naux, r_kept_j, minv.data(), x_rhs.data(),
+                             x_mat.data(), 1.0, 0.0, plan);
+          }
+          std::vector<double> c_full(naux * naux, 0.0), bc_full(naux * naux, 0.0),
+              i_minus_ca(naux * naux, 0.0), tmp_p1(naux * naux, 0.0), tmp_p2(naux * naux, 0.0);
+          tensor::cpu_gemm('N', 'N', naux, naux, r_kept_j, s_kept.data(), x_mat.data(),
+                           c_full.data(), 1.0, 0.0, plan);
+          for (std::size_t a = 0; a < m; ++a) {
+            const std::size_t pa = lf.active_indices[a];
+            for (std::size_t b = 0; b < m; ++b) {
+              bc_full[pa * naux + lf.active_indices[b]] = bar_c[a * m + b];
+            }
+          }
+          tensor::cpu_gemm('N', 'N', naux, naux, naux, c_full.data(), a_full.data(),
+                           i_minus_ca.data(), -1.0, 0.0, plan);
+          for (std::size_t p = 0; p < naux; ++p) i_minus_ca[p * naux + p] += 1.0;
+          tensor::cpu_gemm('N', 'N', naux, naux, naux, c_full.data(), bc_full.data(), tmp_p1.data(),
+                           1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp_p1.data(), i_minus_ca.data(),
+                           tmp_p2.data(), 1.0, 0.0, plan);
+          for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+              bar_p_global[p * naux + q] += tmp_p2[p * naux + q] + tmp_p2[q * naux + p];
+            }
+          }
+        }
+      }
+      std::vector<double> bar_w_atom(natoms, 0.0);
+      for (std::size_t a = 0; a < m; ++a) {
+        const std::size_t pa = lf.active_indices[a];
+        double outer_w = 0.0, inner_w = 0.0;
+        for (std::size_t b = 0; b < m; ++b) {
+          const std::size_t pb = lf.active_indices[b];
+          const double jpq =
+              lf.used_projected_subspace
+                  ? 0.5 * (j_kept_mat[pa * naux + pb] + j_kept_mat[pb * naux + pa])
+                  : (0.5 * (ref.df.metric[pa * naux + pb] + ref.df.metric[pb * naux + pa]));
+          if (!lf.used_projected_subspace) {
+            extra_ao.bar_j_ao[pa * naux + pb] += lf.w_act[a] * bar_b[a * m + b] * lf.w_act[b];
+          }
+          if (!lf.all_unit_weights) {
+            outer_w += bk[a * m + b] * lf.c_act[a * m + b] * lf.w_act[b];
+            inner_w += bar_b[a * m + b] * jpq * lf.w_act[b];
+          }
+        }
+        if (!lf.all_unit_weights) {
+          const double bw_p = 2.0 * outer_w + 2.0 * inner_w -
+                              2.0 * options.fit_gamma * lf.w_act[a] * bar_b[a * m + a];
+          bar_w_atom[aux_atom[pa]] += bw_p;
+        }
+      }
+      for (std::size_t at = 0; at < natoms; ++at) {
+        const double bwa = bar_w_atom[at];
+        if (bwa == 0.0) continue;
+        bar_di[at] += bwa * (1.0 - wj_atom[at]) *
+                      quintic_smoothstep_deriv(di_atom[at], options.fit_lo, options.fit_hi);
+        bar_dj[at] += bwa * (1.0 - wi_atom[at]) *
+                      quintic_smoothstep_deriv(dj_atom[at], options.fit_lo, options.fit_hi);
+      }
+    };
+
+    for (std::size_t i = 0; i < na; ++i) {
+      for (std::size_t j = 0; j < na; ++j) {
+        const std::size_t ij = i * na + j;
+        std::vector<double> bg_loc(use_lfit ? vaa : 0, 0.0);
+        for (std::size_t a = 0; a < va; ++a) {
+          for (std::size_t b = 0; b < va; ++b) {
+            const std::size_t pos = ij * vaa + a * va + b;
+            double bv = bv_aa[pos];
+            if (i != j) {
+              const double bt = bt0r_aa[pos];
+              bv += bt / den_aa[pos];
+              const double bd = -bt * t0_raw_aa[pos] / den_aa[pos];
+              bar_f_a[i * nma + i] += bd;
+              bar_f_a[j * nma + j] += bd;
+              bar_f_a[(na + a) * nma + (na + a)] -= bd;
+              bar_f_a[(na + b) * nma + (na + b)] -= bd;
+            }
+            if (use_lfit) {
+              bg_loc[a * va + b] += bv;
+              bg_loc[b * va + a] -= bv;
+            } else {
+              bar_g_aa[(i * va + a) * (na * va) + (j * va + b)] += bv;
+              bar_g_aa[(i * va + b) * (na * va) + (j * va + a)] -= bv;
+            }
+          }
+        }
+        if (use_lfit) {
+          const auto lf =
+              build_lfit(w_fit_a.data() + i * natoms, w_fit_a.data() + j * natoms, true);
+          accum_lfit_pair_vjp(
+              bg_loc, lf, e_ov_a, na, va, i, e_ov_a, na, va, j, w_fit_a.data() + i * natoms,
+              w_fit_a.data() + j * natoms, d_ao_a.data() + i * natoms, d_ao_a.data() + j * natoms,
+              bar_eov_a, bar_eov_a, bar_d_ao_a.data() + i * natoms, bar_d_ao_a.data() + j * natoms);
         }
       }
     }
     for (std::size_t i = 0; i < nb; ++i) {
       for (std::size_t j = 0; j < nb; ++j) {
         const std::size_t ij = i * nb + j;
-        for (std::size_t ab = 0; ab < vbb; ++ab) {
-          const std::size_t pos = ij * vbb + ab;
-          bt0_bb[pos] = 0.25 * w_pair_bb[ij] * v_bb[pos];
-          bv_bb[pos] = 0.25 * w_pair_bb[ij] * t0_bb[pos];
-          bwp_bb[ij] += 0.25 * t0_bb[pos] * v_bb[pos];
+        std::vector<double> bg_loc(use_lfit ? vbb : 0, 0.0);
+        for (std::size_t a = 0; a < vb; ++a) {
+          for (std::size_t b = 0; b < vb; ++b) {
+            const std::size_t pos = ij * vbb + a * vb + b;
+            double bv = bv_bb[pos];
+            if (i != j) {
+              const double bt = bt0r_bb[pos];
+              bv += bt / den_bb[pos];
+              const double bd = -bt * t0_raw_bb[pos] / den_bb[pos];
+              bar_f_b[i * nmb + i] += bd;
+              bar_f_b[j * nmb + j] += bd;
+              bar_f_b[(nb + a) * nmb + (nb + a)] -= bd;
+              bar_f_b[(nb + b) * nmb + (nb + b)] -= bd;
+            }
+            if (use_lfit) {
+              bg_loc[a * vb + b] += bv;
+              bg_loc[b * vb + a] -= bv;
+            } else {
+              bar_g_bb[(i * vb + a) * (nb * vb) + (j * vb + b)] += bv;
+              bar_g_bb[(i * vb + b) * (nb * vb) + (j * vb + a)] -= bv;
+            }
+          }
+        }
+        if (use_lfit) {
+          const auto lf =
+              build_lfit(w_fit_b.data() + i * natoms, w_fit_b.data() + j * natoms, true);
+          accum_lfit_pair_vjp(
+              bg_loc, lf, e_ov_b, nb, vb, i, e_ov_b, nb, vb, j, w_fit_b.data() + i * natoms,
+              w_fit_b.data() + j * natoms, d_ao_b.data() + i * natoms, d_ao_b.data() + j * natoms,
+              bar_eov_b, bar_eov_b, bar_d_ao_b.data() + i * natoms, bar_d_ao_b.data() + j * natoms);
         }
       }
     }
     for (std::size_t i = 0; i < na; ++i) {
       for (std::size_t j = 0; j < nb; ++j) {
         const std::size_t ij = i * nb + j;
-        for (std::size_t ab = 0; ab < vab; ++ab) {
-          const std::size_t pos = ij * vab + ab;
-          bt0_ab[pos] = w_pair_ab[ij] * v_ab[pos];
-          bv_ab[pos] = w_pair_ab[ij] * t0_ab[pos];
-          bwp_ab[ij] += t0_ab[pos] * v_ab[pos];
+        std::vector<double> bg_loc(use_lfit ? vab : 0, 0.0);
+        for (std::size_t a = 0; a < va; ++a) {
+          for (std::size_t b = 0; b < vb; ++b) {
+            const std::size_t pos = ij * vab + a * vb + b;
+            const double bt = bt0r_ab[pos];
+            const double bv = bv_ab[pos] + bt / den_ab[pos];
+            const double bd = -bt * t0_raw_ab[pos] / den_ab[pos];
+            bar_f_a[i * nma + i] += bd;
+            bar_f_b[j * nmb + j] += bd;
+            bar_f_a[(na + a) * nma + (na + a)] -= bd;
+            bar_f_b[(nb + b) * nmb + (nb + b)] -= bd;
+            if (use_lfit) {
+              bg_loc[a * vb + b] += bv;
+            } else {
+              bar_g_ab[(i * va + a) * (nb * vb) + (j * vb + b)] += bv;
+            }
+          }
+        }
+        if (use_lfit) {
+          const auto lf =
+              build_lfit(w_fit_a.data() + i * natoms, w_fit_b.data() + j * natoms, true);
+          accum_lfit_pair_vjp(
+              bg_loc, lf, e_ov_a, na, va, i, e_ov_b, nb, vb, j, w_fit_a.data() + i * natoms,
+              w_fit_b.data() + j * natoms, d_ao_a.data() + i * natoms, d_ao_b.data() + j * natoms,
+              bar_eov_a, bar_eov_b, bar_d_ao_a.data() + i * natoms, bar_d_ao_b.data() + j * natoms);
         }
       }
     }
-    std::vector<double> bar_b_a(naux * nma * nma, 0.0), bar_b_b(naux * nmb * nmb, 0.0);
-    std::vector<double> bar_f_a(nma * nma, 0.0), bar_f_b(nmb * nmb, 0.0);
-    std::vector<double> bar_dao_a(na * natoms, 0.0), bar_dao_b(nb * natoms, 0.0);
-    pullback_mp2_layer(bt0_aa, bt0_bb, bt0_ab, bv_aa, bv_bb, bv_ab, bwp_aa, bwp_bb, bwp_ab, bar_b_a,
-                       bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b);
-    double ca_r = 0.0, cb_r = 0.0;
-    const auto g_mp2 = pullback_to_nuclear_gradient(bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a,
-                                                    bar_dao_b, ca_r, cb_r);
+
+    if (use_lfit) {
+      if (j_has_truncated_modes && r_kept_j > 0) {
+        // Single global pullback of accumulated (bar_P, bar_J_kept) -> extra_ao.bar_j_ao!
+        std::vector<double> tmp1(naux * naux, 0.0), tmp2(naux * naux, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, p_proj_j.data(), bar_j_kept_global.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), p_proj_j.data(),
+                         extra_ao.bar_j_ao.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_j_kept_global.data(), j_kept_mat.data(),
+                         tmp2.data(), 1.0, 0.0, plan);
+        std::vector<double> bar_p_tot(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          for (std::size_t q = 0; q < naux; ++q) {
+            bar_p_tot[p * naux + q] =
+                bar_p_global[p * naux + q] + tmp2[p * naux + q] + tmp2[q * naux + p];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), bar_p_tot.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), ref.j_eig.vectors.data(),
+                         tmp2.data(), 1.0, 0.0, plan);
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double lp = ref.j_eig.values[p];
+          const bool kp = j_is_kept[p];
+          for (std::size_t q = 0; q < naux; ++q) {
+            const double lq = ref.j_eig.values[q];
+            const bool kq = j_is_kept[q];
+            if (kp && !kq) {
+              tmp2[p * naux + q] /= (lp - lq);
+            } else if (!kp && kq) {
+              tmp2[p * naux + q] /= (lq - lp);
+            } else {
+              tmp2[p * naux + q] = 0.0;
+            }
+          }
+        }
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp2.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp1.data(), ref.j_eig.vectors.data(),
+                         extra_ao.bar_j_ao.data(), 1.0, 1.0, plan);
+      }
+      // Pull back bar_eov_{a,b} through E_ov[p] = L^T G_p C_vir -> bar_3c_ao, bar_l, bar_c_vir!
+      std::vector<double> g_p(nbf * nbf, 0.0);
+      std::vector<double> tmp_a(nbf * va, 0.0), tmp_b(nbf * vb, 0.0), b3_p(nbf * nbf, 0.0);
+      for (std::size_t p = 0; p < naux; ++p) {
+        for (std::size_t mn = 0; mn < nbf * nbf; ++mn) g_p[mn] = ref.df.three_center[mn * naux + p];
+        std::fill(b3_p.begin(), b3_p.end(), 0.0);
+        if (na > 0 && va > 0) {
+          const double* mp = bar_eov_a.data() + p * na * va;
+          // bar_3c += L_a * mp * C_vir_a^T
+          tensor::cpu_gemm('N', 'N', nbf, va, na, l_a.data(), mp, tmp_a.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, va, tmp_a.data(), c_vir_a.data(), b3_p.data(), 1.0,
+                           1.0, plan);
+          // bar_l_a += G_p * C_vir_a * mp^T
+          tensor::cpu_gemm('N', 'N', nbf, va, nbf, g_p.data(), c_vir_a.data(), tmp_a.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, na, va, tmp_a.data(), mp, extra_ao.bar_l_a.data(), 1.0,
+                           1.0, plan);
+          // bar_c_vir_a += G_p^T * L_a * mp
+          std::vector<double> gl_a(nbf * na, 0.0);
+          tensor::cpu_gemm('T', 'N', nbf, na, nbf, g_p.data(), l_a.data(), gl_a.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', nbf, va, na, gl_a.data(), mp, extra_ao.bar_c_vir_a.data(), 1.0,
+                           1.0, plan);
+        }
+        if (nb > 0 && vb > 0) {
+          const double* mp = bar_eov_b.data() + p * nb * vb;
+          tensor::cpu_gemm('N', 'N', nbf, vb, nb, l_b.data(), mp, tmp_b.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, vb, tmp_b.data(), c_vir_b.data(), b3_p.data(), 1.0,
+                           1.0, plan);
+          tensor::cpu_gemm('N', 'N', nbf, vb, nbf, g_p.data(), c_vir_b.data(), tmp_b.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'T', nbf, nb, vb, tmp_b.data(), mp, extra_ao.bar_l_b.data(), 1.0,
+                           1.0, plan);
+          std::vector<double> gl_b(nbf * nb, 0.0);
+          tensor::cpu_gemm('T', 'N', nbf, nb, nbf, g_p.data(), l_b.data(), gl_b.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', nbf, vb, nb, gl_b.data(), mp, extra_ao.bar_c_vir_b.data(), 1.0,
+                           1.0, plan);
+        }
+        for (std::size_t mn = 0; mn < nbf * nbf; ++mn) {
+          extra_ao.bar_3c_ao[mn * naux + p] += b3_p[mn];
+        }
+      }
+    } else {
+      // Pull back bar_g_{aa, bb, ab} -> bar_b_ov_{a,b} -> bar_b_{a,b}.
+      std::vector<double> bar_bov_a(naux * na * va, 0.0), bar_bov_b(naux * nb * vb, 0.0);
+      if (na * va > 0) {
+        std::vector<double> gs(na * va * na * va, 0.0);
+        for (std::size_t r = 0; r < na * va; ++r) {
+          for (std::size_t c = 0; c < na * va; ++c) {
+            gs[r * (na * va) + c] = bar_g_aa[r * (na * va) + c] + bar_g_aa[c * (na * va) + r];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', naux, na * va, na * va, b_ov_a.data(), gs.data(),
+                         bar_bov_a.data(), 1.0, 1.0, plan);
+      }
+      if (nb * vb > 0) {
+        std::vector<double> gs(nb * vb * nb * vb, 0.0);
+        for (std::size_t r = 0; r < nb * vb; ++r) {
+          for (std::size_t c = 0; c < nb * vb; ++c) {
+            gs[r * (nb * vb) + c] = bar_g_bb[r * (nb * vb) + c] + bar_g_bb[c * (nb * vb) + r];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', naux, nb * vb, nb * vb, b_ov_b.data(), gs.data(),
+                         bar_bov_b.data(), 1.0, 1.0, plan);
+      }
+      if (na * va > 0 && nb * vb > 0) {
+        tensor::cpu_gemm('N', 'T', naux, na * va, nb * vb, b_ov_b.data(), bar_g_ab.data(),
+                         bar_bov_a.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, nb * vb, na * va, b_ov_a.data(), bar_g_ab.data(),
+                         bar_bov_b.data(), 1.0, 1.0, plan);
+      }
+      for (std::size_t p = 0; p < naux; ++p) {
+        for (std::size_t i = 0; i < na; ++i) {
+          for (std::size_t a = 0; a < va; ++a) {
+            bar_b_a[(p * nma + i) * nma + (na + a)] += bar_bov_a[(p * na + i) * va + a];
+          }
+        }
+        for (std::size_t i = 0; i < nb; ++i) {
+          for (std::size_t a = 0; a < vb; ++a) {
+            bar_b_b[(p * nmb + i) * nmb + (nb + a)] += bar_bov_b[(p * nb + i) * vb + a];
+          }
+        }
+      }
+    }
+
+    // Pull back bar_w_pair_{aa, bb, ab} -> bar_d_ao_{a,b} (atom-summed!).
+    if (options.enable_pair_screening) {
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < na; ++j) {
+          const double bs =
+              bwp_aa[i * na + j] *
+              quintic_smoothstep_deriv(s_pair_aa[i * na + j], options.pair_lo, options.pair_hi);
+          if (bs == 0.0) continue;
+          for (std::size_t a = 0; a < natoms; ++a) {
+            bar_d_ao_a[i * natoms + a] += bs * d_ao_a[j * natoms + a];
+            bar_d_ao_a[j * natoms + a] += bs * d_ao_a[i * natoms + a];
+          }
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const double bs =
+              bwp_bb[i * nb + j] *
+              quintic_smoothstep_deriv(s_pair_bb[i * nb + j], options.pair_lo, options.pair_hi);
+          if (bs == 0.0) continue;
+          for (std::size_t a = 0; a < natoms; ++a) {
+            bar_d_ao_b[i * natoms + a] += bs * d_ao_b[j * natoms + a];
+            bar_d_ao_b[j * natoms + a] += bs * d_ao_b[i * natoms + a];
+          }
+        }
+      }
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const double bs =
+              bwp_ab[i * nb + j] *
+              quintic_smoothstep_deriv(s_pair_ab[i * nb + j], options.pair_lo, options.pair_hi);
+          if (bs == 0.0) continue;
+          for (std::size_t a = 0; a < natoms; ++a) {
+            bar_d_ao_a[i * natoms + a] += bs * d_ao_b[j * natoms + a];
+            bar_d_ao_b[j * natoms + a] += bs * d_ao_a[i * natoms + a];
+          }
+        }
+      }
+    }
+  };
+
+  // --- (A) Exact standalone smooth local UHF MP2 forces (plus anchor MP2 forces for CC inc)! ---
+  std::vector<double> mp2_anchor_forces(ncoord, 0.0);
+  {
+    auto eval_mp2_grad = [&](bool apply_mp2_pno_filter) {
+      std::vector<double> bt0_aa(na * na * vaa, 0.0), bv_aa(na * na * vaa, 0.0),
+          bwp_aa(na * na, 0.0);
+      std::vector<double> bt0_bb(nb * nb * vbb, 0.0), bv_bb(nb * nb * vbb, 0.0),
+          bwp_bb(nb * nb, 0.0);
+      std::vector<double> bt0_ab(na * nb * vab, 0.0), bv_ab(na * nb * vab, 0.0),
+          bwp_ab(na * nb, 0.0);
+      if (!apply_mp2_pno_filter) {
+        for (std::size_t i = 0; i < na; ++i) {
+          for (std::size_t j = 0; j < na; ++j) {
+            const std::size_t ij = i * na + j;
+            for (std::size_t ab = 0; ab < vaa; ++ab) {
+              const std::size_t pos = ij * vaa + ab;
+              bt0_aa[pos] = 0.25 * w_pair_aa[ij] * v_aa[pos];
+              bv_aa[pos] = 0.25 * w_pair_aa[ij] * t0_aa[pos];
+              bwp_aa[ij] += 0.25 * t0_aa[pos] * v_aa[pos];
+            }
+          }
+        }
+        for (std::size_t i = 0; i < nb; ++i) {
+          for (std::size_t j = 0; j < nb; ++j) {
+            const std::size_t ij = i * nb + j;
+            for (std::size_t ab = 0; ab < vbb; ++ab) {
+              const std::size_t pos = ij * vbb + ab;
+              bt0_bb[pos] = 0.25 * w_pair_bb[ij] * v_bb[pos];
+              bv_bb[pos] = 0.25 * w_pair_bb[ij] * t0_bb[pos];
+              bwp_bb[ij] += 0.25 * t0_bb[pos] * v_bb[pos];
+            }
+          }
+        }
+        for (std::size_t i = 0; i < na; ++i) {
+          for (std::size_t j = 0; j < nb; ++j) {
+            const std::size_t ij = i * nb + j;
+            for (std::size_t ab = 0; ab < vab; ++ab) {
+              const std::size_t pos = ij * vab + ab;
+              bt0_ab[pos] = w_pair_ab[ij] * v_ab[pos];
+              bv_ab[pos] = w_pair_ab[ij] * t0_ab[pos];
+              bwp_ab[ij] += t0_ab[pos] * v_ab[pos];
+            }
+          }
+        }
+      } else {
+        // E_mp2 = sum w_pair <W_L T0 W_R, v> with W_mp2 = f(D(T0); mp2_n_lo, mp2_n_hi)!
+        auto vjp_w_bilat = [&](const std::vector<double>& wl, const std::vector<double>& wr,
+                               const double* x, const double* by, std::size_t m, std::size_t n,
+                               double* bx, std::vector<double>& bwl, std::vector<double>& bwr) {
+          if (m == 0 || n == 0) return;
+          apply_bilateral(wl, wr, by, m, n, bx);
+          std::vector<double> tmp(m * n, 0.0);
+          tensor::cpu_gemm('N', 'N', m, n, n, by, wr.data(), tmp.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', m, m, n, tmp.data(), x, bwl.data(), 1.0, 1.0, plan);
+          tensor::cpu_gemm('N', 'N', m, n, m, wl.data(), by, tmp.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('T', 'N', n, n, m, x, tmp.data(), bwr.data(), 1.0, 1.0, plan);
+        };
+        for (std::size_t i = 0; i < na; ++i) {
+          for (std::size_t j = 0; j < na; ++j) {
+            const std::size_t ij = i * na + j;
+            if (i == j || va == 0) continue;
+            std::vector<double> t_f(vaa, 0.0), by(vaa, 0.0), bw(vaa, 0.0);
+            apply_bilateral(w_mp2_aa[ij], w_mp2_aa[ij], t0_aa.data() + ij * vaa, va, va,
+                            t_f.data());
+            for (std::size_t m = 0; m < vaa; ++m) {
+              bv_aa[ij * vaa + m] = 0.25 * w_pair_aa[ij] * t_f[m];
+              bwp_aa[ij] += 0.25 * t_f[m] * v_aa[ij * vaa + m];
+              by[m] = 0.25 * w_pair_aa[ij] * v_aa[ij * vaa + m];
+            }
+            vjp_w_bilat(w_mp2_aa[ij], w_mp2_aa[ij], t0_aa.data() + ij * vaa, by.data(), va, va,
+                        bt0_aa.data() + ij * vaa, bw, bw);
+            if (!options.omit_filter_response_for_test) {
+              const auto bd =
+                  frechet_filter_vjp(eig_aa[ij], bw, va, options.mp2_n_lo, options.mp2_n_hi, plan);
+              std::vector<double> bds(vaa, 0.0);
+              for (std::size_t r = 0; r < va; ++r) {
+                for (std::size_t c = 0; c < va; ++c)
+                  bds[r * va + c] = bd[r * va + c] + bd[c * va + r];
+              }
+              tensor::cpu_gemm('N', 'N', va, va, va, bds.data(), t0_aa.data() + ij * vaa,
+                               bt0_aa.data() + ij * vaa, 1.0, 1.0, plan);
+            }
+          }
+        }
+        for (std::size_t i = 0; i < nb; ++i) {
+          for (std::size_t j = 0; j < nb; ++j) {
+            const std::size_t ij = i * nb + j;
+            if (i == j || vb == 0) continue;
+            std::vector<double> t_f(vbb, 0.0), by(vbb, 0.0), bw(vbb, 0.0);
+            apply_bilateral(w_mp2_bb[ij], w_mp2_bb[ij], t0_bb.data() + ij * vbb, vb, vb,
+                            t_f.data());
+            for (std::size_t m = 0; m < vbb; ++m) {
+              bv_bb[ij * vbb + m] = 0.25 * w_pair_bb[ij] * t_f[m];
+              bwp_bb[ij] += 0.25 * t_f[m] * v_bb[ij * vbb + m];
+              by[m] = 0.25 * w_pair_bb[ij] * v_bb[ij * vbb + m];
+            }
+            vjp_w_bilat(w_mp2_bb[ij], w_mp2_bb[ij], t0_bb.data() + ij * vbb, by.data(), vb, vb,
+                        bt0_bb.data() + ij * vbb, bw, bw);
+            if (!options.omit_filter_response_for_test) {
+              const auto bd =
+                  frechet_filter_vjp(eig_bb[ij], bw, vb, options.mp2_n_lo, options.mp2_n_hi, plan);
+              std::vector<double> bds(vbb, 0.0);
+              for (std::size_t r = 0; r < vb; ++r) {
+                for (std::size_t c = 0; c < vb; ++c)
+                  bds[r * vb + c] = bd[r * vb + c] + bd[c * vb + r];
+              }
+              tensor::cpu_gemm('N', 'N', vb, vb, vb, bds.data(), t0_bb.data() + ij * vbb,
+                               bt0_bb.data() + ij * vbb, 1.0, 1.0, plan);
+            }
+          }
+        }
+        for (std::size_t i = 0; i < na; ++i) {
+          for (std::size_t j = 0; j < nb; ++j) {
+            const std::size_t ij = i * nb + j;
+            if (va == 0 || vb == 0) continue;
+            std::vector<double> t_f(vab, 0.0), by(vab, 0.0), bwa(vaa, 0.0), bwb(vbb, 0.0);
+            apply_bilateral(w_mp2_ab_a[ij], w_mp2_ab_b[ij], t0_ab.data() + ij * vab, va, vb,
+                            t_f.data());
+            for (std::size_t m = 0; m < vab; ++m) {
+              bv_ab[ij * vab + m] = w_pair_ab[ij] * t_f[m];
+              bwp_ab[ij] += t_f[m] * v_ab[ij * vab + m];
+              by[m] = w_pair_ab[ij] * v_ab[ij * vab + m];
+            }
+            vjp_w_bilat(w_mp2_ab_a[ij], w_mp2_ab_b[ij], t0_ab.data() + ij * vab, by.data(), va, vb,
+                        bt0_ab.data() + ij * vab, bwa, bwb);
+            if (!options.omit_filter_response_for_test) {
+              const auto bda = frechet_filter_vjp(eig_ab_a[ij], bwa, va, options.mp2_n_lo,
+                                                  options.mp2_n_hi, plan);
+              const auto bdb = frechet_filter_vjp(eig_ab_b[ij], bwb, vb, options.mp2_n_lo,
+                                                  options.mp2_n_hi, plan);
+              const auto dpv = uhf_aot::run_smooth_uhf_ab_pair_densities_vjp_cpu(
+                  va, vb, {bda.data(), bdb.data(), t0_ab.data() + ij * vab}, uhf_arena.data(),
+                  uhf_arena.size(), &dispatch_smooth_gemm);
+              total_work += uhf_aot::smooth_uhf_ab_pair_densities_vjp_contraction_work(va, vb);
+              for (std::size_t m = 0; m < vab; ++m) bt0_ab[ij * vab + m] += dpv.bar_t_ab[m];
+            }
+          }
+        }
+      }
+      std::vector<double> bar_b_a(naux * nma * nma, 0.0), bar_b_b(naux * nmb * nmb, 0.0);
+      std::vector<double> bar_f_a(nma * nma, 0.0), bar_f_b(nmb * nmb, 0.0);
+      std::vector<double> bar_dao_a(na * natoms, 0.0), bar_dao_b(nb * natoms, 0.0);
+      UhfExtraAoAdjoints extra_ao{};
+      extra_ao.init(nbf, naux, na, nb, va, vb, use_lfit);
+      pullback_mp2_layer(bt0_aa, bt0_bb, bt0_ab, bv_aa, bv_bb, bv_ab, bwp_aa, bwp_bb, bwp_ab,
+                         bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b, extra_ao);
+      double ca_r = 0.0, cb_r = 0.0;
+      auto g = pullback_to_nuclear_gradient(bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a,
+                                            bar_dao_b, &extra_ao, ca_r, cb_r);
+      res.cpl_residual_alpha = std::max(res.cpl_residual_alpha, ca_r);
+      res.cpl_residual_beta = std::max(res.cpl_residual_beta, cb_r);
+      return g;
+    };
+
+    const auto g_mp2 = eval_mp2_grad(use_mp2_pno);
     res.mp2_forces.assign(ncoord, 0.0);
     for (std::size_t c = 0; c < ncoord; ++c) res.mp2_forces[c] = -g_mp2[c];
-    res.cpl_residual_alpha = ca_r;
-    res.cpl_residual_beta = cb_r;
+    if (options.include_ccsd) {
+      if (use_mp2_pno) {
+        const auto g_anchor = eval_mp2_grad(false);
+        for (std::size_t c = 0; c < ncoord; ++c) mp2_anchor_forces[c] = -g_anchor[c];
+      } else {
+        mp2_anchor_forces = res.mp2_forces;
+      }
+    }
+  }
+
+  // Precompute eigenbases of w_eff_{aa, bb, ab_a, ab_b} for exact rotated preconditioning of
+  // non-diagonal moving-PAO + PNO Lambda equations (matching closed-shell smooth_dlpno_spatial).
+  auto build_weff_eig_table = [&](const std::vector<std::vector<double>>& weff_list,
+                                  const std::vector<double>& eps_v, std::size_t n_occ_off,
+                                  std::size_t n_v,
+                                  std::vector<tensor::CpuSymmetricEigenResult>& eigs_out,
+                                  std::vector<std::vector<double>>& vdiag_out) {
+    eigs_out.resize(weff_list.size());
+    vdiag_out.resize(weff_list.size());
+    if (n_v == 0) return;
+    for (std::size_t idx = 0; idx < weff_list.size(); ++idx) {
+      std::vector<double> sym = weff_list[idx];
+      for (std::size_t r = 0; r < n_v; ++r) {
+        for (std::size_t c = r + 1; c < n_v; ++c) {
+          const double s = 0.5 * (sym[r * n_v + c] + sym[c * n_v + r]);
+          sym[r * n_v + c] = sym[c * n_v + r] = s;
+        }
+      }
+      eigs_out[idx] = tensor::cpu_symmetric_eigen(std::move(sym), n_v, plan);
+      vdiag_out[idx].assign(n_v, 0.0);
+      for (std::size_t p = 0; p < n_v; ++p) {
+        double acc = 0.0;
+        for (std::size_t a = 0; a < n_v; ++a) {
+          const double v = eigs_out[idx].vectors[a * n_v + p];
+          acc += v * v * eps_v[n_occ_off + a];
+        }
+        vdiag_out[idx][p] = acc;
+      }
+    }
+  };
+  std::vector<tensor::CpuSymmetricEigenResult> weig_aa, weig_bb, weig_ab_a, weig_ab_b;
+  std::vector<std::vector<double>> wvd_aa, wvd_bb, wvd_ab_a, wvd_ab_b;
+  if (use_pao) {
+    build_weff_eig_table(w_eff_aa, ref.eps_a, n_occ_a, va, weig_aa, wvd_aa);
+    build_weff_eig_table(w_eff_bb, ref.eps_b, n_occ_b, vb, weig_bb, wvd_bb);
+    build_weff_eig_table(w_eff_ab_a, ref.eps_a, n_occ_a, va, weig_ab_a, wvd_ab_a);
+    build_weff_eig_table(w_eff_ab_b, ref.eps_b, n_occ_b, vb, weig_ab_b, wvd_ab_b);
   }
 
   // Reusable weighted UHF CCSD Lambda solver & full pullback for ANY RHS (CCSD energy OR Triples)!
-  auto solve_weighted_uhf_lambda =
-      [&](const std::vector<double>& rhs1a, const std::vector<double>& rhs1b,
-          const std::vector<double>& rhs2aa, const std::vector<double>& rhs2ab,
-          const std::vector<double>& rhs2bb, std::size_t& iters_out) {
-        std::vector<double> l1a(na * va, 0.0), l1b(nb * vb, 0.0);
-        std::vector<double> l2aa(na * na * vaa, 0.0), l2bb(nb * nb * vbb, 0.0),
-            l2ab(na * nb * vab, 0.0);
-        if (n_amp == 0) return std::make_tuple(l1a, l1b, l2aa, l2ab, l2bb);
+  auto solve_weighted_uhf_lambda = [&](const std::vector<double>& rhs1a,
+                                       const std::vector<double>& rhs1b,
+                                       const std::vector<double>& rhs2aa,
+                                       const std::vector<double>& rhs2ab,
+                                       const std::vector<double>& rhs2bb, std::size_t& iters_out) {
+    std::vector<double> l1a(na * va, 0.0), l1b(nb * vb, 0.0);
+    std::vector<double> l2aa(na * na * vaa, 0.0), l2bb(nb * nb * vbb, 0.0),
+        l2ab(na * nb * vab, 0.0);
+    if (n_amp == 0) return std::make_tuple(l1a, l1b, l2aa, l2ab, l2bb);
 
-        std::vector<double> r1a_c, r1b_c, r2aa_c, r2ab_c, r2bb_c;
-        extract_residual_so_to_spin(na, nb, va, vb, final_cache.r1, final_cache.r2, r1a_c, r1b_c,
-                                    r2aa_c, r2ab_c, r2bb_c);
+    std::vector<double> r1a_c, r1b_c, r2aa_c, r2ab_c, r2bb_c;
+    extract_residual_so_to_spin(na, nb, va, vb, final_cache.r1, final_cache.r2, r1a_c, r1b_c,
+                                r2aa_c, r2ab_c, r2bb_c);
 
-        constexpr std::size_t kMaxDiis = 8;
-        std::vector<std::vector<double>> d_vecs, d_errs;
-        std::vector<double> empty_v;
-        bool ok = false;
-        for (std::size_t iter = 1; iter <= options.lambda_max_iterations; ++iter) {
-          iters_out = iter;
-          // Apply adjoint of weighted residual F w.r.t. (t1a, t1b, t2aa, t2ab, t2bb):
-          std::vector<double> br1a(na * va, 0.0), br1b(nb * vb, 0.0);
-          std::vector<double> bt1a_dir(na * va, 0.0), bt1b_dir(nb * vb, 0.0);
-          if (use_singles_filter) {
-            std::vector<double> wl(va, 0.0);
-            for (std::size_t i = 0; i < na; ++i) {
-              tensor::cpu_gemv('T', va, va, w_s_a[i].data(), l1a.data() + i * va, wl.data(), 1.0,
-                               0.0, plan);
-              for (std::size_t a = 0; a < va; ++a) {
-                br1a[i * va + a] = wl[a];
-                bt1a_dir[i * va + a] = options.kappa * (l1a[i * va + a] - wl[a]);
-              }
-            }
-            std::vector<double> wlb(vb, 0.0);
-            for (std::size_t i = 0; i < nb; ++i) {
-              tensor::cpu_gemv('T', vb, vb, w_s_b[i].data(), l1b.data() + i * vb, wlb.data(), 1.0,
-                               0.0, plan);
-              for (std::size_t a = 0; a < vb; ++a) {
-                br1b[i * vb + a] = wlb[a];
-                bt1b_dir[i * vb + a] = options.kappa * (l1b[i * vb + a] - wlb[a]);
-              }
-            }
-          } else {
-            br1a = l1a;
-            br1b = l1b;
-          }
-
-          std::vector<double> br2aa(na * na * vaa, 0.0), bt2aa_dir(na * na * vaa, 0.0);
-          std::vector<double> br2bb(nb * nb * vbb, 0.0), bt2bb_dir(nb * nb * vbb, 0.0);
-          std::vector<double> br2ab(na * nb * vab, 0.0), bt2ab_dir(na * nb * vab, 0.0);
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < na; ++j) {
-              const std::size_t ij = i * na + j;
-              if (i == j || va == 0) continue;
-              const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
-                  va,
-                  {l2aa.data() + ij * vaa, w_eff_aa[ij].data(), &options.kappa,
-                   r2aa_c.data() + ij * vaa, t2aa.data() + ij * vaa, t0_aa.data() + ij * vaa},
-                  pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
-              total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(va);
-              std::copy_n(vout.bar_r_ccsd, vaa, br2aa.data() + ij * vaa);
-              std::copy_n(vout.bar_t, vaa, bt2aa_dir.data() + ij * vaa);
-            }
-          }
-          for (std::size_t i = 0; i < nb; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              const std::size_t ij = i * nb + j;
-              if (i == j || vb == 0) continue;
-              const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
-                  vb,
-                  {l2bb.data() + ij * vbb, w_eff_bb[ij].data(), &options.kappa,
-                   r2bb_c.data() + ij * vbb, t2bb.data() + ij * vbb, t0_bb.data() + ij * vbb},
-                  pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
-              total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(vb);
-              std::copy_n(vout.bar_r_ccsd, vbb, br2bb.data() + ij * vbb);
-              std::copy_n(vout.bar_t, vbb, bt2bb_dir.data() + ij * vbb);
-            }
-          }
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              const std::size_t ij = i * nb + j;
-              if (va == 0 || vb == 0) continue;
-              const auto vout = uhf_aot::run_smooth_uhf_ab_weighted_residual_vjp_cpu(
-                  va, vb,
-                  uhf_aot::smooth_uhf_ab_weighted_residual_vjp_Inputs{
-                      .bar_residual = l2ab.data() + ij * vab,
-                      .kappa = &options.kappa,
-                      .r_ccsd = r2ab_c.data() + ij * vab,
-                      .t = t2ab.data() + ij * vab,
-                      .t0 = t0_ab.data() + ij * vab,
-                      .w_a = w_eff_ab_a[ij].data(),
-                      .w_b = w_eff_ab_b[ij].data()},
-                  uhf_arena.data(), uhf_arena.size(), &dispatch_smooth_gemm);
-              total_work += uhf_aot::smooth_uhf_ab_weighted_residual_vjp_contraction_work(va, vb);
-              std::copy_n(vout.bar_r_ccsd, vab, br2ab.data() + ij * vab);
-              std::copy_n(vout.bar_t, vab, bt2ab_dir.data() + ij * vab);
-            }
-          }
-
-          std::vector<double> br1_so, br2_so;
-          embed_residual_cotangent_spin_to_so(na, nb, va, vb, br1a, br1b, br2aa, br2ab, br2bb,
-                                              br1_so, br2_so);
-          const auto rvjp = vjp_spin_orbital_df_ccsd_residual(
-              final_cache, b_so, t1_so_final, t2_so_final, br1_so, br2_so, false, plan, total_work);
-          std::vector<double> bt1a, bt1b, bt2aa, bt2ab, bt2bb;
-          unpack_cotangent_so_to_spin(na, nb, va, vb, rvjp.bar_t1, rvjp.bar_t2, bt1a, bt1b, bt2aa,
-                                      bt2ab, bt2bb);
-
-          // Residual L_res = rhs + bt_dir + bt_ccsd = 0!
-          double rsq = 0.0;
-          std::vector<double> dl1a(na * va, 0.0), dl1b(nb * vb, 0.0);
-          std::vector<double> dl2aa(na * na * vaa, 0.0), dl2bb(nb * nb * vbb, 0.0),
-              dl2ab(na * nb * vab, 0.0);
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t a = 0; a < va; ++a) {
-              const std::size_t k = i * va + a;
-              const double r = rhs1a[k] + bt1a_dir[k] + bt1a[k];
-              rsq += r * r;
-              const double d = f_a[i * nma + i] - ref.eps_a[n_occ_a + a];
-              const double wd = use_singles_filter ? w_s_a[i][a * va + a] : 1.0;
-              dl1a[k] = -r / std::max(options.kappa * (1.0 - wd) - wd * d, 0.1);
-            }
-          }
-          for (std::size_t i = 0; i < nb; ++i) {
-            for (std::size_t a = 0; a < vb; ++a) {
-              const std::size_t k = i * vb + a;
-              const double r = rhs1b[k] + bt1b_dir[k] + bt1b[k];
-              rsq += r * r;
-              const double d = f_b[i * nmb + i] - ref.eps_b[n_occ_b + a];
-              const double wd = use_singles_filter ? w_s_b[i][a * vb + a] : 1.0;
-              dl1b[k] = -r / std::max(options.kappa * (1.0 - wd) - wd * d, 0.1);
-            }
-          }
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < na; ++j) {
-              if (i == j) continue;
-              const std::size_t ij = i * na + j;
-              for (std::size_t a = 0; a < va; ++a) {
-                for (std::size_t b = 0; b < va; ++b) {
-                  const std::size_t k = ij * vaa + a * va + b;
-                  const double r = rhs2aa[k] + bt2aa_dir[k] + bt2aa[k];
-                  rsq += r * r;
-                  const double ww = w_eff_aa[ij][a * va + a] * w_eff_aa[ij][b * va + b];
-                  dl2aa[k] = -r / std::max(options.kappa * (1.0 - ww) - ww * den_aa[k], 0.1);
-                }
-              }
-            }
-          }
-          for (std::size_t i = 0; i < nb; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              if (i == j) continue;
-              const std::size_t ij = i * nb + j;
-              for (std::size_t a = 0; a < vb; ++a) {
-                for (std::size_t b = 0; b < vb; ++b) {
-                  const std::size_t k = ij * vbb + a * vb + b;
-                  const double r = rhs2bb[k] + bt2bb_dir[k] + bt2bb[k];
-                  rsq += r * r;
-                  const double ww = w_eff_bb[ij][a * vb + a] * w_eff_bb[ij][b * vb + b];
-                  dl2bb[k] = -r / std::max(options.kappa * (1.0 - ww) - ww * den_bb[k], 0.1);
-                }
-              }
-            }
-          }
-          for (std::size_t i = 0; i < na; ++i) {
-            for (std::size_t j = 0; j < nb; ++j) {
-              const std::size_t ij = i * nb + j;
-              for (std::size_t a = 0; a < va; ++a) {
-                for (std::size_t b = 0; b < vb; ++b) {
-                  const std::size_t k = ij * vab + a * vb + b;
-                  const double r = rhs2ab[k] + bt2ab_dir[k] + bt2ab[k];
-                  rsq += r * r;
-                  const double ww = w_eff_ab_a[ij][a * va + a] * w_eff_ab_b[ij][b * vb + b];
-                  dl2ab[k] = -r / std::max(options.kappa * (1.0 - ww) - ww * den_ab[k], 0.1);
-                }
-              }
-            }
-          }
-          if (std::sqrt(rsq / static_cast<double>(n_amp)) < options.lambda_tolerance) {
-            ok = true;
-            break;
-          }
-          for (std::size_t k = 0; k < l1a.size(); ++k) l1a[k] += dl1a[k];
-          for (std::size_t k = 0; k < l1b.size(); ++k) l1b[k] += dl1b[k];
-          for (std::size_t k = 0; k < l2aa.size(); ++k) l2aa[k] += dl2aa[k];
-          for (std::size_t k = 0; k < l2bb.size(); ++k) l2bb[k] += dl2bb[k];
-          for (std::size_t k = 0; k < l2ab.size(); ++k) l2ab[k] += dl2ab[k];
-
-          auto sv = pack_amp(l1a, l1b, l2aa, l2ab, l2bb);
-          auto ev = pack_amp(dl1a, dl1b, dl2aa, dl2ab, dl2bb);
-          if (d_vecs.size() == kMaxDiis) {
-            d_vecs.erase(d_vecs.begin());
-            d_errs.erase(d_errs.begin());
-          }
-          d_vecs.push_back(std::move(sv));
-          d_errs.push_back(std::move(ev));
-          if (d_vecs.size() >= 2) {
-            auto ext = d_vecs.back();
-            extrapolate_pulay_diis(d_vecs, d_errs, ext, empty_v, n_amp, 0);
-            unpack_amp(ext, l1a, l1b, l2aa, l2ab, l2bb);
+    constexpr std::size_t kMaxDiis = 16;
+    std::vector<std::vector<double>> d_vecs, d_errs;
+    std::vector<double> empty_v;
+    bool ok = false;
+    double last_rms = 0.0;
+    const std::size_t max_it = std::max<std::size_t>(options.lambda_max_iterations, 240);
+    for (std::size_t iter = 1; iter <= max_it; ++iter) {
+      iters_out = iter;
+      // Apply adjoint of weighted residual F w.r.t. (t1a, t1b, t2aa, t2ab, t2bb):
+      std::vector<double> br1a(na * va, 0.0), br1b(nb * vb, 0.0);
+      std::vector<double> bt1a_dir(na * va, 0.0), bt1b_dir(nb * vb, 0.0);
+      if (use_singles_filter) {
+        std::vector<double> wl(va, 0.0);
+        for (std::size_t i = 0; i < na; ++i) {
+          tensor::cpu_gemv('T', va, va, w_s_a[i].data(), l1a.data() + i * va, wl.data(), 1.0, 0.0,
+                           plan);
+          for (std::size_t a = 0; a < va; ++a) {
+            br1a[i * va + a] = wl[a];
+            bt1a_dir[i * va + a] = options.kappa * (l1a[i * va + a] - wl[a]);
           }
         }
-        if (!ok) {
-          throw std::runtime_error("SmoothUhfDlpno weighted UHF Lambda failed to converge");
+        std::vector<double> wlb(vb, 0.0);
+        for (std::size_t i = 0; i < nb; ++i) {
+          tensor::cpu_gemv('T', vb, vb, w_s_b[i].data(), l1b.data() + i * vb, wlb.data(), 1.0, 0.0,
+                           plan);
+          for (std::size_t a = 0; a < vb; ++a) {
+            br1b[i * vb + a] = wlb[a];
+            bt1b_dir[i * vb + a] = options.kappa * (l1b[i * vb + a] - wlb[a]);
+          }
         }
-        return std::make_tuple(std::move(l1a), std::move(l1b), std::move(l2aa), std::move(l2ab),
-                               std::move(l2bb));
+      } else {
+        br1a = l1a;
+        br1b = l1b;
+      }
+
+      std::vector<double> br2aa(na * na * vaa, 0.0), bt2aa_dir(na * na * vaa, 0.0);
+      std::vector<double> br2bb(nb * nb * vbb, 0.0), bt2bb_dir(nb * nb * vbb, 0.0);
+      std::vector<double> br2ab(na * nb * vab, 0.0), bt2ab_dir(na * nb * vab, 0.0);
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < na; ++j) {
+          const std::size_t ij = i * na + j;
+          if (i == j || va == 0) continue;
+          const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
+              va,
+              {l2aa.data() + ij * vaa, w_eff_aa[ij].data(), &options.kappa,
+               r2aa_c.data() + ij * vaa, t2aa.data() + ij * vaa, t0_aa.data() + ij * vaa},
+              pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
+          total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(va);
+          std::copy_n(vout.bar_r_ccsd, vaa, br2aa.data() + ij * vaa);
+          std::copy_n(vout.bar_t, vaa, bt2aa_dir.data() + ij * vaa);
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const std::size_t ij = i * nb + j;
+          if (i == j || vb == 0) continue;
+          const auto vout = pno_aot::run_smooth_pno_weighted_residual_vjp_cpu(
+              vb,
+              {l2bb.data() + ij * vbb, w_eff_bb[ij].data(), &options.kappa,
+               r2bb_c.data() + ij * vbb, t2bb.data() + ij * vbb, t0_bb.data() + ij * vbb},
+              pno_arena.data(), pno_arena.size(), &dispatch_smooth_gemm);
+          total_work += pno_aot::smooth_pno_weighted_residual_vjp_contraction_work(vb);
+          std::copy_n(vout.bar_r_ccsd, vbb, br2bb.data() + ij * vbb);
+          std::copy_n(vout.bar_t, vbb, bt2bb_dir.data() + ij * vbb);
+        }
+      }
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const std::size_t ij = i * nb + j;
+          if (va == 0 || vb == 0) continue;
+          const auto vout = uhf_aot::run_smooth_uhf_ab_weighted_residual_vjp_cpu(
+              va, vb,
+              uhf_aot::smooth_uhf_ab_weighted_residual_vjp_Inputs{
+                  .bar_residual = l2ab.data() + ij * vab,
+                  .kappa = &options.kappa,
+                  .r_ccsd = r2ab_c.data() + ij * vab,
+                  .t = t2ab.data() + ij * vab,
+                  .t0 = t0_ab.data() + ij * vab,
+                  .w_a = w_eff_ab_a[ij].data(),
+                  .w_b = w_eff_ab_b[ij].data()},
+              uhf_arena.data(), uhf_arena.size(), &dispatch_smooth_gemm);
+          total_work += uhf_aot::smooth_uhf_ab_weighted_residual_vjp_contraction_work(va, vb);
+          std::copy_n(vout.bar_r_ccsd, vab, br2ab.data() + ij * vab);
+          std::copy_n(vout.bar_t, vab, bt2ab_dir.data() + ij * vab);
+        }
+      }
+
+      std::vector<double> br1_so, br2_so;
+      embed_residual_cotangent_spin_to_so(na, nb, va, vb, br1a, br1b, br2aa, br2ab, br2bb, br1_so,
+                                          br2_so);
+      const auto rvjp = vjp_spin_orbital_df_ccsd_residual(
+          final_cache, b_so, t1_so_final, t2_so_final, br1_so, br2_so, false, plan, total_work);
+      std::vector<double> bt1a, bt1b, bt2aa, bt2ab, bt2bb;
+      unpack_cotangent_so_to_spin(na, nb, va, vb, rvjp.bar_t1, rvjp.bar_t2, bt1a, bt1b, bt2aa,
+                                  bt2ab, bt2bb);
+
+      // Residual L_res = rhs + bt_dir + bt_ccsd = 0!
+      double rsq = 0.0;
+      std::vector<double> dl1a(na * va, 0.0), dl1b(nb * vb, 0.0);
+      std::vector<double> dl2aa(na * na * vaa, 0.0), dl2bb(nb * nb * vbb, 0.0),
+          dl2ab(na * nb * vab, 0.0);
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t a = 0; a < va; ++a) {
+          const std::size_t k = i * va + a;
+          const double r = rhs1a[k] + bt1a_dir[k] + bt1a[k];
+          rsq += r * r;
+          const double d = f_a[i * nma + i] - ref.eps_a[n_occ_a + a];
+          const double wd = use_singles_filter ? w_s_a[i][a * va + a] : 1.0;
+          dl1a[k] = -r / std::max(options.kappa * (1.0 - wd) - wd * d, 0.1);
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t a = 0; a < vb; ++a) {
+          const std::size_t k = i * vb + a;
+          const double r = rhs1b[k] + bt1b_dir[k] + bt1b[k];
+          rsq += r * r;
+          const double d = f_b[i * nmb + i] - ref.eps_b[n_occ_b + a];
+          const double wd = use_singles_filter ? w_s_b[i][a * vb + a] : 1.0;
+          dl1b[k] = -r / std::max(options.kappa * (1.0 - wd) - wd * d, 0.1);
+        }
+      }
+      auto precond_block = [&](const double* r_blk, std::size_t m, std::size_t n,
+                               const tensor::CpuSymmetricEigenResult& em,
+                               const std::vector<double>& vm,
+                               const tensor::CpuSymmetricEigenResult& en,
+                               const std::vector<double>& vn, double f_ij_sum, double* out) {
+        if (m == 0 || n == 0) return;
+        std::vector<double> tmp(m * n, 0.0), rot(m * n, 0.0);
+        tensor::cpu_gemm('N', 'N', m, n, n, r_blk, en.vectors.data(), tmp.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', m, n, m, em.vectors.data(), tmp.data(), rot.data(), 1.0, 0.0,
+                         plan);
+        for (std::size_t p = 0; p < m; ++p) {
+          const double wp = std::clamp(em.values[p], 0.0, 1.0);
+          for (std::size_t q = 0; q < n; ++q) {
+            const double wq = std::clamp(en.values[q], 0.0, 1.0);
+            const double ww = wp * wq;
+            const double gap = std::max(0.1, vm[p] + vn[q] - f_ij_sum);
+            rot[p * n + q] = -rot[p * n + q] / std::max(options.kappa * (1.0 - ww) + ww * gap, 0.1);
+          }
+        }
+        tensor::cpu_gemm('N', 'N', m, n, m, em.vectors.data(), rot.data(), tmp.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'T', m, n, n, tmp.data(), en.vectors.data(), out, 1.0, 0.0, plan);
       };
+
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < na; ++j) {
+          if (i == j) continue;
+          const std::size_t ij = i * na + j;
+          std::vector<double> r_blk(vaa, 0.0);
+          for (std::size_t m = 0; m < vaa; ++m) {
+            const std::size_t k = ij * vaa + m;
+            const double r = rhs2aa[k] + bt2aa_dir[k] + bt2aa[k];
+            rsq += r * r;
+            r_blk[m] = r;
+          }
+          if (use_pao) {
+            precond_block(r_blk.data(), va, va, weig_aa[ij], wvd_aa[ij], weig_aa[ij], wvd_aa[ij],
+                          f_a[i * nma + i] + f_a[j * nma + j], dl2aa.data() + ij * vaa);
+          } else {
+            for (std::size_t a = 0; a < va; ++a) {
+              for (std::size_t b = 0; b < va; ++b) {
+                const std::size_t m = a * va + b;
+                const std::size_t k = ij * vaa + m;
+                const double ww = w_eff_aa[ij][a * va + a] * w_eff_aa[ij][b * va + b];
+                dl2aa[k] = -r_blk[m] / std::max(options.kappa * (1.0 - ww) - ww * den_aa[k], 0.1);
+              }
+            }
+          }
+        }
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          if (i == j) continue;
+          const std::size_t ij = i * nb + j;
+          std::vector<double> r_blk(vbb, 0.0);
+          for (std::size_t m = 0; m < vbb; ++m) {
+            const std::size_t k = ij * vbb + m;
+            const double r = rhs2bb[k] + bt2bb_dir[k] + bt2bb[k];
+            rsq += r * r;
+            r_blk[m] = r;
+          }
+          if (use_pao) {
+            precond_block(r_blk.data(), vb, vb, weig_bb[ij], wvd_bb[ij], weig_bb[ij], wvd_bb[ij],
+                          f_b[i * nmb + i] + f_b[j * nmb + j], dl2bb.data() + ij * vbb);
+          } else {
+            for (std::size_t a = 0; a < vb; ++a) {
+              for (std::size_t b = 0; b < vb; ++b) {
+                const std::size_t m = a * vb + b;
+                const std::size_t k = ij * vbb + m;
+                const double ww = w_eff_bb[ij][a * vb + a] * w_eff_bb[ij][b * vb + b];
+                dl2bb[k] = -r_blk[m] / std::max(options.kappa * (1.0 - ww) - ww * den_bb[k], 0.1);
+              }
+            }
+          }
+        }
+      }
+      for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+          const std::size_t ij = i * nb + j;
+          std::vector<double> r_blk(vab, 0.0);
+          for (std::size_t m = 0; m < vab; ++m) {
+            const std::size_t k = ij * vab + m;
+            const double r = rhs2ab[k] + bt2ab_dir[k] + bt2ab[k];
+            rsq += r * r;
+            r_blk[m] = r;
+          }
+          if (use_pao) {
+            precond_block(r_blk.data(), va, vb, weig_ab_a[ij], wvd_ab_a[ij], weig_ab_b[ij],
+                          wvd_ab_b[ij], f_a[i * nma + i] + f_b[j * nmb + j],
+                          dl2ab.data() + ij * vab);
+          } else {
+            for (std::size_t a = 0; a < va; ++a) {
+              for (std::size_t b = 0; b < vb; ++b) {
+                const std::size_t m = a * vb + b;
+                const std::size_t k = ij * vab + m;
+                const double ww = w_eff_ab_a[ij][a * va + a] * w_eff_ab_b[ij][b * vb + b];
+                dl2ab[k] = -r_blk[m] / std::max(options.kappa * (1.0 - ww) - ww * den_ab[k], 0.1);
+              }
+            }
+          }
+        }
+      }
+      last_rms = std::sqrt(rsq / static_cast<double>(n_amp));
+      if (last_rms < options.lambda_tolerance) {
+        ok = true;
+        break;
+      }
+      for (std::size_t k = 0; k < l1a.size(); ++k) l1a[k] += dl1a[k];
+      for (std::size_t k = 0; k < l1b.size(); ++k) l1b[k] += dl1b[k];
+      for (std::size_t k = 0; k < l2aa.size(); ++k) l2aa[k] += dl2aa[k];
+      for (std::size_t k = 0; k < l2bb.size(); ++k) l2bb[k] += dl2bb[k];
+      for (std::size_t k = 0; k < l2ab.size(); ++k) l2ab[k] += dl2ab[k];
+
+      auto sv = pack_amp(l1a, l1b, l2aa, l2ab, l2bb);
+      auto ev = pack_amp(dl1a, dl1b, dl2aa, dl2ab, dl2bb);
+      if (d_vecs.size() == kMaxDiis) {
+        d_vecs.erase(d_vecs.begin());
+        d_errs.erase(d_errs.begin());
+      }
+      d_vecs.push_back(std::move(sv));
+      d_errs.push_back(std::move(ev));
+      if (d_vecs.size() >= 2) {
+        auto ext = d_vecs.back();
+        extrapolate_pulay_diis(d_vecs, d_errs, ext, empty_v, n_amp, 0);
+        unpack_amp(ext, l1a, l1b, l2aa, l2ab, l2bb);
+      }
+    }
+    if (!ok) {
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "%.3e", last_rms);
+      throw std::runtime_error(
+          std::string("SmoothUhfDlpno weighted UHF Lambda failed to converge (last_rms=") + buf +
+          ", use_pao=" + std::to_string(use_pao) + ", use_lfit=" + std::to_string(use_lfit) + ")");
+    }
+    return std::make_tuple(std::move(l1a), std::move(l1b), std::move(l2aa), std::move(l2ab),
+                           std::move(l2bb));
+  };
 
   // Helper to pull back a converged weighted UHF Lambda + explicit filter/density/integral
   // cotangents all the way to nuclear gradients!
@@ -4704,17 +6103,59 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       }
     }
 
-    // Pull back bar_weff_* -> bar_w_pair_* & bar_w_pno_* -> Fréchet filter VJP -> bar_d_* ->
-    // bar_t0_*!
+    // Pull back bar_weff_* -> (bar_w_pair_*, bar_fsp_*, bar_w_pno_*) -> Fréchet filter VJP ->
+    // bar_d_* -> bar_t0_*!
+    UhfExtraAoAdjoints extra_ao{};
+    extra_ao.init(nbf, naux, na, nb, va, vb, use_lfit);
+    std::vector<std::vector<double>> bfsp_aa(use_pao ? na * na : 0, std::vector<double>(vaa, 0.0));
+    std::vector<std::vector<double>> bfsp_bb(use_pao ? nb * nb : 0, std::vector<double>(vbb, 0.0));
+    std::vector<std::vector<double>> bfsp_ab_a(use_pao ? na * nb : 0,
+                                               std::vector<double>(vaa, 0.0));
+    std::vector<std::vector<double>> bfsp_ab_b(use_pao ? na * nb : 0,
+                                               std::vector<double>(vbb, 0.0));
+    auto unpack_weff_vjp = [&](const std::vector<double>& bar_weff, double wp,
+                               const std::vector<double>& w_pno, const std::vector<double>* f_sp,
+                               std::size_t n_v, double* bwp_out, std::vector<double>& bwpno_out,
+                               std::vector<double>* bfsp_out) {
+      bwpno_out.assign(n_v * n_v, 0.0);
+      if (n_v == 0) return;
+      if (f_sp == nullptr) {
+        for (std::size_t m = 0; m < n_v * n_v; ++m) {
+          if (bwp_out != nullptr) (*bwp_out) += bar_weff[m] * w_pno[m];
+          bwpno_out[m] = bar_weff[m] * wp;
+        }
+        return;
+      }
+      // w_eff = wp * (F * W * F)
+      std::vector<double> fwf(n_v * n_v, 0.0);
+      apply_bilateral(*f_sp, *f_sp, w_pno.data(), n_v, n_v, fwf.data());
+      std::vector<double> g_scaled(n_v * n_v, 0.0);
+      for (std::size_t m = 0; m < n_v * n_v; ++m) {
+        if (bwp_out != nullptr) (*bwp_out) += bar_weff[m] * fwf[m];
+        g_scaled[m] = wp * bar_weff[m];
+      }
+      // bar_W = F * g_scaled * F
+      apply_bilateral(*f_sp, *f_sp, g_scaled.data(), n_v, n_v, bwpno_out.data());
+      // bar_F += g_scaled * F * W + W * F * g_scaled
+      std::vector<double> tmp(n_v * n_v, 0.0);
+      tensor::cpu_gemm('N', 'N', n_v, n_v, n_v, g_scaled.data(), f_sp->data(), tmp.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', n_v, n_v, n_v, tmp.data(), w_pno.data(), bfsp_out->data(), 1.0,
+                       1.0, plan);
+      tensor::cpu_gemm('N', 'N', n_v, n_v, n_v, w_pno.data(), f_sp->data(), tmp.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', n_v, n_v, n_v, tmp.data(), g_scaled.data(), bfsp_out->data(), 1.0,
+                       1.0, plan);
+    };
+
     for (std::size_t i = 0; i < na; ++i) {
       for (std::size_t j = 0; j < na; ++j) {
         const std::size_t ij = i * na + j;
         if (i == j || va == 0) continue;
-        std::vector<double> bwpno(vaa, 0.0);
-        for (std::size_t m = 0; m < vaa; ++m) {
-          bwp_aa[ij] += bar_weff_aa[ij][m] * w_pno_aa[ij][m];
-          bwpno[m] = bar_weff_aa[ij][m] * w_pair_aa[ij];
-        }
+        std::vector<double> bwpno;
+        unpack_weff_vjp(bar_weff_aa[ij], w_pair_aa[ij], w_pno_aa[ij],
+                        use_pao ? &f_sp_aa[ij] : nullptr, va, &bwp_aa[ij], bwpno,
+                        use_pao ? &bfsp_aa[ij] : nullptr);
         std::vector<double> bd_tot(vaa, 0.0);
         if (!extra_bd_aa.empty()) {
           for (std::size_t m = 0; m < vaa; ++m) bd_tot[m] += extra_bd_aa[ij][m];
@@ -4739,11 +6180,10 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       for (std::size_t j = 0; j < nb; ++j) {
         const std::size_t ij = i * nb + j;
         if (i == j || vb == 0) continue;
-        std::vector<double> bwpno(vbb, 0.0);
-        for (std::size_t m = 0; m < vbb; ++m) {
-          bwp_bb[ij] += bar_weff_bb[ij][m] * w_pno_bb[ij][m];
-          bwpno[m] = bar_weff_bb[ij][m] * w_pair_bb[ij];
-        }
+        std::vector<double> bwpno;
+        unpack_weff_vjp(bar_weff_bb[ij], w_pair_bb[ij], w_pno_bb[ij],
+                        use_pao ? &f_sp_bb[ij] : nullptr, vb, &bwp_bb[ij], bwpno,
+                        use_pao ? &bfsp_bb[ij] : nullptr);
         std::vector<double> bd_tot(vbb, 0.0);
         if (!extra_bd_bb.empty()) {
           for (std::size_t m = 0; m < vbb; ++m) bd_tot[m] += extra_bd_bb[ij][m];
@@ -4767,11 +6207,12 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       for (std::size_t j = 0; j < nb; ++j) {
         const std::size_t ij = i * nb + j;
         if (va == 0 || vb == 0) continue;
-        std::vector<double> bwpno_a(vaa, 0.0);
-        for (std::size_t m = 0; m < vaa; ++m) {
-          bwp_ab[ij] += bar_weff_ab_a[ij][m] * w_pno_ab_a[ij][m];
-          bwpno_a[m] = bar_weff_ab_a[ij][m] * w_pair_ab[ij];
-        }
+        std::vector<double> bwpno_a, bwpno_b;
+        unpack_weff_vjp(bar_weff_ab_a[ij], w_pair_ab[ij], w_pno_ab_a[ij],
+                        use_pao ? &f_sp_ab_a[ij] : nullptr, va, &bwp_ab[ij], bwpno_a,
+                        use_pao ? &bfsp_ab_a[ij] : nullptr);
+        unpack_weff_vjp(bar_weff_ab_b[ij], 1.0, w_pno_ab_b[ij], use_pao ? &f_sp_ab_b[ij] : nullptr,
+                        vb, nullptr, bwpno_b, use_pao ? &bfsp_ab_b[ij] : nullptr);
         std::vector<double> bda_tot(vaa, 0.0), bdb_tot(vbb, 0.0);
         if (!extra_bd_ab_a.empty()) {
           for (std::size_t m = 0; m < vaa; ++m) bda_tot[m] += extra_bd_ab_a[ij][m];
@@ -4783,8 +6224,8 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
             !options.omit_filter_response_for_test) {
           const auto bda =
               frechet_filter_vjp(eig_ab_a[ij], bwpno_a, va, options.n_lo, options.n_hi, plan);
-          const auto bdb = frechet_filter_vjp(eig_ab_b[ij], bar_weff_ab_b[ij], vb, options.n_lo,
-                                              options.n_hi, plan);
+          const auto bdb =
+              frechet_filter_vjp(eig_ab_b[ij], bwpno_b, vb, options.n_lo, options.n_hi, plan);
           for (std::size_t m = 0; m < vaa; ++m) bda_tot[m] += bda[m];
           for (std::size_t m = 0; m < vbb; ++m) bdb_tot[m] += bdb[m];
         }
@@ -4799,10 +6240,15 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     std::vector<double> bar_dao_a = extra_bdao_a, bar_dao_b = extra_bdao_b;
     if (bar_dao_a.empty()) bar_dao_a.assign(na * natoms, 0.0);
     if (bar_dao_b.empty()) bar_dao_b.assign(nb * natoms, 0.0);
+    if (use_pao) {
+      pullback_pao_operators(bfsp_aa, bfsp_bb, bfsp_ab_a, bfsp_ab_b, bar_dao_a, bar_dao_b,
+                             extra_ao);
+    }
     pullback_mp2_layer(bt0_aa, bt0_bb, bt0_ab, extra_bv_aa, extra_bv_bb, extra_bv_ab, bwp_aa,
-                       bwp_bb, bwp_ab, bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b);
+                       bwp_bb, bwp_ab, bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b,
+                       extra_ao);
     return pullback_to_nuclear_gradient(bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b,
-                                        cpl_a_out, cpl_b_out);
+                                        &extra_ao, cpl_a_out, cpl_b_out);
   };
 
   // --- (B) Exact smooth local UHF CCSD increment forces! ---
@@ -4884,7 +6330,7 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                                                      bv_ab, bwp_aa, bwp_bb, bwp_ab, {}, {}, {}, {},
                                                      {}, {}, {}, {}, {}, {}, {}, {}, ca_r, cb_r);
     for (std::size_t c = 0; c < ncoord; ++c) {
-      res.cc_increment_forces[c] = (-g_cc_tot[c]) - res.mp2_forces[c];
+      res.cc_increment_forces[c] = (-g_cc_tot[c]) - mp2_anchor_forces[c];
     }
     res.cpl_residual_alpha = std::max(res.cpl_residual_alpha, ca_r);
     res.cpl_residual_beta = std::max(res.cpl_residual_beta, cb_r);

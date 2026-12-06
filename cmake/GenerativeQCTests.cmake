@@ -183,6 +183,27 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_sparse.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
+                       tests/native/test_smooth_dlpno_audit_crossings.cpp)
+    # Partition the crossing audit across three CTest invocations so full coverage (including
+    # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
+    # well within per-test timeout budgets under both GCC and Clang. When
+    # GENERATIVEQC_AUDIT_JSON_OUT is set, each non-"all" slice automatically writes to a
+    # slice-suffixed path (e.g. *_12.json, *_3fixed.json, *_3moving.json) to avoid clobbering.
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3fixed)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3moving)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_audit_calibration_tests
+                       tests/native/test_smooth_dlpno_audit_calibration.cpp
+                       LIBRARIES CUDA::cudart CUDA::cublas)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
   else()
     generativeqc_native_test(generativeqc_f12_runtime_tests
                        tests/native/test_f12_runtime.cpp)
@@ -232,6 +253,26 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
+                       tests/native/test_smooth_dlpno_audit_crossings.cpp)
+    # Partition the crossing audit across three CTest invocations so full coverage (including
+    # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
+    # well within per-test timeout budgets under both GCC and Clang. When
+    # GENERATIVEQC_AUDIT_JSON_OUT is set, each non-"all" slice automatically writes to a
+    # slice-suffixed path (e.g. *_12.json, *_3fixed.json, *_3moving.json) to avoid clobbering.
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3fixed)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3moving)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_audit_calibration_tests
+                       tests/native/test_smooth_dlpno_audit_calibration.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
   endif()
   if(GENERATIVEQC_ENABLE_CUDA)
     if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")

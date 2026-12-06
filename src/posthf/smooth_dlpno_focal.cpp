@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
@@ -69,28 +70,72 @@ void validate_slot(const core::System& ref, const SmoothDlpnoFocalSlot& slot, co
 }
 
 std::pair<double, double> exp_cbs_weights(int n_lo, int n_hi, double alpha) {
-  if (n_hi <= n_lo || !std::isfinite(alpha) || alpha <= 0.0) {
+  if (n_lo <= 0 || n_hi <= n_lo || !std::isfinite(alpha) || alpha <= 0.0) {
     throw std::invalid_argument("SmoothDlpnoFocal invalid exponential CBS cardinals or alpha");
   }
-  const double e_lo = std::exp(-alpha * static_cast<double>(n_lo));
-  const double e_hi = std::exp(-alpha * static_cast<double>(n_hi));
-  const double denom = e_lo - e_hi;
-  // E_CBS = (e_lo * E_hi - e_hi * E_lo) / (e_lo - e_hi)
-  return {-e_hi / denom, e_lo / denom};
+  // Cancellation- and underflow-free two-point exponential CBS weights:
+  //   E_CBS = (E_hi - exp(-alpha * (n_hi - n_lo)) * E_lo) / (1 - exp(-alpha * (n_hi - n_lo))).
+  const double x = alpha * static_cast<double>(n_hi - n_lo);
+  const double denom = -std::expm1(-x);
+  if (!std::isfinite(denom) || denom <= 0.0) {
+    throw std::invalid_argument("SmoothDlpnoFocal exponential CBS weights are non-finite");
+  }
+  const double w_hi = 1.0 / denom;
+  const double w_lo = 1.0 - w_hi;
+  if (!std::isfinite(w_lo) || !std::isfinite(w_hi)) {
+    throw std::invalid_argument("SmoothDlpnoFocal exponential CBS weights overflowed");
+  }
+  return {w_lo, w_hi};
 }
 
 std::pair<double, double> power_cbs_weights(int n_lo, int n_hi, double p) {
-  if (n_hi <= n_lo || !std::isfinite(p) || p <= 0.0) {
+  if (n_lo <= 0 || n_hi <= n_lo || !std::isfinite(p) || p <= 0.0) {
     throw std::invalid_argument("SmoothDlpnoFocal invalid power-law CBS cardinals or exponent");
   }
-  const double a_lo = std::pow(static_cast<double>(n_lo), p);
-  const double a_hi = std::pow(static_cast<double>(n_hi), p);
-  const double denom = a_hi - a_lo;
-  // E_CBS = (n_hi^p * E_hi - n_lo^p * E_lo) / (n_hi^p - n_lo^p)
-  return {-a_lo / denom, a_hi / denom};
+  // Overflow- and cancellation-free two-point power-law CBS weights:
+  //   E_CBS = (E_hi - (n_lo / n_hi)^p * E_lo) / (1 - (n_lo / n_hi)^p).
+  const double log_ratio = p * std::log(static_cast<double>(n_lo) / static_cast<double>(n_hi));
+  const double denom = -std::expm1(log_ratio);
+  if (!std::isfinite(denom) || denom <= 0.0) {
+    throw std::invalid_argument("SmoothDlpnoFocal power-law CBS weights are non-finite");
+  }
+  const double w_hi = 1.0 / denom;
+  const double w_lo = 1.0 - w_hi;
+  if (!std::isfinite(w_lo) || !std::isfinite(w_hi)) {
+    throw std::invalid_argument("SmoothDlpnoFocal power-law CBS weights overflowed");
+  }
+  return {w_lo, w_hi};
 }
 
+bool same_obs_basis(const core::System& a, const core::System& b) {
+  if (a.basis_representation != b.basis_representation || a.shells.size() != b.shells.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.shells.size(); ++i) {
+    const auto& sa = a.shells[i];
+    const auto& sb = b.shells[i];
+    if (sa.atom_index != sb.atom_index || sa.angular_momentum != sb.angular_momentum ||
+        sa.primitives.size() != sb.primitives.size()) {
+      return false;
+    }
+    for (std::size_t p = 0; p < sa.primitives.size(); ++p) {
+      if (sa.primitives[p].exponent != sb.primitives[p].exponent ||
+          sa.primitives[p].coefficient != sb.primitives[p].coefficient) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+enum class SlotSeedPolicy {
+  InheritCaller,  // Keep rhf_options initial_density as supplied by caller.
+  UseProjected,   // Seed slot with driver-projected cross-basis density.
+  ForceCold,      // Clear inherited primary initial_density for a clean cold start.
+};
+
 struct SlotEval {
+  double hf_energy{0.0};
   double hf_cabs_e{0.0};
   double mp2_local_e{0.0};
   double f12_inc_e{0.0};
@@ -102,7 +147,12 @@ struct SlotEval {
   double tplus_c_mp2{0.0};
   double tplus_c_f12{0.0};
   double tplus_c_t{0.0};
+  std::size_t n_occ{0};
+  std::size_t n_occ_beta{0};
+  std::size_t n_obs_ao{0};
   std::size_t cabs_rank{0};
+  std::vector<double> mo_coefficients_obs;
+  std::vector<double> mo_coefficients_obs_beta;
   double same_root_hf_diff{0.0};
   double same_root_subspace_error{0.0};
   std::vector<double> hf_cabs_f;
@@ -129,7 +179,9 @@ std::vector<double> extract_active_occ_mo(const std::vector<double>& c_mo, std::
 
 SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalRequest& req,
                    bool run_ccsd, SmoothFocalTriplesModel t_model, bool use_uhf,
-                   bool compute_forces, bool contribute_f12_energy) {
+                   bool compute_forces, bool contribute_f12_energy,
+                   SlotSeedPolicy seed_policy = SlotSeedPolicy::InheritCaller,
+                   const std::vector<double>* warm_density = nullptr) {
   const std::size_t ncoord = slot.obs_system.atoms.size() * 3;
   SlotEval out{};
   if (compute_forces) {
@@ -145,16 +197,30 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   const bool want_tplus = is_tplus_model(t_model);
 
   if (use_uhf) {
-    if (req.enable_f12 && slot.cabs_system.has_value()) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal open-shell UHF F12/CABS is not enabled; omit cabs_system or set "
-          "enable_f12=false on UHF slots");
-    }
     if (want_tplus) {
       throw std::invalid_argument(
-          "SmoothDlpnoFocal local (T+) requires an F12/CABS slot with matched MP2-F12/MP2 ratio");
+          "SmoothDlpnoFocal open-shell local (T+) requires localized per-orbital UHF-F12 "
+          "decomposition, which is not yet supported");
     }
+    const bool f12_available = req.enable_f12 && slot.cabs_system.has_value();
+    const bool do_f12 = f12_available && contribute_f12_energy;
+    if (do_f12 && req.uhf_options.n_frozen_core != 0) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal open-shell UHF F12/CABS requires n_frozen_core == 0");
+    }
+    if (slot.df_jk_aux_system.has_value()) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal open-shell Smooth slots require a shared DF auxiliary basis; "
+          "separate df_jk_aux_system is not supported");
+    }
+    out.used_f12 = do_f12;
+
     SmoothUhfDlpnoOptions uopts = req.uhf_options;
+    if (seed_policy == SlotSeedPolicy::ForceCold &&
+        !same_obs_basis(req.primary_slot.obs_system, slot.obs_system)) {
+      uopts.initial_density_alpha.clear();
+      uopts.initial_density_beta.clear();
+    }
     uopts.include_ccsd = run_ccsd;
     uopts.triples_model = run_ccsd ? t_parent : SmoothTriplesModel::None;
     uopts.compute_forces = compute_forces;
@@ -162,18 +228,99 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     uopts.linalg_plan = req.linalg_plan;
 
     const auto ur = compute_smooth_uhf_dlpno_cpu(slot.obs_system, slot.df_aux_system, uopts);
-    out.hf_cabs_e = ur.hf_energy;
+    double cabs_e = 0.0;
+    std::vector<double> cabs_f(ncoord, 0.0);
+    if (do_f12) {
+      f12::MolecularDfMp2F12Options f12_opts{};
+      f12_opts.slater_beta = slot.slater_beta;
+      f12_opts.metric_relative_threshold = req.metric_relative_threshold;
+      f12_opts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
+      f12_opts.compute_forces = compute_forces;
+      f12_opts.unrestricted = true;
+      f12_opts.n_frozen_core = 0;
+      f12_opts.linalg_plan = req.linalg_plan;
+      const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
+                                                            slot.df_aux_system, f12_opts);
+      const double hf_diff = std::abs(fr.hf_energy - ur.hf_energy);
+      if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal UHF F12/Smooth same-root HF energy mismatch: |dE_HF| = " +
+            std::to_string(hf_diff));
+      }
+      // Verify alpha & beta occupied subspace agreement: ||O^T O - I||_max where O = C_f12^T S
+      // C_uhf.
+      const std::size_t nbf = fr.n_obs_ao;
+      std::vector<double> s_ao(nbf * nbf, 0.0);
+      integrals::cross_overlap(slot.obs_system, slot.obs_system, s_ao);
+      const std::size_t n_mo_ur = ur.n_occ_alpha + ur.n_vir_alpha;
+      auto subspace_err = [&](const std::vector<double>& c_f12, const std::vector<double>& c_ur,
+                              std::size_t n_o) -> double {
+        if (n_o == 0) return 0.0;
+        const std::size_t n_mo_f12 = c_f12.size() / nbf;
+        std::vector<double> ca(nbf * n_o, 0.0), cb(nbf * n_o, 0.0), scb(nbf * n_o, 0.0),
+            ov(n_o * n_o, 0.0), oto(n_o * n_o, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t i = 0; i < n_o; ++i) {
+            ca[mu * n_o + i] = c_f12[mu * n_mo_f12 + i];
+            cb[mu * n_o + i] = c_ur[mu * n_mo_ur + i];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', nbf, n_o, nbf, s_ao.data(), cb.data(), scb.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        tensor::cpu_gemm('T', 'N', n_o, n_o, nbf, ca.data(), scb.data(), ov.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        tensor::cpu_gemm('T', 'N', n_o, n_o, n_o, ov.data(), ov.data(), oto.data(), 1.0, 0.0,
+                         req.linalg_plan);
+        double merr = 0.0;
+        for (std::size_t i = 0; i < n_o; ++i) {
+          for (std::size_t j = 0; j < n_o; ++j) {
+            merr = std::max(merr, std::abs(oto[i * n_o + j] - ((i == j) ? 1.0 : 0.0)));
+          }
+        }
+        return merr;
+      };
+      const double err_a =
+          subspace_err(fr.mo_coefficients_obs, ur.canonical_mo_alpha, ur.n_occ_alpha);
+      const double err_b =
+          subspace_err(fr.mo_coefficients_obs_beta, ur.canonical_mo_beta, ur.n_occ_beta);
+      const double sub_err = std::max(err_a, err_b);
+      if (!std::isfinite(sub_err) || sub_err > 1.0e-5) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal UHF F12/Smooth occupied subspace mismatch: max_err = " +
+            std::to_string(sub_err));
+      }
+      out.cabs_rank = fr.n_cabs;
+      out.same_root_hf_diff = hf_diff;
+      out.same_root_subspace_error = sub_err;
+      cabs_e = fr.cabs_singles_energy;
+      out.f12_inc_e = fr.f12_correction_energy;
+      out.work += fr.contraction_work;
+      if (compute_forces) {
+        cabs_f = fr.cabs_singles_forces;
+        out.f12_inc_f = fr.f12_correction_forces;
+      }
+    }
+    out.hf_energy = ur.hf_energy;
+    out.n_occ = ur.n_occ_alpha;
+    out.n_occ_beta = ur.n_occ_beta;
+    const std::size_t n_mo_ur = ur.n_occ_alpha + ur.n_vir_alpha;
+    out.n_obs_ao = (n_mo_ur > 0) ? (ur.canonical_mo_alpha.size() / n_mo_ur) : 0;
+    out.mo_coefficients_obs = ur.canonical_mo_alpha;
+    out.mo_coefficients_obs_beta = ur.canonical_mo_beta;
+    out.hf_cabs_e = ur.hf_energy + cabs_e;
     out.mp2_local_e = ur.mp2_corr_energy;
-    out.mp2_f12_e = ur.mp2_corr_energy;
+    out.mp2_f12_e = ur.mp2_corr_energy + out.f12_inc_e;
     out.cc_inc_e = ur.local_cc_increment_energy;
     out.triples_e = ur.triples_energy;
     out.work += ur.contraction_work;
     if (compute_forces) {
-      out.hf_cabs_f = ur.hf_forces;
-      out.mp2_local_f = ur.mp2_forces;
-      out.mp2_f12_f = ur.mp2_forces;
-      out.cc_inc_f = ur.cc_increment_forces;
-      out.triples_f = ur.triples_forces;
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        out.hf_cabs_f[c] = ur.hf_forces[c] + cabs_f[c];
+        out.mp2_local_f[c] = ur.mp2_forces[c];
+        out.mp2_f12_f[c] = ur.mp2_forces[c] + out.f12_inc_f[c];
+        out.cc_inc_f[c] = ur.cc_increment_forces[c];
+        out.triples_f[c] = ur.triples_forces[c];
+      }
     }
     return out;
   }
@@ -188,7 +335,7 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         "SmoothDlpnoFocal local (T+) requires enable_f12=true and cabs_system on the CC slot");
   }
   const bool do_f12 = f12_available && (contribute_f12_energy || want_tplus);
-  if (do_f12 && slot.df_jk_aux_system.has_value()) {
+  if (slot.df_jk_aux_system.has_value()) {
     throw std::invalid_argument(
         "SmoothDlpnoFocal closed-shell Smooth slots require a shared DF auxiliary basis; "
         "separate df_jk_aux_system is not supported because Smooth spatial RHF uses df_aux_system");
@@ -248,11 +395,23 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     sp_opts.ccsd_options.compute_forces = compute_forces;
     sp_opts.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
     sp_opts.ccsd_options.linalg_plan = req.linalg_plan;
+    if (seed_policy == SlotSeedPolicy::UseProjected && warm_density != nullptr &&
+        !warm_density->empty()) {
+      sp_opts.ccsd_options.initial_density = *warm_density;
+    } else if (seed_policy == SlotSeedPolicy::ForceCold) {
+      sp_opts.ccsd_options.initial_density.clear();
+    }
     const auto sr = compute_smooth_spatial_dlpno_cpu(slot.obs_system, slot.df_aux_system, sp_opts);
     if (do_f12) {
       (void)run_matched_f12(sr.hf_energy, sr.canonical_mo_coeffs, sr.n_occ + sr.n_vir,
                             sr.n_active_occ, sr.scf_density, {}, {});
     }
+    out.hf_energy = sr.hf_energy;
+    out.n_occ = sr.n_occ;
+    out.n_occ_beta = 0;
+    const std::size_t n_mo_sr = sr.n_occ + sr.n_vir;
+    out.n_obs_ao = (n_mo_sr > 0) ? (sr.canonical_mo_coeffs.size() / n_mo_sr) : 0;
+    out.mo_coefficients_obs = sr.canonical_mo_coeffs;
     out.hf_cabs_e = sr.hf_energy + cabs_e;
     out.mp2_local_e = sr.mp2_corr_energy;
     out.mp2_f12_e = sr.mp2_corr_energy + out.f12_inc_e;
@@ -273,6 +432,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   topts.spatial_cc_options.ccsd_options.compute_forces = compute_forces;
   topts.spatial_cc_options.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
   topts.spatial_cc_options.ccsd_options.linalg_plan = req.linalg_plan;
+  if (seed_policy == SlotSeedPolicy::UseProjected && warm_density != nullptr &&
+      !warm_density->empty()) {
+    topts.spatial_cc_options.ccsd_options.initial_density = *warm_density;
+  } else if (seed_policy == SlotSeedPolicy::ForceCold) {
+    topts.spatial_cc_options.ccsd_options.initial_density.clear();
+  }
 
   if (!want_tplus) {
     const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
@@ -280,6 +445,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       (void)run_matched_f12(tr.hf_energy, tr.canonical_mo_coeffs, tr.n_occ + tr.n_vir,
                             tr.n_active_occ, tr.scf_density, {}, {});
     }
+    out.hf_energy = tr.hf_energy;
+    out.n_occ = tr.n_occ;
+    out.n_occ_beta = 0;
+    const std::size_t n_mo_tr = tr.n_occ + tr.n_vir;
+    out.n_obs_ao = (n_mo_tr > 0) ? (tr.canonical_mo_coeffs.size() / n_mo_tr) : 0;
+    out.mo_coefficients_obs = tr.canonical_mo_coeffs;
     out.hf_cabs_e = tr.hf_energy + cabs_e;
     out.mp2_local_e = tr.mp2_corr_energy;
     out.mp2_f12_e = tr.mp2_corr_energy + out.f12_inc_e;
@@ -388,6 +559,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
   const auto tr = detail::compute_smooth_local_triples_with_tplus_hook(
       slot.obs_system, slot.df_aux_system, topts, &tplus_hook);
+  out.hf_energy = tr.hf_energy;
+  out.n_occ = tr.n_occ;
+  out.n_occ_beta = 0;
+  const std::size_t n_mo_tr = tr.n_occ + tr.n_vir;
+  out.n_obs_ao = (n_mo_tr > 0) ? (tr.canonical_mo_coeffs.size() / n_mo_tr) : 0;
+  out.mo_coefficients_obs = tr.canonical_mo_coeffs;
   out.hf_cabs_e = tr.hf_energy + cabs_e;
   out.mp2_local_e = tr.mp2_corr_energy;
   out.mp2_f12_e = tr.mp2_corr_energy + out.f12_inc_e;
@@ -484,25 +661,84 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
   const bool cc_on_primary = !request.ccsd_slot.has_value();
 
+  // Validate CBS extrapolation parameters up front before launching slot calculations.
+  double w_hf_lo = 1.0, w_hf_hi = 0.0, w_mp2_lo = 1.0, w_mp2_hi = 0.0;
+  if (request.high_cardinal_slot.has_value()) {
+    std::tie(w_hf_lo, w_hf_hi) = exp_cbs_weights(
+        request.primary_slot.cardinal, request.high_cardinal_slot->cardinal, request.hf_cbs_alpha);
+    std::tie(w_mp2_lo, w_mp2_hi) =
+        power_cbs_weights(request.primary_slot.cardinal, request.high_cardinal_slot->cardinal,
+                          request.corr_cbs_exponent);
+  }
+  double w_cc_lo = 1.0, w_cc_hi = 0.0;
+  if (request.include_ccsd && request.high_ccsd_slot.has_value()) {
+    const int n_lo_cc = cc_on_primary ? request.primary_slot.cardinal : request.ccsd_slot->cardinal;
+    std::tie(w_cc_lo, w_cc_hi) =
+        power_cbs_weights(n_lo_cc, request.high_ccsd_slot->cardinal, request.corr_cbs_exponent);
+  }
+
+  auto push_continuity_state = [&](const std::string& slot_name, const SlotEval& ev) {
+    res.slot_continuity_states.push_back(f12::F12FocalSlotContinuityState{
+        slot_name, ev.n_occ, ev.n_occ_beta, ev.cabs_rank, ev.n_obs_ao, ev.mo_coefficients_obs,
+        ev.mo_coefficients_obs_beta});
+  };
+
   // 1. Primary (and optional high-cardinal CBS) HF[+CABS] + local MP2[-F12] evaluation!
   const auto prim = eval_slot(request.primary_slot, request,
                               /*run_ccsd=*/request.include_ccsd && cc_on_primary,
                               cc_on_primary ? request.triples_model : SmoothFocalTriplesModel::None,
                               use_uhf, do_forces, /*contribute_f12_energy=*/true);
   record_slot_prov(prim);
+  res.primary_hf_energy = prim.hf_energy;
+  push_continuity_state("primary", prim);
   res.provenance.contraction_work += prim.work;
+
+  auto try_warm_density = [&](const core::System& dst_obs) -> std::vector<double> {
+    if (use_uhf || !request.cross_basis_warm_start || prim.n_occ == 0 ||
+        prim.mo_coefficients_obs.empty()) {
+      return {};
+    }
+    try {
+      return f12::project_occupied_subspace_density_cpu(request.primary_slot.obs_system,
+                                                        prim.mo_coefficients_obs, prim.n_occ,
+                                                        dst_obs, request.linalg_plan)
+          .density;
+    } catch (const std::exception&) {
+      return {};
+    }
+  };
+  auto eval_slot_warm = [&](const SmoothDlpnoFocalSlot& slot, bool run_ccsd,
+                            SmoothFocalTriplesModel t_model,
+                            bool contribute_f12_energy) -> SlotEval {
+    const auto& caller_seed = request.rhf_options.spatial_cc_options.ccsd_options.initial_density;
+    // Preserve an explicit caller seed when this secondary slot uses the same OBS basis;
+    // otherwise never leak the primary-sized AO density into a different secondary basis.
+    if (!use_uhf && !caller_seed.empty() &&
+        same_obs_basis(request.primary_slot.obs_system, slot.obs_system)) {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       SlotSeedPolicy::InheritCaller, nullptr);
+    }
+    const auto warm = try_warm_density(slot.obs_system);
+    if (warm.empty()) {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       SlotSeedPolicy::ForceCold, nullptr);
+    }
+    try {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       SlotSeedPolicy::UseProjected, &warm);
+    } catch (const std::runtime_error&) {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       SlotSeedPolicy::ForceCold, nullptr);
+    }
+  };
 
   if (request.high_cardinal_slot.has_value()) {
     res.provenance.cbs_hf_mp2_active = true;
-    const auto [w_hf_lo, w_hf_hi] = exp_cbs_weights(
-        request.primary_slot.cardinal, request.high_cardinal_slot->cardinal, request.hf_cbs_alpha);
-    const auto [w_mp2_lo, w_mp2_hi] =
-        power_cbs_weights(request.primary_slot.cardinal, request.high_cardinal_slot->cardinal,
-                          request.corr_cbs_exponent);
-    const auto hi = eval_slot(*request.high_cardinal_slot, request, /*run_ccsd=*/false,
-                              SmoothFocalTriplesModel::None, use_uhf, do_forces,
-                              /*contribute_f12_energy=*/true);
+    const auto hi = eval_slot_warm(*request.high_cardinal_slot, /*run_ccsd=*/false,
+                                   SmoothFocalTriplesModel::None, /*contribute_f12_energy=*/true);
     record_slot_prov(hi);
+    res.high_cardinal_hf_energy = hi.hf_energy;
+    push_continuity_state("high_cardinal", hi);
     res.provenance.contraction_work += hi.work;
 
     push_comp("hf_cabs_low", w_hf_lo, prim.hf_cabs_e, prim.hf_cabs_f, res.hf_cabs_energy,
@@ -522,12 +758,13 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
   // 2. Local CCSD increment and local triples / (T+) (single-cardinal or two-point CBS)!
   if (request.include_ccsd) {
-    const SlotEval cc_lo = cc_on_primary ? prim
-                                         : eval_slot(*request.ccsd_slot, request, /*run_ccsd=*/true,
-                                                     request.triples_model, use_uhf, do_forces,
-                                                     /*contribute_f12_energy=*/false);
+    const SlotEval cc_lo =
+        cc_on_primary ? prim
+                      : eval_slot_warm(*request.ccsd_slot, /*run_ccsd=*/true, request.triples_model,
+                                       /*contribute_f12_energy=*/false);
     if (!cc_on_primary) {
       record_slot_prov(cc_lo);
+      push_continuity_state("ccsd", cc_lo);
       res.provenance.contraction_work += cc_lo.work;
     }
     res.provenance.tplus_scale_factor = cc_lo.tplus_scale;
@@ -538,13 +775,10 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
     if (request.high_ccsd_slot.has_value()) {
       res.provenance.cbs_ccsd_active = true;
-      const int n_lo = cc_on_primary ? request.primary_slot.cardinal : request.ccsd_slot->cardinal;
-      const auto [w_cc_lo, w_cc_hi] =
-          power_cbs_weights(n_lo, request.high_ccsd_slot->cardinal, request.corr_cbs_exponent);
-      const auto cc_hi = eval_slot(*request.high_ccsd_slot, request, /*run_ccsd=*/true,
-                                   request.triples_model, use_uhf, do_forces,
-                                   /*contribute_f12_energy=*/false);
+      const auto cc_hi = eval_slot_warm(*request.high_ccsd_slot, /*run_ccsd=*/true,
+                                        request.triples_model, /*contribute_f12_energy=*/false);
       record_slot_prov(cc_hi);
+      push_continuity_state("high_ccsd", cc_hi);
       res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
       res.provenance.tplus_high_orbital_scales = cc_hi.tplus_orbital_scales;
       res.provenance.contraction_work += cc_hi.work;
@@ -576,8 +810,19 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       cv_opts.compute_forces = do_forces;
       cv_opts.metric_relative_threshold = request.metric_relative_threshold;
       cv_opts.linalg_plan = request.linalg_plan;
-      const auto cv =
-          f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      bool injected_warm = false;
+      if (cv_opts.initial_density.empty()) {
+        cv_opts.initial_density = try_warm_density(cv_slot.obs_system);
+        injected_warm = !cv_opts.initial_density.empty();
+      }
+      f12::DeltaCvResult cv{};
+      try {
+        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      } catch (const std::runtime_error&) {
+        if (!injected_warm) throw;
+        cv_opts.initial_density.clear();
+        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      }
       push_comp("delta_cv", 1.0, cv.delta_cv_energy, cv.delta_cv_forces, res.delta_cv_energy,
                 res.delta_cv_forces);
     } else {
@@ -607,22 +852,31 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     }
   }
 
-  // 4. Optional additive ΔSR (spin-free X2C-1e / DLU-X2C-1e scalar-relativistic) correction!
+  // 4. Optional additive ΔSR (spin-free X2C-1e / DLU-X2C-1e scalar-relativistic) correction
+  //    for both closed-shell RHF and open-shell UHF slots!
   if (request.delta_sr_slot.has_value()) {
-    if (use_uhf) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal additive X2C ΔSR is currently supported for closed-shell RHF slots "
-          "(heavy-atom open-shell scalar relativity is provided by small-core MDF ECPs)");
-    }
     const auto& sr_slot = *request.delta_sr_slot;
     f12::F12CorrectionOptions sr_opts = sr_slot.options;
+    sr_opts.unrestricted =
+        use_uhf || sr_opts.unrestricted || (sr_slot.obs_system.multiplicity != 1);
     sr_opts.compute_forces = do_forces;
     sr_opts.metric_relative_threshold = request.metric_relative_threshold;
     sr_opts.linalg_plan = request.linalg_plan;
-    const auto sr =
-        f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
-    push_comp("delta_sr", 1.0, sr.delta_sr_total_energy, sr.delta_sr_total_forces,
-              res.delta_sr_energy, res.delta_sr_forces);
+    bool injected_warm = false;
+    if (!sr_opts.unrestricted && sr_opts.initial_density.empty()) {
+      sr_opts.initial_density = try_warm_density(sr_slot.obs_system);
+      injected_warm = !sr_opts.initial_density.empty();
+    }
+    f12::DeltaSrResult sr{};
+    try {
+      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    } catch (const std::runtime_error&) {
+      if (!injected_warm) throw;
+      sr_opts.initial_density.clear();
+      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    }
+    push_comp(sr.is_unrestricted ? "delta_sr_uhf" : "delta_sr", 1.0, sr.delta_sr_total_energy,
+              sr.delta_sr_total_forces, res.delta_sr_energy, res.delta_sr_forces);
   }
 
   res.provenance.is_hybrid_f12_conventional_cc = res.provenance.f12_active && request.include_ccsd;

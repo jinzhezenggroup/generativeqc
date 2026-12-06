@@ -81,6 +81,9 @@ struct SmoothPnoCcsdOptions {
   bool filter_singles{true};
   /** Optional explicit initial orthogonal occupied rotation U_init [n_occ, n_occ] for PM. */
   std::vector<double> initial_localization_rotation;
+  /** Optional warm-start AO spin-orbital density D = C_occ C_occ^T [nbf, nbf] (trace(D S)=n_occ)
+   * to seed closed-shell DF-RHF SCF onto a projected cross-basis root. */
+  std::vector<double> initial_density;
   /** Skip occupied localization (keep canonical occupied orbitals, e.g. for controls). */
   bool localize_occupied{true};
   /** Number of lowest canonical occupied spatial orbitals frozen from correlation (0 = all active).

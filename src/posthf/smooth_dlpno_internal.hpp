@@ -152,7 +152,14 @@ struct SmoothTriplesHookInput {
   const std::vector<double>* f_loc{nullptr};                        // [n_mo, n_mo]
   const std::vector<double>* t1{nullptr};                           // [ov]
   const std::vector<double>* t2{nullptr};                           // [oo, vv]
+  const std::vector<int>* aux_atoms{nullptr};                       // [naux]
+  const std::vector<double>* j_ao{nullptr};                         // [naux, naux]
+  const std::vector<double>* three_center_ao{nullptr};              // [nbf*nbf, naux]
+  const std::vector<double>* l_occ{nullptr};                        // [nbf, n_occ]
+  const std::vector<double>* c_vir{nullptr};                        // [nbf, n_vir]
   const std::vector<double>* triples_orbital_weights{nullptr};      // optional [n_occ] for (T+)
+  const tensor::CpuSymmetricEigenResult* j_eig{nullptr};
+  const std::vector<std::size_t>* j_kept{nullptr};
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
 };
@@ -167,13 +174,17 @@ struct SmoothTriplesHookOutput {
   std::size_t hard_triple_count{0};
   std::size_t hard_tno_rank_sum{0};
   std::size_t partial_tno_count{0};
-  std::vector<double> bar_t1;      // [ov]
-  std::vector<double> bar_t2;      // [oo, vv]
-  std::vector<double> bar_b_loc;   // [naux, n_mo, n_mo]
-  std::vector<double> bar_f_loc;   // [n_mo, n_mo]
-  std::vector<double> bar_w_eff;   // [oo, vv]
-  std::vector<double> bar_d_pair;  // [oo, vv]
-  std::vector<double> bar_d_atom;  // [n_occ, n_atoms]
+  std::vector<double> bar_t1;           // [ov]
+  std::vector<double> bar_t2;           // [oo, vv]
+  std::vector<double> bar_b_loc;        // [naux, n_mo, n_mo]
+  std::vector<double> bar_f_loc;        // [n_mo, n_mo]
+  std::vector<double> bar_w_eff;        // [oo, vv]
+  std::vector<double> bar_d_pair;       // [oo, vv]
+  std::vector<double> bar_d_atom;       // [n_occ, n_atoms]
+  std::vector<double> bar_j_ao_extra;   // optional [naux, naux] (triple-local fitting)
+  std::vector<double> bar_3c_ao_extra;  // optional [nbf*nbf, naux] (triple-local fitting)
+  std::vector<double> bar_l_occ_extra;  // optional [nbf, n_occ] (triple-local fitting)
+  std::vector<double> bar_c_vir_extra;  // optional [nbf, n_vir] (triple-local fitting)
 };
 
 using SmoothTriplesHookFn =

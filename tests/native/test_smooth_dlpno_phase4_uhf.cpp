@@ -10,15 +10,23 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "dft/grid.hpp"
+#include "dft/xc.hpp"
 #include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 #include "posthf/smooth_dlpno_uhf.hpp"
+#include "scf/fock_build.hpp"
+#include "scf/fock_prepared.hpp"
+#include "scf/mean_field.hpp"
+#include "scf/reference/mean_field.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cublas_v2.h>
 #include <cuda_runtime_api.h>
+
+#include "dft/cuda_ks.hpp"
 #endif
 
 namespace {
@@ -225,21 +233,27 @@ UhfFdErrors check_uhf_richardson_fd(const std::vector<Atom>& atoms, int charge, 
       return central_2pt ? -(ep1 - em1) / (2.0 * step)
                          : -(-ep2 + 8.0 * ep1 - 8.0 * em1 + em2) / (12.0 * step);
     };
-    errs.hf = std::max(errs.hf, std::abs(r0.hf_forces[c] - rich(rp1.hf_energy, rm1.hf_energy,
-                                                                rp2.hf_energy, rm2.hf_energy)));
-    errs.mp2 = std::max(
-        errs.mp2, std::abs(r0.mp2_forces[c] - rich(rp1.mp2_corr_energy, rm1.mp2_corr_energy,
-                                                   rp2.mp2_corr_energy, rm2.mp2_corr_energy)));
-    errs.cc_inc = std::max(
-        errs.cc_inc, std::abs(r0.cc_increment_forces[c] -
-                              rich(rp1.local_cc_increment_energy, rm1.local_cc_increment_energy,
-                                   rp2.local_cc_increment_energy, rm2.local_cc_increment_energy)));
-    errs.triples = std::max(errs.triples, std::abs(r0.triples_forces[c] -
-                                                   rich(rp1.triples_energy, rm1.triples_energy,
-                                                        rp2.triples_energy, rm2.triples_energy)));
-    errs.total = std::max(errs.total,
-                          std::abs(r0.total_forces[c] - rich(rp1.total_energy, rm1.total_energy,
-                                                             rp2.total_energy, rm2.total_energy)));
+    auto upd_finite = [&](double& acc, double analytic, double fd_val, const char* label) {
+      require(std::isfinite(analytic) && std::isfinite(fd_val),
+              std::string("non-finite force in check_uhf_richardson_fd for ") + label);
+      acc = std::max(acc, std::abs(analytic - fd_val));
+    };
+    upd_finite(errs.hf, r0.hf_forces[c],
+               rich(rp1.hf_energy, rm1.hf_energy, rp2.hf_energy, rm2.hf_energy), "hf");
+    upd_finite(
+        errs.mp2, r0.mp2_forces[c],
+        rich(rp1.mp2_corr_energy, rm1.mp2_corr_energy, rp2.mp2_corr_energy, rm2.mp2_corr_energy),
+        "mp2");
+    upd_finite(errs.cc_inc, r0.cc_increment_forces[c],
+               rich(rp1.local_cc_increment_energy, rm1.local_cc_increment_energy,
+                    rp2.local_cc_increment_energy, rm2.local_cc_increment_energy),
+               "cc_inc");
+    upd_finite(errs.triples, r0.triples_forces[c],
+               rich(rp1.triples_energy, rm1.triples_energy, rp2.triples_energy, rm2.triples_energy),
+               "triples");
+    upd_finite(errs.total, r0.total_forces[c],
+               rich(rp1.total_energy, rm1.total_energy, rp2.total_energy, rm2.total_energy),
+               "total");
   }
   return errs;
 }
@@ -460,10 +474,9 @@ void test_heavy_halogen_ecp_closed_and_open_shell() {
       opts.compute_forces = true;
 
       // Default CI checks heavy-atom ECP center (2) for BrH2(T0) and IH2(T1); set
-      // GENERATIVEQC_SMOOTH_DLPNO_FULL_FD=1 to sweep both T0 and T1 across {0, 2, 8} / {2, 8}.
+      // GENERATIVEQC_SMOOTH_DLPNO_FULL_FD=1 to sweep both T0 and T1 across ALL 9/9 Cartesian axes!
       const std::vector<std::size_t> test_coords =
-          full_fd ? ((model == SmoothTriplesModel::LocalT0) ? std::vector<std::size_t>{0, 2, 8}
-                                                            : std::vector<std::size_t>{2, 8})
+          full_fd ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}
                   : std::vector<std::size_t>{2};
       const auto fd = check_uhf_richardson_fd(atoms, 0, 2, opts, /*attach_ecp=*/true, test_coords,
                                               5.0e-4, false, false);
@@ -634,6 +647,304 @@ void test_uhf_size_consistency_and_dm0_handoff() {
   }
 }
 
+void test_uhf_full_dual_domain_forces() {
+  // Open-shell OH doublet: verify spin-resolved moving PAO domain, regularized local DF fitting,
+  // independent smooth UMP2-PNO compression, and ALL-COUPLED UHF dual-domain + (T0)/(T1) forces
+  // across ALL 6/6 Cartesian axes!
+  const std::vector<Atom> atoms = {
+      Atom{8, {0.0, 0.0, 0.0}},
+      Atom{1, {0.12, -0.08, 1.85}},
+  };
+  const auto [obs, aux] = build_system(atoms, 0, 2, /*attach_ecp=*/false, /*sto3g_light=*/false);
+  const std::vector<std::size_t> all6 = {0, 1, 2, 3, 4, 5};
+
+  // (1) Full-1 limit recovery: PAO + local-fit (1e-18, 1e-17) must match global DF to < 1e-11!
+  {
+    SmoothUhfDlpnoOptions glob{};
+    glob.mode = SmoothPnoMode::SmoothQuintic;
+    glob.n_lo = 1.0e-5;
+    glob.n_hi = 1.0e-3;
+    glob.include_ccsd = true;
+    glob.compute_forces = true;
+    const auto rg = compute_smooth_uhf_dlpno_cpu(obs, aux, glob);
+
+    SmoothUhfDlpnoOptions loc = glob;
+    loc.enable_pao_domain = true;
+    loc.pao_lo = 1.0e-18;
+    loc.pao_hi = 1.0e-17;
+    loc.enable_local_fitting = true;
+    loc.fit_lo = 1.0e-18;
+    loc.fit_hi = 1.0e-17;
+    loc.fit_gamma = 0.05;
+    const auto rl = compute_smooth_uhf_dlpno_cpu(obs, aux, loc);
+    const double dE = std::abs(rl.total_energy - rg.total_energy);
+    double max_dF = 0.0;
+    for (std::size_t c = 0; c < 6; ++c) {
+      max_dF = std::max(max_dF, std::abs(rl.total_forces[c] - rg.total_forces[c]));
+    }
+    std::cout << "[uhf-dual-full1] |dE|=" << dE << " max|dF|=" << max_dF << "\n";
+    require(dE < 1.0e-11 && max_dF < 1.0e-10, "UHF dual-domain full-1 limit mismatch vs global DF");
+  }
+
+  // (1b) Rank-truncated auxiliary metric (metric_relative_threshold = 1e-2 dropping real modes):
+  //      local fit at w = 1 must match global DF's spectral cutoff in energy, and its analytic
+  //      forces (using Daleckii-Krein spectral pullback) must match 4-point Richardson FD!
+  {
+    SmoothUhfDlpnoOptions glob{};
+    glob.mode = SmoothPnoMode::FullCanonical;
+    glob.include_ccsd = false;
+    glob.metric_relative_threshold = 1.0e-2;
+    glob.compute_forces = false;
+    const auto rg = compute_smooth_uhf_dlpno_cpu(obs, aux, glob);
+
+    SmoothUhfDlpnoOptions loc = glob;
+    loc.enable_local_fitting = true;
+    loc.fit_lo = 1.0e-18;
+    loc.fit_hi = 1.0e-17;
+    loc.fit_gamma = 0.05;
+    loc.compute_forces = true;
+    const auto rl = compute_smooth_uhf_dlpno_cpu(obs, aux, loc);
+    const double dE = std::abs(rl.mp2_corr_energy - rg.mp2_corr_energy);
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, loc, false, {0, 5}, 4.0e-4, false, false);
+    std::cout << "[uhf-lfit-truncated-metric] |dE_mp2|=" << dE << " fd_mp2=" << fd.mp2 << "\n";
+    require(std::isfinite(dE) && dE < 1.0e-11 && fd.mp2 < 1.0e-7,
+            "UHF local-fit rank-truncated auxiliary metric parity/FD failed");
+
+    // Partial-weight (0 < w < 1) local fit on the same rank-truncated auxiliary metric: verifies
+    // smooth C^infinity behavior with zero moving-mode rank crossings and exact reverse-mode FD!
+    SmoothUhfDlpnoOptions loc_part = loc;
+    loc_part.fit_lo = 0.05;
+    loc_part.fit_hi = 0.85;
+    loc_part.fit_gamma = 0.1;
+    const auto fd_part =
+        check_uhf_richardson_fd(atoms, 0, 2, loc_part, false, {0, 5}, 4.0e-4, false, false);
+    std::cout << "[uhf-lfit-partial-truncated] fd_mp2=" << fd_part.mp2 << "\n";
+    require(fd_part.mp2 < 1.0e-7,
+            "UHF partial-weight local-fit rank-truncated auxiliary metric FD failed");
+  }
+
+  // (2) Isolated moving PAO domain on OH doublet (6/6 axes):
+  {
+    SmoothUhfDlpnoOptions o{};
+    o.mode = SmoothPnoMode::FullCanonical;
+    o.enable_pao_domain = true;
+    o.pao_lo = 0.05;
+    o.pao_hi = 0.85;
+    o.include_ccsd = true;
+    o.compute_forces = true;
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, o, false, all6, 4.0e-4, false, false);
+    std::cout << "[uhf-pao-only-6/6] MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc
+              << " TOT=" << fd.total << "\n";
+    require(fd.mp2 < 1.0e-7 && fd.cc_inc < 1.0e-7 && fd.total < 1.0e-7,
+            "UHF isolated moving PAO 6/6-axis FD failed");
+  }
+
+  // (3) Isolated regularized local DF fitting on OH doublet (6/6 axes):
+  {
+    SmoothUhfDlpnoOptions o{};
+    o.mode = SmoothPnoMode::FullCanonical;
+    o.enable_local_fitting = true;
+    o.fit_lo = 0.05;
+    o.fit_hi = 0.85;
+    o.fit_gamma = 0.1;
+    o.include_ccsd = true;
+    o.compute_forces = true;
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, o, false, all6, 4.0e-4, false, false);
+    std::cout << "[uhf-lfit-only-6/6] MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc
+              << " TOT=" << fd.total << "\n";
+    require(fd.mp2 < 1.0e-7 && fd.cc_inc < 1.0e-7 && fd.total < 1.0e-7,
+            "UHF isolated local DF fitting 6/6-axis FD failed");
+  }
+
+  // (4) Isolated independent Smooth UMP2-PNO on OH doublet (6/6 axes):
+  {
+    SmoothUhfDlpnoOptions o{};
+    o.mode = SmoothPnoMode::FullCanonical;
+    o.mp2_mode = generativeqc::local_cc::SmoothMp2Mode::SmoothMp2Pno;
+    o.mp2_n_lo = 1.0e-5;
+    o.mp2_n_hi = 1.0e-3;
+    o.include_ccsd = true;
+    o.compute_forces = true;
+    const auto r0 = compute_smooth_uhf_dlpno_cpu(obs, aux, o);
+    require(r0.mp2_partial_pno_count > 0, "expected active partial MP2-PNOs in UHF SmoothMp2Pno");
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, o, false, all6, 4.0e-4, false, false);
+    std::cout << "[uhf-mp2-pno-only-6/6] mp2_partial=" << r0.mp2_partial_pno_count
+              << " MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc << " TOT=" << fd.total << "\n";
+    require(fd.mp2 < 1.0e-7 && fd.cc_inc < 1.0e-7 && fd.total < 1.0e-7,
+            "UHF isolated SmoothMp2Pno 6/6-axis FD failed");
+  }
+
+  // (5) ALL-COUPLED UHF Dual-Domain (PAO + LocalFit + Pair + SmoothMp2Pno + SmoothQuintic CC-PNO
+  //     + LocalT0/T1 + TNO + TripleScreening) across ALL 6/6 axes + pure-MP2 endpoint vanishing!
+  for (const auto model : {SmoothTriplesModel::LocalT0, SmoothTriplesModel::LocalT1}) {
+    SmoothUhfDlpnoOptions o{};
+    o.mode = SmoothPnoMode::SmoothQuintic;
+    o.n_lo = 1.0e-5;
+    o.n_hi = 1.0e-3;
+    o.enable_pao_domain = true;
+    o.pao_lo = 0.05;
+    o.pao_hi = 0.85;
+    o.enable_local_fitting = true;
+    o.fit_lo = 0.05;
+    o.fit_hi = 0.85;
+    o.fit_gamma = 0.1;
+    o.enable_pair_screening = true;
+    o.pair_lo = 0.01;
+    o.pair_hi = 0.60;
+    o.mp2_mode = generativeqc::local_cc::SmoothMp2Mode::SmoothMp2Pno;
+    o.mp2_n_lo = 5.0e-6;
+    o.mp2_n_hi = 5.0e-4;
+    o.include_ccsd = true;
+    o.triples_model = model;
+    o.enable_tno_filter = true;
+    o.tno_lo = 1.0e-5;
+    o.tno_hi = 1.0e-3;
+    o.enable_triple_screening = true;
+    o.triple_lo = 1.0e-3;
+    o.triple_hi = 0.40;
+    o.compute_forces = true;
+
+    const auto fd = check_uhf_richardson_fd(atoms, 0, 2, o, false, all6, 4.0e-4, false, false);
+    std::cout << "[uhf-ALL-DUAL-6/6-" << (model == SmoothTriplesModel::LocalT0 ? "T0" : "T1")
+              << "] HF=" << fd.hf << " MP2=" << fd.mp2 << " CC_inc=" << fd.cc_inc
+              << " T=" << fd.triples << " TOT=" << fd.total << "\n";
+    require(fd.hf < 1.0e-7 && fd.mp2 < 1.0e-7 && fd.cc_inc < 1.0e-7 && fd.triples < 1.0e-7 &&
+                fd.total < 1.0e-7,
+            "UHF ALL-COUPLED dual-domain 6/6-axis FD failed");
+  }
+
+  // (6) Pure-MP2 endpoint with independent SmoothMp2Pno active: CC increment energy & forces must
+  //     vanish identically even though E_mp2 != E_mp2_anchor!
+  {
+    SmoothUhfDlpnoOptions o{};
+    o.mode = SmoothPnoMode::SmoothQuintic;
+    o.n_lo = 10.0;
+    o.n_hi = 20.0;
+    o.enable_pao_domain = true;
+    o.pao_lo = 0.05;
+    o.pao_hi = 0.85;
+    o.enable_local_fitting = true;
+    o.fit_lo = 0.05;
+    o.fit_hi = 0.85;
+    o.fit_gamma = 0.1;
+    o.mp2_mode = generativeqc::local_cc::SmoothMp2Mode::SmoothMp2Pno;
+    o.mp2_n_lo = 5.0e-6;
+    o.mp2_n_hi = 5.0e-4;
+    o.include_ccsd = true;
+    o.compute_forces = true;
+    const auto r = compute_smooth_uhf_dlpno_cpu(obs, aux, o);
+    double max_fcc = 0.0;
+    for (double v : r.cc_increment_forces) max_fcc = std::max(max_fcc, std::abs(v));
+    std::cout << "[uhf-dual-pure-mp2-endpoint] E_mp2=" << r.mp2_corr_energy
+              << " |E_cc_inc|=" << std::abs(r.local_cc_increment_energy)
+              << " max|F_cc_inc|=" << max_fcc << "\n";
+    require(std::abs(r.local_cc_increment_energy) < 1.0e-13 && max_fcc < 1.0e-12,
+            "UHF dual-domain CC increment must vanish identically at pure-MP2 endpoint");
+  }
+}
+
+void test_native_df_uks_to_smooth_uhf_handoff() {
+  // End-to-end native DF-UKS (CUDA DF-GPU UKS via CudaKsPlan when built with CUDA + GPU visible,
+  // otherwise CPU DF-UKS via scf::run_uks) -> converged spin density dm0_{alpha,beta} handoff into
+  // dual-domain Smooth UHF-DLPNO-CCSD(T0) with analytic forces and same-root verification vs cold
+  // DF-UHF start. Use non-degenerate bent H3 doublet (2 alpha, 1 beta) with unambiguous ground
+  // state so cold DF-UHF and DF-UKS-seeded DF-UHF must reach the identical root.
+  const std::vector<Atom> h3_atoms = {
+      Atom{1, {0.0, 0.0, 0.0}},
+      Atom{1, {1.75, 0.0, 0.0}},
+      Atom{1, {0.82, 1.62, 0.14}},
+  };
+  const auto [obs, aux] = build_system(h3_atoms, /*charge=*/0, /*multiplicity=*/2);
+
+  generativeqc::scf::FockBuildSpec spec;
+  spec.spin = generativeqc::scf::FockSpin::Unrestricted;
+  spec.derivative_order = 0;
+  spec.coulomb.approximation = generativeqc::scf::FockApproximation::DensityFitted;
+  spec.exchange.present = false;
+
+  const generativeqc::dft::AoBasis ao_basis(obs);
+  const generativeqc::dft::GridSpec grid_spec{1, 24, 12, 24, 3, 1.0e-12};
+  const generativeqc::dft::MolecularGrid grid(obs, grid_spec);
+  generativeqc::scf::ScfOptions scf_opts;
+  scf_opts.compute_forces = false;
+  scf_opts.max_iterations = 200;
+  scf_opts.energy_tolerance = 1.0e-12;
+  scf_opts.density_tolerance = 1.0e-10;
+
+  std::string backend_name = "CPU-DF-UKS";
+  generativeqc::scf::ScfResult uks_result;
+#if GENERATIVEQC_HAS_CUDA
+  int cuda_count = 0;
+  if (cudaGetDeviceCount(&cuda_count) == cudaSuccess && cuda_count > 0) {
+    backend_name = "CUDA-DF-GPU-UKS";
+    const auto gpu_strategy =
+        generativeqc::scf::resolve_fock_build(spec, generativeqc::scf::FockBackend::Cuda, 0.0);
+    const generativeqc::scf::PreparedFockPlan gpu_plan(obs, &aux, gpu_strategy, 0);
+    generativeqc::dft::CudaKsPlan ks_plan(gpu_plan, ao_basis, grid, scf_opts,
+                                          generativeqc::dft::SemilocalFamily::Pbe);
+    const auto gpu_summary = ks_plan.run(nullptr, false, false);
+    require(gpu_summary.converged && !ks_plan.failed(),
+            "native CUDA DF-GPU UKS failed to converge for Smooth-UHF handoff");
+    uks_result = ks_plan.result();
+  } else
+#endif
+  {
+    const auto cpu_strategy =
+        generativeqc::scf::resolve_fock_build(spec, generativeqc::scf::FockBackend::Cpu, 0.0);
+    const generativeqc::scf::PreparedFockPlan cpu_plan(obs, &aux, cpu_strategy);
+    uks_result = generativeqc::scf::run_uks(cpu_plan, ao_basis, grid, scf_opts, /*pbe=*/true);
+  }
+  require(uks_result.converged && uks_result.dft_diagnostic.physical_residual < 1.0e-9,
+          "native DF-UKS did not reach stationary residual < 1e-9");
+  const auto [dm0_alpha, dm0_beta] = generativeqc::scf::reference::split_spin_matrices(
+      uks_result.density, uks_result.density.size() / 2);
+
+  SmoothUhfDlpnoOptions cold_opts{};
+  cold_opts.mode = SmoothPnoMode::SmoothQuintic;
+  cold_opts.n_lo = 1.0e-5;
+  cold_opts.n_hi = 1.0e-3;
+  cold_opts.enable_pao_domain = true;
+  cold_opts.pao_lo = 0.05;
+  cold_opts.pao_hi = 0.85;
+  cold_opts.enable_local_fitting = true;
+  cold_opts.fit_lo = 0.05;
+  cold_opts.fit_hi = 0.85;
+  cold_opts.fit_gamma = 0.1;
+  cold_opts.enable_pair_screening = true;
+  cold_opts.pair_lo = 0.01;
+  cold_opts.pair_hi = 0.60;
+  cold_opts.mp2_mode = generativeqc::local_cc::SmoothMp2Mode::SmoothMp2Pno;
+  cold_opts.mp2_n_lo = 5.0e-6;
+  cold_opts.mp2_n_hi = 5.0e-4;
+  cold_opts.include_ccsd = true;
+  cold_opts.triples_model = SmoothTriplesModel::LocalT0;
+  cold_opts.enable_tno_filter = true;
+  cold_opts.tno_lo = 1.0e-5;
+  cold_opts.tno_hi = 1.0e-3;
+  cold_opts.compute_forces = true;
+
+  SmoothUhfDlpnoOptions warm_opts = cold_opts;
+  warm_opts.initial_density_alpha = dm0_alpha;
+  warm_opts.initial_density_beta = dm0_beta;
+
+  const auto r_cold = compute_smooth_uhf_dlpno_cpu(obs, aux, cold_opts);
+  const auto r_warm = compute_smooth_uhf_dlpno_cpu(obs, aux, warm_opts);
+  const double d_hf = std::abs(r_warm.hf_energy - r_cold.hf_energy);
+  const double d_tot = std::abs(r_warm.total_energy - r_cold.total_energy);
+  double max_df = 0.0;
+  for (std::size_t c = 0; c < r_cold.total_forces.size(); ++c) {
+    max_df = std::max(max_df, std::abs(r_warm.total_forces[c] - r_cold.total_forces[c]));
+  }
+  std::cout << std::scientific << std::setprecision(3)
+            << "[uks-to-smooth-uhf-handoff] backend=" << backend_name
+            << " E_uks=" << std::setprecision(10) << uks_result.energy << std::setprecision(3)
+            << " uks_res=" << uks_result.dft_diagnostic.physical_residual
+            << " E_uhf=" << std::setprecision(10) << r_warm.hf_energy << std::setprecision(3)
+            << " |dE_hf|=" << d_hf << " |dE_tot|=" << d_tot << " max|dF|=" << max_df << "\n";
+  require(d_hf < 1.0e-11 && d_tot < 1.0e-11 && max_df < 1.0e-9,
+          "DF-UKS dm0 handoff into Smooth UHF diverged from same-root cold DF-UHF");
+}
+
 #if GENERATIVEQC_HAS_CUDA
 void test_cuda_uhf_pno_aot_parity() {
   int count = 0;
@@ -664,6 +975,8 @@ int main() {
     test_heavy_halogen_ecp_closed_and_open_shell();
     test_distorted_benzene_near_degeneracy();
     test_uhf_size_consistency_and_dm0_handoff();
+    test_uhf_full_dual_domain_forces();
+    test_native_df_uks_to_smooth_uhf_handoff();
 #if GENERATIVEQC_HAS_CUDA
     test_cuda_uhf_pno_aot_parity();
 #endif
