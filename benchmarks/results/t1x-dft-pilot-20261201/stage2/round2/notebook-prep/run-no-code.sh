@@ -83,15 +83,19 @@ stage() (
       f5a|f6)
         for mode in gqc gqc-direct; do
           for sid in "${controls[@]:1}"; do
-            probe_one "$probe" "$mode" "$level" "$sid" incumbent S2R2_COLLECT_AO_DIAGNOSTIC=1
             if [[ "$probe" == f5a ]]; then
+              probe_one "$probe" "$mode" "$level" "$sid" incumbent S2R2_COLLECT_AO_DIAGNOSTIC=1
               probe_one "$probe" "$mode" "$level" "$sid" candidate S2R2_COLLECT_AO_DIAGNOSTIC=1 \
                 GENERATIVEQC_CUDA_KS_AO_DISCOVERY=device
             else
+              probe_one "$probe" "$mode" "$level" "$sid" incumbent
               probe_one "$probe" "$mode" "$level" "$sid" candidate \
                 GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM=1 \
+                GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM_REDUCTION=ordered
+              probe_one "$probe" "$mode" "$level" "$sid" engagement \
+                GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM=1 \
                 GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM_REDUCTION=ordered \
-                "GENERATIVEQC_DF_PROGRESS_TRACE=$work/$probe/diis-$mode-$level-${sid##*:}.jsonl"
+                "GENERATIVEQC_DF_TRACE=$work/$probe/diis-$mode-$level-${sid##*:}.jsonl"
             fi
           done
         done ;;
@@ -103,7 +107,8 @@ stage() (
         fi
         for sid in "${controls[@]:1}"; do
           probe_one "$probe" gqc "$level" "$sid" incumbent
-          probe_one "$probe" gqc "$level" "$sid" candidate "$extra" \
+          probe_one "$probe" gqc "$level" "$sid" candidate "$extra"
+          probe_one "$probe" gqc "$level" "$sid" engagement "$extra" \
             "GENERATIVEQC_DF_PROGRESS_TRACE=$work/$probe/$level-${sid##*:}.jsonl"
         done ;;
       *) exit 2 ;;

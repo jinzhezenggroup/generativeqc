@@ -95,7 +95,7 @@ def main():
     mode = "gqc-direct" if args.kind == "direct-xc" else "gqc"
     evidence = []
     with (args.output / "commands.jsonl").open("x", buffering=1) as log:
-        def run(label, level, sid, config, arm_mode=mode, traced=False, knob=None):
+        def run(label, level, sid, config, arm_mode=mode, traced=False, knob=None, memory=False):
             out = args.output / f"L{level}-{sid.split(':')[-1]}-{label}"
             out.mkdir()
             genome = "gpu4pyscf" if arm_mode.startswith("g4p") or arm_mode == "mixed" else "gqc"
@@ -114,11 +114,28 @@ def main():
             if knob:
                 local.update(knob)
             print(json.dumps({"argv": argv, "overrides": knob}), file=log)
-            with (out / "run.log").open("x") as sink:
-                outcome = subprocess.run(argv, env=local, stdout=sink, stderr=subprocess.STDOUT)
+            with (out / "run.log").open("x") as sink, (out / "memory.csv").open("x") as samples:
+                sampler = None
+                try:
+                    if memory:
+                        sampler = subprocess.Popen(
+                            ["nvidia-smi", "--query-gpu=timestamp,memory.used",
+                             "--format=csv,noheader,nounits", "--loop-ms=100"],
+                            stdout=samples, stderr=sink,
+                        )
+                    outcome = subprocess.run(argv, env=local, stdout=sink, stderr=subprocess.STDOUT)
+                finally:
+                    if sampler is not None:
+                        sampler.terminate()
+                        sampler.wait(timeout=5)
             if outcome.returncode:
                 raise ValueError(f"{label} exit {outcome.returncode}, see {out / 'run.log'}")
-            return read(out / "result/results.jsonl"), out / "result"
+            record = read(out / "result/results.jsonl")
+            if memory:
+                record["sampled_device_peak_mib"] = max(
+                    int(line.rsplit(",", 1)[1]) for line in (out / "memory.csv").read_text().splitlines()
+                )
+            return record, out / "result"
 
         for level in (3, 5):
             caps = read(frozen / f"stream/caps-measure-wb97x-l{level}-589b5c1.json")["caps"][
@@ -153,19 +170,31 @@ def main():
                        "paired_median_saving_s": statistics.median(
                            p["incumbent_s"] - p["candidate_s"] for p in pairs
                        )}
+                prior, _ = run("incumbent-memory", level, sid, args.base, traced=True, memory=True)
+                full, trace = run("candidate-memory", level, sid, args.candidate, traced=True, memory=True)
+                peak = full["sampled_device_peak_mib"]
+                prior_peak = prior["sampled_device_peak_mib"]
+                row["memory"] = {
+                    "incumbent_peak_mib": prior_peak, "candidate_peak_mib": peak,
+                    "sample_interval_ms": 100,
+                }
                 if args.kind == "df-exact-lr" and exact:
-                    full, trace = run("source-receipt", level, sid, args.candidate, traced=True)
                     lr = native_lr(trace)
                     source = progress(trace, "cuda_ks_range_resident_values_prepare")
                     if not accepted(source) or not lr_regions(lr, "lr_gpu_replay/"):
                         raise ValueError("shared retained source did not execute")
-                    shared = progress(trace, "cuda_direct_jk_range_resident_values_prepare")
+                    shared = numeric(source, "resident_shared_shell_source_values")
+                    canonical = numeric(source, "resident_component_source_values")
+                    if shared <= 0:
+                        raise ValueError("no canonical slots filled by the shared producer")
                     # The lease-level quote includes only the selected values and the inverse
                     # map here. Its enclosing numeric capacity covers other source state.
                     values = numeric(source, "required_source_value_bytes")
                     inverse = numeric(source, "required_source_inverse_bytes")
                     if not inverse:
                         raise ValueError("no quoted shared-producer inverse")
+                    if shared + canonical != values // 8 or values % 8:
+                        raise ValueError("population count differs from the quoted FP64 slot count")
                     for allowance in (values + inverse, values + inverse - 1):
                         limited, journal = run(f"cap-{allowance}", level, sid, args.candidate, traced=True,
                                                knob={"GENERATIVEQC_KS_RESIDENT_MAX_BYTES": str(allowance)})
@@ -177,7 +206,11 @@ def main():
                         delta = require_match(limited, full, caps, combined=True)
                         row[f"source_limit_{allowance}"] = {"gpu_replay": use, "parity": delta}
                     row["value_quote"] = {"values": values, "inverse": inverse}
-                    row["population_progress"] = shared
+                    row["populated_slots"] = {"shared": shared, "canonical": canonical}
+                    quote = numeric(source, "admitted_optional_capacity_bytes")
+                    if (peak - prior_peak) * (1 << 20) > quote:
+                        raise ValueError("sampled device memory change exceeds the optional capacity quote")
+                    row["memory"]["optional_capacity_bytes"] = quote
                 evidence.append(row)
                 (args.output / "qualification.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
