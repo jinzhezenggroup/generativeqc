@@ -1,0 +1,580 @@
+{
+  "L3/fitted": {
+    "automatic": {
+      "peak_sampled_bytes": [
+        2060451840,
+        2517630976
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          48881914,
+          225276115
+        ],
+        "erf": [
+          48881914,
+          225276115
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "both": {
+      "peak_sampled_bytes": [
+        2035286016,
+        2333081600
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "f3": {
+      "peak_sampled_bytes": [
+        2033188864,
+        2454716416
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "f4": {
+      "peak_sampled_bytes": [
+        2041577472,
+        2351955968
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        18425856,
+        88897760
+      ]
+    },
+    "all-on": {
+      "peak_sampled_bytes": [
+        2052063232,
+        2351955968
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        18425856,
+        88897760
+      ]
+    }
+  },
+  "L3/exact": {
+    "automatic": {
+      "peak_sampled_bytes": [
+        15761145856,
+        16157507584
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          68845491,
+          235574133
+        ],
+        "erf": [
+          68845491,
+          235574133
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "both": {
+      "peak_sampled_bytes": [
+        15750660096,
+        16123953152
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "f3": {
+      "peak_sampled_bytes": [
+        15750660096,
+        16123953152
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "f4": {
+      "peak_sampled_bytes": [
+        15750660096,
+        16123953152
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "all-on": {
+      "peak_sampled_bytes": [
+        15750660096,
+        16123953152
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    }
+  },
+  "L5/fitted": {
+    "automatic": {
+      "peak_sampled_bytes": [
+        2073034752,
+        2540699648
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          48881914,
+          225276115
+        ],
+        "erf": [
+          48881914,
+          225276115
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "both": {
+      "peak_sampled_bytes": [
+        2066743296,
+        2356150272
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "f3": {
+      "peak_sampled_bytes": [
+        2052063232,
+        2479882240
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        8202240,
+        35553504
+      ]
+    },
+    "f4": {
+      "peak_sampled_bytes": [
+        2054160384,
+        2479882240
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        18425856,
+        88897760
+      ]
+    },
+    "all-on": {
+      "peak_sampled_bytes": [
+        2052063232,
+        2372927488
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          44126618,
+          191646675
+        ],
+        "erf": [
+          44126618,
+          191646675
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          100819835,
+          495423725
+        ],
+        "erf": [
+          100819835,
+          495423725
+        ]
+      },
+      "occupied_spectral_workspace_bytes": [
+        18425856,
+        88897760
+      ]
+    }
+  },
+  "L5/exact": {
+    "automatic": {
+      "peak_sampled_bytes": [
+        15775825920,
+        16184770560
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          68845491,
+          235574133
+        ],
+        "erf": [
+          68845491,
+          235574133
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "both": {
+      "peak_sampled_bytes": [
+        15765340160,
+        16151216128
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "f3": {
+      "peak_sampled_bytes": [
+        15765340160,
+        16151216128
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "f4": {
+      "peak_sampled_bytes": [
+        15765340160,
+        16151216128
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    },
+    "all-on": {
+      "peak_sampled_bytes": [
+        15765340160,
+        16151216128
+      ],
+      "value_peak_quotes_bytes": {
+        "full": [
+          60801171,
+          199217685
+        ],
+        "erf": [
+          60801171,
+          199217685
+        ]
+      },
+      "response_budget_bytes": {
+        "full": [
+          110405409,
+          538447259
+        ],
+        "erf": [
+          110405409,
+          538447259
+        ]
+      },
+      "occupied_spectral_workspace_bytes": null
+    }
+  }
+}
