@@ -320,7 +320,7 @@ void launch_canonical_pair_inverse(cudaStream_t, CanonicalBatch, const int*, con
 }
 generativeqc_status prepare_cuda_direct_jk_range_resident_values(
     CudaDirectJkPlan*, std::size_t, std::uint32_t, FockOperator, double,
-    std::string&, double = 0.0);
+    std::string&, double = 0.0, bool require_shared_lr_population = false);
 void launch_materialized_canonical_jk_kernel(
     cudaStream_t, CanonicalBatch, unsigned, CanonicalPairRows, size_t, size_t, size_t, size_t,
     bool, DirectCoulombRange, double, double, const double*, const double*, const std::uint8_t*,
