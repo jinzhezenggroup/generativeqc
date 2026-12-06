@@ -288,11 +288,15 @@ class Campaign:
                 raise ValueError("bounded F4 tile retry did not engage")
             write(self.root / "f4-bounded-retry.json", squeezed)
 
+        self.qualify_stack(active, base)
+
+    def qualify_stack(self, active, base):
+        preserve_bits = bool(set(active).intersection(F5))
         for (level, index), (both, oracle) in base.items():
             tag = f"L{level}-{index:02d}"
             case = self.cases[index]
             no_f5 = tuple(name for name in active if name not in F5)
-            if set(no_f5) == set(active):
+            if not preserve_bits:
                 earlier = both
             else:
                 earlier = self.inspect(
@@ -300,9 +304,29 @@ class Campaign:
                 )
             _, observed = self.inspect(
                 case, level, f"{tag}-all-on", flags(active, verify=True), oracle, earlier,
-                same_bits=True,
+                same_bits=preserve_bits,
             )
             write(self.root / f"{tag}-all-on.json", dict(case, level=level, **observed))
+
+    def resume_stack_engagement(self, prior):
+        # Retain every completed individual qualification and its oracle.
+        # Continue after the combined preflight used the F5 bit gate even
+        # though every F5 switch had already been excluded.
+        active = read(prior / "qualification.json")["active"]
+        prior_cohort = read(prior / "cohort.json")
+        if self.cases != prior_cohort or set(active).intersection(F5):
+            raise ValueError("resume needs the pinned cohort and a stack without F5")
+        base = {}
+        for level in LEVELS:
+            for index, case in enumerate(self.cases):
+                tag = f"L{level}-{index:02d}"
+                observed = read(prior / f"{tag}-engagement.json")
+                if observed["id"] != case["id"] or observed["coord_sha256"] != case["coord_sha256"]:
+                    raise ValueError("resume engagement differs from the registered geometry")
+                both = read(prior / f"{tag}-both/results.jsonl")
+                oracle = read(prior / f"{tag}-oracle/results.jsonl")
+                base[level, index] = ((both, observed["arms"]["both"]), oracle)
+        self.qualify_stack(active, base)
 
     def profile(self):
         (case,) = [case for case in self.cases if case["id"].endswith("rxn5941:9")]
@@ -362,6 +386,8 @@ def main():
     with controller.commands:
         if stage == "engagement":
             controller.engagement()
+        elif stage == "resume-stack-engagement":
+            controller.resume_stack_engagement(Path(sys.argv[6]))
         elif stage == "profile":
             controller.profile()
         elif stage == "pairs":

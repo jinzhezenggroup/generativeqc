@@ -1,0 +1,3 @@
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'
+5083eea8a705e620a23eac38ac0e26dd42eb01bc1979827c3189eb19fcc99e91  envelope.json.gz
+bfa3d4ea18465fcb2c2cffffc7c69873c04a5ab534dcb529beb6d8c050464db4  printed-trace-inventory.json

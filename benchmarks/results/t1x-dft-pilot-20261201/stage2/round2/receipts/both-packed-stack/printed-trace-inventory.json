@@ -1,0 +1,598 @@
+{
+  "water/b3lyp/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "full",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/hf/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "full",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/m06-2x/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "full",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/pbe/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "pure-j",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/pbe0/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "full",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/r2scan/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "pure-j",
+    "variants": [
+      "W"
+    ]
+  },
+  "water/wb97m-v/12": {
+    "shape": {
+      "auxiliary_l_max": 4,
+      "dense_raw_bytes": 33325056,
+      "nao": 96,
+      "naux": 452,
+      "orbital_l_max": 2
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "cbs/qm7_full_df/3/cc-pvdz": {
+    "shape": {
+      "auxiliary": "cc-pvdz-jkfit",
+      "dense_raw_bytes": 21194048,
+      "nao": 82,
+      "naux": 394,
+      "orbital": "cc-pvdz"
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "cbs/qm7_full_df/4/cc-pvdz": {
+    "shape": {
+      "auxiliary": "cc-pvdz-jkfit",
+      "dense_raw_bytes": 45842880,
+      "nao": 106,
+      "naux": 510,
+      "orbital": "cc-pvdz"
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "sgdml_full_df/benzene": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 58014144,
+      "nao": 114,
+      "naux": 558,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "sgdml_full_df/malonaldehyde": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 28641600,
+      "nao": 90,
+      "naux": 442,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "df_ccsdt_single_basis/C3": {
+    "shape": {
+      "dense_raw_bytes": 21194048,
+      "nao": 82,
+      "naux": 394
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "df_ccsdt_single_basis/C4": {
+    "shape": {
+      "dense_raw_bytes": 45842880,
+      "nao": 106,
+      "naux": 510
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/01react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 24218200,
+      "nao": 85,
+      "naux": 419,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/01ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 24218200,
+      "nao": 85,
+      "naux": 419,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/02react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 50850680,
+      "nao": 109,
+      "naux": 535,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/02ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 50850680,
+      "nao": 109,
+      "naux": 535,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/04react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 64830144,
+      "nao": 118,
+      "naux": 582,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/04ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 64830144,
+      "nao": 118,
+      "naux": 582,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/06react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 73224360,
+      "nao": 123,
+      "naux": 605,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/06ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 73224360,
+      "nao": 123,
+      "naux": 605,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/08react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 64830144,
+      "nao": 118,
+      "naux": 582,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/08ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 64830144,
+      "nao": 118,
+      "naux": 582,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/10react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 57102968,
+      "nao": 113,
+      "naux": 559,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/10ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 57102968,
+      "nao": 113,
+      "naux": 559,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/11react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 29212648,
+      "nao": 89,
+      "naux": 461,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/11ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 29212648,
+      "nao": 89,
+      "naux": 461,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/12react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 58941704,
+      "nao": 113,
+      "naux": 577,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/12ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 58941704,
+      "nao": 113,
+      "naux": 577,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/14react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 74300928,
+      "nao": 122,
+      "naux": 624,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/14ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 74300928,
+      "nao": 122,
+      "naux": 624,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/18react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 74300928,
+      "nao": 122,
+      "naux": 624,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/18ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 74300928,
+      "nao": 122,
+      "naux": 624,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/20react/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 65816712,
+      "nao": 117,
+      "naux": 601,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "CRBH20/20ts/cc-pvdz": {
+    "shape": {
+      "auxiliary_l_max": 3,
+      "dense_raw_bytes": 65816712,
+      "nao": 117,
+      "naux": 601,
+      "orbital_l_max": 2
+    },
+    "role": "ri-jk-reference",
+    "variants": [
+      "W"
+    ]
+  },
+  "transition1x/wb97x/L3/t1x:C6H12O/rxn5941:9": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": false,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97x/L5/t1x:C6H12O/rxn5941:9": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": false,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97mv/L3/t1x:C6H12O/rxn5941:9": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": false,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97mv/L5/t1x:C6H12O/rxn5941:9": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": false,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97x/L3/t1x:C6H12O/rxn5941:1941": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": true,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97x/L5/t1x:C6H12O/rxn5941:1941": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": true,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97mv/L3/t1x:C6H12O/rxn5941:1941": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": true,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  },
+  "transition1x/wb97mv/L5/t1x:C6H12O/rxn5941:1941": {
+    "shape": {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "spherical_aos": 122,
+      "spherical_auxiliaries": 743,
+      "orbital_max_l": 2,
+      "auxiliary_max_l": 4,
+      "exact": true,
+      "inside": true
+    },
+    "role": "full-and-erf",
+    "variants": [
+      "W",
+      "N"
+    ]
+  }
+}

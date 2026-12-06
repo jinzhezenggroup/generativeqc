@@ -9,6 +9,8 @@ config=$6
 revision=$7
 cutoff=$8
 receipt=$9
+mode=${10:-full}
+prior=${11:-}
 
 end=$(date -u -d "$cutoff" +%s)
 python=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
@@ -59,7 +61,7 @@ run_stage() (
     exit "$status"
   }
   trap finish_stage EXIT
-  if [[ "$stage" == engagement ]]; then
+  if [[ "$stage" == engagement || "$stage" == resume-stack-engagement ]]; then
     "$python" -I -B arm_exec.py "$config" gqc "$work/identity.cache" \
       "$work/drivers/verify_build.py" "$config" "$revision" > "$shared/native.json"
     "$python" -I -B - "$receipt" "$shared/native.json" <<'PY'
@@ -73,13 +75,22 @@ assert build["library_sha256"] == loaded["sha256"]
 assert build["native_source_identity"] == loaded["native_identity"]
 PY
   fi
+  local prerequisite=$work/engagement/qualification.json
+  if [[ "$mode" == resume ]]; then
+    prerequisite=$prior/qualification.json
+    if [[ "$stage" == resume-stack-engagement ]]; then prerequisite=$prior; fi
+  fi
   "$python" -I -B both-packed-stack-campaign.py "$project" "$config" "$output" \
-    "$revision" "$stage" "$work/engagement/qualification.json" > "$saved/controller.log" 2>&1
+    "$revision" "$stage" "$prerequisite" > "$saved/controller.log" 2>&1
 )
 
 # Independent stages keep the measured window and the raw outputs attributable.
 # The longest timing stage budgets for seven repeats of each comparison.
-run_stage engagement 5400
+case "$mode" in
+  full) run_stage engagement 5400 ;;
+  resume) run_stage resume-stack-engagement 2700 ;;
+  *) exit 2 ;;
+esac
 run_stage profile 1200
 run_stage pairs 17100
 date -u +%FT%TZ > "$shared/finished"

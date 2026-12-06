@@ -1,0 +1,2 @@
+envelope {'tune': {'counted': 275, 'outside': 0, 'outside_review1_stream_cost_weight': {'3': 0.0, '5': 0.0}, 'extrema': {'spherical_aos': (82, 122), 'spherical_auxiliaries': (487, 743), 'orbital_max_l': (2, 2), 'auxiliary_max_l': (4, 4)}}, 'development': {'counted': 3600, 'outside': 0, 'outside_review1_stream_cost_weight': {'3': 0.0, '5': 0.0}, 'extrema': {'spherical_aos': (64, 124), 'spherical_auxiliaries': (376, 761), 'orbital_max_l': (2, 2), 'auxiliary_max_l': (4, 4)}}}
+16 matched metrics for the both-only null increment fixture
