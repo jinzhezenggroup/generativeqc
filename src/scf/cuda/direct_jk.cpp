@@ -3202,6 +3202,20 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
     const auto required = cuda_direct_jk_selected_resident_value_bytes(plan, bucket_mask);
     if (!required) return;
     if (required > maximum_bytes) throw std::bad_alloc();
+    // Refuse shared-only erf population before allocating GPU values or launching
+    // component kernels when no eligible shared angular bucket is populated.
+    if (require_shared_lr_population) {
+      bool has_shared_bucket = false;
+      for (std::size_t item = 0; item < plan->diagnostic.batch_size && !has_shared_bucket; ++item)
+        for (unsigned first = 0; first < 7U && !has_shared_bucket; ++first)
+          for (unsigned second = 0; second <= first && !has_shared_bucket; ++second)
+            if (first + second >= 3 && first + second <= 9 &&
+                direct_jk_resident_bucket_count(plan, item, first, second) > 0)
+              has_shared_bucket = true;
+      if (!has_shared_bucket)
+        throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                              "shared erf population has no eligible angular bucket"};
+    }
     if (full_scale != 0.0 && !composite_producer)
       direct_jk_require(plan->resident_values &&
                             plan->resident_operator == FockOperator::LongRange &&

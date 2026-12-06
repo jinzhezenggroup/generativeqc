@@ -608,6 +608,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
         spins == 1 && !nonlocal_correlation && !precision_schedule.any_lower_precision() &&
         following_force_requested && following_force_device_bytes &&
         !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+        !options.density_fitting_memory_budget_bytes &&
+        system.basis_representation == core::kSphericalBasis && system.ecp_terms.empty() &&
+        std::none_of(system.atoms.begin(), system.atoms.end(),
+                     [](const auto& atom) { return atom.ecp_core != 0; }) &&
         maximum_angular <= 2 && direct_nbf <= 256 && xc_layout.npoint >= (1U << 16);
     const auto* selection =
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"

@@ -3536,7 +3536,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
       const bool early_refusal =
           fock_backend == scf::FockBackend::Cuda && !capacity_ &&
-          !options_.reference_memory_budget_bytes && cuda_stationary_shape_binding() &&
+          !options_.reference_memory_budget_bytes &&
+          !options_.density_fitting_memory_budget_bytes && cuda_stationary_shape_binding() &&
           wb97x_lr_response_action(
               initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
               fock_.density_fitting_response_valid(), false) == Wb97xLrResponseAction::PrepareExact;

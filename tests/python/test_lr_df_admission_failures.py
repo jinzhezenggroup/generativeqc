@@ -94,7 +94,7 @@ struct ExecutionPlan {
 };
 struct Options {
   double screening_tolerance=1e-14,density_fitting_relative_threshold=1e-10;
-  std::size_t reference_memory_budget_bytes{};
+  std::size_t reference_memory_budget_bytes{},density_fitting_memory_budget_bytes{};
 };
 bool ks_is_unrestricted(const ExecutionPlan&) { return false; }
 bool ks_is_wb97x_rks(const ExecutionPlan&) noexcept { return wb97x_domain; }
@@ -137,12 +137,13 @@ FACTORY = r"""
 struct PackedEriRequest { std::size_t maximum_bytes; };
 struct ShellEriRequest { std::size_t maximum_bytes; };
 struct KsPreparedState : Owner {
-  KsPreparedState(int,const core::System&,ExecutionPlan plan,Options,int,
+  KsPreparedState(int,const core::System&,ExecutionPlan plan,Options opts,int,
                   generativeqc_backend backend,int,const core::System*,const int* capacity,
                   std::optional<PackedEriRequest> packed_eri,
                   std::optional<ShellEriRequest> shell_eri, bool initial_geometry) {
     assert(!packed_eri && !shell_eri);  // Optional LR admission does not cache exact ERIs.
     execution_plan_=plan;
+    options_=opts;
     backend_=backend;
     capacity_=capacity;
     if (plan.density_fitted_range_exchange && failure==Failure::primary_allocation)
@@ -220,6 +221,17 @@ int main() {
   auto early=owner.make_plan(core::System{});
   assert(early->fitted_lr_response_refused_);
   assert(!early->execution_plan_.density_fitted_range_exchange && live_fitted==0);
+  // Explicit DF/reference/capacity budgets must unwind and rebuild with full cap.
+  for (int budget_case=0; budget_case<3; ++budget_case) {
+    Batch budgeted;
+    budgeted.backend_=GENERATIVEQC_BACKEND_CUDA;
+    if (budget_case==0) budgeted.options_.density_fitting_memory_budget_bytes=64;
+    if (budget_case==1) budgeted.options_.reference_memory_budget_bytes=64;
+    if (budget_case==2) budgeted.capacity_=std::make_unique<int>(1);
+    auto rebuilt=budgeted.make_plan(core::System{});
+    assert(!rebuilt->fitted_lr_response_refused_);
+    assert(!rebuilt->execution_plan_.density_fitted_range_exchange && live_fitted==0);
+  }
   try { owner.make_plan(core::System{}, {}, true); return 1; }
   catch (const generativeqc::Error& error) {
     assert(error.status()==GENERATIVEQC_STATUS_NOT_IMPLEMENTED);

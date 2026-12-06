@@ -596,6 +596,23 @@ int main(int argc, char** argv) {
   require(discarded.prepare(0,systems,100,64,1000,16ULL<<30,"1","discarded-test")
           ==GENERATIVEQC_STATUS_SUCCESS);
   require(!discarded.active() && discarded.completed_value_count()==100);
+  mode=0;
+  for(int bad=0; bad<4; ++bad) {
+    const auto before_creates=creates;
+    scf::cuda_execution::DirectJkSourceLease shared_refused(
+        stream,bad==0 ? scf::FockOperator::FullRange : scf::FockOperator::LongRange,
+        bad==0 ? 0.0 : 0.3,false);
+    require(shared_refused.prepare(
+                0,systems,100,64,1000,16ULL<<30,"1","shared-lr-refusal-test",
+                true,false,1e-12,16ULL<<30,false,
+                scf::cuda_execution::DirectJkSourceAutoPolicy::screened_hybrid_cold,
+                bad==1 ? 0x15U : (1U<<28)-1,1,false,
+                bad==2 ? (64ULL<<20) : 0,(1U<<28)-1,256ULL<<20,
+                bad==3 ? (64ULL<<20) : 0,(1U<<28)-1,{},nullptr,true)
+            ==GENERATIVEQC_STATUS_SUCCESS);
+    require(!shared_refused.active() && creates==before_creates);
+  }
+  require(allocations==0 && plans==0);
 }
 """)
     executable = tmp_path / "probe"
