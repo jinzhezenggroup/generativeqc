@@ -129,3 +129,30 @@ phases. [Build](compact-vxc-build/build.json) ·
 [Stack](compact-vxc-build/compact-vxc-compiler-stack.txt) ·
 [Cache before](compact-vxc-build/cache-before.log) ·
 [Cache after](compact-vxc-build/cache-after.log)
+
+The completed qualification used the new provider on every physical build
+of all eight fitted controls at each level, with the 13 exact controls
+retaining their existing provider. Route, tiles, convergence, J/K actions
+and physical Fock counts were unchanged, with 278 physical builds per level.
+All 42 checks passed the operator-matched oracle caps. The traces support
+declaring the arm. They contribute no endpoint timing credit.
+[Qualification](compact-vxc-engagement/summary.json)
+
+| Grid | Fitted cases with traced Vxc savings | Mean Vxc GPU elapsed reduction (ms) | Max on/off ΔE (Eh) | Max on/off ΔF (Eh/Bohr) | Max candidate ΔE / ΔF against oracle |
+| --- | ---: | ---: | ---: | ---: | --- |
+| L3 | 8 / 8 | 96.119 | 2.274e-13 | 8.257e-11 | 6.245358e-9 Eh / 5.102475e-6 Eh/Bohr |
+| L5 | 8 / 8 | 275.265 | 1.705e-13 | 4.073e-11 | 6.245273e-9 Eh / 5.065184e-6 Eh/Bohr |
+
+The largest fitted provider-plus-output quote was 100,782,368 bytes,
+within 128 MiB. Whole-device fitted maxima were 2,383/2,451 MiB at L3
+and 2,503/2,567 MiB at L5, off/on. The largest individual sampled
+peak differences were 134/164 MiB at L3/L5. Those are whole-device
+samples from separate cold processes. For every control the observed peak,
+the recorded D9 reserve and the optional Vxc budget together fit the
+device. The minimum remaining room after the D9 reserve was
+58,742,145,024 bytes across all controls and 72,201,666,560 bytes
+across fitted controls. R1's seven newly instrumented L5 calls registered
+actual free space between 78,920,220,672 and 82,858,672,128 bytes, with
+zero residency at either level.
+[Capacity](compact-vxc-engagement/capacity-summary.json) ·
+[Physical headroom](compact-vxc-engagement/physical-headroom.json)

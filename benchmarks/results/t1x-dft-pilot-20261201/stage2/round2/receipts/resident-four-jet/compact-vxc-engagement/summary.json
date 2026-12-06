@@ -1,0 +1,369 @@
+{
+  "role": "traced potential GPU window, excludes endpoint credit",
+  "complete": true,
+  "eligible_for_declaring": true,
+  "levels": {
+    "3": {
+      "fitted": 8,
+      "exact": 13,
+      "fitted_provider_hits": 8,
+      "fitted_positive_gpu_elapsed_changes": 8,
+      "fitted_gpu_elapsed_mean_delta_ms": 96.11871600265,
+      "oracle_off": {
+        "energy_abs": 6.245358008527546e-09,
+        "force_component_abs": 5.1024745797434434e-06
+      },
+      "oracle_on": {
+        "energy_abs": 6.245358008527546e-09,
+        "force_component_abs": 5.102474555762626e-06
+      },
+      "candidate_off_max": {
+        "energy_abs": 2.2737367544323206e-13,
+        "force_component_abs": 8.25678414528852e-11
+      },
+      "fitted_profiles": [
+        {
+          "id": "t1x:C2H4O2/rxn1312:1065",
+          "bin": 0,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 60.78630382,
+            "on": 20.8287040736
+          },
+          "delta_gpu_elapsed_ms": 39.9575997464,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 32768
+          },
+          "peak_device_bytes": [
+            2127560704,
+            2194669568
+          ]
+        },
+        {
+          "id": "t1x:C2H4N2O2/rxn0874:1015",
+          "bin": 1,
+          "fock_builds": 13,
+          "gpu_elapsed_ms": {
+            "off": 100.3412798392,
+            "on": 41.4681920558
+          },
+          "delta_gpu_elapsed_ms": 58.873087783399995,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 67712
+          },
+          "peak_device_bytes": [
+            2274361344,
+            2347761664
+          ]
+        },
+        {
+          "id": "t1x:C3H6N2O/rxn2011:1051",
+          "bin": 2,
+          "fock_builds": 13,
+          "gpu_elapsed_ms": {
+            "off": 115.53990402600002,
+            "on": 38.9970559061
+          },
+          "delta_gpu_elapsed_ms": 76.54284811990001,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 73728
+          },
+          "peak_device_bytes": [
+            2301624320,
+            2375024640
+          ]
+        },
+        {
+          "id": "t1x:C3H7N3O/rxn6577:110",
+          "bin": 3,
+          "fock_builds": 14,
+          "gpu_elapsed_ms": {
+            "off": 151.434560271,
+            "on": 34.3524799642
+          },
+          "delta_gpu_elapsed_ms": 117.08208030680001,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 100352
+          },
+          "peak_device_bytes": [
+            2400190464,
+            2540699648
+          ]
+        },
+        {
+          "id": "t1x:C4H10O2/rxn1024:1019",
+          "bin": 4,
+          "fock_builds": 12,
+          "gpu_elapsed_ms": {
+            "off": 138.612736305,
+            "on": 36.7015359954
+          },
+          "delta_gpu_elapsed_ms": 101.91120030959999,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 86528
+          },
+          "peak_device_bytes": [
+            2414870528,
+            2423259136
+          ]
+        },
+        {
+          "id": "t1x:C5H12O2/rxn6065:103",
+          "bin": 5,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 154.183455735,
+            "on": 41.6675839036
+          },
+          "delta_gpu_elapsed_ms": 112.5158718314,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2498756608,
+            2570059776
+          ]
+        },
+        {
+          "id": "t1x:C6H12O/rxn5941:0",
+          "bin": 5,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 153.280416171,
+            "on": 45.842016078600004
+          },
+          "delta_gpu_elapsed_ms": 107.4384000924,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2494562304,
+            2561671168
+          ]
+        },
+        {
+          "id": "t1x:C6H12O/rxn5941:9",
+          "bin": 5,
+          "fock_builds": 14,
+          "gpu_elapsed_ms": {
+            "off": 193.75369591,
+            "on": 39.1250560787
+          },
+          "delta_gpu_elapsed_ms": 154.6286398313,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2498756608,
+            2561671168
+          ]
+        }
+      ]
+    },
+    "5": {
+      "fitted": 8,
+      "exact": 13,
+      "fitted_provider_hits": 8,
+      "fitted_positive_gpu_elapsed_changes": 8,
+      "fitted_gpu_elapsed_mean_delta_ms": 275.2654801622375,
+      "oracle_off": {
+        "energy_abs": 6.2452443216898246e-09,
+        "force_component_abs": 5.065184017993829e-06
+      },
+      "oracle_on": {
+        "energy_abs": 6.245272743399255e-09,
+        "force_component_abs": 5.06518400600342e-06
+      },
+      "candidate_off_max": {
+        "energy_abs": 1.7053025658242404e-13,
+        "force_component_abs": 4.073008597060834e-11
+      },
+      "fitted_profiles": [
+        {
+          "id": "t1x:C2H4O2/rxn1312:1065",
+          "bin": 0,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 168.291199797,
+            "on": 41.985312057099996
+          },
+          "delta_gpu_elapsed_ms": 126.30588773989999,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 32768
+          },
+          "peak_device_bytes": [
+            2133852160,
+            2215641088
+          ]
+        },
+        {
+          "id": "t1x:C2H4N2O2/rxn0874:1015",
+          "bin": 1,
+          "fock_builds": 13,
+          "gpu_elapsed_ms": {
+            "off": 283.623167905,
+            "on": 103.9624000011
+          },
+          "delta_gpu_elapsed_ms": 179.66076790390002,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 67712
+          },
+          "peak_device_bytes": [
+            2291138560,
+            2362441728
+          ]
+        },
+        {
+          "id": "t1x:C3H6N2O/rxn2011:1051",
+          "bin": 2,
+          "fock_builds": 13,
+          "gpu_elapsed_ms": {
+            "off": 320.284799834,
+            "on": 88.5929601169
+          },
+          "delta_gpu_elapsed_ms": 231.6918397171,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 73728
+          },
+          "peak_device_bytes": [
+            2320498688,
+            2389704704
+          ]
+        },
+        {
+          "id": "t1x:C3H7N3O/rxn6577:110",
+          "bin": 3,
+          "fock_builds": 14,
+          "gpu_elapsed_ms": {
+            "off": 409.373919818,
+            "on": 86.8413120176
+          },
+          "delta_gpu_elapsed_ms": 322.5326078004,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 100352
+          },
+          "peak_device_bytes": [
+            2421161984,
+            2488270848
+          ]
+        },
+        {
+          "id": "t1x:C4H10O2/rxn1024:1019",
+          "bin": 4,
+          "fock_builds": 12,
+          "gpu_elapsed_ms": {
+            "off": 371.828895934,
+            "on": 90.7216639814
+          },
+          "delta_gpu_elapsed_ms": 281.1072319526,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 86528
+          },
+          "peak_device_bytes": [
+            2383413248,
+            2446327808
+          ]
+        },
+        {
+          "id": "t1x:C5H12O2/rxn6065:103",
+          "bin": 5,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 418.80640112000003,
+            "on": 93.7870399908
+          },
+          "delta_gpu_elapsed_ms": 325.01936112920004,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2523922432,
+            2591031296
+          ]
+        },
+        {
+          "id": "t1x:C6H12O/rxn5941:0",
+          "bin": 5,
+          "fock_builds": 11,
+          "gpu_elapsed_ms": {
+            "off": 417.333312432,
+            "on": 102.6624000168
+          },
+          "delta_gpu_elapsed_ms": 314.6709124152,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2624585728,
+            2591031296
+          ]
+        },
+        {
+          "id": "t1x:C6H12O/rxn5941:9",
+          "bin": 5,
+          "fock_builds": 14,
+          "gpu_elapsed_ms": {
+            "off": 526.7714886589999,
+            "on": 105.63625601940001
+          },
+          "delta_gpu_elapsed_ms": 421.13523263959996,
+          "provider_plan": {
+            "algorithm": "indexed-symmetric-cross-gemm",
+            "budget_bytes": 134217728,
+            "provider_allowance_bytes": 100663296,
+            "matrix_bytes": 119072
+          },
+          "peak_device_bytes": [
+            2519728128,
+            2691694592
+          ]
+        }
+      ]
+    }
+  }
+}

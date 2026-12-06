@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "/tmp/gqc-s2r2-065232/add10-resident-ao-qualification/resident-ao-campaign.py", line 136, in <module>
+    controller.run_qualification()
+  File "/tmp/gqc-s2r2-065232/add10-resident-ao-qualification/resident-ao-campaign.py", line 91, in run_qualification
+    raise ValueError(f"{tag}: the DF/XC planner changed outside R1")
+ValueError: L3-00: the DF/XC planner changed outside R1

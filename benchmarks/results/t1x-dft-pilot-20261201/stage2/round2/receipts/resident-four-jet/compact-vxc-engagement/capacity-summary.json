@@ -1,0 +1,39 @@
+{
+  "r1_live_available_bytes": [
+    78920220672,
+    82858672128
+  ],
+  "r1_scopes": 7,
+  "r1_resident_bytes": {
+    "3": 0,
+    "5": 0
+  },
+  "3": {
+    "energy_equal": 16,
+    "history_equal": 13,
+    "fitted_provider_allowance_bytes": [
+      100663296
+    ],
+    "fitted_provider_plus_matrix_bytes": 100782368,
+    "fitted_peak_off_on_mib": [
+      2383,
+      2451
+    ],
+    "fitted_largest_paired_peak_increase_mib": 134,
+    "fock_builds": 278
+  },
+  "5": {
+    "energy_equal": 15,
+    "history_equal": 13,
+    "fitted_provider_allowance_bytes": [
+      100663296
+    ],
+    "fitted_provider_plus_matrix_bytes": 100782368,
+    "fitted_peak_off_on_mib": [
+      2503,
+      2567
+    ],
+    "fitted_largest_paired_peak_increase_mib": 164,
+    "fock_builds": 278
+  }
+}

@@ -1,0 +1,392 @@
+{
+  "3": {
+    "min_slack": 58769408000,
+    "min_fit_slack": 72323301376,
+    "rows": [
+      {
+        "id": "t1x:C3H2N2O2/rxn5112:1116",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15897460736,
+        "physical_slack_after_reserve_bytes": 58995900416
+      },
+      {
+        "id": "t1x:C4H3N/rxn9167:548",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15750660096,
+        "physical_slack_after_reserve_bytes": 59142701056
+      },
+      {
+        "id": "t1x:C2H4O2/rxn1312:1065",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2194669568,
+        "physical_slack_after_reserve_bytes": 72698691584
+      },
+      {
+        "id": "t1x:C3H4N2O/rxn9095:29",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15834546176,
+        "physical_slack_after_reserve_bytes": 59058814976
+      },
+      {
+        "id": "t1x:C6H4O/rxn9997:1396",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15905849344,
+        "physical_slack_after_reserve_bytes": 58987511808
+      },
+      {
+        "id": "t1x:C2H4N2O2/rxn0874:1015",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2347761664,
+        "physical_slack_after_reserve_bytes": 72545599488
+      },
+      {
+        "id": "t1x:C4H5NO2/rxn9917:710",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15947792384,
+        "physical_slack_after_reserve_bytes": 58945568768
+      },
+      {
+        "id": "t1x:C5H7N/rxn1604:431",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15880683520,
+        "physical_slack_after_reserve_bytes": 59012677632
+      },
+      {
+        "id": "t1x:C3H6N2O/rxn2011:1051",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2375024640,
+        "physical_slack_after_reserve_bytes": 72518336512
+      },
+      {
+        "id": "t1x:C4H7N3/rxn5259:914",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15983443968,
+        "physical_slack_after_reserve_bytes": 58909917184
+      },
+      {
+        "id": "t1x:C7H8/rxn5020:3216",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16006512640,
+        "physical_slack_after_reserve_bytes": 58886848512
+      },
+      {
+        "id": "t1x:C3H7N3O/rxn6577:110",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2540699648,
+        "physical_slack_after_reserve_bytes": 72352661504
+      },
+      {
+        "id": "t1x:C5H10O/rxn0031:207",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15912140800,
+        "physical_slack_after_reserve_bytes": 58981220352
+      },
+      {
+        "id": "t1x:C6H10O/rxn6500:542",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16046358528,
+        "physical_slack_after_reserve_bytes": 58847002624
+      },
+      {
+        "id": "t1x:C4H10O2/rxn1024:1019",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2423259136,
+        "physical_slack_after_reserve_bytes": 72470102016
+      },
+      {
+        "id": "t1x:C5H11NO/rxn8670:2683",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16069427200,
+        "physical_slack_after_reserve_bytes": 58823933952
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:1941",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16090398720,
+        "physical_slack_after_reserve_bytes": 58802962432
+      },
+      {
+        "id": "t1x:C6H13N/rxn6888:741",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16123953152,
+        "physical_slack_after_reserve_bytes": 58769408000
+      },
+      {
+        "id": "t1x:C5H12O2/rxn6065:103",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2570059776,
+        "physical_slack_after_reserve_bytes": 72323301376
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:0",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2561671168,
+        "physical_slack_after_reserve_bytes": 72331689984
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:9",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2561671168,
+        "physical_slack_after_reserve_bytes": 72331689984
+      }
+    ]
+  },
+  "5": {
+    "min_slack": 58742145024,
+    "min_fit_slack": 72201666560,
+    "rows": [
+      {
+        "id": "t1x:C3H2N2O2/rxn5112:1116",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15914237952,
+        "physical_slack_after_reserve_bytes": 58979123200
+      },
+      {
+        "id": "t1x:C4H3N/rxn9167:548",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15765340160,
+        "physical_slack_after_reserve_bytes": 59128020992
+      },
+      {
+        "id": "t1x:C2H4O2/rxn1312:1065",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2215641088,
+        "physical_slack_after_reserve_bytes": 72677720064
+      },
+      {
+        "id": "t1x:C3H4N2O/rxn9095:29",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15851323392,
+        "physical_slack_after_reserve_bytes": 59042037760
+      },
+      {
+        "id": "t1x:C6H4O/rxn9997:1396",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15924723712,
+        "physical_slack_after_reserve_bytes": 58968637440
+      },
+      {
+        "id": "t1x:C2H4N2O2/rxn0874:1015",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2362441728,
+        "physical_slack_after_reserve_bytes": 72530919424
+      },
+      {
+        "id": "t1x:C4H5NO2/rxn9917:710",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15966666752,
+        "physical_slack_after_reserve_bytes": 58926694400
+      },
+      {
+        "id": "t1x:C5H7N/rxn1604:431",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15901655040,
+        "physical_slack_after_reserve_bytes": 58991706112
+      },
+      {
+        "id": "t1x:C3H6N2O/rxn2011:1051",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2389704704,
+        "physical_slack_after_reserve_bytes": 72503656448
+      },
+      {
+        "id": "t1x:C4H7N3/rxn5259:914",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16006512640,
+        "physical_slack_after_reserve_bytes": 58886848512
+      },
+      {
+        "id": "t1x:C7H8/rxn5020:3216",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16029581312,
+        "physical_slack_after_reserve_bytes": 58863779840
+      },
+      {
+        "id": "t1x:C3H7N3O/rxn6577:110",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2488270848,
+        "physical_slack_after_reserve_bytes": 72405090304
+      },
+      {
+        "id": "t1x:C5H10O/rxn0031:207",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 15935209472,
+        "physical_slack_after_reserve_bytes": 58958151680
+      },
+      {
+        "id": "t1x:C6H10O/rxn6500:542",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16071524352,
+        "physical_slack_after_reserve_bytes": 58821836800
+      },
+      {
+        "id": "t1x:C4H10O2/rxn1024:1019",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2446327808,
+        "physical_slack_after_reserve_bytes": 72447033344
+      },
+      {
+        "id": "t1x:C5H11NO/rxn8670:2683",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16094593024,
+        "physical_slack_after_reserve_bytes": 58798768128
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:1941",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16115564544,
+        "physical_slack_after_reserve_bytes": 58777796608
+      },
+      {
+        "id": "t1x:C6H13N/rxn6888:741",
+        "role": "exact",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 16151216128,
+        "physical_slack_after_reserve_bytes": 58742145024
+      },
+      {
+        "id": "t1x:C5H12O2/rxn6065:103",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2591031296,
+        "physical_slack_after_reserve_bytes": 72302329856
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:0",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2624585728,
+        "physical_slack_after_reserve_bytes": 72268775424
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:9",
+        "role": "fitted",
+        "device_total_bytes": 85520809984,
+        "quoted_group_free_bytes": 84462993408,
+        "quoted_group_reserve_bytes": 10627448832,
+        "measured_peak_bytes": 2691694592,
+        "physical_slack_after_reserve_bytes": 72201666560
+      }
+    ]
+  }
+}
