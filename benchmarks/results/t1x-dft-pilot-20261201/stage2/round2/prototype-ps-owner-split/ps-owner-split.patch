@@ -1,0 +1,756 @@
+diff --git a/.agents/notes/implemented/performance/2026-12-06-exact-erf-replay-after-df-response-refusal.md b/.agents/notes/implemented/performance/2026-12-06-exact-erf-replay-after-df-response-refusal.md
+new file mode 100644
+index 000000000..2291407ab
+--- /dev/null
++++ b/.agents/notes/implemented/performance/2026-12-06-exact-erf-replay-after-df-response-refusal.md
+@@ -0,0 +1,41 @@
++# Decision — Canonical GPU replay for an exact fitted correction
++
++Status: implemented
++Date: 2026-12-06
++
++## Decision
++
++During unbudgeted initial stationary preparation, the existing erf metric
++response refusal can return before fitted values are materialized. The
++partial erf owner retires before the exact replacement is built. The
++admitted fitted full-range provider and its original capacity remain.
++
++A cold restricted FP64 energy-and-force endpoint may retain the exact
++positive-omega correction on GPU when the separate fitted J/K owner
++was retained after that refusal. Admission uses at most 256 Cartesian
++AOs, shells through d, a grid of at least 65,536 points and a complete
++value-and-force capacity quote. It requires a shared canonical producer
++with a complete screened layout. The original compact row inventory
++determines where shared shell values are written and the component
++producer supplies the other eligible buckets.
++
++The quote includes the resident values, temporary inverse slot map,
++consumer and preparation bounds, force reservation and runtime margin.
++A short quote, allocation refusal or unavailable shared layout keeps
++the streamed exact correction. Replay applies the original radial
++operator at each density. The guard, canonical Schwarz predicate and
++stationary force state remain authoritative. The new cache scope is
++limited to the fitted-primary correction.
++
++## Evidence
++
++The original slot audit verifies the canonical layout, including its
++write-once coverage and component-producer parity. A negative Direct
++route check counts one canonical LR recomputation per physical build
++and zero replay. The existing fitted-route test covers the response
++refusal and pinned replay. See the implementing PR for capacity and
++endpoint evidence.
++
++## References
++
++#3520, #3572.
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index 2a2954309..329f8e101 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -487,6 +487,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+   std::array<double, 3> warm_xc_totals{};
+   bool warm_incumbent_deferred{};
+   std::size_t following_force_device_bytes{};
++  bool fitted_lr_response_refused{};
+   bool following_force_requested{};
+   unsigned pending_iterations{};
+   std::uint64_t pending_residual_matrix_products{};
+@@ -590,6 +591,24 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // quartic source for a retained one-step replay, or compose it with the
+     // incremental or device-chunk solvers. Precision-bound leases are retired
+     // before strict refinement rather than excluding mixed recurrence sources.
++    const auto& strategy = provider.strategy();
++    const auto& source_strategy = has_range_correction ? *range_correction : strategy;
++    const auto& system = provider.system();
++    const auto direct_nbf = molecule::cartesian_ao_count(system);
++    unsigned maximum_angular = 0;
++    for (const auto& shell : system.shells)
++      maximum_angular = std::max(maximum_angular, shell.angular_momentum);
++    // Only the independent exact correction on a cold, response-refused fit
++    // owns this cache. Ordinary Direct keeps its own route and storage policy.
++    const bool cache_fitted_lr =
++        fitted_lr_response_refused && range_provider && fitted_coulomb && fitted_exchange &&
++        source_strategy.spec.exchange.op == scf::FockOperator::LongRange &&
++        source_strategy.spec.exchange.approximation == scf::FockApproximation::Exact &&
++        source_strategy.spec.exchange.omega > 0.0 && cold && !frozen_warm && !mixed_source &&
++        spins == 1 && !nonlocal_correlation && !precision_schedule.any_lower_precision() &&
++        following_force_requested && following_force_device_bytes &&
++        !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
++        maximum_angular <= 2 && direct_nbf <= 256 && xc_layout.npoint >= (1U << 16);
+     const auto* selection =
+         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"
+                                          : "GENERATIVEQC_KS_RESIDENT_VALUES");
+@@ -600,15 +619,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       throw std::invalid_argument("invalid KS resident value selection (expected auto, 0 or 1)");
+     if (requested == DirectJkSourceSelection::disabled) return;
+     if (has_range_correction &&
+-        (frozen_warm || spins != 1 || !device_nonlocal || !nonlocal_correlation ||
+-         nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10 ||
+-         configured_chunk_width() != 1 ||
++        (frozen_warm || spins != 1 || configured_chunk_width() != 1 ||
++         (!cache_fitted_lr &&
++          (!device_nonlocal || !nonlocal_correlation ||
++           nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10)) ||
+          (precision_schedule.any_lower_precision() && !mixed_source && !strict_refinement)))
+       return;
+-    const auto& strategy = provider.strategy();
+-    const auto& source_strategy = has_range_correction ? *range_correction : strategy;
+-    const auto& system = provider.system();
+-    const auto direct_nbf = molecule::cartesian_ao_count(system);
++    const auto effective_selection = cache_fitted_lr ? DirectJkSourceSelection::forced : requested;
+     // The cold Hessian owner can attempt exact value residency only from
+     // unpromised capacity. The screened census and complete cache quote below
+     // determine whether larger sources fit; Cartesian AO count is not a cap.
+@@ -637,9 +654,6 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         strategy.spec.coulomb.op != scf::FockOperator::FullRange ||
+         strategy.spec.exchange.op != scf::FockOperator::FullRange)
+       return;
+-    unsigned maximum_angular = 0;
+-    for (const auto& shell : system.shells)
+-      maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+     if (managed_source && maximum_angular > 1) return;
+     // The fitted composition qualifies generated SPD consumers only. Higher
+     // angular sources require their own primary-provider census/consumer proof.
+@@ -649,7 +663,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     const auto auto_policy = has_exchange ? DirectJkSourceAutoPolicy::screened_hybrid_cold
+                                           : DirectJkSourceAutoPolicy::screened_cold;
+     const bool automatic_range =
+-        has_range_correction && requested == DirectJkSourceSelection::automatic;
++        has_range_correction && effective_selection == DirectJkSourceSelection::automatic;
+     // A bounded native initialization has repeated density-current range K
+     // consumers even after a geometry move. Warm calls only retain an existing
+     // audited source; they never construct a quartic one for a single Fock.
+@@ -667,8 +681,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     const auto buckets = direct_jk_resident_bucket_policy(
+         std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+         std::getenv("GENERATIVEQC_KS_RESIDENT_MAX_BYTES"),
+-        automatic_range ? 16ULL << 30
+-                        : direct_jk_source_value_ceiling(requested, auto_policy, maximum_angular));
++        automatic_range
++            ? 16ULL << 30
++            : direct_jk_source_value_ceiling(effective_selection, auto_policy, maximum_angular));
+     if (!buckets.valid)
+       throw std::invalid_argument("invalid KS resident bucket mask or value ceiling");
+     // Operator-specific ceilings preserve independent full/LR controls. The
+@@ -677,9 +692,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     const auto* host_limit =
+         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_MAX_BYTES"
+                                          : "GENERATIVEQC_KS_HOST_MAX_BYTES");
+-    const auto automatic_host = has_exchange && source_cold_phase && !mixed_source && !host_limit
+-                                    ? runtime::automatic_host_cache_bytes()
+-                                    : 0;
++    const auto automatic_host =
++        !cache_fitted_lr && has_exchange && source_cold_phase && !mixed_source && !host_limit
++            ? runtime::automatic_host_cache_bytes()
++            : 0;
+     const auto host = direct_jk_resident_bucket_policy(
+         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_BUCKET_MASK"
+                                          : "GENERATIVEQC_KS_HOST_BUCKET_MASK"),
+@@ -704,10 +720,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // local NVMe replay. Keep its automatic Direct fallback; explicit full-range
+     // disk ceilings remain available for controlled qualification. LR exchange
+     // has a separately measured reuse benefit when RAM cannot hold the source.
+-    const auto automatic_disk =
+-        has_range_correction && has_exchange && source_cold_phase && !mixed_source && !disk_limit
+-            ? runtime::TemporaryCacheFile::allowance(disk_directory)
+-            : 0;
++    const auto automatic_disk = !cache_fitted_lr && has_range_correction && has_exchange &&
++                                        source_cold_phase && !mixed_source && !disk_limit
++                                    ? runtime::TemporaryCacheFile::allowance(disk_directory)
++                                    : 0;
+     const auto disk = direct_jk_resident_bucket_policy(
+         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
+                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
+@@ -738,7 +754,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       return;
+     // Refuse warm/seeded or small candidates before cloning the provider or
+     // sorting compact rows. A permitted iteration limit is not expected reuse.
+-    if (requested == DirectJkSourceSelection::automatic) {
++    if (effective_selection == DirectJkSourceSelection::automatic) {
+       if (const auto* refusal = direct_jk_source_auto_refusal(
+               molecule::ao_count(system), direct_nbf, options.max_iterations, maximum_angular,
+               source_cold_phase, generic_fock, auto_policy, strategy.screening_tolerance)) {
+@@ -773,6 +789,22 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     }
+     required = sum(required, runtime::vector_capacities(basis.packed, grid.points(), grid.weights(),
+                                                         grid.owners()));
++    if (cache_fitted_lr) {
++      std::size_t free{}, total{};
++      check(cudaMemGetInfo(&free, &total));
++      // Quote the complete optional source against the available memory after
++      // reserving the pending force owner and the existing runtime margin.
++      const auto reserved = sum(following_force_device_bytes, 256ULL << 20);
++      if (free <= reserved) return;
++      auto available = free - reserved;
++      const auto device_available = runtime::device_resource_available(device);
++      if (device_available <= following_force_device_bytes) return;
++      available = std::min(available, device_available - following_force_device_bytes);
++      source_budget = std::min(source_budget, sum(required, available));
++      runtime::cuda_trace::trace_counter("fitted_lr_replay_force_reserved_bytes",
++                                         following_force_device_bytes);
++      runtime::cuda_trace::trace_counter("fitted_lr_replay_available_bytes", available);
++    }
+     phase_source = std::make_unique<DirectJkSourceLease>(
+         stream,
+         has_range_correction ? source_strategy.spec.exchange.op : scf::FockOperator::FullRange,
+@@ -798,18 +830,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
+       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
+     check(
+-        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
+-                              source_budget, selection,
+-                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
+-                                                   : "cuda_ks_resident_values_prepare",
+-                              source_cold_phase, generic_fock, phase_source_screening,
+-                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
+-                              (automatic_range || separate_direct_range ||
+-                               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+-                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+-                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+-                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
+-                              disk.mask, disk_directory, combination ? &*combination : nullptr),
++        phase_source->prepare(
++            device, {system}, options.max_iterations, direct_nbf, required, source_budget,
++            cache_fitted_lr ? "1" : selection,
++            has_range_correction ? "cuda_ks_range_resident_values_prepare"
++                                 : "cuda_ks_resident_values_prepare",
++            source_cold_phase, generic_fock, phase_source_screening, buckets.ceiling, false,
++            auto_policy, buckets.mask, spins,
++            !cache_fitted_lr &&
++                (automatic_range || separate_direct_range ||
++                 (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
++                !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
++            !cache_fitted_lr && has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
++            host_tile.ceiling, !cache_fitted_lr && has_exchange && !mixed_source ? disk.ceiling : 0,
++            disk.mask, disk_directory, combination ? &*combination : nullptr, cache_fitted_lr),
+         phase_source->reason());
+     // Default only inside the existing repeated cold range-source admission;
+     // explicit qualification may exercise smaller or non-automatic owners.
+@@ -1703,7 +1737,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
+        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
+        CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
+-       const CudaXcPointProgram* user_program)
++       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+       : provider(plan),
+         range_provider(separate_range_provider),
+         basis(basis),
+@@ -1714,7 +1748,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         functional(functional),
+         range_correction(range ? std::optional<scf::ResolvedFockBuild>(*range) : std::nullopt),
+         nonlocal_correlation(nonlocal),
+-        nonlocal_domain(domain) {
++        nonlocal_domain(domain),
++        fitted_lr_response_refused(fitted_lr_response_refused) {
+     automatic_program =
+         user_program ? user_program : generated::automatic_cuda_point_entry(functional);
+     if (!curated_cuda_ks_functional(functional) &&
+@@ -5605,10 +5640,11 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
+                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
+                        CudaXcPreparationBudget xc_budget,
+                        const scf::PreparedFockPlan* range_provider,
+-                       const CudaXcPointProgram* user_program)
++                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
+                                    range_correction, nonlocal_correlation, nonlocal_domain,
+-                                   xc_budget, range_provider, user_program)) {}
++                                   xc_budget, range_provider, user_program,
++                                   fitted_lr_response_refused)) {}
+ 
+ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
+                        const MolecularGrid& grid, const scf::ScfOptions& options,
+diff --git a/src/dft/cuda_ks.hpp b/src/dft/cuda_ks.hpp
+index d363c8937..c9ec557b9 100644
+--- a/src/dft/cuda_ks.hpp
++++ b/src/dft/cuda_ks.hpp
+@@ -266,7 +266,8 @@ class CudaKsPlan {
+              nlc::Vv10DensityDomain nonlocal_domain = nlc::Vv10DensityDomain::StrictPositive,
+              CudaXcPreparationBudget xc_budget = {},
+              const scf::PreparedFockPlan* range_provider = nullptr,
+-             const CudaXcPointProgram* user_program = nullptr);
++             const CudaXcPointProgram* user_program = nullptr,
++             bool fitted_lr_response_refused = false);
+   CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis, const MolecularGrid& grid,
+              const scf::ScfOptions& options, SemilocalFamily functional,
+              std::size_t tile_points = 256,
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 9739d2fb2..5f3f12d6c 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -924,7 +924,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             fock_, basis_, grid_, options_, ks_xc_functional_code(execution_plan_),
+             options_.xc_tile_points, range, nonlocal_.get(), domain, dft::CudaXcPreparationBudget{},
+             range_correction_.get(),
+-            execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr);
++            execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr,
++            fitted_lr_response_refused_);
+       };
+       while (true) {
+         try {
+@@ -3504,7 +3505,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                                                           : scf::FockSpin::Restricted;
+     const auto fock_backend =
+         backend_ == GENERATIVEQC_BACKEND_CUDA ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
+-    const auto prepare = [&] {
++    const auto prepare = [&](bool* stationary_response_refused = nullptr) {
+       range_strategy_ = scf::resolve_fock_build(
+           scf::make_rsh_correction_fock_spec(
+               spin, execution_plan_.short_range_exchange, execution_plan_.long_range_exchange,
+@@ -3528,11 +3529,32 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                 ? 1U
+                 : 0U,
+             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
+-            ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_));
++            ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
++            std::nullopt, std::nullopt, stationary_response_refused);
+       }
+     };
+     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
+-      prepare();
++      const bool early_refusal =
++          fock_backend == scf::FockBackend::Cuda && !capacity_ &&
++          !options_.reference_memory_budget_bytes && cuda_stationary_shape_binding() &&
++          wb97x_lr_response_action(
++              initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
++              fock_.density_fitting_response_valid(), false) == Wb97xLrResponseAction::PrepareExact;
++      bool response_refused = false;
++      try {
++        prepare(early_refusal ? &response_refused : nullptr);
++      } catch (const generativeqc::Error& error) {
++        if (!response_refused || error.status() != GENERATIVEQC_STATUS_NOT_IMPLEMENTED) throw;
++        // The refused provider has unwound before allocating the exact owner.
++        // Retain the primary fit and publish the same pinned radial route.
++        execution_plan_.density_fitted_range_exchange = false;
++        execution_plan_.automatic_density_fitted_range_exchange = false;
++        runtime::df_progress::Scope trace("reuse_primary_after_fitted_lr_response_refusal");
++        prepare();
++        fitted_lr_response_refused_ = true;
++        trace.finish();
++        return;
++      }
+       if (!range_correction_)
+         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                           "WB97X fitted LR preparation did not construct a correction");
+@@ -3699,6 +3721,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+   const scf::PreparedFockPlan& fock_;
+   std::optional<scf::ResolvedFockBuild> range_strategy_;
+   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
++  bool fitted_lr_response_refused_{};
+ #if GENERATIVEQC_HAS_CUDA
+   std::unique_ptr<scf::PreparedFockPlan> range_derivative_correction_;
+ #endif
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index 9f3e19d29..5ccdcc4bd 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -27,6 +27,7 @@
+ #include "scf/cuda/df_setup_internal.hpp"
+ #include "scf/cuda_density_fitting_eigen.hpp"
+ #include "scf/cuda_density_fitting_final_state.hpp"
++#include "scf/cuda_density_fitting_integrals.hpp"
+ #include "scf/cuda_df_index_limits.hpp"
+ #include "scf/df_exchange_policy.hpp"
+ #include "scf/df_fock_capacity.hpp"
+@@ -906,9 +907,28 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+     candidate->metric_full_rank[system] = diagnostic.effective_rank == naux;
+     diagnostic.response_valid = candidate->metric_response_valid[system] != 0;
+     diagnostic.condition_number = largest / smallest_retained;
++    if (metric_progress.enabled()) {
++      runtime::df_progress::number("diagnostic_metric_naux", naux);
++      runtime::df_progress::number("diagnostic_metric_rank", diagnostic.effective_rank);
++      runtime::df_progress::number("diagnostic_metric_full_rank",
++                                   candidate->metric_full_rank[system]);
++      runtime::df_progress::number("diagnostic_metric_response_valid", diagnostic.response_valid);
++      runtime::df_progress::number("diagnostic_metric_storage",
++                                   static_cast<unsigned>(storage.pairs));
++      runtime::df_progress::number(
++          "diagnostic_metric_erf_owner",
++          cuda_density_fitting_integral_source_range_omega(candidate->integral_source) > 0.0);
++    }
+   }
+ 
+   scale_transform.finish(cudaSuccess);
++  if (storage.stationary_response_refused &&
++      std::any_of(candidate->metric_response_valid.begin(), candidate->metric_response_valid.end(),
++                  [](auto valid) { return valid == 0; })) {
++    *storage.stationary_response_refused = true;
++    detail = "fitted metric refused stationary response before value preparation";
++    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
++  }
+ 
+   // Keep raw A only after the unchanged metric cutoff has proved full rank.
+   // The factor-first vector solve borrows existing K panel scratch. A rank or
+diff --git a/src/scf/cuda/direct_jk.cpp b/src/scf/cuda/direct_jk.cpp
+index 92e4c8ca3..02b7123d4 100644
+--- a/src/scf/cuda/direct_jk.cpp
++++ b/src/scf/cuda/direct_jk.cpp
+@@ -3162,7 +3162,7 @@ std::size_t cuda_direct_jk_selected_resident_value_bytes(const CudaDirectJkPlan*
+ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
+     FockOperator source_operator, double omega, std::string& detail, double full_scale,
+-    bool composite_producer = false) {
++    bool composite_producer = false, bool require_shared_lr_population = false) {
+   if ((source_operator != FockOperator::FullRange && source_operator != FockOperator::ShortRange &&
+        source_operator != FockOperator::LongRange) ||
+       !std::isfinite(omega) || omega < 0.0 ||
+@@ -3171,6 +3171,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+   }
+   if (bucket_mask >= (1U << 28) || !std::isfinite(full_scale) ||
++      (require_shared_lr_population && (source_operator != FockOperator::LongRange ||
++                                        full_scale != 0.0 || bucket_mask != (1U << 28) - 1)) ||
+       (composite_producer && (full_scale == 0.0 || source_operator != FockOperator::LongRange ||
+                               bucket_mask != (1U << 28) - 1))) {
+     detail = "invalid resident Direct bucket mask";
+@@ -3254,6 +3256,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+         direct_jk_check(cudaMemsetAsync(lease.values, 0xff, required, plan->stream));
+       }
+     }
++    if (require_shared_lr_population && !lease.inverse)
++      throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
++                            "shared erf population lacks a quoted canonical inverse"};
+     direct_jk_check(cudaMemsetAsync(plan->numerical_failure, 0, sizeof(int), plan->stream));
+     std::size_t value_offset = 0;
+     std::size_t shared_source_values = 0;
+@@ -3320,6 +3325,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+                                         value_offset - shared_source_values);
+     runtime::df_progress::Scope::number("resident_source_inverse_bytes",
+                                         lease.inverse ? inverse_bytes : 0);
++    if (require_shared_lr_population && shared_source_values == 0)
++      throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
++                            "shared erf population has no eligible angular bucket"};
+     direct_jk_require(value_offset == required / sizeof(double), "resident Direct inventory drift");
+     launch_independent_jk_finite_kernel(plan->stream, lease.values, value_offset,
+                                         plan->numerical_failure);
+@@ -3389,10 +3397,11 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
+ 
+ generativeqc_status prepare_cuda_direct_jk_range_resident_values(
+     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
+-    FockOperator source_operator, double omega, std::string& detail, double full_range_scale) {
++    FockOperator source_operator, double omega, std::string& detail, double full_range_scale,
++    bool require_shared_lr_population) {
+   return prepare_cuda_direct_jk_range_resident_values_impl(
+       plan, maximum_bytes, bucket_mask, source_operator, omega, detail, full_range_scale,
+-      full_range_scale != 0.0);
++      full_range_scale != 0.0, require_shared_lr_population);
+ }
+ 
+ generativeqc_status prepare_cuda_direct_jk_combined_range_values(
+diff --git a/src/scf/cuda/direct_jk_source_lease.cpp b/src/scf/cuda/direct_jk_source_lease.cpp
+index e5de20bfb..40bfe0dea 100644
+--- a/src/scf/cuda/direct_jk_source_lease.cpp
++++ b/src/scf/cuda/direct_jk_source_lease.cpp
+@@ -62,7 +62,7 @@ generativeqc_status DirectJkSourceLease::prepare(
+     std::uint32_t bucket_mask, unsigned spins, bool fit_buckets_to_capacity,
+     std::size_t host_ceiling, std::uint32_t host_bucket_mask, std::size_t host_tile_bytes,
+     std::size_t disk_ceiling, std::uint32_t disk_bucket_mask, const std::string& disk_directory,
+-    const DirectJkExchangeCombination* combination) {
++    const DirectJkExchangeCombination* combination, bool require_shared_lr_population) {
+   using namespace posthf;
+   if (prepared_) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+   prepared_ = true;
+@@ -121,6 +121,12 @@ generativeqc_status DirectJkSourceLease::prepare(
+     reason_ = "invalid resident bucket mask or value ceiling";
+     return finish(GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+   }
++  if (require_shared_lr_population &&
++      (bucket_mask != (1U << 28) - 1 || source_operator_ != FockOperator::LongRange ||
++       mixed_recurrence_ || combination || host_ceiling || disk_ceiling)) {
++    reason_ = "fitted LR cache requires the complete strict canonical GPU source";
++    return finish(GENERATIVEQC_STATUS_SUCCESS);
++  }
+   if (!bucket_mask || !value_ceiling) {
+     reason_ = "no resident bucket selected";
+     return finish(GENERATIVEQC_STATUS_SUCCESS);
+@@ -252,14 +258,19 @@ generativeqc_status DirectJkSourceLease::prepare(
+   runtime::df_progress::Scope::number("source_preparation_device_bound_bytes", direct_bound);
+   runtime::df_progress::Scope::number("canonical_compensation_elements", compensation_elements);
+   runtime::df_progress::Scope::number("required_compensation_elements", correction_elements_);
+-  if (!required_values || required_values > allowance ||
++  const auto inverse_bytes =
++      require_shared_lr_population
++          ? checked_mul(checked_mul(direct_nbf, direct_nbf), sizeof(std::int32_t))
++          : 0;
++  runtime::df_progress::Scope::number("required_source_inverse_bytes", inverse_bytes);
++  if (!canonical_lr_source_fits(required_values, inverse_bytes, allowance) ||
+       compensation_elements != correction_elements_) {
+     reason_ = "canonical domain or value capacity refusal";
+     return finish(GENERATIVEQC_STATUS_SUCCESS);
+   }
+   // Admission is a transient peak, not retained storage. Keep the reservation
+   // even when a later publication refuses and the exact fallback succeeds.
+-  capacity_bytes_ = checked_add(overhead, required_values);
++  capacity_bytes_ = checked_add(overhead, checked_add(required_values, inverse_bytes));
+   error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&scratch_), scratch_bytes);
+   if (error == cudaSuccess)
+     error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&error_), sizeof(int));
+@@ -298,7 +309,7 @@ generativeqc_status DirectJkSourceLease::prepare(
+                 direct_.get(), allowance, reason_, source_operator_, source_omega_, bucket_mask)
+           : prepare_cuda_direct_jk_range_resident_values(direct_.get(), allowance, bucket_mask,
+                                                          source_operator_, source_omega_, reason_,
+-                                                         full_scale);
++                                                         full_scale, require_shared_lr_population);
+   if (optional_refusal(status)) {
+     return refuse_optional();
+   }
+@@ -314,7 +325,8 @@ generativeqc_status DirectJkSourceLease::prepare(
+   }
+   // Direct construction may borrow a bounded inverse map within the source
+   // allowance. Retain that conservative transient bound, not just live ERIs.
+-  capacity_bytes_ = checked_add(overhead, full_scale != 0.0 ? allowance : value_bytes_);
++  capacity_bytes_ = checked_add(
++      overhead, full_scale != 0.0 ? allowance : checked_add(value_bytes_, inverse_bytes));
+   // The existing GPU selection has priority. Host capacity is additional,
+   // explicitly bounded storage, including both pinned and device staging pairs.
+   if (host_ceiling && !mixed_recurrence_ &&
+diff --git a/src/scf/cuda/direct_jk_source_lease.hpp b/src/scf/cuda/direct_jk_source_lease.hpp
+index afcada99d..ee0685baf 100644
+--- a/src/scf/cuda/direct_jk_source_lease.hpp
++++ b/src/scf/cuda/direct_jk_source_lease.hpp
+@@ -64,7 +64,8 @@ class DirectJkSourceLease {
+       std::uint32_t host_bucket_mask = (1U << 28) - 1, std::size_t host_tile_bytes = 256ULL << 20,
+       std::size_t disk_ceiling = 0, std::uint32_t disk_bucket_mask = (1U << 28) - 1,
+       const std::string& disk_directory = {},
+-      const DirectJkExchangeCombination* combination = nullptr);
++      const DirectJkExchangeCombination* combination = nullptr,
++      bool require_shared_lr_population = false);
+   bool active() const noexcept { return direct_ != nullptr; }
+   bool mixed_recurrence() const noexcept { return mixed_recurrence_; }
+   std::size_t capacity_bytes() const noexcept { return capacity_bytes_; }
+diff --git a/src/scf/cuda/direct_jk_source_policy.hpp b/src/scf/cuda/direct_jk_source_policy.hpp
+index 22f8cf7f4..2ffe9c16a 100644
+--- a/src/scf/cuda/direct_jk_source_policy.hpp
++++ b/src/scf/cuda/direct_jk_source_policy.hpp
+@@ -132,6 +132,13 @@ constexpr std::size_t direct_jk_source_value_ceiling(DirectJkSourceSelection sel
+   return addressable_direct_jk_ceiling(8ULL << 30);
+ }
+ 
++// Complete canonical population needs both the values and its transient
++// inverse map. A short quote leaves the uncached recurrence intact.
++constexpr bool canonical_lr_source_fits(std::size_t values, std::size_t inverse,
++                                        std::size_t allowance) noexcept {
++  return values > 0 && values <= allowance && inverse <= allowance - values;
++}
++
+ /** Admit quartic values only after the complete consumer and source overhead. */
+ constexpr std::size_t direct_jk_source_allowance(
+     std::size_t nbf, unsigned maximum_iterations, std::size_t required, std::size_t overhead,
+diff --git a/src/scf/cuda_direct_jk_device.hpp b/src/scf/cuda_direct_jk_device.hpp
+index 7c065ee8c..48df988e7 100644
+--- a/src/scf/cuda_direct_jk_device.hpp
++++ b/src/scf/cuda_direct_jk_device.hpp
+@@ -154,7 +154,8 @@ generativeqc_status prepare_cuda_direct_jk_mixed_resident_values(
+  */
+ generativeqc_status prepare_cuda_direct_jk_range_resident_values(
+     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
+-    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0);
++    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0,
++    bool require_shared_lr_population = false);
+ 
+ /** Select whole immutable angular buckets, numbered first*(first+1)/2+second.
+  * The mask is shared across batch items. Unselected buckets retain the native
+diff --git a/src/scf/df_value_storage.hpp b/src/scf/df_value_storage.hpp
+index 81a8e114a..9a453ebc5 100644
+--- a/src/scf/df_value_storage.hpp
++++ b/src/scf/df_value_storage.hpp
+@@ -83,6 +83,9 @@ struct DfValueStorageOptions {
+   // still requires a full-rank metric; all other cases retain fitted B.
+   bool coulomb_only_raw{};
+   DfMetricWhitening metric_whitening{DfMetricWhitening::Automatic};
++  // Synchronous preparation out-parameter for a caller that owns an exact
++  // stationary fallback. A response refusal leaves the candidate unpublished.
++  bool* stationary_response_refused{};
+ };
+ 
+ /** Checked capacities shared by the common planner and native allocator.
+diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
+index e671e16fb..99e6e4ec6 100644
+--- a/src/scf/fock_prepared.cpp
++++ b/src/scf/fock_prepared.cpp
+@@ -102,6 +102,26 @@ std::size_t add_size(std::size_t a, std::size_t b) {
+   if (b > std::numeric_limits<std::size_t>::max() - a) throw std::bad_alloc();
+   return a + b;
+ }
++DfPairStorageRequest prepared_owner_storage_request(const ResolvedFockBuild& strategy) {
++  const auto ordinary = requested_df_pair_storage_request();
++  const auto* owner = std::getenv("GENERATIVEQC_DIAG_DF_PACKED_OWNER");
++  if (!owner || ordinary != DfPairStorageRequest::Automatic ||
++      strategy.spec.spin != FockSpin::Restricted)
++    return ordinary;
++  const std::string_view selection(owner);
++  if (selection != "full" && selection != "erf")
++    throw std::invalid_argument("GENERATIVEQC_DIAG_DF_PACKED_OWNER must be full or erf");
++  const auto& exchange = strategy.spec.exchange;
++  const bool erf = exchange.present && exchange.approximation == FockApproximation::DensityFitted &&
++                   exchange.op == FockOperator::LongRange && exchange.omega > 0.0;
++  const bool full = strategy.spec.coulomb.present &&
++                    strategy.spec.coulomb.approximation == FockApproximation::DensityFitted &&
++                    strategy.spec.coulomb.op == FockOperator::FullRange;
++  return ((selection == "erf" && erf) || (selection == "full" && full && !erf))
++             ? DfPairStorageRequest::SymmetricLowerSingle
++             : ordinary;
++}
++
+ FockExecutionVariant execution_variant(const ResolvedFockBuild& strategy,
+                                        bool retain_df_derivatives = false) {
+ #if GENERATIVEQC_HAS_CUDA
+@@ -127,8 +147,11 @@ FockExecutionVariant execution_variant(const ResolvedFockBuild& strategy,
+     // Preparation below proves resident layout, rank and scratch admission;
+     // explicit 0 retains whitening for ablation or rollback.
+     result.df_raw_coulomb_requested = !raw_j || std::string_view(raw_j) == "1";
+-    result.df_pair_storage_request = requested_df_pair_storage_request();
+-    result.df_pair_storage = requested_df_pair_storage();
++    result.df_pair_storage_request = prepared_owner_storage_request(strategy);
++    result.df_pair_storage =
++        result.df_pair_storage_request == DfPairStorageRequest::SymmetricLowerSingle
++            ? DfPairStorage::SymmetricLowerSingle
++            : requested_df_pair_storage();
+     result.df_value_mapping = cuda_policy::df_value_mapping_requested();
+     if (strategy.spec.derivative_order || retain_df_derivatives)
+       result.df_derivative_mapping = cuda_policy::df_derivative_mapping_requested();
+@@ -210,7 +233,8 @@ PreparedFockDeviceCapacity prepared_fock_device_capacity(
+       df_source_capacity::shape(orbital), df_source_capacity::shape(aux), device_budget_bytes,
+       exact_device_bytes, projection_reservation.restricted_rank,
+       strategy.spec.derivative_order != 0 || retained_fitted_derivative_order != 0,
+-      coulomb_only_packing, requested_df_pair_storage_request() == DfPairStorageRequest::Automatic);
++      coulomb_only_packing,
++      prepared_owner_storage_request(strategy) == DfPairStorageRequest::Automatic);
+   return {capacity.retained_response_bytes,
+           std::max(capacity.retained_response_bytes, capacity.source_setup_bytes)};
+ }
+@@ -294,7 +318,7 @@ struct PreparedFockPlan::Impl {
+        unsigned retained_fitted_derivative_order_input,
+        FockOccupiedProjectionReservation projection_reservation_input,
+        std::optional<CpuPackedEriPreparation> packed_request,
+-       std::optional<CpuShellEriPreparation> shell_request)
++       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused)
+       : orbital(system),
+         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
+         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
+@@ -771,6 +795,7 @@ struct PreparedFockPlan::Impl {
+           tiles.stores_full_three_center &&
+           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
+           tiles.value_storage.rank_capacity == 0;
++      tiles.value_storage.stationary_response_refused = stationary_response_refused;
+       data.value_storage = tiles.value_storage.pairs;
+       diagnostic.variant.df_pair_storage = data.value_storage;
+       CudaDensityFittingJkPlan* raw_plan{};
+@@ -830,10 +855,12 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
+                                    unsigned retained_fitted_derivative_order,
+                                    FockOccupiedProjectionReservation projection_reservation,
+                                    std::optional<CpuPackedEriPreparation> packed_eri,
+-                                   std::optional<CpuShellEriPreparation> shell_eri)
+-    : impl_(std::make_unique<Impl>(
+-          system, auxiliary, strategy, device, budget, retained_direct_derivative_order,
+-          retained_fitted_derivative_order, projection_reservation, packed_eri, shell_eri)) {}
++                                   std::optional<CpuShellEriPreparation> shell_eri,
++                                   bool* stationary_response_refused)
++    : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
++                                   retained_direct_derivative_order,
++                                   retained_fitted_derivative_order, projection_reservation,
++                                   packed_eri, shell_eri, stationary_response_refused)) {}
+ PreparedFockPlan::~PreparedFockPlan() = default;
+ PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
+                                    FockSpin spin, FockBackend backend, int device,
+diff --git a/src/scf/fock_prepared.hpp b/src/scf/fock_prepared.hpp
+index 78be73c96..76e92cf32 100644
+--- a/src/scf/fock_prepared.hpp
++++ b/src/scf/fock_prepared.hpp
+@@ -110,7 +110,8 @@ class PreparedFockPlan {
+                    unsigned retained_fitted_derivative_order = 0,
+                    FockOccupiedProjectionReservation projection_reservation = {},
+                    std::optional<CpuPackedEriPreparation> packed_eri = {},
+-                   std::optional<CpuShellEriPreparation> shell_eri = {});
++                   std::optional<CpuShellEriPreparation> shell_eri = {},
++                   bool* stationary_response_refused = nullptr);
+   /** Own explicit differentiable integral values for an unscreened HF solve.
+    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
+    * No integral or force provider is evaluated during construction. Such a plan
+diff --git a/tests/python/test_wb97x_lr_response_fallback.py b/tests/python/test_wb97x_lr_response_fallback.py
+index 0336bc09f..ae4532aa6 100644
+--- a/tests/python/test_wb97x_lr_response_fallback.py
++++ b/tests/python/test_wb97x_lr_response_fallback.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import json
+ import os
+ from contextlib import closing
+ from pathlib import Path
+@@ -20,6 +21,7 @@ def test_wb97x_fitted_lr_response_policy(
+     source.write_text(
+         r"""
+ #include "methods/dft_method_preparation.hpp"
++#include "scf/cuda/direct_jk_source_policy.hpp"
+ 
+ using generativeqc::methods::detail::Wb97xLrResponseAction;
+ using generativeqc::methods::detail::wb97x_lr_response_action;
+@@ -34,6 +36,12 @@ static_assert(wb97x_lr_response_action(false, true, false) ==
+               Wb97xLrResponseAction::RequireFreshPreparation);
+ static_assert(wb97x_lr_response_action(false, true, true) ==
+               Wb97xLrResponseAction::KeepFitted);
++using generativeqc::scf::cuda_execution::canonical_lr_source_fits;
++constexpr std::size_t values = 524288, inverse = 16384;
++static_assert(canonical_lr_source_fits(values, inverse, values + inverse));
++static_assert(!canonical_lr_source_fits(values, inverse, values + inverse - 1));
++static_assert(!canonical_lr_source_fits(values, inverse, values - 1));
++static_assert(!canonical_lr_source_fits(0, inverse, values + inverse));
+ int main() {}
+ """
+     )
+@@ -121,3 +129,52 @@ def test_wb97x_erf_response_refusal_pins_the_native_route() -> None:
+             [[pos for _, pos in ordinary]], properties=("energy", "forces"), strict=True
+         ).items
+         assert recovered.ks_diagnostic.range_exchange_route == "fitted"
++
++
++def test_wb97x_ordinary_direct_recomputes_each_lr_build(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    if os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA") != "1":
++        pytest.skip("opt-in native range analytic force gate")
++
++    from generativeqc import Calculator, GridSpec, KsOptions
++
++    # Separate water monomers provide a compact through-p Direct workload
++    # above the reuse grid/work thresholds.
++    atoms = tuple(
++        (symbol, (x + displacement, y, z))
++        for displacement in (0.0, 7.0, 14.0, 21.0)
++        for symbol, (x, y, z) in (
++            ("O", (0.0, 0.0, 0.0)),
++            ("H", (1.42, 0.0, 1.10)),
++            ("H", (-1.42, 0.0, 1.10)),
++        )
++    )
++    journal = tmp_path / "direct-lr.jsonl"
++    monkeypatch.setenv("GENERATIVEQC_DF_TRACE", str(journal))
++    monkeypatch.setenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", "1")
++    monkeypatch.delenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", raising=False)
++    calc = Calculator(
++        method="wb97x-rks",
++        device="cuda",
++        basis="sto-3g",
++        basis_representation="spherical",
++        density_fitting="none",
++        precision="fp64",
++        ks_options=KsOptions(grid=GridSpec.treutler(5)),
++    )
++    result = calc.singlepoint(atoms, properties=("energy", "forces"))
++    assert result.converged and result.fock_builds is not None
++    assert result.ks_diagnostic.grid_points >= 65536
++    assert result.ks_diagnostic.range_exchange_route == "exact"
++    records = [
++        row
++        for line in journal.read_text().splitlines()
++        if (row := json.loads(line)).get("operation") == "cuda_lr_eri_action"
++    ]
++    assert len(records) == result.fock_builds
++    for row in records:
++        assert row["valid"] and row["counters"]["canonical_values_visited"] > 0
++        names = [region["name"] for region in row["regions"]]
++        assert any(name.startswith("lr_direct_recompute/") for name in names)
++        assert all("replay" not in name for name in names)
