@@ -158,9 +158,8 @@ struct SmoothTriplesHookInput {
   const std::vector<double>* l_occ{nullptr};                        // [nbf, n_occ]
   const std::vector<double>* c_vir{nullptr};                        // [nbf, n_vir]
   const std::vector<double>* triples_orbital_weights{nullptr};      // optional [n_occ] for (T+)
-  double metric_relative_threshold{1.0e-10};
-  double j_metric_cut{1.0e-14};
-  bool j_has_truncated_modes{false};
+  const tensor::CpuSymmetricEigenResult* j_eig{nullptr};
+  const std::vector<std::size_t>* j_kept{nullptr};
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
 };

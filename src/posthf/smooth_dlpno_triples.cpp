@@ -57,28 +57,68 @@ struct TripleFitCache {
   std::vector<std::size_t> active_indices;  // [m]
   std::vector<double> w_act;                // [m]
   std::vector<double> j_act;                // [m, m]
-  std::vector<double> z_act;                // M_act^+ W_act [m, m]
-  std::vector<double> k_fit_act;            // W_act M_act^+ W_act [m, m]
-  bool used_spectral_truncation{false};
-  double spectral_cut{0.0};
-  std::vector<double> m_eig_values;   // [m], retained only when used_spectral_truncation
-  std::vector<double> m_eig_vectors;  // [m, m], retained only when used_spectral_truncation
-  std::vector<double> e_ov_t;         // [m, 3 * n_vir]
-  std::vector<double> e_oo_t;         // [m, n_occ * 3]
-  std::vector<double> e_vv_t;         // [m, vv]
-  std::vector<double> k_eov_t;        // [m, 3 * n_vir]
-  std::vector<double> g_ovov_t;       // [3 * n_vir, 3 * n_vir]
-  std::vector<double> g_vvov_t;       // [vv, 3 * n_vir]
-  std::vector<double> g_ooov_t;       // [n_occ * 3, 3 * n_vir]
+  std::vector<double> z_act;                // C_act * W_act [m, m]
+  std::vector<double> k_fit_act;            // W_act * C_act * W_act [m, m]
+  bool used_projected_subspace{false};  // true when global DF metric truncated modes (m == naux)
+  std::vector<double> c_proj;           // S_kept M_tilde^{-1} S_kept^T [naux, naux]
+  std::vector<double> a_proj;           // W J_kept W + gamma (I - W^2) [naux, naux]
+  std::vector<double> e_ov_t;           // [m, 3 * n_vir]
+  std::vector<double> e_oo_t;           // [m, n_occ * 3]
+  std::vector<double> e_vv_t;           // [m, vv]
+  std::vector<double> k_eov_t;          // [m, 3 * n_vir]
+  std::vector<double> g_ovov_t;         // [3 * n_vir, 3 * n_vir]
+  std::vector<double> g_vvov_t;         // [vv, 3 * n_vir]
+  std::vector<double> g_ooov_t;         // [n_occ * 3, 3 * n_vir]
 };
+
+struct GlobalRetainedMetricSubspace {
+  bool truncated{false};
+  std::size_t naux{0};
+  std::size_t r_kept{0};
+  std::vector<bool> is_kept;   // [naux]
+  std::vector<double> s_kept;  // [naux, r_kept]
+  std::vector<double> p_proj;  // S_kept S_kept^T [naux, naux]
+  std::vector<double> j_kept;  // S_kept diag(lambda_kept) S_kept^T [naux, naux]
+};
+
+GlobalRetainedMetricSubspace build_retained_metric_subspace(
+    const tensor::CpuSymmetricEigenResult* j_eig, const std::vector<std::size_t>* j_kept,
+    std::size_t naux, const tensor::CpuLinalgPlan& plan) {
+  GlobalRetainedMetricSubspace sub{};
+  sub.naux = naux;
+  if (j_eig == nullptr || j_kept == nullptr || j_kept->size() >= naux || j_kept->empty()) {
+    return sub;
+  }
+  sub.truncated = true;
+  sub.r_kept = j_kept->size();
+  sub.is_kept.assign(naux, false);
+  sub.s_kept.assign(naux * sub.r_kept, 0.0);
+  std::vector<double> s_scaled(naux * sub.r_kept, 0.0);
+  for (std::size_t col = 0; col < sub.r_kept; ++col) {
+    const std::size_t k = (*j_kept)[col];
+    sub.is_kept[k] = true;
+    const double lam = j_eig->values[k];
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double u = j_eig->vectors[p * naux + k];
+      sub.s_kept[p * sub.r_kept + col] = u;
+      s_scaled[p * sub.r_kept + col] = u * lam;
+    }
+  }
+  sub.p_proj.assign(naux * naux, 0.0);
+  sub.j_kept.assign(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'T', naux, naux, sub.r_kept, sub.s_kept.data(), sub.s_kept.data(),
+                   sub.p_proj.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'T', naux, naux, sub.r_kept, s_scaled.data(), sub.s_kept.data(),
+                   sub.j_kept.data(), 1.0, 0.0, plan);
+  return sub;
+}
 
 TripleFitCache build_triple_local_fit(
     std::size_t u0, std::size_t u1, std::size_t u2, const std::vector<double>& j_ao,
-    const std::vector<int>& aux_atoms, std::size_t n_atoms, const std::vector<double>& w_fit_i,
-    double gamma, double metric_relative_threshold, double j_metric_cut, bool j_has_truncated_modes,
-    std::size_t n_occ, std::size_t n_vir, std::size_t naux, const std::vector<double>& e_oo,
-    const std::vector<double>& e_ov, const std::vector<double>& e_vv,
-    const tensor::CpuLinalgPlan& plan) {
+    const GlobalRetainedMetricSubspace& sub, const std::vector<int>& aux_atoms, std::size_t n_atoms,
+    const std::vector<double>& w_fit_i, double gamma, std::size_t n_occ, std::size_t n_vir,
+    std::size_t naux, const std::vector<double>& e_oo, const std::vector<double>& e_ov,
+    const std::vector<double>& e_vv, const tensor::CpuLinalgPlan& plan) {
   const std::size_t vv = n_vir * n_vir;
   const std::size_t v3 = 3 * n_vir;
   const std::size_t o3 = 3 * n_occ;
@@ -90,81 +130,150 @@ TripleFitCache build_triple_local_fit(
   out.g_vvov_t.assign(vv * v3, 0.0);
   out.g_ooov_t.assign(o3 * v3, 0.0);
 
-  for (std::size_t p = 0; p < naux; ++p) {
-    const std::size_t atom = static_cast<std::size_t>(aux_atoms[p]);
-    const double wi = w_fit_i[u0 * n_atoms + atom];
-    const double wj = w_fit_i[u1 * n_atoms + atom];
-    const double wk = w_fit_i[u2 * n_atoms + atom];
-    const double w_ijk = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
-    if (w_ijk > 0.0) {
-      out.active_indices.push_back(p);
-      out.w_act.push_back(w_ijk);
+  if (sub.truncated) {
+    // Global DF truncated weak metric eigenmodes: form the fixed-subspace projected local metric
+    //   M_tilde(w) = S_kept^T [W J_kept W + gamma (I - W^2)] S_kept,
+    // which is strictly SPD for EVERY w in [0, 1]^naux (zero moving-mode rank crossings, smooth
+    // entry of zero-weight auxiliaries, and exact recovery of global DF J^+ at w = 1).
+    out.used_projected_subspace = true;
+    out.active_indices.resize(naux);
+    out.w_act.assign(naux, 0.0);
+    bool any_nz = false;
+    for (std::size_t p = 0; p < naux; ++p) {
+      out.active_indices[p] = p;
+      const std::size_t atom = static_cast<std::size_t>(aux_atoms[p]);
+      const double wi = w_fit_i[u0 * n_atoms + atom];
+      const double wj = w_fit_i[u1 * n_atoms + atom];
+      const double wk = w_fit_i[u2 * n_atoms + atom];
+      const double w_ijk = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
+      out.w_act[p] = w_ijk;
+      if (w_ijk > 0.0) any_nz = true;
     }
-  }
-  const std::size_t m = out.active_indices.size();
-  if (m == 0) return out;
-
-  out.j_act.assign(m * m, 0.0);
-  std::vector<double> m_mat(m * m, 0.0);
-  for (std::size_t a = 0; a < m; ++a) {
-    const std::size_t pa = out.active_indices[a];
-    for (std::size_t b = 0; b < m; ++b) {
-      const std::size_t pb = out.active_indices[b];
-      const double jab = 0.5 * (j_ao[pa * naux + pb] + j_ao[pb * naux + pa]);
-      out.j_act[a * m + b] = jab;
-      m_mat[a * m + b] = out.w_act[a] * jab * out.w_act[b];
+    if (!any_nz) {
+      out.active_indices.clear();
+      out.w_act.clear();
+      return out;
     }
-    m_mat[a * m + a] += gamma * (1.0 - out.w_act[a] * out.w_act[a]);
-  }
-
-  // Use Cholesky only when the global DF metric has no truncated eigenmodes and gamma exceeds
-  // the global spectral cutoff (guaranteeing M_act = W J W + gamma (I - W^2) has all eigenvalues
-  // strictly above the global DF cutoff). Otherwise apply the exact global-DF relative spectral
-  // cutoff so w -> 1 reproduces global DF J^+ even on rank-truncated auxiliary metrics.
-  const bool allow_cholesky = !j_has_truncated_modes && (gamma > j_metric_cut);
-  std::vector<double> chol = allow_cholesky ? m_mat : std::vector<double>{};
-  out.z_act.assign(m * m, 0.0);
-  out.k_fit_act.assign(m * m, 0.0);
-  if (allow_cholesky && tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
-    for (std::size_t a = 0; a < m; ++a) out.z_act[a * m + a] = out.w_act[a];
-    tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
-    tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
-    for (std::size_t a = 0; a < m; ++a) {
-      for (std::size_t b = 0; b < m; ++b) {
-        out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+    out.j_act = sub.j_kept;
+    out.a_proj.assign(naux * naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        out.a_proj[p * naux + q] = out.w_act[p] * sub.j_kept[p * naux + q] * out.w_act[q];
+      }
+      out.a_proj[p * naux + p] += gamma * (1.0 - out.w_act[p] * out.w_act[p]);
+    }
+    const std::size_t r = sub.r_kept;
+    std::vector<double> a_s(naux * r, 0.0), m_tilde(r * r, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, r, naux, out.a_proj.data(), sub.s_kept.data(), a_s.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('T', 'N', r, r, naux, sub.s_kept.data(), a_s.data(), m_tilde.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t a = 0; a < r; ++a) {
+      for (std::size_t b = a + 1; b < r; ++b) {
+        const double s = 0.5 * (m_tilde[a * r + b] + m_tilde[b * r + a]);
+        m_tilde[a * r + b] = m_tilde[b * r + a] = s;
+      }
+    }
+    std::vector<double> x_mat(r * naux, 0.0);
+    for (std::size_t col = 0; col < r; ++col) {
+      for (std::size_t p = 0; p < naux; ++p) x_mat[col * naux + p] = sub.s_kept[p * r + col];
+    }
+    std::vector<double> chol = m_tilde;
+    if (tensor::cpu_cholesky_lower(chol.data(), r, plan) == 0) {
+      tensor::cpu_trsm('L', 'L', 'N', 'N', r, naux, chol.data(), x_mat.data(), 1.0, plan);
+      tensor::cpu_trsm('L', 'L', 'T', 'N', r, naux, chol.data(), x_mat.data(), 1.0, plan);
+    } else {
+      const auto eig = tensor::cpu_symmetric_eigen(std::move(m_tilde), r, plan);
+      const double max_eval = std::max(gamma, eig.values.empty() ? 0.0 : eig.values.back());
+      const double cut = 1.0e-15 * max_eval;
+      std::vector<double> vs(r * r, 0.0), minv(r * r, 0.0);
+      for (std::size_t row = 0; row < r; ++row) {
+        for (std::size_t k = 0; k < r; ++k) {
+          vs[row * r + k] =
+              eig.vectors[row * r + k] * (eig.values[k] > cut ? (1.0 / eig.values[k]) : 0.0);
+        }
+      }
+      tensor::cpu_gemm('N', 'T', r, r, r, vs.data(), eig.vectors.data(), minv.data(), 1.0, 0.0,
+                       plan);
+      std::vector<double> x_rhs = x_mat;
+      tensor::cpu_gemm('N', 'N', r, naux, r, minv.data(), x_rhs.data(), x_mat.data(), 1.0, 0.0,
+                       plan);
+    }
+    out.c_proj.assign(naux * naux, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, naux, r, sub.s_kept.data(), x_mat.data(), out.c_proj.data(),
+                     1.0, 0.0, plan);
+    out.z_act.assign(naux * naux, 0.0);
+    out.k_fit_act.assign(naux * naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = 0; q < naux; ++q) {
+        out.z_act[p * naux + q] = out.c_proj[p * naux + q] * out.w_act[q];
+        out.k_fit_act[p * naux + q] = out.w_act[p] * out.z_act[p * naux + q];
       }
     }
   } else {
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
-    const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
-    const double cut = std::max(1.0e-14, metric_relative_threshold * max_eval);
-    bool any_dropped = false;
-    std::vector<double> vs(m * m, 0.0), m_inv(m * m, 0.0);
-    for (std::size_t k = 0; k < m; ++k) {
-      if (eig.values[k] <= cut) {
-        any_dropped = true;
+    for (std::size_t p = 0; p < naux; ++p) {
+      const std::size_t atom = static_cast<std::size_t>(aux_atoms[p]);
+      const double wi = w_fit_i[u0 * n_atoms + atom];
+      const double wj = w_fit_i[u1 * n_atoms + atom];
+      const double wk = w_fit_i[u2 * n_atoms + atom];
+      const double w_ijk = 1.0 - (1.0 - wi) * (1.0 - wj) * (1.0 - wk);
+      if (w_ijk > 0.0) {
+        out.active_indices.push_back(p);
+        out.w_act.push_back(w_ijk);
       }
     }
-    for (std::size_t r = 0; r < m; ++r) {
-      for (std::size_t k = 0; k < m; ++k) {
-        vs[r * m + k] = eig.vectors[r * m + k] * (eig.values[k] > cut ? 1.0 / eig.values[k] : 0.0);
-      }
-    }
-    tensor::cpu_gemm('N', 'T', m, m, m, vs.data(), eig.vectors.data(), m_inv.data(), 1.0, 0.0,
-                     plan);
+    const std::size_t m = out.active_indices.size();
+    if (m == 0) return out;
+
+    out.j_act.assign(m * m, 0.0);
+    std::vector<double> m_mat(m * m, 0.0);
     for (std::size_t a = 0; a < m; ++a) {
+      const std::size_t pa = out.active_indices[a];
       for (std::size_t b = 0; b < m; ++b) {
-        out.z_act[a * m + b] = m_inv[a * m + b] * out.w_act[b];
-        out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+        const std::size_t pb = out.active_indices[b];
+        const double jab = 0.5 * (j_ao[pa * naux + pb] + j_ao[pb * naux + pa]);
+        out.j_act[a * m + b] = jab;
+        m_mat[a * m + b] = out.w_act[a] * jab * out.w_act[b];
       }
+      m_mat[a * m + a] += gamma * (1.0 - out.w_act[a] * out.w_act[a]);
     }
-    if (any_dropped) {
-      out.used_spectral_truncation = true;
-      out.spectral_cut = cut;
-      out.m_eig_values = eig.values;
-      out.m_eig_vectors = eig.vectors;
+
+    // Full-rank global metric J: M_act = W_act J_act W_act + gamma (I - W_act^2) is strictly SPD
+    // for every w in (0, 1]^m, so exact Cholesky has zero spectral cutoffs and zero rank jumps.
+    std::vector<double> chol = m_mat;
+    out.z_act.assign(m * m, 0.0);
+    out.k_fit_act.assign(m * m, 0.0);
+    if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+      for (std::size_t a = 0; a < m; ++a) out.z_act[a * m + a] = out.w_act[a];
+      tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+      tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), out.z_act.data(), 1.0, plan);
+      for (std::size_t a = 0; a < m; ++a) {
+        for (std::size_t b = 0; b < m; ++b) {
+          out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+        }
+      }
+    } else {
+      const auto eig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
+      const double max_eval = std::max(gamma, eig.values.empty() ? 0.0 : eig.values.back());
+      const double cut = 1.0e-15 * max_eval;
+      std::vector<double> vs(m * m, 0.0), m_inv(m * m, 0.0);
+      for (std::size_t r = 0; r < m; ++r) {
+        for (std::size_t k = 0; k < m; ++k) {
+          vs[r * m + k] =
+              eig.vectors[r * m + k] * (eig.values[k] > cut ? (1.0 / eig.values[k]) : 0.0);
+        }
+      }
+      tensor::cpu_gemm('N', 'T', m, m, m, vs.data(), eig.vectors.data(), m_inv.data(), 1.0, 0.0,
+                       plan);
+      for (std::size_t a = 0; a < m; ++a) {
+        for (std::size_t b = 0; b < m; ++b) {
+          out.z_act[a * m + b] = m_inv[a * m + b] * out.w_act[b];
+          out.k_fit_act[a * m + b] = out.w_act[a] * out.z_act[a * m + b];
+        }
+      }
     }
   }
+  const std::size_t m = out.active_indices.size();
 
   const std::size_t u_arr[3] = {u0, u1, u2};
   out.e_ov_t.assign(m * v3, 0.0);
@@ -237,6 +346,9 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
   std::vector<double> g_ovov, g_vvov, g_ooov;
   std::vector<double> e_oo, e_ov, e_vv;
   std::vector<double> w_fit_i;
+  const GlobalRetainedMetricSubspace retained_sub =
+      use_trip_fit ? build_retained_metric_subspace(in.j_eig, in.j_kept, naux, plan)
+                   : GlobalRetainedMetricSubspace{};
   std::vector<TripleFitCache> triple_fits;
   std::map<std::tuple<std::size_t, std::size_t, std::size_t>, std::size_t> unique_trip_id;
 
@@ -318,9 +430,8 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
         for (std::size_t k = j; k < n_occ; ++k) {
           unique_trip_id[{i, j, k}] = triple_fits.size();
           triple_fits.push_back(build_triple_local_fit(
-              i, j, k, *in.j_ao, *in.aux_atoms, n_atoms, w_fit_i, opts.triple_fit_gamma,
-              in.metric_relative_threshold, in.j_metric_cut, in.j_has_truncated_modes, n_occ, n_vir,
-              naux, e_oo, e_ov, e_vv, plan));
+              i, j, k, *in.j_ao, retained_sub, *in.aux_atoms, n_atoms, w_fit_i,
+              opts.triple_fit_gamma, n_occ, n_vir, naux, e_oo, e_ov, e_vv, plan));
         }
       }
     }
@@ -1276,50 +1387,72 @@ SmoothTriplesHookOutput evaluate_local_triples(const SmoothTriplesHookInput& in,
       std::vector<double> z_bk(m * m, 0.0), bar_m(m * m, 0.0);
       tensor::cpu_gemm('N', 'N', m, m, m, tf.z_act.data(), bk_sym.data(), z_bk.data(), 1.0, 0.0,
                        plan);
-      if (!tf.used_spectral_truncation) {
-        tensor::cpu_gemm('N', 'T', m, m, m, z_bk.data(), tf.z_act.data(), bar_m.data(), -1.0, 0.0,
-                         plan);
-      } else {
-        // Exact Daleckii-Krein spectral pullback for truncated pseudoinverse M_act^+:
-        // bar_{M^+} = W_act * bk_sym * W_act, including retained-discarded subspace couplings.
-        std::vector<double> bm_inv(m * m, 0.0), tmp_eig(m * m, 0.0), g_eig(m * m, 0.0);
+      tensor::cpu_gemm('N', 'T', m, m, m, z_bk.data(), tf.z_act.data(), bar_m.data(), -1.0, 0.0,
+                       plan);
+      if (!tf.used_projected_subspace) {
         for (std::size_t a = 0; a < m; ++a) {
+          const std::size_t pa = tf.active_indices[a];
           for (std::size_t b = 0; b < m; ++b) {
-            bm_inv[a * m + b] = tf.w_act[a] * bk_sym[a * m + b] * tf.w_act[b];
+            const std::size_t pb = tf.active_indices[b];
+            out.bar_j_ao_extra[pa * naux + pb] += tf.w_act[a] * bar_m[a * m + b] * tf.w_act[b];
           }
         }
-        tensor::cpu_gemm('N', 'N', m, m, m, bm_inv.data(), tf.m_eig_vectors.data(), tmp_eig.data(),
+      } else {
+        // Exact reverse-mode pullback through C = S_kept (S_kept^T A S_kept)^{-1} S_kept^T where
+        // A = W J_kept W + gamma (I - W^2), J_kept = P J P, and P = S_kept S_kept^T:
+        //   dC = (I - C A) (dP) C + C (dP) (I - A C) - C (dA) C,
+        //   dJ_kept = P (dJ) P + (dP) J_kept + J_kept (dP).
+        std::vector<double> b_mat(naux * naux, 0.0), bar_jk(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          for (std::size_t q = 0; q < naux; ++q) {
+            b_mat[p * naux + q] = tf.w_act[p] * bk_sym[p * naux + q] * tf.w_act[q];
+            bar_jk[p * naux + q] = tf.w_act[p] * bar_m[p * naux + q] * tf.w_act[q];
+          }
+        }
+        std::vector<double> tmp1(naux * naux, 0.0), tmp2(naux * naux, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, retained_sub.p_proj.data(), bar_jk.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), retained_sub.p_proj.data(),
+                         out.bar_j_ao_extra.data(), 1.0, 1.0, plan);
+        std::vector<double> i_minus_ca(naux * naux, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tf.c_proj.data(), tf.a_proj.data(),
+                         i_minus_ca.data(), -1.0, 0.0, plan);
+        for (std::size_t p = 0; p < naux; ++p) i_minus_ca[p * naux + p] += 1.0;
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tf.c_proj.data(), b_mat.data(), tmp1.data(),
                          1.0, 0.0, plan);
-        tensor::cpu_gemm('T', 'N', m, m, m, tf.m_eig_vectors.data(), tmp_eig.data(), g_eig.data(),
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), i_minus_ca.data(), tmp2.data(),
                          1.0, 0.0, plan);
-        for (std::size_t p = 0; p < m; ++p) {
-          const double lp = tf.m_eig_values[p];
-          const bool kp = (lp > tf.spectral_cut);
-          for (std::size_t q = 0; q < m; ++q) {
-            const double lq = tf.m_eig_values[q];
-            const bool kq = (lq > tf.spectral_cut);
-            double mult = 0.0;
-            if (kp && kq) {
-              mult = -1.0 / (lp * lq);
-            } else if (kp && !kq) {
-              mult = 1.0 / (lp * (lp - lq));
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_jk.data(), retained_sub.j_kept.data(),
+                         tmp2.data(), 1.0, 1.0, plan);
+        std::vector<double> bar_p(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          for (std::size_t q = 0; q < naux; ++q) {
+            bar_p[p * naux + q] = tmp2[p * naux + q] + tmp2[q * naux + p];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', naux, naux, naux, in.j_eig->vectors.data(), bar_p.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), in.j_eig->vectors.data(),
+                         tmp2.data(), 1.0, 0.0, plan);
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double lp = in.j_eig->values[p];
+          const bool kp = retained_sub.is_kept[p];
+          for (std::size_t q = 0; q < naux; ++q) {
+            const double lq = in.j_eig->values[q];
+            const bool kq = retained_sub.is_kept[q];
+            if (kp && !kq) {
+              tmp2[p * naux + q] /= (lp - lq);
             } else if (!kp && kq) {
-              mult = 1.0 / (lq * (lq - lp));
+              tmp2[p * naux + q] /= (lq - lp);
+            } else {
+              tmp2[p * naux + q] = 0.0;
             }
-            g_eig[p * m + q] *= mult;
           }
         }
-        tensor::cpu_gemm('N', 'N', m, m, m, tf.m_eig_vectors.data(), g_eig.data(), tmp_eig.data(),
-                         1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', m, m, m, tmp_eig.data(), tf.m_eig_vectors.data(), bar_m.data(),
-                         1.0, 0.0, plan);
-      }
-      for (std::size_t a = 0; a < m; ++a) {
-        const std::size_t pa = tf.active_indices[a];
-        for (std::size_t b = 0; b < m; ++b) {
-          const std::size_t pb = tf.active_indices[b];
-          out.bar_j_ao_extra[pa * naux + pb] += tf.w_act[a] * bar_m[a * m + b] * tf.w_act[b];
-        }
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, in.j_eig->vectors.data(), tmp2.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp1.data(), in.j_eig->vectors.data(),
+                         out.bar_j_ao_extra.data(), 1.0, 1.0, plan);
       }
       for (std::size_t a = 0; a < m; ++a) {
         double bm_wj_aa = 0.0;

@@ -91,6 +91,9 @@ struct SmoothDlpnoFocalRequest {
 
   /** Compute exact analytic Cartesian nuclear forces (-dE/dR, Eh/bohr). */
   bool compute_forces{false};
+  /** Project the converged closed-shell primary occupied subspace onto higher-cardinal, CCSD,
+   * ΔCV, and ΔSR slots to lock all slots onto the same electronic root. */
+  bool cross_basis_warm_start{true};
   /** Shared F12 metric and CABS+ thresholds. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-6};

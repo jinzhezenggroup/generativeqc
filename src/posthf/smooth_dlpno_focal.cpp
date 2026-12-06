@@ -152,7 +152,8 @@ std::vector<double> extract_active_occ_mo(const std::vector<double>& c_mo, std::
 
 SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalRequest& req,
                    bool run_ccsd, SmoothFocalTriplesModel t_model, bool use_uhf,
-                   bool compute_forces, bool contribute_f12_energy) {
+                   bool compute_forces, bool contribute_f12_energy,
+                   const std::vector<double>* warm_density = nullptr) {
   const std::size_t ncoord = slot.obs_system.atoms.size() * 3;
   SlotEval out{};
   if (compute_forces) {
@@ -361,6 +362,9 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     sp_opts.ccsd_options.compute_forces = compute_forces;
     sp_opts.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
     sp_opts.ccsd_options.linalg_plan = req.linalg_plan;
+    if (warm_density != nullptr && !warm_density->empty()) {
+      sp_opts.ccsd_options.initial_density = *warm_density;
+    }
     const auto sr = compute_smooth_spatial_dlpno_cpu(slot.obs_system, slot.df_aux_system, sp_opts);
     if (do_f12) {
       (void)run_matched_f12(sr.hf_energy, sr.canonical_mo_coeffs, sr.n_occ + sr.n_vir,
@@ -392,6 +396,9 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   topts.spatial_cc_options.ccsd_options.compute_forces = compute_forces;
   topts.spatial_cc_options.ccsd_options.metric_relative_threshold = req.metric_relative_threshold;
   topts.spatial_cc_options.ccsd_options.linalg_plan = req.linalg_plan;
+  if (warm_density != nullptr && !warm_density->empty()) {
+    topts.spatial_cc_options.ccsd_options.initial_density = *warm_density;
+  }
 
   if (!want_tplus) {
     const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
@@ -647,11 +654,41 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   push_continuity_state("primary", prim);
   res.provenance.contraction_work += prim.work;
 
+  auto try_warm_density = [&](const core::System& dst_obs) -> std::vector<double> {
+    if (use_uhf || !request.cross_basis_warm_start || prim.n_occ == 0 ||
+        prim.mo_coefficients_obs.empty()) {
+      return {};
+    }
+    try {
+      return f12::project_occupied_subspace_density_cpu(request.primary_slot.obs_system,
+                                                        prim.mo_coefficients_obs, prim.n_occ,
+                                                        dst_obs, request.linalg_plan)
+          .density;
+    } catch (const std::exception&) {
+      return {};
+    }
+  };
+  auto eval_slot_warm = [&](const SmoothDlpnoFocalSlot& slot, bool run_ccsd,
+                            SmoothFocalTriplesModel t_model,
+                            bool contribute_f12_energy) -> SlotEval {
+    const auto warm = try_warm_density(slot.obs_system);
+    if (warm.empty()) {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       nullptr);
+    }
+    try {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       &warm);
+    } catch (const std::runtime_error&) {
+      return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
+                       nullptr);
+    }
+  };
+
   if (request.high_cardinal_slot.has_value()) {
     res.provenance.cbs_hf_mp2_active = true;
-    const auto hi = eval_slot(*request.high_cardinal_slot, request, /*run_ccsd=*/false,
-                              SmoothFocalTriplesModel::None, use_uhf, do_forces,
-                              /*contribute_f12_energy=*/true);
+    const auto hi = eval_slot_warm(*request.high_cardinal_slot, /*run_ccsd=*/false,
+                                   SmoothFocalTriplesModel::None, /*contribute_f12_energy=*/true);
     record_slot_prov(hi);
     push_continuity_state("high_cardinal", hi);
     res.provenance.contraction_work += hi.work;
@@ -673,10 +710,10 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
   // 2. Local CCSD increment and local triples / (T+) (single-cardinal or two-point CBS)!
   if (request.include_ccsd) {
-    const SlotEval cc_lo = cc_on_primary ? prim
-                                         : eval_slot(*request.ccsd_slot, request, /*run_ccsd=*/true,
-                                                     request.triples_model, use_uhf, do_forces,
-                                                     /*contribute_f12_energy=*/false);
+    const SlotEval cc_lo =
+        cc_on_primary ? prim
+                      : eval_slot_warm(*request.ccsd_slot, /*run_ccsd=*/true, request.triples_model,
+                                       /*contribute_f12_energy=*/false);
     if (!cc_on_primary) {
       record_slot_prov(cc_lo);
       push_continuity_state("ccsd", cc_lo);
@@ -690,9 +727,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
     if (request.high_ccsd_slot.has_value()) {
       res.provenance.cbs_ccsd_active = true;
-      const auto cc_hi = eval_slot(*request.high_ccsd_slot, request, /*run_ccsd=*/true,
-                                   request.triples_model, use_uhf, do_forces,
-                                   /*contribute_f12_energy=*/false);
+      const auto cc_hi = eval_slot_warm(*request.high_ccsd_slot, /*run_ccsd=*/true,
+                                        request.triples_model, /*contribute_f12_energy=*/false);
       record_slot_prov(cc_hi);
       push_continuity_state("high_ccsd", cc_hi);
       res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
@@ -726,8 +762,17 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       cv_opts.compute_forces = do_forces;
       cv_opts.metric_relative_threshold = request.metric_relative_threshold;
       cv_opts.linalg_plan = request.linalg_plan;
-      const auto cv =
-          f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      if (cv_opts.initial_density.empty()) {
+        cv_opts.initial_density = try_warm_density(cv_slot.obs_system);
+      }
+      f12::DeltaCvResult cv{};
+      try {
+        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      } catch (const std::runtime_error&) {
+        if (cv_opts.initial_density.empty()) throw;
+        cv_opts.initial_density.clear();
+        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      }
       push_comp("delta_cv", 1.0, cv.delta_cv_energy, cv.delta_cv_forces, res.delta_cv_energy,
                 res.delta_cv_forces);
     } else {
@@ -767,8 +812,17 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     sr_opts.compute_forces = do_forces;
     sr_opts.metric_relative_threshold = request.metric_relative_threshold;
     sr_opts.linalg_plan = request.linalg_plan;
-    const auto sr =
-        f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    if (!sr_opts.unrestricted && sr_opts.initial_density.empty()) {
+      sr_opts.initial_density = try_warm_density(sr_slot.obs_system);
+    }
+    f12::DeltaSrResult sr{};
+    try {
+      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    } catch (const std::runtime_error&) {
+      if (sr_opts.initial_density.empty()) throw;
+      sr_opts.initial_density.clear();
+      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    }
     push_comp(sr.is_unrestricted ? "delta_sr_uhf" : "delta_sr", 1.0, sr.delta_sr_total_energy,
               sr.delta_sr_total_forces, res.delta_sr_energy, res.delta_sr_forces);
   }

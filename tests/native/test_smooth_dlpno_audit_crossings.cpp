@@ -453,7 +453,7 @@ void test_triple_local_fitting() {
     const bool full_audit_1 = (std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT") != nullptr);
     const std::vector<std::size_t> axes_1 =
         full_audit_1 ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}
-                     : std::vector<std::size_t>{0};
+                     : std::vector<std::size_t>{0, 3};
     double max_mp2 = 0.0, max_cc = 0.0, max_t = 0.0, max_tot = 0.0;
     for (std::size_t c : axes_1) {
       auto eval = [&](double d) {
@@ -520,6 +520,22 @@ void test_triple_local_fitting() {
     std::cout << "  -> |E_3(local-fit) - E_3(global)| = " << shift << " Eh\n";
     require(shift > 1.0e-6,
             "isolated triple-local-fit window did not activate nontrivial filtering");
+  }
+
+  // (1b-trunc) Partial-weight triple-local-fit under a rank-truncated global auxiliary metric
+  //            (metric_relative_threshold = 1e-2): verifies zero moving-mode rank crossings and
+  //            exact reverse-mode analytic forces through the fixed global retained subspace!
+  {
+    SmoothLocalTriplesOptions opts{};
+    opts.spatial_cc_options.ccsd_options.localize_occupied = true;
+    opts.spatial_cc_options.ccsd_options.mode = SmoothPnoMode::FullCanonical;
+    opts.spatial_cc_options.ccsd_options.metric_relative_threshold = 1.0e-2;
+    opts.model = SmoothTriplesModel::LocalT0;
+    opts.enable_triple_local_fitting = true;
+    opts.triple_fit_lo = 0.05;
+    opts.triple_fit_hi = 0.85;
+    opts.triple_fit_gamma = 0.1;
+    (void)check_triples_fd(opts, "triple-fit-partial-truncated-T0");
   }
 
   // (1c) Overlapping ALL-LAYER crossing: PAO + local-fit + pair + MP2-PNO + CC-PNO + TNO +
@@ -870,12 +886,16 @@ void test_lih_631g_4way_crossing_and_6axis_fd(std::ostream* json_out) {
 // ================================================================================================
 // 3. Water Dimer / cc-pVDZ — 4-Way Crossing, Band-Edge Extrapolation & Full 18/18-Axis FD
 // ================================================================================================
-void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
-  std::cout << "\n=== [AUDIT 3] Water Dimer / cc-pVDZ 4-Way Crossing & Full 18/18-Axis FD ===\n";
+void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out,
+                                                 const std::string& slice_mode = "all") {
+  const bool run_fixed_slice = (slice_mode == "all" || slice_mode == "3fixed");
+  const bool run_moving_slice = (slice_mode == "all" || slice_mode == "3moving");
+  std::cout << "\n=== [AUDIT 3] Water Dimer / cc-pVDZ 4-Way Crossing & Full 18/18-Axis FD (slice="
+            << slice_mode << ") ===\n";
 
-  // (3a) Moving-spatial dual-domain Water Dimer (compact polarized basis) -> full 18/18-axis FD
+  // (3a) Moving-spatial dual-domain Water Dimer (compact polarized basis) -> FD
   //      with PAO + local-fit + pair + MP2-PNO + CC-PNO ALL simultaneously active!
-  {
+  if (run_fixed_slice) {
     const auto atoms_wd = make_water_dimer_atoms(0.02);
     const auto [obs_wd, aux_wd] = build_small_h2o(atoms_wd);
     SmoothSpatialDlpnoOptions dual_wd{};
@@ -917,7 +937,7 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
       axes_3a.resize(18);
       for (std::size_t c = 0; c < 18; ++c) axes_3a[c] = c;
     } else {
-      axes_3a = {0};
+      axes_3a = {0, 9};
     }
     const auto fd18 = verify_spatial_richardson_fd(obs_wd, aux_wd, axes_3a, 4.0e-4, dual_wd);
     std::cout << "[WaterDimer-MovingDual-" << axes_3a.size()
@@ -1022,16 +1042,8 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
     SmoothSpatialDlpnoOptions sp_opts;
   };
   const bool full_audit = (std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT") != nullptr);
-  // Default CI keeps Water Dimer / cc-pVDZ fast (<120s under Clang) by testing fixed-spatial
-  // StepWeight vs SmoothQuintic + both band edges + FD here (while DualHard/DualSmooth moving-
-  // domain crossings are covered on LiH/6-31G in Audit 2 and Water Dimer moving dual-domain FD
-  // in Audit 3a); setting GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT runs the full 8-method cc-pVDZ
-  // matrix including dense spatial DualHard/DualSmooth.
-  std::vector<WdCase> wd_cases = {
-      {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
-      {"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}},
-  };
-  if (full_audit) {
+  std::vector<WdCase> wd_cases;
+  if (full_audit && run_fixed_slice && run_moving_slice) {
     wd_cases = {
         {"Fixed_HardPnoMp2Rec", true, SmoothPnoMode::HardPnoMp2Recovery, {}},
         {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
@@ -1046,6 +1058,19 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
         {"DualSmooth", false, SmoothPnoMode::FullCanonical,
          make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)},
     };
+  } else {
+    if (run_fixed_slice) {
+      wd_cases.push_back({"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}});
+      wd_cases.push_back({"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}});
+    }
+    if (run_moving_slice) {
+      wd_cases.push_back({"DualHard", false, SmoothPnoMode::FullCanonical,
+                          make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno,
+                                              SmoothPnoMode::HardPnoMp2Recovery)});
+      wd_cases.push_back(
+          {"DualSmooth", false, SmoothPnoMode::FullCanonical,
+           make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)});
+    }
   }
 
   std::cout << "--- Water Dimer / cc-pVDZ One-Sided Extrapolated Jump at delta_OO*=" << std::fixed
@@ -1103,93 +1128,109 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out) {
   //      At delta_pno_star_ang, a PNO eigenvalue equals 1.2e-7 (n_hi of WaterDimerDiscovery).
   //      Reuse the exact Fixed_SmoothQuintic jump for n_hi ([8e-8, 1.2e-7]) and evaluate the
   //      n_lo edge ([1.2e-7, 2.0e-7]) on the exact same physical crossing!
-  for (const auto& [edge_name, lo_w, hi_w] : std::vector<std::tuple<std::string, double, double>>{
-           {"WaterDimer_n_hi_edge", 8.0e-8, 1.2e-7},
-           {"WaterDimer_n_lo_edge", 1.2e-7, 2.0e-7},
-       }) {
-    const auto jump = (edge_name == "WaterDimer_n_hi_edge" && have_fixed_smooth_jump)
-                          ? fixed_smooth_jump
-                          : measure_one_sided_jump(r_star_bohr, 5.0e-4, [&](double r_bohr) {
-                              const auto [o, a] =
-                                  build_water_dimer_cc_pvdz(r_bohr / kAngstromToBohr);
-                              SmoothPnoCcsdOptions fo{};
-                              fo.mode = SmoothPnoMode::SmoothQuintic;
-                              fo.preset = SmoothPnoPreset::Custom;
-                              fo.n_lo = lo_w;
-                              fo.n_hi = hi_w;
-                              fo.compute_forces = false;
-                              return compute_smooth_pno_ccsd_cpu(o, a, fo).total_energy;
-                            });
-    require(std::isfinite(jump.delta_e) && std::isfinite(jump.unc_e) &&
-                std::isfinite(jump.delta_g) && std::isfinite(jump.unc_g),
-            edge_name + " band-edge jump produced non-finite values");
-    std::cout << "[BandEdge] " << std::left << std::setw(22) << edge_name
-              << " dE=" << std::scientific << std::setprecision(3) << jump.delta_e << " +/- "
-              << jump.unc_e << " | dG=" << jump.delta_g << " +/- " << jump.unc_g << " Eh/bohr\n"
-              << std::flush;
-    require(std::abs(jump.delta_g) + jump.unc_g < 1.0e-6,
-            edge_name + " one-sided band-edge force jump exceeded 1e-6 Eh/bohr");
-  }
-
-  // (3d) Full 18/18-axis 4-point Richardson FD on Water Dimer / cc-pVDZ inside the transition band!
-  const std::vector<std::size_t> axes =
-      full_audit
-          ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
-          : std::vector<std::size_t>{0};
-  {
-    const auto [obs_c, aux_c] = build_water_dimer_cc_pvdz(delta_pno_star_ang + 0.005);
-    SmoothPnoCcsdOptions fopts{};
-    fopts.mode = SmoothPnoMode::SmoothQuintic;
-    fopts.preset = SmoothPnoPreset::WaterDimerDiscovery;
-    fopts.compute_forces = true;
-    const auto ref = compute_smooth_pno_ccsd_cpu(obs_c, aux_c, fopts);
-
-    SmoothPnoCcsdOptions eopts = fopts;
-    eopts.compute_forces = false;
-    const double hc = 4.0e-4;
-    const double hf = 2.0e-4;
-    double max_hf = 0.0, max_corr = 0.0, max_tot = 0.0;
-    for (std::size_t c : axes) {
-      auto eval = [&](double d) {
-        System o = obs_c;
-        System a = aux_c;
-        shift_coord(o, c, d);
-        shift_coord(a, c, d);
-        return compute_smooth_pno_ccsd_cpu(o, a, eopts);
-      };
-      const auto pc = eval(+hc);
-      const auto mc = eval(-hc);
-      const auto pf = eval(+hf);
-      const auto mf = eval(-hf);
-      auto rich = [&](double epc, double emc, double epf, double emf) {
-        return (4.0 * (-(epf - emf) / (2.0 * hf)) - (-(epc - emc) / (2.0 * hc))) / 3.0;
-      };
-      accumulate_finite_max(
-          max_hf,
-          std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy, pf.hf_energy, mf.hf_energy)),
-          "WaterDimer cc-pVDZ HF FD error");
-      accumulate_finite_max(max_corr,
-                            std::abs(ref.corr_forces[c] - rich(pc.corr_energy, mc.corr_energy,
-                                                               pf.corr_energy, mf.corr_energy)),
-                            "WaterDimer cc-pVDZ corr FD error");
-      accumulate_finite_max(max_tot,
-                            std::abs(ref.total_forces[c] - rich(pc.total_energy, mc.total_energy,
-                                                                pf.total_energy, mf.total_energy)),
-                            "WaterDimer cc-pVDZ total FD error");
+  if (run_fixed_slice) {
+    for (const auto& [edge_name, lo_w, hi_w] : std::vector<std::tuple<std::string, double, double>>{
+             {"WaterDimer_n_hi_edge", 8.0e-8, 1.2e-7},
+             {"WaterDimer_n_lo_edge", 1.2e-7, 2.0e-7},
+         }) {
+      const auto jump = (edge_name == "WaterDimer_n_hi_edge" && have_fixed_smooth_jump)
+                            ? fixed_smooth_jump
+                            : measure_one_sided_jump(r_star_bohr, 5.0e-4, [&](double r_bohr) {
+                                const auto [o, a] =
+                                    build_water_dimer_cc_pvdz(r_bohr / kAngstromToBohr);
+                                SmoothPnoCcsdOptions fo{};
+                                fo.mode = SmoothPnoMode::SmoothQuintic;
+                                fo.preset = SmoothPnoPreset::Custom;
+                                fo.n_lo = lo_w;
+                                fo.n_hi = hi_w;
+                                fo.compute_forces = false;
+                                return compute_smooth_pno_ccsd_cpu(o, a, fo).total_energy;
+                              });
+      require(std::isfinite(jump.delta_e) && std::isfinite(jump.unc_e) &&
+                  std::isfinite(jump.delta_g) && std::isfinite(jump.unc_g),
+              edge_name + " band-edge jump produced non-finite values");
+      std::cout << "[BandEdge] " << std::left << std::setw(22) << edge_name
+                << " dE=" << std::scientific << std::setprecision(3) << jump.delta_e << " +/- "
+                << jump.unc_e << " | dG=" << jump.delta_g << " +/- " << jump.unc_g << " Eh/bohr\n"
+                << std::flush;
+      require(std::abs(jump.delta_g) + jump.unc_g < 1.0e-6,
+              edge_name + " one-sided band-edge force jump exceeded 1e-6 Eh/bohr");
     }
-    std::cout << "[WaterDimer-cc-pVDZ-FD] checked=" << axes.size() << "/18 axes"
-              << " max_err(HF=" << std::scientific << std::setprecision(3) << max_hf
-              << ", CORR=" << max_corr << ", TOT=" << max_tot << ") Eh/bohr\n";
-    require(max_hf < 1.0e-6 && max_corr < 1.0e-6 && max_tot < 1.0e-6,
-            "Water dimer cc-pVDZ interior band FD exceeded 1e-6 Eh/bohr");
+
+    // (3d) Interior-band 4-point Richardson FD on Water Dimer / cc-pVDZ (both monomers in default
+    //      CI; all 18/18 axes under GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT)!
+    const std::vector<std::size_t> axes =
+        full_audit
+            ? std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+            : std::vector<std::size_t>{0, 9};
+    {
+      const auto [obs_c, aux_c] = build_water_dimer_cc_pvdz(delta_pno_star_ang + 0.005);
+      SmoothPnoCcsdOptions fopts{};
+      fopts.mode = SmoothPnoMode::SmoothQuintic;
+      fopts.preset = SmoothPnoPreset::WaterDimerDiscovery;
+      fopts.compute_forces = true;
+      const auto ref = compute_smooth_pno_ccsd_cpu(obs_c, aux_c, fopts);
+
+      SmoothPnoCcsdOptions eopts = fopts;
+      eopts.compute_forces = false;
+      const double hc = 4.0e-4;
+      const double hf = 2.0e-4;
+      double max_hf = 0.0, max_corr = 0.0, max_tot = 0.0;
+      for (std::size_t c : axes) {
+        auto eval = [&](double d) {
+          System o = obs_c;
+          System a = aux_c;
+          shift_coord(o, c, d);
+          shift_coord(a, c, d);
+          return compute_smooth_pno_ccsd_cpu(o, a, eopts);
+        };
+        const auto pc = eval(+hc);
+        const auto mc = eval(-hc);
+        const auto pf = eval(+hf);
+        const auto mf = eval(-hf);
+        auto rich = [&](double epc, double emc, double epf, double emf) {
+          return (4.0 * (-(epf - emf) / (2.0 * hf)) - (-(epc - emc) / (2.0 * hc))) / 3.0;
+        };
+        accumulate_finite_max(max_hf,
+                              std::abs(ref.hf_forces[c] - rich(pc.hf_energy, mc.hf_energy,
+                                                               pf.hf_energy, mf.hf_energy)),
+                              "WaterDimer cc-pVDZ HF FD error");
+        accumulate_finite_max(max_corr,
+                              std::abs(ref.corr_forces[c] - rich(pc.corr_energy, mc.corr_energy,
+                                                                 pf.corr_energy, mf.corr_energy)),
+                              "WaterDimer cc-pVDZ corr FD error");
+        accumulate_finite_max(
+            max_tot,
+            std::abs(ref.total_forces[c] -
+                     rich(pc.total_energy, mc.total_energy, pf.total_energy, mf.total_energy)),
+            "WaterDimer cc-pVDZ total FD error");
+      }
+      std::cout << "[WaterDimer-cc-pVDZ-FD] checked=" << axes.size() << "/18 axes"
+                << " max_err(HF=" << std::scientific << std::setprecision(3) << max_hf
+                << ", CORR=" << max_corr << ", TOT=" << max_tot << ") Eh/bohr\n";
+      require(max_hf < 1.0e-6 && max_corr < 1.0e-6 && max_tot < 1.0e-6,
+              "Water dimer cc-pVDZ interior band FD exceeded 1e-6 Eh/bohr");
+    }
   }
   std::cout << "[PASS] Audit 3: Water Dimer / cc-pVDZ 4-way crossing, band edges & FD\n";
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
+    std::string audit_slice = "all";
+    if (const char* env_slice = std::getenv("GENERATIVEQC_AUDIT_SLICE");
+        env_slice != nullptr && env_slice[0] != '\0') {
+      audit_slice = env_slice;
+    }
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg.rfind("--audit=", 0) == 0) {
+        audit_slice = arg.substr(8);
+      }
+    }
+
     std::ofstream json_file;
     std::ostream* json_ptr = nullptr;
     if (const char* p = std::getenv("GENERATIVEQC_AUDIT_JSON_OUT"); p != nullptr && p[0] != '\0') {
@@ -1198,11 +1239,17 @@ int main() {
       json_ptr = &json_file;
     }
 
-    if (std::getenv("GENERATIVEQC_SKIP_AUDIT1") == nullptr) {
-      test_triple_local_fitting();
+    if (audit_slice == "all" || audit_slice == "12") {
+      if (std::getenv("GENERATIVEQC_SKIP_AUDIT1") == nullptr) {
+        test_triple_local_fitting();
+      }
+      test_lih_631g_4way_crossing_and_6axis_fd(json_ptr);
     }
-    test_lih_631g_4way_crossing_and_6axis_fd(json_ptr);
-    test_water_dimer_cc_pvdz_4way_and_18axis_fd(json_ptr);
+    if (audit_slice == "all" || audit_slice == "3" || audit_slice == "3fixed" ||
+        audit_slice == "3moving") {
+      test_water_dimer_cc_pvdz_4way_and_18axis_fd(json_ptr,
+                                                  audit_slice == "3" ? "all" : audit_slice);
+    }
 
     if (json_file.is_open()) {
       json_file << "  {\"done\":true}\n]\n";

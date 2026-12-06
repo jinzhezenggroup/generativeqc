@@ -233,21 +233,27 @@ UhfFdErrors check_uhf_richardson_fd(const std::vector<Atom>& atoms, int charge, 
       return central_2pt ? -(ep1 - em1) / (2.0 * step)
                          : -(-ep2 + 8.0 * ep1 - 8.0 * em1 + em2) / (12.0 * step);
     };
-    errs.hf = std::max(errs.hf, std::abs(r0.hf_forces[c] - rich(rp1.hf_energy, rm1.hf_energy,
-                                                                rp2.hf_energy, rm2.hf_energy)));
-    errs.mp2 = std::max(
-        errs.mp2, std::abs(r0.mp2_forces[c] - rich(rp1.mp2_corr_energy, rm1.mp2_corr_energy,
-                                                   rp2.mp2_corr_energy, rm2.mp2_corr_energy)));
-    errs.cc_inc = std::max(
-        errs.cc_inc, std::abs(r0.cc_increment_forces[c] -
-                              rich(rp1.local_cc_increment_energy, rm1.local_cc_increment_energy,
-                                   rp2.local_cc_increment_energy, rm2.local_cc_increment_energy)));
-    errs.triples = std::max(errs.triples, std::abs(r0.triples_forces[c] -
-                                                   rich(rp1.triples_energy, rm1.triples_energy,
-                                                        rp2.triples_energy, rm2.triples_energy)));
-    errs.total = std::max(errs.total,
-                          std::abs(r0.total_forces[c] - rich(rp1.total_energy, rm1.total_energy,
-                                                             rp2.total_energy, rm2.total_energy)));
+    auto upd_finite = [&](double& acc, double analytic, double fd_val, const char* label) {
+      require(std::isfinite(analytic) && std::isfinite(fd_val),
+              std::string("non-finite force in check_uhf_richardson_fd for ") + label);
+      acc = std::max(acc, std::abs(analytic - fd_val));
+    };
+    upd_finite(errs.hf, r0.hf_forces[c],
+               rich(rp1.hf_energy, rm1.hf_energy, rp2.hf_energy, rm2.hf_energy), "hf");
+    upd_finite(
+        errs.mp2, r0.mp2_forces[c],
+        rich(rp1.mp2_corr_energy, rm1.mp2_corr_energy, rp2.mp2_corr_energy, rm2.mp2_corr_energy),
+        "mp2");
+    upd_finite(errs.cc_inc, r0.cc_increment_forces[c],
+               rich(rp1.local_cc_increment_energy, rm1.local_cc_increment_energy,
+                    rp2.local_cc_increment_energy, rm2.local_cc_increment_energy),
+               "cc_inc");
+    upd_finite(errs.triples, r0.triples_forces[c],
+               rich(rp1.triples_energy, rm1.triples_energy, rp2.triples_energy, rm2.triples_energy),
+               "triples");
+    upd_finite(errs.total, r0.total_forces[c],
+               rich(rp1.total_energy, rm1.total_energy, rp2.total_energy, rm2.total_energy),
+               "total");
   }
   return errs;
 }
@@ -703,6 +709,18 @@ void test_uhf_full_dual_domain_forces() {
     std::cout << "[uhf-lfit-truncated-metric] |dE_mp2|=" << dE << " fd_mp2=" << fd.mp2 << "\n";
     require(std::isfinite(dE) && dE < 1.0e-11 && fd.mp2 < 1.0e-7,
             "UHF local-fit rank-truncated auxiliary metric parity/FD failed");
+
+    // Partial-weight (0 < w < 1) local fit on the same rank-truncated auxiliary metric: verifies
+    // smooth C^infinity behavior with zero moving-mode rank crossings and exact reverse-mode FD!
+    SmoothUhfDlpnoOptions loc_part = loc;
+    loc_part.fit_lo = 0.05;
+    loc_part.fit_hi = 0.85;
+    loc_part.fit_gamma = 0.1;
+    const auto fd_part =
+        check_uhf_richardson_fd(atoms, 0, 2, loc_part, false, {0, 5}, 4.0e-4, false, false);
+    std::cout << "[uhf-lfit-partial-truncated] fd_mp2=" << fd_part.mp2 << "\n";
+    require(fd_part.mp2 < 1.0e-7,
+            "UHF partial-weight local-fit rank-truncated auxiliary metric FD failed");
   }
 
   // (2) Isolated moving PAO domain on OH doublet (6/6 axes):

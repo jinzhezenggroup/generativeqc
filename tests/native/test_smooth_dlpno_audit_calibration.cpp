@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -59,19 +60,26 @@ double wall_sec() {
   return std::chrono::duration<double>(clk::now().time_since_epoch()).count();
 }
 
-double peak_rss_mb() {
+std::optional<double> peak_rss_mb() {
 #if defined(_WIN32)
-  // Diagnostic telemetry only; POSIX getrusage is unavailable on Windows/MSVC.
-  return 0.0;
+  return std::nullopt;
 #else
   struct rusage ru{};
-  if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+  if (getrusage(RUSAGE_SELF, &ru) != 0) return std::nullopt;
 #if defined(__APPLE__)
   return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
 #else
   return static_cast<double>(ru.ru_maxrss) / 1024.0;
 #endif
 #endif
+}
+
+std::string format_rss_mb(int precision = 1) {
+  const auto rss = peak_rss_mb();
+  if (!rss.has_value()) return "N/A";
+  std::ostringstream os;
+  os << std::fixed << std::setprecision(precision) << *rss;
+  return os.str();
 }
 
 void add_shell(System& sys, std::uint32_t atom, std::uint32_t l,
@@ -777,7 +785,7 @@ void run_alkane_alloff_vs_dual_scaling() {
                 << (static_cast<double>(r_dual.stats.peak_pair_state_bytes) / 1048576.0)
                 << " peak_trip_MB="
                 << (static_cast<double>(r_dual.stats.peak_triples_bytes) / 1048576.0)
-                << " RSS_MB=" << peak_rss_mb() << "\n"
+                << " RSS_MB=" << format_rss_mb(2) << "\n"
                 << std::flush;
     }
     prev_n = cur_n;
@@ -967,9 +975,10 @@ void run_focal_timing_breakdown() {
 
   std::cout << std::fixed << std::setprecision(3) << "  All-Off (FullCanonical): E-only=" << t_off_e
             << "s, E+F=" << t_off_ef << "s (ratio=" << (t_off_ef / t_off_e) << "x)\n";
+  const auto rss_str = format_rss_mb(1);
   std::cout << "  Dual-ON (SmoothNormal):  E-only=" << t_dual_e << "s, E+F=" << t_dual_ef
-            << "s (ratio=" << (t_dual_ef / t_dual_e) << "x) | RSS=" << std::setprecision(1)
-            << peak_rss_mb() << " MB\n";
+            << "s (ratio=" << (t_dual_ef / t_dual_e) << "x) | RSS=" << rss_str
+            << (rss_str == "N/A" ? "\n" : " MB\n");
   std::cout << std::scientific << std::setprecision(3)
             << "  Dual-ON vs All-Off accuracy: dE=" << de_meh << " mEh, max|dF|=" << max_df
             << " Eh/bohr, rms|dF|=" << rms_df << " Eh/bohr\n";

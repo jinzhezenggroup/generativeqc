@@ -3222,14 +3222,13 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
   // (4b) Spin-resolved regularized local DF fitting (streamed per pair in O(m^2) scratch; never
   //      retains O(O^2 N_aux^2) dense tables across all pairs).
   struct UhfLocalFitEntry {
-    std::vector<std::size_t> active_indices;  // [m] auxiliaries with w_aux[p] > 0
+    std::vector<std::size_t> active_indices;  // [m] active auxiliaries (or 0..naux-1 if projected)
     std::vector<double> w_act;                // [m]
-    std::vector<double> z_act;                // M_act^+ W_act [m, m] (populated when need_adjoints)
-    std::vector<double> k_fit_act;            // W_act M_act^+ W_act [m, m]
-    bool used_spectral_truncation{false};
-    double spectral_cut{0.0};
-    std::vector<double> m_eig_values;   // [m], retained only when used_spectral_truncation
-    std::vector<double> m_eig_vectors;  // [m, m], retained only when used_spectral_truncation
+    std::vector<double> z_act;                // C_act * W_act [m, m] (populated when need_adjoints)
+    std::vector<double> k_fit_act;            // W_act * C_act * W_act [m, m]
+    bool used_projected_subspace{false};      // true when global DF metric truncated modes
+    std::vector<double> c_proj;               // S_kept M_tilde^{-1} S_kept^T [naux, naux]
+    std::vector<double> a_proj;               // W J_kept W + gamma (I - W^2) [naux, naux]
   };
   std::vector<std::size_t> aux_atom(naux, 0);
   if (use_lfit) {
@@ -3241,13 +3240,131 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       for (std::size_t f = 0; f < nf && p_idx < naux; ++f, ++p_idx) aux_atom[p_idx] = sh.atom_index;
     }
   }
+  // When global DF truncates weak eigenmodes of J, precompute the fixed global retained subspace
+  // (S_kept, P = S_kept S_kept^T, J_kept = S_kept diag(lambda_kept) S_kept^T) ONCE so local fits
+  // solve M_tilde(w) = S_kept^T [W J_kept W + gamma (I - W^2)] S_kept, which is strictly SPD for
+  // ALL w in [0, 1]^naux (zero entering-aux cutoff jumps, zero moving-mode rank crossings, and
+  // exact global DF J^+ recovery at w = 1).
   const bool j_has_truncated_modes =
       !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
+  std::size_t r_kept_j = 0;
+  std::vector<bool> j_is_kept;
+  std::vector<double> s_kept_j, p_proj_j, j_kept_mat;
+  if (use_lfit && j_has_truncated_modes) {
+    j_is_kept.assign(naux, false);
+    std::vector<std::size_t> kept_cols;
+    for (std::size_t k = 0; k < naux; ++k) {
+      if (ref.j_eig.values[k] > ref.j_cut) {
+        j_is_kept[k] = true;
+        kept_cols.push_back(k);
+      }
+    }
+    r_kept_j = kept_cols.size();
+    s_kept_j.assign(naux * r_kept_j, 0.0);
+    std::vector<double> s_scaled(naux * r_kept_j, 0.0);
+    for (std::size_t col = 0; col < r_kept_j; ++col) {
+      const std::size_t k = kept_cols[col];
+      const double lam = ref.j_eig.values[k];
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double u = ref.j_eig.vectors[p * naux + k];
+        s_kept_j[p * r_kept_j + col] = u;
+        s_scaled[p * r_kept_j + col] = u * lam;
+      }
+    }
+    p_proj_j.assign(naux * naux, 0.0);
+    j_kept_mat.assign(naux * naux, 0.0);
+    if (r_kept_j > 0) {
+      tensor::cpu_gemm('N', 'T', naux, naux, r_kept_j, s_kept_j.data(), s_kept_j.data(),
+                       p_proj_j.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', naux, naux, r_kept_j, s_scaled.data(), s_kept_j.data(),
+                       j_kept_mat.data(), 1.0, 0.0, plan);
+    }
+  }
   std::vector<double> w_fit_a, w_fit_b;
   std::vector<double> e_ov_a, e_ov_b;  // [naux, na*va], [naux, nb*vb]
   auto build_lfit = [&](const double* wi_atom, const double* wj_atom,
                         bool need_adjoints) -> UhfLocalFitEntry {
     UhfLocalFitEntry e{};
+    if (j_has_truncated_modes) {
+      if (r_kept_j == 0) return e;
+      e.used_projected_subspace = true;
+      e.active_indices.resize(naux);
+      e.w_act.assign(naux, 0.0);
+      bool any_nz = false;
+      for (std::size_t p = 0; p < naux; ++p) {
+        e.active_indices[p] = p;
+        const std::size_t at = aux_atom[p];
+        const double wp = 1.0 - (1.0 - wi_atom[at]) * (1.0 - wj_atom[at]);
+        e.w_act[p] = wp;
+        if (wp > 0.0) any_nz = true;
+      }
+      if (!any_nz) {
+        e.active_indices.clear();
+        e.w_act.clear();
+        return e;
+      }
+      std::vector<double> a_mat(naux * naux, 0.0);
+      for (std::size_t p = 0; p < naux; ++p) {
+        for (std::size_t q = 0; q < naux; ++q) {
+          a_mat[p * naux + q] = e.w_act[p] * j_kept_mat[p * naux + q] * e.w_act[q];
+        }
+        a_mat[p * naux + p] += options.fit_gamma * (1.0 - e.w_act[p] * e.w_act[p]);
+      }
+      std::vector<double> a_s(naux * r_kept_j, 0.0), m_tilde(r_kept_j * r_kept_j, 0.0);
+      tensor::cpu_gemm('N', 'N', naux, r_kept_j, naux, a_mat.data(), s_kept_j.data(), a_s.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', r_kept_j, r_kept_j, naux, s_kept_j.data(), a_s.data(),
+                       m_tilde.data(), 1.0, 0.0, plan);
+      for (std::size_t a = 0; a < r_kept_j; ++a) {
+        for (std::size_t b = a + 1; b < r_kept_j; ++b) {
+          const double s = 0.5 * (m_tilde[a * r_kept_j + b] + m_tilde[b * r_kept_j + a]);
+          m_tilde[a * r_kept_j + b] = m_tilde[b * r_kept_j + a] = s;
+        }
+      }
+      std::vector<double> x_mat(r_kept_j * naux, 0.0);
+      for (std::size_t col = 0; col < r_kept_j; ++col) {
+        for (std::size_t p = 0; p < naux; ++p) x_mat[col * naux + p] = s_kept_j[p * r_kept_j + col];
+      }
+      std::vector<double> chol = m_tilde;
+      if (tensor::cpu_cholesky_lower(chol.data(), r_kept_j, plan) == 0) {
+        tensor::cpu_trsm('L', 'L', 'N', 'N', r_kept_j, naux, chol.data(), x_mat.data(), 1.0, plan);
+        tensor::cpu_trsm('L', 'L', 'T', 'N', r_kept_j, naux, chol.data(), x_mat.data(), 1.0, plan);
+      } else {
+        const auto meig = tensor::cpu_symmetric_eigen(std::move(m_tilde), r_kept_j, plan);
+        const double max_eval =
+            std::max(options.fit_gamma, meig.values.empty() ? 0.0 : meig.values.back());
+        const double cut = 1.0e-15 * max_eval;
+        std::vector<double> vi(r_kept_j * r_kept_j, 0.0), minv(r_kept_j * r_kept_j, 0.0);
+        for (std::size_t row = 0; row < r_kept_j; ++row) {
+          for (std::size_t k = 0; k < r_kept_j; ++k) {
+            vi[row * r_kept_j + k] = meig.vectors[row * r_kept_j + k] *
+                                     (meig.values[k] > cut ? (1.0 / meig.values[k]) : 0.0);
+          }
+        }
+        tensor::cpu_gemm('N', 'T', r_kept_j, r_kept_j, r_kept_j, vi.data(), meig.vectors.data(),
+                         minv.data(), 1.0, 0.0, plan);
+        std::vector<double> x_rhs = x_mat;
+        tensor::cpu_gemm('N', 'N', r_kept_j, naux, r_kept_j, minv.data(), x_rhs.data(),
+                         x_mat.data(), 1.0, 0.0, plan);
+      }
+      std::vector<double> c_mat(naux * naux, 0.0), z_tmp(naux * naux, 0.0);
+      tensor::cpu_gemm('N', 'N', naux, naux, r_kept_j, s_kept_j.data(), x_mat.data(), c_mat.data(),
+                       1.0, 0.0, plan);
+      e.k_fit_act.assign(naux * naux, 0.0);
+      for (std::size_t p = 0; p < naux; ++p) {
+        for (std::size_t q = 0; q < naux; ++q) {
+          z_tmp[p * naux + q] = c_mat[p * naux + q] * e.w_act[q];
+          e.k_fit_act[p * naux + q] = e.w_act[p] * z_tmp[p * naux + q];
+        }
+      }
+      if (need_adjoints) {
+        e.z_act = std::move(z_tmp);
+        e.c_proj = std::move(c_mat);
+        e.a_proj = std::move(a_mat);
+      }
+      return e;
+    }
+
     e.active_indices.reserve(naux);
     e.w_act.reserve(naux);
     for (std::size_t p = 0; p < naux; ++p) {
@@ -3272,25 +3389,20 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       m_mat[a * m + a] += options.fit_gamma * (1.0 - e.w_act[a] * e.w_act[a]);
     }
 
-    // Use Cholesky only when the global DF metric has no truncated eigenmodes and gamma exceeds
-    // ref.j_cut; otherwise apply the global DF relative spectral cutoff so w -> 1 matches global
-    // DF J^+ even on rank-truncated auxiliary metrics.
-    const bool allow_cholesky = !j_has_truncated_modes && (options.fit_gamma > ref.j_cut);
-    std::vector<double> chol = allow_cholesky ? m_mat : std::vector<double>{};
+    // Full-rank global metric J: M_act is strictly SPD for every w in (0, 1]^m, so exact Cholesky
+    // has zero spectral cutoffs and zero rank jumps.
+    std::vector<double> chol = m_mat;
     std::vector<double> z_tmp(m * m, 0.0);
     e.k_fit_act.assign(m * m, 0.0);
-    if (allow_cholesky && tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+    if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
       for (std::size_t a = 0; a < m; ++a) z_tmp[a * m + a] = e.w_act[a];
       tensor::cpu_trsm('L', 'L', 'N', 'N', m, m, chol.data(), z_tmp.data(), 1.0, plan);
       tensor::cpu_trsm('L', 'L', 'T', 'N', m, m, chol.data(), z_tmp.data(), 1.0, plan);
     } else {
       const auto meig = tensor::cpu_symmetric_eigen(std::move(m_mat), m, plan);
-      const double max_eval = meig.values.empty() ? 0.0 : meig.values.back();
-      const double cut = std::max(1.0e-14, options.metric_relative_threshold * max_eval);
-      bool any_dropped = false;
-      for (std::size_t k = 0; k < m; ++k) {
-        if (meig.values[k] <= cut) any_dropped = true;
-      }
+      const double max_eval =
+          std::max(options.fit_gamma, meig.values.empty() ? 0.0 : meig.values.back());
+      const double cut = 1.0e-15 * max_eval;
       std::vector<double> vi(m * m, 0.0), minv(m * m, 0.0);
       for (std::size_t r = 0; r < m; ++r) {
         for (std::size_t k = 0; k < m; ++k) {
@@ -3304,12 +3416,6 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
         for (std::size_t b = 0; b < m; ++b) {
           z_tmp[a * m + b] = minv[a * m + b] * e.w_act[b];
         }
-      }
-      if (any_dropped && need_adjoints) {
-        e.used_spectral_truncation = true;
-        e.spectral_cut = cut;
-        e.m_eig_values = meig.values;
-        e.m_eig_vectors = meig.vectors;
       }
     }
     for (std::size_t a = 0; a < m; ++a) {
@@ -4123,9 +4229,11 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     std::vector<double> bar_c_vir_a;  // [nbf * va]
     std::vector<double> bar_c_vir_b;  // [nbf * vb]
     void init(std::size_t nbf_, std::size_t naux_, std::size_t na_, std::size_t nb_,
-              std::size_t va_, std::size_t vb_) {
-      bar_3c_ao.assign(nbf_ * nbf_ * naux_, 0.0);
-      bar_j_ao.assign(naux_ * naux_, 0.0);
+              std::size_t va_, std::size_t vb_, bool alloc_lfit_ao) {
+      if (alloc_lfit_ao) {
+        bar_3c_ao.assign(nbf_ * nbf_ * naux_, 0.0);
+        bar_j_ao.assign(naux_ * naux_, 0.0);
+      }
       bar_s_ao.assign(nbf_ * nbf_, 0.0);
       bar_l_a.assign(nbf_ * na_, 0.0);
       bar_l_b.assign(nbf_ * nb_, 0.0);
@@ -4359,8 +4467,12 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
                        bar_j.data(), 1.0, 0.0, plan);
 
       if (extra_ao != nullptr) {
-        for (std::size_t k = 0; k < bar_3c.size(); ++k) bar_3c[k] += extra_ao->bar_3c_ao[k];
-        for (std::size_t k = 0; k < bar_j.size(); ++k) bar_j[k] += extra_ao->bar_j_ao[k];
+        if (!extra_ao->bar_3c_ao.empty()) {
+          for (std::size_t k = 0; k < bar_3c.size(); ++k) bar_3c[k] += extra_ao->bar_3c_ao[k];
+        }
+        if (!extra_ao->bar_j_ao.empty()) {
+          for (std::size_t k = 0; k < bar_j.size(); ++k) bar_j[k] += extra_ao->bar_j_ao[k];
+        }
       }
 
       for (std::size_t coord = 0; coord < ncoord; ++coord) {
@@ -4807,48 +4919,65 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
         for (std::size_t v = 0; v < n_vj; ++v)
           be_j[(p * n_oj + j) * n_vj + v] += bej_loc[a * n_vj + v];
       }
-      // Pull back bk through K_fit = W M^+ W (Z = M^+ W, Q = -bar_M):
-      std::vector<double> q_mat(m * m, 0.0);
-      if (!lf.used_spectral_truncation) {
-        std::vector<double> tmp_q(m * m, 0.0);
-        tensor::cpu_gemm('N', 'N', m, m, m, lf.z_act.data(), bk.data(), tmp_q.data(), 1.0, 0.0,
-                         plan);
-        tensor::cpu_gemm('N', 'T', m, m, m, tmp_q.data(), lf.z_act.data(), q_mat.data(), 1.0, 0.0,
-                         plan);
-      } else {
-        // Exact Daleckii-Krein spectral pullback for truncated pseudoinverse M_act^+:
-        // q_mat = -bar_M_act so downstream J and W formulas share identical signs.
-        std::vector<double> bm_inv(m * m, 0.0), tmp_eig(m * m, 0.0), g_eig(m * m, 0.0);
-        for (std::size_t a = 0; a < m; ++a) {
-          for (std::size_t b = 0; b < m; ++b) {
-            bm_inv[a * m + b] = lf.w_act[a] * bk[a * m + b] * lf.w_act[b];
+      // Pull back bk through K_fit = W C W (Z = C W, Q = -bar_A = Z bk Z^T):
+      std::vector<double> tmp_q(m * m, 0.0), q_mat(m * m, 0.0);
+      tensor::cpu_gemm('N', 'N', m, m, m, lf.z_act.data(), bk.data(), tmp_q.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', m, m, m, tmp_q.data(), lf.z_act.data(), q_mat.data(), 1.0, 0.0,
+                       plan);
+      if (lf.used_projected_subspace) {
+        // Exact reverse-mode pullback through C = S_kept (S_kept^T A S_kept)^{-1} S_kept^T where
+        // A = W J_kept W + gamma (I - W^2), J_kept = P J P, and P = S_kept S_kept^T.
+        std::vector<double> b_mat(naux * naux, 0.0), bar_jk(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          for (std::size_t q = 0; q < naux; ++q) {
+            b_mat[p * naux + q] = lf.w_act[p] * bk[p * naux + q] * lf.w_act[q];
+            bar_jk[p * naux + q] = -lf.w_act[p] * q_mat[p * naux + q] * lf.w_act[q];
           }
         }
-        tensor::cpu_gemm('N', 'N', m, m, m, bm_inv.data(), lf.m_eig_vectors.data(), tmp_eig.data(),
+        std::vector<double> tmp1(naux * naux, 0.0), tmp2(naux * naux, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, p_proj_j.data(), bar_jk.data(), tmp1.data(),
                          1.0, 0.0, plan);
-        tensor::cpu_gemm('T', 'N', m, m, m, lf.m_eig_vectors.data(), tmp_eig.data(), g_eig.data(),
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), p_proj_j.data(),
+                         extra_ao.bar_j_ao.data(), 1.0, 1.0, plan);
+        std::vector<double> i_minus_ca(naux * naux, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, lf.c_proj.data(), lf.a_proj.data(),
+                         i_minus_ca.data(), -1.0, 0.0, plan);
+        for (std::size_t p = 0; p < naux; ++p) i_minus_ca[p * naux + p] += 1.0;
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, lf.c_proj.data(), b_mat.data(), tmp1.data(),
                          1.0, 0.0, plan);
-        for (std::size_t p = 0; p < m; ++p) {
-          const double lp = lf.m_eig_values[p];
-          const bool kp = (lp > lf.spectral_cut);
-          for (std::size_t q = 0; q < m; ++q) {
-            const double lq = lf.m_eig_values[q];
-            const bool kq = (lq > lf.spectral_cut);
-            double mult = 0.0;
-            if (kp && kq) {
-              mult = -1.0 / (lp * lq);
-            } else if (kp && !kq) {
-              mult = 1.0 / (lp * (lp - lq));
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), i_minus_ca.data(), tmp2.data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_jk.data(), j_kept_mat.data(), tmp2.data(),
+                         1.0, 1.0, plan);
+        std::vector<double> bar_p(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+          for (std::size_t q = 0; q < naux; ++q) {
+            bar_p[p * naux + q] = tmp2[p * naux + q] + tmp2[q * naux + p];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), bar_p.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, tmp1.data(), ref.j_eig.vectors.data(),
+                         tmp2.data(), 1.0, 0.0, plan);
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double lp = ref.j_eig.values[p];
+          const bool kp = j_is_kept[p];
+          for (std::size_t q = 0; q < naux; ++q) {
+            const double lq = ref.j_eig.values[q];
+            const bool kq = j_is_kept[q];
+            if (kp && !kq) {
+              tmp2[p * naux + q] /= (lp - lq);
             } else if (!kp && kq) {
-              mult = 1.0 / (lq * (lq - lp));
+              tmp2[p * naux + q] /= (lq - lp);
+            } else {
+              tmp2[p * naux + q] = 0.0;
             }
-            g_eig[p * m + q] *= mult;
           }
         }
-        tensor::cpu_gemm('N', 'N', m, m, m, lf.m_eig_vectors.data(), g_eig.data(), tmp_eig.data(),
-                         1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', m, m, m, tmp_eig.data(), lf.m_eig_vectors.data(), q_mat.data(),
-                         -1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp2.data(),
+                         tmp1.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp1.data(), ref.j_eig.vectors.data(),
+                         extra_ao.bar_j_ao.data(), 1.0, 1.0, plan);
       }
       std::vector<double> bar_w_atom(natoms, 0.0);
       for (std::size_t a = 0; a < m; ++a) {
@@ -4856,8 +4985,13 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
         double term_z = 0.0, term_jq = 0.0;
         for (std::size_t b = 0; b < m; ++b) {
           const std::size_t pb = lf.active_indices[b];
-          const double jpq = 0.5 * (ref.df.metric[pa * naux + pb] + ref.df.metric[pb * naux + pa]);
-          extra_ao.bar_j_ao[pa * naux + pb] -= lf.w_act[a] * q_mat[a * m + b] * lf.w_act[b];
+          const double jpq =
+              lf.used_projected_subspace
+                  ? j_kept_mat[pa * naux + pb]
+                  : (0.5 * (ref.df.metric[pa * naux + pb] + ref.df.metric[pb * naux + pa]));
+          if (!lf.used_projected_subspace) {
+            extra_ao.bar_j_ao[pa * naux + pb] -= lf.w_act[a] * q_mat[a * m + b] * lf.w_act[b];
+          }
           term_z += bk[a * m + b] * lf.z_act[a * m + b];
           term_jq += q_mat[a * m + b] * jpq * lf.w_act[b];
         }
@@ -5250,7 +5384,7 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
       std::vector<double> bar_f_a(nma * nma, 0.0), bar_f_b(nmb * nmb, 0.0);
       std::vector<double> bar_dao_a(na * natoms, 0.0), bar_dao_b(nb * natoms, 0.0);
       UhfExtraAoAdjoints extra_ao{};
-      extra_ao.init(nbf, naux, na, nb, va, vb);
+      extra_ao.init(nbf, naux, na, nb, va, vb, use_lfit);
       pullback_mp2_layer(bt0_aa, bt0_bb, bt0_ab, bv_aa, bv_bb, bv_ab, bwp_aa, bwp_bb, bwp_ab,
                          bar_b_a, bar_b_b, bar_f_a, bar_f_b, bar_dao_a, bar_dao_b, extra_ao);
       double ca_r = 0.0, cb_r = 0.0;
@@ -5816,7 +5950,7 @@ SmoothUhfDlpnoResult compute_smooth_uhf_dlpno_cpu(const core::System& obs_system
     // Pull back bar_weff_* -> (bar_w_pair_*, bar_fsp_*, bar_w_pno_*) -> Fréchet filter VJP ->
     // bar_d_* -> bar_t0_*!
     UhfExtraAoAdjoints extra_ao{};
-    extra_ao.init(nbf, naux, na, nb, va, vb);
+    extra_ao.init(nbf, naux, na, nb, va, vb, use_lfit);
     std::vector<std::vector<double>> bfsp_aa(use_pao ? na * na : 0, std::vector<double>(vaa, 0.0));
     std::vector<std::vector<double>> bfsp_bb(use_pao ? nb * nb : 0, std::vector<double>(vbb, 0.0));
     std::vector<std::vector<double>> bfsp_ab_a(use_pao ? na * nb : 0,

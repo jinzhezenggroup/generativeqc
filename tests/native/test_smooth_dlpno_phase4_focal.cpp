@@ -939,6 +939,33 @@ void test_uhf_f12_sr_and_upstream_f12_focal_integration() {
     require(std::abs(r_hi_tplus_nof12.delta_ccsd_f12b_energy) > 1.0e-6 &&
                 std::abs(r_hi_tplus_nof12.triples_energy - r_hi_conv.triples_energy) < 1.0e-12,
             "high_ccsd_slot without ccsd_slot or TPlus with ccsd_enable_f12=false mismatch");
+    bool saw_cc_lo = false, saw_cc_hi = false, saw_t_lo = false, saw_t_hi = false;
+    const double exp_w_hi = 27.0 / 19.0;
+    const double exp_w_lo = -8.0 / 19.0;
+    for (const auto& c : r_hi_tplus_nof12.components) {
+      if (c.name == "local_cc_increment_low") {
+        saw_cc_lo = (std::abs(c.weight - exp_w_lo) < 1.0e-12);
+      } else if (c.name == "local_cc_increment_high") {
+        saw_cc_hi = (std::abs(c.weight - exp_w_hi) < 1.0e-12);
+      } else if (c.name == "local_triples_low") {
+        saw_t_lo = (std::abs(c.weight - exp_w_lo) < 1.0e-12);
+      } else if (c.name == "local_triples_high") {
+        saw_t_hi = (std::abs(c.weight - exp_w_hi) < 1.0e-12);
+      }
+    }
+    require(saw_cc_lo && saw_cc_hi && saw_t_lo && saw_t_hi,
+            "high_ccsd_slot-only Smooth request must emit CBS low/high CC and triples components");
+
+    // MP2-only UHF Smooth request with triples_model=TPlus must skip triples (not throw).
+    f12::F12FocalRequest mp2_uhf_tplus{};
+    mp2_uhf_tplus.primary_slot = to_f12_slot(slot2);
+    mp2_uhf_tplus.unrestricted = true;
+    mp2_uhf_tplus.triples_model = f12::F12TriplesModel::TPlus;
+    mp2_uhf_tplus.smooth_dlpno.enabled = true;
+    mp2_uhf_tplus.smooth_dlpno.full_canonical = true;
+    const auto r_mp2_uhf = f12::execute_f12_focal_cpu(mp2_uhf_tplus);
+    require(std::isfinite(r_mp2_uhf.total_energy) && r_mp2_uhf.triples_energy == 0.0,
+            "MP2-only UHF Smooth request with triples_model=TPlus must skip triples");
 
     // UHF dedicated CC slot with separate df_jk_aux_system must throw even when do_f12=false.
     SmoothDlpnoFocalRequest bad_uhf_jk{};

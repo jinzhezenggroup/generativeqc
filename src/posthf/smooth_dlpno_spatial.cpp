@@ -1053,10 +1053,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     hin.three_center_ao = &ref.df.three_center;
     hin.l_occ = &l_occ;
     hin.c_vir = &c_vir;
-    hin.metric_relative_threshold = ccopts.metric_relative_threshold;
-    const double j_max_val = ref.j_eig.values.empty() ? 0.0 : ref.j_eig.values.back();
-    hin.j_metric_cut = std::max(1.0e-14, ccopts.metric_relative_threshold * j_max_val);
-    hin.j_has_truncated_modes = (ref.j_kept.size() < naux);
+    hin.j_eig = &ref.j_eig;
+    hin.j_kept = &ref.j_kept;
     hin.plan = &plan;
     hin.work_acc = &total_work;
     if (tplus_hook != nullptr) {

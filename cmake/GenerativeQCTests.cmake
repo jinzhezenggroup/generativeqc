@@ -185,7 +185,19 @@ macro(generativeqc_add_native_tests)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
-    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests PROPERTIES TIMEOUT 900)
+    # Partition the crossing audit across three CTest invocations so full coverage (including
+    # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
+    # well within per-test timeout budgets under both GCC and Clang.
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3fixed)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3moving)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_calibration_tests
                        tests/native/test_smooth_dlpno_audit_calibration.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
@@ -241,7 +253,19 @@ macro(generativeqc_add_native_tests)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
-    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests PROPERTIES TIMEOUT 900)
+    # Partition the crossing audit across three CTest invocations so full coverage (including
+    # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
+    # well within per-test timeout budgets under both GCC and Clang.
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3fixed)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
+      PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      COMMAND generativeqc_smooth_dlpno_audit_crossings_tests --audit=3moving)
+    set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests
+      PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_calibration_tests
                        tests/native/test_smooth_dlpno_audit_calibration.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
