@@ -764,6 +764,37 @@ bool compact_range_df_workload(
       maximum_angular(orbital), maximum_angular(*auxiliary)});
 }
 
+#if GENERATIVEQC_HAS_CUDA
+bool compact_range_df_packing_fits(const core::System& orbital, const core::System* auxiliary,
+                                  const scf::ScfOptions& options, const NativeKsExecutionPlan& plan,
+                                  const dft::GridSpec& grid, generativeqc_backend backend,
+                                  int device) {
+  std::size_t maximum_angular{};
+  for (const auto& shell : orbital.shells)
+    maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+  if (!native_cuda_stationary_binding(plan, options, grid, true, maximum_angular,
+                                      molecule::ao_count(orbital), orbital.atoms.size(), false,
+                                      orbital.basis_representation))
+    return false;
+  const auto fitted = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
+  const auto df_peak = std::max(fitted.retained_response_bytes, fitted.setup_bytes);
+  const auto exact_peak = ks_provider_bytes(orbital, backend, 1U);
+  const auto live = scf::cuda_density_fitting_memory_info(device);
+  const auto reserve = std::max<std::size_t>(1ULL << 30, live.total_bytes / 8);
+  const auto correction_peak = std::max(df_peak, exact_peak);
+  const bool fits =
+      live.available && scf::compact_ks_packing_quote(live.free_bytes, reserve, df_peak, correction_peak);
+  runtime::df_progress::Scope quote("ks_packed_owner_group");
+  runtime::df_progress::number("owner_group_available_bytes", live.free_bytes);
+  runtime::df_progress::number("owner_group_reserve_bytes", reserve);
+  runtime::df_progress::number("owner_group_primary_bytes", df_peak);
+  runtime::df_progress::number("owner_group_correction_bytes", correction_peak);
+  runtime::df_progress::number("owner_group_admitted", fits);
+  quote.finish();
+  return fits;
+}
+#endif
+
 /** Retained scientific state for one item. Execution policy belongs to
  * KsPreparedBatch for both public single calculations and ragged batches. */
 class KsPreparedState final : public KsSingleOwnerPort {
@@ -793,6 +824,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
         compact_range_df_(compact_range_df_workload(
             system_, auxiliary ? &*auxiliary : nullptr, options_, execution_plan_, backend_,
             capacity, singleton)),
+#if GENERATIVEQC_HAS_CUDA
+        compact_df_packing_(compact_range_df_ && initial_geometry &&
+                            compact_range_df_packing_fits(
+                                system_, &*auxiliary, options_, execution_plan_, grid, backend_, device)),
+#endif
         ordinary_fock_(
             execution_plan.cosx_v1
                 ? nullptr
@@ -819,7 +855,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
                                                        *options_.resolved_fock_build),
-                      packed_eri, shell_eri)),
+                      packed_eri, shell_eri, nullptr,
+                      compact_df_packing_ ? scf::DfCompactKsPackedRank::Full
+                                          : scf::DfCompactKsPackedRank::Inactive)),
         fock_(ordinary_fock_ ? *ordinary_fock_
 #if GENERATIVEQC_HAS_CUDA
               : cosx_ ? cosx_->coulomb_plan()
@@ -3587,7 +3625,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
                 : 0U,
             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
-            std::nullopt, std::nullopt, stationary_response_refused);
+            std::nullopt, std::nullopt, stationary_response_refused,
+            compact_df_packing_ && execution_plan_.density_fitted_range_exchange
+                ? scf::DfCompactKsPackedRank::Deficient
+                : scf::DfCompactKsPackedRank::Inactive);
       }
     };
     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
@@ -3775,6 +3816,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   std::unique_ptr<dft::PreparedCosxFockPlan> cosx_;
 #endif
   bool compact_range_df_{};
+  bool compact_df_packing_{};
   std::unique_ptr<scf::PreparedFockPlan> ordinary_fock_;
   // COSX owns its RI-J plan; do not allocate a second fit or one-electron owner.
   const scf::PreparedFockPlan& fock_;
