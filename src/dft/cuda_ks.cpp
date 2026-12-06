@@ -16,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "dft/application_precision.hpp"
 #include "dft/cuda_ks_cold_factor_policy.hpp"
@@ -489,6 +490,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
   std::size_t following_force_device_bytes{};
   bool fitted_lr_response_refused{};
   bool following_force_requested{};
+  std::unique_ptr<scf::CudaDirectGeometryLr, decltype(&scf::destroy_cuda_direct_geometry_lr)>
+      geometry_lr{nullptr, &scf::destroy_cuda_direct_geometry_lr};
+  std::size_t geometry_lr_device_bytes{};
   unsigned pending_iterations{};
   std::uint64_t pending_residual_matrix_products{};
   std::array<std::uint64_t, kCudaKsChunkCapacity> pending_generations{};
@@ -579,6 +583,54 @@ struct CudaKsPlan::Impl : KsStateStorage {
       movement.phase_resident_fock_actions += actions;
       retired->observe_completed(actions);
     }
+  }
+
+  void prepare_geometry_lr(bool cold) {
+    if (!cold || geometry_lr || !has_range_correction || !range_correction || range_provider ||
+        fitted_coulomb || fitted_exchange || spins != 1 || nonlocal_correlation ||
+        incremental_direct_jk || precision_schedule.any_lower_precision() ||
+        runtime::active_device_resource_ledger || options.reference_memory_budget_bytes ||
+        options.density_fitting_memory_budget_bytes)
+      return;
+    const auto& orbital = provider.system();
+    const auto& exchange = range_correction->spec.exchange;
+    if (exchange.op != scf::FockOperator::LongRange || !exchange.present ||
+        exchange.approximation != scf::FockApproximation::Exact || exchange.omega <= 0.0 ||
+        orbital.basis_representation != core::kSphericalBasis || !orbital.ecp_terms.empty() ||
+        std::any_of(orbital.atoms.begin(), orbital.atoms.end(),
+                    [](const auto& atom) { return atom.ecp_core != 0; }))
+      return;
+    std::size_t free{}, total{};
+    check(cudaMemGetInfo(&free, &total));
+    if (following_force_device_bytes >= free) return;
+    scf::CudaDirectGeometryLr* source{};
+    std::size_t geometry_bytes{};
+    std::string detail;
+    check(scf::prepare_cuda_direct_geometry_lr(provider.cuda_direct_source(),
+                                               free - following_force_device_bytes, &source,
+                                               geometry_bytes, detail),
+          detail);
+    geometry_lr.reset(source);
+    if (geometry_lr) {
+      geometry_lr_device_bytes = geometry_bytes;
+      resource.provider_device_bytes =
+          sum(resource.provider_device_bytes, geometry_lr_device_bytes);
+      runtime::df_progress::Scope event("cuda_ks_geometry_lr_prepare");
+      runtime::df_progress::Scope::number("geometry_lr_device_bytes", geometry_bytes);
+      event.finish();
+    }
+  }
+
+  std::size_t retire_geometry_lr() {
+    if (!geometry_lr) return 0;
+    device_chunk_region.invalidate();
+    solver_region_executor.invalidate();
+    geometry_lr.reset();
+    const auto bytes = std::exchange(geometry_lr_device_bytes, 0);
+    resource.provider_device_bytes -= bytes;
+    runtime::df_progress::Scope event("cuda_ks_geometry_lr_retire");
+    runtime::df_progress::Scope::number("geometry_lr_reclaimed_bytes", bytes);
+    return bytes;
   }
 
   void prepare_phase_source(bool cold, bool frozen_warm = false) {
@@ -2706,6 +2758,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (stream) cudaStreamSynchronize(stream);
     if (range_fock_binding.stream && range_fock_binding.stream != stream)
       cudaStreamSynchronize(range_fock_binding.stream);
+    geometry_lr.reset();
     try {
       retire_phase_source(false);
     } catch (...) {
@@ -3022,6 +3075,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // Native cold guesses arrive as a density too. Preserve their provenance
       // instead of treating every non-null pointer as a warm or external seed.
       phase_source_cold = (!input || seed_origin == CudaKsSeedOrigin::NativeColdGuess) && !use_warm;
+      prepare_geometry_lr(phase_source_cold);
       if (!retain_range_source) prepare_phase_source(phase_source_cold, use_warm);
       // The bounded device-control prototype is qualified only for strict-FP64
       // direct all-electron RKS. AUTO must stay on the legacy host-controlled
@@ -3699,7 +3753,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
               scf::enqueue_prepared_cuda_exchange_correction(
                   provider, *range_correction, alpha_density, beta_density, matrix, range_exchange,
                   spins == 2 ? range_exchange + matrix : nullptr, range_jk_error, detail,
-                  mixed_exchange, mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr),
+                  mixed_exchange, mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr,
+                  use_source ? geometry_lr.get() : nullptr),
               false, 1, collect_work),
           detail);
       return;
@@ -6311,7 +6366,7 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
         impl_->xc && impl_->xc->density_provider_retirement_pending();
     if ((additional_device_bytes > free_before || density_retirement_pending) &&
         (impl_->fast_anchor_arena || impl_->nonlocal_anchor_arena || impl_->phase_source ||
-         density_storage)) {
+         impl_->geometry_lr || density_storage)) {
       // The final-state token excludes active/pending SCF work. Drain its
       // producer before freeing optional cold-SCF storage. Downstream D/W/XC
       // leases borrow neither the anchor nor the independently owned ERIs.
@@ -6328,6 +6383,10 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
       if (additional_device_bytes > free_after && impl_->phase_source) {
         retired += impl_->phase_device_bytes;
         impl_->retire_phase_source(false);  // Successful SCF already audited it.
+        check(cudaMemGetInfo(&free_after, &total));
+      }
+      if (additional_device_bytes > free_after && impl_->geometry_lr) {
+        retired += impl_->retire_geometry_lr();
         check(cudaMemGetInfo(&free_after, &total));
       }
       if ((additional_device_bytes > free_after || density_retirement_pending) && density_storage) {

@@ -14,6 +14,8 @@
 
 namespace generativeqc::scf {
 
+struct CudaDirectGeometryLr;
+
 namespace cuda_execution {
 struct MatrixLibraryResources;
 }
@@ -249,7 +251,7 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
     const PreparedFockPlan& plan, const ResolvedFockBuild& correction, const double* density,
     const double* beta, std::size_t matrix_elements, double* alpha_exchange, double* beta_exchange,
     int* numerical_error, std::string& detail, bool mixed_exchange = false,
-    std::uint64_t* mixed_work_count = nullptr);
+    std::uint64_t* mixed_work_count = nullptr, const CudaDirectGeometryLr* geometry_lr = nullptr);
 
 }  // namespace generativeqc::scf
 
