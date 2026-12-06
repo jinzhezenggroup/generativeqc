@@ -1,0 +1,32 @@
+{
+  "kind": "scheduling estimate",
+  "geometry_count": 21,
+  "maximum_pairs_per_geometry": 7,
+  "maximum_timed_calls": 294,
+  "component_stage_observations": {
+    "p5": {
+      "wall_seconds": 2622.0,
+      "plain_calls": 260,
+      "observed_non_engine_s_per_plain_call": 3.030185841084816
+    },
+    "p6-l3": {
+      "wall_seconds": 2068.0,
+      "plain_calls": 214,
+      "observed_non_engine_s_per_plain_call": 2.86771836846623
+    },
+    "p6-l5": {
+      "wall_seconds": 2538.0,
+      "plain_calls": 246,
+      "observed_non_engine_s_per_plain_call": 2.980359131570648
+    },
+    "p6-plus-p5-l3": {
+      "wall_seconds": 1564.0,
+      "plain_calls": 162,
+      "observed_non_engine_s_per_plain_call": 3.081617177834872
+    }
+  },
+  "engine_seconds_using_largest_observation_per_geometry": 2253.448406119831,
+  "overhead_seconds_using_largest_observed_stage_average": 905.9954502834524,
+  "additional_reserve_seconds": 300,
+  "minimum_window_seconds": 3460
+}

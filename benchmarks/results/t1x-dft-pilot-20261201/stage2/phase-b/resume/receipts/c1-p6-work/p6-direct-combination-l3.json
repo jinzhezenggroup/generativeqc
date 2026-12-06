@@ -1,0 +1,218 @@
+{
+  "p6-plus-p5-l3": {
+    "sources": [
+      "benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-b/resume/receipts/c1-p6-plus-p5-l3/p6-plus-p5-l3-summary.json",
+      "benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-b/resume/receipts/c1-p6-plus-p5-l3/p6-plus-p5-l3-trace-receipts.json",
+      "benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-b/resume/receipts/c1-p6-plus-p5-l3/p6-plus-p5-l3.window"
+    ],
+    "window": [
+      "2026-12-06T04:25:45Z",
+      "2026-12-06T04:51:49Z",
+      "qb-prod-gpu119",
+      "s2r1-c1-p6-plus-p5-l3",
+      "0"
+    ],
+    "configurations": 21,
+    "pairs": 81,
+    "mean_of_geometry_medians_s": {
+      "incumbent": 6.950304563911188,
+      "candidate": 6.8409725381948405
+    },
+    "mean_paired_median_saving_s": 0.1116370989586271,
+    "above_repeat_spread": [
+      "t1x:C3H2N2O2/rxn5112:1116",
+      "t1x:C3H4N2O/rxn9095:29",
+      "t1x:C6H4O/rxn9997:1396",
+      "t1x:C2H4N2O2/rxn0874:1015",
+      "t1x:C5H7N/rxn1604:431",
+      "t1x:C3H6N2O/rxn2011:1051",
+      "t1x:C4H7N3/rxn5259:914",
+      "t1x:C7H8/rxn5020:3216",
+      "t1x:C5H10O/rxn0031:207",
+      "t1x:C6H10O/rxn6500:542",
+      "t1x:C4H10O2/rxn1024:1019",
+      "t1x:C5H11NO/rxn8670:2683",
+      "t1x:C6H12O/rxn5941:1941",
+      "t1x:C6H13N/rxn6888:741",
+      "t1x:C5H12O2/rxn6065:103",
+      "t1x:C6H12O/rxn5941:0",
+      "t1x:C6H12O/rxn5941:9"
+    ],
+    "below_negative_repeat_spread": [],
+    "unchanged_pair_counts": {
+      "iterations": 81,
+      "fock_builds": 81
+    },
+    "iteration_change_span": [
+      0,
+      0
+    ],
+    "max_independent_oracle_error": {
+      "energy_abs": {
+        "incumbent": 1.4875922715873457e-10,
+        "candidate": 1.4878764886816498e-10
+      },
+      "force_component_abs": {
+        "incumbent": 5.088714460477206e-06,
+        "candidate": 5.088714405854233e-06
+      }
+    },
+    "executed_tile_points": {
+      "incumbent": [
+        1024
+      ],
+      "candidate": [
+        4096
+      ]
+    },
+    "native_trace_controls": [
+      {
+        "id": "t1x:C6H12O/rxn5941:1941",
+        "sampled_peak_bytes": {
+          "incumbent": 19299041280,
+          "candidate": 19313721344
+        },
+        "traced_endpoint_delta": {
+          "energy_abs": 3.410605131648481e-13,
+          "force_component_abs": 1.4946266446713707e-11
+        },
+        "incumbent": {
+          "delta_builds": null,
+          "active_builds": null,
+          "full_energy_build_counter_sum": null,
+          "jk_scope_count": 12,
+          "jk_gpu_ms": 7539.653442999999,
+          "xc_tile_points": {},
+          "p6_progress": {},
+          "replay_counters": {},
+          "proof_counters": {}
+        },
+        "candidate": {
+          "delta_builds": 8,
+          "active_builds": 12,
+          "full_energy_build_counter_sum": 6,
+          "jk_scope_count": 12,
+          "jk_gpu_ms": 7475.625975,
+          "xc_tile_points": {},
+          "p6_progress": {
+            "ks_jk:diagnostic_p6_active": {
+              "maximum": 1,
+              "minimum": 1,
+              "samples": 12
+            },
+            "ks_jk:diagnostic_p6_delta": {
+              "maximum": 1,
+              "minimum": 0,
+              "samples": 12
+            },
+            "ks_jk:diagnostic_p6_full_energy_builds": {
+              "maximum": 3,
+              "minimum": 0,
+              "samples": 12
+            }
+          },
+          "replay_counters": {},
+          "proof_counters": {}
+        }
+      },
+      {
+        "id": "t1x:C6H12O/rxn5941:9",
+        "sampled_peak_bytes": {
+          "incumbent": 19299041280,
+          "candidate": 19313721344
+        },
+        "traced_endpoint_delta": {
+          "energy_abs": 5.684341886080802e-14,
+          "force_component_abs": 1.425348727934761e-11
+        },
+        "incumbent": {
+          "delta_builds": null,
+          "active_builds": null,
+          "full_energy_build_counter_sum": null,
+          "jk_scope_count": 14,
+          "jk_gpu_ms": 7985.309572,
+          "xc_tile_points": {},
+          "p6_progress": {},
+          "replay_counters": {},
+          "proof_counters": {}
+        },
+        "candidate": {
+          "delta_builds": 9,
+          "active_builds": 14,
+          "full_energy_build_counter_sum": 6,
+          "jk_scope_count": 14,
+          "jk_gpu_ms": 7871.710815999999,
+          "xc_tile_points": {},
+          "p6_progress": {
+            "ks_jk:diagnostic_p6_active": {
+              "maximum": 1,
+              "minimum": 1,
+              "samples": 14
+            },
+            "ks_jk:diagnostic_p6_delta": {
+              "maximum": 1,
+              "minimum": 0,
+              "samples": 14
+            },
+            "ks_jk:diagnostic_p6_full_energy_builds": {
+              "maximum": 3,
+              "minimum": 0,
+              "samples": 14
+            }
+          },
+          "replay_counters": {},
+          "proof_counters": {}
+        }
+      },
+      {
+        "id": "t1x:C2H4O2/rxn1312:1065",
+        "sampled_peak_bytes": {
+          "incumbent": 19259195392,
+          "candidate": 19267584000
+        },
+        "traced_endpoint_delta": {
+          "energy_abs": 2.842170943040401e-14,
+          "force_component_abs": 3.4772185131259903e-12
+        },
+        "incumbent": {
+          "delta_builds": null,
+          "active_builds": null,
+          "full_energy_build_counter_sum": null,
+          "jk_scope_count": 11,
+          "jk_gpu_ms": 1447.232896,
+          "xc_tile_points": {},
+          "p6_progress": {},
+          "replay_counters": {},
+          "proof_counters": {}
+        },
+        "candidate": {
+          "delta_builds": 8,
+          "active_builds": 11,
+          "full_energy_build_counter_sum": 3,
+          "jk_scope_count": 11,
+          "jk_gpu_ms": 1437.818107,
+          "xc_tile_points": {},
+          "p6_progress": {
+            "ks_jk:diagnostic_p6_active": {
+              "maximum": 1,
+              "minimum": 1,
+              "samples": 11
+            },
+            "ks_jk:diagnostic_p6_delta": {
+              "maximum": 1,
+              "minimum": 0,
+              "samples": 11
+            },
+            "ks_jk:diagnostic_p6_full_energy_builds": {
+              "maximum": 2,
+              "minimum": 0,
+              "samples": 11
+            }
+          },
+          "replay_counters": {},
+          "proof_counters": {}
+        }
+      }
+    ]
+  }
+}
