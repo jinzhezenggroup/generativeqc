@@ -3692,7 +3692,7 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
     direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
         req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
         req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
-        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, false, nullptr);
+        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, false);
   }
   return cudaGetLastError();
 }
