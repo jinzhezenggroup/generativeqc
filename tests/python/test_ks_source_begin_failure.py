@@ -166,6 +166,7 @@ struct Owner {
   double warm_energy{}, warm_energy_correction{}, previous_energy{}, previous_energy_correction{};
   std::unique_ptr<int> phase_source;
   int scenario{}, retired{};
+  void prepare_geometry_lr(bool cold) { assert(cold); }
   void prepare_phase_source(bool, bool) {
     if (scenario == 1) throw std::runtime_error("source CUDA failure");
     phase_source = std::make_unique<int>(1);
