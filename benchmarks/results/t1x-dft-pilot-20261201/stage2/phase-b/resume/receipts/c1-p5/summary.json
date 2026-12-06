@@ -1,0 +1,117 @@
+{
+  "p5": {
+    "source": "p5-summary.json",
+    "exit": 0,
+    "groups": [
+      {
+        "level": 3,
+        "df_route_class": "exact",
+        "count": 13,
+        "pairs": 43,
+        "incumbent_mean_of_geometry_medians_s": 7.242552760630273,
+        "candidate_mean_of_geometry_medians_s": 7.150666820888336,
+        "mean_paired_median_saving_s": 0.09175960361384429,
+        "min_paired_median_saving_s": 0.040163894183933735,
+        "max_paired_median_saving_s": 0.12131711561232805,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C3H2N2O2/rxn5112:1116",
+          "t1x:C3H4N2O/rxn9095:29",
+          "t1x:C6H4O/rxn9997:1396",
+          "t1x:C4H5NO2/rxn9917:710",
+          "t1x:C5H7N/rxn1604:431",
+          "t1x:C4H7N3/rxn5259:914",
+          "t1x:C7H8/rxn5020:3216",
+          "t1x:C5H10O/rxn0031:207",
+          "t1x:C6H10O/rxn6500:542",
+          "t1x:C5H11NO/rxn8670:2683",
+          "t1x:C6H12O/rxn5941:1941",
+          "t1x:C6H13N/rxn6888:741"
+        ],
+        "largest_energy_error_eh": 1.4875922715873457e-10,
+        "largest_force_error_eh_per_bohr": 5.088714487122559e-06,
+        "matched_iteration_count_pairs": 43,
+        "matched_observed_fock_count_pairs": 43
+      },
+      {
+        "level": 3,
+        "df_route_class": "fitted",
+        "count": 8,
+        "pairs": 24,
+        "incumbent_mean_of_geometry_medians_s": 6.429702008725144,
+        "candidate_mean_of_geometry_medians_s": 6.338474348944146,
+        "mean_paired_median_saving_s": 0.08748341957107186,
+        "min_paired_median_saving_s": 0.05512320576235652,
+        "max_paired_median_saving_s": 0.12881646677851677,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C2H4O2/rxn1312:1065",
+          "t1x:C2H4N2O2/rxn0874:1015",
+          "t1x:C3H6N2O/rxn2011:1051",
+          "t1x:C3H7N3O/rxn6577:110",
+          "t1x:C4H10O2/rxn1024:1019",
+          "t1x:C5H12O2/rxn6065:103",
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9"
+        ],
+        "largest_energy_error_eh": 1.454054654459469e-10,
+        "largest_force_error_eh_per_bohr": 4.592526276103737e-06,
+        "matched_iteration_count_pairs": 24,
+        "matched_observed_fock_count_pairs": 24
+      },
+      {
+        "level": 5,
+        "df_route_class": "exact",
+        "count": 13,
+        "pairs": 39,
+        "incumbent_mean_of_geometry_medians_s": 7.923757233442022,
+        "candidate_mean_of_geometry_medians_s": 7.671964276080521,
+        "mean_paired_median_saving_s": 0.25256556645035744,
+        "min_paired_median_saving_s": 0.15460971603170037,
+        "max_paired_median_saving_s": 0.3166131619364023,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C3H2N2O2/rxn5112:1116",
+          "t1x:C4H3N/rxn9167:548",
+          "t1x:C3H4N2O/rxn9095:29",
+          "t1x:C6H4O/rxn9997:1396",
+          "t1x:C4H5NO2/rxn9917:710",
+          "t1x:C5H7N/rxn1604:431",
+          "t1x:C4H7N3/rxn5259:914",
+          "t1x:C7H8/rxn5020:3216",
+          "t1x:C5H10O/rxn0031:207",
+          "t1x:C6H10O/rxn6500:542",
+          "t1x:C5H11NO/rxn8670:2683",
+          "t1x:C6H12O/rxn5941:1941",
+          "t1x:C6H13N/rxn6888:741"
+        ],
+        "largest_energy_error_eh": 1.4804868442297447e-10,
+        "largest_force_error_eh_per_bohr": 5.050167643183556e-06,
+        "matched_iteration_count_pairs": 39,
+        "matched_observed_fock_count_pairs": 39
+      },
+      {
+        "level": 5,
+        "df_route_class": "fitted",
+        "count": 8,
+        "pairs": 24,
+        "incumbent_mean_of_geometry_medians_s": 7.069893468578812,
+        "candidate_mean_of_geometry_medians_s": 6.827443629386835,
+        "mean_paired_median_saving_s": 0.24383257620502263,
+        "min_paired_median_saving_s": 0.15908266603946686,
+        "max_paired_median_saving_s": 0.33962993789464235,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C2H4O2/rxn1312:1065",
+          "t1x:C2H4N2O2/rxn0874:1015",
+          "t1x:C3H6N2O/rxn2011:1051",
+          "t1x:C3H7N3O/rxn6577:110",
+          "t1x:C4H10O2/rxn1024:1019",
+          "t1x:C5H12O2/rxn6065:103",
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9"
+        ],
+        "largest_energy_error_eh": 1.5137402442633174e-10,
+        "largest_force_error_eh_per_bohr": 4.72834036635561e-06,
+        "matched_iteration_count_pairs": 24,
+        "matched_observed_fock_count_pairs": 24
+      }
+    ]
+  }
+}
