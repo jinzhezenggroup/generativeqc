@@ -110,7 +110,8 @@ class PreparedFockPlan {
                    unsigned retained_fitted_derivative_order = 0,
                    FockOccupiedProjectionReservation projection_reservation = {},
                    std::optional<CpuPackedEriPreparation> packed_eri = {},
-                   std::optional<CpuShellEriPreparation> shell_eri = {});
+                   std::optional<CpuShellEriPreparation> shell_eri = {},
+                   bool* stationary_response_refused = nullptr);
   /** Own explicit differentiable integral values for an unscreened HF solve.
    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
    * No integral or force provider is evaluated during construction. Such a plan

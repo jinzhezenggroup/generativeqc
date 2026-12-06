@@ -909,6 +909,13 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   }
 
   scale_transform.finish(cudaSuccess);
+  if (storage.stationary_response_refused &&
+      std::any_of(candidate->metric_response_valid.begin(), candidate->metric_response_valid.end(),
+                  [](auto valid) { return valid == 0; })) {
+    *storage.stationary_response_refused = true;
+    detail = "fitted metric refused stationary response before value preparation";
+    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+  }
 
   // Keep raw A only after the unchanged metric cutoff has proved full rank.
   // The factor-first vector solve borrows existing K panel scratch. A rank or

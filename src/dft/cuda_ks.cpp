@@ -487,6 +487,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   std::array<double, 3> warm_xc_totals{};
   bool warm_incumbent_deferred{};
   std::size_t following_force_device_bytes{};
+  bool fitted_lr_response_refused{};
   bool following_force_requested{};
   unsigned pending_iterations{};
   std::uint64_t pending_residual_matrix_products{};
@@ -590,6 +591,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // quartic source for a retained one-step replay, or compose it with the
     // incremental or device-chunk solvers. Precision-bound leases are retired
     // before strict refinement rather than excluding mixed recurrence sources.
+    const auto& strategy = provider.strategy();
+    const auto& source_strategy = has_range_correction ? *range_correction : strategy;
+    const auto& system = provider.system();
+    const auto direct_nbf = molecule::cartesian_ao_count(system);
+    unsigned maximum_angular = 0;
+    for (const auto& shell : system.shells)
+      maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+    // Only the independent exact correction on a cold, response-refused fit
+    // owns this cache. Ordinary Direct keeps its own route and storage policy.
+    const bool cache_fitted_lr =
+        fitted_lr_response_refused && range_provider && fitted_coulomb && fitted_exchange &&
+        source_strategy.spec.exchange.op == scf::FockOperator::LongRange &&
+        source_strategy.spec.exchange.approximation == scf::FockApproximation::Exact &&
+        source_strategy.spec.exchange.omega > 0.0 && cold && !frozen_warm && !mixed_source &&
+        spins == 1 && !nonlocal_correlation && !precision_schedule.any_lower_precision() &&
+        following_force_requested && following_force_device_bytes &&
+        !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+        !options.density_fitting_memory_budget_bytes &&
+        system.basis_representation == core::kSphericalBasis && system.ecp_terms.empty() &&
+        std::none_of(system.atoms.begin(), system.atoms.end(),
+                     [](const auto& atom) { return atom.ecp_core != 0; }) &&
+        maximum_angular <= 2 && direct_nbf <= 256 && xc_layout.npoint >= (1U << 16);
     const auto* selection =
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"
                                          : "GENERATIVEQC_KS_RESIDENT_VALUES");
@@ -600,15 +623,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
       throw std::invalid_argument("invalid KS resident value selection (expected auto, 0 or 1)");
     if (requested == DirectJkSourceSelection::disabled) return;
     if (has_range_correction &&
-        (frozen_warm || spins != 1 || !device_nonlocal || !nonlocal_correlation ||
-         nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10 ||
-         configured_chunk_width() != 1 ||
+        (frozen_warm || spins != 1 || configured_chunk_width() != 1 ||
+         (!cache_fitted_lr &&
+          (!device_nonlocal || !nonlocal_correlation ||
+           nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10)) ||
          (precision_schedule.any_lower_precision() && !mixed_source && !strict_refinement)))
       return;
-    const auto& strategy = provider.strategy();
-    const auto& source_strategy = has_range_correction ? *range_correction : strategy;
-    const auto& system = provider.system();
-    const auto direct_nbf = molecule::cartesian_ao_count(system);
+    const auto effective_selection = cache_fitted_lr ? DirectJkSourceSelection::forced : requested;
     // The cold Hessian owner can attempt exact value residency only from
     // unpromised capacity. The screened census and complete cache quote below
     // determine whether larger sources fit; Cartesian AO count is not a cap.
@@ -637,9 +658,6 @@ struct CudaKsPlan::Impl : KsStateStorage {
         strategy.spec.coulomb.op != scf::FockOperator::FullRange ||
         strategy.spec.exchange.op != scf::FockOperator::FullRange)
       return;
-    unsigned maximum_angular = 0;
-    for (const auto& shell : system.shells)
-      maximum_angular = std::max(maximum_angular, shell.angular_momentum);
     if (managed_source && maximum_angular > 1) return;
     // The fitted composition qualifies generated SPD consumers only. Higher
     // angular sources require their own primary-provider census/consumer proof.
@@ -649,7 +667,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto auto_policy = has_exchange ? DirectJkSourceAutoPolicy::screened_hybrid_cold
                                           : DirectJkSourceAutoPolicy::screened_cold;
     const bool automatic_range =
-        has_range_correction && requested == DirectJkSourceSelection::automatic;
+        has_range_correction && effective_selection == DirectJkSourceSelection::automatic;
     // A bounded native initialization has repeated density-current range K
     // consumers even after a geometry move. Warm calls only retain an existing
     // audited source; they never construct a quartic one for a single Fock.
@@ -667,8 +685,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto buckets = direct_jk_resident_bucket_policy(
         std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
         std::getenv("GENERATIVEQC_KS_RESIDENT_MAX_BYTES"),
-        automatic_range ? 16ULL << 30
-                        : direct_jk_source_value_ceiling(requested, auto_policy, maximum_angular));
+        automatic_range
+            ? 16ULL << 30
+            : direct_jk_source_value_ceiling(effective_selection, auto_policy, maximum_angular));
     if (!buckets.valid)
       throw std::invalid_argument("invalid KS resident bucket mask or value ceiling");
     // Operator-specific ceilings preserve independent full/LR controls. The
@@ -677,9 +696,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto* host_limit =
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_MAX_BYTES"
                                          : "GENERATIVEQC_KS_HOST_MAX_BYTES");
-    const auto automatic_host = has_exchange && source_cold_phase && !mixed_source && !host_limit
-                                    ? runtime::automatic_host_cache_bytes()
-                                    : 0;
+    const auto automatic_host =
+        !cache_fitted_lr && has_exchange && source_cold_phase && !mixed_source && !host_limit
+            ? runtime::automatic_host_cache_bytes()
+            : 0;
     const auto host = direct_jk_resident_bucket_policy(
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_HOST_BUCKET_MASK"),
@@ -704,10 +724,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // local NVMe replay. Keep its automatic Direct fallback; explicit full-range
     // disk ceilings remain available for controlled qualification. LR exchange
     // has a separately measured reuse benefit when RAM cannot hold the source.
-    const auto automatic_disk =
-        has_range_correction && has_exchange && source_cold_phase && !mixed_source && !disk_limit
-            ? runtime::TemporaryCacheFile::allowance(disk_directory)
-            : 0;
+    const auto automatic_disk = !cache_fitted_lr && has_range_correction && has_exchange &&
+                                        source_cold_phase && !mixed_source && !disk_limit
+                                    ? runtime::TemporaryCacheFile::allowance(disk_directory)
+                                    : 0;
     const auto disk = direct_jk_resident_bucket_policy(
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
@@ -738,7 +758,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       return;
     // Refuse warm/seeded or small candidates before cloning the provider or
     // sorting compact rows. A permitted iteration limit is not expected reuse.
-    if (requested == DirectJkSourceSelection::automatic) {
+    if (effective_selection == DirectJkSourceSelection::automatic) {
       if (const auto* refusal = direct_jk_source_auto_refusal(
               molecule::ao_count(system), direct_nbf, options.max_iterations, maximum_angular,
               source_cold_phase, generic_fock, auto_policy, strategy.screening_tolerance)) {
@@ -773,6 +793,22 @@ struct CudaKsPlan::Impl : KsStateStorage {
     }
     required = sum(required, runtime::vector_capacities(basis.packed, grid.points(), grid.weights(),
                                                         grid.owners()));
+    if (cache_fitted_lr) {
+      std::size_t free{}, total{};
+      check(cudaMemGetInfo(&free, &total));
+      // Quote the complete optional source against the available memory after
+      // reserving the pending force owner and the existing runtime margin.
+      const auto reserved = sum(following_force_device_bytes, 256ULL << 20);
+      if (free <= reserved) return;
+      auto available = free - reserved;
+      const auto device_available = runtime::device_resource_available(device);
+      if (device_available <= following_force_device_bytes) return;
+      available = std::min(available, device_available - following_force_device_bytes);
+      source_budget = std::min(source_budget, sum(required, available));
+      runtime::cuda_trace::trace_counter("fitted_lr_replay_force_reserved_bytes",
+                                         following_force_device_bytes);
+      runtime::cuda_trace::trace_counter("fitted_lr_replay_available_bytes", available);
+    }
     phase_source = std::make_unique<DirectJkSourceLease>(
         stream,
         has_range_correction ? source_strategy.spec.exchange.op : scf::FockOperator::FullRange,
@@ -798,18 +834,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
     check(
-        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
-                              source_budget, selection,
-                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
-                                                   : "cuda_ks_resident_values_prepare",
-                              source_cold_phase, generic_fock, phase_source_screening,
-                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
-                              (automatic_range || separate_direct_range ||
-                               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
-                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
-                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
-                              disk.mask, disk_directory, combination ? &*combination : nullptr),
+        phase_source->prepare(
+            device, {system}, options.max_iterations, direct_nbf, required, source_budget,
+            cache_fitted_lr ? "1" : selection,
+            has_range_correction ? "cuda_ks_range_resident_values_prepare"
+                                 : "cuda_ks_resident_values_prepare",
+            source_cold_phase, generic_fock, phase_source_screening, buckets.ceiling, false,
+            auto_policy, buckets.mask, spins,
+            !cache_fitted_lr &&
+                (automatic_range || separate_direct_range ||
+                 (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+            !cache_fitted_lr && has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+            host_tile.ceiling, !cache_fitted_lr && has_exchange && !mixed_source ? disk.ceiling : 0,
+            disk.mask, disk_directory, combination ? &*combination : nullptr, cache_fitted_lr),
         phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
     // explicit qualification may exercise smaller or non-automatic owners.
@@ -1703,7 +1741,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
        CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
-       const CudaXcPointProgram* user_program)
+       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
       : provider(plan),
         range_provider(separate_range_provider),
         basis(basis),
@@ -1714,7 +1752,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         functional(functional),
         range_correction(range ? std::optional<scf::ResolvedFockBuild>(*range) : std::nullopt),
         nonlocal_correlation(nonlocal),
-        nonlocal_domain(domain) {
+        nonlocal_domain(domain),
+        fitted_lr_response_refused(fitted_lr_response_refused) {
     automatic_program =
         user_program ? user_program : generated::automatic_cuda_point_entry(functional);
     if (!curated_cuda_ks_functional(functional) &&
@@ -5605,10 +5644,11 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
                        CudaXcPreparationBudget xc_budget,
                        const scf::PreparedFockPlan* range_provider,
-                       const CudaXcPointProgram* user_program)
+                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
                                    range_correction, nonlocal_correlation, nonlocal_domain,
-                                   xc_budget, range_provider, user_program)) {}
+                                   xc_budget, range_provider, user_program,
+                                   fitted_lr_response_refused)) {}
 
 CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const MolecularGrid& grid, const scf::ScfOptions& options,

@@ -938,7 +938,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
             fock_, basis_, grid_, options_, ks_xc_functional_code(execution_plan_),
             options_.xc_tile_points, range, nonlocal_.get(), domain, dft::CudaXcPreparationBudget{},
             range_correction_.get(),
-            execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr);
+            execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr,
+            fitted_lr_response_refused_);
       };
       while (true) {
         try {
@@ -3518,7 +3519,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                                           : scf::FockSpin::Restricted;
     const auto fock_backend =
         backend_ == GENERATIVEQC_BACKEND_CUDA ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
-    const auto prepare = [&] {
+    const auto prepare = [&](bool* stationary_response_refused = nullptr) {
       range_strategy_ = scf::resolve_fock_build(
           scf::make_rsh_correction_fock_spec(
               spin, execution_plan_.short_range_exchange, execution_plan_.long_range_exchange,
@@ -3542,11 +3543,33 @@ class KsPreparedState final : public KsSingleOwnerPort {
                 ? 1U
                 : 0U,
             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
-            ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_));
+            ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
+            std::nullopt, std::nullopt, stationary_response_refused);
       }
     };
     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
-      prepare();
+      const bool early_refusal =
+          fock_backend == scf::FockBackend::Cuda && !capacity_ &&
+          !options_.reference_memory_budget_bytes &&
+          !options_.density_fitting_memory_budget_bytes && cuda_stationary_shape_binding() &&
+          wb97x_lr_response_action(
+              initial_geometry && execution_plan_.automatic_density_fitted_range_exchange,
+              fock_.density_fitting_response_valid(), false) == Wb97xLrResponseAction::PrepareExact;
+      bool response_refused = false;
+      try {
+        prepare(early_refusal ? &response_refused : nullptr);
+      } catch (const generativeqc::Error& error) {
+        if (!response_refused || error.status() != GENERATIVEQC_STATUS_NOT_IMPLEMENTED) throw;
+        // The refused provider has unwound before allocating the exact owner.
+        // Retain the primary fit and publish the same pinned radial route.
+        execution_plan_.density_fitted_range_exchange = false;
+        execution_plan_.automatic_density_fitted_range_exchange = false;
+        runtime::df_progress::Scope trace("reuse_primary_after_fitted_lr_response_refusal");
+        prepare();
+        fitted_lr_response_refused_ = true;
+        trace.finish();
+        return;
+      }
       if (!range_correction_)
         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           "WB97X fitted LR preparation did not construct a correction");
@@ -3713,6 +3736,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   const scf::PreparedFockPlan& fock_;
   std::optional<scf::ResolvedFockBuild> range_strategy_;
   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
+  bool fitted_lr_response_refused_{};
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<scf::PreparedFockPlan> range_derivative_correction_;
 #endif

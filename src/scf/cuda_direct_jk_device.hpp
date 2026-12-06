@@ -154,7 +154,8 @@ generativeqc_status prepare_cuda_direct_jk_mixed_resident_values(
  */
 generativeqc_status prepare_cuda_direct_jk_range_resident_values(
     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
-    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0);
+    FockOperator source_operator, double omega, std::string& detail, double full_range_scale = 0.0,
+    bool require_shared_lr_population = false);
 
 /** Select whole immutable angular buckets, numbered first*(first+1)/2+second.
  * The mask is shared across batch items. Unselected buckets retain the native

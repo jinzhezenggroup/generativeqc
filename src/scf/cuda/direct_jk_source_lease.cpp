@@ -62,7 +62,7 @@ generativeqc_status DirectJkSourceLease::prepare(
     std::uint32_t bucket_mask, unsigned spins, bool fit_buckets_to_capacity,
     std::size_t host_ceiling, std::uint32_t host_bucket_mask, std::size_t host_tile_bytes,
     std::size_t disk_ceiling, std::uint32_t disk_bucket_mask, const std::string& disk_directory,
-    const DirectJkExchangeCombination* combination) {
+    const DirectJkExchangeCombination* combination, bool require_shared_lr_population) {
   using namespace posthf;
   if (prepared_) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   prepared_ = true;
@@ -120,6 +120,12 @@ generativeqc_status DirectJkSourceLease::prepare(
   if (bucket_mask >= (1U << 28)) {
     reason_ = "invalid resident bucket mask or value ceiling";
     return finish(GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+  }
+  if (require_shared_lr_population &&
+      (bucket_mask != (1U << 28) - 1 || source_operator_ != FockOperator::LongRange ||
+       mixed_recurrence_ || combination || host_ceiling || disk_ceiling)) {
+    reason_ = "fitted LR cache requires the complete strict canonical GPU source";
+    return finish(GENERATIVEQC_STATUS_SUCCESS);
   }
   if (!bucket_mask || !value_ceiling) {
     reason_ = "no resident bucket selected";
@@ -252,14 +258,19 @@ generativeqc_status DirectJkSourceLease::prepare(
   runtime::df_progress::Scope::number("source_preparation_device_bound_bytes", direct_bound);
   runtime::df_progress::Scope::number("canonical_compensation_elements", compensation_elements);
   runtime::df_progress::Scope::number("required_compensation_elements", correction_elements_);
-  if (!required_values || required_values > allowance ||
+  const auto inverse_bytes =
+      require_shared_lr_population
+          ? checked_mul(checked_mul(direct_nbf, direct_nbf), sizeof(std::int32_t))
+          : 0;
+  runtime::df_progress::Scope::number("required_source_inverse_bytes", inverse_bytes);
+  if (!canonical_lr_source_fits(required_values, inverse_bytes, allowance) ||
       compensation_elements != correction_elements_) {
     reason_ = "canonical domain or value capacity refusal";
     return finish(GENERATIVEQC_STATUS_SUCCESS);
   }
   // Admission is a transient peak, not retained storage. Keep the reservation
   // even when a later publication refuses and the exact fallback succeeds.
-  capacity_bytes_ = checked_add(overhead, required_values);
+  capacity_bytes_ = checked_add(overhead, checked_add(required_values, inverse_bytes));
   error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&scratch_), scratch_bytes);
   if (error == cudaSuccess)
     error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&error_), sizeof(int));
@@ -298,7 +309,7 @@ generativeqc_status DirectJkSourceLease::prepare(
                 direct_.get(), allowance, reason_, source_operator_, source_omega_, bucket_mask)
           : prepare_cuda_direct_jk_range_resident_values(direct_.get(), allowance, bucket_mask,
                                                          source_operator_, source_omega_, reason_,
-                                                         full_scale);
+                                                         full_scale, require_shared_lr_population);
   if (optional_refusal(status)) {
     return refuse_optional();
   }
@@ -314,7 +325,8 @@ generativeqc_status DirectJkSourceLease::prepare(
   }
   // Direct construction may borrow a bounded inverse map within the source
   // allowance. Retain that conservative transient bound, not just live ERIs.
-  capacity_bytes_ = checked_add(overhead, full_scale != 0.0 ? allowance : value_bytes_);
+  capacity_bytes_ = checked_add(
+      overhead, full_scale != 0.0 ? allowance : checked_add(value_bytes_, inverse_bytes));
   // The existing GPU selection has priority. Host capacity is additional,
   // explicitly bounded storage, including both pinned and device staging pairs.
   if (host_ceiling && !mixed_recurrence_ &&
