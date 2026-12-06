@@ -275,9 +275,10 @@ def test_wb97x_rks_spherical_d_direct_force(
 
     progress_path = tmp_path / "erf-geometry-owner.jsonl"
     warm_trace = tmp_path / "erf-opt-out-after-prepare.jsonl"
-    with monkeypatch.context() as env, calculator.prepare_batch(
-        [atoms], warm_start=True
-    ) as batch:
+    with (
+        monkeypatch.context() as env,
+        calculator.prepare_batch([atoms], warm_start=True) as batch,
+    ):
         env.delenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", raising=False)
         env.setenv("GENERATIVEQC_DF_PROGRESS_TRACE", str(progress_path))
         (energy_only,) = batch.execute(properties=("energy",), strict=True).items
@@ -294,7 +295,8 @@ def test_wb97x_rks_spherical_d_direct_force(
         assert opted_out.converged
         assert opted_out.energy == pytest.approx(energy_only.energy, abs=1e-10, rel=0)
         warm_actions = [
-            action for line in warm_trace.read_text().splitlines()
+            action
+            for line in warm_trace.read_text().splitlines()
             if (action := json.loads(line)).get("operation") == "cuda_lr_eri_action"
         ]
         assert warm_actions and all(

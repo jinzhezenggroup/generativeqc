@@ -612,7 +612,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     geometry_lr.reset(source);
     if (geometry_lr) {
       geometry_lr_device_bytes = geometry_bytes;
-      resource.provider_device_bytes = sum(resource.provider_device_bytes, geometry_lr_device_bytes);
+      resource.provider_device_bytes =
+          sum(resource.provider_device_bytes, geometry_lr_device_bytes);
       runtime::df_progress::Scope event("cuda_ks_geometry_lr_prepare");
       runtime::df_progress::Scope::number("geometry_lr_device_bytes", geometry_bytes);
       event.finish();

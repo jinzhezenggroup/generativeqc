@@ -2661,12 +2661,10 @@ generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& 
     detail = "geometry LR topology is incompatible with the active owner or radial operator";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  return enqueue_cuda_direct_jk_device_impl(plan, spec, density, nullptr, elements, nullptr,
-                                            exchange, nullptr, numerical_error, false, nullptr,
-                                            -1.0, nullptr, detail, nullptr, 0, false, false, false,
-                                            false, -1.0, nullptr,
-                                            direct_rys_values_enabled_env() ? &source.launch
-                                                                            : nullptr);
+  return enqueue_cuda_direct_jk_device_impl(
+      plan, spec, density, nullptr, elements, nullptr, exchange, nullptr, numerical_error, false,
+      nullptr, -1.0, nullptr, detail, nullptr, 0, false, false, false, false, -1.0, nullptr,
+      direct_rys_values_enabled_env() ? &source.launch : nullptr);
 }
 
 generativeqc_status enqueue_cuda_direct_jk_device(
