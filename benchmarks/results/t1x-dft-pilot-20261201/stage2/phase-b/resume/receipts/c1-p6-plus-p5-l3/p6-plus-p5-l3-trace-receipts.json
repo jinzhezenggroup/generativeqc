@@ -1,0 +1,1315 @@
+{
+  "3": [
+    {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "baseline": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000163",
+      "candidate": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000164",
+      "incumbent_peak_sampled": 19299041280,
+      "candidate_peak_sampled": 19313721344,
+      "baseline_attribution": {
+        "hashes": {
+          "progress-1941.jsonl": "37bd0c3f5937faa9c470aeb982d9460de62f1c4da224434aa8224434d48d1730",
+          "trace-1941.jsonl": "3771fec9613d2ac0e7196a9586bf4ced1c0d9264eece85968405a9c0c6e332fe"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 12,
+          "canonical_values_visited": 374738004,
+          "recurrence_evaluations": 374738004,
+          "xc_resident_ao_bytes": 0,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 12,
+            "elapsed_ms": 7540.393532999999,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 12,
+            "elapsed_ms": 1690.3897579999998,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "ks_xc": {
+            "count": 12,
+            "elapsed_ms": 1757.2852470000003,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 3.009061,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 25.938824,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 26.361814,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 742.949746,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 6.246791,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 9.245358,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 758.812578,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 759.328609,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 691.548372,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 1584.941945,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 12
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 31228167,
+            "minimum": 31228167,
+            "samples": 12
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 31228167,
+            "minimum": 31228167,
+            "samples": 12
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 12
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 12,
+            "gpu_ms": 1689.6662279999998
+          },
+          "ks_jk": {
+            "count": 12,
+            "gpu_ms": 7539.653442999999
+          },
+          "ks_xc": {
+            "count": 12,
+            "gpu_ms": 1756.4450989999998
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 1.942175985
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 4.04390383
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 3.83328009
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 758.751465
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 742.797913
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 6.16217613
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 9.17894363
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 759.266602
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 691.440857
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 1584.88
+          }
+        }
+      },
+      "candidate_attribution": {
+        "hashes": {
+          "progress-1941.jsonl": "39a69385d0e5c9332f5fcc7633ea1588ad0f099603a00a25eca5e3f0cc09e955",
+          "trace-1941.jsonl": "0d44844186da563c3c330d03137f555e10a675e48d4b3bbeddf7c7f50f8bf596"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 12,
+          "canonical_values_visited": 374738004,
+          "recurrence_evaluations": 374738004,
+          "xc_resident_ao_bytes": 0,
+          "diagnostic_p6_active": 12,
+          "diagnostic_p6_delta": 8,
+          "diagnostic_p6_full_energy_builds": 6,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 12,
+            "elapsed_ms": 7476.373555000001,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 12,
+            "elapsed_ms": 587.272764,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "ks_xc": {
+            "count": 12,
+            "elapsed_ms": 603.408997,
+            "statuses": {
+              "stream_complete": 12
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 2.989977,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 26.233247,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 26.663331,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 743.847326,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 5.520241,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 9.236347,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 758.953821,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 759.464705,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 689.698095,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 1583.950395,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "ks_jk:diagnostic_p6_active": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 12
+          },
+          "ks_jk:diagnostic_p6_delta": {
+            "maximum": 1,
+            "minimum": 0,
+            "samples": 12
+          },
+          "ks_jk:diagnostic_p6_full_energy_builds": {
+            "maximum": 3,
+            "minimum": 0,
+            "samples": 12
+          },
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 12
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 31228167,
+            "minimum": 31228167,
+            "samples": 12
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 31228167,
+            "minimum": 31228167,
+            "samples": 12
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 12
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 12,
+            "gpu_ms": 586.5680237000001
+          },
+          "ks_jk": {
+            "count": 12,
+            "gpu_ms": 7475.625975
+          },
+          "ks_xc": {
+            "count": 12,
+            "gpu_ms": 602.6564408
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 1.996960048
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 4.23177624
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 4.020576
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 758.893555
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 743.683777
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 5.42416
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 9.16662407
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 759.403503
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 689.581787
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 1583.89062
+          }
+        }
+      },
+      "delta": {
+        "energy_abs": 3.410605131648481e-13,
+        "force_component_abs": 1.4946266446713707e-11
+      }
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "baseline": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000165",
+      "candidate": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000166",
+      "incumbent_peak_sampled": 19299041280,
+      "candidate_peak_sampled": 19313721344,
+      "baseline_attribution": {
+        "hashes": {
+          "progress-9.jsonl": "2a62cda7c4687d6faf9cd1c246e2c4d5897da9b45b25d36cb4bea65693d6b6c9",
+          "trace-9.jsonl": "69029091ea23748ef36d996512e030c8e69a949a215411ff811f9aab809583c7"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 14,
+          "canonical_values_visited": 397071934,
+          "recurrence_evaluations": 397071934,
+          "xc_resident_ao_bytes": 0,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 14,
+            "elapsed_ms": 7986.184482999999,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 14,
+            "elapsed_ms": 1998.36816,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "ks_xc": {
+            "count": 14,
+            "elapsed_ms": 2072.567438,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 3.1011110000000004,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 25.829809,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 26.25497,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 622.50993,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 4.866324,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 7.407353,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 635.127014,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 635.64938,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 580.080235,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 1349.767253,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 14
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 28362281,
+            "minimum": 28362281,
+            "samples": 14
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 28362281,
+            "minimum": 28362281,
+            "samples": 14
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 14
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 14,
+            "gpu_ms": 1997.4399259999998
+          },
+          "ks_jk": {
+            "count": 14,
+            "gpu_ms": 7985.309572
+          },
+          "ks_xc": {
+            "count": 14,
+            "gpu_ms": 2071.5203850000003
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 2.03033602
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 4.06758404
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 3.84396791
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 635.060913
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 622.331482
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 4.77523184
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 7.33616018
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 635.587952
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 579.981018
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 1349.70703
+          }
+        }
+      },
+      "candidate_attribution": {
+        "hashes": {
+          "progress-9.jsonl": "1548062f6d41d25455ffd5dbeefde4d15067de3469a80d768022513327897bd3",
+          "trace-9.jsonl": "bd33b2457ce91dd67e75ffc53a1b50b4ff55eaa583133bdb2ecc8e55f65ab217"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 14,
+          "canonical_values_visited": 397071934,
+          "recurrence_evaluations": 397071934,
+          "xc_resident_ao_bytes": 0,
+          "diagnostic_p6_active": 14,
+          "diagnostic_p6_delta": 9,
+          "diagnostic_p6_full_energy_builds": 6,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 14,
+            "elapsed_ms": 7872.597844,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 14,
+            "elapsed_ms": 693.834725,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "ks_xc": {
+            "count": 14,
+            "elapsed_ms": 713.005999,
+            "statuses": {
+              "stream_complete": 14
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 2.983307,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 26.02675,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 26.45089,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 623.820393,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 4.719999,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 7.061866,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 635.921916,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 636.418549,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 600.830949,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 1370.336695,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "ks_jk:diagnostic_p6_active": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 14
+          },
+          "ks_jk:diagnostic_p6_delta": {
+            "maximum": 1,
+            "minimum": 0,
+            "samples": 14
+          },
+          "ks_jk:diagnostic_p6_full_energy_builds": {
+            "maximum": 3,
+            "minimum": 0,
+            "samples": 14
+          },
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 14
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 28362281,
+            "minimum": 28362281,
+            "samples": 14
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 28362281,
+            "minimum": 28362281,
+            "samples": 14
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 14
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 14,
+            "gpu_ms": 692.9964521999999
+          },
+          "ks_jk": {
+            "count": 14,
+            "gpu_ms": 7871.710815999999
+          },
+          "ks_xc": {
+            "count": 14,
+            "gpu_ms": 712.0420838000001
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 1.948031958
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 4.13721609
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 3.9245441
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 635.861816
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 623.686279
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 4.63686419
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 6.99526405
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 636.356628
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 600.748657
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 1370.27881
+          }
+        }
+      },
+      "delta": {
+        "energy_abs": 5.684341886080802e-14,
+        "force_component_abs": 1.425348727934761e-11
+      }
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "baseline": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000167",
+      "candidate": "/tmp/wb97x-s2r1b-p6-work/p6-plus-p5-l3/results/000168",
+      "incumbent_peak_sampled": 19259195392,
+      "candidate_peak_sampled": 19267584000,
+      "baseline_attribution": {
+        "hashes": {
+          "progress-1065.jsonl": "66cb42746606c8ab190454a437c749602985dd3e6a94a2ddce24ec7616f2ebe5",
+          "trace-1065.jsonl": "9265357e48c52656585cfd28dc89f3c20983ca8d0dd1676d4bb37f84bd95103a"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 11,
+          "canonical_values_visited": 27841506,
+          "recurrence_evaluations": 27841506,
+          "xc_resident_ao_bytes": 0,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 11,
+            "elapsed_ms": 1447.9514049999998,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 11,
+            "elapsed_ms": 699.02551,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "ks_xc": {
+            "count": 11,
+            "elapsed_ms": 725.0378249999999,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 2.4725099999999998,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 12.656803,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 13.171126,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 195.05661,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 5.046535,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 4.010193,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 204.502445,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 205.081549,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 129.050906,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 427.753013,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 11
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 2531046,
+            "minimum": 2531046,
+            "samples": 11
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 2531046,
+            "minimum": 2531046,
+            "samples": 11
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 11
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 11,
+            "gpu_ms": 698.3560639999998
+          },
+          "ks_jk": {
+            "count": 11,
+            "gpu_ms": 1447.232896
+          },
+          "ks_xc": {
+            "count": 11,
+            "gpu_ms": 723.8224676
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 2.002431986
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 13.0066881
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 12.5493116
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 204.434753
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 194.887329
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 4.95196819
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 3.93023992
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 205.010529
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 128.971207
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 427.69043
+          }
+        }
+      },
+      "candidate_attribution": {
+        "hashes": {
+          "progress-1065.jsonl": "857741c41b3c4ab4194fc9701b587a52227e9418a5de2da0b7cbd7c2e2842220",
+          "trace-1065.jsonl": "a91e9423b98aab29ae06b525fa6e2652bdaf67802b83f23b709414ab8313378d"
+        },
+        "counters": {
+          "prepared_generated_coulomb": 11,
+          "canonical_values_visited": 27841506,
+          "recurrence_evaluations": 27841506,
+          "xc_resident_ao_bytes": 0,
+          "diagnostic_p6_active": 11,
+          "diagnostic_p6_delta": 8,
+          "diagnostic_p6_full_energy_builds": 3,
+          "direct_force_output_channels": 2,
+          "direct_force_traversal_channels": 2,
+          "isolated_canonical_lr": 1
+        },
+        "progress": {
+          "ks_jk": {
+            "count": 11,
+            "elapsed_ms": 1438.532573,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "cuda_ks_xc_shared": {
+            "count": 11,
+            "elapsed_ms": 239.77756499999998,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "ks_xc": {
+            "count": 11,
+            "elapsed_ms": 247.340879,
+            "statuses": {
+              "stream_complete": 11
+            }
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "elapsed_ms": 2.544576,
+            "statuses": {
+              "stream_complete": 2
+            }
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "elapsed_ms": 13.867839,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "elapsed_ms": 14.318543,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "elapsed_ms": 161.362837,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "elapsed_ms": 4.817419,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "elapsed_ms": 3.660904,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "elapsed_ms": 170.188206,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "elapsed_ms": 170.713735,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "elapsed_ms": 125.95263,
+            "statuses": {
+              "stream_complete": 1
+            }
+          },
+          "stationary_force": {
+            "count": 1,
+            "elapsed_ms": 388.350807,
+            "statuses": {
+              "stream_complete": 1
+            }
+          }
+        },
+        "progress_values": {
+          "ks_jk:diagnostic_p6_active": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 11
+          },
+          "ks_jk:diagnostic_p6_delta": {
+            "maximum": 1,
+            "minimum": 0,
+            "samples": 11
+          },
+          "ks_jk:diagnostic_p6_full_energy_builds": {
+            "maximum": 2,
+            "minimum": 0,
+            "samples": 11
+          },
+          "cuda_ks_exact_jk_shared:prepared_generated_coulomb": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 11
+          },
+          "cuda_lr_eri_action:canonical_values_visited": {
+            "maximum": 2531046,
+            "minimum": 2531046,
+            "samples": 11
+          },
+          "cuda_lr_eri_action:recurrence_evaluations": {
+            "maximum": 2531046,
+            "minimum": 2531046,
+            "samples": 11
+          },
+          "cuda_ks_xc_shared:xc_resident_ao_bytes": {
+            "maximum": 0,
+            "minimum": 0,
+            "samples": 11
+          },
+          "cuda_diis_work:history_capacity": {
+            "maximum": 8,
+            "minimum": 8,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_output_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_jk_force_resident:direct_force_traversal_channels": {
+            "maximum": 2,
+            "minimum": 2,
+            "samples": 1
+          },
+          "direct_rsh_force_resident:isolated_canonical_lr": {
+            "maximum": 1,
+            "minimum": 1,
+            "samples": 1
+          }
+        },
+        "regions": {
+          "cuda_ks_xc_shared": {
+            "count": 11,
+            "gpu_ms": 239.0905952
+          },
+          "ks_jk": {
+            "count": 11,
+            "gpu_ms": 1437.818107
+          },
+          "ks_xc": {
+            "count": 11,
+            "gpu_ms": 246.57839769999998
+          },
+          "resident_final_state_validation": {
+            "count": 2,
+            "gpu_ms": 2.067680057
+          },
+          "one_electron_stationary_pair_resident": {
+            "count": 1,
+            "gpu_ms": 14.1994562
+          },
+          "one_electron_pair_resident_metadata": {
+            "count": 1,
+            "gpu_ms": 13.7609596
+          },
+          "direct_force_classes": {
+            "count": 1,
+            "gpu_ms": 170.12291
+          },
+          "direct_force_low_and_order6": {
+            "count": 1,
+            "gpu_ms": 161.245575
+          },
+          "direct_force_order7_cooperative": {
+            "count": 1,
+            "gpu_ms": 4.72563219
+          },
+          "direct_force_order8_class_major": {
+            "count": 1,
+            "gpu_ms": 3.59200001
+          },
+          "direct_jk_force_resident": {
+            "count": 1,
+            "gpu_ms": 170.649063
+          },
+          "direct_rsh_force_resident": {
+            "count": 1,
+            "gpu_ms": 125.873596
+          },
+          "stationary_force": {
+            "count": 1,
+            "gpu_ms": 388.282959
+          }
+        }
+      },
+      "delta": {
+        "energy_abs": 2.842170943040401e-14,
+        "force_component_abs": 3.4772185131259903e-12
+      }
+    }
+  ]
+}

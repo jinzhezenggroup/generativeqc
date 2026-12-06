@@ -1,0 +1,2867 @@
+[
+  {
+    "id": "t1x:C3H2N2O2/rxn5112:1116",
+    "stream": "C3H2N2O2/rxn5112",
+    "bin": 0,
+    "role": "exact",
+    "natoms": 9,
+    "coord_sha256": "16e7d8b4c3e166386adb18c3727bf6cd70dd5c97e81422cddc68d2bf9cd4a62f",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 6.327863388694823,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3142198440618813e-10,
+            "force_component_abs": 2.7816375087752476e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 1024,
+          "residual_rms": 3.1645524573662964e-07,
+          "energy_change": 5.045266484144905e-10,
+          "density_rms": 2.5511331737881164e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.1748752309940755,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3153567124390975e-10,
+            "force_component_abs": 2.7816375531841686e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 4096,
+          "residual_rms": 3.164552477547705e-07,
+          "energy_change": 5.046122264007005e-10,
+          "density_rms": 2.551133165250431e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 6.240433202125132,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3153567124390975e-10,
+            "force_component_abs": 2.7816374554845424e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 4096,
+          "residual_rms": 3.1645524780686874e-07,
+          "energy_change": 5.043746119873766e-10,
+          "density_rms": 2.5511331521630005e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 6.276370809879154,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3164935808163136e-10,
+            "force_component_abs": 2.781637759241562e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 1024,
+          "residual_rms": 3.1645524557213796e-07,
+          "energy_change": 5.04458207951163e-10,
+          "density_rms": 2.551133139282496e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 6.310037684161216,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3164935808163136e-10,
+            "force_component_abs": 2.781637679305504e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 1024,
+          "residual_rms": 3.164552457247717e-07,
+          "energy_change": 5.043455584492626e-10,
+          "density_rms": 2.5511331440371466e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.180944567080587,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.3147882782504894e-10,
+            "force_component_abs": 2.781637761017919e-06
+          },
+          "grid_points": 117938,
+          "tile_points": 4096,
+          "residual_rms": 3.1645524769158057e-07,
+          "energy_change": 5.04652424106266e-10,
+          "density_rms": 2.5511331639919066e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.12909311708062887,
+    "paired_spread_s": 0.11705054994672537
+  },
+  {
+    "id": "t1x:C4H3N/rxn9167:548",
+    "stream": "C4H3N/rxn9167",
+    "bin": 0,
+    "role": "exact",
+    "natoms": 8,
+    "coord_sha256": "30f64e82059fab058f46e73852f221d7806d9365dee17f30ba844ad9dddffa6a",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 3.22333782305941,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3031353773840237e-10,
+            "force_component_abs": 4.8007776816128e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.450419096418938e-07,
+          "energy_change": 9.771423227708576e-10,
+          "density_rms": 6.718112363508104e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 3.04812463093549,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3034195944783278e-10,
+            "force_component_abs": 4.800775006863489e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190834350533e-07,
+          "energy_change": 9.770369924869061e-10,
+          "density_rms": 6.718112836319695e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 3.0715246750041842,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3025669431954157e-10,
+            "force_component_abs": 4.800774346502834e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190862665087e-07,
+          "energy_change": 9.77200832187132e-10,
+          "density_rms": 6.718112876499712e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 3.094434822909534,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3037038115726318e-10,
+            "force_component_abs": 4.800777468449979e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.450419095863188e-07,
+          "energy_change": 9.770966623549368e-10,
+          "density_rms": 6.718112354832121e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 3.094044963363558,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3011458577238955e-10,
+            "force_component_abs": 4.800777689606406e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.450419098822427e-07,
+          "energy_change": 9.772430557516965e-10,
+          "density_rms": 6.718112362240846e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 3.0942369983531535,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3025669431954157e-10,
+            "force_component_abs": 4.800774466406921e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190881304883e-07,
+          "energy_change": 9.770933732328604e-10,
+          "density_rms": 6.718112917185274e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 3.0955962711013854,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3019985090068076e-10,
+            "force_component_abs": 4.8007748003620065e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190886203163e-07,
+          "energy_change": 9.77180179569498e-10,
+          "density_rms": 6.718112954375806e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 3.104187494609505,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3022827261011116e-10,
+            "force_component_abs": 4.800777427593772e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.4504190995592016e-07,
+          "energy_change": 9.772326156411602e-10,
+          "density_rms": 6.718112391240993e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 3.1119857439771295,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3022827261011116e-10,
+            "force_component_abs": 4.800777517521837e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.4504190959437876e-07,
+          "energy_change": 9.771964026732715e-10,
+          "density_rms": 6.718112398281803e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 3.109477082733065,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3025669431954157e-10,
+            "force_component_abs": 4.800774493274318e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190872960084e-07,
+          "energy_change": 9.772069795199976e-10,
+          "density_rms": 6.718112887252813e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 3.0407555336132646,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3025669431954157e-10,
+            "force_component_abs": 4.800774421331866e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.4504190883638946e-07,
+          "energy_change": 9.770994469717545e-10,
+          "density_rms": 6.71811279083553e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 3.164717963896692,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3028511602897197e-10,
+            "force_component_abs": 4.800777391178457e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.4504190970187804e-07,
+          "energy_change": 9.77145866219309e-10,
+          "density_rms": 6.718112343612089e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 3.1071372712031007,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3019985090068076e-10,
+            "force_component_abs": 4.800777552160795e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 1024,
+          "residual_rms": 3.4504190959561717e-07,
+          "energy_change": 9.771394623210809e-10,
+          "density_rms": 6.718112491658534e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 3.092806354165077,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3037038115726318e-10,
+            "force_component_abs": 4.800774753066506e-06
+          },
+          "grid_points": 99798,
+          "tile_points": 4096,
+          "residual_rms": 3.450419086990446e-07,
+          "energy_change": 9.770462046300972e-10,
+          "density_rms": 6.718112897026423e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.014330917038023472,
+    "paired_spread_s": 0.17540522711351514
+  },
+  {
+    "id": "t1x:C2H4O2/rxn1312:1065",
+    "stream": "C2H4O2/rxn1312",
+    "bin": 0,
+    "role": "fitted",
+    "natoms": 8,
+    "coord_sha256": "ea90cab8abb582981a017a5dfd000e1c423a2a9304af01ba827b151d5d58a6df",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 2.1260066283866763,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.523847797419876e-11,
+            "force_component_abs": 3.6427036302910665e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535167981071e-07,
+          "energy_change": 5.124457415025998e-10,
+          "density_rms": 2.892913878909276e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 2.087747408077121,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5124791136477143e-11,
+            "force_component_abs": 3.642703527706459e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.1652534718108704e-07,
+          "energy_change": 5.124015914638207e-10,
+          "density_rms": 2.8929137298910856e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 2.0741715668700635,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.518163455533795e-11,
+            "force_component_abs": 3.6427035938757513e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.1652534714143344e-07,
+          "energy_change": 5.124312467302223e-10,
+          "density_rms": 2.8929137282075996e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 2.175912840757519,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5266899683629163e-11,
+            "force_component_abs": 3.64270363384378e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535125838035e-07,
+          "energy_change": 5.123150460324353e-10,
+          "density_rms": 2.8929138814615995e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 2.1338619887828827,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5266899683629163e-11,
+            "force_component_abs": 3.64270362274155e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535152801317e-07,
+          "energy_change": 5.122297315608579e-10,
+          "density_rms": 2.892913877004473e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 2.1509373392909765,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5153212845907547e-11,
+            "force_component_abs": 3.6427035312591727e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.16525347215613e-07,
+          "energy_change": 5.124779386016651e-10,
+          "density_rms": 2.8929137387847277e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 2.0892018331214786,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5153212845907547e-11,
+            "force_component_abs": 3.6427034890706977e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.1652534736911039e-07,
+          "energy_change": 5.124396576453683e-10,
+          "density_rms": 2.89291373263065e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 2.137088783085346,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.523847797419876e-11,
+            "force_component_abs": 3.642703631623334e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535159398447e-07,
+          "energy_change": 5.123346032049111e-10,
+          "density_rms": 2.8929138855697787e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 2.14478367427364,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.523847797419876e-11,
+            "force_component_abs": 3.6427036471664564e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535101295438e-07,
+          "energy_change": 5.1233874934536e-10,
+          "density_rms": 2.89291388015599e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 2.0960977817885578,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5153212845907547e-11,
+            "force_component_abs": 3.642703563677685e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.1652534715842777e-07,
+          "energy_change": 5.125045332904376e-10,
+          "density_rms": 2.892913735499631e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 2.1204788256436586,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.5153212845907547e-11,
+            "force_component_abs": 3.642703584993967e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.1652534711883957e-07,
+          "energy_change": 5.124089987099648e-10,
+          "density_rms": 2.892913737868272e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 2.1751711112447083,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.532374310248997e-11,
+            "force_component_abs": 3.642703553463633e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.1652535156976899e-07,
+          "energy_change": 5.123582605061845e-10,
+          "density_rms": 2.8929138565679937e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 2.142425733152777,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.523847797419876e-11,
+            "force_component_abs": 3.642703592987573e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 1024,
+          "residual_rms": 2.165253515491724e-07,
+          "energy_change": 5.123752486552394e-10,
+          "density_rms": 2.8929138695202513e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 2.1101649031043053,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 2.523847797419876e-11,
+            "force_component_abs": 3.6427035672303987e-06
+          },
+          "grid_points": 95632,
+          "tile_points": 4096,
+          "residual_rms": 2.165253472524674e-07,
+          "energy_change": 5.122883605822035e-10,
+          "density_rms": 2.8929137259112255e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.047886949963867664,
+    "paired_spread_s": 0.1188166243955493
+  },
+  {
+    "id": "t1x:C3H4N2O/rxn9095:29",
+    "stream": "C3H4N2O/rxn9095",
+    "bin": 1,
+    "role": "exact",
+    "natoms": 10,
+    "coord_sha256": "41ac7fee04761cb933931e67b7f0edf9305bdf960c0825318f41f2b38aee3c1f",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 5.7002688511274755,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.4273382475948893e-10,
+            "force_component_abs": 3.730091463260976e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 1024,
+          "residual_rms": 1.448960216171239e-07,
+          "energy_change": 3.337483182065538e-10,
+          "density_rms": 3.6577820188209537e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.593775135930628,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.425632945029065e-10,
+            "force_component_abs": 3.7300905502135606e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 4096,
+          "residual_rms": 1.4489602166405165e-07,
+          "energy_change": 3.336215611545832e-10,
+          "density_rms": 3.6577820375094005e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 5.571907314937562,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.4273382475948893e-10,
+            "force_component_abs": 3.7300903823478393e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 4096,
+          "residual_rms": 1.4489602155337449e-07,
+          "energy_change": 3.3390710488332945e-10,
+          "density_rms": 3.6577820387810315e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 5.690585311036557,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.425632945029065e-10,
+            "force_component_abs": 3.7300914534910135e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 1024,
+          "residual_rms": 1.448960217290157e-07,
+          "energy_change": 3.337027957586108e-10,
+          "density_rms": 3.657782041120885e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 5.686882541980594,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.425064510840457e-10,
+            "force_component_abs": 3.7300912190119107e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 1024,
+          "residual_rms": 1.4489602157482038e-07,
+          "energy_change": 3.335054384508345e-10,
+          "density_rms": 3.657782038260727e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.647857993841171,
+          "iterations": 18,
+          "fock_builds": 18,
+          "delta": {
+            "energy_abs": 1.425632945029065e-10,
+            "force_component_abs": 3.730090364584271e-06
+          },
+          "grid_points": 123472,
+          "tile_points": 4096,
+          "residual_rms": 1.4489602147563168e-07,
+          "energy_change": 3.336427262585985e-10,
+          "density_rms": 3.6577820496703494e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.10649371519684792,
+    "paired_spread_s": 0.07965344795957208
+  },
+  {
+    "id": "t1x:C6H4O/rxn9997:1396",
+    "stream": "C6H4O/rxn9997",
+    "bin": 1,
+    "role": "exact",
+    "natoms": 11,
+    "coord_sha256": "cab24873ae0f2894c0825574f55cb29a88b67f337d750c401616d41764e0986a",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 6.425167485140264,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1579004421946593e-10,
+            "force_component_abs": 3.3009161136687837e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 1024,
+          "residual_rms": 3.5524279815770735e-07,
+          "energy_change": 3.567441446681873e-10,
+          "density_rms": 2.794170724432775e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.375749413855374,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1584688763832673e-10,
+            "force_component_abs": 3.300911956882757e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 4096,
+          "residual_rms": 3.5524279132836525e-07,
+          "energy_change": 3.5673164427406687e-10,
+          "density_rms": 2.794171404810479e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 6.375420034863055,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1590373105718754e-10,
+            "force_component_abs": 3.300911584180888e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 4096,
+          "residual_rms": 3.5524279096874407e-07,
+          "energy_change": 3.5677636402482434e-10,
+          "density_rms": 2.7941713779081403e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 6.4161774180829525,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1596057447604835e-10,
+            "force_component_abs": 3.300918167470357e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 1024,
+          "residual_rms": 3.5524279748838795e-07,
+          "energy_change": 3.5665370665929274e-10,
+          "density_rms": 2.7941703071336445e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 6.442823932040483,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1579004421946593e-10,
+            "force_component_abs": 3.3009180300247465e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 1024,
+          "residual_rms": 3.5524279749210346e-07,
+          "energy_change": 3.569106583913533e-10,
+          "density_rms": 2.7941709369597625e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.321033951360732,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1596057447604835e-10,
+            "force_component_abs": 3.3009132160977117e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 4096,
+          "residual_rms": 3.5524279135185337e-07,
+          "energy_change": 3.567255571750552e-10,
+          "density_rms": 2.7941714458043966e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 6.349967753980309,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1573320080060512e-10,
+            "force_component_abs": 3.3009143775020178e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 4096,
+          "residual_rms": 3.552427914628134e-07,
+          "energy_change": 3.568330479652524e-10,
+          "density_rms": 2.794171361427521e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 6.453892788849771,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1584688763832673e-10,
+            "force_component_abs": 3.300916077031424e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 1024,
+          "residual_rms": 3.552427975736215e-07,
+          "energy_change": 3.5680664737973687e-10,
+          "density_rms": 2.794170682649653e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 6.442488119006157,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1573320080060512e-10,
+            "force_component_abs": 3.30091555655887e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 1024,
+          "residual_rms": 3.5524279758593936e-07,
+          "energy_change": 3.570542284158428e-10,
+          "density_rms": 2.7941704416626735e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.329535951837897,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 1.1590373105718754e-10,
+            "force_component_abs": 3.300913566040009e-06
+          },
+          "grid_points": 138022,
+          "tile_points": 4096,
+          "residual_rms": 3.552427908949909e-07,
+          "energy_change": 3.567735997372576e-10,
+          "density_rms": 2.7941712854380707e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.10392503486946225,
+    "paired_spread_s": 0.0810325974598527
+  },
+  {
+    "id": "t1x:C2H4N2O2/rxn0874:1015",
+    "stream": "C2H4N2O2/rxn0874",
+    "bin": 1,
+    "role": "fitted",
+    "natoms": 10,
+    "coord_sha256": "a1ed46ea467caaaca23313606782c4eaf88f3568aaf6d5ea40cec2a49069dc2a",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 4.945376246236265,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.986056177993305e-11,
+            "force_component_abs": 2.102903189693528e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 1024,
+          "residual_rms": 2.203267956600371e-07,
+          "energy_change": 5.770391805255534e-10,
+          "density_rms": 3.0059628266931944e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 4.86171551188454,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.957634468562901e-11,
+            "force_component_abs": 2.102903527423372e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 4096,
+          "residual_rms": 2.2032679665768232e-07,
+          "energy_change": 5.773071891364109e-10,
+          "density_rms": 3.005962833526886e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 4.944082013797015,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.980371836107224e-11,
+            "force_component_abs": 2.102903233325293e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 4096,
+          "residual_rms": 2.2032679644504968e-07,
+          "energy_change": 5.772241083456577e-10,
+          "density_rms": 3.005962828052221e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 4.991682551801205,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.980371836107224e-11,
+            "force_component_abs": 2.102903252421129e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 1024,
+          "residual_rms": 2.203267956628933e-07,
+          "energy_change": 5.771808645202401e-10,
+          "density_rms": 3.0059628159212827e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 4.9661824479699135,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.969003152335063e-11,
+            "force_component_abs": 2.102903174261428e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 1024,
+          "residual_rms": 2.2032679549670383e-07,
+          "energy_change": 5.772686451807673e-10,
+          "density_rms": 3.0059628274155695e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 4.926830800250173,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 6.991740519879386e-11,
+            "force_component_abs": 2.1029030720098874e-06
+          },
+          "grid_points": 123436,
+          "tile_points": 4096,
+          "residual_rms": 2.2032679621541378e-07,
+          "energy_change": 5.770718401765527e-10,
+          "density_rms": 3.005962821348824e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.04760053800418973,
+    "paired_spread_s": 0.04430908663198352
+  },
+  {
+    "id": "t1x:C4H5NO2/rxn9917:710",
+    "stream": "C4H5NO2/rxn9917",
+    "bin": 2,
+    "role": "exact",
+    "natoms": 12,
+    "coord_sha256": "929f69458ea8e4fbb2d52bbd2fc1d65ef03aa2eb8f1f04f05e3eb8789ef3d7d4",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.257815679069608,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.632294465205632e-11,
+            "force_component_abs": 2.8049519862349825e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.9915693294761936e-07,
+          "energy_change": 7.136014968632254e-10,
+          "density_rms": 3.2316269607523985e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.083145890850574,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.637978807091713e-11,
+            "force_component_abs": 2.8049519391615263e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.9915693023335464e-07,
+          "energy_change": 7.136216546058226e-10,
+          "density_rms": 3.2316269737449003e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.157691386062652,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.632294465205632e-11,
+            "force_component_abs": 2.8049522278195127e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.9915693031939122e-07,
+          "energy_change": 7.136927645549541e-10,
+          "density_rms": 3.2316269774940724e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.199108727276325,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.643663148977794e-11,
+            "force_component_abs": 2.804952048407472e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.9915693298797447e-07,
+          "energy_change": 7.136981307708181e-10,
+          "density_rms": 3.2316269551795855e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.224602097645402,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6493474908638746e-11,
+            "force_component_abs": 2.8049523654871678e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.9915693288349312e-07,
+          "energy_change": 7.136908284544765e-10,
+          "density_rms": 3.2316269354310674e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.10880239168182,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6266101233195513e-11,
+            "force_component_abs": 2.8049522269313343e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.9915693041027e-07,
+          "energy_change": 7.136921799565098e-10,
+          "density_rms": 3.2316269895895023e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.164928229991347,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6209257814334705e-11,
+            "force_component_abs": 2.804952219825907e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.991569302619509e-07,
+          "energy_change": 7.136265916738551e-10,
+          "density_rms": 3.2316269469419546e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.261691542807966,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.643663148977794e-11,
+            "force_component_abs": 2.8049521887396622e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.991569330247734e-07,
+          "energy_change": 7.13750587313397e-10,
+          "density_rms": 3.2316269407100875e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.281561566982418,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6266101233195513e-11,
+            "force_component_abs": 2.804952331736388e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.99156933020899e-07,
+          "energy_change": 7.136327237732992e-10,
+          "density_rms": 3.2316269767639015e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.11764770699665,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.637978807091713e-11,
+            "force_component_abs": 2.8049521638706665e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.991569304200973e-07,
+          "energy_change": 7.137289775714981e-10,
+          "density_rms": 3.2316269443718544e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.13231852510944,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.61524143954739e-11,
+            "force_component_abs": 2.80495218429877e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.991569301719685e-07,
+          "energy_change": 7.136835133416727e-10,
+          "density_rms": 3.2316269578880936e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.211340250913054,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6209257814334705e-11,
+            "force_component_abs": 2.8049522420303674e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.991569329720934e-07,
+          "energy_change": 7.136122090625958e-10,
+          "density_rms": 3.231626952025041e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.203350136987865,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.6266101233195513e-11,
+            "force_component_abs": 2.804952091040036e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 1024,
+          "residual_rms": 1.99156932909684e-07,
+          "energy_change": 7.13718062097375e-10,
+          "density_rms": 3.2316269577939644e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.095486398786306,
+          "iterations": 16,
+          "fock_builds": 16,
+          "delta": {
+            "energy_abs": 3.61524143954739e-11,
+            "force_component_abs": 2.8049522171613717e-06
+          },
+          "grid_points": 147578,
+          "tile_points": 4096,
+          "residual_rms": 1.9915693020968623e-07,
+          "energy_change": 7.136681011732346e-10,
+          "density_rms": 3.2316269509652954e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.10786373820155859,
+    "paired_spread_s": 0.13325244700536132
+  },
+  {
+    "id": "t1x:C5H7N/rxn1604:431",
+    "stream": "C5H7N/rxn1604",
+    "bin": 2,
+    "role": "exact",
+    "natoms": 13,
+    "coord_sha256": "0b99deb57d076b5afe1a9fe9dd738e2181e75f0e39c961b3e845107bac69f2ab",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 6.019713809713721,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4861711861158255e-10,
+            "force_component_abs": 3.938234085509862e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 1024,
+          "residual_rms": 3.010874253822096e-07,
+          "energy_change": 8.767959835797422e-10,
+          "density_rms": 3.8602609428549567e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.858769025653601,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4861711861158255e-10,
+            "force_component_abs": 3.938233087641407e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 4096,
+          "residual_rms": 3.0108742529631164e-07,
+          "energy_change": 8.768644124038673e-10,
+          "density_rms": 3.860261146821392e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 5.881364117842168,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4878764886816498e-10,
+            "force_component_abs": 3.938233481104447e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 4096,
+          "residual_rms": 3.010874257060959e-07,
+          "energy_change": 8.767090436992073e-10,
+          "density_rms": 3.860261228387469e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 5.940901429392397,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4875922715873457e-10,
+            "force_component_abs": 3.9382337821969315e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 1024,
+          "residual_rms": 3.0108742524833215e-07,
+          "energy_change": 8.765314738386169e-10,
+          "density_rms": 3.86026079983548e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 5.941959680989385,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4861711861158255e-10,
+            "force_component_abs": 3.938233908762356e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 1024,
+          "residual_rms": 3.0108742549222793e-07,
+          "energy_change": 8.767392310012536e-10,
+          "density_rms": 3.860260901562991e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.83646588306874,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4875922715873457e-10,
+            "force_component_abs": 3.938233394062962e-06
+          },
+          "grid_points": 153148,
+          "tile_points": 4096,
+          "residual_rms": 3.010874254268437e-07,
+          "energy_change": 8.767610928156138e-10,
+          "density_rms": 3.8602610863050807e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.10549379792064428,
+    "paired_spread_s": 0.1014074725098908
+  },
+  {
+    "id": "t1x:C3H6N2O/rxn2011:1051",
+    "stream": "C3H6N2O/rxn2011",
+    "bin": 2,
+    "role": "fitted",
+    "natoms": 12,
+    "coord_sha256": "f01d9478f820cf68667e42a7750b1ca2aa70cd8d689dce4a23440cd17794dd16",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 5.17664039414376,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3739054338657297e-10,
+            "force_component_abs": 2.5087018279967843e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 1024,
+          "residual_rms": 1.1675352272789381e-07,
+          "energy_change": 1.6316788655379814e-10,
+          "density_rms": 2.040023897271354e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.093492995947599,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3744738680543378e-10,
+            "force_component_abs": 2.508701830050697e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 4096,
+          "residual_rms": 1.1675352232560038e-07,
+          "energy_change": 1.632333818349968e-10,
+          "density_rms": 2.0400239169093048e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 5.0620116158388555,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3739054338657297e-10,
+            "force_component_abs": 2.50870179308027e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 4096,
+          "residual_rms": 1.1675352246795133e-07,
+          "energy_change": 1.6317110056742916e-10,
+          "density_rms": 2.040023842233154e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 5.212572080083191,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3744738680543378e-10,
+            "force_component_abs": 2.5087015967373283e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 1024,
+          "residual_rms": 1.1675352266231527e-07,
+          "energy_change": 1.6291229570806513e-10,
+          "density_rms": 2.0400238694476983e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 5.2127931378781796,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3744738680543378e-10,
+            "force_component_abs": 2.50870164503203e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 1024,
+          "residual_rms": 1.1675352264166747e-07,
+          "energy_change": 1.6289554227450105e-10,
+          "density_rms": 2.0400239017773895e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.049040910322219,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.3739054338657297e-10,
+            "force_component_abs": 2.508701863856988e-06
+          },
+          "grid_points": 143088,
+          "tile_points": 4096,
+          "residual_rms": 1.167535221936593e-07,
+          "energy_change": 1.6289191422339799e-10,
+          "density_rms": 2.04002389063031e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.1505604642443359,
+    "paired_spread_s": 0.08060482935979962
+  },
+  {
+    "id": "t1x:C4H7N3/rxn5259:914",
+    "stream": "C4H7N3/rxn5259",
+    "bin": 3,
+    "role": "exact",
+    "natoms": 14,
+    "coord_sha256": "fcab2b8fba5ad62627fed8f03b77998fb908a2f65cd005712c0b7421240a5258",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 7.058720927685499,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 3.984723662142642e-11,
+            "force_component_abs": 3.0247720648191034e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 1024,
+          "residual_rms": 2.934639665255674e-07,
+          "energy_change": 6.552677525586391e-10,
+          "density_rms": 2.773226577389369e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.964595669880509,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 3.9960923459148034e-11,
+            "force_component_abs": 3.024771902726542e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 4096,
+          "residual_rms": 2.9346396746913113e-07,
+          "energy_change": 6.554287531394936e-10,
+          "density_rms": 2.7732265896581794e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 6.953146319836378,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 3.984723662142642e-11,
+            "force_component_abs": 3.024771820570038e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 4096,
+          "residual_rms": 2.9346396709672134e-07,
+          "energy_change": 6.553987357551216e-10,
+          "density_rms": 2.7732265694549523e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 7.058881763368845,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 4.001776687800884e-11,
+            "force_component_abs": 3.0247720856912963e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 1024,
+          "residual_rms": 2.9346396716783203e-07,
+          "energy_change": 6.553176251616553e-10,
+          "density_rms": 2.773226638109497e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 7.050566118210554,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 4.001776687800884e-11,
+            "force_component_abs": 3.0247718831866166e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 1024,
+          "residual_rms": 2.9346396663420996e-07,
+          "energy_change": 6.554160081111414e-10,
+          "density_rms": 2.773226600471634e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 6.957436288241297,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 3.9960923459148034e-11,
+            "force_component_abs": 3.0247717308640176e-06
+          },
+          "grid_points": 166834,
+          "tile_points": 4096,
+          "residual_rms": 2.934639680159922e-07,
+          "energy_change": 6.553784760933014e-10,
+          "density_rms": 2.7732266382546783e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.09412525780498981,
+    "paired_spread_s": 0.012605613563209772
+  },
+  {
+    "id": "t1x:C7H8/rxn5020:3216",
+    "stream": "C7H8/rxn5020",
+    "bin": 3,
+    "role": "exact",
+    "natoms": 15,
+    "coord_sha256": "51b78482ed44cce2d9091cb20dbbf25db01f3eec9472a6f1d91ed93bd2cde395",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.967384085059166,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.509015631512739e-11,
+            "force_component_abs": 2.46757525379504e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 1024,
+          "residual_rms": 1.0891335867921634e-07,
+          "energy_change": 2.5993796232077763e-10,
+          "density_rms": 1.4452152177704064e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.847355555742979,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.509015631512739e-11,
+            "force_component_abs": 2.467575215492346e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 4096,
+          "residual_rms": 1.0891336076154095e-07,
+          "energy_change": 2.5989797516377207e-10,
+          "density_rms": 1.4452153329863634e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.845937292091548,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.503331289626658e-11,
+            "force_component_abs": 2.46757516264573e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 4096,
+          "residual_rms": 1.0891336081139785e-07,
+          "energy_change": 2.6011515340285915e-10,
+          "density_rms": 1.445215572140913e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.98111582081765,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.503331289626658e-11,
+            "force_component_abs": 2.4675752744451884e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 1024,
+          "residual_rms": 1.0891335850877912e-07,
+          "energy_change": 2.598878581558181e-10,
+          "density_rms": 1.445215775330526e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.959705759305507,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.503331289626658e-11,
+            "force_component_abs": 2.4675752510194826e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 1024,
+          "residual_rms": 1.0891335853573477e-07,
+          "energy_change": 2.600554614541762e-10,
+          "density_rms": 1.4452154517591402e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.828252124134451,
+          "iterations": 15,
+          "fock_builds": 15,
+          "delta": {
+            "energy_abs": 7.503331289626658e-11,
+            "force_component_abs": 2.467575248910059e-06
+          },
+          "grid_points": 177290,
+          "tile_points": 4096,
+          "residual_rms": 1.0891336063447134e-07,
+          "energy_change": 2.599621637844688e-10,
+          "density_rms": 1.4452155533913077e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.1314536351710558,
+    "paired_spread_s": 0.015149999409914017
+  },
+  {
+    "id": "t1x:C3H7N3O/rxn6577:110",
+    "stream": "C3H7N3O/rxn6577",
+    "bin": 3,
+    "role": "fitted",
+    "natoms": 14,
+    "coord_sha256": "da36f52865f75319ca08b8c1f51760bb3f6123de61bb25ec8a511ed2eaef763d",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 7.907490991987288,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1868905858136714e-10,
+            "force_component_abs": 2.633619094763451e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426049687285e-07,
+          "energy_change": 1.4157649839506234e-10,
+          "density_rms": 2.356976911560003e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.007854712195694,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1880274541908875e-10,
+            "force_component_abs": 2.6336191560477618e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426107448444e-07,
+          "energy_change": 1.4170533928630864e-10,
+          "density_rms": 2.3569769558461886e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 7.8079390143975616,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1891643225681037e-10,
+            "force_component_abs": 2.6336191820477972e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426126448943e-07,
+          "energy_change": 1.4178067661544725e-10,
+          "density_rms": 2.3569769320662712e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 7.921832480002195,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1880274541908875e-10,
+            "force_component_abs": 2.6336192686382542e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426057656695e-07,
+          "energy_change": 1.4151093112013779e-10,
+          "density_rms": 2.3569769196539793e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 7.922159042675048,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1868905858136714e-10,
+            "force_component_abs": 2.633619251776742e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426037245678e-07,
+          "energy_change": 1.4140229350328075e-10,
+          "density_rms": 2.3569769017959392e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 7.775233530905098,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1863221516250633e-10,
+            "force_component_abs": 2.6336190861522835e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426133584309e-07,
+          "energy_change": 1.4171257732946545e-10,
+          "density_rms": 2.3569769191251337e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 7.7726327939890325,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1868905858136714e-10,
+            "force_component_abs": 2.6336191511627804e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426132097407e-07,
+          "energy_change": 1.4158459856377156e-10,
+          "density_rms": 2.3569769182030918e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 7.907116534654051,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1857537174364552e-10,
+            "force_component_abs": 2.633619056086056e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426033445051e-07,
+          "energy_change": 1.4140673317543506e-10,
+          "density_rms": 2.3569769192090384e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 7.896136934868991,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1868905858136714e-10,
+            "force_component_abs": 2.6336193531262264e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426036091176e-07,
+          "energy_change": 1.4149341327154697e-10,
+          "density_rms": 2.3569769250220336e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 7.784754918888211,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1874590200022794e-10,
+            "force_component_abs": 2.633619320700775e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426145234132e-07,
+          "energy_change": 1.415473855733244e-10,
+          "density_rms": 2.356976938948185e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 7.775851170066744,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1880274541908875e-10,
+            "force_component_abs": 2.6336191934900333e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426111237713e-07,
+          "energy_change": 1.4175417117361894e-10,
+          "density_rms": 2.3569769528438758e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 7.932084548752755,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1880274541908875e-10,
+            "force_component_abs": 2.63361930291639e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426051755653e-07,
+          "energy_change": 1.4154379717473497e-10,
+          "density_rms": 2.3569769004620555e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 7.9016747693531215,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1880274541908875e-10,
+            "force_component_abs": 2.6336191335726844e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 1024,
+          "residual_rms": 1.1057426054595606e-07,
+          "energy_change": 1.416427797576093e-10,
+          "density_rms": 2.3569769100370356e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 7.78150549903512,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.1874590200022794e-10,
+            "force_component_abs": 2.6336191047832136e-06
+          },
+          "grid_points": 166798,
+          "tile_points": 4096,
+          "residual_rms": 1.1057426149725173e-07,
+          "energy_change": 1.4174352909981098e-10,
+          "density_rms": 2.3569769522267975e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.12016927031800151,
+    "paired_spread_s": 0.2565970988944173
+  },
+  {
+    "id": "t1x:C5H10O/rxn0031:207",
+    "stream": "C5H10O/rxn0031",
+    "bin": 4,
+    "role": "exact",
+    "natoms": 16,
+    "coord_sha256": "6b4e8c4b614e578e37834268f281ec809154f09ba4e01416e8663d70e104d1d4",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 5.917719095014036,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4148326954455115e-10,
+            "force_component_abs": 5.0887144591449385e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 1024,
+          "residual_rms": 1.218058462453075e-07,
+          "energy_change": 4.5151511814252337e-10,
+          "density_rms": 1.648895798329795e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.7809748481959105,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4148326954455115e-10,
+            "force_component_abs": 5.088714405854233e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 4096,
+          "residual_rms": 1.2180584357529918e-07,
+          "energy_change": 4.513711155465462e-10,
+          "density_rms": 1.6488958499531082e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 5.775106855202466,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4154011296341196e-10,
+            "force_component_abs": 5.088714378320702e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 4096,
+          "residual_rms": 1.218058436862365e-07,
+          "energy_change": 4.5165084575613896e-10,
+          "density_rms": 1.6488958553403502e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 5.906877787783742,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4148326954455115e-10,
+            "force_component_abs": 5.088714460477206e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 1024,
+          "residual_rms": 1.218058459947202e-07,
+          "energy_change": 4.5149627495180695e-10,
+          "density_rms": 1.648895796724472e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 5.895467497874051,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4142642612569034e-10,
+            "force_component_abs": 5.088714449819065e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 1024,
+          "residual_rms": 1.2180584589523105e-07,
+          "energy_change": 4.513181923681538e-10,
+          "density_rms": 1.6488957916152836e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.782817832194269,
+          "iterations": 13,
+          "fock_builds": 13,
+          "delta": {
+            "energy_abs": 1.4154011296341196e-10,
+            "force_component_abs": 5.088714344125833e-06
+          },
+          "grid_points": 182752,
+          "tile_points": 4096,
+          "residual_rms": 1.2180584388138838e-07,
+          "energy_change": 4.514952854614867e-10,
+          "density_rms": 1.648895859422986e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.1317709325812757,
+    "paired_spread_s": 0.02409458113834262
+  },
+  {
+    "id": "t1x:C6H10O/rxn6500:542",
+    "stream": "C6H10O/rxn6500",
+    "bin": 4,
+    "role": "exact",
+    "natoms": 17,
+    "coord_sha256": "198987a999afbd2a3bf9579d83d8e4602ef65eebc8f47b624a6cfbda40b04188",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 9.548067518975586,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.6777692002942786e-11,
+            "force_component_abs": 3.4555067589536748e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 1024,
+          "residual_rms": 2.1709066830983397e-07,
+          "energy_change": 4.4376875468092515e-10,
+          "density_rms": 2.508558207535693e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 9.403128354810178,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.68913788406644e-11,
+            "force_component_abs": 3.455506771832262e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 4096,
+          "residual_rms": 2.1709066960093977e-07,
+          "energy_change": 4.436065507227466e-10,
+          "density_rms": 2.5085581280169457e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 9.408326775301248,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.6834535421803594e-11,
+            "force_component_abs": 3.455506577765277e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 4096,
+          "residual_rms": 2.170906695986316e-07,
+          "energy_change": 4.4369656857655736e-10,
+          "density_rms": 2.5085581395494374e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 9.550942739006132,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.6834535421803594e-11,
+            "force_component_abs": 3.4555065893115966e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 1024,
+          "residual_rms": 2.1709066841443322e-07,
+          "energy_change": 4.437243114955881e-10,
+          "density_rms": 2.508558199328273e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 9.543574153911322,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.68913788406644e-11,
+            "force_component_abs": 3.455506444538514e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 1024,
+          "residual_rms": 2.1709066852103808e-07,
+          "energy_change": 4.437841739546841e-10,
+          "density_rms": 2.5085582178254615e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 9.434408112429082,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 3.68913788406644e-11,
+            "force_component_abs": 3.4555065591135303e-06
+          },
+          "grid_points": 196870,
+          "tile_points": 4096,
+          "residual_rms": 2.170906696507846e-07,
+          "energy_change": 4.437385947563609e-10,
+          "density_rms": 2.5085581429664335e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.14261596370488405,
+    "paired_spread_s": 0.03577312268316746
+  },
+  {
+    "id": "t1x:C4H10O2/rxn1024:1019",
+    "stream": "C4H10O2/rxn1024",
+    "bin": 4,
+    "role": "fitted",
+    "natoms": 16,
+    "coord_sha256": "8b00bbbda8a156ecef367be26314d6020991aa52350774d8fcec70da36c0669e",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 5.67006512125954,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.582023732131347e-11,
+            "force_component_abs": 1.2416570691620166e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 1024,
+          "residual_rms": 3.9358519204775956e-08,
+          "energy_change": 1.0543853834939006e-10,
+          "density_rms": 7.811052181778097e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.559131155721843,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.5933924159035087e-11,
+            "force_component_abs": 1.2416559873607014e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 4096,
+          "residual_rms": 3.935851762610439e-08,
+          "energy_change": 1.053947932663049e-10,
+          "density_rms": 7.811052665894888e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 5.534573728684336,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.587708074017428e-11,
+            "force_component_abs": 1.241656126360624e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 4096,
+          "residual_rms": 3.9358517506363406e-08,
+          "energy_change": 1.0552562814611598e-10,
+          "density_rms": 7.811052809370298e-08,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 5.6723195957019925,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.60476109967567e-11,
+            "force_component_abs": 1.2416568320183785e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 1024,
+          "residual_rms": 3.9358519307008016e-08,
+          "energy_change": 1.0546464494025625e-10,
+          "density_rms": 7.811052260852638e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 5.659177877008915,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.60476109967567e-11,
+            "force_component_abs": 1.2416569292739155e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 1024,
+          "residual_rms": 3.935851913920081e-08,
+          "energy_change": 1.0538457398082113e-10,
+          "density_rms": 7.811052369729471e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 5.550350492820144,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 5.582023732131347e-11,
+            "force_component_abs": 1.241656157890958e-06
+          },
+          "grid_points": 182716,
+          "tile_points": 4096,
+          "residual_rms": 3.935851746783859e-08,
+          "energy_change": 1.0552892284892252e-10,
+          "density_rms": 7.811053045939661e-08,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.11093396553769708,
+    "paired_spread_s": 0.028918482828885317
+  },
+  {
+    "id": "t1x:C5H11NO/rxn8670:2683",
+    "stream": "C5H11NO/rxn8670",
+    "bin": 5,
+    "role": "exact",
+    "natoms": 18,
+    "coord_sha256": "9c7bd459550bf06b26ba6013833d74700da5f17be526cc43df29da69ed7d996f",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.517482897266746,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.6261659513693303e-11,
+            "force_component_abs": 1.1151569697977204e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 1024,
+          "residual_rms": 1.2662751408976302e-07,
+          "energy_change": 2.34308923626948e-10,
+          "density_rms": 1.459532724788131e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.387945206835866,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.609112925711088e-11,
+            "force_component_abs": 1.1151569602567413e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 4096,
+          "residual_rms": 1.266275157542258e-07,
+          "energy_change": 2.340617368789016e-10,
+          "density_rms": 1.459532664222955e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.450748779810965,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.603428583825007e-11,
+            "force_component_abs": 1.1151569547090956e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 4096,
+          "residual_rms": 1.2662751577018808e-07,
+          "energy_change": 2.3434275359127007e-10,
+          "density_rms": 1.4595326641139905e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.521891923621297,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.6204816094832495e-11,
+            "force_component_abs": 1.1151569681393247e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 1024,
+          "residual_rms": 1.2662751390995531e-07,
+          "energy_change": 2.34396952880858e-10,
+          "density_rms": 1.4595327401845592e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.509073553141207,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.603428583825007e-11,
+            "force_component_abs": 1.1151569532102945e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 1024,
+          "residual_rms": 1.2662751371658603e-07,
+          "energy_change": 2.342732066328406e-10,
+          "density_rms": 1.4595327196999377e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.41708411090076,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 2.5977442419389263e-11,
+            "force_component_abs": 1.1151569724761334e-06
+          },
+          "grid_points": 206462,
+          "tile_points": 4096,
+          "residual_rms": 1.2662751568429735e-07,
+          "energy_change": 2.3406474638032834e-10,
+          "density_rms": 1.4595326645707144e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.0919894422404468,
+    "paired_spread_s": 0.05839454662054777
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "stream": "C6H12O/rxn5941",
+    "bin": 5,
+    "role": "exact",
+    "natoms": 19,
+    "coord_sha256": "f8309938aba268422e5f414a34704fb1a54cb29d41fd6f0a6f877e829b4172f6",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.769973835907876,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.497646947740577e-11,
+            "force_component_abs": 5.676666168241695e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 4.1678506499750663e-08,
+          "energy_change": 3.3290787020449453e-11,
+          "density_rms": 5.922982224388293e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.63538679573685,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.486278263968416e-11,
+            "force_component_abs": 5.676666279263998e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 4.1678506201316544e-08,
+          "energy_change": 3.306564566217276e-11,
+          "density_rms": 5.922982590613835e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.628191153984517,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.51469997339882e-11,
+            "force_component_abs": 5.676668002330132e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 4.1678506646846425e-08,
+          "energy_change": 3.343276404126569e-11,
+          "density_rms": 5.9229825591837765e-08,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.757367967162281,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.509015631512739e-11,
+            "force_component_abs": 5.676663863418696e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 4.167850639685345e-08,
+          "energy_change": 3.332146874372084e-11,
+          "density_rms": 5.9229822373041454e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.765773183200508,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.497646947740577e-11,
+            "force_component_abs": 5.676666696707855e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 4.1678506424006595e-08,
+          "energy_change": 3.3116733890111433e-11,
+          "density_rms": 5.922982432008271e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.66617337288335,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 7.503331289626658e-11,
+            "force_component_abs": 5.676668339837931e-07
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 4.1678506261669025e-08,
+          "energy_change": 3.320870719280243e-11,
+          "density_rms": 5.922982556152816e-08,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.12917681317776442,
+    "paired_spread_s": 0.034987229853868484
+  },
+  {
+    "id": "t1x:C6H13N/rxn6888:741",
+    "stream": "C6H13N/rxn6888",
+    "bin": 5,
+    "role": "exact",
+    "natoms": 20,
+    "coord_sha256": "aaf64002b61f46f7919092290da91c81831522a6ccf6af15572a9e1b5a9f2239",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 9.861932186409831,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.776623872108757e-11,
+            "force_component_abs": 1.5623113913676434e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 1024,
+          "residual_rms": 1.1454874965083423e-07,
+          "energy_change": 3.9740881425432653e-10,
+          "density_rms": 2.0222606714120238e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 9.747593443840742,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.782308213994838e-11,
+            "force_component_abs": 1.5623112492590963e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 4096,
+          "residual_rms": 1.1454875058832055e-07,
+          "energy_change": 3.974278042072708e-10,
+          "density_rms": 2.0222607337587458e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 9.751326403114945,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.799361239653081e-11,
+            "force_component_abs": 1.562311462421917e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 4096,
+          "residual_rms": 1.1454875084242356e-07,
+          "energy_change": 3.973725410607766e-10,
+          "density_rms": 2.0222607304507618e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 9.884892449714243,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.776623872108757e-11,
+            "force_component_abs": 1.5623113611695771e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 1024,
+          "residual_rms": 1.1454875005571081e-07,
+          "energy_change": 3.9732369249186937e-10,
+          "density_rms": 2.0222606640891352e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 9.877358312252909,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.765255188336596e-11,
+            "force_component_abs": 1.5623112119556026e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 1024,
+          "residual_rms": 1.1454874967898332e-07,
+          "energy_change": 3.974448137783123e-10,
+          "density_rms": 2.0222607210644057e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 9.741473079659045,
+          "iterations": 12,
+          "fock_builds": 12,
+          "delta": {
+            "energy_abs": 8.787992555880919e-11,
+            "force_component_abs": 1.5623109366202925e-06
+          },
+          "grid_points": 226114,
+          "tile_points": 4096,
+          "residual_rms": 1.145487506065565e-07,
+          "energy_change": 3.9730984933096877e-10,
+          "density_rms": 2.0222607434601159e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.13356604659929872,
+    "paired_spread_s": 0.021546490024775267
+  },
+  {
+    "id": "t1x:C5H12O2/rxn6065:103",
+    "stream": "C5H12O2/rxn6065",
+    "bin": 5,
+    "role": "fitted",
+    "natoms": 19,
+    "coord_sha256": "5f7a464fa9ed4c191567c18c48ce6568c8e81bc994fad34a8a53da846b72a94e",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.640774047933519,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.672529030358419e-11,
+            "force_component_abs": 1.8625828044349646e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 1024,
+          "residual_rms": 1.305834630334893e-07,
+          "energy_change": 8.6161068176958e-10,
+          "density_rms": 2.295912165784915e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.501109717879444,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.6497916628140956e-11,
+            "force_component_abs": 1.8625827049589816e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 4096,
+          "residual_rms": 1.3058346515440817e-07,
+          "energy_change": 8.616222550857462e-10,
+          "density_rms": 2.2959122917107277e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.489238562062383,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.661160346586257e-11,
+            "force_component_abs": 1.8625827280516205e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 4096,
+          "residual_rms": 1.3058346513571166e-07,
+          "energy_change": 8.617314788650693e-10,
+          "density_rms": 2.2959122989416132e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.635360547807068,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.672529030358419e-11,
+            "force_component_abs": 1.86258275647333e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 1024,
+          "residual_rms": 1.3058346307049144e-07,
+          "energy_change": 8.61624797229151e-10,
+          "density_rms": 2.295912160268375e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.64929132675752,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.672529030358419e-11,
+            "force_component_abs": 1.8625828470675287e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 1024,
+          "residual_rms": 1.305834629853629e-07,
+          "energy_change": 8.617398514550302e-10,
+          "density_rms": 2.2959121679943316e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.49857689673081,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 4.6497916628140956e-11,
+            "force_component_abs": 1.8625825966012144e-06
+          },
+          "grid_points": 216450,
+          "tile_points": 4096,
+          "residual_rms": 1.3058346522438545e-07,
+          "energy_change": 8.615334429252467e-10,
+          "density_rms": 2.2959122972808e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.14612198574468493,
+    "paired_spread_s": 0.011050099972635508
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:0",
+    "stream": "C6H12O/rxn5941",
+    "bin": 5,
+    "role": "fitted",
+    "natoms": 19,
+    "coord_sha256": "3e64232ddfab586619fc2f9fa6632c3a3ef336878d07fe5906caeb63136b2876",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.206899060867727,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.0561507224338129e-10,
+            "force_component_abs": 1.4816809787987495e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1371805782852249e-07,
+          "energy_change": 4.5949479474470507e-10,
+          "density_rms": 1.3091881469254702e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.076622773893178,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.0578560249996372e-10,
+            "force_component_abs": 1.4816810249840273e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1371805708419398e-07,
+          "energy_change": 4.5973247320219313e-10,
+          "density_rms": 1.3091881996048622e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.077425707131624,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.056719156622421e-10,
+            "force_component_abs": 1.4816811093609772e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1371805703055204e-07,
+          "energy_change": 4.5954651954524747e-10,
+          "density_rms": 1.30918818682491e-07,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.204763429239392,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.0572875908110291e-10,
+            "force_component_abs": 1.4816811964024623e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1371805776820648e-07,
+          "energy_change": 4.596691975322475e-10,
+          "density_rms": 1.3091881543251975e-07,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.147534453775734,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.0572875908110291e-10,
+            "force_component_abs": 1.481681111137334e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1371805747113649e-07,
+          "energy_change": 4.596052969494059e-10,
+          "density_rms": 1.3091881683403102e-07,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.021328303962946,
+          "iterations": 11,
+          "fock_builds": 11,
+          "delta": {
+            "energy_abs": 1.0584244591882452e-10,
+            "force_component_abs": 1.4816810303130978e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1371805731682452e-07,
+          "energy_change": 4.5969579714432414e-10,
+          "density_rms": 1.3091882066903058e-07,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.12733772210776806,
+    "paired_spread_s": 0.004070137161761522
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "stream": "C6H12O/rxn5941",
+    "bin": 5,
+    "role": "fitted",
+    "natoms": 19,
+    "coord_sha256": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147",
+    "level": 3,
+    "pairs": [
+      {
+        "incumbent": {
+          "seconds": 8.853647114243358,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.454054654459469e-10,
+            "force_component_abs": 4.592526270275066e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1819371910881609e-07,
+          "energy_change": 4.27209293468608e-11,
+          "density_rms": 7.031405800763292e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.681777343619615,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.454054654459469e-10,
+            "force_component_abs": 4.592526267666042e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1819371954626668e-07,
+          "energy_change": 4.272661048294566e-11,
+          "density_rms": 7.031405846551825e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "candidate": {
+          "seconds": 8.684921416919678,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.4517809177050367e-10,
+            "force_component_abs": 4.592526290592147e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1819371849971856e-07,
+          "energy_change": 4.2585046618989406e-11,
+          "density_rms": 7.031405797590435e-08,
+          "incremental_direct_jk": null
+        },
+        "incumbent": {
+          "seconds": 8.861384840216488,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.4512124835164286e-10,
+            "force_component_abs": 4.592526266944397e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1819371942825597e-07,
+          "energy_change": 4.252406187793078e-11,
+          "density_rms": 7.031405859469432e-08,
+          "incremental_direct_jk": null
+        }
+      },
+      {
+        "incumbent": {
+          "seconds": 8.843578767962754,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.4523493518936448e-10,
+            "force_component_abs": 4.592526282598541e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 1024,
+          "residual_rms": 1.1819371918317433e-07,
+          "energy_change": 4.2731036858094466e-11,
+          "density_rms": 7.031405886919078e-08,
+          "incremental_direct_jk": null
+        },
+        "candidate": {
+          "seconds": 8.680157904978842,
+          "iterations": 14,
+          "fock_builds": 14,
+          "delta": {
+            "energy_abs": 1.453486220270861e-10,
+            "force_component_abs": 4.592526259616925e-06
+          },
+          "grid_points": 216486,
+          "tile_points": 4096,
+          "residual_rms": 1.1819371840043308e-07,
+          "energy_change": 4.2836878702239115e-11,
+          "density_rms": 7.031405841614558e-08,
+          "incremental_direct_jk": null
+        }
+      }
+    ],
+    "paired_median_s": 0.17186977062374353,
+    "paired_spread_s": 0.013042560312896967
+  }
+]

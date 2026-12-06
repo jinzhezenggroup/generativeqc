@@ -1,0 +1,59 @@
+{
+  "p6-plus-p5-l3": {
+    "source": "p6-plus-p5-l3-summary.json",
+    "exit": 0,
+    "groups": [
+      {
+        "level": 3,
+        "df_route_class": "exact",
+        "count": 13,
+        "pairs": 49,
+        "incumbent_mean_of_geometry_medians_s": 7.258344221251229,
+        "candidate_mean_of_geometry_medians_s": 7.152819238316554,
+        "mean_paired_median_saving_s": 0.10937680089129852,
+        "min_paired_median_saving_s": 0.014330917038023472,
+        "max_paired_median_saving_s": 0.14261596370488405,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C3H2N2O2/rxn5112:1116",
+          "t1x:C3H4N2O/rxn9095:29",
+          "t1x:C6H4O/rxn9997:1396",
+          "t1x:C5H7N/rxn1604:431",
+          "t1x:C4H7N3/rxn5259:914",
+          "t1x:C7H8/rxn5020:3216",
+          "t1x:C5H10O/rxn0031:207",
+          "t1x:C6H10O/rxn6500:542",
+          "t1x:C5H11NO/rxn8670:2683",
+          "t1x:C6H12O/rxn5941:1941",
+          "t1x:C6H13N/rxn6888:741"
+        ],
+        "largest_energy_error_eh": 1.4878764886816498e-10,
+        "largest_force_error_eh_per_bohr": 5.088714460477206e-06,
+        "matched_iteration_count_pairs": 49,
+        "matched_observed_fock_count_pairs": 49
+      },
+      {
+        "level": 3,
+        "df_route_class": "fitted",
+        "count": 8,
+        "pairs": 32,
+        "incumbent_mean_of_geometry_medians_s": 6.4497401207336225,
+        "candidate_mean_of_geometry_medians_s": 6.3342216504970565,
+        "mean_paired_median_saving_s": 0.11531008331803605,
+        "min_paired_median_saving_s": 0.04760053800418973,
+        "max_paired_median_saving_s": 0.17186977062374353,
+        "saving_above_repeat_spread_ids": [
+          "t1x:C2H4N2O2/rxn0874:1015",
+          "t1x:C3H6N2O/rxn2011:1051",
+          "t1x:C4H10O2/rxn1024:1019",
+          "t1x:C5H12O2/rxn6065:103",
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9"
+        ],
+        "largest_energy_error_eh": 1.454054654459469e-10,
+        "largest_force_error_eh_per_bohr": 4.592526290592147e-06,
+        "matched_iteration_count_pairs": 32,
+        "matched_observed_fock_count_pairs": 32
+      }
+    ]
+  }
+}
