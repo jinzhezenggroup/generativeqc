@@ -15,6 +15,7 @@
 
 #include "dft/ao_grid.hpp"
 #include "dft/application_precision.hpp"
+#include "dft/compact_range_df_policy.hpp"
 #include "dft/cuda_hessian_semilocal_model.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
 #include "dft/cuda_spd_force_policy.hpp"
@@ -725,6 +726,44 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
 #endif
 }
 
+bool compact_range_df_workload(
+    const core::System& orbital, const core::System* auxiliary, const scf::ScfOptions& options,
+    const NativeKsExecutionPlan& plan, generativeqc_backend backend,
+    const runtime::DeviceCapacityReservation* capacity, bool singleton) {
+  if (!singleton || backend != GENERATIVEQC_BACKEND_CUDA ||
+      options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
+      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || plan.spin_channels != 1 ||
+      plan.cosx_v1 || !auxiliary || !options.resolved_fock_build || !plan.range_exchange ||
+      plan.range_omega <= 0.0 || !plan.density_fitted_range_exchange || plan.nonlocal_correlation)
+    return false;
+  const auto all_electron = [](const core::System& system) {
+    return system.ecp_terms.empty() && std::none_of(system.atoms.begin(), system.atoms.end(),
+        [](const auto& atom) { return atom.ecp_core != 0; });
+  };
+  const auto maximum_angular = [](const core::System& system) {
+    std::size_t maximum{};
+    for (const auto& shell : system.shells)
+      maximum = std::max(maximum, std::size_t{shell.angular_momentum});
+    return maximum;
+  };
+  const auto full_fit = [](const scf::FockTermSpec& term) {
+    return term.present && term.approximation == scf::FockApproximation::DensityFitted &&
+           term.op == scf::FockOperator::FullRange && term.omega == 0.0;
+  };
+  const auto& spec = options.resolved_fock_build->spec;
+  return dft::compact_range_df({
+      spec.spin == scf::FockSpin::Restricted,
+      orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+          auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+          all_electron(orbital) && all_electron(*auxiliary),
+      full_fit(spec.coulomb) && full_fit(spec.exchange), false,
+      capacity || runtime::active_device_resource_ledger ||
+          options.reference_memory_budget_bytes || options.density_fitting_memory_budget_bytes ||
+          scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
+      molecule::ao_count(orbital), molecule::ao_count(*auxiliary),
+      maximum_angular(orbital), maximum_angular(*auxiliary)});
+}
+
 /** Retained scientific state for one item. Execution policy belongs to
  * KsPreparedBatch for both public single calculations and ragged batches. */
 class KsPreparedState final : public KsSingleOwnerPort {
@@ -735,7 +774,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   const std::optional<core::System>& auxiliary,
                   const runtime::DeviceCapacityReservation* capacity,
                   std::optional<scf::CpuPackedEriPreparation> packed_eri,
-                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry)
+                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry,
+                  bool singleton)
       : capabilities_(capabilities),
         system_(std::move(system)),
         execution_plan_(execution_plan),
@@ -750,6 +790,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
                         16, device, options_.density_fitting_memory_budget_bytes)
                   : nullptr),
 #endif
+        compact_range_df_(compact_range_df_workload(
+            system_, auxiliary ? &*auxiliary : nullptr, options_, execution_plan_, backend_,
+            capacity, singleton)),
         ordinary_fock_(
             execution_plan.cosx_v1
                 ? nullptr
@@ -3731,6 +3774,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<dft::PreparedCosxFockPlan> cosx_;
 #endif
+  bool compact_range_df_{};
   std::unique_ptr<scf::PreparedFockPlan> ordinary_fock_;
   // COSX owns its RI-J plan; do not allocate a second fit or one-electron owner.
   const scf::PreparedFockPlan& fock_;
@@ -4712,7 +4756,7 @@ class KsPreparedBatch final : public PreparedBatch,
       return std::make_unique<KsPreparedState>(
           capabilities_, system, execution_plan, options_, grid_spec_, backend_, device_,
           ks_auxiliary_for_system(system, auxiliary_), capacity_.get(), packed_eri_, shell_eri_,
-          initial_geometry);
+          initial_geometry, systems_.size() == 1);
     };
     std::unique_ptr<KsPreparedState> plan;
     try {
