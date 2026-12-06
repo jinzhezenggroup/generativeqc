@@ -864,6 +864,27 @@ void test_review_guard_and_invariance_regressions() {
     require(std::isfinite(second_diff) && second_diff < 1.0e-6,
             "Sparse triples local-fit energy showed discontinuity across partial support");
   }
+
+  // 10. Empty triple local-fitting domain (w_fit == 0 for every auxiliary on every active triple)
+  //     must remain on the local-fitting path and return zero triples energy rather than falling
+  //     back to global DF numerators.
+  {
+    auto o_empty = make_full_canonical_options(true, SmoothTriplesModel::LocalT0);
+    o_empty.enable_local_fitting = true;
+    o_empty.fit_lo = 1.0e4;
+    o_empty.fit_hi = 2.0e4;
+    o_empty.enable_tno_filter = false;
+    o_empty.enable_triple_screening = false;
+    o_empty.enable_pair_screening = false;
+    o_empty.enable_pao_domain = false;
+    const auto r_empty = compute_sparse_dlpno_cpu(obs, aux, o_empty);
+    require(r_empty.stats.max_fit_dim == 0 && std::isfinite(r_empty.triples_energy) &&
+                std::abs(r_empty.triples_energy) < 1.0e-14,
+            "Empty triple local-fitting domain must return zero triples energy (got " +
+                std::to_string(r_empty.triples_energy) +
+                ", max_fit_dim=" + std::to_string(r_empty.stats.max_fit_dim) +
+                ", active_triples=" + std::to_string(r_empty.stats.active_unique_triples) + ")");
+  }
 }
 
 }  // namespace

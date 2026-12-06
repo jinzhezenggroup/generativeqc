@@ -91,8 +91,11 @@ struct SmoothDlpnoFocalRequest {
 
   /** Compute exact analytic Cartesian nuclear forces (-dE/dR, Eh/bohr). */
   bool compute_forces{false};
-  /** Project the converged closed-shell primary occupied subspace onto higher-cardinal, CCSD,
-   * ΔCV, and ΔSR slots to lock all slots onto the same electronic root. */
+  /** Best-effort cross-basis SCF initial guess: project the converged closed-shell primary
+   * occupied subspace onto higher-cardinal, CCSD, ΔCV, and ΔSR slots when no explicit seed targets
+   * that slot. If projection fails the slot starts cold, and if the projected guess fails at
+   * runtime the driver retries cold; convergence to the primary electronic root is not certified.
+   */
   bool cross_basis_warm_start{true};
   /** Shared F12 metric and CABS+ thresholds. */
   double metric_relative_threshold{1.0e-10};
@@ -155,8 +158,11 @@ struct SmoothDlpnoFocalResult {
 
   std::vector<SmoothDlpnoFocalComponent> components;
   SmoothDlpnoFocalProvenance provenance{};
-  /** Primary-slot bare HF energy (without CABS singles), used for SCF stability cross-checks. */
+  /** Primary-slot bare HF energy (without CABS singles), used for SCF stability and Gate C checks.
+   */
   double primary_hf_energy{0.0};
+  /** High-cardinal-slot bare HF energy (without CABS singles) when high_cardinal_slot ran. */
+  std::optional<double> high_cardinal_hf_energy;
   /** Continuity state for every evaluated Smooth focal slot (primary, high_cardinal, ccsd,
    * high_ccsd), enabling same-root validation in Richardson FD drivers. */
   std::vector<f12::F12FocalSlotContinuityState> slot_continuity_states;

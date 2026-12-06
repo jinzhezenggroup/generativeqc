@@ -715,23 +715,35 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
         gate_in.external_lowest_eigenvalue = solved.external_stability.lowest_eigenvalue;
       }
     }
-    // Populate cardinal-indexed focal energies and run the sanity gates so Smooth dispatch never
-    // returns a default unevaluated pass report.
-    auto record_cardinal = [](int cardinal, double hf_cabs_e, double mp2_f12_e,
-                              F12FocalSanityGateInput& g) {
+    // Populate cardinal-indexed bare HF, HF+CABS, MP2-F12, and unweighted CC endpoints so Gates A,
+    // B, C, and D run on Smooth dispatch rather than returning a default unevaluated pass report.
+    auto record_cardinal = [](int cardinal, std::optional<double> hf_bare_e, double hf_cabs_e,
+                              double mp2_f12_e, F12FocalSanityGateInput& g) {
       if (cardinal == 2) {
+        if (hf_bare_e.has_value()) g.hf_d = *hf_bare_e;
         g.hf_cabs_d = hf_cabs_e;
         g.mp2_f12_d = mp2_f12_e;
       } else if (cardinal == 3) {
+        if (hf_bare_e.has_value()) g.hf_t = *hf_bare_e;
         g.hf_cabs_t = hf_cabs_e;
         g.mp2_f12_t = mp2_f12_e;
       } else if (cardinal == 4) {
+        if (hf_bare_e.has_value()) g.hf_q = *hf_bare_e;
         g.hf_cabs_q = hf_cabs_e;
         g.mp2_f12_q = mp2_f12_e;
       }
     };
+    auto record_cc_inc = [](int cardinal, double cc_inc_e, F12FocalSanityGateInput& g) {
+      if (cardinal == 2) {
+        g.cc_inc_d = cc_inc_e;
+      } else if (cardinal == 3) {
+        g.cc_inc_t = cc_inc_e;
+      }
+    };
     double prim_hf_cabs = 0.0, prim_mp2_f12 = 0.0, hi_hf_cabs = 0.0, hi_mp2_f12 = 0.0;
     bool has_prim_hf = false, has_prim_mp2 = false, has_hi_hf = false, has_hi_mp2 = false;
+    double cc_lo_inc = 0.0, cc_hi_inc = 0.0;
+    bool has_cc_lo = false, has_cc_hi = false;
     for (const auto& c : sres.components) {
       out.components.push_back(F12FocalComponentRecord{c.name, c.weight, c.energy, c.forces});
       if (c.name == "hf_cabs" || c.name == "hf_cabs_low") {
@@ -746,13 +758,29 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       } else if (c.name == "local_mp2_f12_high") {
         hi_mp2_f12 = c.energy;
         has_hi_mp2 = true;
+      } else if (c.name == "local_cc_increment" || c.name == "local_cc_increment_low") {
+        cc_lo_inc = c.energy;
+        has_cc_lo = true;
+      } else if (c.name == "local_cc_increment_high") {
+        cc_hi_inc = c.energy;
+        has_cc_hi = true;
       }
     }
     if (has_prim_hf && has_prim_mp2) {
-      record_cardinal(request.primary_slot.cardinal, prim_hf_cabs, prim_mp2_f12, gate_in);
+      record_cardinal(request.primary_slot.cardinal, sres.primary_hf_energy, prim_hf_cabs,
+                      prim_mp2_f12, gate_in);
     }
     if (request.high_cardinal_slot.has_value() && has_hi_hf && has_hi_mp2) {
-      record_cardinal(request.high_cardinal_slot->cardinal, hi_hf_cabs, hi_mp2_f12, gate_in);
+      record_cardinal(request.high_cardinal_slot->cardinal, sres.high_cardinal_hf_energy,
+                      hi_hf_cabs, hi_mp2_f12, gate_in);
+    }
+    if (has_cc_lo) {
+      const int cc_lo_cardinal = request.ccsd_slot.has_value() ? request.ccsd_slot->cardinal
+                                                               : request.primary_slot.cardinal;
+      record_cc_inc(cc_lo_cardinal, cc_lo_inc, gate_in);
+    }
+    if (request.high_ccsd_slot.has_value() && has_cc_hi) {
+      record_cc_inc(request.high_ccsd_slot->cardinal, cc_hi_inc, gate_in);
     }
     out.sanity_report = evaluate_f12_focal_sanity_gates(gate_in);
     return out;

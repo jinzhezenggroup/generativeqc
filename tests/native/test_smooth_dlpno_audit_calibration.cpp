@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <numbers>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -666,7 +667,7 @@ std::vector<Atom> build_linear_alkane(std::size_t n_carbons) {
   // All-trans linear alkane C_n H_{2n+2} in Bohr (C-C = 1.53 A, C-H = 1.09 A, 109.5 deg).
   const double r_cc = 1.53 * kAngstromToBohr;
   const double r_ch = 1.09 * kAngstromToBohr;
-  const double half_ang = 54.7356 * M_PI / 180.0;
+  const double half_ang = 54.7356 * std::numbers::pi_v<double> / 180.0;
   const double dx = r_cc * std::sin(half_ang);
   const double dy = r_cc * std::cos(half_ang);
   const double dz_h = r_ch * std::sin(half_ang);

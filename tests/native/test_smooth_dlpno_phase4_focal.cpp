@@ -955,6 +955,33 @@ void test_uhf_f12_sr_and_upstream_f12_focal_integration() {
     }
     require(saw_cc_lo && saw_cc_hi && saw_t_lo && saw_t_hi,
             "high_ccsd_slot-only Smooth request must emit CBS low/high CC and triples components");
+    require(r_hi_tplus_nof12.sanity_report.n_valence_electrons > 0,
+            "Smooth dispatch must evaluate sanity_report rather than returning a default struct");
+
+    // Native SmoothDlpnoFocalRequest with caller-supplied primary initial_density and
+    // cross_basis_warm_start=false must keep the primary density for the primary solve (and any
+    // same-OBS secondary slot) while clearing it on a different-basis high_cardinal_slot instead
+    // of failing with a basis-size mismatch.
+    {
+      const auto base_rhf = compute_smooth_pno_ccsd_cpu(slot2.obs_system, slot2.df_aux_system,
+                                                        SmoothPnoCcsdOptions{});
+      const std::size_t nbf_prim = base_rhf.n_occ + base_rhf.n_vir;
+      std::vector<double> valid_seed(nbf_prim * nbf_prim, 0.0);
+      for (std::size_t mu = 0; mu < nbf_prim; ++mu) valid_seed[mu * nbf_prim + mu] = 0.1;
+
+      SmoothDlpnoFocalRequest seed_req{};
+      seed_req.primary_slot = slot2;
+      seed_req.high_cardinal_slot = slot3;
+      seed_req.ccsd_slot = slot2;
+      seed_req.include_ccsd = true;
+      seed_req.cross_basis_warm_start = false;
+      seed_req.rhf_options.spatial_cc_options.ccsd_options.mode = SmoothPnoMode::FullCanonical;
+      seed_req.rhf_options.spatial_cc_options.ccsd_options.initial_density = valid_seed;
+      const auto r_seeded = execute_smooth_dlpno_focal_energy_cpu(seed_req);
+      require(std::isfinite(r_seeded.total_energy) && r_seeded.high_cardinal_hf_energy.has_value(),
+              "explicit primary initial_density must not leak into larger high_cardinal_slot and "
+              "must expose high_cardinal_hf_energy");
+    }
 
     // MP2-only UHF Smooth request with triples_model=TPlus must skip triples (not throw).
     f12::F12FocalRequest mp2_uhf_tplus{};

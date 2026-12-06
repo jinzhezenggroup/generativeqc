@@ -187,7 +187,9 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
     # Partition the crossing audit across three CTest invocations so full coverage (including
     # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
-    # well within per-test timeout budgets under both GCC and Clang.
+    # well within per-test timeout budgets under both GCC and Clang. When
+    # GENERATIVEQC_AUDIT_JSON_OUT is set, each non-"all" slice automatically writes to a
+    # slice-suffixed path (e.g. *_12.json, *_3fixed.json, *_3moving.json) to avoid clobbering.
     set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
       PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
     add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests
@@ -255,7 +257,9 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
     # Partition the crossing audit across three CTest invocations so full coverage (including
     # both monomers/atoms and cc-pVDZ moving-domain DualHard/DualSmooth crossings) runs in parallel
-    # well within per-test timeout budgets under both GCC and Clang.
+    # well within per-test timeout budgets under both GCC and Clang. When
+    # GENERATIVEQC_AUDIT_JSON_OUT is set, each non-"all" slice automatically writes to a
+    # slice-suffixed path (e.g. *_12.json, *_3fixed.json, *_3moving.json) to avoid clobbering.
     set_tests_properties(generativeqc_smooth_dlpno_audit_crossings_tests
       PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_AUDIT_SLICE=12")
     add_test(NAME generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests

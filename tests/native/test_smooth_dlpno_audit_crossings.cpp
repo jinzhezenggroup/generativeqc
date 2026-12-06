@@ -13,11 +13,13 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/basis_catalog.hpp"
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_spatial.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace {
 
@@ -536,6 +538,186 @@ void test_triple_local_fitting() {
     opts.triple_fit_hi = 0.85;
     opts.triple_fit_gamma = 0.1;
     (void)check_triples_fd(opts, "triple-fit-partial-truncated-T0");
+
+    // Controlled geometry sweep across the former unprojected local-metric cutoff: place
+    // metric_relative_threshold at the midpoint of the equilibrium global DF spectral gap
+    // (guaranteeing a constant truncated global rank g_rank < naux across the entire sweep)
+    // and set triple_fit_gamma = 0.2 * thr * lambda_max(J) < cut so an eigenvalue of the naive
+    // unprojected regularized local metric W J W + gamma (I - W^2) genuinely crosses the former
+    // relative cutoff (min_naive_rank < max_naive_rank) while the fixed-subspace triples energy
+    // and analytic force remain smooth and Richardson-FD consistent on both sides!
+    generativeqc::tensor::CpuLinalgPlan plan{};
+    const auto df0 = generativeqc::integrals::build_density_fitting_integrals(obs, aux, false, 0.0);
+    std::vector<double> j0_sym = df0.metric;
+    for (std::size_t p = 0; p < df0.naux; ++p) {
+      for (std::size_t q = p + 1; q < df0.naux; ++q) {
+        const double avg = 0.5 * (j0_sym[p * df0.naux + q] + j0_sym[q * df0.naux + p]);
+        j0_sym[p * df0.naux + q] = j0_sym[q * df0.naux + p] = avg;
+      }
+    }
+    const auto jeig0 = generativeqc::tensor::cpu_symmetric_eigen(std::move(j0_sym), df0.naux, plan);
+    require(jeig0.values.size() >= 3 && jeig0.values.back() > 0.0,
+            "expected at least 3 auxiliary metric eigenmodes for truncated sweep");
+    // Find the widest spectral gap among the lowest 4 modes so global DF stays strictly truncated
+    // with constant rank across the entire geometry sweep.
+    std::size_t gap_idx = 0;
+    double best_ratio = 0.0;
+    const std::size_t max_k = std::min<std::size_t>(4, jeig0.values.size() - 2);
+    for (std::size_t k = 0; k < max_k; ++k) {
+      const double ratio = jeig0.values[k + 1] / std::max(1.0e-15, jeig0.values[k]);
+      if (ratio > best_ratio) {
+        best_ratio = ratio;
+        gap_idx = k;
+      }
+    }
+    const double sw_thr =
+        std::sqrt(jeig0.values[gap_idx] * jeig0.values[gap_idx + 1]) / jeig0.values.back();
+    const double sw_gamma = 0.2 * sw_thr * jeig0.values.back();
+
+    SmoothLocalTriplesOptions sw_opts = opts;
+    sw_opts.spatial_cc_options.ccsd_options.metric_relative_threshold = sw_thr;
+    sw_opts.triple_fit_gamma = sw_gamma;
+    sw_opts.spatial_cc_options.ccsd_options.compute_forces = true;
+    constexpr std::size_t kSweepN = 9;
+    const double s_max = 0.20;
+    const double ds = s_max / static_cast<double>(kSweepN - 1);
+    std::vector<double> e3_vals(kSweepN, 0.0), f3_vals(kSweepN, 0.0);
+    std::size_t min_naive_rank = std::numeric_limits<std::size_t>::max();
+    std::size_t max_naive_rank = 0;
+    std::size_t min_g_rank = std::numeric_limits<std::size_t>::max();
+    std::size_t max_g_rank = 0;
+    std::size_t sweep_naux = 0;
+    std::vector<std::size_t> naive_ranks(kSweepN, 0);
+    for (std::size_t idx = 0; idx < kSweepN; ++idx) {
+      const double s = static_cast<double>(idx) * ds;
+      System os = obs;
+      System as = aux;
+      shift_coord(os, 3, s);
+      shift_coord(as, 3, s);
+      const auto r = compute_smooth_local_triples_cpu(os, as, sw_opts);
+      require(std::isfinite(r.triples_energy) && std::isfinite(r.triples_forces[3]),
+              "truncated local-fit sweep produced non-finite triples energy or force");
+      e3_vals[idx] = r.triples_energy;
+      f3_vals[idx] = r.triples_forces[3];
+
+      // Inspect the global DF metric and the naive unprojected regularized metric at a
+      // smoothly moving partial weight w_H1(s) in [0.1, 1.0] to verify the global rank stays
+      // fixed (and truncated) while the naive local metric crosses the former relative cutoff.
+      const auto df = generativeqc::integrals::build_density_fitting_integrals(os, as, false, 0.0);
+      const std::size_t naux_s = df.naux;
+      sweep_naux = naux_s;
+      std::vector<double> j_sym = df.metric;
+      for (std::size_t p = 0; p < naux_s; ++p) {
+        for (std::size_t q = p + 1; q < naux_s; ++q) {
+          const double avg = 0.5 * (j_sym[p * naux_s + q] + j_sym[q * naux_s + p]);
+          j_sym[p * naux_s + q] = j_sym[q * naux_s + p] = avg;
+        }
+      }
+      const auto jeig = generativeqc::tensor::cpu_symmetric_eigen(j_sym, naux_s, plan);
+      const double j_cut = std::max(1.0e-14, sw_thr * jeig.values.back());
+      std::size_t g_rank = 0;
+      for (double v : jeig.values) {
+        if (v > j_cut) ++g_rank;
+      }
+      min_g_rank = std::min(min_g_rank, g_rank);
+      max_g_rank = std::max(max_g_rank, g_rank);
+
+      const double w_h1 = 1.0 - 0.9 * (static_cast<double>(idx) / static_cast<double>(kSweepN - 1));
+      std::vector<double> w_vec(naux_s, 1.0);
+      std::size_t p_off = 0;
+      const bool sph = (as.basis_representation == generativeqc::core::kSphericalBasis);
+      for (const auto& sh : as.shells) {
+        const std::size_t l = sh.angular_momentum;
+        const std::size_t nf = sph ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
+        for (std::size_t f = 0; f < nf && p_off < naux_s; ++f, ++p_off) {
+          if (sh.atom_index == 1) w_vec[p_off] = w_h1;
+        }
+      }
+      std::vector<double> m_naive(naux_s * naux_s, 0.0);
+      for (std::size_t p = 0; p < naux_s; ++p) {
+        for (std::size_t q = 0; q < naux_s; ++q) {
+          m_naive[p * naux_s + q] = w_vec[p] * j_sym[p * naux_s + q] * w_vec[q];
+        }
+        m_naive[p * naux_s + p] += sw_opts.triple_fit_gamma * (1.0 - w_vec[p] * w_vec[p]);
+      }
+      const auto meig = generativeqc::tensor::cpu_symmetric_eigen(std::move(m_naive), naux_s, plan);
+      const double m_cut = std::max(1.0e-14, sw_thr * meig.values.back());
+      std::size_t naive_rank = 0;
+      for (double v : meig.values) {
+        if (v > m_cut) ++naive_rank;
+      }
+      naive_ranks[idx] = naive_rank;
+      min_naive_rank = std::min(min_naive_rank, naive_rank);
+      max_naive_rank = std::max(max_naive_rank, naive_rank);
+    }
+    require(min_g_rank == max_g_rank && max_g_rank < sweep_naux,
+            "truncated local-fit sweep requires constant truncated global DF rank (got " +
+                std::to_string(min_g_rank) + ".." + std::to_string(max_g_rank) + "/" +
+                std::to_string(sweep_naux) + ")");
+    require(min_naive_rank < max_naive_rank,
+            "controlled sweep did not cross the former unprojected local-metric cutoff");
+    // Refine the exact bracket where naive_rank transitions so O(ds^2) Hermite error stays tiny
+    // (< 1e-4 Eh/bohr) for a smooth curve while any step jump blows up as O(jump / ds)!
+    std::size_t cross_idx = 0;
+    for (std::size_t idx = 0; idx + 1 < kSweepN; ++idx) {
+      if (naive_ranks[idx] != naive_ranks[idx + 1]) {
+        cross_idx = idx;
+        break;
+      }
+    }
+    const double s_lo = static_cast<double>(cross_idx) * ds;
+    const double s_hi = static_cast<double>(cross_idx + 1) * ds;
+    constexpr std::size_t kFineN = 11;
+    const double ds_fine = (s_hi - s_lo) / static_cast<double>(kFineN - 1);
+    std::vector<double> ef_vals(kFineN, 0.0), ff_vals(kFineN, 0.0);
+    for (std::size_t idx = 0; idx < kFineN; ++idx) {
+      const double s = s_lo + static_cast<double>(idx) * ds_fine;
+      System os = obs;
+      System as = aux;
+      shift_coord(os, 3, s);
+      shift_coord(as, 3, s);
+      const auto r = compute_smooth_local_triples_cpu(os, as, sw_opts);
+      require(std::isfinite(r.triples_energy) && std::isfinite(r.triples_forces[3]),
+              "fine truncated sweep produced non-finite triples energy or force");
+      ef_vals[idx] = r.triples_energy;
+      ff_vals[idx] = r.triples_forces[3];
+    }
+    double max_hermite_err = 0.0;
+    for (std::size_t idx = 0; idx + 1 < kFineN; ++idx) {
+      const double fd_slope = (ef_vals[idx + 1] - ef_vals[idx]) / ds_fine;
+      const double avg_grad = -0.5 * (ff_vals[idx] + ff_vals[idx + 1]);
+      max_hermite_err = std::max(max_hermite_err, std::abs(fd_slope - avg_grad));
+    }
+    // Verify Richardson FD on both sides of the crossing bracket (s_lo and s_hi).
+    double max_end_fd = 0.0;
+    for (const double s_end : {s_lo, s_hi}) {
+      System os = obs;
+      System as = aux;
+      shift_coord(os, 3, s_end);
+      shift_coord(as, 3, s_end);
+      const auto r_an = compute_smooth_local_triples_cpu(os, as, sw_opts);
+      SmoothLocalTriplesOptions e_sw = sw_opts;
+      e_sw.spatial_cc_options.ccsd_options.compute_forces = false;
+      auto eval_s = [&](double d) {
+        System o2 = os;
+        System a2 = as;
+        shift_coord(o2, 3, d);
+        shift_coord(a2, 3, d);
+        return compute_smooth_local_triples_cpu(o2, a2, e_sw).triples_energy;
+      };
+      const double hc = 4.0e-4, hf = 2.0e-4;
+      const double f_rich = (4.0 * (-(eval_s(+hf) - eval_s(-hf)) / (2.0 * hf)) -
+                             (-(eval_s(+hc) - eval_s(-hc)) / (2.0 * hc))) /
+                            3.0;
+      accumulate_finite_max(max_end_fd, std::abs(r_an.triples_forces[3] - f_rich),
+                            "truncated sweep endpoint FD error");
+    }
+    std::cout << "[triple-fit-truncated-sweep] naive_rank=" << min_naive_rank << ".."
+              << max_naive_rank << " bracket=[" << s_lo << "," << s_hi
+              << "] max_hermite_err=" << std::scientific << std::setprecision(4) << max_hermite_err
+              << " max_end_fd=" << max_end_fd << " Eh/bohr\n";
+    require(max_hermite_err < 1.0e-4 && max_end_fd < 1.0e-7,
+            "truncated local-fit sweep showed discontinuity or FD mismatch across former cutoff");
   }
 
   // (1c) Overlapping ALL-LAYER crossing: PAO + local-fit + pair + MP2-PNO + CC-PNO + TNO +
@@ -1042,34 +1224,40 @@ void test_water_dimer_cc_pvdz_4way_and_18axis_fd(std::ostream* json_out,
     SmoothSpatialDlpnoOptions sp_opts;
   };
   const bool full_audit = (std::getenv("GENERATIVEQC_SMOOTH_DLPNO_FULL_AUDIT") != nullptr);
+  const std::vector<WdCase> all_wd_cases =
+      full_audit
+          ? std::vector<WdCase>{
+                {"Fixed_HardPnoMp2Rec", true, SmoothPnoMode::HardPnoMp2Recovery, {}},
+                {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
+                {"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}},
+                {"Fixed_FullCanonical", true, SmoothPnoMode::FullCanonical, {}},
+                {"DualHard", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno,
+                                     SmoothPnoMode::HardPnoMp2Recovery)},
+                {"SmoothSpatial_HardPNO", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(false, SmoothMp2Mode::HardMp2Pno,
+                                     SmoothPnoMode::HardPnoMp2Recovery)},
+                {"HardSpatial_SmoothPNO", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(true, SmoothMp2Mode::SmoothMp2Pno,
+                                     SmoothPnoMode::SmoothQuintic)},
+                {"DualSmooth", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno,
+                                     SmoothPnoMode::SmoothQuintic)},
+            }
+          : std::vector<WdCase>{
+                {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
+                {"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}},
+                {"DualHard", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno,
+                                     SmoothPnoMode::HardPnoMp2Recovery)},
+                {"DualSmooth", false, SmoothPnoMode::FullCanonical,
+                 make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno,
+                                     SmoothPnoMode::SmoothQuintic)},
+            };
   std::vector<WdCase> wd_cases;
-  if (full_audit && run_fixed_slice && run_moving_slice) {
-    wd_cases = {
-        {"Fixed_HardPnoMp2Rec", true, SmoothPnoMode::HardPnoMp2Recovery, {}},
-        {"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}},
-        {"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}},
-        {"Fixed_FullCanonical", true, SmoothPnoMode::FullCanonical, {}},
-        {"DualHard", false, SmoothPnoMode::FullCanonical,
-         make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno, SmoothPnoMode::HardPnoMp2Recovery)},
-        {"SmoothSpatial_HardPNO", false, SmoothPnoMode::FullCanonical,
-         make_wd_ccpvdz_opts(false, SmoothMp2Mode::HardMp2Pno, SmoothPnoMode::HardPnoMp2Recovery)},
-        {"HardSpatial_SmoothPNO", false, SmoothPnoMode::FullCanonical,
-         make_wd_ccpvdz_opts(true, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)},
-        {"DualSmooth", false, SmoothPnoMode::FullCanonical,
-         make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)},
-    };
-  } else {
-    if (run_fixed_slice) {
-      wd_cases.push_back({"Fixed_StepWeight", true, SmoothPnoMode::StepWeight, {}});
-      wd_cases.push_back({"Fixed_SmoothQuintic", true, SmoothPnoMode::SmoothQuintic, {}});
-    }
-    if (run_moving_slice) {
-      wd_cases.push_back({"DualHard", false, SmoothPnoMode::FullCanonical,
-                          make_wd_ccpvdz_opts(true, SmoothMp2Mode::HardMp2Pno,
-                                              SmoothPnoMode::HardPnoMp2Recovery)});
-      wd_cases.push_back(
-          {"DualSmooth", false, SmoothPnoMode::FullCanonical,
-           make_wd_ccpvdz_opts(false, SmoothMp2Mode::SmoothMp2Pno, SmoothPnoMode::SmoothQuintic)});
+  for (const auto& c : all_wd_cases) {
+    if ((c.use_fixed && run_fixed_slice) || (!c.use_fixed && run_moving_slice)) {
+      wd_cases.push_back(c);
     }
   }
 
@@ -1234,7 +1422,23 @@ int main(int argc, char** argv) {
     std::ofstream json_file;
     std::ostream* json_ptr = nullptr;
     if (const char* p = std::getenv("GENERATIVEQC_AUDIT_JSON_OUT"); p != nullptr && p[0] != '\0') {
-      json_file.open(p);
+      std::string json_path(p);
+      if (audit_slice != "all") {
+        // Partitioned CTest slices write to distinct slice-suffixed JSON files so serial or
+        // parallel CTest execution never overwrites another slice's report.
+        const std::string suffix = "_" + audit_slice;
+        const std::size_t dot = json_path.find_last_of('.');
+        const std::size_t slash = json_path.find_last_of("/\\");
+        const bool has_ext =
+            (dot != std::string::npos) && (slash == std::string::npos || dot > slash);
+        const std::string stem = has_ext ? json_path.substr(0, dot) : json_path;
+        const std::string ext = has_ext ? json_path.substr(dot) : std::string();
+        if (stem.size() < suffix.size() ||
+            stem.compare(stem.size() - suffix.size(), suffix.size(), suffix) != 0) {
+          json_path = stem + suffix + ext;
+        }
+      }
+      json_file.open(json_path);
       json_file << "[\n";
       json_ptr = &json_file;
     }
