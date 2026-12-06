@@ -1,0 +1,160 @@
+[
+  {
+    "method": "wb97x",
+    "arm": "gqc-df",
+    "level": 3,
+    "library_sha256": "958ca5fc56102e493bced2f7749a83ca9938acf660105ff2461e2d3c2e21cfcf",
+    "native_source_identity": "cae1792b45f475808a5ac5e6923688c9be5550ea659461a684ffa26997fe062b",
+    "source_revision": "2dd4c24db2a887089dce58d369cde8d7c1e7e60a",
+    "cohort": "tune-smoke",
+    "attempted": 4,
+    "trace_observed": 4,
+    "trace_missing": [],
+    "counts": {
+      "a_erf_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "a_full_range_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "b_capacity_sized_panel": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_descent_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_indexed_vxc": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_scf_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "df_exact_erf_fallback": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_mixed_exact_erf_replay": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_retained_exact_erf": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_mixed_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "erf_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "full_range_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      }
+    },
+    "physical_fock_builds_observed": 49,
+    "physical_xc_builds_observed": 49,
+    "warm_energy_rebase_builds_observed": 0,
+    "indexed_xc_builds_observed": 49,
+    "occupied_xc_provisional_builds_observed": 25
+  },
+  {
+    "method": "wb97x",
+    "arm": "gqc-df",
+    "level": 5,
+    "library_sha256": "958ca5fc56102e493bced2f7749a83ca9938acf660105ff2461e2d3c2e21cfcf",
+    "native_source_identity": "cae1792b45f475808a5ac5e6923688c9be5550ea659461a684ffa26997fe062b",
+    "source_revision": "2dd4c24db2a887089dce58d369cde8d7c1e7e60a",
+    "cohort": "tune-smoke",
+    "attempted": 4,
+    "trace_observed": 4,
+    "trace_missing": [],
+    "counts": {
+      "a_erf_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "a_full_range_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "b_capacity_sized_panel": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_descent_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_indexed_vxc": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_scf_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "df_exact_erf_fallback": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_mixed_exact_erf_replay": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_retained_exact_erf": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_mixed_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "erf_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "full_range_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      }
+    },
+    "physical_fock_builds_observed": 49,
+    "physical_xc_builds_observed": 49,
+    "warm_energy_rebase_builds_observed": 0,
+    "indexed_xc_builds_observed": 49,
+    "occupied_xc_provisional_builds_observed": 25
+  }
+]

@@ -40,24 +40,28 @@ existing ownership layers.
 
 The general indexed profile still starts at 512 AOs. The compact
 exception applies to potential assembly and needs the executed 8,192-point
-tile. Density contraction keeps its existing qualification. The mapped
-density crossover note measured fixed-density contraction on 128–512
-point tiles. The larger point reduction amortizes per-tile dispatch and the symmetric
-scatter for potential assembly. The contraction uses the same indexed AO
-map and FP64 point coefficients.
+tile. Density contraction keeps its existing qualification.
+`2026-10-05-mapped-xc-density-crossover.md` measured fixed-density
+contraction on 128–512-point tiles. Potential assembly at 8,192 points
+amortizes per-tile dispatch and symmetric scatter over a larger point
+reduction. It uses the same indexed AO map and FP64 point coefficients.
+The compact lowering exception is recorded in
+`2026-12-06-compact-fitted-range-xc-potential.md`.
 
 ## Validation
 
-On H100, alternating complete fitted energy-and-force calls resolved mean endpoint savings of 100.823 ms and 270.725 ms from the
+On H100, alternating complete fitted energy-and-force calls resolved
+mean endpoint savings of 100.823 ms and 270.725 ms from the
 potential-enabled change. Both arms in this comparison used the
 8,192-point tiles. The provider requires that tile, which is included
 in this change. The standalone tile comparison did not resolve the
 larger-grid saving. Seven and eight of eight controls exceeded repeat
-spread for the potential-enabled change, respectively. The largest recorded provider-plus-matrix
-charge was 100,782,368 bytes. Physical Fock counts and the radial route
-matched, and the operator-matched energy and force oracle checks passed.
+spread for the potential-enabled change, respectively. The largest
+recorded provider-plus-matrix charge was 100,782,368 bytes. Physical Fock
+counts and the radial route matched, and the operator-matched energy and
+force oracle checks passed.
 
-On the no-switch H100 library, every fitted control used matching
+On the rebased Automatic H100 library, every fitted control used matching
 8,192-point SCF and force tiles. The indexed provider served all 198
 physical fitted Fock builds with the unbatched point launcher. Exact
 corrections kept the incumbent potential on every build.

@@ -36,6 +36,14 @@ remain unchanged.
 The force still uses the full-space response of the same retained
 subspace. The panel is bounded from that response workspace.
 
+## Validation
+
+The rebased Automatic H100 build used 376- or 512-column panels for the
+admitted packed erf controls and passed the independent energy and force
+checks. On a forced-dense fitted control, the device trace recorded the
+incumbent 64-column panel and no compact-panel admission. A host test
+also checks that upstream streamed promotion alone does not enable B.
+
 ## Refs
 
 #3520, #3575, #3579

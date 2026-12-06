@@ -51,6 +51,8 @@ The RI-JK reference call chain remains
 `src/methods/rccsd_method.cpp:394–405`,
 `src/hf/df_reference.cpp:42–66` and `src/scf/rhf.cpp:1491–1504`.
 The scope therefore reaches only ωB97X DF among the printed conditions.
+The auxiliary ceiling is 761 for all three rules, so an otherwise
+eligible shape at or above 1,024 auxiliaries also keeps incumbent selection.
 
 ## Scientific statements
 
@@ -73,3 +75,4 @@ plan and keeps that upstream promotion independent. F4 follows only
 packing selected by A. The SCF and force use the unchanged retained
 subspace. See `src/scf/cuda/df_plan_setup.cpp:974–1098`,
 `src/scf/fock_prepared.cpp:833–851, 1167–1177`.
+[Read the #3579 comparison](OVERLAP-3579.md)

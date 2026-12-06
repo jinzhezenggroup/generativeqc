@@ -1,0 +1,211 @@
+{
+  "n": 42,
+  "grouped": [
+    {
+      "level": 3,
+      "route": "exact",
+      "n": 13,
+      "caps": {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      "scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "master_scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "physical_fock_builds": 179,
+      "spectral_panels": [
+        0
+      ],
+      "oracle_max": {
+        "master": {
+          "energy_abs": 1.61662683240138e-10,
+          "force_component_abs": 5.102475476359558e-06
+        },
+        "combined": {
+          "energy_abs": 1.6206058717216365e-10,
+          "force_component_abs": 5.1024744402994315e-06
+        }
+      },
+      "versus_master_max": {
+        "energy_abs": 5.684341886080801e-13,
+        "force_component_abs": 2.049649339141979e-11
+      },
+      "peak_sampled_device_bytes": 16123953152,
+      "bound_point_programs": [
+        "method-ir-semilocal"
+      ],
+      "provider": [
+        "symmetric-cross-generated"
+      ],
+      "max_vxc_quoted_bytes": 0,
+      "erf_shell_screening_calls": 0,
+      "erf_shell_tasks_skipped": 0,
+      "erf_metric_shell_panels": 0
+    },
+    {
+      "level": 3,
+      "route": "fitted",
+      "n": 8,
+      "caps": {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      "scf_force_tiles": [
+        [
+          8192,
+          8192
+        ]
+      ],
+      "master_scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "physical_fock_builds": 99,
+      "spectral_panels": [
+        376,
+        512
+      ],
+      "oracle_max": {
+        "master": {
+          "energy_abs": 6.245187478270964e-09,
+          "force_component_abs": 4.6608367714751076e-06
+        },
+        "combined": {
+          "energy_abs": 6.239503136384883e-09,
+          "force_component_abs": 4.6608305020456875e-06
+        }
+      },
+      "versus_master_max": {
+        "energy_abs": 7.577227734145708e-11,
+        "force_component_abs": 8.170963905484996e-11
+      },
+      "peak_sampled_device_bytes": 2647654400,
+      "bound_point_programs": [
+        "method-ir-semilocal"
+      ],
+      "provider": [
+        "indexed-symmetric-cross-gemm"
+      ],
+      "max_vxc_quoted_bytes": 100782368,
+      "erf_shell_screening_calls": 8,
+      "erf_shell_tasks_skipped": 0,
+      "erf_metric_shell_panels": 8
+    },
+    {
+      "level": 5,
+      "route": "exact",
+      "n": 13,
+      "caps": {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      "scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "master_scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "physical_fock_builds": 179,
+      "spectral_panels": [
+        0
+      ],
+      "oracle_max": {
+        "master": {
+          "energy_abs": 1.609237187949475e-10,
+          "force_component_abs": 5.065184959018865e-06
+        },
+        "combined": {
+          "energy_abs": 1.6160583982127719e-10,
+          "force_component_abs": 5.065183854569e-06
+        }
+      },
+      "versus_master_max": {
+        "energy_abs": 7.389644451905042e-13,
+        "force_component_abs": 2.2680524125462398e-11
+      },
+      "peak_sampled_device_bytes": 16151216128,
+      "bound_point_programs": [
+        "method-ir-semilocal"
+      ],
+      "provider": [
+        "symmetric-cross-generated"
+      ],
+      "max_vxc_quoted_bytes": 0,
+      "erf_shell_screening_calls": 0,
+      "erf_shell_tasks_skipped": 0,
+      "erf_metric_shell_panels": 0
+    },
+    {
+      "level": 5,
+      "route": "fitted",
+      "n": 8,
+      "caps": {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      "scf_force_tiles": [
+        [
+          8192,
+          8192
+        ]
+      ],
+      "master_scf_force_tiles": [
+        [
+          4096,
+          1024
+        ]
+      ],
+      "physical_fock_builds": 99,
+      "spectral_panels": [
+        376,
+        512
+      ],
+      "oracle_max": {
+        "master": {
+          "energy_abs": 6.24493168288609e-09,
+          "force_component_abs": 4.796946196261587e-06
+        },
+        "combined": {
+          "energy_abs": 6.2393326061283005e-09,
+          "force_component_abs": 4.7969421896887354e-06
+        }
+      },
+      "versus_master_max": {
+        "energy_abs": 7.617018127348274e-11,
+        "force_component_abs": 6.473932501194213e-11
+      },
+      "peak_sampled_device_bytes": 2677014528,
+      "bound_point_programs": [
+        "method-ir-semilocal"
+      ],
+      "provider": [
+        "indexed-symmetric-cross-gemm"
+      ],
+      "max_vxc_quoted_bytes": 100782368,
+      "erf_shell_screening_calls": 8,
+      "erf_shell_tasks_skipped": 0,
+      "erf_metric_shell_panels": 8
+    }
+  ],
+  "d10_comparison": {
+    "none": 26,
+    "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative": 16
+  }
+}

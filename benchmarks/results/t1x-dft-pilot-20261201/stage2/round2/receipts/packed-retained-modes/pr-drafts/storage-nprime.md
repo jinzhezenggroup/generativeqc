@@ -48,10 +48,11 @@ generation, exact-correction reuse and the analytic force on registered
 off-block H100 controls. The existing packed-single centered-displacement
 regression covers consistency with the DF energy.
 
-The no-switch combined H100 library selected both packed-single fitted
-owners on the admitted controls. The fitted primary survived an erf
-response refusal with the established exact correction and force. Route,
-rank, physical work and the independent energy and force checks agreed.
+The rebased Automatic H100 build selected packed-single for both admitted
+radial owners and stored the erf retained modes. On response refusal, it
+materialized the fitted primary and used the established exact correction
+and force. The rank, route, physical work and independent energy and
+force checks passed on both grids.
 
 ## Refs
 

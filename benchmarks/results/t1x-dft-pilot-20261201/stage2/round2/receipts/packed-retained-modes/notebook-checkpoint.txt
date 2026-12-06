@@ -1,0 +1,6 @@
+2026-12-06T23:11:32Z
+Name: gqc-dft-t1x-wb97x-1203
+Status: RUNNING
+Node: qb-prod-gpu100 (READY)
+Priority: 4
+Uptime: 16h 19m

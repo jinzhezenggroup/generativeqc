@@ -42,4 +42,28 @@ Source at the rebased tree
 `src/scf/cuda/df_plan_setup.cpp:893–962, 974–1107`,
 `src/scf/fock_prepared.cpp:832–851, 890–928`,
 `src/scf/cuda/df_occupied_exchange.cpp:250–383`,
-`src/scf/cuda/df_gradient_bridge.cu:1080–1088, 1394–1414, 1499–1624, 1734–1746, 2539–2552`.
+`src/scf/cuda/df_gradient_bridge.cu:1080–1088, 1394–1414, 1499–1624, 1734–1746, 2024–2038, 2550–2563`.
+
+## Observed post-merge comparison
+
+The fresh master materialized a dense primary on all 42 control-levels
+and a dense erf owner on the 16 fitted calls. The stored height was the
+logical auxiliary count. No streamed-to-resident promotion occurred on
+these inputs. A selected the same packed pair and raw-generation domain
+observed in D10. The actual full-range resident factors still stored the
+logical auxiliary height. In the 16 admitted erf calls, the stored height
+was the retained rank. Frame 9 loaded 428 retained erf rows on each grid,
+from 743 in the archived D10 layout. The master record verifies dense
+storage and row height. The D10 and rebased packed traces carry the
+explicit rank readback.
+
+The 26 refused erf calls materialized one owner and kept exact erf replay
+and force. All 16 fitted calls kept the same retained rank, response
+admission, spectral panel and stationary force route. The fitted force
+trace changed in two places from D10. The upstream erf shell screen
+enabled and skipped zero recorded tasks, and the upstream Hermite
+metric derivative launched once per call. These changes come from the
+shared #3579 base. The case-level ledger records the storage and kernel
+changes separately. The two builds passed the frozen independent oracle
+checks on every control and kept the same convergence and physical work.
+[Control-level ledger](control-comparison.tsv) · [Aggregate evidence](engagement/summary.json)

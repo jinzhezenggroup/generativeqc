@@ -1,0 +1,1535 @@
+{
+  "controls": [
+    {
+      "level": 3,
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 569,
+      "retained_full_rank": 569,
+      "retained_erf_rank": 284,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 569,
+      "master_rows_erf": null,
+      "d10_rows_full": 569,
+      "d10_rows_erf": null,
+      "combined_rows_full": 569,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H3N/rxn9167:548",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 431,
+      "retained_full_rank": 431,
+      "retained_erf_rank": 249,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 431,
+      "master_rows_erf": null,
+      "d10_rows_full": 431,
+      "d10_rows_erf": null,
+      "combined_rows_full": 431,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 376,
+      "retained_full_rank": 376,
+      "retained_erf_rank": 237,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 376,
+      "master_rows_erf": 376,
+      "d10_rows_full": 376,
+      "d10_rows_erf": 376,
+      "combined_rows_full": 376,
+      "combined_rows_erf": 237,
+      "d10_spectral_panel": 376,
+      "combined_spectral_panel": 376,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 528,
+      "retained_full_rank": 528,
+      "retained_erf_rank": 289,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 528,
+      "master_rows_erf": null,
+      "d10_rows_full": 528,
+      "d10_rows_erf": null,
+      "combined_rows_full": 528,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 18,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 599,
+      "retained_full_rank": 599,
+      "retained_erf_rank": 330,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 599,
+      "master_rows_erf": null,
+      "d10_rows_full": 599,
+      "d10_rows_erf": null,
+      "combined_rows_full": 599,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 15,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 530,
+      "retained_full_rank": 530,
+      "retained_erf_rank": 274,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 530,
+      "master_rows_erf": 530,
+      "d10_rows_full": 530,
+      "d10_rows_erf": 530,
+      "combined_rows_full": 530,
+      "combined_rows_erf": 274,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 621,
+      "retained_full_rank": 621,
+      "retained_erf_rank": 321,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 621,
+      "master_rows_erf": null,
+      "d10_rows_full": 621,
+      "d10_rows_erf": null,
+      "combined_rows_full": 621,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 16,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H7N/rxn1604:431",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 578,
+      "retained_full_rank": 578,
+      "retained_erf_rank": 319,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 578,
+      "master_rows_erf": null,
+      "d10_rows_full": 578,
+      "d10_rows_erf": null,
+      "combined_rows_full": 578,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 564,
+      "retained_full_rank": 564,
+      "retained_erf_rank": 308,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 564,
+      "master_rows_erf": 564,
+      "d10_rows_full": 564,
+      "d10_rows_erf": 564,
+      "combined_rows_full": 564,
+      "combined_rows_erf": 308,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 657,
+      "retained_full_rank": 657,
+      "retained_erf_rank": 339,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 657,
+      "master_rows_erf": null,
+      "d10_rows_full": 657,
+      "d10_rows_erf": null,
+      "combined_rows_full": 657,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C7H8/rxn5020:3216",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 669,
+      "retained_full_rank": 669,
+      "retained_erf_rank": 370,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 669,
+      "master_rows_erf": null,
+      "d10_rows_full": 669,
+      "d10_rows_erf": null,
+      "combined_rows_full": 669,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 15,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 659,
+      "retained_full_rank": 659,
+      "retained_erf_rank": 342,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 659,
+      "master_rows_erf": 659,
+      "d10_rows_full": 659,
+      "d10_rows_erf": 659,
+      "combined_rows_full": 659,
+      "combined_rows_erf": 342,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H10O/rxn0031:207",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 632,
+      "retained_full_rank": 632,
+      "retained_erf_rank": 363,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 632,
+      "master_rows_erf": null,
+      "d10_rows_full": 632,
+      "d10_rows_erf": null,
+      "combined_rows_full": 632,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H10O/rxn6500:542",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 707,
+      "retained_full_rank": 707,
+      "retained_erf_rank": 379,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 707,
+      "master_rows_erf": null,
+      "d10_rows_full": 707,
+      "d10_rows_erf": null,
+      "combined_rows_full": 707,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 634,
+      "retained_full_rank": 634,
+      "retained_erf_rank": 353,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 634,
+      "master_rows_erf": 634,
+      "d10_rows_full": 634,
+      "d10_rows_erf": 634,
+      "combined_rows_full": 634,
+      "combined_rows_erf": 353,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 727,
+      "retained_full_rank": 727,
+      "retained_erf_rank": 395,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 727,
+      "master_rows_erf": null,
+      "d10_rows_full": 727,
+      "d10_rows_erf": null,
+      "combined_rows_full": 727,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 412,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 743,
+      "master_rows_erf": null,
+      "d10_rows_full": 743,
+      "d10_rows_erf": null,
+      "combined_rows_full": 743,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H13N/rxn6888:741",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 761,
+      "retained_full_rank": 761,
+      "retained_erf_rank": 419,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 761,
+      "master_rows_erf": null,
+      "d10_rows_full": 761,
+      "d10_rows_erf": null,
+      "combined_rows_full": 761,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 745,
+      "retained_full_rank": 745,
+      "retained_erf_rank": 402,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 745,
+      "master_rows_erf": 745,
+      "d10_rows_full": 745,
+      "d10_rows_erf": 745,
+      "combined_rows_full": 745,
+      "combined_rows_erf": 402,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 409,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 743,
+      "master_rows_erf": 743,
+      "d10_rows_full": 743,
+      "d10_rows_erf": 743,
+      "combined_rows_full": 743,
+      "combined_rows_erf": 409,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 428,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 743,
+      "master_rows_erf": 743,
+      "d10_rows_full": 743,
+      "d10_rows_erf": 743,
+      "combined_rows_full": 743,
+      "combined_rows_erf": 428,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 569,
+      "retained_full_rank": 569,
+      "retained_erf_rank": 284,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 569,
+      "master_rows_erf": null,
+      "d10_rows_full": 569,
+      "d10_rows_erf": null,
+      "combined_rows_full": 569,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H3N/rxn9167:548",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 431,
+      "retained_full_rank": 431,
+      "retained_erf_rank": 249,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 431,
+      "master_rows_erf": null,
+      "d10_rows_full": 431,
+      "d10_rows_erf": null,
+      "combined_rows_full": 431,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 376,
+      "retained_full_rank": 376,
+      "retained_erf_rank": 237,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 376,
+      "master_rows_erf": 376,
+      "d10_rows_full": 376,
+      "d10_rows_erf": 376,
+      "combined_rows_full": 376,
+      "combined_rows_erf": 237,
+      "d10_spectral_panel": 376,
+      "combined_spectral_panel": 376,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 528,
+      "retained_full_rank": 528,
+      "retained_erf_rank": 289,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 528,
+      "master_rows_erf": null,
+      "d10_rows_full": 528,
+      "d10_rows_erf": null,
+      "combined_rows_full": 528,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 18,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 599,
+      "retained_full_rank": 599,
+      "retained_erf_rank": 330,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 599,
+      "master_rows_erf": null,
+      "d10_rows_full": 599,
+      "d10_rows_erf": null,
+      "combined_rows_full": 599,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 15,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 530,
+      "retained_full_rank": 530,
+      "retained_erf_rank": 274,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 530,
+      "master_rows_erf": 530,
+      "d10_rows_full": 530,
+      "d10_rows_erf": 530,
+      "combined_rows_full": 530,
+      "combined_rows_erf": 274,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 621,
+      "retained_full_rank": 621,
+      "retained_erf_rank": 321,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 621,
+      "master_rows_erf": null,
+      "d10_rows_full": 621,
+      "d10_rows_erf": null,
+      "combined_rows_full": 621,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 16,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H7N/rxn1604:431",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 578,
+      "retained_full_rank": 578,
+      "retained_erf_rank": 319,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 578,
+      "master_rows_erf": null,
+      "d10_rows_full": 578,
+      "d10_rows_erf": null,
+      "combined_rows_full": 578,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 564,
+      "retained_full_rank": 564,
+      "retained_erf_rank": 308,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 564,
+      "master_rows_erf": 564,
+      "d10_rows_full": 564,
+      "d10_rows_erf": 564,
+      "combined_rows_full": 564,
+      "combined_rows_erf": 308,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 657,
+      "retained_full_rank": 657,
+      "retained_erf_rank": 339,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 657,
+      "master_rows_erf": null,
+      "d10_rows_full": 657,
+      "d10_rows_erf": null,
+      "combined_rows_full": 657,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C7H8/rxn5020:3216",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 669,
+      "retained_full_rank": 669,
+      "retained_erf_rank": 370,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 669,
+      "master_rows_erf": null,
+      "d10_rows_full": 669,
+      "d10_rows_erf": null,
+      "combined_rows_full": 669,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 15,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 659,
+      "retained_full_rank": 659,
+      "retained_erf_rank": 342,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 659,
+      "master_rows_erf": 659,
+      "d10_rows_full": 659,
+      "d10_rows_erf": 659,
+      "combined_rows_full": 659,
+      "combined_rows_erf": 342,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H10O/rxn0031:207",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 632,
+      "retained_full_rank": 632,
+      "retained_erf_rank": 363,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 632,
+      "master_rows_erf": null,
+      "d10_rows_full": 632,
+      "d10_rows_erf": null,
+      "combined_rows_full": 632,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 13,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H10O/rxn6500:542",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 707,
+      "retained_full_rank": 707,
+      "retained_erf_rank": 379,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 707,
+      "master_rows_erf": null,
+      "d10_rows_full": 707,
+      "d10_rows_erf": null,
+      "combined_rows_full": 707,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 634,
+      "retained_full_rank": 634,
+      "retained_erf_rank": 353,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 634,
+      "master_rows_erf": 634,
+      "d10_rows_full": 634,
+      "d10_rows_erf": 634,
+      "combined_rows_full": 634,
+      "combined_rows_erf": 353,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 727,
+      "retained_full_rank": 727,
+      "retained_erf_rank": 395,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 727,
+      "master_rows_erf": null,
+      "d10_rows_full": 727,
+      "d10_rows_erf": null,
+      "combined_rows_full": 727,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 412,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 743,
+      "master_rows_erf": null,
+      "d10_rows_full": 743,
+      "d10_rows_erf": null,
+      "combined_rows_full": 743,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H13N/rxn6888:741",
+      "role": "exact",
+      "verified": true,
+      "logical_auxiliaries": 761,
+      "retained_full_rank": 761,
+      "retained_erf_rank": 419,
+      "erf_response_admitted": false,
+      "master_storage_full": 0,
+      "master_storage_erf": "refused",
+      "combined_storage_full": 2,
+      "combined_storage_erf": "refused",
+      "master_rows_full": 761,
+      "master_rows_erf": null,
+      "d10_rows_full": 761,
+      "d10_rows_erf": null,
+      "combined_rows_full": 761,
+      "combined_rows_erf": null,
+      "d10_spectral_panel": 0,
+      "combined_spectral_panel": 0,
+      "erf_response_kernel_changes": {},
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        4096,
+        1024
+      ],
+      "physical_fock_builds": 12,
+      "changes_from_d10": "none"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 745,
+      "retained_full_rank": 745,
+      "retained_erf_rank": 402,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 745,
+      "master_rows_erf": 745,
+      "d10_rows_full": 745,
+      "d10_rows_erf": 745,
+      "combined_rows_full": 745,
+      "combined_rows_erf": 402,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 409,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 743,
+      "master_rows_erf": 743,
+      "d10_rows_full": 743,
+      "d10_rows_erf": 743,
+      "combined_rows_full": 743,
+      "combined_rows_erf": 409,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 11,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "role": "fitted",
+      "verified": true,
+      "logical_auxiliaries": 743,
+      "retained_full_rank": 743,
+      "retained_erf_rank": 428,
+      "erf_response_admitted": true,
+      "master_storage_full": 0,
+      "master_storage_erf": 0,
+      "combined_storage_full": 2,
+      "combined_storage_erf": 2,
+      "master_rows_full": 743,
+      "master_rows_erf": 743,
+      "d10_rows_full": 743,
+      "d10_rows_erf": 743,
+      "combined_rows_full": 743,
+      "combined_rows_erf": 428,
+      "d10_spectral_panel": 512,
+      "combined_spectral_panel": 512,
+      "erf_response_kernel_changes": {
+        "screening_shell_enabled": [
+          0,
+          1
+        ],
+        "metric_derivative_shell_panels": [
+          0,
+          1
+        ]
+      },
+      "master_tile": [
+        4096,
+        1024
+      ],
+      "combined_tile": [
+        8192,
+        8192
+      ],
+      "physical_fock_builds": 14,
+      "changes_from_d10": "#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative"
+    }
+  ],
+  "errors": []
+}

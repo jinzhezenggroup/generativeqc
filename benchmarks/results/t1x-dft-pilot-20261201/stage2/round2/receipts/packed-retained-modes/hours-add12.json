@@ -1,0 +1,80 @@
+{
+  "prior_round2_seconds": 46448,
+  "addendum12_seconds": 3486,
+  "addendum12_card_hours": 0.9683333333333334,
+  "round2_seconds": 49934,
+  "round2_card_hours": 13.870555555555555,
+  "windows": [
+    {
+      "start": "2026-12-06T22:10:48Z",
+      "end": "2026-12-06T22:31:08Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-build-add12-master-a0db052",
+      "exit": 0,
+      "seconds": 1220,
+      "card_hours": 0.3388888888888889
+    },
+    {
+      "start": "2026-12-06T22:31:08Z",
+      "end": "2026-12-06T22:51:18Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-build-add12-combined-2dd4c24",
+      "exit": 0,
+      "seconds": 1210,
+      "card_hours": 0.33611111111111114
+    },
+    {
+      "start": "2026-12-06T22:51:35Z",
+      "end": "2026-12-06T23:05:36Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add12-engagement",
+      "exit": 0,
+      "seconds": 841,
+      "card_hours": 0.2336111111111111
+    },
+    {
+      "start": "2026-12-06T23:05:56Z",
+      "end": "2026-12-06T23:06:21Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add12-dense",
+      "exit": 0,
+      "seconds": 25,
+      "card_hours": 0.006944444444444444
+    },
+    {
+      "start": "2026-12-06T23:07:03Z",
+      "end": "2026-12-06T23:07:23Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add12-worker",
+      "exit": 0,
+      "seconds": 20,
+      "card_hours": 0.005555555555555556
+    },
+    {
+      "start": "2026-12-06T23:07:42Z",
+      "end": "2026-12-06T23:08:19Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add12-negatives",
+      "exit": 0,
+      "seconds": 37,
+      "card_hours": 0.010277777777777778
+    },
+    {
+      "start": "2026-12-06T23:08:36Z",
+      "end": "2026-12-06T23:10:49Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add12-direct",
+      "exit": 0,
+      "seconds": 133,
+      "card_hours": 0.036944444444444446
+    }
+  ],
+  "node": "qb-prod-gpu100",
+  "status_utc": "2026-12-06T23:11:32+00:00",
+  "container_started_utc": "2026-12-06T06:52:17+00:00",
+  "actual_uptime_seconds": 58755,
+  "gpu_cutoff_utc": "2026-12-07T00:30:00+00:00",
+  "seconds_to_gpu_cutoff": 4708,
+  "platform_cutoff_utc": "2026-12-07T00:52:17+00:00",
+  "seconds_to_platform_cutoff": 6045
+}

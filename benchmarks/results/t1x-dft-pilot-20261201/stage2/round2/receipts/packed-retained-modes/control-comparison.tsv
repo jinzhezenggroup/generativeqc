@@ -1,0 +1,43 @@
+level	id	role	verified	logical_auxiliaries	retained_full_rank	retained_erf_rank	erf_response_admitted	master_storage_full	master_storage_erf	combined_storage_full	combined_storage_erf	master_rows_full	master_rows_erf	d10_rows_full	d10_rows_erf	combined_rows_full	combined_rows_erf	d10_spectral_panel	combined_spectral_panel	erf_response_kernel_changes	master_tile	combined_tile	physical_fock_builds	changes_from_d10
+3	t1x:C3H2N2O2/rxn5112:1116	exact	True	569	569	284	False	0	refused	2	refused	569		569		569		0	0	{}	[4096, 1024]	[4096, 1024]	14	none
+3	t1x:C4H3N/rxn9167:548	exact	True	431	431	249	False	0	refused	2	refused	431		431		431		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+3	t1x:C2H4O2/rxn1312:1065	fitted	True	376	376	237	True	0	0	2	2	376	376	376	376	376	237	376	376	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C3H4N2O/rxn9095:29	exact	True	528	528	289	False	0	refused	2	refused	528		528		528		0	0	{}	[4096, 1024]	[4096, 1024]	18	none
+3	t1x:C6H4O/rxn9997:1396	exact	True	599	599	330	False	0	refused	2	refused	599		599		599		0	0	{}	[4096, 1024]	[4096, 1024]	15	none
+3	t1x:C2H4N2O2/rxn0874:1015	fitted	True	530	530	274	True	0	0	2	2	530	530	530	530	530	274	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	13	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C4H5NO2/rxn9917:710	exact	True	621	621	321	False	0	refused	2	refused	621		621		621		0	0	{}	[4096, 1024]	[4096, 1024]	16	none
+3	t1x:C5H7N/rxn1604:431	exact	True	578	578	319	False	0	refused	2	refused	578		578		578		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+3	t1x:C3H6N2O/rxn2011:1051	fitted	True	564	564	308	True	0	0	2	2	564	564	564	564	564	308	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	13	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C4H7N3/rxn5259:914	exact	True	657	657	339	False	0	refused	2	refused	657		657		657		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+3	t1x:C7H8/rxn5020:3216	exact	True	669	669	370	False	0	refused	2	refused	669		669		669		0	0	{}	[4096, 1024]	[4096, 1024]	15	none
+3	t1x:C3H7N3O/rxn6577:110	fitted	True	659	659	342	True	0	0	2	2	659	659	659	659	659	342	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	14	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C5H10O/rxn0031:207	exact	True	632	632	363	False	0	refused	2	refused	632		632		632		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+3	t1x:C6H10O/rxn6500:542	exact	True	707	707	379	False	0	refused	2	refused	707		707		707		0	0	{}	[4096, 1024]	[4096, 1024]	14	none
+3	t1x:C4H10O2/rxn1024:1019	fitted	True	634	634	353	True	0	0	2	2	634	634	634	634	634	353	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	12	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C5H11NO/rxn8670:2683	exact	True	727	727	395	False	0	refused	2	refused	727		727		727		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+3	t1x:C6H12O/rxn5941:1941	exact	True	743	743	412	False	0	refused	2	refused	743		743		743		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+3	t1x:C6H13N/rxn6888:741	exact	True	761	761	419	False	0	refused	2	refused	761		761		761		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+3	t1x:C5H12O2/rxn6065:103	fitted	True	745	745	402	True	0	0	2	2	745	745	745	745	745	402	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C6H12O/rxn5941:0	fitted	True	743	743	409	True	0	0	2	2	743	743	743	743	743	409	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+3	t1x:C6H12O/rxn5941:9	fitted	True	743	743	428	True	0	0	2	2	743	743	743	743	743	428	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	14	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C3H2N2O2/rxn5112:1116	exact	True	569	569	284	False	0	refused	2	refused	569		569		569		0	0	{}	[4096, 1024]	[4096, 1024]	14	none
+5	t1x:C4H3N/rxn9167:548	exact	True	431	431	249	False	0	refused	2	refused	431		431		431		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+5	t1x:C2H4O2/rxn1312:1065	fitted	True	376	376	237	True	0	0	2	2	376	376	376	376	376	237	376	376	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C3H4N2O/rxn9095:29	exact	True	528	528	289	False	0	refused	2	refused	528		528		528		0	0	{}	[4096, 1024]	[4096, 1024]	18	none
+5	t1x:C6H4O/rxn9997:1396	exact	True	599	599	330	False	0	refused	2	refused	599		599		599		0	0	{}	[4096, 1024]	[4096, 1024]	15	none
+5	t1x:C2H4N2O2/rxn0874:1015	fitted	True	530	530	274	True	0	0	2	2	530	530	530	530	530	274	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	13	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C4H5NO2/rxn9917:710	exact	True	621	621	321	False	0	refused	2	refused	621		621		621		0	0	{}	[4096, 1024]	[4096, 1024]	16	none
+5	t1x:C5H7N/rxn1604:431	exact	True	578	578	319	False	0	refused	2	refused	578		578		578		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+5	t1x:C3H6N2O/rxn2011:1051	fitted	True	564	564	308	True	0	0	2	2	564	564	564	564	564	308	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	13	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C4H7N3/rxn5259:914	exact	True	657	657	339	False	0	refused	2	refused	657		657		657		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+5	t1x:C7H8/rxn5020:3216	exact	True	669	669	370	False	0	refused	2	refused	669		669		669		0	0	{}	[4096, 1024]	[4096, 1024]	15	none
+5	t1x:C3H7N3O/rxn6577:110	fitted	True	659	659	342	True	0	0	2	2	659	659	659	659	659	342	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	14	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C5H10O/rxn0031:207	exact	True	632	632	363	False	0	refused	2	refused	632		632		632		0	0	{}	[4096, 1024]	[4096, 1024]	13	none
+5	t1x:C6H10O/rxn6500:542	exact	True	707	707	379	False	0	refused	2	refused	707		707		707		0	0	{}	[4096, 1024]	[4096, 1024]	14	none
+5	t1x:C4H10O2/rxn1024:1019	fitted	True	634	634	353	True	0	0	2	2	634	634	634	634	634	353	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	12	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C5H11NO/rxn8670:2683	exact	True	727	727	395	False	0	refused	2	refused	727		727		727		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+5	t1x:C6H12O/rxn5941:1941	exact	True	743	743	412	False	0	refused	2	refused	743		743		743		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+5	t1x:C6H13N/rxn6888:741	exact	True	761	761	419	False	0	refused	2	refused	761		761		761		0	0	{}	[4096, 1024]	[4096, 1024]	12	none
+5	t1x:C5H12O2/rxn6065:103	fitted	True	745	745	402	True	0	0	2	2	745	745	745	745	745	402	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C6H12O/rxn5941:0	fitted	True	743	743	409	True	0	0	2	2	743	743	743	743	743	409	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	11	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
+5	t1x:C6H12O/rxn5941:9	fitted	True	743	743	428	True	0	0	2	2	743	743	743	743	743	428	512	512	{'screening_shell_enabled': [0, 1], 'metric_derivative_shell_panels': [0, 1]}	[4096, 1024]	[8192, 8192]	14	#3579 retained-mode erf value compression; #3579 erf shell screening or metric derivative
