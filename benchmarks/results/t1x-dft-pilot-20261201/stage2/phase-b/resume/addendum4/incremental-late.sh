@@ -6,12 +6,13 @@ prior=$3
 active=$4
 artifacts=$5
 node=$6
+input=$7
 python=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
 launcher=${python%/python}/sccache
 ledger=$project/wb97x-20261203/windows.txt
 driver=$artifacts/drivers
 mkdir "$artifacts" "$driver" "$artifacts/history"
-cp -a "$shared/." "$driver/"
+cp -a "$input/." "$driver/"
 cd "$driver"
 sha256sum -c SHA256SUMS
 test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"

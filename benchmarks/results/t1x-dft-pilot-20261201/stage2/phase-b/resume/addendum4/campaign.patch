@@ -1,0 +1,23 @@
+--- a/campaign.sh
++++ b/campaign.sh
+@@ -7,6 +7,14 @@
+ node=$5
+ variant_configs=$6
+ step=$7
++benchmark=$step
++selection=()
++case "$step" in
++  p6-l[35]|p6-plus-p5-l[35])
++    selection=(--level "${step##*-l}")
++    benchmark=${step%-l[35]}
++    ;;
++esac
+ python=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
+ mkdir "$work"
+ cp -a "$drivers/." "$work/drivers"
+@@ -33,4 +41,4 @@
+ }
+ trap finish EXIT
+ "$python" -B "$work/drivers/paired_campaign.py" \
+-  --project "$project" --out "$work/results" --configs "$variant_configs" --step "$step" > "$work/driver.log" 2>&1
++  --project "$project" --out "$work/results" --configs "$variant_configs" --step "$benchmark" "${selection[@]}" > "$work/driver.log" 2>&1

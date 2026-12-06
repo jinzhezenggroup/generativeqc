@@ -9,7 +9,26 @@
      "p5": ("p5-direct-xc", "direct", ("P5",)),
      "df-exact-combined": ("combined", "df", ("P1b-df-shared", "P2")),
      "df-fitted-combined": ("combined", "df", ("P3-both", "P4-paired")),
-@@ -355,6 +357,7 @@
+@@ -156,7 +158,9 @@
+     parser.add_argument("--out", type=Path, required=True)
+     parser.add_argument("--configs", type=Path, required=True)
+     parser.add_argument("--step", choices=(*BENCHMARKS, "raw-evidence"), required=True)
++    parser.add_argument("--level", type=int, choices=LEVELS)
+     args = parser.parse_args()
++    levels = (args.level,) if args.level else LEVELS
+     configs = {name: Path(path) for name, path in read(args.configs).items()}
+     work = args.project / "work-wb97x-589b5c1"
+     root = args.out
+@@ -309,7 +313,7 @@
+     mode = "gqc-direct" if jk == "direct" else "gqc"
+     summaries = []
+     level_checks = {}
+-    for level in LEVELS:
++    for level in levels:
+         caps = read(work / f"stream/caps-measure-wb97x-l{level}-589b5c1.json")["caps"][jk]
+         for row in rows:
+             oracle_mode = ("g4p-direct" if jk == "direct" else
+@@ -355,6 +359,7 @@
                          "residual_rms": receipt["final_physical_residual_rms"],
                          "energy_change": receipt["final_energy_change"],
                          "density_rms": receipt["final_density_rms"],
