@@ -10,13 +10,11 @@ python=$2
 shift 2
 local_bundle=$(mktemp -d /tmp/gqc-s2-gate-drivers.XXXXXX)
 trap 'rm -rf -- "$local_bundle"' EXIT
-install -m 600 "$bundle/gate_run.py" "$bundle/gate-inputs.sha256" "$local_bundle/"
-install -m 600 "$bundle/remote/launch_streams_checked.py" "$local_bundle/"
-"$python" -I -B "$local_bundle/launch_streams_checked.py" baseline "$local_bundle/container-baseline.json"
+install -m 600 "$bundle/gate-inputs.sha256" "$local_bundle/"
 while read -r hash file; do
     [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
     case "$file" in
-        manifest-v3.json|stage2/devset-v1.json|stream/*.py|stream/gates-*.json|stream/caps-*.json)
+        manifest-v3.json|stage2/devset-v1.json|stage2/phase-b/gate_run.py|remote/launch_streams_checked.py|stream/*.py|stream/gates-*.json|stream/caps-*.json)
             [[ "$file" != *..* ]] ;;
         *) exit 2 ;;
     esac
@@ -24,4 +22,6 @@ while read -r hash file; do
     install -m 600 "$bundle/$file" "$local_bundle/$file"
 done < "$local_bundle/gate-inputs.sha256"
 (cd "$local_bundle" && sha256sum -c gate-inputs.sha256)
-"$python" -I -B "$local_bundle/gate_run.py" "$@"
+"$python" -I -B "$local_bundle/remote/launch_streams_checked.py" baseline \
+    "$local_bundle/container-baseline.json"
+"$python" -I -B "$local_bundle/stage2/phase-b/gate_run.py" "$@"

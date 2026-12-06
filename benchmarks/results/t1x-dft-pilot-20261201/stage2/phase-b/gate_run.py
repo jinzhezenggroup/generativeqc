@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[2]
 TREATMENTS = {"tune": ("df", "direct"), "dev": ("df",)}
 ENGINES = ("gqc", "gpu4pyscf")
 LEVELS = (3, 5)
@@ -210,7 +210,7 @@ def run(args: argparse.Namespace) -> None:
                 env["RESIDUALS"] = "1"
             arms = ",".join(f"{engine}:{jk}" for jk in treatments for engine in ENGINES)
             target = args.out / f"{block}-l{level}"
-            argv = [sys.executable, "-I", "-B", str(HERE / "launch_streams_checked.py"), "run",
+            argv = [sys.executable, "-I", "-B", str(HERE / "remote/launch_streams_checked.py"), "run",
                     str(HERE / "stream/run_streams.py"), str(HERE / "container-baseline.json"),
                     str(args.out / f"{label}.environment.jsonl"),
                     str(args.config), str(inputs[block]), str(args.root / "inputs/basis"), block,
