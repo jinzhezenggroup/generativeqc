@@ -1,6 +1,6 @@
 #!/bin/bash
-# Rebuild the two promotion heads with the incumbent's container-local Ninja
-# tree. Save and verify the incumbent before applying either source overlay.
+# Rebuild one or more checked overlays with the incumbent's local Ninja tree.
+# Save and verify the incumbent before applying the first overlay.
 set -euo pipefail
 project=$1
 run=$2
@@ -12,7 +12,7 @@ end=$(date -u -d "$cutoff" +%s)
 python=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
 launcher=${python%/*}/sccache
 ledger=$project/wb97x-20261203/windows.txt
-driver=$run/build-drivers
+driver=${S2R2_BUILD_DRIVERS:-$run/build-drivers}
 cd "$driver"
 sha256sum -c SHA256SUMS
 "$launcher" --version
@@ -23,7 +23,7 @@ base=$(revision source-lock/base.json)
 active=$run/build-${base:0:7}
 stable=$run/snapshots
 history=$run/history
-mkdir "$stable" "$history"
+mkdir -p "$stable" "$history"
 test "$(cat "$receipts/build-base-${base:0:7}/exit")" = 0
 test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"
 
@@ -65,10 +65,25 @@ PY
   printf '%s\n' "$config" > "$receipts/$kind.snapshot.config"
 }
 
-snapshot base "$base" "$receipts/build-base-${base:0:7}"
-prior=base
+if [[ ! -s "$receipts/base.snapshot.config" ]]; then
+  test "$(revision "$active/source.json")" = "$base"
+  snapshot base "$base" "$receipts/build-base-${base:0:7}"
+fi
+prior=$("$python" -B - "$active/source.json" "$driver/source-lock" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+target, locks = map(Path, sys.argv[1:])
+head = json.loads(target.read_text())["revision"]
+(current,) = [p.stem for p in locks.glob("*.json") if json.loads(p.read_text())["revision"] == head]
+print(current)
+PY
+)
 for kind; do
-  case "$kind" in direct-xc|df-exact-lr) ;; *) exit 2 ;; esac
+  if [[ ! "$kind" =~ ^[a-z0-9-]+$ || "$kind" == base ]]; then exit 2; fi
+  test "$kind" != "$prior"
+  test -r "patches/$kind.patch"
   if (( end - $(date -u +%s) < 5400 )); then
     printf '%s\t%s\tdeferred before cutoff\n' "$(date -u +%FT%TZ)" "$kind" >> "$receipts/variant-progress.tsv"
     exit 3

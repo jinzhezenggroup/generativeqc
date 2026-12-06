@@ -1,0 +1,1691 @@
+{
+  "probe": "packed-single",
+  "cases": [
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 3,
+      "mode": "gqc",
+      "incumbent": "L3/gqc/1065/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        0.7841127261053771,
+        0.6799539050552994
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 1.9895196601282805e-13,
+      "force_component_abs": 1.461053500406706e-11,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        null,
+        null
+      ],
+      "engagement_source": "3-1065.jsonl",
+      "engagement": {
+        "resident_three_center_materialization": {
+          "nbf": [
+            64
+          ],
+          "naux": [
+            376
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            0
+          ],
+          "resident_single_staging_pair_capacity": [
+            1394
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":1394,\"auxiliary_begin\":0,\"auxiliary_count\":376,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":1394,\"pair_count\":686,\"auxiliary_begin\":0,\"auxiliary_count\":376,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            4193152,
+            2063488
+          ],
+          "resident_whitening_spectral_basis": [
+            1
+          ],
+          "resident_whitening_factor_panels": [
+            1
+          ],
+          "resident_whitening_factor_gemms": [
+            1
+          ],
+          "resident_whitening_factor_flops": [
+            394156288,
+            193967872
+          ],
+          "resident_whitening_projection_elements": [
+            524144,
+            257936
+          ],
+          "value_packed_pairs": [
+            2080
+          ],
+          "packed_raw_generation_calls": [
+            2
+          ],
+          "resident_raw_bytes": [
+            0
+          ],
+          "resident_transformed_bytes": [
+            6256640
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "cuda_diis_work": {
+          "method": [
+            "RKS"
+          ],
+          "route": [
+            "serial"
+          ],
+          "owner": [
+            1
+          ],
+          "solve_epoch": [
+            1
+          ],
+          "item": [
+            0
+          ],
+          "nbf": [
+            64
+          ],
+          "spins": [
+            1
+          ],
+          "history_capacity": [
+            8
+          ],
+          "live_history": [
+            8
+          ],
+          "history_head": [
+            3
+          ],
+          "converged": [
+            1
+          ],
+          "failed": [
+            0
+          ],
+          "graph_launches_lifetime": [
+            0
+          ],
+          "work_coverage": [
+            "unavailable"
+          ],
+          "device_counter_bytes": [
+            16
+          ],
+          "host_readback_bytes": [
+            24
+          ]
+        },
+        "force_response": {
+          "nbf": [
+            64
+          ],
+          "naux": [
+            376
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_allocation_and_uploads": {
+          "response_declared_device_budget_bytes": [
+            100819835
+          ],
+          "response_source_derivative_qualification_requested": [
+            0
+          ],
+          "response_source_coulomb_shell_budget_refused": [
+            0
+          ],
+          "response_derivative_shell_execution": [
+            1
+          ],
+          "response_long_range_operator": [
+            0,
+            1
+          ],
+          "response_range_shell_promoted": [
+            0,
+            1
+          ],
+          "response_derivative_profile_promoted": [
+            1,
+            0
+          ],
+          "response_source_coulomb_shell_promoted": [
+            0
+          ],
+          "shell_primitive_signature_policy": [
+            0
+          ],
+          "shell_pairs_logical": [
+            528
+          ],
+          "response_available_device_headroom_bytes": [
+            100780595
+          ],
+          "screening_shell_tile_reduced": [
+            0
+          ],
+          "response_borrowed_occupied_factor_bytes": [
+            8192
+          ],
+          "response_borrowed_whitened_bytes": [
+            6256640
+          ],
+          "response_borrowed_final_fitted_projection_bytes": [
+            3080192
+          ],
+          "response_owned_occupied_projection_bytes": [
+            13090816
+          ],
+          "response_recycled_final_projection_scratch_bytes": [
+            0
+          ],
+          "response_metric_workspace_matrices": [
+            2
+          ],
+          "response_metric_workspace_bytes_avoided": [
+            2262016
+          ],
+          "density_upload_bytes": [
+            0
+          ],
+          "response_scratch_bytes": [
+            15505576,
+            29318312,
+            8241480
+          ],
+          "response_probe_total_device_bytes": [
+            15505576,
+            29318312,
+            8241480
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "coulomb_response_charge_dot": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_products": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_weight_gemm": {
+          "response_occupied_inverse_gemms": [
+            1
+          ],
+          "response_occupied_inverse_flops": [
+            38454272
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_metric_gemm": {
+          "response_occupied_metric_products": [
+            2
+          ],
+          "response_occupied_metric_flops": [
+            19278272
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_weights": {
+          "response_occupied_rank": [
+            16
+          ],
+          "response_occupied_projected_elements": [
+            96256
+          ],
+          "response_occupied_projected_bytes": [
+            770048
+          ],
+          "response_packed_pairs": [
+            0
+          ],
+          "response_pseudo_density_capacity_elements": [
+            1540096
+          ],
+          "response_dense_weight_panel_elements": [
+            1540096
+          ],
+          "response_auxiliary_blocks": [
+            1
+          ],
+          "response_pseudo_density_peak_elements": [
+            1540096
+          ],
+          "response_pseudo_density_peak_bytes": [
+            12320768
+          ],
+          "response_pseudo_density_block_peak_elements": [
+            0
+          ],
+          "response_pseudo_density_block_rows": [
+            0
+          ],
+          "response_full_weight_tensor_elements": [
+            1540096
+          ],
+          "response_full_packed_weight_tensor_elements": [
+            0
+          ],
+          "cuda_error": [
+            0
+          ],
+          "response_borrowed_whitened_bytes": [
+            6256640
+          ],
+          "response_retained_coulomb_completed": [
+            1
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":0,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":64,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":128,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":192,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":256,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":320,\"auxiliary_count\":56,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            1064960,
+            931840
+          ],
+          "response_spectral_packed_raw_panels": [
+            1
+          ],
+          "response_spectral_packed_raw_slices": [
+            1
+          ],
+          "response_spectral_occupied_rank": [
+            16
+          ],
+          "response_spectral_raw_slices": [
+            376
+          ],
+          "response_spectral_projected_elements": [
+            192512
+          ],
+          "response_spectral_complete_ao_tensors": [
+            0
+          ]
+        },
+        "exchange_response_pseudo_density_products": {
+          "response_pseudo_density_products": [
+            1
+          ],
+          "response_pseudo_density_flops": [
+            32768,
+            131072
+          ],
+          "response_pseudo_density_rectangular_elements": [
+            4096
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "metric_frechet_response": {
+          "response_full_rank_occupied_factor_first": [
+            1
+          ],
+          "response_retained_fitted_occupied_factor_first": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_output_and_synchronization": {
+          "host_to_device_bytes": [
+            39048
+          ],
+          "tensor_host_to_device_bytes": [
+            0
+          ],
+          "response_host_to_device_bytes": [
+            0
+          ],
+          "device_to_host_bytes": [
+            0
+          ],
+          "stream_synchronizations": [
+            1
+          ],
+          "atom_coordinates": [
+            24
+          ],
+          "cuda_error": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 3,
+      "mode": "gqc",
+      "incumbent": "L3/gqc/9/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        1.4551009440328926,
+        1.1139130748342723
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 3.410605131648481e-13,
+      "force_component_abs": 2.0473400752507587e-11,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        null,
+        null
+      ],
+      "engagement_source": "3-9.jsonl",
+      "engagement": {
+        "resident_three_center_materialization": {
+          "nbf": [
+            122
+          ],
+          "naux": [
+            743
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            0
+          ],
+          "resident_single_staging_pair_capacity": [
+            2564
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2564,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":2564,\"pair_count\":2564,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":5128,\"pair_count\":2375,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            15240416,
+            14117000
+          ],
+          "resident_whitening_spectral_basis": [
+            1
+          ],
+          "resident_whitening_factor_panels": [
+            1
+          ],
+          "resident_whitening_factor_gemms": [
+            1
+          ],
+          "resident_whitening_factor_flops": [
+            2830907272,
+            2622232750
+          ],
+          "resident_whitening_projection_elements": [
+            1905052,
+            1764625
+          ],
+          "value_packed_pairs": [
+            7503
+          ],
+          "packed_raw_generation_calls": [
+            3
+          ],
+          "resident_raw_bytes": [
+            0
+          ],
+          "resident_transformed_bytes": [
+            44597832
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "cuda_diis_work": {
+          "method": [
+            "RKS"
+          ],
+          "route": [
+            "serial"
+          ],
+          "owner": [
+            1
+          ],
+          "solve_epoch": [
+            1
+          ],
+          "item": [
+            0
+          ],
+          "nbf": [
+            122
+          ],
+          "spins": [
+            1
+          ],
+          "history_capacity": [
+            8
+          ],
+          "live_history": [
+            8
+          ],
+          "history_head": [
+            6
+          ],
+          "converged": [
+            1
+          ],
+          "failed": [
+            0
+          ],
+          "graph_launches_lifetime": [
+            0
+          ],
+          "work_coverage": [
+            "unavailable"
+          ],
+          "device_counter_bytes": [
+            16
+          ],
+          "host_readback_bytes": [
+            24
+          ]
+        },
+        "force_response": {
+          "nbf": [
+            122
+          ],
+          "naux": [
+            743
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_allocation_and_uploads": {
+          "response_declared_device_budget_bytes": [
+            492837778
+          ],
+          "response_source_derivative_qualification_requested": [
+            0
+          ],
+          "response_source_coulomb_shell_budget_refused": [
+            0
+          ],
+          "response_derivative_shell_execution": [
+            1
+          ],
+          "response_long_range_operator": [
+            0,
+            1
+          ],
+          "response_range_shell_promoted": [
+            0,
+            1
+          ],
+          "response_derivative_profile_promoted": [
+            1,
+            0
+          ],
+          "response_source_coulomb_shell_promoted": [
+            0
+          ],
+          "shell_primitive_signature_policy": [
+            0
+          ],
+          "shell_pairs_logical": [
+            2211
+          ],
+          "response_available_device_headroom_bytes": [
+            492760227
+          ],
+          "screening_shell_tile_reduced": [
+            0
+          ],
+          "response_borrowed_occupied_factor_bytes": [
+            27328
+          ],
+          "response_borrowed_whitened_bytes": [
+            44597832
+          ],
+          "response_borrowed_final_fitted_projection_bytes": [
+            20304704
+          ],
+          "response_owned_occupied_projection_bytes": [
+            65624960
+          ],
+          "response_recycled_final_projection_scratch_bytes": [
+            0
+          ],
+          "response_metric_workspace_matrices": [
+            2
+          ],
+          "response_metric_workspace_bytes_avoided": [
+            8832784
+          ],
+          "density_upload_bytes": [
+            0
+          ],
+          "response_scratch_bytes": [
+            74941223,
+            195090039,
+            34830319
+          ],
+          "response_probe_total_device_bytes": [
+            74941223,
+            195090039,
+            34830319
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "coulomb_response_charge_dot": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_products": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_weight_gemm": {
+          "response_occupied_inverse_gemms": [
+            1
+          ],
+          "response_occupied_inverse_flops": [
+            448263788
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_metric_gemm": {
+          "response_occupied_metric_products": [
+            2
+          ],
+          "response_occupied_metric_flops": [
+            224433552
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_weights": {
+          "response_occupied_rank": [
+            28
+          ],
+          "response_occupied_projected_elements": [
+            582512
+          ],
+          "response_occupied_projected_bytes": [
+            4660096
+          ],
+          "response_packed_pairs": [
+            0
+          ],
+          "response_pseudo_density_capacity_elements": [
+            7620608
+          ],
+          "response_dense_weight_panel_elements": [
+            7620608
+          ],
+          "response_auxiliary_blocks": [
+            1
+          ],
+          "response_pseudo_density_peak_elements": [
+            7620608
+          ],
+          "response_pseudo_density_peak_bytes": [
+            60964864
+          ],
+          "response_pseudo_density_block_peak_elements": [
+            0
+          ],
+          "response_pseudo_density_block_rows": [
+            0
+          ],
+          "response_full_weight_tensor_elements": [
+            0
+          ],
+          "response_full_packed_weight_tensor_elements": [
+            0
+          ],
+          "cuda_error": [
+            0
+          ],
+          "response_borrowed_whitened_bytes": [
+            44597832
+          ],
+          "response_retained_coulomb_completed": [
+            1
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":0,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":64,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":128,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":192,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":256,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":320,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":384,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":448,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":512,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":576,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":640,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":704,\"auxiliary_count\":39,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            3841536,
+            2340936
+          ],
+          "response_spectral_packed_raw_panels": [
+            1
+          ],
+          "response_spectral_packed_raw_slices": [
+            1
+          ],
+          "response_spectral_occupied_rank": [
+            28
+          ],
+          "response_spectral_raw_slices": [
+            743
+          ],
+          "response_spectral_projected_elements": [
+            1165024
+          ],
+          "response_spectral_complete_ao_tensors": [
+            0
+          ]
+        },
+        "exchange_response_pseudo_density_products": {
+          "response_pseudo_density_products": [
+            1
+          ],
+          "response_pseudo_density_flops": [
+            191296,
+            833504
+          ],
+          "response_pseudo_density_rectangular_elements": [
+            14884
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "metric_frechet_response": {
+          "response_full_rank_occupied_factor_first": [
+            1
+          ],
+          "response_retained_fitted_occupied_factor_first": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_output_and_synchronization": {
+          "host_to_device_bytes": [
+            77095
+          ],
+          "tensor_host_to_device_bytes": [
+            0
+          ],
+          "response_host_to_device_bytes": [
+            0
+          ],
+          "device_to_host_bytes": [
+            0
+          ],
+          "stream_synchronizations": [
+            1
+          ],
+          "atom_coordinates": [
+            57
+          ],
+          "cuda_error": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 5,
+      "mode": "gqc",
+      "incumbent": "L5/gqc/1065/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        0.9149663159623742,
+        0.8937806850299239
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 1.1368683772161603e-13,
+      "force_component_abs": 1.7463364088143862e-11,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        null,
+        null
+      ],
+      "engagement_source": "5-1065.jsonl",
+      "engagement": {
+        "resident_three_center_materialization": {
+          "nbf": [
+            64
+          ],
+          "naux": [
+            376
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            0
+          ],
+          "resident_single_staging_pair_capacity": [
+            1394
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":1394,\"auxiliary_begin\":0,\"auxiliary_count\":376,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":1394,\"pair_count\":686,\"auxiliary_begin\":0,\"auxiliary_count\":376,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            4193152,
+            2063488
+          ],
+          "resident_whitening_spectral_basis": [
+            1
+          ],
+          "resident_whitening_factor_panels": [
+            1
+          ],
+          "resident_whitening_factor_gemms": [
+            1
+          ],
+          "resident_whitening_factor_flops": [
+            394156288,
+            193967872
+          ],
+          "resident_whitening_projection_elements": [
+            524144,
+            257936
+          ],
+          "value_packed_pairs": [
+            2080
+          ],
+          "packed_raw_generation_calls": [
+            2
+          ],
+          "resident_raw_bytes": [
+            0
+          ],
+          "resident_transformed_bytes": [
+            6256640
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "cuda_diis_work": {
+          "method": [
+            "RKS"
+          ],
+          "route": [
+            "serial"
+          ],
+          "owner": [
+            1
+          ],
+          "solve_epoch": [
+            1
+          ],
+          "item": [
+            0
+          ],
+          "nbf": [
+            64
+          ],
+          "spins": [
+            1
+          ],
+          "history_capacity": [
+            8
+          ],
+          "live_history": [
+            8
+          ],
+          "history_head": [
+            3
+          ],
+          "converged": [
+            1
+          ],
+          "failed": [
+            0
+          ],
+          "graph_launches_lifetime": [
+            0
+          ],
+          "work_coverage": [
+            "unavailable"
+          ],
+          "device_counter_bytes": [
+            16
+          ],
+          "host_readback_bytes": [
+            24
+          ]
+        },
+        "force_response": {
+          "nbf": [
+            64
+          ],
+          "naux": [
+            376
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_allocation_and_uploads": {
+          "response_declared_device_budget_bytes": [
+            100819835
+          ],
+          "response_source_derivative_qualification_requested": [
+            0
+          ],
+          "response_source_coulomb_shell_budget_refused": [
+            0
+          ],
+          "response_derivative_shell_execution": [
+            1
+          ],
+          "response_long_range_operator": [
+            0,
+            1
+          ],
+          "response_range_shell_promoted": [
+            0,
+            1
+          ],
+          "response_derivative_profile_promoted": [
+            1,
+            0
+          ],
+          "response_source_coulomb_shell_promoted": [
+            0
+          ],
+          "shell_primitive_signature_policy": [
+            0
+          ],
+          "shell_pairs_logical": [
+            528
+          ],
+          "response_available_device_headroom_bytes": [
+            100780595
+          ],
+          "screening_shell_tile_reduced": [
+            0
+          ],
+          "response_borrowed_occupied_factor_bytes": [
+            8192
+          ],
+          "response_borrowed_whitened_bytes": [
+            6256640
+          ],
+          "response_borrowed_final_fitted_projection_bytes": [
+            3080192
+          ],
+          "response_owned_occupied_projection_bytes": [
+            13090816
+          ],
+          "response_recycled_final_projection_scratch_bytes": [
+            0
+          ],
+          "response_metric_workspace_matrices": [
+            2
+          ],
+          "response_metric_workspace_bytes_avoided": [
+            2262016
+          ],
+          "density_upload_bytes": [
+            0
+          ],
+          "response_scratch_bytes": [
+            15505576,
+            29318312,
+            8241480
+          ],
+          "response_probe_total_device_bytes": [
+            15505576,
+            29318312,
+            8241480
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "coulomb_response_charge_dot": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_products": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_weight_gemm": {
+          "response_occupied_inverse_gemms": [
+            1
+          ],
+          "response_occupied_inverse_flops": [
+            38454272
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_metric_gemm": {
+          "response_occupied_metric_products": [
+            2
+          ],
+          "response_occupied_metric_flops": [
+            19278272
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_weights": {
+          "response_occupied_rank": [
+            16
+          ],
+          "response_occupied_projected_elements": [
+            96256
+          ],
+          "response_occupied_projected_bytes": [
+            770048
+          ],
+          "response_packed_pairs": [
+            0
+          ],
+          "response_pseudo_density_capacity_elements": [
+            1540096
+          ],
+          "response_dense_weight_panel_elements": [
+            1540096
+          ],
+          "response_auxiliary_blocks": [
+            1
+          ],
+          "response_pseudo_density_peak_elements": [
+            1540096
+          ],
+          "response_pseudo_density_peak_bytes": [
+            12320768
+          ],
+          "response_pseudo_density_block_peak_elements": [
+            0
+          ],
+          "response_pseudo_density_block_rows": [
+            0
+          ],
+          "response_full_weight_tensor_elements": [
+            1540096
+          ],
+          "response_full_packed_weight_tensor_elements": [
+            0
+          ],
+          "cuda_error": [
+            0
+          ],
+          "response_borrowed_whitened_bytes": [
+            6256640
+          ],
+          "response_retained_coulomb_completed": [
+            1
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":0,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":64,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":128,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":192,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":256,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2080,\"auxiliary_begin\":320,\"auxiliary_count\":56,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            1064960,
+            931840
+          ],
+          "response_spectral_packed_raw_panels": [
+            1
+          ],
+          "response_spectral_packed_raw_slices": [
+            1
+          ],
+          "response_spectral_occupied_rank": [
+            16
+          ],
+          "response_spectral_raw_slices": [
+            376
+          ],
+          "response_spectral_projected_elements": [
+            192512
+          ],
+          "response_spectral_complete_ao_tensors": [
+            0
+          ]
+        },
+        "exchange_response_pseudo_density_products": {
+          "response_pseudo_density_products": [
+            1
+          ],
+          "response_pseudo_density_flops": [
+            32768,
+            131072
+          ],
+          "response_pseudo_density_rectangular_elements": [
+            4096
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "metric_frechet_response": {
+          "response_full_rank_occupied_factor_first": [
+            1
+          ],
+          "response_retained_fitted_occupied_factor_first": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_output_and_synchronization": {
+          "host_to_device_bytes": [
+            39048
+          ],
+          "tensor_host_to_device_bytes": [
+            0
+          ],
+          "response_host_to_device_bytes": [
+            0
+          ],
+          "device_to_host_bytes": [
+            0
+          ],
+          "stream_synchronizations": [
+            1
+          ],
+          "atom_coordinates": [
+            24
+          ],
+          "cuda_error": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 5,
+      "mode": "gqc",
+      "incumbent": "L5/gqc/9/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        2.1038003428839147,
+        1.7684244699776173
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 5.149081161448521e-11,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        null,
+        null
+      ],
+      "engagement_source": "5-9.jsonl",
+      "engagement": {
+        "resident_three_center_materialization": {
+          "nbf": [
+            122
+          ],
+          "naux": [
+            743
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            0
+          ],
+          "resident_single_staging_pair_capacity": [
+            2564
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":2564,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":2564,\"pair_count\":2564,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":5128,\"pair_count\":2375,\"auxiliary_begin\":0,\"auxiliary_count\":743,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            15240416,
+            14117000
+          ],
+          "resident_whitening_spectral_basis": [
+            1
+          ],
+          "resident_whitening_factor_panels": [
+            1
+          ],
+          "resident_whitening_factor_gemms": [
+            1
+          ],
+          "resident_whitening_factor_flops": [
+            2830907272,
+            2622232750
+          ],
+          "resident_whitening_projection_elements": [
+            1905052,
+            1764625
+          ],
+          "value_packed_pairs": [
+            7503
+          ],
+          "packed_raw_generation_calls": [
+            3
+          ],
+          "resident_raw_bytes": [
+            0
+          ],
+          "resident_transformed_bytes": [
+            44597832
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "cuda_diis_work": {
+          "method": [
+            "RKS"
+          ],
+          "route": [
+            "serial"
+          ],
+          "owner": [
+            1
+          ],
+          "solve_epoch": [
+            1
+          ],
+          "item": [
+            0
+          ],
+          "nbf": [
+            122
+          ],
+          "spins": [
+            1
+          ],
+          "history_capacity": [
+            8
+          ],
+          "live_history": [
+            8
+          ],
+          "history_head": [
+            6
+          ],
+          "converged": [
+            1
+          ],
+          "failed": [
+            0
+          ],
+          "graph_launches_lifetime": [
+            0
+          ],
+          "work_coverage": [
+            "unavailable"
+          ],
+          "device_counter_bytes": [
+            16
+          ],
+          "host_readback_bytes": [
+            24
+          ]
+        },
+        "force_response": {
+          "nbf": [
+            122
+          ],
+          "naux": [
+            743
+          ],
+          "systems": [
+            1
+          ],
+          "system_offset": [
+            0
+          ],
+          "source_backed": [
+            1
+          ],
+          "streamed": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_allocation_and_uploads": {
+          "response_declared_device_budget_bytes": [
+            492837778
+          ],
+          "response_source_derivative_qualification_requested": [
+            0
+          ],
+          "response_source_coulomb_shell_budget_refused": [
+            0
+          ],
+          "response_derivative_shell_execution": [
+            1
+          ],
+          "response_long_range_operator": [
+            0,
+            1
+          ],
+          "response_range_shell_promoted": [
+            0,
+            1
+          ],
+          "response_derivative_profile_promoted": [
+            1,
+            0
+          ],
+          "response_source_coulomb_shell_promoted": [
+            0
+          ],
+          "shell_primitive_signature_policy": [
+            0
+          ],
+          "shell_pairs_logical": [
+            2211
+          ],
+          "response_available_device_headroom_bytes": [
+            492760227
+          ],
+          "screening_shell_tile_reduced": [
+            0
+          ],
+          "response_borrowed_occupied_factor_bytes": [
+            27328
+          ],
+          "response_borrowed_whitened_bytes": [
+            44597832
+          ],
+          "response_borrowed_final_fitted_projection_bytes": [
+            20304704
+          ],
+          "response_owned_occupied_projection_bytes": [
+            65624960
+          ],
+          "response_recycled_final_projection_scratch_bytes": [
+            0
+          ],
+          "response_metric_workspace_matrices": [
+            2
+          ],
+          "response_metric_workspace_bytes_avoided": [
+            8832784
+          ],
+          "density_upload_bytes": [
+            0
+          ],
+          "response_scratch_bytes": [
+            74941223,
+            195090039,
+            34830319
+          ],
+          "response_probe_total_device_bytes": [
+            74941223,
+            195090039,
+            34830319
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "coulomb_response_charge_dot": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_products": {
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_weight_gemm": {
+          "response_occupied_inverse_gemms": [
+            1
+          ],
+          "response_occupied_inverse_flops": [
+            448263788
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "exchange_response_occupied_metric_gemm": {
+          "response_occupied_metric_products": [
+            2
+          ],
+          "response_occupied_metric_flops": [
+            224433552
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_weights": {
+          "response_occupied_rank": [
+            28
+          ],
+          "response_occupied_projected_elements": [
+            582512
+          ],
+          "response_occupied_projected_bytes": [
+            4660096
+          ],
+          "response_packed_pairs": [
+            0
+          ],
+          "response_pseudo_density_capacity_elements": [
+            7620608
+          ],
+          "response_dense_weight_panel_elements": [
+            7620608
+          ],
+          "response_auxiliary_blocks": [
+            1
+          ],
+          "response_pseudo_density_peak_elements": [
+            7620608
+          ],
+          "response_pseudo_density_peak_bytes": [
+            60964864
+          ],
+          "response_pseudo_density_block_peak_elements": [
+            0
+          ],
+          "response_pseudo_density_block_rows": [
+            0
+          ],
+          "response_full_weight_tensor_elements": [
+            0
+          ],
+          "response_full_packed_weight_tensor_elements": [
+            0
+          ],
+          "cuda_error": [
+            0
+          ],
+          "response_borrowed_whitened_bytes": [
+            44597832
+          ],
+          "response_retained_coulomb_completed": [
+            1
+          ],
+          "tile_submission": [
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":0,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":64,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":128,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":192,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":256,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":320,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":384,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":448,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":512,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":576,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":640,\"auxiliary_count\":64,\"derivative_coordinate\":-1,\"transformed\":false}",
+            "{\"system\":0,\"pair_begin\":0,\"pair_count\":7503,\"auxiliary_begin\":704,\"auxiliary_count\":39,\"derivative_coordinate\":-1,\"transformed\":false}"
+          ],
+          "raw_tile_productions": [
+            1
+          ],
+          "raw_value_bytes": [
+            3841536,
+            2340936
+          ],
+          "response_spectral_packed_raw_panels": [
+            1
+          ],
+          "response_spectral_packed_raw_slices": [
+            1
+          ],
+          "response_spectral_occupied_rank": [
+            28
+          ],
+          "response_spectral_raw_slices": [
+            743
+          ],
+          "response_spectral_projected_elements": [
+            1165024
+          ],
+          "response_spectral_complete_ao_tensors": [
+            0
+          ]
+        },
+        "exchange_response_pseudo_density_products": {
+          "response_pseudo_density_products": [
+            1
+          ],
+          "response_pseudo_density_flops": [
+            191296,
+            833504
+          ],
+          "response_pseudo_density_rectangular_elements": [
+            14884
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "metric_frechet_response": {
+          "response_full_rank_occupied_factor_first": [
+            1
+          ],
+          "response_retained_fitted_occupied_factor_first": [
+            1
+          ],
+          "cuda_error": [
+            0
+          ]
+        },
+        "response_output_and_synchronization": {
+          "host_to_device_bytes": [
+            77095
+          ],
+          "tensor_host_to_device_bytes": [
+            0
+          ],
+          "response_host_to_device_bytes": [
+            0
+          ],
+          "device_to_host_bytes": [
+            0
+          ],
+          "stream_synchronizations": [
+            1
+          ],
+          "atom_coordinates": [
+            57
+          ],
+          "cuda_error": [
+            0
+          ]
+        }
+      }
+    }
+  ]
+}

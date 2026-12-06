@@ -1,0 +1,581 @@
+{
+  "probe": "f5a",
+  "cases": [
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 3,
+      "mode": "gqc",
+      "incumbent": "L3/gqc/1065/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        0.7340968640055507,
+        0.707383903907612
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 0.0,
+      "force_component_abs": 1.5987211554602254e-14,
+      "bit_equal": {
+        "energy": true,
+        "force": false,
+        "history": true
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 24,
+          "empty_tiles": 0,
+          "min_active": 58,
+          "max_active": 64,
+          "active_sum": 1491,
+          "discovery_ao_jet_values": 24481792,
+          "point_ao_visits": 5941472,
+          "point_ao_square_sum": 369325632,
+          "dense_point_ao_square_sum": 391708672,
+          "discovery_d2h_bytes": 6240,
+          "reserved_device_bytes": 10900920,
+          "host_peak_bytes": 1160,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.036009718
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 24,
+          "empty_tiles": 0,
+          "min_active": 58,
+          "max_active": 64,
+          "active_sum": 1491,
+          "discovery_ao_jet_values": 24481792,
+          "point_ao_visits": 5941472,
+          "point_ao_square_sum": 369325632,
+          "dense_point_ao_square_sum": 391708672,
+          "discovery_d2h_bytes": 196,
+          "reserved_device_bytes": 10900920,
+          "host_peak_bytes": 1160,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.03059615
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 3,
+      "mode": "gqc",
+      "incumbent": "L3/gqc/9/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        1.4332372560165823,
+        1.4452392410021275
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 0.0,
+      "force_component_abs": 8.881784197001252e-14,
+      "bit_equal": {
+        "energy": true,
+        "force": false,
+        "history": true
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 53,
+          "empty_tiles": 0,
+          "min_active": 88,
+          "max_active": 121,
+          "active_sum": 5988,
+          "discovery_ao_jet_values": 105645168,
+          "point_ao_visits": 24458220,
+          "point_ao_square_sum": 2782158616,
+          "dense_point_ao_square_sum": 3222177624,
+          "discovery_d2h_bytes": 26076,
+          "reserved_device_bytes": 20538304,
+          "host_peak_bytes": 2320,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.036301205
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 53,
+          "empty_tiles": 0,
+          "min_active": 88,
+          "max_active": 121,
+          "active_sum": 5988,
+          "discovery_ao_jet_values": 105645168,
+          "point_ao_visits": 24458220,
+          "point_ao_square_sum": 2782158616,
+          "dense_point_ao_square_sum": 3222177624,
+          "discovery_d2h_bytes": 428,
+          "reserved_device_bytes": 20538304,
+          "host_peak_bytes": 2320,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.035246789
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 3,
+      "mode": "gqc-direct",
+      "incumbent": "L3/gqc-direct/1065/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc-direct/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        2.10942839900963,
+        2.116245095152408
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "exact",
+        "exact"
+      ],
+      "energy_abs": 1.1368683772161603e-13,
+      "force_component_abs": 9.769962616701378e-14,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 94,
+          "empty_tiles": 0,
+          "min_active": 47,
+          "max_active": 64,
+          "active_sum": 5711,
+          "discovery_ao_jet_values": 24481792,
+          "point_ao_visits": 5809376,
+          "point_ao_square_sum": 353768000,
+          "dense_point_ao_square_sum": 391708672,
+          "discovery_d2h_bytes": 24440,
+          "reserved_device_bytes": 2802104,
+          "host_peak_bytes": 2280,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.038887728
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 94,
+          "empty_tiles": 0,
+          "min_active": 47,
+          "max_active": 64,
+          "active_sum": 5711,
+          "discovery_ao_jet_values": 24481792,
+          "point_ao_visits": 5809376,
+          "point_ao_square_sum": 353768000,
+          "dense_point_ao_square_sum": 391708672,
+          "discovery_d2h_bytes": 756,
+          "reserved_device_bytes": 2802104,
+          "host_peak_bytes": 2280,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.036079036
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 3,
+      "mode": "gqc-direct",
+      "incumbent": "L3/gqc-direct/9/incumbent/result/results.jsonl",
+      "candidate": "L3/gqc-direct/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        8.859095690073445,
+        8.866567865945399
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "exact",
+        "exact"
+      ],
+      "energy_abs": 1.1368683772161603e-13,
+      "force_component_abs": 3.8813396940895473e-13,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 212,
+          "empty_tiles": 0,
+          "min_active": 77,
+          "max_active": 121,
+          "active_sum": 23076,
+          "discovery_ao_jet_values": 105645168,
+          "point_ao_visits": 23561196,
+          "point_ao_square_sum": 2591338264,
+          "dense_point_ao_square_sum": 3222177624,
+          "discovery_d2h_bytes": 104304,
+          "reserved_device_bytes": 5431792,
+          "host_peak_bytes": 4864,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.046939319
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 212,
+          "empty_tiles": 0,
+          "min_active": 77,
+          "max_active": 121,
+          "active_sum": 23076,
+          "discovery_ao_jet_values": 105645168,
+          "point_ao_visits": 23561196,
+          "point_ao_square_sum": 2591338264,
+          "dense_point_ao_square_sum": 3222177624,
+          "discovery_d2h_bytes": 1704,
+          "reserved_device_bytes": 5431792,
+          "host_peak_bytes": 4864,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.042448626
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 5,
+      "mode": "gqc",
+      "incumbent": "L5/gqc/1065/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        0.9310059871058911,
+        0.9568177070468664
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 0.0,
+      "force_component_abs": 1.687538997430238e-14,
+      "bit_equal": {
+        "energy": true,
+        "force": false,
+        "history": true
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 65,
+          "empty_tiles": 0,
+          "min_active": 52,
+          "max_active": 64,
+          "active_sum": 3989,
+          "discovery_ao_jet_values": 68114432,
+          "point_ao_visits": 16328528,
+          "point_ao_square_sum": 1003722080,
+          "dense_point_ao_square_sum": 1089830912,
+          "discovery_d2h_bytes": 16900,
+          "reserved_device_bytes": 10921912,
+          "host_peak_bytes": 1816,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.036730558
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 65,
+          "empty_tiles": 0,
+          "min_active": 52,
+          "max_active": 64,
+          "active_sum": 3989,
+          "discovery_ao_jet_values": 68114432,
+          "point_ao_visits": 16328528,
+          "point_ao_square_sum": 1003722080,
+          "dense_point_ao_square_sum": 1089830912,
+          "discovery_d2h_bytes": 524,
+          "reserved_device_bytes": 10921912,
+          "host_peak_bytes": 1816,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.036175064
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 5,
+      "mode": "gqc",
+      "incumbent": "L5/gqc/9/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        2.1030167578719556,
+        2.07727908808738
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "fitted",
+        "fitted"
+      ],
+      "energy_abs": 0.0,
+      "force_component_abs": 6.838973831690964e-14,
+      "bit_equal": {
+        "energy": true,
+        "force": false,
+        "history": true
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 143,
+          "empty_tiles": 0,
+          "min_active": 87,
+          "max_active": 121,
+          "active_sum": 15855,
+          "discovery_ao_jet_values": 284663088,
+          "point_ao_visits": 64665850,
+          "point_ao_square_sum": 7228561486,
+          "dense_point_ao_square_sum": 8682224184,
+          "discovery_d2h_bytes": 70356,
+          "reserved_device_bytes": 20626144,
+          "host_peak_bytes": 3760,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.038842141
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 143,
+          "empty_tiles": 0,
+          "min_active": 87,
+          "max_active": 121,
+          "active_sum": 15855,
+          "discovery_ao_jet_values": 284663088,
+          "point_ao_visits": 64665850,
+          "point_ao_square_sum": 7228561486,
+          "dense_point_ao_square_sum": 8682224184,
+          "discovery_d2h_bytes": 1152,
+          "reserved_device_bytes": 20626144,
+          "host_peak_bytes": 3760,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.034924974
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 5,
+      "mode": "gqc-direct",
+      "incumbent": "L5/gqc-direct/1065/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc-direct/1065/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        2.4211057301145047,
+        2.3803568130824715
+      ],
+      "iterations": [
+        11,
+        11
+      ],
+      "physical_fock_builds": [
+        11,
+        11
+      ],
+      "route": [
+        "exact",
+        "exact"
+      ],
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.794120407794253e-13,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 260,
+          "empty_tiles": 0,
+          "min_active": 24,
+          "max_active": 64,
+          "active_sum": 15506,
+          "discovery_ao_jet_values": 68114432,
+          "point_ao_visits": 15867728,
+          "point_ao_square_sum": 954795360,
+          "dense_point_ao_square_sum": 1089830912,
+          "discovery_d2h_bytes": 67600,
+          "reserved_device_bytes": 2887096,
+          "host_peak_bytes": 4936,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.054567404
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 260,
+          "empty_tiles": 0,
+          "min_active": 24,
+          "max_active": 64,
+          "active_sum": 15506,
+          "discovery_ao_jet_values": 68114432,
+          "point_ao_visits": 15867728,
+          "point_ao_square_sum": 954795360,
+          "dense_point_ao_square_sum": 1089830912,
+          "discovery_d2h_bytes": 2092,
+          "reserved_device_bytes": 2887096,
+          "host_peak_bytes": 4936,
+          "xc_evaluations": 11,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.04456242
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 5,
+      "mode": "gqc-direct",
+      "incumbent": "L5/gqc-direct/9/incumbent/result/results.jsonl",
+      "candidate": "L5/gqc-direct/9/candidate/result/results.jsonl",
+      "endpoint_seconds": [
+        9.751121690031141,
+        9.786772195016965
+      ],
+      "iterations": [
+        14,
+        14
+      ],
+      "physical_fock_builds": [
+        14,
+        14
+      ],
+      "route": [
+        "exact",
+        "exact"
+      ],
+      "energy_abs": 1.7053025658242404e-13,
+      "force_component_abs": 2.8679836283629356e-13,
+      "bit_equal": {
+        "energy": false,
+        "force": false,
+        "history": false
+      },
+      "ao_selection": [
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 570,
+          "empty_tiles": 0,
+          "min_active": 46,
+          "max_active": 121,
+          "active_sum": 61372,
+          "discovery_ao_jet_values": 284663088,
+          "point_ao_visits": 62804218,
+          "point_ao_square_sum": 6847170638,
+          "dense_point_ao_square_sum": 8682224184,
+          "discovery_d2h_bytes": 280440,
+          "reserved_device_bytes": 5781200,
+          "host_peak_bytes": 10592,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.068192736
+        },
+        {
+          "requested": 1,
+          "selected": 1,
+          "tiles": 570,
+          "empty_tiles": 0,
+          "min_active": 46,
+          "max_active": 121,
+          "active_sum": 61372,
+          "discovery_ao_jet_values": 284663088,
+          "point_ao_visits": 62804218,
+          "point_ao_square_sum": 6847170638,
+          "dense_point_ao_square_sum": 8682224184,
+          "discovery_d2h_bytes": 4580,
+          "reserved_device_bytes": 5781200,
+          "host_peak_bytes": 10592,
+          "xc_evaluations": 14,
+          "cutoff": 1e-16,
+          "discovery_seconds": 0.05388899
+        }
+      ],
+      "engagement_source": null,
+      "engagement": null
+    }
+  ]
+}
