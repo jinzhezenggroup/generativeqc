@@ -1,0 +1,954 @@
+diff --git a/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md b/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md
+new file mode 100644
+index 000000000..89c9f8f26
+--- /dev/null
++++ b/.agents/notes/implemented/performance/2026-12-06-compact-exact-direct-scf-xc-tiles.md
+@@ -0,0 +1,31 @@
++# Decision — Compact exact Direct SCF XC tiles
++
++Status: implemented
++Date: 2026-12-06
++
++## Decision
++
++Reuse the compact gradient SCF tile selection for restricted all-electron
++FP64 exact Direct with spherical shells through d and automatic resource
++selection. Gradient-dependent XC without a kinetic-energy-density
++term uses the selector for 65,536 to 1,048,576 points and at most 128
++public AOs. The public width bounds the active AO union in each tile.
++The device must support the existing full-rate FP64 matrix policy.
++
++Observe free bytes at preparation. Keep 1 GiB plus two four-jet FP64 AO
++windows at the selected width. Choose 4096, then 2048, then 1024 according
++to that observation. An allocation error retires the partial owner before
++a bounded smaller retry. Larger Direct workloads retain their 1024-point
++local SCF schedule. The force owner selects its tile independently.
++Explicit resource plans and caller-selected tiles retain their schedules.
++
++## Evidence
++
++The host policy exercises both headroom boundaries and the AO and grid
++limits. Matched cold energy-and-force controls exercise the compact Direct
++owner on both grid levels. See the implementing PR for the result and
++resource checks.
++
++## References
++
++#3521, #3522 and [the fitted tile decision](2026-12-03-compact-fitted-scf-xc-tiles.md).
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index 2a2954309..2ea82e8cb 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -488,6 +488,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+   bool warm_incumbent_deferred{};
+   std::size_t following_force_device_bytes{};
+   bool following_force_requested{};
++  std::unique_ptr<scf::CudaDirectGeometryLr, decltype(&scf::destroy_cuda_direct_geometry_lr)>
++      geometry_lr{nullptr, &scf::destroy_cuda_direct_geometry_lr};
+   unsigned pending_iterations{};
+   std::uint64_t pending_residual_matrix_products{};
+   std::array<std::uint64_t, kCudaKsChunkCapacity> pending_generations{};
+@@ -580,6 +582,40 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     }
+   }
+ 
++  void prepare_geometry_lr(bool cold) {
++    static const auto* selection = std::getenv("GENERATIVEQC_DIAG_DIRECT_GEOMETRY_RYS_LR");
++    if (!selection || std::strcmp(selection, "1") != 0 || !cold || geometry_lr ||
++        !has_range_correction || !range_correction || range_provider || fitted_coulomb ||
++        fitted_exchange || spins != 1 || nonlocal_correlation || incremental_direct_jk ||
++        precision_schedule.any_lower_precision() || runtime::active_device_resource_ledger ||
++        options.reference_memory_budget_bytes || options.density_fitting_memory_budget_bytes)
++      return;
++    const auto& orbital = provider.system();
++    const auto& exchange = range_correction->spec.exchange;
++    if (exchange.op != scf::FockOperator::LongRange || !exchange.present ||
++        exchange.approximation != scf::FockApproximation::Exact || exchange.omega <= 0.0 ||
++        orbital.basis_representation != core::kSphericalBasis || !orbital.ecp_terms.empty() ||
++        std::any_of(orbital.atoms.begin(), orbital.atoms.end(),
++                    [](const auto& atom) { return atom.ecp_core != 0; }))
++      return;
++    std::size_t free{}, total{};
++    check(cudaMemGetInfo(&free, &total));
++    if (following_force_device_bytes >= free) return;
++    scf::CudaDirectGeometryLr* source{};
++    std::size_t geometry_bytes{};
++    std::string detail;
++    check(scf::prepare_cuda_direct_geometry_lr(provider.cuda_direct_source(),
++                                               free - following_force_device_bytes,
++                                               &source, geometry_bytes, detail), detail);
++    geometry_lr.reset(source);
++    if (geometry_lr) {
++      resource.provider_device_bytes = sum(resource.provider_device_bytes, geometry_bytes);
++      runtime::df_progress::Scope event("cuda_ks_geometry_lr_prepare");
++      runtime::df_progress::Scope::number("geometry_lr_device_bytes", geometry_bytes);
++      event.finish();
++    }
++  }
++
+   void prepare_phase_source(bool cold, bool frozen_warm = false) {
+     using namespace scf::cuda_execution;
+     const bool mixed_source = budget_fock && !strict_refinement;
+@@ -2667,6 +2703,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     if (stream) cudaStreamSynchronize(stream);
+     if (range_fock_binding.stream && range_fock_binding.stream != stream)
+       cudaStreamSynchronize(range_fock_binding.stream);
++    geometry_lr.reset();
+     try {
+       retire_phase_source(false);
+     } catch (...) {
+@@ -2983,6 +3020,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       // Native cold guesses arrive as a density too. Preserve their provenance
+       // instead of treating every non-null pointer as a warm or external seed.
+       phase_source_cold = (!input || seed_origin == CudaKsSeedOrigin::NativeColdGuess) && !use_warm;
++      prepare_geometry_lr(phase_source_cold);
+       if (!retain_range_source) prepare_phase_source(phase_source_cold, use_warm);
+       // The bounded device-control prototype is qualified only for strict-FP64
+       // direct all-electron RKS. AUTO must stay on the legacy host-controlled
+@@ -3660,7 +3698,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+               scf::enqueue_prepared_cuda_exchange_correction(
+                   provider, *range_correction, alpha_density, beta_density, matrix, range_exchange,
+                   spins == 2 ? range_exchange + matrix : nullptr, range_jk_error, detail,
+-                  mixed_exchange, mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr),
++                  mixed_exchange, mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr,
++                  use_source ? geometry_lr.get() : nullptr),
+               false, 1, collect_work),
+           detail);
+       return;
+diff --git a/src/dft/ks_tile_policy.hpp b/src/dft/ks_tile_policy.hpp
+index c52732ab9..188566bd4 100644
+--- a/src/dft/ks_tile_policy.hpp
++++ b/src/dft/ks_tile_policy.hpp
+@@ -27,21 +27,21 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
+   return nao > 0 && nao <= 256 && points >= (1U << 19);
+ }
+ 
+-/** Compact, grid-heavy fitted RKS can amortize XC dispatch across larger panels.
++/** Compact, gradient-dependent RKS can amortize XC dispatch across larger panels.
+  * Kinetic-energy-density work uses more AO jets and retains the incumbent tile.
+- * Nonlocal, Direct, unrestricted and budgeted workloads keep their schedules. */
+-constexpr bool compact_fitted_scf_grid(std::size_t nao, std::size_t points,
+-                                       bool requires_tau) noexcept {
++ * The caller admits the fitted and exact Direct owners independently. */
++constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
++                                         bool requires_tau) noexcept {
+   return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
+ }
+ 
+ /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
+  * The reservation is advisory and uses live free bytes at preparation.
+  * A raced allocation can still fall back to a smaller tile. */
+-constexpr std::size_t compact_fitted_scf_tile(std::size_t nao, std::size_t points,
+-                                              bool requires_tau, std::size_t available,
+-                                              int compute_major, int fp32_fp64_ratio) noexcept {
+-  if (!compact_fitted_scf_grid(nao, points, requires_tau) ||
++constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
++                                                bool requires_tau, std::size_t available,
++                                                int compute_major, int fp32_fp64_ratio) noexcept {
++  if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
+       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
+     return 1024;
+   constexpr std::size_t reserve = 1ULL << 30;
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 9739d2fb2..73e55e27b 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -836,7 +836,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+       const auto domain = execution_plan_.nonlocal_correlation
+                               ? dft::nlc::Vv10DensityDomain::MolecularV1
+                               : dft::nlc::Vv10DensityDomain::StrictPositive;
+-      bool enlarged_fitted_scf = false;
++      bool enlarged_compact_scf = false;
+       if (options_.automatic_xc_tile_points) {
+         // Resolve the two consumers independently. Explicit SCF tiles retain
+         // force inheritance; an explicit force tile always wins over this policy.
+@@ -868,14 +868,28 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             dft::compact_gga_grid(basis_.nao, grid_.point_count());
+         const bool compact_fitted =
+             fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+-            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
++            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
++        // The public AO width bounds even the largest active-AO union.
++        // Select exact Direct by workload independently of XC identity.
++        const bool compact_direct =
++            fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
++            !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
++            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
++                                           metadata.requires_tau) &&
++            system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
++            system_.ecp_terms.empty() &&
++            std::none_of(system_.atoms.begin(), system_.atoms.end(),
++                         [](const auto& atom) { return atom.ecp_core != 0; }) &&
++            std::all_of(system_.shells.begin(), system_.shells.end(),
++                        [](const auto& shell) { return shell.angular_momentum <= 2; });
+         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
+                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
+                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
+         const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
+                                     basis_.nao < 512 &&
+                                     options_.application_precision_budget[0] == 0.0;
+-        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
++        if (unconstrained &&
++            (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
+           runtime::CudaTargetInfo target;
+           char device_name[256]{};
+           auto status = runtime::cuda_device_facts(device, target, device_name);
+@@ -891,11 +905,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             if (status != cudaSuccess)
+               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
+             const bool headroom = available >= (1ULL << 30);
+-            if (compact_fitted) {
+-              options_.xc_tile_points = dft::compact_fitted_scf_tile(
++            if (compact_fitted || compact_direct) {
++              options_.xc_tile_points = dft::compact_gradient_scf_tile(
+                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
+                   target.compute_capability_major, target.fp32_fp64_ratio);
+-              enlarged_fitted_scf = options_.xc_tile_points > 1024;
++              enlarged_compact_scf = options_.xc_tile_points > 1024;
+             } else if (headroom || large_nonlocal) {
+               options_.xc_tile_points = dft::automatic_ks_scf_tile(
+                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
+@@ -937,7 +951,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+           const auto pending = cudaGetLastError();
+           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
+             throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
+-          if (enlarged_fitted_scf && options_.xc_tile_points > 1024)
++          if (enlarged_compact_scf && options_.xc_tile_points > 1024)
+             options_.xc_tile_points /= 2;
+           else
+             options_.xc_tile_points = 256;
+diff --git a/src/scf/cuda/direct_jk.cpp b/src/scf/cuda/direct_jk.cpp
+index 92e4c8ca3..2c629cf92 100644
+--- a/src/scf/cuda/direct_jk.cpp
++++ b/src/scf/cuda/direct_jk.cpp
+@@ -1,5 +1,6 @@
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -10,6 +11,7 @@
+ #include <mutex>
+ #include <new>
+ #include <optional>
++#include <span>
+ #include <stdexcept>
+ #include <type_traits>
+ #include <utility>
+@@ -31,6 +33,7 @@
+ #include "scf/cuda/direct_pair_cache.hpp"
+ #include "scf/cuda/direct_response_pair_kernels.hpp"
+ #include "scf/cuda/direct_response_row_capacity.hpp"
++#include "scf/cuda/direct_rys_values.hpp"
+ #include "scf/cuda/metadata_upload.hpp"
+ #include "scf/cuda/topology.hpp"
+ #include "scf/cuda_direct_jk_device.hpp"
+@@ -1764,7 +1767,8 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+     double fixed_threshold, std::uint64_t* census, std::string& detail,
+     double* correction = nullptr, std::size_t correction_elements = 0, bool allow_resident = true,
+     bool allow_materialized_fixed = false, bool mixed_exchange = false, bool mixed_resident = false,
+-    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr) {
++    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr,
++    const DirectRysValueLaunch* geometry_lr = nullptr) {
+   return direct_jk_guard(plan, detail, [&] {
+     direct_jk_require(plan != nullptr, "null direct J/K plan");
+     if (allow_resident && plan->host_cache) {
+@@ -1810,7 +1814,7 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+         }
+       }
+     } profile_census{plan->stream};
+-    if (source_profile && !census) {
++    if (source_profile && !census && !geometry_lr) {
+       cudaStreamCaptureStatus capture{};
+       direct_jk_check(cudaStreamIsCapturing(plan->stream, &capture));
+       if (capture == cudaStreamCaptureStatusNone) {
+@@ -2085,8 +2089,25 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+         if (dispatch.canonical_exchange)
+           direct_jk_check(
+               cudaMemsetAsync(plan->canonical_exchange, 0, scratch_bytes, plan->stream));
++        if (geometry_lr) {
++          direct_jk_require(long_range_action && dispatch.canonical_exchange && !unrestricted &&
++                                !fixed && !resident && !census && !plan->canonical_work_count,
++                            "geometry-only Rys LR does not match this Direct action");
++          std::unique_ptr<runtime::cuda_trace::TraceRegion> rys_profile;
++          if (source_profile) {
++            rys_profile = std::make_unique<runtime::cuda_trace::TraceRegion>(
++                "lr_geometry_rys_recompute", plan->stream);
++            runtime::cuda_trace::trace_counter("geometry_rys_recompute_actions", 1);
++          }
++          auto rys = *geometry_lr;
++          rys.spin_density = plan->canonical_density;
++          rys.range_k_out = plan->canonical_exchange;
++          rys.omega = spec.exchange.omega;
++          direct_jk_check(launch_direct_rys_values(rys));
++        }
+         std::size_t value_offset = 0;
+-        for (std::size_t item = 0; item < plan->diagnostic.batch_size; ++item) {
++        const auto canonical_items = geometry_lr ? 0U : plan->diagnostic.batch_size;
++        for (std::size_t item = 0; item < canonical_items; ++item) {
+           const auto& offsets = plan->canonical_pair_offsets[item];
+           for (unsigned first = 0; first < 7U; ++first)
+             for (unsigned second = 0; second <= first; ++second) {
+@@ -2484,6 +2505,8 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
+   });
+ }
+ 
++#include "scf/cuda/direct_lr_geometry_lease.inc"
++
+ generativeqc_status enqueue_cuda_direct_jk_device(
+     CudaDirectJkPlan* plan, FockBuildSpec spec, const double* density, const double* beta,
+     std::size_t elements, double* coulomb, double* alpha_exchange, double* beta_exchange,
+diff --git a/src/scf/cuda/direct_lr_geometry_lease.inc b/src/scf/cuda/direct_lr_geometry_lease.inc
+new file mode 100644
+index 000000000..2374a25e3
+--- /dev/null
++++ b/src/scf/cuda/direct_lr_geometry_lease.inc
+@@ -0,0 +1,216 @@
++struct CudaDirectGeometryLr {
++  const CudaDirectJkPlan* owner{};
++  DirectRysValueLaunch launch{};
++  std::vector<void*> allocations;
++
++  ~CudaDirectGeometryLr() {
++    if (allocations.empty()) return;
++    (void)cudaStreamSynchronize(launch.stream);
++    for (auto* pointer : allocations) (void)runtime::resource_cuda_free(pointer);
++  }
++
++  template <class T>
++  T* allocate(std::size_t count) {
++    void* pointer{};
++    direct_jk_check(runtime::resource_cuda_malloc(&pointer, direct_jk_product(count, sizeof(T))));
++    try {
++      allocations.push_back(pointer);
++    } catch (...) {
++      (void)runtime::resource_cuda_free(pointer);
++      throw;
++    }
++    return static_cast<T*>(pointer);
++  }
++
++  template <class T>
++  T* upload(std::span<const T> values) {
++    auto* data = allocate<T>(values.size());
++    DirectJkDownloadFence fence{launch.stream};
++    direct_jk_check(cudaMemcpyAsync(data, values.data(), values.size_bytes(),
++                                    cudaMemcpyHostToDevice, launch.stream));
++    fence.complete();
++    return data;
++  }
++
++  template <class T>
++  std::vector<T> download(const T* data, std::size_t count) const {
++    std::vector<T> values(count);
++    DirectJkDownloadFence fence{launch.stream};
++    direct_jk_check(cudaMemcpyAsync(values.data(), data, count * sizeof(T),
++                                    cudaMemcpyDeviceToHost, launch.stream));
++    fence.complete();
++    return values;
++  }
++};
++
++generativeqc_status prepare_cuda_direct_geometry_lr(
++    CudaDirectJkPlan* plan, std::size_t maximum_bytes, CudaDirectGeometryLr** output,
++    std::size_t& bytes, std::string& detail) {
++  bytes = 0;
++  return direct_jk_guard(plan, detail, [&] {
++    direct_jk_require(output != nullptr && *output == nullptr, "invalid geometry LR lease output");
++    if (!plan || !plan->canonical_cartesian || !plan->canonical_pairs ||
++        plan->diagnostic.batch_size != 1 || !plan->generated_exchange ||
++        !plan->generated_exchange->shared || plan->canonical_work_count || plan->resident_values ||
++        plan->host_cache)
++      return;
++    const auto& shared = *plan->generated_exchange->shared;
++    const auto& batch = shared.batch;
++    const auto n = static_cast<std::size_t>(plan->canonical_batch.nbf);
++    if (!shared.value_capability || !shared.topology || batch.direct_maximum_shell_angular > 2U ||
++        n == 0 || n > 160 || n != static_cast<std::size_t>(batch.direct_nbf))
++      return;
++    const auto pairs = static_cast<std::size_t>(batch.total_shell_pairs);
++    const auto shells = static_cast<std::size_t>(batch.total_shells);
++    const auto required = n * n * sizeof(double) + pairs * (sizeof(double) + sizeof(std::uint32_t)) +
++                          sizeof(GeneratedShellPairStream) + sizeof(std::uint32_t);
++    if (required > maximum_bytes) return;
++    try {
++      auto candidate = std::make_unique<CudaDirectGeometryLr>();
++      candidate->owner = plan;
++      auto& launch = candidate->launch;
++      launch.stream = plan->stream;
++      launch.batch = batch;
++      launch.worker_blocks = shared.worker_blocks;
++      launch.screening_tolerance = plan->screening_tolerance;
++      launch.active = plan->canonical_active;
++      launch.range_op = DirectCoulombRange::Long;
++      launch.present_class_mask = shared.class_mask;
++      launch.geometry_only = true;
++      const auto original = candidate->download(plan->canonical_bounds, n * n);
++      std::vector<double> bounds(n * n);
++      for (std::size_t i = 0; i < n; ++i)
++        for (std::size_t j = 0; j <= i; ++j)
++          bounds[i * n + j] = bounds[j * n + i] = original[i * n + j];
++      auto topology = candidate->download(shared.topology, 1).front();
++      const auto starts = candidate->download(batch.shell_direct_ao_offsets, shells);
++      const auto angular = candidate->download(batch.shell_angular, shells);
++      const auto first = candidate->download(batch.shell_pair_first, pairs);
++      const auto second = candidate->download(batch.shell_pair_second, pairs);
++      constexpr auto pair_classes = detail::kDirectShellPairClassCount;
++      const auto segments = candidate->download(topology.pair_class_offsets, 2 * pair_classes);
++      auto order = candidate->download(topology.pair_order, pairs);
++      std::vector<double> maxima(pairs);
++      const auto width = [&](std::size_t shell) {
++        return (angular[shell] + 1U) * (angular[shell] + 2U) / 2U;
++      };
++      for (std::size_t pair = 0; pair < pairs; ++pair) {
++        const auto a = static_cast<std::size_t>(first[pair]), b = static_cast<std::size_t>(second[pair]);
++        direct_jk_require(a < shells && b < shells, "invalid geometry LR shell pair");
++        const auto begin_a = static_cast<std::size_t>(starts[a]), begin_b = static_cast<std::size_t>(starts[b]);
++        const auto end_a = begin_a + width(a), end_b = begin_b + width(b);
++        direct_jk_require(begin_a < end_a && end_a <= n && begin_b < end_b && end_b <= n,
++                          "invalid geometry LR Cartesian shell extent");
++        for (auto i = begin_a; i < end_a; ++i)
++          for (auto j = begin_b; j < end_b; ++j)
++            maxima[pair] = std::max(maxima[pair], bounds[i * n + j]);
++      }
++      direct_jk_require(std::ranges::all_of(order, [&](auto pair) { return pair < pairs; }),
++                        "invalid geometry LR shell pair order");
++      for (std::size_t cls = 0; cls < pair_classes; ++cls) {
++        const auto first_pair = segments[2 * cls], last_pair = segments[2 * cls + 1];
++        direct_jk_require(first_pair <= last_pair && last_pair <= pairs,
++                          "invalid geometry LR shell class extent");
++        std::stable_sort(order.begin() + first_pair, order.begin() + last_pair,
++                         [&](auto a, auto b) { return maxima[a] > maxima[b]; });
++      }
++      // Both the shell tail and AO predicate are geometry-only. The shell
++      // maxima are upper bounds over the same mirrored AO values.
++      topology.pair_order = candidate->upload<std::uint32_t>(order);
++      topology.shell_pair_bounds = candidate->upload<double>(maxima);
++      topology.shell_pair_density_bounds = nullptr;
++      topology.system_density_bounds = nullptr;
++      topology.system_pair_density_bounds = nullptr;
++      launch.class_heads = candidate->allocate<std::uint32_t>(1);
++      launch.topology = candidate->upload<GeneratedShellPairStream>({&topology, 1});
++      launch.schwarz_bounds = candidate->upload<double>(bounds);
++      bytes = required;
++      *output = candidate.release();
++    } catch (const DirectJkFailure& error) {
++      if (error.status != GENERATIVEQC_STATUS_OUT_OF_MEMORY) throw;
++      const auto pending = cudaGetLastError();
++      if (pending != cudaErrorMemoryAllocation) direct_jk_check(pending);
++    } catch (const std::bad_alloc&) {
++      // An optional host or device metadata owner must not displace the
++      // ordinary exact recurrence.
++    }
++  });
++}
++
++void destroy_cuda_direct_geometry_lr(CudaDirectGeometryLr* source) noexcept { delete source; }
++
++namespace {
++
++generativeqc_status compare_geometry_rys_lr_at_second_omega(
++    const CudaDirectGeometryLr& source, CudaDirectJkPlan* plan, FockBuildSpec spec,
++    const double* density, std::size_t elements, const char* path, std::string& detail) {
++  return direct_jk_guard(plan, detail, [&] {
++    // In this diagnostic only, run both implementations at a second radial
++    // parameter on the same device density. Neither writes the physical Fock.
++    spec.exchange.omega = 0.2;
++    CudaDirectGeometryLr scratch;
++    scratch.launch.stream = plan->stream;
++    auto* result = scratch.allocate<double>(elements);
++    auto* error = scratch.allocate<int>(1);
++    const auto apply = [&](const DirectRysValueLaunch* geometry) {
++      std::string message;
++      const auto status = enqueue_cuda_direct_jk_device_impl(
++          plan, spec, density, nullptr, elements, nullptr, result, nullptr, error, false, nullptr,
++          -1.0, nullptr, message, nullptr, 0, false, false, false, false, -1.0, nullptr, geometry);
++      if (status != GENERATIVEQC_STATUS_SUCCESS) throw DirectJkFailure{status, message};
++      direct_jk_require(!scratch.download(error, 1).front(), "nonfinite alternate erf K");
++      return scratch.download(result, elements);
++    };
++    const auto reference = apply(nullptr);
++    const auto candidate = apply(&source.launch);
++    double maximum{}, norm{}, difference{};
++    for (std::size_t i = 0; i < elements; ++i) {
++      const auto delta = candidate[i] - reference[i];
++      maximum = std::max(maximum, std::abs(delta));
++      difference += delta * delta;
++      norm += reference[i] * reference[i];
++    }
++    direct_jk_require(norm > 0 && std::isfinite(norm + difference),
++                      "alternate erf parity requires a finite nonzero reference");
++    const auto close = [](std::FILE* file) { if (file) std::fclose(file); };
++    const std::unique_ptr<std::FILE, decltype(close)> receipt(std::fopen(path, "w"), close);
++    if (!receipt ||
++        std::fprintf(receipt.get(),
++                     "{\"omega\":%.17g,\"max_abs\":%.17g,\"relative_frobenius\":%.17g}\n",
++                     spec.exchange.omega, maximum, std::sqrt(difference / norm)) < 0 ||
++        std::fflush(receipt.get()) != 0)
++      throw std::runtime_error("write alternate erf parity receipt");
++  });
++}
++
++}  // namespace
++
++generativeqc_status enqueue_cuda_direct_geometry_lr(
++    const CudaDirectGeometryLr& source, CudaDirectJkPlan* plan, FockBuildSpec spec,
++    const double* density, std::size_t elements, double* exchange, int* numerical_error,
++    std::string& detail) {
++  if (source.owner != plan || spec.spin != FockSpin::Restricted || spec.coulomb.present ||
++      !spec.exchange.present || spec.exchange.op != FockOperator::LongRange ||
++      spec.exchange.approximation != FockApproximation::Exact || !(spec.exchange.omega > 0.0) ||
++      !std::isfinite(spec.exchange.omega)) {
++    detail = "geometry LR topology is incompatible with the active owner or radial operator";
++    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
++  }
++  static const auto* parity_path = std::getenv("GENERATIVEQC_DIAG_GEOMETRY_LR_PARITY");
++  if (parity_path && *parity_path) {
++    cudaStreamCaptureStatus capture{};
++    if (cudaStreamIsCapturing(plan->stream, &capture) == cudaSuccess &&
++        capture == cudaStreamCaptureStatusNone) {
++      static std::atomic_flag sampled;
++      if (!sampled.test_and_set()) {
++        const auto status = compare_geometry_rys_lr_at_second_omega(
++            source, plan, spec, density, elements, parity_path, detail);
++        if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
++      }
++    }
++  }
++  return enqueue_cuda_direct_jk_device_impl(
++      plan, spec, density, nullptr, elements, nullptr, exchange, nullptr, numerical_error,
++      false, nullptr, -1.0, nullptr, detail, nullptr, 0, false, false, false, false, -1.0, nullptr,
++      &source.launch);
++}
+diff --git a/src/scf/cuda/direct_rys_values.cu b/src/scf/cuda/direct_rys_values.cu
+index 83ca24c3b..51f8e894d 100644
+--- a/src/scf/cuda/direct_rys_values.cu
++++ b/src/scf/cuda/direct_rys_values.cu
+@@ -200,10 +200,10 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
+     const DeviceBatch& batch, std::size_t first_pair, std::size_t second_pair,
+     double screening_tolerance, const double* shell_pair_bounds,
+     const ShellPairDensityBounds* shell_pair_density_bounds, bool unrestricted, bool want_j,
+-    bool want_k) {
++    bool want_k, bool geometry_only = false) {
+   const double quartet_bound = shell_pair_bounds[first_pair] * shell_pair_bounds[second_pair];
+   if (quartet_bound < screening_tolerance) return false;
+-  if (screening_tolerance <= 0.0) return true;
++  if (geometry_only || screening_tolerance <= 0.0) return true;
+ 
+   const std::int32_t system = batch.shell_pair_systems[first_pair];
+   const std::int32_t first_shell = batch.shell_pair_first[first_pair];
+@@ -241,6 +241,18 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
+   return !(quartet_bound * density_bound < screening_tolerance);
+ }
+ 
++__device__ __forceinline__ std::size_t geometry_probe_pair(std::size_t a, std::size_t b) {
++  const auto hi = a > b ? a : b;
++  const auto lo = a > b ? b : a;
++  return hi * (hi + 1) / 2 + lo;
++}
++
++__device__ __forceinline__ void mark_geometry_probe_quartet(
++    std::uint32_t* words, std::size_t i, std::size_t j, std::size_t k, std::size_t l) {
++  const auto slot = geometry_probe_pair(geometry_probe_pair(i, j), geometry_probe_pair(k, l));
++  atomicOr(words + slot / 32, 1U << (slot % 32));
++}
++
+ /** Direct non-symmetric global scatter of one box component (i,j,k,l) with weight v.
+  * Marked __noinline__ so this cold UHF/asymmetric path does not bloat register
+  * allocation in the symmetric RHF hot loops. */
+@@ -1419,7 +1431,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+     const double* schwarz_bounds, bool unrestricted, const double* total_density,
+     const double* spin_density, const std::uint8_t* active, double* coulomb_out, double* full_k_out,
+     double* range_k_out, DirectCoulombRange range_op, double omega, bool half_scatter_j,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -1534,7 +1547,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance) continue;
+@@ -1592,7 +1605,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+           s_state = 2;
+         } else if (rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                               topo.shell_pair_bounds, density_bounds, unrestricted,
+-                                              want_j, want_any_k)) {
++                                              want_j, want_any_k, geometry_only)) {
+           s_state = 1;
+         } else {
+           s_state = 0;
+@@ -1696,8 +1709,17 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+       __syncthreads();
+       const bool sym_k_smem = want_any_k && (s_sym_d != 0);
+ 
++      if (diagnostic_quartet_bits) {
++        for (int m = static_cast<int>(tid); m < kNTotal; m += kRysValueThreads) {
++          const int ab = m / kNCD, cd = m % kNCD;
++          if (s_Qab[ab] * s_Qcd[cd] >= screening_tolerance)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ab / kNB, ao_b + ab % kNB,
++                                        ao_c + cd / kND, ao_d + cd % kND);
++        }
++      }
++
+       // Primitive quartet loop
+-      const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++      const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+       for (std::int64_t pb = pb_begin; pb < pb_end; ++pb) {
+         for (std::int64_t pk = pk_begin; pk < pk_end; ++pk) {
+           if (tid < 2U) {
+@@ -1715,7 +1737,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+             const double prefactor = kTwoPi52 * bra.weighted_coefficient *
+                                      ket.weighted_coefficient / (p * q * sqrt(pq_sum));
+             const bool lr_eq =
+-                need_lr && direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
++                !geometry_only && need_lr &&
++                direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
+             if (tid == 0U) {
+               s_prim[0] = p;
+               s_prim[1] = q;
+@@ -2488,7 +2511,8 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -2509,7 +2533,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+   const std::size_t mat_size = n * n;
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -2554,7 +2578,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+     if (ket_begin >= ket_end) continue;
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -2608,7 +2632,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -2736,6 +2760,8 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+                   q_ij * schwarz_bounds[phys_off + matrix_index(k, l, n)] < screening_tolerance) {
+                 eri_lr[m_s] = 0.0;
+               } else {
++                if (diagnostic_quartet_bits)
++                  mark_geometry_probe_quartet(diagnostic_quartet_bits, i, j, k, l);
+                 eri_lr[m_s] *= nabc * kCartNorm[LD][id];
+               }
+             }
+@@ -2865,7 +2891,8 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -2910,7 +2937,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+   const unsigned spin_count = unrestricted ? 2U : 1U;
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -2954,7 +2981,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -3003,7 +3030,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -3126,6 +3153,9 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+         } else {
+           const int ia = ab_idx / kNB, ib = ab_idx % kNB;
+           const int ic = cd_idx / kND, id = cd_idx % kND;
++          if (diagnostic_quartet_bits)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ia, ao_b + ib,
++                                        ao_c + ic, ao_d + id);
+           s_eri_lr[m] *=
+               sym * kCartNorm[LA][ia] * kCartNorm[LB][ib] * kCartNorm[LC][ic] * kCartNorm[LD][id];
+         }
+@@ -3247,7 +3277,8 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -3293,7 +3324,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+   const unsigned spin_count = unrestricted ? 2U : 1U;
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -3337,7 +3368,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -3386,7 +3417,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -3512,6 +3543,9 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+         } else {
+           const int ia = ab_idx / kNB, ib = ab_idx % kNB;
+           const int ic = cd_idx / kND, id = cd_idx % kND;
++          if (diagnostic_quartet_bits)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ia, ao_b + ib,
++                                        ao_c + ic, ao_d + id);
+           s_eri_lr[m] *=
+               sym * kCartNorm[LA][ia] * kCartNorm[LB][ib] * kCartNorm[LC][ic] * kCartNorm[LD][id];
+         }
+@@ -3632,23 +3666,27 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_small_lr_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else if constexpr (kNTotal <= 81) {
+       const unsigned blocks = (raw_blocks * 2U) < 1360U ? (raw_blocks * 2U) : 1360U;
+       direct_rys_value_subwarp_lr_kernel<LA, LB, LC, LD, 8><<<blocks, 64U, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else if constexpr (kNTotal <= 360) {
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_warp_lr_kernel<LA, LB, LC, LD, 4><<<blocks, 128U, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else {
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+           req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
+-          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
++          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, req.geometry_only,
++          req.diagnostic_quartet_bits);
+     }
+     return cudaGetLastError();
+   }
+@@ -3681,7 +3719,7 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
+     direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+         req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+         req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
+-        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
++        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, false, nullptr);
+   }
+   return cudaGetLastError();
+ }
+@@ -3700,6 +3738,11 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
+                           (req.range_k_out != nullptr) &&
+                           (req.range_op == DirectCoulombRange::Long);
+ 
++  if (req.geometry_only && (!is_lr_only || req.unrestricted || req.batch.batch_size != 1 ||
++                            req.batch.direct_maximum_shell_angular > 2U))
++    return cudaErrorInvalidValue;
++  if (req.diagnostic_quartet_bits && !req.geometry_only) return cudaErrorInvalidValue;
++
+   // When this Rys launch owns all active classes (skip_class_mask == 0),
+   // use half-scatter (1 atomicAdd instead of 2) + 5 us post-symmetrization!
+   const bool half_scatter_j = (req.skip_class_mask == 0ULL) && (req.coulomb_out != nullptr);
+@@ -3730,6 +3773,8 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
+       err = launch_one_rys_value_class<LA, LB, LC, LD>(req, CLS, half_scatter_j, sym_k_flag, \
+                                                        is_lr_only);                          \
+       if (err != cudaSuccess) return err;                                                    \
++      if (req.diagnostic_launched_classes)                                               \
++        *req.diagnostic_launched_classes |= std::uint64_t{1} << (CLS);                   \
+     }                                                                                        \
+   } while (0)
+ 
+diff --git a/src/scf/cuda/direct_rys_values.hpp b/src/scf/cuda/direct_rys_values.hpp
+index 38c0fc7f0..f50b8d603 100644
+--- a/src/scf/cuda/direct_rys_values.hpp
++++ b/src/scf/cuda/direct_rys_values.hpp
+@@ -41,6 +41,11 @@ struct DirectRysValueLaunch {
+   // density-symmetry flag during restricted exchange dispatch; otherwise untouched and never a
+   // Rys work census).
+   std::uint32_t* class_heads{};
++  // Diagnostic singleton restricted erf action, with mirrored canonical AO
++  // bounds and shell maxima sorted by those same bounds.
++  bool geometry_only{};
++  std::uint32_t* diagnostic_quartet_bits{};
++  std::uint64_t* diagnostic_launched_classes{};  // host bitset
+ };
+ 
+ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req);
+diff --git a/src/scf/cuda_direct_jk_device.hpp b/src/scf/cuda_direct_jk_device.hpp
+index 7c065ee8c..e0b6620cd 100644
+--- a/src/scf/cuda_direct_jk_device.hpp
++++ b/src/scf/cuda_direct_jk_device.hpp
+@@ -16,6 +16,21 @@ namespace cuda_execution {
+ struct MatrixLibraryResources;
+ }
+ 
++struct CudaDirectGeometryLr;
++
++/** Optional geometry-only topology for the same exact Cartesian LR operator.
++ * No ERI values are retained. The ordinary Direct owner and its stream must
++ * outlive this lease. Capacity or shape refusal leaves output null. */
++generativeqc_status prepare_cuda_direct_geometry_lr(
++    CudaDirectJkPlan* plan, std::size_t maximum_bytes, CudaDirectGeometryLr** output,
++    std::size_t& bytes, std::string& detail);
++void destroy_cuda_direct_geometry_lr(CudaDirectGeometryLr* source) noexcept;
++
++generativeqc_status enqueue_cuda_direct_geometry_lr(
++    const CudaDirectGeometryLr& source, CudaDirectJkPlan* plan, FockBuildSpec spec,
++    const double* density, std::size_t elements, double* exchange, int* numerical_error,
++    std::string& detail);
++
+ /** Borrow the provider's ordinary nonblocking stream. Density producers,
+  * XC and matrix consumers can enqueue on it without an intervening host
+  * transfer or fence. The plan must outlive all borrowers; destruction drains
+diff --git a/src/scf/cuda_fock_execution.cpp b/src/scf/cuda_fock_execution.cpp
+index 1c0c373dc..641601672 100644
+--- a/src/scf/cuda_fock_execution.cpp
++++ b/src/scf/cuda_fock_execution.cpp
+@@ -576,7 +576,7 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
+     const PreparedFockPlan& plan, const ResolvedFockBuild& correction, const double* density,
+     const double* beta, std::size_t matrix_elements, double* alpha_exchange, double* beta_exchange,
+     int* numerical_error, std::string& detail, bool mixed_exchange,
+-    std::uint64_t* mixed_work_count) {
++    std::uint64_t* mixed_work_count, const CudaDirectGeometryLr* geometry_lr) {
+   const auto binding = prepared_cuda_fock_binding(plan);
+   auto* source = plan.cuda_direct_source();
+   const auto& primary = plan.strategy();
+@@ -608,6 +608,9 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
+     return enqueue_cuda_direct_jk_device_mixed_j(source, spec, density, beta, matrix_elements,
+                                                  nullptr, alpha_exchange, beta_exchange,
+                                                  numerical_error, detail, mixed_work_count, true);
++  if (geometry_lr && !beta && !beta_exchange && spec.exchange.op == FockOperator::LongRange)
++    return enqueue_cuda_direct_geometry_lr(*geometry_lr, source, spec, density, matrix_elements,
++                                           alpha_exchange, numerical_error, detail);
+   return enqueue_cuda_direct_jk_device(source, spec, density, beta, matrix_elements, nullptr,
+                                        alpha_exchange, beta_exchange, numerical_error, detail);
+ }
+diff --git a/src/scf/cuda_fock_execution.hpp b/src/scf/cuda_fock_execution.hpp
+index 17a14b5aa..c423e098a 100644
+--- a/src/scf/cuda_fock_execution.hpp
++++ b/src/scf/cuda_fock_execution.hpp
+@@ -14,6 +14,8 @@
+ 
+ namespace generativeqc::scf {
+ 
++struct CudaDirectGeometryLr;
++
+ namespace cuda_execution {
+ struct MatrixLibraryResources;
+ }
+@@ -249,7 +251,7 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
+     const PreparedFockPlan& plan, const ResolvedFockBuild& correction, const double* density,
+     const double* beta, std::size_t matrix_elements, double* alpha_exchange, double* beta_exchange,
+     int* numerical_error, std::string& detail, bool mixed_exchange = false,
+-    std::uint64_t* mixed_work_count = nullptr);
++    std::uint64_t* mixed_work_count = nullptr, const CudaDirectGeometryLr* geometry_lr = nullptr);
+ 
+ }  // namespace generativeqc::scf
+ 
+diff --git a/tests/python/test_ks_tile_policy.py b/tests/python/test_ks_tile_policy.py
+index 220508ef8..548b9e536 100644
+--- a/tests/python/test_ks_tile_policy.py
++++ b/tests/python/test_ks_tile_policy.py
+@@ -263,31 +263,31 @@ int main() {
+     assert list(map(int, result.stdout.split())) == [expected for _, expected in cases]
+ 
+ 
+-def test_compact_fitted_scf_uses_measured_headroom(
++def test_compact_gradient_scf_uses_measured_headroom(
+     tmp_path: Path, required_native_cxx: NativeCxx
+ ) -> None:
+-    """Compact fitted workloads step down through both bounded SCF tiles."""
+-    unit = tmp_path / "fitted_tiles.cpp"
++    """Compact gradient workloads step down through both bounded SCF tiles."""
++    unit = tmp_path / "compact_tiles.cpp"
+     unit.write_text(
+         r"""
+ #include "dft/ks_tile_policy.hpp"
+-using generativeqc::dft::compact_fitted_scf_tile;
++using generativeqc::dft::compact_gradient_scf_tile;
+ constexpr std::size_t reserve = 1ULL << 30;
+ constexpr std::size_t bytes_per_point = 2 * 4 * 8 * 128;
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
+-static_assert(compact_fitted_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
++static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
+ int main() {}
+ """
+     )
+     required_native_cxx.build_executable(
+         [unit],
+-        tmp_path / "fitted_tiles",
++        tmp_path / "compact_tiles",
+         compile_args=(
+             "-std=c++20",
+             "-I" + str(Path(__file__).resolve().parents[2] / "src"),

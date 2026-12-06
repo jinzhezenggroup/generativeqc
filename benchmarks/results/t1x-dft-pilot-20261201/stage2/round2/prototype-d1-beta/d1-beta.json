@@ -1,0 +1,19 @@
+{
+  "revision": "2f8c4b26178befd51c2218af693f46bf6a5f4e3b",
+  "tree": "5868d2b792b05aef639706e80a0fbef0ad8e7ac0",
+  "fetch_utc": "2026-12-06T06:33:27Z",
+  "native_source_identity": "6d23690cc1197ad645bbafe7be4d823d21d1ba24f61b0e4b5b5098c135c86017",
+  "task_files": {
+    "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+  },
+  "base_archive_sha256": "d5ff9cc082fb96e0ab009195e60184c17741ddfe4a589000954f98d0e48d9984",
+  "overlay_sha256": "4f73b50f099a319ddc0749f03388f17ca5101bc480b1725650c2bb4975e05957",
+  "inventory_sha256": "ce13f83f96b41b24ac5414fdd22c2ee4cb2cae06702bef8c70b53463aca18c46",
+  "changed_files": 984,
+  "removed_files": 587,
+  "protocol": {
+    "use": "Stage 2 round 2, notebook diagnostics on registered off-block controls"
+  },
+  "base_revision": "12b414de54489cfea1aa623cb14d752ec093fd37",
+  "upstream_revision": "613fb979fd93c61ad9d60cb36e8b2813b4fcea18"
+}

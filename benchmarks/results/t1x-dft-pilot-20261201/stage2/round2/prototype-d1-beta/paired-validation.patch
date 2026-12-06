@@ -1,0 +1,44 @@
+--- a/paired_campaign.py
++++ b/paired_campaign.py
+@@ -17,6 +17,7 @@
+ 
+ HERE = Path(__file__).resolve().parent
+ LEVELS = (3, 5)
++PAIR_CHECK = None
+ BENCHMARKS = {
+     "p1a-direct": ("p1-erf", "direct", ("P1a",)),
+     "p1a-df": ("p1-erf", "df", ("P1a",)),
+@@ -91,7 +92,7 @@
+         "paired_", "resident_", "lr_gpu_replay", "raw_three_center_generation",
+         "diagnostic_", "response_auxiliary_tile", "xc_tile", "proof", "stationary",
+         "ks_xc", "ks_jk", "ks_fock", "force", "metric", "peak_bytes", "capacity",
+-        "canonical_", "generated_", "recurrence_",
++        "canonical_", "generated_", "recurrence_", "geometry_rys", "geometry_lr",
+     )
+     counters, progress, progress_values, regions = {}, {}, {}, {}
+     hashes = {}
+@@ -331,10 +332,12 @@
+             pairs = []
+             for repetition in range(7):
+                 sequence = ("candidate", "incumbent") if repetition % 2 else ("incumbent", "candidate")
+-                pair = {}
++                pair, endpoints = {}, {}
+                 for variant in sequence:
+                     receipt, *_ = run(row, level, mode, kind if variant == "candidate" else "base",
+                                       knobs if variant == "candidate" else ())
++                    if PAIR_CHECK:
++                        endpoints[variant] = receipt
+                     errors = compare(receipt, oracle)
+                     if any(errors[name] > caps[name] for name in caps):
+                         failure = dict(row, level=level, variant=variant, delta=errors, caps=caps)
+@@ -356,6 +359,10 @@
+                         "energy_change": receipt["final_energy_change"],
+                         "density_rms": receipt["final_density_rms"],
+                     }
++                if PAIR_CHECK:
++                    pair["endpoint_parity"] = PAIR_CHECK(
++                        row, level, endpoints["incumbent"], endpoints["candidate"], caps,
++                    )
+                 pairs.append(pair)
+                 saving = [p["incumbent"]["seconds"] - p["candidate"]["seconds"] for p in pairs]
+                 if len(pairs) >= 3 and (max(saving) - min(saving)) < abs(statistics.median(saving)):
