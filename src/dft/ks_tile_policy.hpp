@@ -31,7 +31,7 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
  * Kinetic-energy-density work uses more AO jets and retains the incumbent tile.
  * The caller admits the fitted and exact Direct owners independently. */
 constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
-                                       bool requires_tau) noexcept {
+                                         bool requires_tau) noexcept {
   return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
 }
 
@@ -39,8 +39,8 @@ constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
  * The reservation is advisory and uses live free bytes at preparation.
  * A raced allocation can still fall back to a smaller tile. */
 constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
-                                              bool requires_tau, std::size_t available,
-                                              int compute_major, int fp32_fp64_ratio) noexcept {
+                                                bool requires_tau, std::size_t available,
+                                                int compute_major, int fp32_fp64_ratio) noexcept {
   if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 1024;

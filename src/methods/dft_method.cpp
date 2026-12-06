@@ -874,7 +874,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
         const bool compact_direct =
             fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
             !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
-            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau) &&
+            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
+                                           metadata.requires_tau) &&
             system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
             system_.ecp_terms.empty() &&
             std::none_of(system_.atoms.begin(), system_.atoms.end(),
