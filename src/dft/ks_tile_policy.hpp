@@ -27,21 +27,21 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
   return nao > 0 && nao <= 256 && points >= (1U << 19);
 }
 
-/** Compact, grid-heavy fitted RKS can amortize XC dispatch across larger panels.
+/** Compact, gradient-dependent RKS can amortize XC dispatch across larger panels.
  * Kinetic-energy-density work uses more AO jets and retains the incumbent tile.
- * Nonlocal, Direct, unrestricted and budgeted workloads keep their schedules. */
-constexpr bool compact_fitted_scf_grid(std::size_t nao, std::size_t points,
-                                       bool requires_tau) noexcept {
+ * The caller admits the fitted and exact Direct owners independently. */
+constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
+                                         bool requires_tau) noexcept {
   return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
 }
 
 /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
  * The reservation is advisory and uses live free bytes at preparation.
  * A raced allocation can still fall back to a smaller tile. */
-constexpr std::size_t compact_fitted_scf_tile(std::size_t nao, std::size_t points,
-                                              bool requires_tau, std::size_t available,
-                                              int compute_major, int fp32_fp64_ratio) noexcept {
-  if (!compact_fitted_scf_grid(nao, points, requires_tau) ||
+constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
+                                                bool requires_tau, std::size_t available,
+                                                int compute_major, int fp32_fp64_ratio) noexcept {
+  if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 1024;
   constexpr std::size_t reserve = 1ULL << 30;
