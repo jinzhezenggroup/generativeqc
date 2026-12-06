@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "/tmp/gqc-s2r2-ps1-model/adjudicate-d1-alpha.py", line 66, in <module>
+    print(json.dumps(adjudicate(read(args.receipts), read(args.d0), read(args.targets)), indent=2))
+                                                     ~~~~^^^^^^^^^
+  File "/tmp/gqc-s2r2-ps1-model/adjudicate-d1-alpha.py", line 17, in read
+    return json.loads(path.read_text())
+                      ~~~~~~~~~~~~~~^^
+  File "/root/miniconda3/lib/python3.13/pathlib/_local.py", line 546, in read_text
+    return PathBase.read_text(self, encoding, errors, newline)
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/miniconda3/lib/python3.13/pathlib/_abc.py", line 632, in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors, newline=newline) as f:
+         ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/miniconda3/lib/python3.13/pathlib/_local.py", line 537, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/tmp/gqc-s2r2-d0-065232/reduced-d0.json'

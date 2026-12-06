@@ -1,0 +1,209 @@
+{
+  "timer": "cuda-events",
+  "cartesian_ao_count": 129,
+  "canonical_values_visited": 31228167,
+  "canonical_recurrence_evaluations": 31228167,
+  "canonical_retained": 31228167,
+  "rys_retained": 31228167,
+  "missing": 0,
+  "extra": 0,
+  "rys_class_mask": 2097151,
+  "exchange_max_abs": 7.771561172376096e-15,
+  "exchange_relative_frobenius": 4.868049786554262e-15,
+  "canonical_ms": [
+    444.502075,
+    443.197205,
+    443.256439,
+    442.608307,
+    441.638824
+  ],
+  "rys_ms": [
+    60.1818237,
+    59.3840332,
+    60.1120644,
+    59.840992,
+    60.4541435
+  ],
+  "coverage_by_angular_bucket": [
+    {
+      "canonical": 443640,
+      "rys": 443640,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1717146,
+      "rys": 1717146,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1653039,
+      "rys": 1653039,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 2452622,
+      "rys": 2452622,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 4733194,
+      "rys": 4733194,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 3385619,
+      "rys": 3385619,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1618304,
+      "rys": 1618304,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 3117040,
+      "rys": 3117040,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 4462366,
+      "rys": 4462366,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1470270,
+      "rys": 1470270,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 774054,
+      "rys": 774054,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1500144,
+      "rys": 1500144,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 2143375,
+      "rys": 2143375,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 1416403,
+      "rys": 1416403,
+      "missing": 0,
+      "extra": 0
+    },
+    {
+      "canonical": 340951,
+      "rys": 340951,
+      "missing": 0,
+      "extra": 0
+    }
+  ],
+  "canonical_density_sha256": "4b5a29151aa707970a7bb1916dd9018785eca2ed09ee29666b1cf8dfcdbb4bcd",
+  "rys_density_sha256": "4b5a29151aa707970a7bb1916dd9018785eca2ed09ee29666b1cf8dfcdbb4bcd",
+  "id": "t1x:C6H12O/rxn5941:1941",
+  "level": 3,
+  "rys_kernel_classes": [
+    {
+      "class": "ssss",
+      "kernel": "small"
+    },
+    {
+      "class": "psss",
+      "kernel": "small"
+    },
+    {
+      "class": "psps",
+      "kernel": "small"
+    },
+    {
+      "class": "ppss",
+      "kernel": "small"
+    },
+    {
+      "class": "ppps",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "pppp",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dsss",
+      "kernel": "small"
+    },
+    {
+      "class": "dsps",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dspp",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dsds",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dpss",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dpps",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "dppp",
+      "kernel": "warp"
+    },
+    {
+      "class": "dpds",
+      "kernel": "warp"
+    },
+    {
+      "class": "dpdp",
+      "kernel": "warp"
+    },
+    {
+      "class": "ddss",
+      "kernel": "subwarp"
+    },
+    {
+      "class": "ddps",
+      "kernel": "warp"
+    },
+    {
+      "class": "ddpp",
+      "kernel": "warp"
+    },
+    {
+      "class": "ddds",
+      "kernel": "warp"
+    },
+    {
+      "class": "dddp",
+      "kernel": "cta"
+    },
+    {
+      "class": "dddd",
+      "kernel": "cta"
+    }
+  ]
+}
