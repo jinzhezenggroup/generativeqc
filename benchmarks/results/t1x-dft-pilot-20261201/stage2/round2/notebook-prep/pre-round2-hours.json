@@ -1,0 +1,346 @@
+{
+  "totals": {
+    "build": {
+      "seconds": 7122,
+      "card_hours": 1.9783333333333333
+    },
+    "track0": {
+      "seconds": 26,
+      "card_hours": 0.007222222222222222
+    },
+    "worker": {
+      "seconds": 50,
+      "card_hours": 0.013888888888888888
+    },
+    "c1": {
+      "seconds": 53518,
+      "card_hours": 14.866111111111111
+    },
+    "all": {
+      "seconds": 60716,
+      "card_hours": 16.865555555555556
+    }
+  },
+  "windows": [
+    {
+      "start": "2026-12-05T11:51:09Z",
+      "end": "2026-12-05T12:38:16Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-phase-b-base-b76b717",
+      "exit": 2,
+      "seconds": 2827
+    },
+    {
+      "start": "2026-12-05T12:39:49Z",
+      "end": "2026-12-05T12:56:43Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p1-erf-a8af8df",
+      "exit": 0,
+      "seconds": 1014
+    },
+    {
+      "start": "2026-12-05T12:56:44Z",
+      "end": "2026-12-05T12:57:56Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p2-refusal-258ea10",
+      "exit": 0,
+      "seconds": 72
+    },
+    {
+      "start": "2026-12-05T12:57:56Z",
+      "end": "2026-12-05T12:58:35Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p3-panels-009741a",
+      "exit": 0,
+      "seconds": 39
+    },
+    {
+      "start": "2026-12-05T12:58:35Z",
+      "end": "2026-12-05T13:15:51Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p4-three-center-1ed924d",
+      "exit": 1,
+      "seconds": 1036
+    },
+    {
+      "start": "2026-12-05T13:15:51Z",
+      "end": "2026-12-05T13:17:28Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p5-direct-xc-834ef05",
+      "exit": 0,
+      "seconds": 97
+    },
+    {
+      "start": "2026-12-05T13:17:28Z",
+      "end": "2026-12-05T13:17:54Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-audit-66dc401",
+      "exit": 0,
+      "seconds": 26
+    },
+    {
+      "start": "2026-12-05T13:17:54Z",
+      "end": "2026-12-05T13:18:31Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-export-2e073b8",
+      "exit": 0,
+      "seconds": 37
+    },
+    {
+      "start": "2026-12-05T13:18:31Z",
+      "end": "2026-12-05T13:42:22Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-combined-f852106",
+      "exit": 0,
+      "seconds": 1431
+    },
+    {
+      "start": "2026-12-05T13:42:22Z",
+      "end": "2026-12-05T13:44:08Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p4-typed-582a3bf",
+      "exit": 0,
+      "seconds": 106
+    },
+    {
+      "start": "2026-12-05T13:44:08Z",
+      "end": "2026-12-05T13:45:38Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-export-fixed-b7be5eb",
+      "exit": 0,
+      "seconds": 90
+    },
+    {
+      "start": "2026-12-05T13:47:18Z",
+      "end": "2026-12-05T13:47:27Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-identities",
+      "exit": 0,
+      "seconds": 9
+    },
+    {
+      "start": "2026-12-05T13:47:27Z",
+      "end": "2026-12-05T13:47:36Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-track0-a",
+      "exit": 0,
+      "seconds": 9
+    },
+    {
+      "start": "2026-12-05T13:47:36Z",
+      "end": "2026-12-05T13:47:45Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-track0-e",
+      "exit": 1,
+      "seconds": 9
+    },
+    {
+      "start": "2026-12-05T13:49:39Z",
+      "end": "2026-12-05T13:52:04Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-export-pbe-b7be5eb",
+      "exit": 0,
+      "seconds": 145
+    },
+    {
+      "start": "2026-12-05T13:52:04Z",
+      "end": "2026-12-05T13:52:12Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-track0-e-pbe",
+      "exit": 0,
+      "seconds": 8
+    },
+    {
+      "start": "2026-12-05T13:53:04Z",
+      "end": "2026-12-05T13:53:54Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-worker-smoke",
+      "exit": 1,
+      "seconds": 50
+    },
+    {
+      "start": "2026-12-05T13:54:16Z",
+      "end": "2026-12-05T15:35:30Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1a-direct",
+      "exit": 0,
+      "seconds": 6074
+    },
+    {
+      "start": "2026-12-05T15:35:30Z",
+      "end": "2026-12-05T16:47:39Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1a-df",
+      "exit": 0,
+      "seconds": 4329
+    },
+    {
+      "start": "2026-12-05T16:47:40Z",
+      "end": "2026-12-05T17:23:20Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1b-df",
+      "exit": 0,
+      "seconds": 2140
+    },
+    {
+      "start": "2026-12-05T17:23:21Z",
+      "end": "2026-12-05T17:58:51Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1b-df-shared",
+      "exit": 0,
+      "seconds": 2130
+    },
+    {
+      "start": "2026-12-05T17:58:52Z",
+      "end": "2026-12-05T18:43:10Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1b-direct",
+      "exit": 0,
+      "seconds": 2658
+    },
+    {
+      "start": "2026-12-05T18:43:11Z",
+      "end": "2026-12-05T19:23:33Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p2",
+      "exit": 0,
+      "seconds": 2422
+    },
+    {
+      "start": "2026-12-05T19:23:34Z",
+      "end": "2026-12-05T20:33:48Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p3-raw",
+      "exit": 0,
+      "seconds": 4214
+    },
+    {
+      "start": "2026-12-05T20:33:48Z",
+      "end": "2026-12-05T21:41:46Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p3-tile",
+      "exit": 0,
+      "seconds": 4078
+    },
+    {
+      "start": "2026-12-05T21:41:46Z",
+      "end": "2026-12-05T22:47:05Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p3-both",
+      "exit": 0,
+      "seconds": 3919
+    },
+    {
+      "start": "2026-12-05T22:47:05Z",
+      "end": "2026-12-05T23:19:07Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p4",
+      "exit": 0,
+      "seconds": 1922
+    },
+    {
+      "start": "2026-12-05T23:19:07Z",
+      "end": "2026-12-05T23:24:10Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-raw-evidence",
+      "exit": 0,
+      "seconds": 303
+    },
+    {
+      "start": "2026-12-05T23:24:10Z",
+      "end": "2026-12-06T00:07:52Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p5",
+      "exit": 0,
+      "seconds": 2622
+    },
+    {
+      "start": "2026-12-06T00:07:52Z",
+      "end": "2026-12-06T00:40:52Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-df-exact-combined",
+      "exit": 0,
+      "seconds": 1980
+    },
+    {
+      "start": "2026-12-06T00:40:53Z",
+      "end": "2026-12-06T01:12:54Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-df-fitted-combined",
+      "exit": 0,
+      "seconds": 1921
+    },
+    {
+      "start": "2026-12-06T01:12:54Z",
+      "end": "2026-12-06T01:39:11Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-df-combined",
+      "exit": 0,
+      "seconds": 1577
+    },
+    {
+      "start": "2026-12-06T01:39:11Z",
+      "end": "2026-12-06T03:02:01Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-direct-combined",
+      "exit": 0,
+      "seconds": 4970
+    },
+    {
+      "start": "2026-12-06T03:02:14Z",
+      "end": "2026-12-06T03:02:33Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-registered-worker-export",
+      "exit": 0,
+      "seconds": 19
+    },
+    {
+      "start": "2026-12-06T03:02:33Z",
+      "end": "2026-12-06T03:04:38Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p1a-census-5d18919",
+      "exit": 0,
+      "seconds": 125
+    },
+    {
+      "start": "2026-12-06T03:04:38Z",
+      "end": "2026-12-06T03:05:46Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-build-incremental-p6-p5-2d7eee1",
+      "exit": 0,
+      "seconds": 68
+    },
+    {
+      "start": "2026-12-06T03:05:47Z",
+      "end": "2026-12-06T03:06:57Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p1a-kernel-census",
+      "exit": 1,
+      "seconds": 70
+    },
+    {
+      "start": "2026-12-06T03:08:58Z",
+      "end": "2026-12-06T03:43:26Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p6-l3",
+      "exit": 0,
+      "seconds": 2068
+    },
+    {
+      "start": "2026-12-06T03:43:26Z",
+      "end": "2026-12-06T04:25:44Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p6-l5",
+      "exit": 0,
+      "seconds": 2538
+    },
+    {
+      "start": "2026-12-06T04:25:45Z",
+      "end": "2026-12-06T04:51:49Z",
+      "node": "qb-prod-gpu119",
+      "label": "s2r1-c1-p6-plus-p5-l3",
+      "exit": 0,
+      "seconds": 1564
+    }
+  ]
+}
