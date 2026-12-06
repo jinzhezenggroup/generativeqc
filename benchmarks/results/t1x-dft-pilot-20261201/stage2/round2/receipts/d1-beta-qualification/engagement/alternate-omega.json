@@ -1,0 +1,16 @@
+[
+  {
+    "level": 3,
+    "id": "t1x:C6H12O/rxn5941:9",
+    "omega": 0.2,
+    "max_abs": 5.10702591327572e-15,
+    "relative_frobenius": 4.842285811910848e-15
+  },
+  {
+    "level": 5,
+    "id": "t1x:C6H12O/rxn5941:9",
+    "omega": 0.2,
+    "max_abs": 5.10702591327572e-15,
+    "relative_frobenius": 4.834700745804964e-15
+  }
+]
