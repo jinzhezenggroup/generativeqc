@@ -310,6 +310,12 @@ def test_wb97x_rks_spherical_d_direct_force(
             handoff = snapshot.cuda_prepare_force_memory(1 << 40)
             assert handoff["reclaimed_device_bytes"] >= geometry_bytes
             snapshot.check_current()
+        reclaimed = [
+            event["value"]
+            for line in progress_path.read_text().splitlines()
+            if (event := json.loads(line)).get("key") == "geometry_lr_reclaimed_bytes"
+        ]
+        assert reclaimed == [geometry_bytes]
 
     peak = (
         calculator.estimate_resources([atoms], properties=properties)

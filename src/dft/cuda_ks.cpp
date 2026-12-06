@@ -627,6 +627,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     geometry_lr.reset();
     const auto bytes = std::exchange(geometry_lr_device_bytes, 0);
     resource.provider_device_bytes -= bytes;
+    runtime::df_progress::Scope event("cuda_ks_geometry_lr_retire");
+    runtime::df_progress::Scope::number("geometry_lr_reclaimed_bytes", bytes);
     return bytes;
   }
 
