@@ -1,0 +1,12 @@
+Cohort {(3, 'exact'): 13, (3, 'fitted'): 8, (5, 'exact'): 13, (5, 'fitted'): 8}
+automatic failures 0 maximum sampled bytes 16184770560
+both failures 0 maximum sampled bytes 16151216128
+f3 failures 0 maximum sampled bytes 16151216128
+f4 failures 0 maximum sampled bytes 16151216128
+f5b failures 42 maximum sampled bytes 0
+f5c_core failures 42 maximum sampled bytes 0
+f5c_integrals failures 42 maximum sampled bytes 0
+3 {'both': (64, 318), 'f4': (512, 60)}
+5 {'both': (64, 318), 'f4': (512, 60)}
+
+OK

@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/tmp/gqc-s2r2-065232/both-packed-stack-campaign/drivers/both-packed-stack-campaign.py", line 374, in <module>
+    main()
+  File "/tmp/gqc-s2r2-065232/both-packed-stack-campaign/drivers/both-packed-stack-campaign.py", line 364, in main
+    controller.engagement()
+  File "/tmp/gqc-s2r2-065232/both-packed-stack-campaign/drivers/both-packed-stack-campaign.py", line 301, in engagement
+    _, observed = self.inspect(
+                  ^^^^^^^^^^^^^
+  File "/tmp/gqc-s2r2-065232/both-packed-stack-campaign/drivers/both-packed-stack-campaign.py", line 214, in inspect
+    assert_bits(before, record)
+  File "/tmp/gqc-s2r2-065232/both-packed-stack-campaign/drivers/both-packed-stack-campaign.py", line 60, in assert_bits
+    raise ValueError(f"bit identity failed for {key}: {compare(after, before)}")
+ValueError: bit identity failed for forces: {'energy_abs': 0.0, 'force_component_abs': 9.414691248821327e-14}

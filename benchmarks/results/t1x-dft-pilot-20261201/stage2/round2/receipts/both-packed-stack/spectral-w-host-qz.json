@@ -1,0 +1,31 @@
+{
+  "status": "PASS",
+  "cases": [
+    {
+      "n": 9,
+      "auxiliaries": 17,
+      "occupied_rank": 1,
+      "tile": 8,
+      "scratch_batch_capacity": 128,
+      "batches": [
+        8,
+        8,
+        1
+      ],
+      "max_abs_delta": 0
+    },
+    {
+      "n": 13,
+      "auxiliaries": 5,
+      "occupied_rank": 3,
+      "tile": 5,
+      "scratch_batch_capacity": 2,
+      "batches": [
+        2,
+        2,
+        1
+      ],
+      "max_abs_delta": 0
+    }
+  ]
+}

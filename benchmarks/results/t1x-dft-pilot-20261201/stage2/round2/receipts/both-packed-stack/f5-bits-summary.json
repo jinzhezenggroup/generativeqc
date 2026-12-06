@@ -1,0 +1,47 @@
+{
+  "df/f5b": {
+    "cases": 42,
+    "engaged": 42,
+    "energy_equal": 42,
+    "forces_equal": 0,
+    "history_equal": 42,
+    "max_energy_delta": 0.0,
+    "max_force_delta": 1.3145040611561853e-13
+  },
+  "df/f5c_core": {
+    "cases": 42,
+    "engaged": 42,
+    "energy_equal": 42,
+    "forces_equal": 0,
+    "history_equal": 42,
+    "max_energy_delta": 0.0,
+    "max_force_delta": 1.4921397450962104e-13
+  },
+  "df/f5c_integrals": {
+    "cases": 42,
+    "engaged": 42,
+    "energy_equal": 42,
+    "forces_equal": 0,
+    "history_equal": 42,
+    "max_energy_delta": 0.0,
+    "max_force_delta": 1.7408297026122455e-13
+  },
+  "direct/f5b": {
+    "cases": 4,
+    "engaged": 4,
+    "energy_equal": 0,
+    "forces_equal": 0,
+    "history_equal": 0,
+    "max_energy_delta": 1.7053025658242404e-13,
+    "max_force_delta": 3.0464519795714295e-13
+  },
+  "direct/f5c_core": {
+    "cases": 4,
+    "engaged": 4,
+    "energy_equal": 1,
+    "forces_equal": 0,
+    "history_equal": 0,
+    "max_energy_delta": 2.2737367544323206e-13,
+    "max_force_delta": 2.984279490192421e-13
+  }
+}
