@@ -39,9 +39,12 @@ The §4 checkpoint must provide:
    - water-cluster HF/DFT DF rows;
    - rMD17 (J-fit only);
    - the RI-JK reference of the CCSD(T)/CBS and sGDML cohorts;
-   - the Transition1x DF arm, ωB97X and ωB97M‑V.
+   - the Transition1x DF arm, ωB97X and ωB97M‑V;
+   - the single-basis DF-CCSD(T) energy and force comparison with Psi4, which uses the RI-JK RHF reference on the full-DF path;
+   - the CRBH20 barrier heights, which use the same RI-JK RHF reference.
 
-   Base each answer on the actual owner shapes and the rule. HORM uses exact integrals.
+   Base each answer on the actual owner shapes and the rule. These are out of scope: HORM (exact integrals), and the cc-pCVTZ equilibrium geometries and the correlation-only sGDML model, both of which use an exact RHF reference and fit only correlation terms. This list was amended at about 11:05Z after the paper session corrected its earlier one.
+5. **#3577 scope.** Claude added a Scope section to the #3577 body at about 11:00Z. It says the route excludes nonlocal correlation, so ωB97M‑V Direct keeps canonical recomputation. Keep that section on any rewrite of the body.
 3. **Confirmation, with path:line evidence, that two printed statements still hold on the adopted arm:**
    - the DF metric is factorized by eigendecomposition with a relative cutoff of 1e‑10;
    - DF forces are consistent with the DF energy, checked by the existing finite-difference or analytic oracle on a packed control.
