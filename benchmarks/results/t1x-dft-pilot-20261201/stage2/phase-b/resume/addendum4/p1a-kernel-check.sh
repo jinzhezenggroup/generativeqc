@@ -8,6 +8,7 @@ work=$5
 node=$6
 python=$7
 revision=$8
+reducer=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/summarize_p1a.py
 mkdir "$work"
 cp "$drivers/"{dft_stream.py,bse_inputs.py,arm_exec.py,verify_build.py,profile_one.py} "$work/"
 cd "$work"
@@ -42,4 +43,4 @@ for arm in incumbent canonical bounded; do
     env "${switches[@]}" "$python" -I -B arm_exec.py "$config" gqc "$work/cache-$arm" profile_one.py \
         "$project" "$project/work-wb97x-589b5c1" "$work/$arm" gqc-direct "$stream" 3 "$sid" trace
 done
-"$python" -I -B "$drivers/summarize_p1a.py" "$work" "$work/receipt.json"
+"$python" -I -B "$reducer" "$work" "$work/receipt.json"
