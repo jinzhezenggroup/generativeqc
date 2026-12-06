@@ -950,14 +950,14 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     detail = "fitted metric refused stationary response before value preparation";
     return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
   }
-  if (storage.compact_ks_rank_refused) {
-    const bool want_full = storage.compact_ks_packed_rank == DfCompactKsPackedRank::Full;
-    if (batch_size != 1 || !diagnostics[0].response_valid ||
-        (candidate->metric_full_rank[0] != 0) != want_full) {
-      *storage.compact_ks_rank_refused = true;
-      detail = "compact KS packed metric rank or response did not qualify";
-      return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
-    }
+  if (storage.compact_ks_rank_refused &&
+      (batch_size != 1 ||
+       !compact_ks_packing_rank_admitted(storage.compact_ks_packed_rank,
+                                         diagnostics[0].response_valid,
+                                         candidate->metric_full_rank[0] != 0))) {
+    *storage.compact_ks_rank_refused = true;
+    detail = "compact KS packed metric rank or response did not qualify";
+    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
   }
 
   // Keep raw A only after the unchanged metric cutoff has proved full rank.

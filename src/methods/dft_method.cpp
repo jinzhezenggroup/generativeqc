@@ -750,10 +750,6 @@ bool compact_range_df_workload(
       plan.cosx_v1 || !auxiliary || !options.resolved_fock_build || !plan.range_exchange ||
       plan.range_omega <= 0.0 || !plan.density_fitted_range_exchange || plan.nonlocal_correlation)
     return false;
-  const auto all_electron = [](const core::System& system) {
-    return system.ecp_terms.empty() && std::none_of(system.atoms.begin(), system.atoms.end(),
-        [](const auto& atom) { return atom.ecp_core != 0; });
-  };
   const auto maximum_angular = [](const core::System& system) {
     std::size_t maximum{};
     for (const auto& shell : system.shells)
@@ -769,11 +765,13 @@ bool compact_range_df_workload(
       spec.spin == scf::FockSpin::Restricted,
       orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
           auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
-          all_electron(orbital) && all_electron(*auxiliary),
+          dft::compact_range_df_all_electron(orbital) &&
+          dft::compact_range_df_all_electron(*auxiliary),
       full_fit(spec.coulomb) && full_fit(spec.exchange), false,
-      capacity || runtime::active_device_resource_ledger ||
-          options.reference_memory_budget_bytes || options.density_fitting_memory_budget_bytes ||
+      dft::compact_range_df_resource_contract(
           scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
+          capacity || runtime::active_device_resource_ledger, options.reference_memory_budget_bytes,
+          options.density_fitting_memory_budget_bytes),
       molecule::ao_count(orbital), molecule::ao_count(*auxiliary),
       maximum_angular(orbital), maximum_angular(*auxiliary)});
 }

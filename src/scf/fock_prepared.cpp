@@ -233,7 +233,6 @@ struct PreparedFockPlan::Impl {
   double range_omega{};
   std::optional<DensityFittingScfData> fitted;
   bool metric_response_valid{};
-  bool compact_ks_packing_selected{};
   std::unique_ptr<CudaDirectJkPlan, decltype(&destroy_cuda_direct_jk_plan)> cuda_exact{
       nullptr, &destroy_cuda_direct_jk_plan};
   std::unique_ptr<CudaDensityFittingJkPlan, decltype(&destroy_cuda_density_fitting_jk_plan)>
@@ -864,7 +863,7 @@ struct PreparedFockPlan::Impl {
       }
       checked(preparation, detail);
       cuda_df.reset(raw_plan);
-      compact_ks_packing_selected = compact_packed_selected;
+      diagnostic.compact_ks_packing_selected = compact_packed_selected;
 #if GENERATIVEQC_HAS_CUDA
       if (coulomb_only_packing && diagnostic.variant.df_md_coulomb_requested) {
         // No additional allowance: installation receives only the resolved
@@ -927,7 +926,8 @@ struct PreparedFockPlan::Impl {
         const auto& stored = diagnostic.fitted.front();
         runtime::df_progress::number("long_range_operator", fitted->range_omega > 0.0);
         runtime::df_progress::number("value_storage", static_cast<unsigned>(stored.pair_storage));
-        runtime::df_progress::number("compact_ks_packing_selected", compact_ks_packing_selected);
+        runtime::df_progress::number("compact_ks_packing_selected",
+                                     diagnostic.compact_ks_packing_selected);
         runtime::df_progress::number("stored_factor_bytes", stored.stored_factor_bytes);
         runtime::df_progress::number("streamed", stored.streamed);
       }
