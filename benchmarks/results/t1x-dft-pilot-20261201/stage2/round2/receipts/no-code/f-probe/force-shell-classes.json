@@ -1,0 +1,2536 @@
+[
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 3,
+    "trace": "L3/gqc/9/master/cuda.sqlite",
+    "classes": [
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 581183
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 472543
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 489440
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 219456
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 122592
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 492127
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 438816
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 535711
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 165280
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 131680
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 158016
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 145983
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 161376
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 113152
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 87872
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 251552
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 225823
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 226880
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 87520
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 63264
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 119296
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 111648
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 156063
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 73536
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 752063
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 54176
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 85408
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 103360
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 619199
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 587807
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 3178525
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 2028223
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 2301754
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 1510525
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 774718
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1848734
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1274943
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1333440
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 913886
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 644128
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 971422
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 737216
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 791390
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 845024
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 588384
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 916448
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 595199
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 571359
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 470111
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 353376
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 484543
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 435807
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 573024
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 529312
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 5401209
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 300798
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 441600
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 630624
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 4890556
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 4470269
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 564287
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 470848
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 494431
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 223680
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 115456
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 503904
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 432671
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 528864
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 167008
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 130847
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 156640
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 143327
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 161247
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 110176
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 85344
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 240416
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 220864
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 222656
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 87968
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 58368
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 119264
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 111232
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 152512
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 71616
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 748447
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 52160
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 75936
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 105728
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 614335
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 579903
+      }
+    ]
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 5,
+    "trace": "L5/gqc/9/master/cuda.sqlite",
+    "classes": [
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 602367
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 475296
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 484799
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 231520
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 119104
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 486336
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 432959
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 531519
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 155840
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 125247
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 158976
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 152288
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 160352
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 111999
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 87808
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 255808
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 224864
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 224800
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 87295
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 64896
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 120224
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 111296
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 150944
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 72704
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 746655
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 55136
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 83392
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 102207
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 615616
+      },
+      {
+        "radial": "J.full",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 583072
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 3149242
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 2011294
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 2286783
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 1501181
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 769728
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1832864
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1254432
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 1329918
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 906304
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 640222
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 964830
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 733087
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 785758
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 840640
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 584832
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 915263
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 576991
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 568096
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 467776
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 353152
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 481759
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 433919
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 568799
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 525568
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 5362620
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 297984
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 437279
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 12,
+        "busy_ns": 624864
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 9,
+        "busy_ns": 4853946
+      },
+      {
+        "radial": "K.erf",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 0,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 8,
+        "busy_ns": 4435675
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 573983
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 475903
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          2
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 474560
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          3
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 202432
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          0,
+          0,
+          4
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 117152
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 499104
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          1
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 431744
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 523775
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 159232
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 128896
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 150208
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 147615
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 158720
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 108352
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          1,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 85312
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          0
+        ],
+        "execution_variant": 2,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 252351
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 219455
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 222208
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 86752
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          0,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 57824
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 116256
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 110496
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 149087
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 70432
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          1,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 743679
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          0
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 51104
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          1
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 79584
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          2
+        ],
+        "execution_variant": 1,
+        "lowering": "Rys",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 100320
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          3
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 611712
+      },
+      {
+        "radial": "K.full",
+        "angular": [
+          2,
+          2,
+          4
+        ],
+        "execution_variant": 1,
+        "lowering": "Boys polynomial",
+        "kernel_screening": false,
+        "mixed": false,
+        "launches": 1,
+        "busy_ns": 573984
+      }
+    ]
+  }
+]
