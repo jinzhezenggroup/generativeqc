@@ -42,13 +42,14 @@
      original = PrecisionCalculator.singlepoint
      captured = None
      def observe(self, *args, **kwargs):
-@@ -90,7 +125,9 @@
+@@ -90,7 +125,10 @@
                      gates=base.gates(atoms(sid), energy, forces, limits),
                      route=ks.range_exchange_route if ks is not None else None,
                      grid_points=ks.grid_points if ks is not None else None,
 -                    tile_points=ks.tile_points if ks is not None else None, **diagnostic)
 +                    tile_points=ks.tile_points if ks is not None else None,
 +                    ks_history=ks.to_payload()["history"] if ks is not None else None,
++                    jk_action_counts=ks.coulomb_exchange_work if ks is not None else None,
 +                    ao_selection=ao_receipt or None, **diagnostic)
  else:
      import bse_inputs
