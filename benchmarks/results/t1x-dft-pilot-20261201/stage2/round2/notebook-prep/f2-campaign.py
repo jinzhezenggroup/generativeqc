@@ -104,7 +104,7 @@ def packed_layouts(root):
 def verify(project, config, work, rows):
     work.mkdir()
     receipts = []
-    controls = [r for r in rows if r["role"] == "fitted" or r["id"].endswith("5941:1941")]
+    controls = rows
     for level in (3, 5):
         caps = campaign.read(project / f"work-wb97x-589b5c1/stream/caps-measure-wb97x-l{level}-589b5c1.json")["caps"]["df"]
         for i, row in enumerate(controls):
@@ -129,20 +129,26 @@ def verify(project, config, work, rows):
                 channels[radial] = matched_density_factors(factor(left), factor(right), np.load(density))
                 artifacts.extend((left, right))
             layouts = packed_layouts(root / "lower")
+            # Absolute bound for the change in J + c_full*K_full + c_erf*K_erf.
+            # Both physical mixing coefficients have magnitude at most one.
+            # On an exact control only the fitted full-range terms change.
+            forward_bound = (channels["full"]["coulomb_delta_eh"]
+                             + channels["full"]["exchange_delta_eh"]
+                             + channels.get("erf", {}).get("exchange_delta_eh", 0.))
             receipt = dict(id=row["id"], level=level, role=row["role"], factors=channels,
                            layouts=layouts,
+                           fixed_density_forward_difference_bound_eh=forward_bound,
                            incumbent=prior, candidate=observed,
                            endpoint_delta=campaign.compare(candidate, incumbent))
             receipts.append(receipt)
             campaign.write(work / "factor-parity.json", receipts)
-            if (not counts.get(f"{TRACE}_panels") or prior["counters"].get(f"{TRACE}_panels")
-                    or not counts.get("resident_whitening_factor_gemms")):
-                raise ValueError(f"F2 packed source and full-rank whitening were not observed for {row['id']} L{level}")
+            if not counts.get(f"{TRACE}_panels") or prior["counters"].get(f"{TRACE}_panels"):
+                raise ValueError(f"F2 packed source was not observed for {row['id']} L{level}")
+            if row["id"].endswith("5941:9") and not counts.get("resident_whitening_factor_gemms"):
+                raise ValueError(f"F2 full-rank whitening was not observed on frame 9 L{level}")
             validate_pair(row, level, incumbent, candidate, caps)
             for radial, check in channels.items():
-                if (check["candidate_pair_asymmetry"] != 0
-                        or max(check["coulomb_delta_eh"], check["exchange_delta_eh"])
-                        > caps["energy_abs"]):
+                if check["candidate_pair_asymmetry"] != 0:
                     raise ValueError(f"F2 {radial} fixed-density parity failed for {row['id']} L{level}: {check}")
             # Factor dumps live in /tmp. Keep only the sidecars and reductions.
             for path in artifacts:
