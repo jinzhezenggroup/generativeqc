@@ -27,16 +27,18 @@ def test_optional_lr_admission_preserves_errors_caps_and_cleanup(
     executable = native_cxx.build_executable(
         [source],
         tmp_path / "admission",
-        compile_args=("-std=c++20", "-O2", f"-I{root / 'include'}"),
+        compile_args=("-std=c++20", "-O2", f"-I{root / 'include'}", f"-I{root / 'src'}"),
     )
     subprocess.run([str(executable)], check=True, timeout=10)
 
 
 PRELUDE = r"""
 #include "generativeqc/generativeqc.hpp"
+#include "scf/df_compact_ks_packing.hpp"
 #include <cassert>
 #include <memory>
 #include <optional>
+#include <vector>
 #define GENERATIVEQC_HAS_CUDA 1
 constexpr int cudaSuccess=0, cudaErrorMemoryAllocation=2;
 int pending_error=0;
@@ -50,6 +52,7 @@ int live_fitted=0;
 bool wb97x_domain=false;
 namespace core { struct System {}; }
 namespace scf {
+using generativeqc::scf::DfCompactKsPackedRank;
 enum class FockSpin { Restricted, Unrestricted };
 enum class FockBackend { Cpu, Cuda };
 enum class FockApproximation { Exact, DensityFitted };
@@ -65,8 +68,10 @@ class PreparedFockPlan {
  public:
   PreparedFockPlan(const core::System&,const core::System*,Strategy strategy,int,
                    std::size_t budget,unsigned direct,unsigned fitted,int,
-                   std::nullopt_t,std::nullopt_t,bool* response_refused)
+                   std::nullopt_t,std::nullopt_t,bool* response_refused,
+                   DfCompactKsPackedRank packing)
       : fitted_(strategy.spec.coulomb.approximation==FockApproximation::DensityFitted) {
+    assert(packing==DfCompactKsPackedRank::Inactive);
     assert(budget<=64);
     if (!fitted_) { assert(live_fitted==0 && direct<=1 && !fitted); return; }
     assert(fitted==1 && !direct);
@@ -130,6 +135,7 @@ struct Owner {
   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
   const int* capacity_{};
   bool fitted_lr_response_refused_{};
+  bool compact_df_packing_{};
   bool cuda_stationary_shape_binding() const noexcept { return wb97x_domain; }
 """
 
@@ -140,7 +146,8 @@ struct KsPreparedState : Owner {
   KsPreparedState(int,const core::System&,ExecutionPlan plan,Options opts,int,
                   generativeqc_backend backend,int,const core::System*,const int* capacity,
                   std::optional<PackedEriRequest> packed_eri,
-                  std::optional<ShellEriRequest> shell_eri, bool initial_geometry) {
+                  std::optional<ShellEriRequest> shell_eri, bool initial_geometry, bool singleton) {
+    assert(singleton);
     assert(!packed_eri && !shell_eri);  // Optional LR admission does not cache exact ERIs.
     execution_plan_=plan;
     options_=opts;
@@ -160,6 +167,7 @@ struct Batch {
   std::unique_ptr<int> capacity_;
   std::optional<PackedEriRequest> packed_eri_;
   std::optional<ShellEriRequest> shell_eri_;
+  std::vector<core::System> systems_{core::System{}};
   ExecutionPlan execution_plan_;
   Options options_;
   int capabilities_=0,grid_spec_=0,device_=0,auxiliary_=0;
