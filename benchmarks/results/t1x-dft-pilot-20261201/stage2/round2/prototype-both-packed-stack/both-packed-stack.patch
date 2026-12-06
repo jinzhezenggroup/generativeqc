@@ -1,0 +1,716 @@
+diff --git a/src/dft/cuda_grid.cu b/src/dft/cuda_grid.cu
+index 68b32817d..942cd5c78 100644
+--- a/src/dft/cuda_grid.cu
++++ b/src/dft/cuda_grid.cu
+@@ -6,6 +6,7 @@
+ #include <climits>
+ #include <cmath>
+ #include <new>
++#include <math_constants.h>
+ 
+ #include "../tensor/cuda_runtime.cuh"
+ #include "ao_grid_work.hpp"
+@@ -17,6 +18,33 @@
+ 
+ namespace {
+ using namespace generativeqc_tensor;
++
++__global__ void exact_grid_nearest_center(std::size_t points, std::size_t centers,
++                                          const double* coordinates, const double* ordered_centers,
++                                          unsigned* groups) {
++  const auto point = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
++  if (point >= points) return;
++  const auto* xyz = coordinates + 3 * point;
++  if (!isfinite(xyz[0]) || !isfinite(xyz[1]) || !isfinite(xyz[2])) {
++    groups[point] = static_cast<unsigned>(centers);
++    return;
++  }
++  double nearest = CUDART_INF;
++  unsigned group = 0;
++  for (unsigned i = 0; i < centers; ++i) {
++    double distance = 0;
++    for (unsigned axis = 0; axis < 3; ++axis) {
++      const auto difference = __dsub_rn(xyz[axis], ordered_centers[3 * i + axis]);
++      distance = __dadd_rn(distance, __dmul_rn(difference, difference));
++    }
++    if (distance < nearest) {
++      nearest = distance;
++      group = i;
++    }
++  }
++  groups[point] = group;
++}
++
+ #include "cuda_grid_xc_batch.cuh"
+ #if GENERATIVEQC_TEST_HOOKS
+ thread_local unsigned fail_next_grid_allocation = 0;
+@@ -215,6 +243,16 @@ __global__ void scatter_matrix(const double* local, const size_t* ids, I nao, I
+ 
+ }  // namespace
+ 
++cudaError_t generativeqc::dft::launch_exact_grid_nearest_center(
++    cudaStream_t stream, std::size_t points, std::size_t centers, const double* coordinates,
++    const double* ordered_centers, unsigned* groups) {
++  if (!centers || centers > 64 || !points || points > (1U << 20))
++    return cudaErrorInvalidValue;
++  exact_grid_nearest_center<<<(points + 127) / 128, 128, 0, stream>>>(
++      points, centers, coordinates, ordered_centers, groups);
++  return cudaPeekAtLastError();
++}
++
+ extern "C" {
+ int grid_cuda_create_v3(int device, int major, int minor, const size_t* dimensions,
+                         const double* basis, size_t capacity, unsigned order, size_t expected_bytes,
+diff --git a/src/dft/cuda_grid_api.hpp b/src/dft/cuda_grid_api.hpp
+index bc6f9e558..ef8d7a710 100644
+--- a/src/dft/cuda_grid_api.hpp
++++ b/src/dft/cuda_grid_api.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <cuda_runtime_api.h>
++
+ #include <cstddef>
+ #include <cstdint>
+ 
+@@ -7,6 +9,12 @@
+ #include "dft/grid_task_view.cuh"
+ #include "tensor/metrics.hpp"
+ 
++namespace generativeqc::dft {
++cudaError_t launch_exact_grid_nearest_center(cudaStream_t stream, std::size_t points,
++                                             std::size_t centers, const double* coordinates,
++                                             const double* ordered_centers, unsigned* groups);
++}
++
+ /** Private typed declarations for the existing native grid owner ABI. */
+ extern "C" {
+ int grid_cuda_create_v3(int, int, int, const std::size_t*, const double*, std::size_t, unsigned,
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index 1930e011b..a192a3d1b 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -45,6 +45,7 @@
+ #include "runtime/compiled_execution_region.hpp"
+ #include "runtime/cuda_component_trace.hpp"
+ #include "runtime/cuda_resources.cuh"
++#include "runtime/df_progress_trace.hpp"
+ #include "runtime/host_cache_budget.hpp"
+ #include "runtime/host_component_trace.hpp"
+ #include "runtime/resource_cuda.cuh"
+@@ -1633,8 +1634,11 @@ struct CudaKsPlan::Impl : KsStateStorage {
+    * only the immutable cold density adds retained storage. Host warm-input
+    * normalization remains an explicit input-boundary operation, never a
+    * reference eigen fallback. */
+-  void prepare_initial_state() {
+-    runtime::host_trace::Region trace("cuda_ks_initial_state", n);
++  bool cold_seed_prepared{};
++
++  void prepare_initial_state(bool core_only = false) {
++    runtime::host_trace::Region trace(core_only ? "cuda_ks_deferred_core_guess"
++                                                : "cuda_ks_initial_state", n);
+     const auto multiply = [&](const double* a, bool transpose, const double* b, double* c) {
+       multiply_matrix(a, transpose, b, final_enabled, c);
+     };
+@@ -1661,19 +1665,29 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       if (status[1])
+         throw std::runtime_error("overlap matrix is singular or failed its metric identity check");
+     };
+-    check(
+-        cudaMemcpyAsync(tmp2, overlap, matrix * sizeof(double), cudaMemcpyDeviceToDevice, stream));
+-    solve();
+-    check(cudaMemsetAsync(jk_error, 0, sizeof(int), stream));
+-    form_overlap_weights(stream, n, eigenvalues, jk_error);
+-    check(cudaGetLastError());
+-    form_weighted_projector(stream, n, 1, tmp2, eigenvalues, x);
+-    check(cudaGetLastError());
+-    multiply(overlap, false, x, tmp1);
+-    multiply(x, true, tmp1, residual);
+-    check_overlap_metric(stream, n, residual, jk_error);
+-    check(cudaGetLastError());
+-    read_status(true);  // Reject singular S before attempting a core solve.
++    if (!core_only) {
++      check(
++          cudaMemcpyAsync(tmp2, overlap, matrix * sizeof(double), cudaMemcpyDeviceToDevice, stream));
++      solve();
++      check(cudaMemsetAsync(jk_error, 0, sizeof(int), stream));
++      form_overlap_weights(stream, n, eigenvalues, jk_error);
++      check(cudaGetLastError());
++      form_weighted_projector(stream, n, 1, tmp2, eigenvalues, x);
++      check(cudaGetLastError());
++      multiply(overlap, false, x, tmp1);
++      multiply(x, true, tmp1, residual);
++      check_overlap_metric(stream, n, residual, jk_error);
++      check(cudaGetLastError());
++      read_status(true);  // Reject singular S before attempting a core solve.
++      const auto* lazy = std::getenv("GENERATIVEQC_DIAG_KS_LAZY_CORE_GUESS");
++      if (lazy && std::string_view(lazy) == "1" && spins == 1 && n <= 160 &&
++          has_range_correction && !nonlocal_correlation &&
++          !precision_schedule.any_lower_precision()) {
++        runtime::df_progress::Scope trace("diagnostic_ks_initial_guess");
++        runtime::df_progress::Scope::number("diagnostic_core_guess_deferred", 1);
++        return;
++      }
++    }
+ 
+     multiply(hcore, false, x, tmp1);
+     multiply(x, true, tmp1, tmp2);
+@@ -1735,6 +1749,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     form_weighted_projector(stream, n, spins, tmp1, eigenvalues, cold_seed);
+     check(cudaGetLastError());
+     read_status(false);
++    cold_seed_prepared = true;
+   }
+ 
+   Impl(const scf::PreparedFockPlan& plan, const AoBasis& basis, const MolecularGrid& grid,
+@@ -2535,7 +2550,17 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         if (spatial_requested && admit_ao && borrow_resident_grid && !nonlocal_correlation &&
+             optional_xc_admitted) {
+           cudaDeviceProp spatial_hardware{};
+-          if (!spatial_choice) check(cudaGetDeviceProperties(&spatial_hardware, device));
++          if (!spatial_choice) {
++            const auto* device_groups = std::getenv("GENERATIVEQC_DIAG_KS_DEVICE_GRID_GROUPS");
++            if (device_groups && std::string_view(device_groups) == "1") {
++              check(cudaDeviceGetAttribute(&spatial_hardware.major,
++                                           cudaDevAttrComputeCapabilityMajor, device));
++              check(cudaDeviceGetAttribute(&spatial_hardware.singleToDoublePrecisionPerfRatio,
++                                           cudaDevAttrSingleToDoublePrecisionPerfRatio, device));
++            } else {
++              check(cudaGetDeviceProperties(&spatial_hardware, device));
++            }
++          }
+           const bool bisected =
+               spatial_choice
+                   ? std::string_view(spatial_choice) == "2"
+@@ -3115,6 +3140,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         movement.density_h2d_bytes += elements * sizeof(double);
+         ++movement.synchronizations;
+       } else {
++        if (!cold_seed_prepared) prepare_initial_state(true);
+         check(cudaMemcpyAsync(density, cold_seed, elements * sizeof(double),
+                               cudaMemcpyDeviceToDevice, stream));
+       }
+diff --git a/src/dft/cuda_xc.cpp b/src/dft/cuda_xc.cpp
+index dfe781816..9f9013d01 100644
+--- a/src/dft/cuda_xc.cpp
++++ b/src/dft/cuda_xc.cpp
+@@ -4,10 +4,13 @@
+ #include <chrono>
+ #include <climits>
+ #include <cmath>
++#include <cstdlib>
+ #include <limits>
+ #include <stdexcept>
+ #include <string>
++#include <string_view>
+ 
++#include "dft/cuda_grid_api.hpp"
+ #include "dft/grid_spatial_order.hpp"
+ #include "dft/semilocal_family.hpp"
+ #include "dft/split_hybrid_cuda_domain.hpp"
+@@ -453,9 +456,46 @@ bool CudaXcPlan::prepare_spatial_grid(const MolecularGrid& grid, std::size_t hos
+   // Host staging stays live through both the successful fence and failure
+   // drain. Publish no pointer or accounting until the whole permutation lands.
+   std::vector<double> staging;
++  std::vector<double> centers;
++  std::vector<unsigned> groups;
++  const auto* spatial_control = std::getenv("GENERATIVEQC_DIAG_KS_DEVICE_GRID_GROUPS");
++  const bool device_groups =
++      spatial_control && std::string_view(spatial_control) == "1" && !recursive_bisection &&
++      n >= (1U << 15) && n <= (1U << 20) && layout_.natom && layout_.natom <= 64;
+   try {
+-    const auto order = recursive_bisection ? bisected_grid_order(grid, layout_.tile_points)
+-                                           : spatial_grid_order(grid);
++    std::vector<std::size_t> order;
++    if (device_groups) {
++      const auto na = layout_.natom;
++      if (grid.system().atoms.size() != na)
++        throw std::invalid_argument("invalid device XC spatial center inventory");
++      const auto path = spatial_grid_detail::center_walk(grid);
++      centers.resize(3 * na);
++      for (std::size_t i = 0; i < na; ++i)
++        std::copy_n(grid.system().atoms[path[i]].position.data(), 3, centers.data() + 3 * i);
++      groups.resize(n);
++      // Borrow two disjoint subintervals of the final grid destination before
++      // any reordered point is installed. No additional allocation.
++      auto* groups_device = reinterpret_cast<unsigned*>(allocation + 3 * na);
++      check(cudaMemcpyAsync(allocation, centers.data(), centers.size() * sizeof(double),
++                            cudaMemcpyHostToDevice, stream_));
++      check(launch_exact_grid_nearest_center(stream_, n, na, canonical_points_, allocation,
++                                            groups_device));
++      check(cudaMemcpyAsync(groups.data(), groups_device, groups.size() * sizeof(unsigned),
++                            cudaMemcpyDeviceToHost, stream_));
++      check(cudaStreamSynchronize(stream_));
++      order = spatial_grid_detail::stable_group_order(groups, na);
++      transfers_.setup_h2d_bytes += centers.size() * sizeof(double);
++      transfers_.output_d2h_bytes += groups.size() * sizeof(unsigned);
++      ++transfers_.synchronizations;
++      if (const auto* verify = std::getenv("GENERATIVEQC_DIAG_KS_VERIFY_GRID_GROUPS");
++          verify && std::string_view(verify) == "1" && order != spatial_grid_order(grid))
++        throw std::runtime_error("host and CUDA XC spatial permutations differ");
++      runtime::df_progress::Scope trace("diagnostic_xc_spatial_groups");
++      runtime::df_progress::Scope::number("diagnostic_device_group_points", n);
++    } else {
++      order = recursive_bisection ? bisected_grid_order(grid, layout_.tile_points)
++                                  : spatial_grid_order(grid);
++    }
+     staging.resize(4 * n);
+     for (std::size_t p = 0; p < n; ++p) {
+       std::copy_n(grid.points().data() + 3 * order[p], 3, staging.data() + 3 * p);
+diff --git a/src/dft/grid_spatial_order.hpp b/src/dft/grid_spatial_order.hpp
+index d3a975276..9d75878c5 100644
+--- a/src/dft/grid_spatial_order.hpp
++++ b/src/dft/grid_spatial_order.hpp
+@@ -48,6 +48,56 @@ inline void bisect(std::vector<std::size_t>& order, std::size_t first, std::size
+   bisect(order, first, middle, points, tile_points);
+   bisect(order, middle, last, points, tile_points);
+ }
++
++inline double distance(const double* a, const double* b) {
++  double result = 0;
++  for (unsigned axis = 0; axis < 3; ++axis) {
++    const double delta = a[axis] - b[axis];
++    result += delta * delta;
++  }
++  return result;
++}
++
++inline std::vector<std::size_t> center_walk(const MolecularGrid& grid) {
++  const auto& atoms = grid.system().atoms;
++  const auto na = atoms.size();
++  if (!na) throw std::invalid_argument("invalid spatial grid shape");
++  std::vector<std::size_t> path(na), visited(na);
++  std::size_t current = 0;
++  for (std::size_t a = 0; a < na; ++a) {
++    for (double x : atoms[a].position)
++      if (!std::isfinite(x)) throw std::invalid_argument("nonfinite grid center");
++    if (atoms[a].position[0] < atoms[current].position[0]) current = a;
++  }
++  for (std::size_t i = 0; i < na; ++i) {
++    path[i] = current;
++    visited[current] = 1;
++    double nearest = std::numeric_limits<double>::infinity();
++    std::size_t next = na;
++    for (std::size_t a = 0; a < na; ++a) {
++      if (visited[a]) continue;
++      const auto d = distance(atoms[a].position.data(), atoms[current].position.data());
++      if (next == na || d < nearest) {
++        nearest = d;
++        next = a;
++      }
++    }
++    current = next;
++  }
++  return path;
++}
++
++template <class Group>
++std::vector<std::size_t> stable_group_order(const std::vector<Group>& groups, std::size_t na) {
++  std::vector<std::size_t> order(groups.size()), offsets(na), counts(na);
++  for (auto group : groups) {
++    if (group >= na) throw std::invalid_argument("invalid grid point group");
++    ++counts[group];
++  }
++  std::exclusive_scan(counts.begin(), counts.end(), offsets.begin(), std::size_t{0});
++  for (std::size_t p = 0; p < groups.size(); ++p) order[offsets[groups[p]]++] = p;
++  return order;
++}
+ }  // namespace spatial_grid_detail
+ 
+ /** Exact tile-aligned spatial bisection, with one point-index array and no
+@@ -82,55 +132,24 @@ inline std::vector<std::size_t> spatial_grid_order(const MolecularGrid& grid) {
+   const auto n = grid.point_count(), na = atoms.size();
+   if (!na || points.size() / 3 != n || points.size() % 3)
+     throw std::invalid_argument("invalid spatial grid shape");
+-  std::vector<std::size_t> path(na), visited(na), offsets(na), counts(na);
+-  std::size_t current = 0;
+-  for (std::size_t a = 0; a < na; ++a) {
+-    for (double x : atoms[a].position)
+-      if (!std::isfinite(x)) throw std::invalid_argument("nonfinite grid center");
+-    if (atoms[a].position[0] < atoms[current].position[0]) current = a;
+-  }
+-  const auto distance = [](const double* a, const double* b) {
+-    double out = 0;
+-    for (unsigned axis = 0; axis < 3; ++axis) {
+-      const double delta = a[axis] - b[axis];
+-      out += delta * delta;
+-    }
+-    return out;
+-  };
+-  for (std::size_t i = 0; i < na; ++i) {
+-    path[i] = current;
+-    visited[current] = 1;
+-    double nearest = std::numeric_limits<double>::infinity();
+-    std::size_t next = na;
+-    for (std::size_t a = 0; a < na; ++a) {
+-      if (visited[a]) continue;
+-      const auto d = distance(atoms[a].position.data(), atoms[current].position.data());
+-      if (next == na || d < nearest) {
+-        nearest = d;
+-        next = a;
+-      }
+-    }
+-    current = next;
+-  }
+-  std::vector<std::size_t> groups(n), order(n);
++  const auto path = spatial_grid_detail::center_walk(grid);
++  std::vector<std::size_t> groups(n);
+   for (std::size_t p = 0; p < n; ++p) {
+     for (unsigned axis = 0; axis < 3; ++axis)
+       if (!std::isfinite(points[3 * p + axis])) throw std::invalid_argument("nonfinite grid point");
+     double nearest = std::numeric_limits<double>::infinity();
+     std::size_t group = 0;
+     for (std::size_t i = 0; i < na; ++i) {
+-      const auto d = distance(points.data() + 3 * p, atoms[path[i]].position.data());
++      const auto d = spatial_grid_detail::distance(points.data() + 3 * p,
++                                                   atoms[path[i]].position.data());
+       if (d < nearest) {
+         nearest = d;
+         group = i;
+       }
+     }
+     groups[p] = group;
+-    ++counts[group];
+   }
+-  std::exclusive_scan(counts.begin(), counts.end(), offsets.begin(), std::size_t{0});
+-  for (std::size_t p = 0; p < n; ++p) order[offsets[groups[p]]++] = p;
+-  return order;
++  return spatial_grid_detail::stable_group_order(groups, na);
+ }
+ 
+ }  // namespace generativeqc::dft
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 95f512259..652ea2bbb 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -3537,14 +3537,21 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                                 : 0U;
+         const auto* auxiliary =
+             execution_plan_.density_fitted_range_exchange ? fock_.auxiliary_system() : nullptr;
++        const auto* reuse = std::getenv("GENERATIVEQC_DIAG_KS_REUSE_ONE_ELECTRON");
++        const bool reuse_one_electron =
++            reuse && std::string_view(reuse) == "1" && fock_backend == scf::FockBackend::Cuda &&
++            fitted_primary && execution_plan_.density_fitted_range_exchange &&
++            spin == scf::FockSpin::Restricted && fock_.one_electron().nbf <= 160 &&
++            fock_.one_electron().eri.empty();
+         range_correction_ = std::make_unique<scf::PreparedFockPlan>(
+-            system_, auxiliary, *range_strategy_, device, budget,
++            reuse_one_electron ? fock_.system() : system_, auxiliary, *range_strategy_, device, budget,
+             fock_backend == scf::FockBackend::Cuda && !execution_plan_.density_fitted_range_exchange
+                 ? 1U
+                 : 0U,
+             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
+             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
+-            std::nullopt, std::nullopt, stationary_response_refused);
++            std::nullopt, std::nullopt, stationary_response_refused,
++            reuse_one_electron ? &fock_ : nullptr);
+       }
+     };
+     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
+diff --git a/src/scf/cuda/df_gradient_bridge.cu b/src/scf/cuda/df_gradient_bridge.cu
+index a90edb3cc..42f2d0685 100644
+--- a/src/scf/cuda/df_gradient_bridge.cu
++++ b/src/scf/cuda/df_gradient_bridge.cu
+@@ -1,5 +1,6 @@
+ #include <algorithm>
+ #include <array>
++#include <charconv>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -1706,8 +1707,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
+       const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
+                                         !raw_coulomb && panel_capacity / 2 < a &&
+                                         panel_capacity > a;
++      const auto* spectral_tile_control = std::getenv("GENERATIVEQC_DIAG_DF_CAPACITY_SPECTRAL_TILE");
++      const bool capacity_spectral_tile = spectral_occupied && spectral_tile_control &&
++                                          std::string_view(spectral_tile_control) == "1";
++      const std::size_t spectral_tile_limit = capacity_spectral_tile ? 512 : 64;
+       const auto capacity =
+-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
++          spectral_occupied ? std::min(spectral_tile_limit, panel_capacity)
+           : owned_occupied
+               ? std::min(occupied_tile,
+                          (recycle_projection ? occupied->recyclable_final_projection_elements
+@@ -1780,6 +1785,21 @@ generativeqc_status execute_cuda_df_hf_gradient(
+             [&](std::size_t block) { return workspace_size(block) * sizeof(double); });
+         runtime::cuda_trace::trace_counter("screening_shell_tile_reduced", tile < original_tile);
+       }
++      auto test_workspace_ceiling = std::numeric_limits<std::size_t>::max();
++      if (capacity_spectral_tile) {
++        // Exercise the real bounded retry without disturbing owner admission.
++        if (const auto* text = std::getenv("GENERATIVEQC_DIAG_DF_SPECTRAL_RETRY_COLUMNS")) {
++          const std::string_view value(text);
++          std::size_t columns{};
++          const auto end = value.data() + value.size();
++          const auto parsed = std::from_chars(value.data(), end, columns);
++          if (parsed.ec != std::errc{} || parsed.ptr != end || !columns || columns > a)
++            throw std::invalid_argument("invalid diagnostic DF spectral column ceiling");
++          test_workspace_ceiling = workspace_size(columns);
++        }
++      }
++      if (spectral_occupied)
++        runtime::cuda_trace::trace_counter("response_spectral_requested_tile", tile);
+       double* workspace = nullptr;
+       // Free bytes are advisory: allocation granularity, fragmentation or a
+       // concurrent consumer can still refuse the proposed panel. No response
+@@ -1794,7 +1814,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
+         // different retained tensor and lose a previously admitted small-cap
+         // fallback. Apply the same panel reduction as physical OOM recovery,
+         // but before making a request known to exceed the bound ledger.
+-        if (elements > runtime::device_resource_available(device) / sizeof(double)) {
++        if (elements > std::min(test_workspace_ceiling,
++                                runtime::device_resource_available(device) / sizeof(double))) {
+           const auto smaller = std::max(std::size_t{1}, tile / 2);
+           if (tile <= 1 || workspace_size(smaller) >= elements) throw std::bad_alloc();
+           tile = smaller;
+@@ -1815,6 +1836,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
+           runtime::cuda_trace::trace_counter("response_allocation_panel_retries", 1);
+         }
+       }
++      if (spectral_occupied) {
++        runtime::cuda_trace::trace_counter("response_spectral_executed_tile", tile);
++        runtime::cuda_trace::trace_counter("response_spectral_workspace_bytes",
++                                           workspace_size(tile) * sizeof(double));
++      }
+       // Occupied projection scratch is dead before derivative consumption.
+       // Borrow at most 64 auxiliary AO matrices from it: this bounds W
+       // independently of Naux and avoids fragmenting generated shell work.
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index eb5ab8007..5ccdcc4bd 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -27,6 +27,7 @@
+ #include "scf/cuda/df_setup_internal.hpp"
+ #include "scf/cuda_density_fitting_eigen.hpp"
+ #include "scf/cuda_density_fitting_final_state.hpp"
++#include "scf/cuda_density_fitting_integrals.hpp"
+ #include "scf/cuda_df_index_limits.hpp"
+ #include "scf/df_exchange_policy.hpp"
+ #include "scf/df_fock_capacity.hpp"
+@@ -906,6 +907,18 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+     candidate->metric_full_rank[system] = diagnostic.effective_rank == naux;
+     diagnostic.response_valid = candidate->metric_response_valid[system] != 0;
+     diagnostic.condition_number = largest / smallest_retained;
++    if (metric_progress.enabled()) {
++      runtime::df_progress::number("diagnostic_metric_naux", naux);
++      runtime::df_progress::number("diagnostic_metric_rank", diagnostic.effective_rank);
++      runtime::df_progress::number("diagnostic_metric_full_rank",
++                                   candidate->metric_full_rank[system]);
++      runtime::df_progress::number("diagnostic_metric_response_valid", diagnostic.response_valid);
++      runtime::df_progress::number("diagnostic_metric_storage",
++                                   static_cast<unsigned>(storage.pairs));
++      runtime::df_progress::number(
++          "diagnostic_metric_erf_owner",
++          cuda_density_fitting_integral_source_range_omega(candidate->integral_source) > 0.0);
++    }
+   }
+ 
+   scale_transform.finish(cudaSuccess);
+diff --git a/src/scf/cuda/df_response_weights.cu b/src/scf/cuda/df_response_weights.cu
+index e4623b8ae..a2fc283fc 100644
+--- a/src/scf/cuda/df_response_weights.cu
++++ b/src/scf/cuda/df_response_weights.cu
+@@ -1857,15 +1857,40 @@ static cudaError_t contract_spectral_occupied_exchange(
+   auto error = cudaGetLastError();
+   if (error != cudaSuccess) return error;
+   consume(1, {}, aa, bar_root);
++  // Metric weights have been consumed on this stream. The four metric
++  // matrices can hold a contiguous group of C * bar_P slabs. The adjoint
++  // and outgoing W panels remain in their original disjoint intervals.
++  const auto* w_control = std::getenv("GENERATIVEQC_DIAG_DF_BATCHED_SPECTRAL_W");
++  const auto batch_capacity =
++      w_control && std::string_view(w_control) == "1" && n <= 160
++          ? std::min(4 * aa / (n * rank),
++                     static_cast<std::size_t>(std::numeric_limits<int>::max()) / rank)
++          : 0;
+   for (std::size_t begin = 0; begin < a; begin += tile) {
+     const auto count = std::min(tile, a - begin);
+-    for (std::size_t q = 0; q < count; ++q) {
++    for (std::size_t q = 0; q < count;) {
++      const auto batch = std::min(batch_capacity, count - q);
++      if (batch > 1) {
++        const auto ncolumns = static_cast<int>(batch * rank);
++        checked(generativeqc_tensor::submit_column_gemm(
++            {blas, false, false, ni, ncolumns, ri, &one, factor.coefficients, ni,
++             raw_projected + (begin + q) * rr, ri, &zero, workspace, ni}));
++        checked(generativeqc_tensor::submit_column_batched_gemm(
++            {blas, false, true, ni, ni, ri, &one, workspace, ni,
++             static_cast<long long>(n * rank), factor.coefficients, ni, 0, &zero,
++             weights + q * nn, ni, static_cast<long long>(nn), static_cast<int>(batch)}));
++        runtime::cuda_trace::trace_counter("response_spectral_batched_weight_blocks", 1);
++        runtime::cuda_trace::trace_counter("response_spectral_batched_weight_slices", batch);
++        q += batch;
++        continue;
++      }
+       checked(generativeqc_tensor::submit_column_gemm(
+           {blas, false, false, ni, ri, ri, &one, factor.coefficients, ni,
+            raw_projected + (begin + q) * rr, ri, &zero, half, ni}));
+       checked(generativeqc_tensor::submit_column_gemm({blas, false, true, ni, ni, ri, &one, half,
+                                                        ni, factor.coefficients, ni, &zero,
+                                                        weights + q * nn, ni}));
++      ++q;
+     }
+     consume(0, {begin, nn, 1, a}, count * nn, weights);
+     runtime::cuda_trace::trace_counter("response_auxiliary_blocks", 1);
+diff --git a/src/scf/cuda/df_shell_derivatives.cu b/src/scf/cuda/df_shell_derivatives.cu
+index a45feb688..684ca8ebd 100644
+--- a/src/scf/cuda/df_shell_derivatives.cu
++++ b/src/scf/cuda/df_shell_derivatives.cu
+@@ -1,9 +1,11 @@
++#include <cstdio>
+ #include <cstdlib>
+ #include <string_view>
+ 
+ #include "generated_df_production.hpp"
+ #include "generated_df_shell_dispatch.hpp"
+ #include "runtime/cuda_architecture.hpp"
++#include "runtime/cuda_component_trace.hpp"
+ 
+ namespace generativeqc::scf {
+ namespace {
+@@ -58,6 +60,7 @@ cudaError_t launch_df_shell_derivative_panel(
+   const DfShellLaunch context{positions, begin,  count,          weights,      gradient,
+                               counters,  stream, variant,        pairs,        diagnostics,
+                               false,     mixed,  precision_work, o.range_omega};
++  const auto* trace = o.range_omega > 0 ? std::getenv("GENERATIVEQC_DF_TRACE") : nullptr;
+   generated_df_dispatch::for_each_class(
+       [&]<unsigned A, unsigned B, unsigned C>(const DfShellDispatch& entry) {
+         if (status != cudaSuccess || (!full_domain && (A > 1 || B > 1 || C > 1 || A + B + C == 0)))
+@@ -65,6 +68,12 @@ cudaError_t launch_df_shell_derivative_panel(
+         if constexpr (A < B)
+           if (pairs != DfDerivativePairs::full) return;
+         status = entry.panel(o, x, select_launch<A, B, C>(architecture, context));
++        // The grouped launch returns without submission for an empty class.
++        if (trace && *trace && status == cudaSuccess && o.count[A] && o.count[B] && x.count[C]) {
++          char name[64];
++          std::snprintf(name, sizeof(name), "spectral_erf_shell_launch_%u%u%u", A, B, C);
++          runtime::cuda_trace::trace_counter(name, 1);
++        }
+       });
+   return status;
+ }
+diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
+index 54d54b175..ad9dff7bd 100644
+--- a/src/scf/fock_prepared.cpp
++++ b/src/scf/fock_prepared.cpp
+@@ -102,6 +102,26 @@ std::size_t add_size(std::size_t a, std::size_t b) {
+   if (b > std::numeric_limits<std::size_t>::max() - a) throw std::bad_alloc();
+   return a + b;
+ }
++DfPairStorageRequest prepared_owner_storage_request(const ResolvedFockBuild& strategy) {
++  const auto ordinary = requested_df_pair_storage_request();
++  const auto* owner = std::getenv("GENERATIVEQC_DIAG_DF_PACKED_OWNER");
++  if (!owner || ordinary != DfPairStorageRequest::Automatic ||
++      strategy.spec.spin != FockSpin::Restricted)
++    return ordinary;
++  const std::string_view selection(owner);
++  if (selection != "full" && selection != "erf" && selection != "both")
++    throw std::invalid_argument("GENERATIVEQC_DIAG_DF_PACKED_OWNER must be full, erf or both");
++  const auto& exchange = strategy.spec.exchange;
++  const bool erf = exchange.present && exchange.approximation == FockApproximation::DensityFitted &&
++                   exchange.op == FockOperator::LongRange && exchange.omega > 0.0;
++  const bool full = strategy.spec.coulomb.present &&
++                    strategy.spec.coulomb.approximation == FockApproximation::DensityFitted &&
++                    strategy.spec.coulomb.op == FockOperator::FullRange;
++  return ((selection != "full" && erf) || (selection != "erf" && full && !erf))
++             ? DfPairStorageRequest::SymmetricLowerSingle
++             : ordinary;
++}
++
+ FockExecutionVariant execution_variant(const ResolvedFockBuild& strategy,
+                                        bool retain_df_derivatives = false) {
+ #if GENERATIVEQC_HAS_CUDA
+@@ -127,8 +147,11 @@ FockExecutionVariant execution_variant(const ResolvedFockBuild& strategy,
+     // Preparation below proves resident layout, rank and scratch admission;
+     // explicit 0 retains whitening for ablation or rollback.
+     result.df_raw_coulomb_requested = !raw_j || std::string_view(raw_j) == "1";
+-    result.df_pair_storage_request = requested_df_pair_storage_request();
+-    result.df_pair_storage = requested_df_pair_storage();
++    result.df_pair_storage_request = prepared_owner_storage_request(strategy);
++    result.df_pair_storage =
++        result.df_pair_storage_request == DfPairStorageRequest::SymmetricLowerSingle
++            ? DfPairStorage::SymmetricLowerSingle
++            : requested_df_pair_storage();
+     result.df_value_mapping = cuda_policy::df_value_mapping_requested();
+     if (strategy.spec.derivative_order || retain_df_derivatives)
+       result.df_derivative_mapping = cuda_policy::df_derivative_mapping_requested();
+@@ -210,7 +233,8 @@ PreparedFockDeviceCapacity prepared_fock_device_capacity(
+       df_source_capacity::shape(orbital), df_source_capacity::shape(aux), device_budget_bytes,
+       exact_device_bytes, projection_reservation.restricted_rank,
+       strategy.spec.derivative_order != 0 || retained_fitted_derivative_order != 0,
+-      coulomb_only_packing, requested_df_pair_storage_request() == DfPairStorageRequest::Automatic);
++      coulomb_only_packing,
++      prepared_owner_storage_request(strategy) == DfPairStorageRequest::Automatic);
+   return {capacity.retained_response_bytes,
+           std::max(capacity.retained_response_bytes, capacity.source_setup_bytes)};
+ }
+@@ -294,7 +318,8 @@ struct PreparedFockPlan::Impl {
+        unsigned retained_fitted_derivative_order_input,
+        FockOccupiedProjectionReservation projection_reservation_input,
+        std::optional<CpuPackedEriPreparation> packed_request,
+-       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused)
++       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused,
++       const PreparedFockPlan* same_geometry_one_electron)
+       : orbital(system),
+         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
+         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
+@@ -480,10 +505,24 @@ struct PreparedFockPlan::Impl {
+       const bool export_derivatives =
+           derivatives && !(has_df && !has_exact && strategy.spec.derivative_order == 0 &&
+                            retained_fitted_derivative_order != 0);
+-      checked(build_cuda_one_electron_integrals_bounded_stack(
+-                  device, system, cartesian, detail, export_derivatives, export_derivatives),
+-              detail);
+-      auto ints = integrals::transform_integrals(cartesian, system);
++      integrals::IntegralData ints;
++      if (has_df && !has_exact && same_geometry_one_electron &&
++          &same_geometry_one_electron->system() == &system && !export_derivatives &&
++          same_geometry_one_electron->strategy().backend == FockBackend::Cuda &&
++          same_geometry_one_electron->one_electron().overlap_derivative.empty() &&
++          same_geometry_one_electron->one_electron().hcore_derivative.empty()) {
++        const auto& source = same_geometry_one_electron->one_electron();
++        if (!source.eri.empty())
++          throw std::logic_error("DF one-electron reuse requires a values-only source");
++        ints = source;
++        runtime::df_progress::Scope trace("diagnostic_df_one_electron_reuse");
++        runtime::df_progress::Scope::number("diagnostic_one_electron_reused", 1);
++      } else {
++        checked(build_cuda_one_electron_integrals_bounded_stack(
++                    device, system, cartesian, detail, export_derivatives, export_derivatives),
++                detail);
++        ints = integrals::transform_integrals(cartesian, system);
++      }
+       if (has_df)
+         fitted->one_electron = std::move(ints);
+       else
+@@ -832,11 +871,13 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
+                                    FockOccupiedProjectionReservation projection_reservation,
+                                    std::optional<CpuPackedEriPreparation> packed_eri,
+                                    std::optional<CpuShellEriPreparation> shell_eri,
+-                                   bool* stationary_response_refused)
++                                   bool* stationary_response_refused,
++                                   const PreparedFockPlan* same_geometry_one_electron)
+     : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
+                                    retained_direct_derivative_order,
+                                    retained_fitted_derivative_order, projection_reservation,
+-                                   packed_eri, shell_eri, stationary_response_refused)) {}
++                                   packed_eri, shell_eri, stationary_response_refused,
++                                   same_geometry_one_electron)) {}
+ PreparedFockPlan::~PreparedFockPlan() = default;
+ PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
+                                    FockSpin spin, FockBackend backend, int device,
+diff --git a/src/scf/fock_prepared.hpp b/src/scf/fock_prepared.hpp
+index 76e92cf32..94d25f2d4 100644
+--- a/src/scf/fock_prepared.hpp
++++ b/src/scf/fock_prepared.hpp
+@@ -111,7 +111,8 @@ class PreparedFockPlan {
+                    FockOccupiedProjectionReservation projection_reservation = {},
+                    std::optional<CpuPackedEriPreparation> packed_eri = {},
+                    std::optional<CpuShellEriPreparation> shell_eri = {},
+-                   bool* stationary_response_refused = nullptr);
++                   bool* stationary_response_refused = nullptr,
++                   const PreparedFockPlan* same_geometry_one_electron = nullptr);
+   /** Own explicit differentiable integral values for an unscreened HF solve.
+    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
+    * No integral or force provider is evaluated during construction. Such a plan
