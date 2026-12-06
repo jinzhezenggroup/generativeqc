@@ -1,0 +1,283 @@
+[
+  {
+    "id": "t1x:C6H12O/rxn5941:0",
+    "process_cache": "cold",
+    "counts": {
+      "iterations": 11,
+      "fock_builds": 11,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 11,
+      "post_scf_fock_builds": 0
+    },
+    "storage": [
+      2,
+      2
+    ],
+    "metric": [
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 743,
+        "diagnostic_metric_full_rank": 1,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 0
+      },
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 409,
+        "diagnostic_metric_full_rank": 0,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 1
+      }
+    ],
+    "packed_pairs": [
+      7503,
+      7503
+    ],
+    "generation_calls": [
+      3,
+      3
+    ],
+    "spectral_panel": 512,
+    "scf_tile": 8192,
+    "force_tile": 8192,
+    "potential_binding": {
+      "algorithm": "indexed-symmetric-cross-gemm",
+      "budget_bytes": 134217728,
+      "provider_allowance_bytes": 100663296,
+      "matrix_bytes": 119072,
+      "tile_points": 8192,
+      "point_launcher_bound": 1,
+      "point_batch_launcher_bound": 0,
+      "automatic_point_program": "method-ir-semilocal"
+    },
+    "vxc_provider_allowance_each_build": [
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296
+    ]
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "process_cache": "warm",
+    "counts": {
+      "iterations": 14,
+      "fock_builds": 14,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 14,
+      "post_scf_fock_builds": 0
+    },
+    "storage": [
+      2,
+      2
+    ],
+    "metric": [
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 743,
+        "diagnostic_metric_full_rank": 1,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 0
+      },
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 428,
+        "diagnostic_metric_full_rank": 0,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 1
+      }
+    ],
+    "packed_pairs": [
+      7503,
+      7503
+    ],
+    "generation_calls": [
+      3,
+      3
+    ],
+    "spectral_panel": 512,
+    "scf_tile": 8192,
+    "force_tile": 8192,
+    "potential_binding": {
+      "algorithm": "indexed-symmetric-cross-gemm",
+      "budget_bytes": 134217728,
+      "provider_allowance_bytes": 100663296,
+      "matrix_bytes": 119072,
+      "tile_points": 8192,
+      "point_launcher_bound": 1,
+      "point_batch_launcher_bound": 0,
+      "automatic_point_program": "method-ir-semilocal"
+    },
+    "vxc_provider_allowance_each_build": [
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296
+    ]
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:127",
+    "process_cache": "warm",
+    "counts": {
+      "iterations": 13,
+      "fock_builds": 13,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 13,
+      "post_scf_fock_builds": 0
+    },
+    "storage": [
+      2,
+      2
+    ],
+    "metric": [
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 743,
+        "diagnostic_metric_full_rank": 1,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 0
+      },
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 421,
+        "diagnostic_metric_full_rank": 0,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 1
+      }
+    ],
+    "packed_pairs": [
+      7503,
+      7503
+    ],
+    "generation_calls": [
+      3,
+      3
+    ],
+    "spectral_panel": 512,
+    "scf_tile": 8192,
+    "force_tile": 8192,
+    "potential_binding": {
+      "algorithm": "indexed-symmetric-cross-gemm",
+      "budget_bytes": 134217728,
+      "provider_allowance_bytes": 100663296,
+      "matrix_bytes": 119072,
+      "tile_points": 8192,
+      "point_launcher_bound": 1,
+      "point_batch_launcher_bound": 0,
+      "automatic_point_program": "method-ir-semilocal"
+    },
+    "vxc_provider_allowance_each_build": [
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296
+    ]
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:292",
+    "process_cache": "warm",
+    "counts": {
+      "iterations": 11,
+      "fock_builds": 11,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 11,
+      "post_scf_fock_builds": 0
+    },
+    "storage": [
+      2,
+      2
+    ],
+    "metric": [
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 743,
+        "diagnostic_metric_full_rank": 1,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 0
+      },
+      {
+        "provider": "cusolverDnXsyevd",
+        "diagnostic_metric_naux": 743,
+        "diagnostic_metric_rank": 409,
+        "diagnostic_metric_full_rank": 0,
+        "diagnostic_metric_response_valid": 1,
+        "diagnostic_metric_storage": 2,
+        "diagnostic_metric_erf_owner": 1
+      }
+    ],
+    "packed_pairs": [
+      7503,
+      7503
+    ],
+    "generation_calls": [
+      3,
+      3
+    ],
+    "spectral_panel": 512,
+    "scf_tile": 8192,
+    "force_tile": 8192,
+    "potential_binding": {
+      "algorithm": "indexed-symmetric-cross-gemm",
+      "budget_bytes": 134217728,
+      "provider_allowance_bytes": 100663296,
+      "matrix_bytes": 119072,
+      "tile_points": 8192,
+      "point_launcher_bound": 1,
+      "point_batch_launcher_bound": 0,
+      "automatic_point_program": "method-ir-semilocal"
+    },
+    "vxc_provider_allowance_each_build": [
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296,
+      100663296
+    ]
+  }
+]

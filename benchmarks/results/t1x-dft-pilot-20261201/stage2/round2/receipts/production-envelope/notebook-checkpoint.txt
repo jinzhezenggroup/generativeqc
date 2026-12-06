@@ -1,0 +1,5 @@
+2026-12-06T21:58:03Z
+Status: RUNNING
+Node: qb-prod-gpu100 (READY)
+Priority: 4
+Uptime: 15h 5m

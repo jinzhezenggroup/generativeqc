@@ -55,7 +55,7 @@ The scope therefore reaches only ωB97X DF among the printed conditions.
 ## Scientific statements
 
 The CUDA DF metric still uses the symmetric eigendecomposition and the
-existing (10^{-10}\lambda_\mathrm{max}) relative cutoff. The rank decision
+existing 1e-10 × λmax relative cutoff. The rank decision
 precedes the new storage admission. See `src/scf/types.hpp:143`,
 `src/scf/cuda/df_plan_setup.cpp:762–817, 873–942`.
 

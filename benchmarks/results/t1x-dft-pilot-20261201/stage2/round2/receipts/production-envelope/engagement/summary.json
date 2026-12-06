@@ -1,0 +1,341 @@
+{
+  "source": "engagement.json.gz",
+  "sha256": "5a73165ac4f9d8147c5870f2cdf8db3f986158afdb25607fbc18c1aa007d568b",
+  "errors": [],
+  "levels": {
+    "3": {
+      "fitted": {
+        "n": 8,
+        "oracle_max": {
+          "energy_abs": 6.245699069040711e-09,
+          "force_component_abs": 4.660679655377198e-06
+        },
+        "fock_builds": 99,
+        "max_sampled_peak_bytes": 2672820224,
+        "min_group_quote_surplus_bytes": 71652772678,
+        "tiles": [
+          [
+            8192,
+            8192
+          ]
+        ],
+        "spectral_panels": [
+          376,
+          512
+        ],
+        "erf_retained_ranks": [
+          237,
+          274,
+          308,
+          342,
+          353,
+          402,
+          409,
+          428
+        ],
+        "storage_enum_per_owner": [
+          [
+            2,
+            2
+          ]
+        ],
+        "packed_pair_counts_per_materialized_owner": [
+          [
+            2080,
+            2080
+          ],
+          [
+            4278,
+            4278
+          ],
+          [
+            4656,
+            4656
+          ],
+          [
+            5460,
+            5460
+          ],
+          [
+            6328,
+            6328
+          ],
+          [
+            7503,
+            7503
+          ]
+        ],
+        "potential_algorithms": {
+          "indexed-symmetric-cross-gemm": 8
+        },
+        "point_launcher": [
+          [
+            "method-ir-semilocal",
+            1,
+            0
+          ]
+        ],
+        "max_vxc_plus_provider_charge_bytes": 100782368
+      },
+      "exact": {
+        "n": 13,
+        "oracle_max": {
+          "energy_abs": 1.609237187949475e-10,
+          "force_component_abs": 5.102474601503815e-06
+        },
+        "fock_builds": 179,
+        "max_sampled_peak_bytes": 16123953152,
+        "min_group_quote_surplus_bytes": 71512917610,
+        "tiles": [
+          [
+            4096,
+            1024
+          ]
+        ],
+        "spectral_panels": [
+          0
+        ],
+        "erf_retained_ranks": [
+          249,
+          284,
+          289,
+          319,
+          321,
+          330,
+          339,
+          363,
+          370,
+          379,
+          395,
+          412,
+          419
+        ],
+        "storage_enum_per_owner": [
+          [
+            2,
+            2
+          ]
+        ],
+        "packed_pair_counts_per_materialized_owner": [
+          [
+            2926
+          ],
+          [
+            4278
+          ],
+          [
+            4851
+          ],
+          [
+            5253
+          ],
+          [
+            5460
+          ],
+          [
+            5671
+          ],
+          [
+            5886
+          ],
+          [
+            6328
+          ],
+          [
+            6555
+          ],
+          [
+            7021
+          ],
+          [
+            7260
+          ],
+          [
+            7503
+          ],
+          [
+            7750
+          ]
+        ],
+        "potential_algorithms": {
+          "symmetric-cross-generated": 13
+        },
+        "point_launcher": [
+          [
+            "method-ir-semilocal",
+            1,
+            0
+          ]
+        ],
+        "max_vxc_plus_provider_charge_bytes": 0
+      }
+    },
+    "5": {
+      "fitted": {
+        "n": 8,
+        "oracle_max": {
+          "energy_abs": 6.245386430236977e-09,
+          "force_component_abs": 4.796882365376565e-06
+        },
+        "fock_builds": 99,
+        "max_sampled_peak_bytes": 2697986048,
+        "min_group_quote_surplus_bytes": 71652772678,
+        "tiles": [
+          [
+            8192,
+            8192
+          ]
+        ],
+        "spectral_panels": [
+          376,
+          512
+        ],
+        "erf_retained_ranks": [
+          237,
+          274,
+          308,
+          342,
+          353,
+          402,
+          409,
+          428
+        ],
+        "storage_enum_per_owner": [
+          [
+            2,
+            2
+          ]
+        ],
+        "packed_pair_counts_per_materialized_owner": [
+          [
+            2080,
+            2080
+          ],
+          [
+            4278,
+            4278
+          ],
+          [
+            4656,
+            4656
+          ],
+          [
+            5460,
+            5460
+          ],
+          [
+            6328,
+            6328
+          ],
+          [
+            7503,
+            7503
+          ]
+        ],
+        "potential_algorithms": {
+          "indexed-symmetric-cross-gemm": 8
+        },
+        "point_launcher": [
+          [
+            "method-ir-semilocal",
+            1,
+            0
+          ]
+        ],
+        "max_vxc_plus_provider_charge_bytes": 100782368
+      },
+      "exact": {
+        "n": 13,
+        "oracle_max": {
+          "energy_abs": 1.6194690033444203e-10,
+          "force_component_abs": 5.065184242702969e-06
+        },
+        "fock_builds": 179,
+        "max_sampled_peak_bytes": 16151216128,
+        "min_group_quote_surplus_bytes": 71512917610,
+        "tiles": [
+          [
+            4096,
+            1024
+          ]
+        ],
+        "spectral_panels": [
+          0
+        ],
+        "erf_retained_ranks": [
+          249,
+          284,
+          289,
+          319,
+          321,
+          330,
+          339,
+          363,
+          370,
+          379,
+          395,
+          412,
+          419
+        ],
+        "storage_enum_per_owner": [
+          [
+            2,
+            2
+          ]
+        ],
+        "packed_pair_counts_per_materialized_owner": [
+          [
+            2926
+          ],
+          [
+            4278
+          ],
+          [
+            4851
+          ],
+          [
+            5253
+          ],
+          [
+            5460
+          ],
+          [
+            5671
+          ],
+          [
+            5886
+          ],
+          [
+            6328
+          ],
+          [
+            6555
+          ],
+          [
+            7021
+          ],
+          [
+            7260
+          ],
+          [
+            7503
+          ],
+          [
+            7750
+          ]
+        ],
+        "potential_algorithms": {
+          "symmetric-cross-generated": 13
+        },
+        "point_launcher": [
+          [
+            "method-ir-semilocal",
+            1,
+            0
+          ]
+        ],
+        "max_vxc_plus_provider_charge_bytes": 0
+      }
+    }
+  }
+}

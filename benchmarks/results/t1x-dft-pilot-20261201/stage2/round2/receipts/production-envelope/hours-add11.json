@@ -1,0 +1,71 @@
+{
+  "prior_round2_seconds": 44161,
+  "addendum11_seconds": 2287,
+  "addendum11_card_hours": 0.6352777777777778,
+  "round2_seconds": 46448,
+  "round2_card_hours": 12.902222222222223,
+  "windows": [
+    {
+      "start": "2026-12-06T21:18:38Z",
+      "end": "2026-12-06T21:22:01Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-build-add11-master-8db4702",
+      "exit": 0,
+      "seconds": 203,
+      "card_hours": 0.05638888888888889
+    },
+    {
+      "start": "2026-12-06T21:22:01Z",
+      "end": "2026-12-06T21:43:22Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-build-add11-combined-ca1ba1c",
+      "exit": 0,
+      "seconds": 1281,
+      "card_hours": 0.35583333333333333
+    },
+    {
+      "start": "2026-12-06T21:43:31Z",
+      "end": "2026-12-06T21:53:43Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add11-engagement",
+      "exit": 0,
+      "seconds": 612,
+      "card_hours": 0.17
+    },
+    {
+      "start": "2026-12-06T21:54:08Z",
+      "end": "2026-12-06T21:54:47Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add11-negatives",
+      "exit": 0,
+      "seconds": 39,
+      "card_hours": 0.010833333333333334
+    },
+    {
+      "start": "2026-12-06T21:55:00Z",
+      "end": "2026-12-06T21:57:12Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add11-direct",
+      "exit": 0,
+      "seconds": 132,
+      "card_hours": 0.03666666666666667
+    },
+    {
+      "start": "2026-12-06T21:57:31Z",
+      "end": "2026-12-06T21:57:51Z",
+      "node": "qb-prod-gpu100",
+      "stage": "s2r1-round2-add11-worker",
+      "exit": 0,
+      "seconds": 20,
+      "card_hours": 0.005555555555555556
+    }
+  ],
+  "node": "qb-prod-gpu100",
+  "status_utc": "2026-12-06T21:58:03+00:00",
+  "container_started_utc": "2026-12-06T06:52:17+00:00",
+  "actual_uptime_seconds": 54346,
+  "gpu_cutoff_utc": "2026-12-07T00:30:00+00:00",
+  "seconds_to_gpu_cutoff": 9117,
+  "platform_cutoff_utc": "2026-12-07T00:52:17+00:00",
+  "seconds_to_platform_cutoff": 10454
+}
