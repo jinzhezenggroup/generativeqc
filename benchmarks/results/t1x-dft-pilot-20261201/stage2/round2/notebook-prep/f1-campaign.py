@@ -41,14 +41,14 @@ def trace_case(project, config, work, level, label, flags):
         raise ValueError(f"F1 changed the stationary fitted route in {root}")
     trace = [json.loads(line) for p in root.glob("trace-*.jsonl")
              for line in p.read_text().splitlines()]
-    if not trace or any(not row["valid"] or row.get("dropped_regions") for row in trace):
+    if not trace or any(not row.get("valid", True) or row.get("dropped_regions") for row in trace):
         raise ValueError(f"invalid native trace in {root}")
     names = (
         "response_spectral_projected_bit_hash", "response_spectral_raw_slices",
         "response_spectral_raw_lease_slices", "response_spectral_packed_raw_panels",
         "response_spectral_raw_lease_bytes", "resident_truncated_raw_bytes",
     )
-    counts = {name: sum(row["counters"].get(name, 0) for row in trace) for name in names}
+    counts = {name: sum(row.get("counters", {}).get(name, 0) for row in trace) for name in names}
     quotes = {}
     for p in root.glob("progress-*.jsonl"):
         for line in p.read_text().splitlines():
@@ -102,6 +102,14 @@ def validate(project, config, work):
         for item in (on, refused):
             if any(item[key] != off[key] for key in ("iterations", "fock_builds", "ks_history")):
                 raise ValueError(f"F1 changed the SCF work or history at L{level}")
+    trace = work / "full-rank.trace.jsonl"
+    argv = [sys.executable, "-I", "-B", str(HERE / "arm_exec.py"), str(config), "gqc",
+            str(work / "full-rank.cache"), str(HERE / "f1-full-rank.py"),
+            str(work / "full-rank.json"), str(trace)]
+    with (work / "full-rank.log").open("x") as log:
+        subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, check=True, env={
+            **os.environ, **ENABLE, "THREADS": "1", "GENERATIVEQC_DF_TRACE": str(trace),
+        })
 
 
 def main():

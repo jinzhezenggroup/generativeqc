@@ -1,0 +1,13 @@
+arm_exec.py: OK
+bse_inputs.py: OK
+dft_stream.py: OK
+f1-campaign.py: OK
+f1-full-rank.py: OK
+paired_campaign.py: OK
+profile_one.py: OK
+prototype_pairs.py: OK
+verify_build.py: OK
+devset-v1.json: OK
+endpoint-cases.json: OK
+run-f1.sh: OK
+{'scaled_eigenvalue_min': 0.06510917159606311, 'scaled_eigenvalue_max': 1.9348908284039368, 'minimum_relative_eigenvalue': 0.033650049212218716}
