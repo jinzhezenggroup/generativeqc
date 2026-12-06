@@ -1,0 +1,7 @@
+./heads.tsv: OK
+./make_campaign_config_v2.py: OK
+./patches/p1a-census.patch: OK
+./patches/p6-p5.patch: OK
+./rebuild-after-stop.sh: OK
+./source-lock.json: OK
+./stage_master_remote.py: OK
