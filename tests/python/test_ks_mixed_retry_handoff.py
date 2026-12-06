@@ -337,7 +337,7 @@ int main(int argc, char** argv) {
   require(std::isinf(p.previous_energy) && p.previous_energy > 0 && p.previous_energy_correction == 0,
           "strict energy epoch retained an approximate baseline");
   require(!p.pending_incremental_delta && !p.stabilize_occupations && !p.root_following.active() &&
-              !p.final_closure && !p.final_corrections,
+              !p.final_closure && !p.final_corrections && !p.occupied_fitted_factor_ready,
           "failed proposal state survived");
   require(p.density_value == 8.5 && p.output.iterations == 5 && p.output.fock_builds == 5,
           "retry changed density or invented completed work");

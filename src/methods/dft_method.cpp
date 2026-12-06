@@ -331,17 +331,31 @@ scf::FockOccupiedProjectionReservation ks_fitted_projection_reservation(
   const bool fitted_range = !spec.coulomb.present &&
                             spec.exchange.op == scf::FockOperator::LongRange &&
                             spec.exchange.omega > 0.0;
-  if (execution_plan.spin_channels != 1 || strategy.backend != scf::FockBackend::Cuda ||
-      spec.spin != scf::FockSpin::Restricted || spec.derivative_order != 0 ||
-      !spec.exchange.present ||
+  const bool restricted_match =
+      execution_plan.spin_channels == 1 && spec.spin == scf::FockSpin::Restricted;
+  const bool unrestricted_match =
+      execution_plan.spin_channels == 2 && spec.spin == scf::FockSpin::Unrestricted;
+  if ((!restricted_match && !unrestricted_match) || strategy.backend != scf::FockBackend::Cuda ||
+      spec.derivative_order != 0 || !spec.exchange.present ||
       spec.exchange.approximation != scf::FockApproximation::DensityFitted ||
       (!full_range && !fitted_range))
     return {};
   const auto [alpha, beta] = scf::initial_guess::spin_occupations(system);
-  if (system.electron_count <= 0 || !alpha || alpha != beta || system.multiplicity != 1 ||
-      alpha > molecule::ao_count(system))
-    throw std::invalid_argument("KS projection reservation requires valid restricted occupations");
-  return {alpha};
+  const auto max_occ = std::max(alpha, beta);
+  if (restricted_match) {
+    if (system.electron_count <= 0 || !alpha || alpha != beta || system.multiplicity != 1 ||
+        alpha > molecule::ao_count(system))
+      throw std::invalid_argument(
+          "KS projection reservation requires valid restricted occupations");
+    return {alpha};
+  }
+  // Unrestricted SCF evaluates alpha and beta occupied-MO DF exchange
+  // sequentially in the same bounded U scratch; reserve max(n_alpha, n_beta)
+  // so open-shell radicals and transition-metal UKS use resident packed U.
+  if (system.electron_count <= 0 || !max_occ || max_occ > molecule::ao_count(system))
+    throw std::invalid_argument(
+        "KS projection reservation requires valid unrestricted occupations");
+  return {0, max_occ};
 }
 
 #if GENERATIVEQC_HAS_CUDA
@@ -2166,11 +2180,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
     work = {};
     // AUTO retains its descriptor spelling after resolving a CUDA DF primary.
     // Backend/approximation identities below, not that spelling, own execution.
+    // Full RI-K RSH delegates 1e+ECP derivatives to density_fitted_integral_gradient
+    // (which includes add_ecp_cuda on GPU and host ECP derivatives on CPU) and
+    // purely 2e/3c DF-LR response to range_correction_; only Direct LR stays
+    // all-electron-only here.
     if (!range_strategy_ || !range_correction_ ||
         (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend_ != GENERATIVEQC_BACKEND_CUDA) ||
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE ||
         options_.precision_mode != GENERATIVEQC_PRECISION_FP64 || !execution_plan_.range_exchange ||
-        !system_.ecp_terms.empty() || !range_correction_->matches_system(system_) ||
+        (!execution_plan_.density_fitted_range_exchange && !system_.ecp_terms.empty()) ||
+        !range_correction_->matches_system(system_) ||
         range_correction_->strategy() != *range_strategy_) {
       detail = "mixed RSH-DF stationary sources require live strict-FP64 providers";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -4837,11 +4856,11 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto& fitted_basis = auxiliary ? *auxiliary : orbital;
   const auto auxiliary_shape = scf::df_source_capacity::shape(fitted_basis);
   const auto& strategy = *options.resolved_fock_build;
-  const auto restricted_rank =
-      ks_fitted_projection_reservation(orbital, plan, strategy).restricted_rank;
+  const auto reservation = ks_fitted_projection_reservation(orbital, plan, strategy);
+  const auto projected_rank = std::max(reservation.restricted_rank, reservation.unrestricted_rank);
   const auto full_df_host = [&](std::size_t cap) {
     const auto device = scf::prepared_df_fock_device_capacity(
-        orbital_shape, auxiliary_shape, cap, 0, restricted_rank, true, false,
+        orbital_shape, auxiliary_shape, cap, 0, projected_rank, true, false,
         scf::requested_df_pair_storage_request() == scf::DfPairStorageRequest::Automatic);
     const auto host = scf::prepared_df_fock_host_capacity(orbital_shape, auxiliary_shape,
                                                           device.retained_response_bytes);

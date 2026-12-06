@@ -24,6 +24,7 @@
 #include "scf/df_fock_capacity.hpp"
 #include "scf/df_response_weights.hpp"
 #include "scf/explicit_integral_backend.hpp"
+#include "scf/initial_guess/density.hpp"
 #include "scf/initial_guess/overlap.hpp"
 
 namespace generativeqc::scf {
@@ -208,7 +209,9 @@ PreparedFockDeviceCapacity prepared_fock_device_capacity(
       !strategy.spec.exchange.present;
   const auto capacity = prepared_df_fock_device_capacity(
       df_source_capacity::shape(orbital), df_source_capacity::shape(aux), device_budget_bytes,
-      exact_device_bytes, projection_reservation.restricted_rank,
+      exact_device_bytes,
+      strategy.spec.spin == FockSpin::Unrestricted ? projection_reservation.unrestricted_rank
+                                                   : projection_reservation.restricted_rank,
       strategy.spec.derivative_order != 0 || retained_fitted_derivative_order != 0,
       coulomb_only_packing, requested_df_pair_storage_request() == DfPairStorageRequest::Automatic);
   return {capacity.retained_response_bytes,
@@ -323,18 +326,42 @@ struct PreparedFockPlan::Impl {
     if (strategy.backend == FockBackend::Cuda &&
         needs(strategy.spec, FockApproximation::DensityFitted))
       cuda_execution::require_cuda_df_spin_domain(system, strategy.spec.spin);
-    const auto reserved_rank = projection_reservation.restricted_rank;
-    if (reserved_rank &&
-        (strategy.backend != FockBackend::Cuda || strategy.spec.spin != FockSpin::Restricted ||
-         strategy.spec.derivative_order != 0 || !strategy.spec.exchange.present ||
-         strategy.spec.exchange.approximation != FockApproximation::DensityFitted ||
-         (strategy.spec.exchange.op != FockOperator::FullRange &&
-          strategy.spec.exchange.op != FockOperator::LongRange) ||
-         system.electron_count <= 0 || system.electron_count % 2 || system.multiplicity != 1 ||
-         reserved_rank != static_cast<std::size_t>(system.electron_count / 2) ||
-         reserved_rank > molecule::ao_count(system)))
+    const auto reserved_rank = strategy.spec.spin == FockSpin::Unrestricted
+                                   ? projection_reservation.unrestricted_rank
+                                   : projection_reservation.restricted_rank;
+    const bool wrong_spin_field =
+        (strategy.spec.spin == FockSpin::Unrestricted && projection_reservation.restricted_rank) ||
+        (strategy.spec.spin == FockSpin::Restricted && projection_reservation.unrestricted_rank);
+    if (wrong_spin_field)
       throw std::invalid_argument(
-          "occupied projection reservation requires a valid restricted CUDA DF occupation");
+          "occupied projection reservation spin field mismatches Fock spin");
+    if (reserved_rank) {
+      bool valid_rank = strategy.backend == FockBackend::Cuda &&
+                        strategy.spec.derivative_order == 0 && strategy.spec.exchange.present &&
+                        strategy.spec.exchange.approximation == FockApproximation::DensityFitted &&
+                        (strategy.spec.exchange.op == FockOperator::FullRange ||
+                         strategy.spec.exchange.op == FockOperator::LongRange) &&
+                        reserved_rank <= molecule::ao_count(system);
+      if (valid_rank && strategy.spec.spin == FockSpin::Restricted) {
+        valid_rank = system.electron_count > 0 && (system.electron_count % 2) == 0 &&
+                     system.multiplicity == 1 &&
+                     reserved_rank == static_cast<std::size_t>(system.electron_count / 2);
+      } else if (valid_rank && strategy.spec.spin == FockSpin::Unrestricted) {
+        // UKS uses the same per-spin occupied projection U = B C_occ for alpha
+        // and beta sequentially; reserve max(n_alpha, n_beta) columns.
+        try {
+          const auto [alpha, beta] = initial_guess::spin_occupations(system);
+          valid_rank = reserved_rank == std::max(alpha, beta);
+        } catch (const std::invalid_argument&) {
+          valid_rank = false;
+        }
+      } else {
+        valid_rank = false;
+      }
+      if (!valid_rank)
+        throw std::invalid_argument(
+            "occupied projection reservation requires a valid CUDA DF occupation");
+    }
     for (const auto* term : {&strategy.spec.coulomb, &strategy.spec.exchange}) {
       if (!term->present) continue;
       if (term->approximation == FockApproximation::SeminumericalCosx)
@@ -772,6 +799,14 @@ struct PreparedFockPlan::Impl {
           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
           tiles.value_storage.rank_capacity == 0;
       tiles.value_storage.stationary_response_refused = stationary_response_refused;
+      // Permit post-eigensolve compressed resident promotion only for automatic
+      // unconstrained plans so explicit positive device budgets and explicit
+      // storage/streamed policies are never overridden or enlarged.
+      tiles.value_storage.allow_compressed_promotion =
+          !budget && resolved.live_resource && !prefer_md_streamed &&
+          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
+          !tiles.stores_full_three_center;
+      tiles.value_storage.compressed_promotion_headroom_bytes = resolved.response_bytes;
       data.value_storage = tiles.value_storage.pairs;
       diagnostic.variant.df_pair_storage = data.value_storage;
       CudaDensityFittingJkPlan* raw_plan{};
@@ -799,6 +834,23 @@ struct PreparedFockPlan::Impl {
                   raw_plan, coulomb_only_packing ? 0 : plan_budget, diagnostic.fitted, detail),
               detail);
       if (!diagnostic.fitted.empty()) {
+        // When an unconstrained streamed rank-deficient source (e.g. long-range
+        // erf(omega*r)/r on ~100-atom systems) promotes in df_plan_setup to
+        // compressed resident packed storage using verified live VRAM headroom,
+        // reflect the promoted resident allowance before checking peak_device_bytes
+        // so automatic RSH preparation does not spuriously throw std::bad_alloc
+        // and fall back to exact 4-center direct ERIs.
+        if (tiles.value_storage.allow_compressed_promotion && !diagnostic.fitted[0].streamed) {
+          if (diagnostic.fitted[0].device_resident_bytes > resolved.value_bytes) {
+            resolved.value_bytes = diagnostic.fitted[0].device_resident_bytes;
+            resolved.total_bytes = add_size(resolved.value_bytes, resolved.response_bytes);
+            diagnostic.device_budget_bytes =
+                add_size(diagnostic.device_bytes, resolved.total_bytes);
+          }
+          data.resolved_budget = resolved;
+          data.value_storage = diagnostic.fitted[0].pair_storage;
+          diagnostic.variant.df_pair_storage = data.value_storage;
+        }
         for (auto& item : diagnostic.fitted) {
           item.resolved_value_budget_bytes = resolved.value_bytes;
           item.resolved_response_budget_bytes = resolved.response_bytes;

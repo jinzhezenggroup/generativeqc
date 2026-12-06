@@ -135,7 +135,8 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
     }
     runtime::cuda_trace::trace_counter("value_packed_pairs", plan.stored_pair_count);
     runtime::cuda_trace::trace_counter("coulomb_contraction_flops",
-                                       4 * plan.batch_size * plan.stored_pair_count * plan.naux);
+                                       4 * plan.batch_size * plan.stored_pair_count *
+                                           (plan.stored_naux ? plan.stored_naux : plan.naux));
     return GENERATIVEQC_STATUS_SUCCESS;
   }
   if (plan.streamed) {

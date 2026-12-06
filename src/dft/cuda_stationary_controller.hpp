@@ -72,6 +72,7 @@ class CudaStationaryController {
   std::vector<double> centers_, charges_;
   core::System system_;
   std::size_t maximum_device_bytes_{};
+  std::size_t ao_map_device_bytes_{};
   void *grid_{}, *stationary_{};
   bool indexed_grid_{};
   std::optional<runtime::DeviceProviderAllowance> grid_provider_allowance_;

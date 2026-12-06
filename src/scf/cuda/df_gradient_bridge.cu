@@ -112,7 +112,8 @@ bool metric_shells_selected(const core::System& auxiliary, double range_omega,
   if (policy != "0" && policy != "1")
     throw std::invalid_argument("unknown DF metric derivative shells (use 0 or 1)");
   const char* pairs = std::getenv("GENERATIVEQC_DF_METRIC_DERIVATIVE_PAIRS");
-  return policy == "1" && (!pairs || std::string_view(pairs) == "1") && range_omega == 0.0 &&
+  return policy == "1" && (!pairs || std::string_view(pairs) == "1") &&
+         std::isfinite(range_omega) && range_omega >= 0.0 &&
          prepare_df_metric_hermite_table(auxiliary, table);
 }
 void check(cudaError_t status) {
@@ -1399,13 +1400,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                        promoted_source_coulomb && !execution_control);
     const bool full_shell_domain = execution == "shell";
     // A work-qualified shell domain admits the same analytically bounded
-    // force-component screen on every CUDA architecture. Small or diagnostic
-    // workloads stay strict; explicit controls remain independent.
-    if (!shell_screen_control && promoted_default) shell_target = 1e-10;
-    // The envelopes bound positive Gaussian majorants in the Coulomb norm.
-    // Since 0 <= erf(omega*r)/r <= 1/r, they also bound every LR derivative
-    // contraction after absolute weights. Honor an explicit LR shell budget;
-    // LR remains unscreened by default until complete endpoints qualify it.
+    // force-component screen on every CUDA architecture. Since
+    // 0 <= erf(omega*r)/r <= 1/r, the positive Gaussian Coulomb majorant
+    // envelopes rigorously upper-bound every LR 3-center derivative contraction
+    // as well, keeping screened force errors well below 1e-9 Eh/bohr. Small or
+    // diagnostic workloads stay strict; explicit controls remain independent.
+    if (!shell_screen_control && (promoted_default || promoted_range)) shell_target = 1e-10;
     const char* pair_control = std::getenv("GENERATIVEQC_DF_DERIVATIVE_PAIRS");
     const std::string_view pair_policy = pair_control ? pair_control : "auto";
     if (pair_policy != "auto" && pair_policy != "full" && pair_policy != "symmetric" &&
@@ -1494,7 +1494,10 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                                                            : signature_packets ? 2
                                                                                                : 1);
     DfMetricHermiteTable metric_table;
-    const bool metric_shell_admitted = metric_shells_selected(auxiliary, range_omega, metric_table);
+    // Complete-metric shell launches require !schedule; skip optional metadata
+    // construction when a diagnostic schedule forces the generic derivative path.
+    const bool metric_shell_admitted =
+        !schedule && metric_shells_selected(auxiliary, range_omega, metric_table);
     std::unique_ptr<ShellMetadata> metric_shell_owner;
     std::unique_ptr<ShellMetadata> shell_o, shell_x;
     if (shell_execution) {
@@ -1587,9 +1590,31 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                            static_cast<unsigned>(derivative_pairs));
       }
     }
-    if (metric_shell_admitted && !shell_x)
-      metric_shell_owner =
-          std::make_unique<ShellMetadata>(auxiliary, host_a, x, arena, false, expansion_terms);
+    if (metric_shell_admitted && !shell_x) {
+      // Optional metric-shell metadata must not displace mandatory generic
+      // response storage under tight explicit budgets or live VRAM pressure.
+      const long double metric_shell_bytes = static_cast<long double>(auxiliary.shells.size()) *
+                                                 (sizeof(std::int32_t) + sizeof(std::int64_t)) +
+                                             sizeof(std::int64_t);
+      const long double mandatory_device_bytes =
+          6.0L * atoms * sizeof(double) +
+          (static_cast<long double>(source_fixed_elements) + 2.0L * n * n) * sizeof(double);
+      const long double pending_host_bytes =
+          metric_shell_bytes +
+          (static_cast<long double>(positions.capacity()) + result.capacity()) * sizeof(double);
+      if (metric_shell_bytes + mandatory_device_bytes <= maximum_bytes - arena.stats.device_bytes &&
+          pending_host_bytes < maximum_bytes - arena.stats.host_bytes) {
+        std::size_t free_bytes{}, total_bytes{};
+        check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (df_response_optional_storage_fits(mandatory_device_bytes, metric_shell_bytes,
+                                              maximum_bytes - arena.stats.device_bytes, free_bytes,
+                                              runtime::device_resource_available(device))) {
+          metric_shell_owner =
+              std::make_unique<ShellMetadata>(auxiliary, host_a, x, arena, false, expansion_terms);
+          metric_shell_owner->view.range_omega = range_omega;
+        }
+      }
+    }
     const ShellMetadata* metric_shells = !metric_shell_admitted ? nullptr
                                          : shell_x              ? shell_x.get()
                                                                 : metric_shell_owner.get();

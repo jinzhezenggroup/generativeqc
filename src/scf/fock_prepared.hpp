@@ -50,6 +50,7 @@ struct FockPreparationDiagnostic {
  */
 struct FockOccupiedProjectionReservation {
   std::size_t restricted_rank{};
+  std::size_t unrestricted_rank{};
   bool operator==(const FockOccupiedProjectionReservation&) const = default;
 };
 

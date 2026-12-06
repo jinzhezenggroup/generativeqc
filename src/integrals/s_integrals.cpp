@@ -1688,28 +1688,31 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
       return GeneratedAngular{a[0], a[1], a[2]};
     };
 
+    // Mirror the symmetric lower triangle to halve CPU 2c/3c generation work
+    // and guarantee bit-exact symmetry before M^(-1/2) orthonormalization.
     const std::size_t metric_size = cartesian.naux * cartesian.naux;
     cartesian.metric.assign(metric_size, 0.0);
     for (std::size_t p = 0; p < cartesian.naux; ++p) {
       const AoView& first = auxiliary_aos[p];
       const auto first_center = center(first.shell->atom_index);
-      for (std::size_t q = 0; q < cartesian.naux; ++q) {
+      for (std::size_t q = 0; q <= p; ++q) {
         const AoView& second = auxiliary_aos[q];
         const auto second_center = center(second.shell->atom_index);
-        const std::size_t item = matrix_index(p, q, cartesian.naux);
         const double component_factor =
             first.component_normalization * second.component_normalization;
+        double value = 0.0;
         for (const auto& first_primitive : first.shell->primitives) {
           for (const auto& second_primitive : second.shell->primitives) {
             const double weight =
                 component_factor * first_primitive.coefficient * second_primitive.coefficient;
-            cartesian.metric[item] +=
-                weight * generated_df_cpu::metric_value(first_primitive.exponent, first_center,
-                                                        angular(first.angular),
-                                                        second_primitive.exponent, second_center,
-                                                        angular(second.angular), omega);
+            value += weight * generated_df_cpu::metric_value(
+                                  first_primitive.exponent, first_center, angular(first.angular),
+                                  second_primitive.exponent, second_center, angular(second.angular),
+                                  omega);
           }
         }
+        cartesian.metric[matrix_index(p, q, cartesian.naux)] = value;
+        if (q != p) cartesian.metric[matrix_index(q, p, cartesian.naux)] = value;
       }
     }
 
@@ -1718,23 +1721,23 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
     for (std::size_t i = 0; i < cartesian.nbf; ++i) {
       const AoView& first = orbital_aos[i];
       const auto first_center = center(first.shell->atom_index);
-      for (std::size_t j = 0; j < cartesian.nbf; ++j) {
+      for (std::size_t j = 0; j <= i; ++j) {
         const AoView& second = orbital_aos[j];
         const auto second_center = center(second.shell->atom_index);
         for (std::size_t p = 0; p < cartesian.naux; ++p) {
           const AoView& auxiliary = auxiliary_aos[p];
           const auto auxiliary_center = center(auxiliary.shell->atom_index);
-          const std::size_t item = three_center_index(i, j, p, cartesian.nbf, cartesian.naux);
           const double component_factor = first.component_normalization *
                                           second.component_normalization *
                                           auxiliary.component_normalization;
+          double value = 0.0;
           for (const auto& first_primitive : first.shell->primitives) {
             for (const auto& second_primitive : second.shell->primitives) {
               for (const auto& auxiliary_primitive : auxiliary.shell->primitives) {
                 const double weight = component_factor * first_primitive.coefficient *
                                       second_primitive.coefficient *
                                       auxiliary_primitive.coefficient;
-                cartesian.three_center[item] +=
+                value +=
                     weight * generated_df_cpu::three_center_value(
                                  first_primitive.exponent, first_center, angular(first.angular),
                                  second_primitive.exponent, second_center, angular(second.angular),
@@ -1743,6 +1746,11 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
               }
             }
           }
+          cartesian.three_center[three_center_index(i, j, p, cartesian.nbf, cartesian.naux)] =
+              value;
+          if (j != i)
+            cartesian.three_center[three_center_index(j, i, p, cartesian.nbf, cartesian.naux)] =
+                value;
         }
       }
     }
