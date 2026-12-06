@@ -258,9 +258,10 @@ generativeqc_status DirectJkSourceLease::prepare(
   runtime::df_progress::Scope::number("source_preparation_device_bound_bytes", direct_bound);
   runtime::df_progress::Scope::number("canonical_compensation_elements", compensation_elements);
   runtime::df_progress::Scope::number("required_compensation_elements", correction_elements_);
-  const auto inverse_bytes = require_shared_lr_population
-                                 ? checked_mul(checked_mul(direct_nbf, direct_nbf), sizeof(std::int32_t))
-                                 : 0;
+  const auto inverse_bytes =
+      require_shared_lr_population
+          ? checked_mul(checked_mul(direct_nbf, direct_nbf), sizeof(std::int32_t))
+          : 0;
   runtime::df_progress::Scope::number("required_source_inverse_bytes", inverse_bytes);
   if (!canonical_lr_source_fits(required_values, inverse_bytes, allowance) ||
       compensation_elements != correction_elements_) {

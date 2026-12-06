@@ -681,8 +681,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto buckets = direct_jk_resident_bucket_policy(
         std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
         std::getenv("GENERATIVEQC_KS_RESIDENT_MAX_BYTES"),
-        automatic_range ? 16ULL << 30
-                        : direct_jk_source_value_ceiling(effective_selection, auto_policy, maximum_angular));
+        automatic_range
+            ? 16ULL << 30
+            : direct_jk_source_value_ceiling(effective_selection, auto_policy, maximum_angular));
     if (!buckets.valid)
       throw std::invalid_argument("invalid KS resident bucket mask or value ceiling");
     // Operator-specific ceilings preserve independent full/LR controls. The
@@ -719,11 +720,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // local NVMe replay. Keep its automatic Direct fallback; explicit full-range
     // disk ceilings remain available for controlled qualification. LR exchange
     // has a separately measured reuse benefit when RAM cannot hold the source.
-    const auto automatic_disk =
-        !cache_fitted_lr && has_range_correction && has_exchange && source_cold_phase &&
-                !mixed_source && !disk_limit
-            ? runtime::TemporaryCacheFile::allowance(disk_directory)
-            : 0;
+    const auto automatic_disk = !cache_fitted_lr && has_range_correction && has_exchange &&
+                                        source_cold_phase && !mixed_source && !disk_limit
+                                    ? runtime::TemporaryCacheFile::allowance(disk_directory)
+                                    : 0;
     const auto disk = direct_jk_resident_bucket_policy(
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
@@ -830,21 +830,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
     check(
-        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
-                              source_budget, cache_fitted_lr ? "1" : selection,
-                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
-                                                   : "cuda_ks_resident_values_prepare",
-                              source_cold_phase, generic_fock, phase_source_screening,
-                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
-                              !cache_fitted_lr &&
-                                  (automatic_range || separate_direct_range ||
-                                   (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
-                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-                              !cache_fitted_lr && has_exchange && !mixed_source ? host.ceiling : 0,
-                              host.mask, host_tile.ceiling,
-                              !cache_fitted_lr && has_exchange && !mixed_source ? disk.ceiling : 0,
-                              disk.mask, disk_directory, combination ? &*combination : nullptr,
-                              cache_fitted_lr),
+        phase_source->prepare(
+            device, {system}, options.max_iterations, direct_nbf, required, source_budget,
+            cache_fitted_lr ? "1" : selection,
+            has_range_correction ? "cuda_ks_range_resident_values_prepare"
+                                 : "cuda_ks_resident_values_prepare",
+            source_cold_phase, generic_fock, phase_source_screening, buckets.ceiling, false,
+            auto_policy, buckets.mask, spins,
+            !cache_fitted_lr &&
+                (automatic_range || separate_direct_range ||
+                 (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+            !cache_fitted_lr && has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+            host_tile.ceiling, !cache_fitted_lr && has_exchange && !mixed_source ? disk.ceiling : 0,
+            disk.mask, disk_directory, combination ? &*combination : nullptr, cache_fitted_lr),
         phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
     // explicit qualification may exercise smaller or non-automatic owners.

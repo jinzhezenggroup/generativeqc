@@ -135,7 +135,7 @@ constexpr std::size_t direct_jk_source_value_ceiling(DirectJkSourceSelection sel
 // Complete canonical population needs both the values and its transient
 // inverse map. A short quote leaves the uncached recurrence intact.
 constexpr bool canonical_lr_source_fits(std::size_t values, std::size_t inverse,
-                                         std::size_t allowance) noexcept {
+                                        std::size_t allowance) noexcept {
   return values > 0 && values <= allowance && inverse <= allowance - values;
 }
 

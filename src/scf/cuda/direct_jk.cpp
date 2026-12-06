@@ -3171,9 +3171,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   if (bucket_mask >= (1U << 28) || !std::isfinite(full_scale) ||
-      (require_shared_lr_population &&
-       (source_operator != FockOperator::LongRange || full_scale != 0.0 ||
-        bucket_mask != (1U << 28) - 1)) ||
+      (require_shared_lr_population && (source_operator != FockOperator::LongRange ||
+                                        full_scale != 0.0 || bucket_mask != (1U << 28) - 1)) ||
       (composite_producer && (full_scale == 0.0 || source_operator != FockOperator::LongRange ||
                               bucket_mask != (1U << 28) - 1))) {
     detail = "invalid resident Direct bucket mask";

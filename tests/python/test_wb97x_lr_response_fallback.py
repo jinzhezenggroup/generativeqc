@@ -131,7 +131,6 @@ def test_wb97x_erf_response_refusal_pins_the_native_route() -> None:
         assert recovered.ks_diagnostic.range_exchange_route == "fitted"
 
 
-
 def test_wb97x_ordinary_direct_recomputes_each_lr_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

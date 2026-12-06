@@ -834,9 +834,9 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    std::optional<CpuShellEriPreparation> shell_eri,
                                    bool* stationary_response_refused)
     : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
-                                   retained_direct_derivative_order, retained_fitted_derivative_order,
-                                   projection_reservation, packed_eri, shell_eri,
-                                   stationary_response_refused)) {}
+                                   retained_direct_derivative_order,
+                                   retained_fitted_derivative_order, projection_reservation,
+                                   packed_eri, shell_eri, stationary_response_refused)) {}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,
