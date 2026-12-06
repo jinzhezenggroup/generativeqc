@@ -49,6 +49,10 @@ struct CudaDensityFittingJkPlan {
   std::size_t batch_size{};
   std::size_t nbf{};
   std::size_t naux{};
+  // Effective stored auxiliary rows in three_center. Equals naux for full-rank,
+  // dense, streamed, or raw plans; equals metric_effective_rank[0] when a
+  // single packed rank-deficient plan stores only retained eigenmodes.
+  std::size_t stored_naux{};
   std::size_t matrix_elements{};
   std::size_t tensor_elements_per_system{};
   // Logical dense extent above preserves public contracts. Stored strides and
@@ -129,6 +133,7 @@ struct CudaDensityFittingJkPlan {
   // metric direction survived the forward cutoff. Rank boundaries still use
   // the existing spectral-response validity check.
   std::vector<std::uint8_t> metric_full_rank;
+  std::vector<std::size_t> metric_effective_rank;
   bool resident_exchange_enabled{};
   bool packed_projection_blas{};
   bool packed_projection_auto{};

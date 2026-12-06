@@ -103,7 +103,10 @@ __global__ void __launch_bounds__(kThreads)
           scale /= integer_power<First>(2 * alpha) * integer_power<Second>(2 * beta);
           if constexpr (Second & 1) scale = -scale;
           double values[radial_count];
-          cuda_execution::df_md_radial<order>(alpha * (beta / sum), a, b, values, scale);
+          // df_md_radial handles both Coulomb (omega == 0) and exact long-range
+          // erf(omega*r)/r attenuation via its range-scaled Boys recurrence.
+          cuda_execution::df_md_radial<order>(alpha * (beta / sum), a, b, values, scale,
+                                              view.range_omega);
 #pragma unroll
           for (unsigned k = 0; k < radial_count; ++k) radial[k] += values[k];
         }
@@ -245,7 +248,8 @@ cudaError_t launch_df_metric_shell_derivative(const DfShellBasisView& auxiliary,
                                               const DfMetricHermiteTable& table,
                                               const double* positions, const double* weights,
                                               double* gradient, cudaStream_t stream) {
-  if (!positions || !weights || !gradient || !auxiliary.basis.nbf || auxiliary.range_omega != 0.0)
+  if (!positions || !weights || !gradient || !auxiliary.basis.nbf ||
+      !std::isfinite(auxiliary.range_omega) || auxiliary.range_omega < 0.0)
     return cudaErrorInvalidValue;
   auto status = launch_row<0>(auxiliary, table, positions, weights, gradient, stream);
   if (status == cudaSuccess)

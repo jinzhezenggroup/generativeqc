@@ -29,7 +29,18 @@ generativeqc_status build_streamed_projected_exchange(
     std::string& detail, const double* charge_density = nullptr) {
   using namespace runtime::cuda_trace;
   const auto n = plan.nbf, a = plan.naux, capacity = plan.panel_capacity;
+  // For rank-deficient metrics (e.g. long-range erf(omega*r)/r), project only
+  // onto the exact retained tail eigenmodes [a - a_eff, a) where every
+  // eigenvalue strictly exceeds the metric cutoff. This preserves A^T M^+ A
+  // identically while avoiding division by zero and halving projection/Gram FLOPs.
+  const auto a_eff =
+      (!plan.metric_full_rank[system] && system < plan.metric_effective_rank.size() &&
+       plan.metric_effective_rank[system] > 0 && plan.metric_effective_rank[system] < a)
+          ? plan.metric_effective_rank[system]
+          : a;
+  const auto a_drop = a - a_eff;
   const auto ar = a * rank;
+  const auto ar_eff = a_eff * rank;
   const double one = 1, zero = 0;
   double* projections[] = {plan.auxiliary_tile_values, plan.exchange_contributions};
   auto* raw = plan.exchange_intermediate;
@@ -78,23 +89,25 @@ generativeqc_status build_streamed_projected_exchange(
     // back to symmetric whitening cancels in the complete K Gram. These
     // private factors are never published as a final symmetric-C projection.
     const auto blas = trace_call("streamed_occupied_metric_projection", plan.stream, [&] {
-      return scf_matrix_product_view(
-          plan, true, false, a, count * rank, a, plan.metric_eigenvectors + system * a * a, a,
-          target, a, transformed, a, one, zero, "whiten streamed occupied DF factors", detail);
+      return scf_matrix_product_view(plan, true, false, a_eff, count * rank, a,
+                                     plan.metric_eigenvectors + system * a * a + a_drop * a, a,
+                                     target, a, transformed, a_eff, one, zero,
+                                     "whiten streamed occupied DF factors", detail);
     });
     if (blas != GENERATIVEQC_STATUS_SUCCESS) return blas;
     // The scale pass already touches every transformed element once. Store the
     // divided value straight into the retained slot instead of launching a
     // second device-to-device copy over the same projection payload.
-    launch_scale_metric_projection_to(plan.stream, a, count * rank,
-                                      plan.metric_eigenvalues + system * a, true, transformed,
-                                      target);
+    launch_scale_metric_projection_to(plan.stream, a_eff, count * rank,
+                                      plan.metric_eigenvalues + system * a + a_drop, true,
+                                      transformed, target);
     const auto error = cudaPeekAtLastError();
     if (error != cudaSuccess)
       return cuda_failure(error, "scale and retain streamed occupied DF factors", detail);
     trace_counter("streamed_whitening_factor_gemms", 1);
-    trace_counter("streamed_whitening_factor_flops", 2 * a * a * count * rank);
-    trace_counter("streamed_occupied_projection_copy_bytes_avoided", count * ar * sizeof(double));
+    trace_counter("streamed_whitening_factor_flops", 2 * a * a_eff * count * rank);
+    trace_counter("streamed_occupied_projection_copy_bytes_avoided",
+                  count * ar_eff * sizeof(double));
     return GENERATIVEQC_STATUS_SUCCESS;
   };
   generativeqc_status status = GENERATIVEQC_STATUS_SUCCESS;
@@ -109,19 +122,19 @@ generativeqc_status build_streamed_projected_exchange(
   const auto contract_visit = [&](std::size_t r, std::size_t nr, std::size_t c, std::size_t nc,
                                   std::size_t left, std::size_t right, bool retained) {
     if (retained) trace_counter("occupied_panel_cache_hits", 1);
-    // Columns of each (a*rank,rows) panel are output AO rows. Every matrix
+    // Columns of each (a_eff*rank,rows) panel are output AO rows. Every matrix
     // block is produced exactly once, including partial row/column tails.
     const auto blas = trace_call("streamed_occupied_exchange_gemm", plan.stream, [&] {
-      return scf_matrix_product_view(plan, true, false, nr, nc, ar, projections[left], ar,
-                                     projections[right], ar, output + r + c * n, n, weight, zero,
-                                     "contract streamed occupied DF factors", detail);
+      return scf_matrix_product_view(plan, true, false, nr, nc, ar_eff, projections[left], ar_eff,
+                                     projections[right], ar_eff, output + r + c * n, n, weight,
+                                     zero, "contract streamed occupied DF factors", detail);
     });
     if (blas != GENERATIVEQC_STATUS_SUCCESS) {
       status = blas;
       return false;
     }
     trace_counter("occupied_exchange_products", 1);
-    trace_counter("occupied_exchange_flops", 2 * nr * nc * ar);
+    trace_counter("occupied_exchange_flops", 2 * nr * nc * ar_eff);
     return true;
   };
   const auto completed = charge_density
@@ -219,7 +232,12 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
   }
   cudaError_t error = cudaSuccess;
 
-  if (plan.integral_source && plan.streamed && plan.metric_full_rank[system] &&
+  const bool has_effective_metric =
+      system < plan.metric_full_rank.size() &&
+      (plan.metric_full_rank[system] ||
+       (plan.metric_eigenvectors != nullptr && plan.metric_eigenvalues != nullptr &&
+        system < plan.metric_effective_rank.size() && plan.metric_effective_rank[system] > 0));
+  if (plan.integral_source && plan.streamed && has_effective_metric &&
       rank <= static_cast<std::size_t>(std::numeric_limits<int>::max()) / plan.naux) {
     // Allocation, automatic SCF qualification and execution share this compiler
     // schedule. Balanced row blocks avoid repeatedly generating an oversized
@@ -232,16 +250,25 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
   }
 
   const bool packed = df_packed_pairs(plan.value_storage.pairs);
+  const auto effective_a = packed && plan.stored_naux ? plan.stored_naux : plan.naux;
+  // When effective-rank compression shrinks stored_naux below naux, the
+  // existing auxiliary_tile_values allocation may hold the full compressed U
+  // even if the pre-eigensolve tile planner dropped rank_capacity.
   const bool complete_projection =
-      packed ? rank <= plan.value_storage.rank_capacity : plan.auxiliary_tile == plan.naux;
+      packed
+          ? (rank <= plan.value_storage.rank_capacity ||
+             (effective_a <= plan.projection_capacity / std::max<std::size_t>(1, plan.nbf) &&
+              rank <= plan.projection_capacity / std::max<std::size_t>(1, plan.nbf * effective_a)))
+          : plan.auxiliary_tile == plan.naux;
   if (plan.resident_exchange_enabled && !plan.streamed && plan.row_tile == plan.nbf &&
       complete_projection &&
-      plan.naux * rank <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+      rank <= static_cast<std::size_t>(std::numeric_limits<int>::max()) / effective_a) {
     // B[mu,nu,Q] is a batch of column-major (Q,nu) matrices. Project the
     // contracted AO index directly, retaining U[mu,i,Q] in one existing
     // buffer. Flattening (i,Q) then sums every auxiliary contribution inside
-    // GEMM: K = w U U^T. This also works for nonsymmetric diagnostic B.
-    const auto n = plan.nbf, a = plan.naux;
+    // GEMM: K = w U U^T. This also works for nonsymmetric diagnostic B and
+    // effective-rank compressed rank-deficient packed tensors.
+    const auto n = plan.nbf, a = effective_a;
     const auto r = rank, ar = a * r;
     const double one = 1, zero = 0;
     const auto* b = plan.three_center + system * plan.stored_tensor_elements_per_system;
@@ -287,8 +314,7 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
       } else {
         // A legal packed plan may have less than one full-Q AO row of scratch.
         // Preserve the direct kernel in that case without adding an allocation.
-        launch_project_packed_df(plan.stream, plan.nbf, plan.naux, rank, column_major, b,
-                                 coefficients, u);
+        launch_project_packed_df(plan.stream, plan.nbf, a, rank, column_major, b, coefficients, u);
         error = cudaPeekAtLastError();
         if (error != cudaSuccess)
           return cuda_failure(error, "packed occupied DF projection", detail);
@@ -321,7 +347,7 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     // promotion to packed sources; all other providers retain their BLAS path.
     const auto planned_gram_splits =
         packed && plan.triangular_exchange
-            ? generated::df_occupied_gram_splits(plan.nbf, plan.naux * rank, plan.panel_capacity)
+            ? generated::df_occupied_gram_splits(plan.nbf, a * rank, plan.panel_capacity)
             : 0;
     // FP64 matrix-capable devices execute the full Gram faster through the
     // typed library product, despite its extra triangle. Keep the generated
@@ -331,8 +357,8 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     const auto gram_splits = library_gram ? 0 : planned_gram_splits;
     if (gram_splits) {
       runtime::cuda_trace::TraceRegion gram("ri_k_occupied_split_gram", plan.stream);
-      error = launch_split_occupied_gram(plan.stream, plan.nbf, plan.naux * rank, gram_splits,
-                                         weight, u, plan.exchange_intermediate, output);
+      error = launch_split_occupied_gram(plan.stream, plan.nbf, a * rank, gram_splits, weight, u,
+                                         plan.exchange_intermediate, output);
       if (error != cudaSuccess) return cuda_failure(error, "split occupied DF Gram", detail);
       triangular = true;
       trace_counter("occupied_exchange_split_count", gram_splits);
@@ -356,24 +382,24 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
       if (error != cudaSuccess) return cuda_failure(error, "mirror occupied DF K", detail);
     }
     trace_counter("occupied_projection_products", plan.nbf);
-    trace_counter("occupied_projection_flops", 2 * plan.naux * plan.nbf * plan.nbf * rank);
+    trace_counter("occupied_projection_flops", 2 * a * plan.nbf * plan.nbf * rank);
     trace_counter("occupied_exchange_products", 1);
     const auto gram_tiles = (plan.nbf + 31) / 32;
     // Count padded diagonal/edge arithmetic, including discarded entries,
     // instead of labeling the generated tile kernel as an ideal triangle.
-    trace_counter(
-        "occupied_exchange_flops",
-        gram_splits ? ((plan.naux * rank + 31) / 32 * 32) * 32 * 32 * gram_tiles * (gram_tiles + 1)
-                    : plan.naux * rank * plan.nbf * (triangular ? plan.nbf + 1 : 2 * plan.nbf));
+    trace_counter("occupied_exchange_flops",
+                  gram_splits
+                      ? ((a * rank + 31) / 32 * 32) * 32 * 32 * gram_tiles * (gram_tiles + 1)
+                      : a * rank * plan.nbf * (triangular ? plan.nbf + 1 : 2 * plan.nbf));
     trace_counter("occupied_exchange_triangular", triangular);
-    trace_counter("occupied_projection_m", plan.naux);
+    trace_counter("occupied_projection_m", a);
     trace_counter("occupied_projection_n", rank);
     trace_counter("occupied_projection_k", plan.nbf);
     trace_counter("occupied_projection_batch", plan.nbf);
     trace_counter("occupied_exchange_m", plan.nbf);
     trace_counter("occupied_exchange_n", plan.nbf);
-    trace_counter("occupied_exchange_k", plan.naux * rank);
-    trace_counter("occupied_intermediate_bytes", plan.nbf * plan.naux * rank * sizeof(double));
+    trace_counter("occupied_exchange_k", a * rank);
+    trace_counter("occupied_intermediate_bytes", plan.nbf * a * rank * sizeof(double));
     // All-Q U survives in auxiliary_tile_values until another provider scratch
     // writer revokes it. Publication as a scientific final-state lease remains
     // the responsibility of the method owner after its iteration has drained.
@@ -425,7 +451,8 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     const auto pairs = count * plan.nbf;
     if (packed) {
       runtime::cuda_trace::TraceRegion unpack("ri_k_packed_unpack", plan.stream);
-      launch_unpack_df_values(plan.stream, plan.nbf, plan.naux, begin, count, qbegin, qcount, true,
+      launch_unpack_df_values(plan.stream, plan.nbf, effective_a, begin, count, qbegin, qcount,
+                              true,
                               plan.three_center + system * plan.stored_tensor_elements_per_system,
                               plan.exchange_intermediate);
       trace_counter("packed_unpack_elements", pairs * qcount);
@@ -491,8 +518,9 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     trace_counter("occupied_projection_products", qcount);
     return status;
   };
-  for (std::size_t qbegin = 0; qbegin < plan.naux; qbegin += auxiliary_tile) {
-    const auto qcount = std::min(auxiliary_tile, plan.naux - qbegin);
+  const auto loop_naux = packed ? effective_a : plan.naux;
+  for (std::size_t qbegin = 0; qbegin < loop_naux; qbegin += auxiliary_tile) {
+    const auto qcount = std::min(auxiliary_tile, loop_naux - qbegin);
     for (std::size_t rbegin = 0; rbegin < plan.nbf; rbegin += rows) {
       const auto rcount = std::min(rows, plan.nbf - rbegin);
       auto status = panel(rbegin, rcount, qbegin, qcount);

@@ -234,9 +234,12 @@ CudaStationaryController::CudaStationaryController(const core::System& system, c
     // A dense ablation must use this same complete native endpoint, rather
     // than changing the scientific model or routing through Python forces.
     // This control can only decline an otherwise admitted optional map.
+    // The exact AO active-set map screens Gaussian basis functions on the DFT
+    // quadrature grid and does not depend on ECP terms, so ECP-bearing heavy-atom
+    // and transition-metal systems safely reuse the same sparse grid path.
     const auto* ao_map_control = std::getenv("GENERATIVEQC_CUDA_FORCE_ACTIVE_AO");
     const bool ao_map_enabled = !ao_map_control || std::string_view(ao_map_control) != "0";
-    if (ao_map_enabled && admit_map && capacity.ao_map_bytes && system.ecp_terms.empty()) {
+    if (ao_map_enabled && admit_map && capacity.ao_map_bytes) {
       // The controller owns an immutable basis and borrows its parent's frozen
       // quadrature for its entire lifetime. Geometry updates replace that parent
       // and controller. The grid owner additionally checks its geometry epoch,
@@ -250,6 +253,7 @@ CudaStationaryController::CudaStationaryController(const core::System& system, c
       if (status != GENERATIVEQC_STATUS_OUT_OF_MEMORY) require_grid_call(status, error);
       if (!status && map[0]) {
         resources_.ao_map_host_bytes = capacity.ao_map_host_bytes;
+        ao_map_device_bytes_ = capacity.ao_map_bytes;
         // Declining a high-occupancy map keeps every AO; it never raises the
         // cutoff. Retained mask storage remains charged to the cached tier.
         indexed_grid_ =
@@ -584,6 +588,12 @@ generativeqc_status CudaStationaryController::gradient(
       require_stationary_call(
           binding_->consume_integrals(stationary_, &view, error.data(), error.size()), error);
     };
+    // Subtract any resident exact AO active-set map from the one-electron/ECP
+    // force arena budget because the map stays resident in grid_ during that
+    // call.
+    const std::size_t one_electron_device_budget =
+        maximum_device_bytes_ > ao_map_device_bytes_ ? maximum_device_bytes_ - ao_map_device_bytes_
+                                                     : std::size_t{0};
     generativeqc_status status;
     if (fitted) {
       std::vector<double> unused_hcore, unused_pulay;
@@ -593,7 +603,7 @@ generativeqc_status CudaStationaryController::gradient(
       // The terminal consumer owns copied slots after the bridge drains.
       status = scf::execute_cuda_stationary_one_electron_pair(
           device_, system_, {}, {}, scf::cuda_policy::one_electron_derivative_mapping_requested(),
-          maximum_device_bytes_, unused_hcore, unused_pulay, detail, nullptr, weights.density,
+          one_electron_device_budget, unused_hcore, unused_pulay, detail, nullptr, weights.density,
           weights.weighted_density, consume, reinterpret_cast<void*>(provider.stream));
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
       scf::CudaDfBorrowedFittedProjection projection;
@@ -641,8 +651,9 @@ generativeqc_status CudaStationaryController::gradient(
         std::vector<double> unused_hcore, unused_pulay;
         status = scf::execute_cuda_stationary_one_electron_pair(
             device_, system_, {}, {}, scf::cuda_policy::one_electron_derivative_mapping_requested(),
-            maximum_device_bytes_, unused_hcore, unused_pulay, detail, nullptr, weights.density,
-            weights.weighted_density, consume, reinterpret_cast<void*>(provider.stream));
+            one_electron_device_budget, unused_hcore, unused_pulay, detail, nullptr,
+            weights.density, weights.weighted_density, consume,
+            reinterpret_cast<void*>(provider.stream));
       }
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
       status = composite ? scf::consume_prepared_cuda_direct_rsh_energy_derivatives_device(

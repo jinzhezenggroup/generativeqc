@@ -4726,6 +4726,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         record_precision_retry();
         strict_refinement = true;
         occupied_xc_frame_ready = false;
+        occupied_fitted_factor_ready = false;
         // A numerical retry must discard the provisional operator as well as
         // its arithmetic. Never omit NLC or retain a mixed frozen potential in
         // the fresh strict target evaluation at this unchanged density.

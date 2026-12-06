@@ -624,6 +624,31 @@ void prepared_identity() {
   rejected([&] { (void)values.energy_derivative(density); }, "value-only source returned response");
   matrix(plan.build(density).coulomb, before.coulomb, "prepared owner changed after other sources");
 }
+
+void nonsymmetric_df_density_preserves_exchange_orientation() {
+  const auto exact = exact_data(0.0);
+  const auto df = fitted_data(0.0, 1e-10);
+  for (bool uhf : {false, true}) {
+    auto spec = make_hf_fock_spec(uhf ? FockSpin::Unrestricted : FockSpin::Restricted);
+    spec.coulomb.approximation = FockApproximation::DensityFitted;
+    spec.exchange.approximation = FockApproximation::DensityFitted;
+    const auto prepared = plan(spec, exact, df);
+    const std::vector<double> alpha{1.2, 0.9, -0.2, 0.7};
+    const std::vector<double> beta =
+        uhf ? std::vector<double>{0.3, -0.4, 0.8, 0.5} : std::vector<double>{};
+    const auto actual = prepared.build(alpha, beta);
+    const auto expected = oracle(spec, exact, df, alpha, beta);
+    matrix(actual.coulomb, expected.coulomb, "nonsymmetric DF J");
+    matrix(actual.exchange_alpha, expected.exchange_alpha, "nonsymmetric DF alpha K");
+    require(std::abs(actual.exchange_alpha[1] - actual.exchange_alpha[2]) > 1e-4,
+            "nonsymmetric DF alpha K was unexpectedly symmetrized");
+    if (uhf) {
+      matrix(actual.exchange_beta, expected.exchange_beta, "nonsymmetric DF beta K");
+      require(std::abs(actual.exchange_beta[1] - actual.exchange_beta[2]) > 1e-4,
+              "nonsymmetric DF beta K was unexpectedly symmetrized");
+    }
+  }
+}
 }  // namespace
 
 int main() {
@@ -635,6 +660,7 @@ int main() {
     molecular_endpoints();
     range_exchange_provider();
     prepared_identity();
+    nonsymmetric_df_density_preserves_exchange_orientation();
     std::cout << "CPU Fock providers: independent raw matrices, energy, metric response, preflight "
                  "PASS\n";
     return 0;
