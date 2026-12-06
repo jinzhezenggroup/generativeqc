@@ -31,8 +31,9 @@ limited to the fitted-primary correction.
 
 The original slot audit verifies the canonical layout, including its
 write-once coverage and component-producer parity. A negative Direct
-route check counts one canonical LR recomputation per physical build
-and zero replay. The fitted-route tests cover response refusal, pinned
+route check records one LR action per physical build. Each action has
+at least one canonical LR recomputation region and no replay region.
+The fitted-route tests cover response refusal, pinned
 replay, and a qualifying cold energy-and-force replay workload against
 the uncached exact control and explicit DF budget exclusion.
 
