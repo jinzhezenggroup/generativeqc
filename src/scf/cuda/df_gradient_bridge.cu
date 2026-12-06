@@ -1706,8 +1706,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
       const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
                                         !raw_coulomb && panel_capacity / 2 < a &&
                                         panel_capacity > a;
+      // The compact radial owner qualifies a larger panel. The existing
+      // workspace quote and allocation retry still bound its executed width.
+      const std::size_t spectral_tile_limit =
+          resident_force && resident_force->capacity_spectral_panel ? 512 : 64;
       const auto capacity =
-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
+          spectral_occupied ? std::min(spectral_tile_limit, panel_capacity)
           : owned_occupied
               ? std::min(occupied_tile,
                          (recycle_projection ? occupied->recyclable_final_projection_elements
@@ -1814,6 +1818,11 @@ generativeqc_status execute_cuda_df_hf_gradient(
           tile = smaller;
           runtime::cuda_trace::trace_counter("response_allocation_panel_retries", 1);
         }
+      }
+      if (spectral_occupied) {
+        runtime::cuda_trace::trace_counter("response_spectral_executed_tile", tile);
+        runtime::cuda_trace::trace_counter("response_spectral_workspace_bytes",
+                                           workspace_size(tile) * sizeof(double));
       }
       // Occupied projection scratch is dead before derivative consumption.
       // Borrow at most 64 auxiliary AO matrices from it: this bounds W

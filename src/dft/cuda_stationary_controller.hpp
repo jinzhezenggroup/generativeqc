@@ -55,7 +55,8 @@ class CudaStationaryController {
       const CudaKsResidentNonlocalFeaturesBinding* nonlocal = nullptr,
       const scf::PreparedFockPlan* range_provider = nullptr,
       const CudaKsResidentFittedProjectionBinding* fitted_projection = nullptr,
-      const CudaKsResidentOccupiedFactorBinding* occupied_factor = nullptr);
+      const CudaKsResidentOccupiedFactorBinding* occupied_factor = nullptr,
+      bool compact_range_df = false);
   const CudaStationaryResources& resources() const noexcept { return resources_; }
   /** Attach the optional FP64 geometry cache to the identical live primary
    * grid binding. Both private owners must remain exclusively borrowed. */

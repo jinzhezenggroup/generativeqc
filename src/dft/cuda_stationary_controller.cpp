@@ -305,7 +305,7 @@ generativeqc_status CudaStationaryController::gradient(
     const scf::ResolvedFockBuild* range, const CudaKsResidentNonlocalFeaturesBinding* nonlocal,
     const scf::PreparedFockPlan* range_provider,
     const CudaKsResidentFittedProjectionBinding* fitted_projection,
-    const CudaKsResidentOccupiedFactorBinding* occupied_factor) {
+    const CudaKsResidentOccupiedFactorBinding* occupied_factor, bool compact_range_df) {
   detail.clear();
   center_pair_token_ = {};
   struct ReuseAttempt {
@@ -627,7 +627,7 @@ generativeqc_status CudaStationaryController::gradient(
                      ? range_provider->consume_fitted_energy_derivatives(
                            device_, reinterpret_cast<void*>(range_binding.stream), density.alpha,
                            density.beta, weights.density, consume, detail, true, nullptr, false,
-                           occupied_factor ? &factor : nullptr)
+                           occupied_factor ? &factor : nullptr, compact_range_df)
                      : scf::consume_prepared_cuda_direct_long_range_derivatives_device(
                            *range_provider, density.alpha, density.beta, density.matrix_elements,
                            consume, detail);

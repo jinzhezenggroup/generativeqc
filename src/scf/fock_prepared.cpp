@@ -1020,7 +1020,7 @@ generativeqc_status PreparedFockPlan::consume_fitted_energy_derivatives(
     int device, void* stream, const double* alpha, const double* beta, const double* total,
     const CudaDerivativeSourceConsumer& consume, std::string& detail, bool range_correction,
     const CudaDfBorrowedFittedProjection* projection, bool combine_full_range,
-    const CudaDfBorrowedOccupiedFactor* factor) const {
+    const CudaDfBorrowedOccupiedFactor* factor, bool compact_range_df) const {
   if (!impl_->cuda_df || !impl_->fitted || !impl_->retained_fitted_derivative_order) {
     detail = "prepared provider has no retained CUDA DF derivative source";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -1045,8 +1045,15 @@ generativeqc_status PreparedFockPlan::consume_fitted_energy_derivatives(
   const auto submit = [&](std::span<const DensityFittingDensityResponse> terms,
                           std::array<const double*, 2> densities, CudaDerivativeSourceKind kind,
                           const CudaDfBorrowedFittedProjection* occupied = nullptr) {
-    const CudaDfResidentForceRequest request{device,    stream, data.raw.nbf * data.raw.nbf,
-                                             densities, kind,   consume};
+    const bool capacity_spectral_panel =
+        compact_range_df && kind == CudaDerivativeSourceKind::RangeCorrection &&
+        spec.exchange.op == FockOperator::LongRange && spec.exchange.omega > 0.0 &&
+        spec.exchange.approximation == FockApproximation::DensityFitted &&
+        density_fitting_response_valid() &&
+        (data.value_storage == DfPairStorage::Dense ||
+         data.value_storage == DfPairStorage::SymmetricLowerSingle);
+    const CudaDfResidentForceRequest request{device, stream, data.raw.nbf * data.raw.nbf,
+                                            densities, kind, consume, capacity_spectral_panel};
     return execute_cuda_density_fitting_generated_force_response(
         impl_->cuda_df.get(), 0, *data.df_gradient_orbital, *data.df_gradient_auxiliary,
         data.raw.three_center, data.raw.metric, terms, data.df_gradient_mapping,

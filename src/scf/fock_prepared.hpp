@@ -210,7 +210,8 @@ class PreparedFockPlan {
       int device, void* stream, const double* alpha, const double* beta, const double* total,
       const CudaDerivativeSourceConsumer& consume, std::string& detail,
       bool range_correction = false, const CudaDfBorrowedFittedProjection* projection = nullptr,
-      bool combine_full_range = false, const CudaDfBorrowedOccupiedFactor* factor = nullptr) const;
+      bool combine_full_range = false, const CudaDfBorrowedOccupiedFactor* factor = nullptr,
+      bool compact_range_df = false) const;
   /** Execute a first derivative retained alongside a value-only prepared model.
    * The underlying provider is revalidated at derivative_order=1, preserving the
    * exact scientific approximation while keeping the SCF identity value-only. */
