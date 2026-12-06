@@ -89,7 +89,11 @@ screening predicate.
 ## Gate driver after C2
 
 Stage `gate-run.sh`, `gate_run.py` and `gate-inputs.sha256` in one bundle
-with the listed files at their recorded relative paths. Decompress the
+with the listed files at their recorded relative paths. Include
+`remote/launch_streams_checked.py` at that path for amendment `0a8f45044`.
+Stage it alongside the Job launch wrapper in the future ωB97X work copy.
+The launcher captures the container CUDA/CuPy baseline at entry and
+records the effective environment for each timed worker. Decompress the
 tracked `manifest-v3.json.xz` as `manifest-v3.json` within the bundle.
 Stage the registered worker bytes with the accepted gate build.
 The wrapper copies the driver and frozen helpers to a fresh local
