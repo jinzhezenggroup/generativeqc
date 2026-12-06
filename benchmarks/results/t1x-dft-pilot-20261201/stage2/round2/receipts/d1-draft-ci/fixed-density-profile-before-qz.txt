@@ -1,0 +1,4 @@
+prior-check/basetemp/fixed-density-profile0/profile.cpp: In member function ‘void Impl::enqueue_range_correction(const double*, const double*, std::string&, bool, bool, bool, const scf::PreparedCudaOccupiedFockInput*)’:
+prior-check/basetemp/fixed-density-profile0/profile.cpp:348:32: error: ‘geometry_lr’ was not declared in this scope
+  348 |                   use_source ? geometry_lr.get() : nullptr),
+      |                                ^~~~~~~~~~~
