@@ -44,11 +44,11 @@ The §4 checkpoint must provide:
    - the CRBH20 barrier heights, which use the same RI-JK RHF reference.
 
    Base each answer on the actual owner shapes and the rule. That includes the correlation-term fitting tensors, if the planner sees them. The paper session's reading treats the following as out of scope, but the per-condition trace decides, not this list: HORM (exact integrals), and the cc-pCVTZ equilibrium geometries and the correlation-only sGDML model, both of which use an exact RHF reference and fit only correlation terms. This list was amended at about 11:05Z after the paper session corrected its earlier one.
-5. **#3577 scope.** Claude added a Scope section to the #3577 body at about 11:00Z. It says the route excludes nonlocal correlation, so ωB97M‑V Direct keeps canonical recomputation. Keep that section on any rewrite of the body.
 3. **Confirmation, with path:line evidence, that two printed statements still hold on the adopted arm:**
    - the DF metric is factorized by eigendecomposition with a relative cutoff of 1e‑10;
    - DF forces are consistent with the DF energy, checked by the existing finite-difference or analytic oracle on a packed control.
 4. **The #3575 head.** The current head `e04f895ba` adds admission guards: no caller DF budget, spherical basis, no ECP. Bot approval at 09:45:30Z predates the last commit at 10:07:00Z, so re-request review on the current head. The split runs on `0d1f7ea8c`. The combined build must rebase onto the merged head and re-check engagement.
+5. **#3577 scope.** Claude added a Scope section to the #3577 body at about 11:00Z. It says the route excludes nonlocal correlation, so ωB97M‑V Direct keeps canonical recomputation. Keep that section on any rewrite of the body.
 
 ## 3. Final measurement report item (paper session, about 11:15Z)
 
