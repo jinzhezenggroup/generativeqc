@@ -1,0 +1,1 @@
+{"approval":[{"state":"APPROVED","submittedAt":"2026-12-06T14:59:50Z"}],"checks":[{"conclusion":null,"count":2},{"conclusion":"NEUTRAL","count":1},{"conclusion":"SKIPPED","count":5},{"conclusion":"SUCCESS","count":29}],"failed":[],"headRefOid":"f4bb0fb21422b3599e9ddaea289c8378ff22dc97","state":"OPEN"}
