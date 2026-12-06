@@ -1,0 +1,73 @@
+{
+  "classification": "internal F1 projection in stream fractions; no packed combination",
+  "levels": {
+    "3": {
+      "fitted_paired_fractional_saving_by_bin": [
+        0.019233120455856675,
+        0.028437628848120466,
+        0.03982714610137931,
+        0.046792622950566194,
+        0.04470045278882834,
+        0.04603691352381024
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.013911854708567262,
+        0.027509670006111264,
+        0.04165732115507126,
+        0.05862383800558746,
+        0.0514731768053025,
+        0.06399933543677132
+      ],
+      "isolated_f1_against_p3_baseline": {
+        "binding": "tune_point_margin_0p02",
+        "binding_value": 1.1832470788469716,
+        "equivalent_uniform_fraction": 0.02193606652872404,
+        "binding_required_fraction": 0.09437595313655855,
+        "margin_required_fraction": 0.14156392970483783,
+        "meets_margin": false
+      },
+      "if_independent_of_p3_unmeasured": {
+        "binding": "tune_point_margin_0p02",
+        "binding_value": 1.2070989140373845,
+        "equivalent_uniform_fraction": 0.041396598284336505,
+        "binding_required_fraction": 0.09437595313655855,
+        "margin_required_fraction": 0.14156392970483783,
+        "meets_margin": false
+      }
+    },
+    "5": {
+      "fitted_paired_fractional_saving_by_bin": [
+        0.005137438856768493,
+        0.02771346269207727,
+        0.026209443701377476,
+        0.029530625741790058,
+        0.02449093255277619,
+        0.032221407230391526
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.004743783036246896,
+        0.036795781925320625,
+        0.03762926207855344,
+        0.0518370580393821,
+        0.03921439312398434,
+        0.06317233464991052
+      ],
+      "isolated_f1_against_p3_baseline": {
+        "binding": "development_lower_ge_1p22",
+        "binding_value": 1.1216703647453878,
+        "equivalent_uniform_fraction": 0.014609290057705948,
+        "binding_required_fraction": 0.09753295188420452,
+        "margin_required_fraction": 0.14629942782630678,
+        "meets_margin": false
+      },
+      "if_independent_of_p3_unmeasured": {
+        "binding": "development_lower_ge_1p22",
+        "binding_value": 1.1352894086205492,
+        "equivalent_uniform_fraction": 0.026936137004668126,
+        "binding_required_fraction": 0.09753295188420452,
+        "margin_required_fraction": 0.14629942782630678,
+        "meets_margin": false
+      }
+    }
+  }
+}

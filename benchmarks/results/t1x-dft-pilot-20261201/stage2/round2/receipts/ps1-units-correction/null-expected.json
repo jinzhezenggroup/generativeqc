@@ -1,0 +1,68 @@
+{
+  "reference": "benchmarks/results/t1x-dft-pilot-20261201/stage2/phase-b/resume/addendum4/project_df.py",
+  "convention": "zero fitted credit with PS-1 incumbent exact endpoints",
+  "levels": {
+    "3": {
+      "archived_c1_zero_credit": {
+        "tune_point": 1.134602405688735,
+        "tune_lower_projected_at_original_relative_width": 1.082990274720703,
+        "dev_point": 1.1051301207350475,
+        "dev_projection_ci95": [
+          1.0914534577831687,
+          1.118698800715276
+        ],
+        "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09815787241121424
+      },
+      "expected": {
+        "tune_point": 1.1345153220627224,
+        "tune_lower_projected_at_original_relative_width": 1.0829071524572687,
+        "dev_point": 1.1055173924452268,
+        "dev_projection_ci95": [
+          1.0919347550434648,
+          1.1190376911085498
+        ],
+        "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09823514234875928
+      },
+      "exact_inputs_s": [
+        1.8179180244915187,
+        2.0364792700856924,
+        2.249688810436055,
+        2.529487075516954,
+        2.455039251828566,
+        2.851660229032859
+      ],
+      "tune_exact_input_s": 2.7986662560142577
+    },
+    "5": {
+      "archived_c1_zero_credit": {
+        "tune_point": 1.1187051041357774,
+        "tune_lower_projected_at_original_relative_width": 1.0886748328621239,
+        "dev_point": 1.1003835117733067,
+        "dev_projection_ci95": [
+          1.0927010017595828,
+          1.1080693798628225
+        ],
+        "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09324386119720582
+      },
+      "expected": {
+        "tune_point": 1.1186899395306935,
+        "tune_lower_projected_at_original_relative_width": 1.0886600753323297,
+        "dev_point": 1.1004962753917362,
+        "dev_projection_ci95": [
+          1.0928336798812268,
+          1.1081598522699438
+        ],
+        "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09325748597762791
+      },
+      "exact_inputs_s": [
+        2.1363628344843164,
+        2.473312043468468,
+        2.7345020150532946,
+        3.052265804610215,
+        2.995910633006133,
+        3.445283340406604
+      ],
+      "tune_exact_input_s": 3.393822202924639
+    }
+  }
+}

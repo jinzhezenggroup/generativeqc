@@ -1,0 +1,11 @@
+{
+  "source": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/20261206/gpu100-065232/ps1-packed-single/commands.jsonl",
+  "sha256": "29675361fe2d15f3a81b3d177c2029fbe8e44d0e358f491bcfd98bf2c3059731",
+  "build": "0d1f7ea8c5297c0b18d48231ef65d673e4cc3eba",
+  "config_sha256": "bebaf61d26fe41d7e4bc31366ac5a8484d0710eecdf73b95afdbc7ed52fb36b4",
+  "tile_128_in_config_common": false,
+  "tile_128_in_config_gqc": false,
+  "calls": 402,
+  "calls_with_tile_128": 0,
+  "ambient_generativeqc_removed_by_driver": true
+}

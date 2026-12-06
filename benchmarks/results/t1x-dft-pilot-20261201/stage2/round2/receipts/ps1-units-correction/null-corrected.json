@@ -1,0 +1,270 @@
+{
+  "classification": "internal projection of paired effects onto the review-1 stream model",
+  "fitted_credit_convention": "packed replaces P3; F1 is excluded",
+  "branch": "B",
+  "passes": {
+    "relative_per_bin": false,
+    "absolute_per_bin": false
+  },
+  "levels": {
+    "3": {
+      "fitted_paired_fractional_saving_by_bin": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dev_exact_endpoint_seconds_by_bin": [
+        1.8179180244915187,
+        2.0364792700856924,
+        2.249688810436055,
+        2.529487075516954,
+        2.455039251828566,
+        2.851660229032859
+      ],
+      "tune_exact_endpoint_seconds": 2.7986662560142577,
+      "fitted_incumbent_cold_seconds_by_bin": [
+        0.714553072815761,
+        0.9580503599718213,
+        1.042320153908804,
+        1.2492289810907096,
+        1.1398716010153294,
+        1.390467077959329
+      ],
+      "fitted_candidate_cold_seconds_by_bin": [
+        0.714553072815761,
+        0.9580503599718213,
+        1.042320153908804,
+        1.2492289810907096,
+        1.1398716010153294,
+        1.390467077959329
+      ],
+      "exact_incumbent_mean_s": 2.359939352215196,
+      "exact_candidate_mean_s": 2.359939352215196,
+      "exact_repeat_spread_s": 0.09196128719486296,
+      "exact_no_regression_beyond_spread": true,
+      "scenarios": {
+        "relative_per_bin": {
+          "tune_point": 1.1345153220627224,
+          "tune_lower": 1.0829071524572687,
+          "tune_margin_target": 1.2771884703005396,
+          "development_point": 1.1055173924452268,
+          "development_ci95": [
+            1.0919347550434646,
+            1.11903769110855
+          ],
+          "development_lower": 1.0919347550434646,
+          "fitted_stream_s_by_bin": [
+            0.6134980438550273,
+            0.6734444769416851,
+            0.7357380623738705,
+            0.7357367441714318,
+            0.925019820199602,
+            1.012877188818993
+          ],
+          "checks": {
+            "tune_lower_gt_1p2": false,
+            "tune_point_margin": false,
+            "development_lower_ge_1p22": false
+          },
+          "margin": {
+            "binding": "tune_point_margin_0p02",
+            "binding_value": 1.134602405688735,
+            "equivalent_uniform_fraction": -0.020288709260057658,
+            "binding_required_fraction": 0.09437595313655855,
+            "margin_required_fraction": 0.14156392970483783,
+            "meets_margin": false
+          }
+        },
+        "absolute_per_bin": {
+          "tune_point": 1.1345153220627224,
+          "tune_lower": 1.0829071524572687,
+          "tune_margin_target": 1.2771884703005396,
+          "development_point": 1.1055173924452268,
+          "development_ci95": [
+            1.0919347550434646,
+            1.11903769110855
+          ],
+          "development_lower": 1.0919347550434646,
+          "fitted_stream_s_by_bin": [
+            0.6134980438550273,
+            0.6734444769416851,
+            0.7357380623738705,
+            0.7357367441714318,
+            0.925019820199602,
+            1.012877188818993
+          ],
+          "checks": {
+            "tune_lower_gt_1p2": false,
+            "tune_point_margin": false,
+            "development_lower_ge_1p22": false
+          },
+          "margin": {
+            "binding": "tune_point_margin_0p02",
+            "binding_value": 1.134602405688735,
+            "equivalent_uniform_fraction": -0.020288709260057658,
+            "binding_required_fraction": 0.09437595313655855,
+            "margin_required_fraction": 0.14156392970483783,
+            "meets_margin": false
+          }
+        }
+      }
+    },
+    "5": {
+      "fitted_paired_fractional_saving_by_bin": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dev_exact_endpoint_seconds_by_bin": [
+        2.1363628344843164,
+        2.473312043468468,
+        2.7345020150532946,
+        3.052265804610215,
+        2.995910633006133,
+        3.445283340406604
+      ],
+      "tune_exact_endpoint_seconds": 3.393822202924639,
+      "fitted_incumbent_cold_seconds_by_bin": [
+        0.9224043239373714,
+        1.328622211003676,
+        1.42665934888646,
+        1.76295493892394,
+        1.6045603398233652,
+        1.962019355346759
+      ],
+      "fitted_candidate_cold_seconds_by_bin": [
+        0.9224043239373714,
+        1.328622211003676,
+        1.42665934888646,
+        1.76295493892394,
+        1.6045603398233652,
+        1.962019355346759
+      ],
+      "exact_incumbent_mean_s": 2.8514688880755923,
+      "exact_candidate_mean_s": 2.8514688880755923,
+      "exact_repeat_spread_s": 0.029836748744576022,
+      "exact_no_regression_beyond_spread": true,
+      "scenarios": {
+        "relative_per_bin": {
+          "tune_point": 1.1186899395306935,
+          "tune_lower": 1.0886600753323297,
+          "tune_margin_target": 1.2531010917499072,
+          "development_point": 1.1004962753917362,
+          "development_ci95": [
+            1.0928336798812266,
+            1.1081598522699438
+          ],
+          "development_lower": 1.0928336798812266,
+          "fitted_stream_s_by_bin": [
+            0.9549458982887602,
+            1.0648189100902528,
+            1.1844531580678779,
+            1.2047846918417648,
+            1.4584332004570486,
+            1.580038884844131
+          ],
+          "checks": {
+            "tune_lower_gt_1p2": false,
+            "tune_point_margin": false,
+            "development_lower_ge_1p22": false
+          },
+          "margin": {
+            "binding": "development_lower_ge_1p22",
+            "binding_value": 1.092701001759583,
+            "equivalent_uniform_fraction": -0.012669007868680637,
+            "binding_required_fraction": 0.09753295188420452,
+            "margin_required_fraction": 0.14629942782630678,
+            "meets_margin": false
+          }
+        },
+        "absolute_per_bin": {
+          "tune_point": 1.1186899395306935,
+          "tune_lower": 1.0886600753323297,
+          "tune_margin_target": 1.2531010917499072,
+          "development_point": 1.1004962753917362,
+          "development_ci95": [
+            1.0928336798812266,
+            1.1081598522699438
+          ],
+          "development_lower": 1.0928336798812266,
+          "fitted_stream_s_by_bin": [
+            0.9549458982887602,
+            1.0648189100902528,
+            1.1844531580678779,
+            1.2047846918417648,
+            1.4584332004570486,
+            1.580038884844131
+          ],
+          "checks": {
+            "tune_lower_gt_1p2": false,
+            "tune_point_margin": false,
+            "development_lower_ge_1p22": false
+          },
+          "margin": {
+            "binding": "development_lower_ge_1p22",
+            "binding_value": 1.092701001759583,
+            "equivalent_uniform_fraction": -0.012669007868680637,
+            "binding_required_fraction": 0.09753295188420452,
+            "margin_required_fraction": 0.14629942782630678,
+            "meets_margin": false
+          }
+        }
+      }
+    }
+  },
+  "null_check": {
+    "status": "PASS",
+    "observed_minus_expected": {
+      "3": {
+        "relative_per_bin": {
+          "tune_point": 0.0,
+          "tune_lower": 0.0,
+          "development_point": 0.0,
+          "development_lower": -2.220446049250313e-16
+        },
+        "absolute_per_bin": {
+          "tune_point": 0.0,
+          "tune_lower": 0.0,
+          "development_point": 0.0,
+          "development_lower": -2.220446049250313e-16
+        }
+      },
+      "5": {
+        "relative_per_bin": {
+          "tune_point": 0.0,
+          "tune_lower": 0.0,
+          "development_point": 0.0,
+          "development_lower": -2.220446049250313e-16
+        },
+        "absolute_per_bin": {
+          "tune_point": 0.0,
+          "tune_lower": 0.0,
+          "development_point": 0.0,
+          "development_lower": -2.220446049250313e-16
+        }
+      }
+    }
+  }
+}

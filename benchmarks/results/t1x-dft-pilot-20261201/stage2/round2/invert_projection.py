@@ -24,10 +24,10 @@ def lower95(draws):
     return draws[j] + (i - j) * (draws[j + 1] - draws[j])
 
 
-def required_fraction(lower, target):
-    if lower(0) >= target:
-        return 0.0
-    lo, hi = 0.0, 1.0
+def required_fraction(lower, target, minimum=0.0):
+    if lower(minimum) >= target:
+        return minimum
+    lo, hi = minimum, 1.0
     if lower(hi) < target:
         raise ValueError("the model cannot reach target even at zero fitted cost")
     for _ in range(38):
@@ -43,11 +43,17 @@ def bin_for(natoms, bounds):
     return next(index for index, (lo, hi) in enumerate(bounds) if lo <= natoms <= hi)
 
 
-def credit_data(level, grid, devset, prior, analysis, tune_exact):
+def credit_data(level, grid, devset, prior, analysis, tune_exact, calibration="relative_per_bin"):
     f = grid["tune_fitted_bin_seconds"]
     g = grid["ref_bin_seconds"]
-    scale = [1 - credit for credit in prior["fitted_paired_fractional_saving_by_bin"]]
-    fit = [cost * s for cost, s in zip(f, scale, strict=True)]
+    scale, offset = [1.0] * len(f), [0.0] * len(f)
+    if calibration == "relative_per_bin":
+        scale = [1 - credit for credit in prior["fitted_paired_fractional_saving_by_bin"]]
+    elif calibration == "absolute_per_bin":
+        offset = prior["fitted_paired_saving_seconds_by_bin"]
+    elif calibration != "zero":
+        raise ValueError(f"unknown fitted calibration {calibration}")
+    fit = [cost * s - d for cost, s, d in zip(f, scale, offset, strict=True)]
     exact_bin = prior["dev_exact_endpoint_seconds_by_bin"]
     wt, wd = grid["w_tune"], grid["w_dev"]
     rates = grid["route_rates"]
@@ -65,7 +71,7 @@ def credit_data(level, grid, devset, prior, analysis, tune_exact):
         seconds = tuned_fit_in_stream if stream == exact_stream else row["steady_mean_all_attempts"]
         centered[i].append((seconds - f[i], ref[stream]["steady_mean_all_attempts"] - g[i]))
     exact_mass = wt[k] / (n * len(centered[k]))
-    tune_fit_term = weighted(fit, wt) - exact_mass * tuned_fit_in_stream * scale[k]
+    tune_fit_term = weighted(fit, wt) - exact_mass * (tuned_fit_in_stream * scale[k] - offset[k])
     tune_exact_term = exact_mass * prior["tune_exact_endpoint_seconds"]
     dev_mass = 1 - weighted(rates, wd)
     dev_fit_term = weighted([a * (1 - r) for a, r in zip(fit, rates, strict=True)], wd)
