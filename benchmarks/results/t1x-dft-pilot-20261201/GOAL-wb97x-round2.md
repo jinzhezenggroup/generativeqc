@@ -7,6 +7,13 @@
 >    - P5 (compact Direct XC) comes first, then P6 (incremental ΔD J/K for range-separated Direct). Claude asks the user again only if both fall short.
 > 2. **Same answer.** When asked who executes while Codex was over its usage limit, the user wrote: "codex额度重制了，继续".
 > 3. **2026-12-06T00:46:44Z.** "主要由你提出详细的改进方案，codex去执行". Claude designs the detailed optimization plan; Codex executes and measures.
+> 4. **2026-12-06, about 07:29Z (answer logged 07:29:07Z).** P5 and P6 had fallen short. Claude then asked again, adding facts the paper session found. `docs/user/application_precision.md` at master `12b414de5` (L499–503), and at the measurement builds and pins of the printed HF/DFT results it checked, says the CUDA KS scheduler can retain geometry-invariant J/K integrals and reuse them across SCF iterations within the existing memory/lifetime guards. A code path for this exists. Whether any printed run used it is unverified. The user chose the option labelled **"D1 先做，不过就用回放 (Recommended)"**.
+>    - D1 goes first: LR through the existing Rys engine in geometry-only mode, with per-cycle recompute, under ADDENDUM5's staged kill rule.
+>    - If D1 fails its kill rule, or D1-β then leaves Direct short, Claude adopts retain + replay of the exact LR erf integrals for ordinary Direct without asking again. Conditions:
+>      - it extends the documented retention default under the same memory/lifetime guards, with recompute on refusal;
+>      - the SI conditions row states it.
+>    - This replaces the "no build or default may admit replay on ordinary Direct" line of item 1 from this point.
+>    - *Premise correction (paper session, 2026-12-06):* item 1's "the paper and SI texts are silent on storage" was correct but incomplete. The user documentation sentence above was not in that search.
 
 > **Amendment, 2026-12-05 15:32 UTC: gate-round acceptance of the diagnostic fields, and a launch environment receipt.** Registered before the entry-gate round, the measure re-measurement and the extension block. The paper session proposed both. The worker does not change; its SHA-256 stays `8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de`.
 >
