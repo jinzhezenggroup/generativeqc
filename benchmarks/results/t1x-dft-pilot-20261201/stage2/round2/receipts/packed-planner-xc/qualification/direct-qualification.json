@@ -1,0 +1,530 @@
+[
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 3,
+    "item": "f5a",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.8474111129762605e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 4.547473508864641e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 1.0223179453591053e-15,
+      "physical_residual_max": 2.0246120318451188e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 2.3650720254377806e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.971756091734278e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 4.547473508864641e-13,
+      "components.hartree": 2.2737367544323206e-13,
+      "components.xc": 2.842170943040401e-14,
+      "density_change_max": 8.138428082490878e-16,
+      "physical_residual_max": 1.1102230246251565e-16,
+      "electrons": 2.842170943040401e-14,
+      "energy_change": 8.505067310149439e-14
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 3,
+    "item": "f5b",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.8474111129762605e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 4.547473508864641e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 1.0223179453591053e-15,
+      "physical_residual_max": 2.0246120318451188e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 2.3650720254377806e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": true,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.509903313490213e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.115907697472721e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 1.9532749170273617e-15,
+      "physical_residual_max": 2.2638141361497333e-16,
+      "electrons": 1.7763568394002505e-14,
+      "energy_change": 1.4637596690292298e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 3,
+    "item": "f5c_core",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.8474111129762605e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 4.547473508864641e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 1.0223179453591053e-15,
+      "physical_residual_max": 2.0246120318451188e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 2.3650720254377806e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 1.8607337892717624e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 4.547473508864641e-13,
+      "components.hartree": 2.8421709430404007e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 2.6382806258672814e-15,
+      "physical_residual_max": 1.3444106938820255e-16,
+      "electrons": 1.7763568394002505e-14,
+      "energy_change": 2.038670575674856e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 3,
+    "item": "f5a",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.865174681370263e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 5.684341886080802e-14,
+      "density_change_max": 5.509459366268796e-16,
+      "physical_residual_max": 2.4512856884342614e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 1.4860037580429563e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.3092638912203256e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 9.094947017729282e-13,
+      "components.hartree": 6.821210263296962e-13,
+      "components.xc": 7.815970093361102e-14,
+      "density_change_max": 3.87620805509289e-16,
+      "physical_residual_max": 1.5612511283791264e-16,
+      "electrons": 2.842170943040401e-14,
+      "energy_change": 3.590804072812169e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 3,
+    "item": "f5b",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.865174681370263e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 5.684341886080802e-14,
+      "density_change_max": 5.509459366268796e-16,
+      "physical_residual_max": 2.4512856884342614e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 1.4860037580429563e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 1.4566126083082054e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 7.958078640513122e-13,
+      "components.hartree": 7.958078640513122e-13,
+      "components.xc": 4.973799150320701e-14,
+      "density_change_max": 5.692977524620913e-16,
+      "physical_residual_max": 4.2240516640035253e-16,
+      "electrons": 3.907985046680551e-14,
+      "energy_change": 2.3570034812792073e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 3,
+    "item": "f5c_core",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.865174681370263e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 5.684341886080802e-14,
+      "density_change_max": 5.509459366268796e-16,
+      "physical_residual_max": 2.4512856884342614e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 1.4860037580429563e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 1.7053025658242404e-13,
+      "force_component_abs": 2.3714363805993344e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 7.958078640513122e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 5.684341886080802e-14,
+      "density_change_max": 5.580388581782891e-16,
+      "physical_residual_max": 2.344127153230426e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 2.3186783914116013e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 5,
+    "item": "f5a",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.1649348980190553e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 4.973799150320701e-14,
+      "density_change_max": 7.871477178834213e-16,
+      "physical_residual_max": 2.3678975447083417e-16,
+      "electrons": 3.197442310920451e-14,
+      "energy_change": 2.5393576130738893e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 1.794120407794253e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 9.094947017729282e-13,
+      "components.hartree": 7.958078640513122e-13,
+      "components.xc": 4.973799150320701e-14,
+      "density_change_max": 1.260581537158162e-15,
+      "physical_residual_max": 2.283871876340715e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 3.248651347931286e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 5,
+    "item": "f5b",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.1649348980190553e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 4.973799150320701e-14,
+      "density_change_max": 7.871477178834213e-16,
+      "physical_residual_max": 2.3678975447083417e-16,
+      "electrons": 3.197442310920451e-14,
+      "energy_change": 2.5393576130738893e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 2.540190280342358e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 4.547473508864641e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 1.1730525405206915e-15,
+      "physical_residual_max": 2.411536682150883e-16,
+      "electrons": 2.842170943040401e-14,
+      "energy_change": 2.5165169969566803e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 5,
+    "item": "f5c_core",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.1649348980190553e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 6.821210263296962e-13,
+      "components.hartree": 5.684341886080801e-13,
+      "components.xc": 4.973799150320701e-14,
+      "density_change_max": 7.871477178834213e-16,
+      "physical_residual_max": 2.3678975447083417e-16,
+      "electrons": 3.197442310920451e-14,
+      "energy_change": 2.5393576130738893e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 1.1368683772161603e-13,
+      "force_component_abs": 3.9612757518625585e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 9.094947017729282e-13,
+      "components.hartree": 8.526512829121202e-13,
+      "components.xc": 5.684341886080802e-14,
+      "density_change_max": 6.683394885697441e-16,
+      "physical_residual_max": 2.0729945537922845e-16,
+      "electrons": 3.197442310920451e-14,
+      "energy_change": 2.6219304505303853e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 5,
+    "item": "f5a",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.3803181647963356e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 3.410605131648481e-13,
+      "components.hartree": 3.410605131648481e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 7.141368659618896e-16,
+      "physical_residual_max": 1.3732860470539246e-16,
+      "electrons": 3.552713678800501e-14,
+      "energy_change": 1.7677866849772912e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": true,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.865174681370263e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 4.547473508864641e-13,
+      "components.hartree": 4.547473508864641e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 3.9680742045274374e-16,
+      "physical_residual_max": 3.789862575240971e-16,
+      "electrons": 4.263256414560601e-14,
+      "energy_change": 2.422349662954806e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 5,
+    "item": "f5b",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.3803181647963356e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 3.410605131648481e-13,
+      "components.hartree": 3.410605131648481e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 7.141368659618896e-16,
+      "physical_residual_max": 1.3732860470539246e-16,
+      "electrons": 3.552713678800501e-14,
+      "energy_change": 1.7677866849772912e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.829647544582258e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 5.684341886080801e-13,
+      "components.hartree": 5.115907697472721e-13,
+      "components.xc": 4.263256414560601e-14,
+      "density_change_max": 3.8718892458530774e-16,
+      "physical_residual_max": 3.0878077872387166e-16,
+      "electrons": 2.842170943040401e-14,
+      "energy_change": 2.159360023621759e-13
+    },
+    "accepted": false
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 5,
+    "item": "f5c_core",
+    "floor": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.3803181647963356e-13
+    },
+    "history_floor": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 3.410605131648481e-13,
+      "components.hartree": 3.410605131648481e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 7.141368659618896e-16,
+      "physical_residual_max": 1.3732860470539246e-16,
+      "electrons": 3.552713678800501e-14,
+      "energy_change": 1.7677866849772912e-13
+    },
+    "scf_xc_tile": 4096,
+    "engaged": true,
+    "off_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate_bits": {
+      "energy": false,
+      "ks_history": false
+    },
+    "candidate": {
+      "energy_abs": 1.7053025658242404e-13,
+      "force_component_abs": 2.255973186038318e-13
+    },
+    "history_candidate": {
+      "components.nuclear": 0.0,
+      "components.one_electron": 4.547473508864641e-13,
+      "components.hartree": 3.410605131648481e-13,
+      "components.xc": 3.552713678800501e-14,
+      "density_change_max": 5.154839229082331e-16,
+      "physical_residual_max": 2.1202243168377962e-16,
+      "electrons": 2.4868995751603507e-14,
+      "energy_change": 2.0802473683200568e-13
+    },
+    "accepted": false
+  }
+]

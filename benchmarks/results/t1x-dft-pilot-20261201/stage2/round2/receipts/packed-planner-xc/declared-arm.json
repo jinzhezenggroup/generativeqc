@@ -1,0 +1,40 @@
+{
+  "revision": "fcf4366d5d6158c71deea0a0ca53bd6bb5bf8d05",
+  "cfg_sha256": "4539c8e4d14a5951e930e82b9a8644764e74bbcae5f8cc75b74aa707934939c7",
+  "accepted": [
+    "scf8192",
+    "force_match"
+  ],
+  "flags": {
+    "GENERATIVEQC_DIAG_DF_AUTOMATIC_PACKED": "1",
+    "GENERATIVEQC_DIAG_DF_CAPACITY_SPECTRAL_TILE": "1",
+    "GENERATIVEQC_DIAG_KS_DF_SCF_TILE_8192": "1",
+    "GENERATIVEQC_DIAG_KS_DF_MATCH_FORCE_TILE": "1"
+  },
+  "controls": 42,
+  "archive_evidence_sha256": "59021bcc27e9cafda2100d6f03ca87651abaf5c2adb32447e036bab0e5f9a270",
+  "comparison": "Automatic vs N′ + F4 + 8192-point SCF XC + matched XC force tile",
+  "baseline_flags": {},
+  "exclusions": [
+    "F3",
+    "F5(a)",
+    "F5(b)",
+    "F5(c)-core",
+    "F5(c)-integrals",
+    "forced both"
+  ],
+  "worker_sha256": "8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de",
+  "qualification_sha256": "c7a3fe3afab524248f9c0caa6a106552b5fcaa60bdec4ff5c3c412e68233a417",
+  "build_sha256": "acc64ab96a43aabb636d3228be9399031d0d43e22b0aadc3eb0cdb0049afd211",
+  "native_source_identity": "02463eff5686488e942d09a6a3c81d2fb2f778043400bfa98ec09338549b58d1",
+  "accepted_tiles": {
+    "fitted": [
+      8192,
+      8192
+    ],
+    "exact": [
+      4096,
+      1024
+    ]
+  }
+}

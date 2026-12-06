@@ -1,0 +1,61 @@
+{
+  "revision": "fcf4366d5d6158c71deea0a0ca53bd6bb5bf8d05",
+  "cfg_sha256": "4539c8e4d14a5951e930e82b9a8644764e74bbcae5f8cc75b74aa707934939c7",
+  "archive_evidence_sha256": "59021bcc27e9cafda2100d6f03ca87651abaf5c2adb32447e036bab0e5f9a270",
+  "accepted": [
+    "scf8192",
+    "force_match"
+  ],
+  "rejected": {
+    "f5b": [
+      "L3-06: F5 repeat floor or bit test",
+      "L3-08: F5 repeat floor or bit test",
+      "L3-14: F5 repeat floor or bit test",
+      "L3-19: F5 repeat floor or bit test",
+      "L5-14: F5 repeat floor or bit test",
+      "L5-20: F5 repeat floor or bit test"
+    ],
+    "f5a": [
+      "L3-08: F5 repeat floor or bit test",
+      "L3-11: F5 repeat floor or bit test",
+      "L3-14: F5 repeat floor or bit test",
+      "L3-20: F5 repeat floor or bit test",
+      "L5-20: F5 repeat floor or bit test"
+    ],
+    "f5c_core": [
+      "L3-14: F5 repeat floor or bit test",
+      "L3-20: F5 repeat floor or bit test",
+      "L5-02: F5 repeat floor or bit test",
+      "L5-20: F5 repeat floor or bit test"
+    ],
+    "f5c_integrals": [
+      "L3-14: F5 repeat floor or bit test",
+      "L3-17: F5 repeat floor or bit test",
+      "L3-18: F5 repeat floor or bit test",
+      "L3-19: F5 repeat floor or bit test",
+      "L3-20: F5 repeat floor or bit test",
+      "L5-08: F5 repeat floor or bit test",
+      "L5-20: F5 repeat floor or bit test"
+    ]
+  },
+  "fitted_engagement": {
+    "f5a": 16,
+    "f5b": 16,
+    "f5c_core": 16,
+    "f5c_integrals": 16,
+    "scf8192": 16,
+    "force_match": 16
+  },
+  "direct": {
+    "f5a": false,
+    "f5b": false,
+    "f5c_core": false
+  },
+  "flags": {
+    "GENERATIVEQC_DIAG_DF_AUTOMATIC_PACKED": "1",
+    "GENERATIVEQC_DIAG_DF_CAPACITY_SPECTRAL_TILE": "1",
+    "GENERATIVEQC_DIAG_KS_DF_SCF_TILE_8192": "1",
+    "GENERATIVEQC_DIAG_KS_DF_MATCH_FORCE_TILE": "1"
+  },
+  "controls": 42
+}
