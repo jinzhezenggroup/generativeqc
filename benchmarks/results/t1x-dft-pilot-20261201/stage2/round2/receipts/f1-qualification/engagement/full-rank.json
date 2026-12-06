@@ -1,0 +1,10 @@
+{
+  "erf_metric_eigenvalues_divided_by_diagonal": [
+    0.06510917159606311,
+    1.9348908284039368
+  ],
+  "route": "fitted",
+  "converged": true,
+  "truncated_lease_bytes": 0,
+  "spectral_slices": 0
+}

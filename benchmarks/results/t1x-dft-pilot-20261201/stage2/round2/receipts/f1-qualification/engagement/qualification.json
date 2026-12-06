@@ -1,0 +1,124 @@
+[
+  {
+    "level": 3,
+    "hash": 14151357158312918057,
+    "columns": 743,
+    "off": {
+      "response_spectral_projected_bit_hash": 14151357158312918057,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        0
+      ]
+    },
+    "on": {
+      "response_spectral_projected_bit_hash": 14151357158312918057,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 743,
+      "response_spectral_packed_raw_panels": 0,
+      "response_spectral_raw_lease_bytes": 44597832,
+      "resident_truncated_raw_bytes": 44597832,
+      "erf_storage": [
+        0
+      ]
+    },
+    "refusal": {
+      "response_spectral_projected_bit_hash": 14151357158312918057,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        0
+      ]
+    },
+    "packed": {
+      "response_spectral_projected_bit_hash": 0,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        2
+      ]
+    },
+    "active_endpoint_delta": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.3677947663381929e-13
+    },
+    "refusal_endpoint_delta": {
+      "energy_abs": 0.0,
+      "force_component_abs": 9.947598300641403e-14
+    },
+    "packed_endpoint_delta": {
+      "energy_abs": 3.410605131648481e-13,
+      "force_component_abs": 2.050359881877739e-11
+    }
+  },
+  {
+    "level": 5,
+    "hash": 1103968166508522228,
+    "columns": 743,
+    "off": {
+      "response_spectral_projected_bit_hash": 1103968166508522228,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        0
+      ]
+    },
+    "on": {
+      "response_spectral_projected_bit_hash": 1103968166508522228,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 743,
+      "response_spectral_packed_raw_panels": 0,
+      "response_spectral_raw_lease_bytes": 44597832,
+      "resident_truncated_raw_bytes": 44597832,
+      "erf_storage": [
+        0
+      ]
+    },
+    "refusal": {
+      "response_spectral_projected_bit_hash": 1103968166508522228,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        0
+      ]
+    },
+    "packed": {
+      "response_spectral_projected_bit_hash": 0,
+      "response_spectral_raw_slices": 743,
+      "response_spectral_raw_lease_slices": 0,
+      "response_spectral_packed_raw_panels": 12,
+      "response_spectral_raw_lease_bytes": 0,
+      "resident_truncated_raw_bytes": 0,
+      "erf_storage": [
+        2
+      ]
+    },
+    "active_endpoint_delta": {
+      "energy_abs": 0.0,
+      "force_component_abs": 9.769962616701378e-14
+    },
+    "refusal_endpoint_delta": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.2967404927621828e-13
+    },
+    "packed_endpoint_delta": {
+      "energy_abs": 2.2737367544323206e-13,
+      "force_component_abs": 5.148370618712761e-11
+    }
+  }
+]
