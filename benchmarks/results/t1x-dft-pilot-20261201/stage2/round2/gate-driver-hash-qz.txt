@@ -1,3 +1,4 @@
+# The FAILED line is the deliberate tamper fixture. The unmodified gate driver passed.
 stage2/phase-b/gate_run.py: OK
 stage2/phase-b/gate_run.py: OK
 remote/launch_streams_checked.py: FAILED

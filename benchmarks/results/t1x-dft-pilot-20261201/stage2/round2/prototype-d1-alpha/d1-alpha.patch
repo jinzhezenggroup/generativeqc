@@ -1,0 +1,651 @@
+diff --git a/src/scf/cuda/direct_jk.cpp b/src/scf/cuda/direct_jk.cpp
+index 92e4c8ca3..5dd111f50 100644
+--- a/src/scf/cuda/direct_jk.cpp
++++ b/src/scf/cuda/direct_jk.cpp
+@@ -1,5 +1,7 @@
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <bit>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -10,6 +12,7 @@
+ #include <mutex>
+ #include <new>
+ #include <optional>
++#include <span>
+ #include <stdexcept>
+ #include <type_traits>
+ #include <utility>
+@@ -31,6 +34,7 @@
+ #include "scf/cuda/direct_pair_cache.hpp"
+ #include "scf/cuda/direct_response_pair_kernels.hpp"
+ #include "scf/cuda/direct_response_row_capacity.hpp"
++#include "scf/cuda/direct_rys_values.hpp"
+ #include "scf/cuda/metadata_upload.hpp"
+ #include "scf/cuda/topology.hpp"
+ #include "scf/cuda_direct_jk_device.hpp"
+@@ -1764,7 +1768,8 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+     double fixed_threshold, std::uint64_t* census, std::string& detail,
+     double* correction = nullptr, std::size_t correction_elements = 0, bool allow_resident = true,
+     bool allow_materialized_fixed = false, bool mixed_exchange = false, bool mixed_resident = false,
+-    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr) {
++    double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr,
++    const DirectRysValueLaunch* geometry_probe = nullptr) {
+   return direct_jk_guard(plan, detail, [&] {
+     direct_jk_require(plan != nullptr, "null direct J/K plan");
+     if (allow_resident && plan->host_cache) {
+@@ -2085,8 +2090,15 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
+         if (dispatch.canonical_exchange)
+           direct_jk_check(
+               cudaMemsetAsync(plan->canonical_exchange, 0, scratch_bytes, plan->stream));
++        if (geometry_probe) {
++          auto rys = *geometry_probe;
++          rys.spin_density = plan->canonical_density;
++          rys.range_k_out = plan->canonical_exchange;
++          direct_jk_check(launch_direct_rys_values(rys));
++        }
+         std::size_t value_offset = 0;
+-        for (std::size_t item = 0; item < plan->diagnostic.batch_size; ++item) {
++        const auto canonical_items = geometry_probe ? 0U : plan->diagnostic.batch_size;
++        for (std::size_t item = 0; item < canonical_items; ++item) {
+           const auto& offsets = plan->canonical_pair_offsets[item];
+           for (unsigned first = 0; first < 7U; ++first)
+             for (unsigned second = 0; second <= first; ++second) {
+@@ -2484,11 +2496,28 @@ generativeqc_status enqueue_cuda_direct_rsh_values_device(
+   });
+ }
+ 
++#include "scf/cuda/direct_lr_geometry_probe.inc"
++
+ generativeqc_status enqueue_cuda_direct_jk_device(
+     CudaDirectJkPlan* plan, FockBuildSpec spec, const double* density, const double* beta,
+     std::size_t elements, double* coulomb, double* alpha_exchange, double* beta_exchange,
+     int* numerical_error, std::string& detail, std::uint64_t* census,
+     const cuda_execution::MatrixLibraryResources* matrix_resources) {
++  static const auto* probe_path = std::getenv("GENERATIVEQC_DIAGNOSTIC_GEOMETRY_RYS_LR");
++  if (probe_path && *probe_path && plan && !census && !beta && !coulomb && alpha_exchange &&
++      !spec.coulomb.present && spec.exchange.present &&
++      spec.exchange.op == FockOperator::LongRange && spec.exchange.omega > 0.0) {
++    cudaStreamCaptureStatus capture{};
++    if (cudaStreamIsCapturing(plan->stream, &capture) == cudaSuccess &&
++        capture == cudaStreamCaptureStatusNone) {
++      static std::atomic_flag consumed;
++      if (!consumed.test_and_set()) {
++        const auto status = probe_geometry_rys_lr(plan, spec, density, elements, matrix_resources,
++                                                 probe_path, detail);
++        if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
++      }
++    }
++  }
+   return enqueue_cuda_direct_jk_device_impl(plan, spec, density, beta, elements, coulomb,
+                                             alpha_exchange, beta_exchange, numerical_error, false,
+                                             nullptr, -1.0, census, detail, nullptr, 0, true, false,
+diff --git a/src/scf/cuda/direct_lr_geometry_probe.inc b/src/scf/cuda/direct_lr_geometry_probe.inc
+new file mode 100644
+index 000000000..2069ff9ee
+--- /dev/null
++++ b/src/scf/cuda/direct_lr_geometry_probe.inc
+@@ -0,0 +1,250 @@
++// D1-alpha diagnostic. The public Direct action still runs canonical; this
++// helper runs both kernels on its first eager LR density into private buffers.
++namespace {
++
++struct GeometryLrProbeStorage {
++  explicit GeometryLrProbeStorage(cudaStream_t input) : stream(input) {}
++  ~GeometryLrProbeStorage() {
++    (void)cudaStreamSynchronize(stream);
++    for (auto* event : events)
++      if (event) (void)cudaEventDestroy(event);
++    for (auto* allocation : allocations) (void)runtime::resource_cuda_free(allocation);
++  }
++
++  template <class T>
++  T* allocate(std::size_t count) {
++    void* result{};
++    direct_jk_check(runtime::resource_cuda_malloc(&result, direct_jk_product(count, sizeof(T))));
++    try {
++      allocations.push_back(result);
++    } catch (...) {
++      (void)runtime::resource_cuda_free(result);
++      throw;
++    }
++    return static_cast<T*>(result);
++  }
++
++  template <class T>
++  T* upload(std::span<const T> values) {
++    auto* pointer = allocate<T>(values.size());
++    DirectJkDownloadFence fence{stream};
++    direct_jk_check(cudaMemcpyAsync(pointer, values.data(), values.size_bytes(),
++                                    cudaMemcpyHostToDevice, stream));
++    fence.complete();
++    return pointer;
++  }
++
++  template <class T>
++  std::vector<T> download(const T* device, std::size_t count) {
++    std::vector<T> values(count);
++    DirectJkDownloadFence fence{stream};
++    direct_jk_check(cudaMemcpyAsync(values.data(), device, count * sizeof(T),
++                                    cudaMemcpyDeviceToHost, stream));
++    fence.complete();
++    return values;
++  }
++
++  cudaStream_t stream;
++  std::vector<void*> allocations;
++  std::array<cudaEvent_t, 2> events{};
++};
++
++template <class T>
++void write_geometry_probe_matrix(const std::string& prefix, const char* suffix,
++                                 const std::vector<T>& values) {
++  auto close = [](std::FILE* file) { if (file) std::fclose(file); };
++  std::unique_ptr<std::FILE, decltype(close)> fp(std::fopen((prefix + suffix).c_str(), "wb"),
++                                               close);
++  if (!fp || std::fwrite(values.data(), sizeof(T), values.size(), fp.get()) != values.size() ||
++      std::fflush(fp.get()) != 0)
++    throw std::runtime_error("write D1 density receipt");
++}
++
++generativeqc_status probe_geometry_rys_lr(
++    CudaDirectJkPlan* plan, FockBuildSpec spec, const double* density, std::size_t elements,
++    const MatrixLibraryResources* matrix_resources, const char* prefix, std::string& detail) {
++  return direct_jk_guard(plan, detail, [&] {
++    const auto n = static_cast<std::size_t>(plan->canonical_batch.nbf);
++    direct_jk_require(!std::getenv("GENERATIVEQC_DF_TRACE") && plan->canonical_cartesian &&
++                          plan->canonical_pairs && plan->generated_exchange &&
++                          plan->generated_exchange->shared && !plan->canonical_work_count &&
++                          !plan->resident_values && !plan->host_cache &&
++                          !direct_jk_generated_exchange_value_available(*plan, spec) &&
++                          plan->diagnostic.batch_size == 1 && n > 0 && n <= 160,
++                      "D1 requires an untraced, eager, recomputing Cartesian singleton RKS action");
++    const auto& shared = *plan->generated_exchange->shared;
++    const auto& batch = shared.batch;
++    direct_jk_require(static_cast<std::size_t>(batch.direct_nbf) == n &&
++                          batch.direct_maximum_shell_angular <= 2U &&
++                          plan->canonical_batch.direct_nbf == batch.direct_nbf,
++                      "D1 requires matching Cartesian through-d source rows");
++    GeometryLrProbeStorage owner(plan->stream);
++    const auto matrix = n * n;
++    const auto npairs = n * (n + 1) / 2;
++    const auto quartets = npairs * (npairs + 1) / 2;
++    const auto word_count = (quartets + 31) / 32;
++    const auto base_bounds = owner.download(plan->canonical_bounds, matrix);
++    std::vector<double> bounds(matrix), pair_bound(npairs);
++    for (std::size_t i = 0; i < n; ++i)
++      for (std::size_t j = 0; j <= i; ++j) {
++        const auto q = base_bounds[i * n + j];
++        direct_jk_require(std::isfinite(q) && q >= 0.0, "invalid canonical Schwarz bound");
++        bounds[i * n + j] = bounds[j * n + i] = pair_bound[i * (i + 1) / 2 + j] = q;
++      }
++
++    auto topology = owner.download(shared.topology, 1).front();
++    const auto shell_count = static_cast<std::size_t>(batch.total_shells);
++    const auto shell_pairs = static_cast<std::size_t>(batch.total_shell_pairs);
++    const auto starts = owner.download(batch.shell_direct_ao_offsets, shell_count);
++    const auto angular = owner.download(batch.shell_angular, shell_count);
++    const auto first = owner.download(batch.shell_pair_first, shell_pairs);
++    const auto second = owner.download(batch.shell_pair_second, shell_pairs);
++    constexpr auto pair_classes = detail::kDirectShellPairClassCount;
++    const auto segments = owner.download(topology.pair_class_offsets, 2 * pair_classes);
++    auto order = owner.download(topology.pair_order, shell_pairs);
++    std::vector<double> maxima(shell_pairs);
++    const auto shell_width = [&](std::size_t s) {
++      return (angular[s] + 1U) * (angular[s] + 2U) / 2U;
++    };
++    for (std::size_t pair = 0; pair < shell_pairs; ++pair) {
++      const auto a = static_cast<std::size_t>(first[pair]);
++      const auto b = static_cast<std::size_t>(second[pair]);
++      direct_jk_require(a < shell_count && b < shell_count, "invalid D1 shell pair index");
++      const auto begin_a = static_cast<std::size_t>(starts[a]);
++      const auto begin_b = static_cast<std::size_t>(starts[b]);
++      const auto end_a = begin_a + shell_width(a);
++      const auto end_b = begin_b + shell_width(b);
++      direct_jk_require(begin_a < end_a && end_a <= n && begin_b < end_b && end_b <= n,
++                        "invalid D1 Cartesian shell extent");
++      for (std::size_t i = begin_a; i < end_a; ++i)
++        for (std::size_t j = begin_b; j < end_b; ++j)
++          maxima[pair] = std::max(maxima[pair], bounds[i * n + j]);
++    }
++    // The ket tail depends on descending maxima, including when a segment is
++    // triangular. Sort the same immutable shell pairs by the canonical maximum.
++    direct_jk_require(std::ranges::all_of(order, [&](auto pair) { return pair < shell_pairs; }),
++                      "invalid D1 shell pair ordering");
++    for (std::size_t cls = 0; cls < pair_classes; ++cls) {
++      const auto begin = segments[2 * cls], end = segments[2 * cls + 1];
++      direct_jk_require(begin <= end && end <= shell_pairs, "invalid D1 shell class extent");
++      std::stable_sort(order.begin() + begin, order.begin() + end,
++                       [&](auto a, auto b) { return maxima[a] > maxima[b]; });
++    }
++    topology.pair_order = owner.upload<std::uint32_t>(order);
++    topology.shell_pair_bounds = owner.upload<double>(maxima);
++    topology.shell_pair_density_bounds = nullptr;
++    topology.system_density_bounds = nullptr;
++    topology.system_pair_density_bounds = nullptr;
++
++    auto* output = owner.allocate<double>(elements);
++    auto* error = owner.allocate<int>(1);
++    auto* census = owner.allocate<std::uint64_t>(2);
++    auto* bits = owner.allocate<std::uint32_t>(word_count);
++    auto* sym = owner.allocate<std::uint32_t>(1);
++    std::uint64_t classes{};
++    DirectRysValueLaunch rys{};
++    rys.stream = plan->stream;
++    rys.worker_blocks = shared.worker_blocks;
++    rys.batch = shared.batch;
++    rys.topology = owner.upload<GeneratedShellPairStream>({&topology, 1});
++    rys.screening_tolerance = plan->screening_tolerance;
++    rys.schwarz_bounds = owner.upload<double>(bounds);
++    rys.active = plan->canonical_active;
++    rys.range_op = DirectCoulombRange::Long;
++    rys.omega = spec.exchange.omega;
++    rys.present_class_mask = shared.class_mask;
++    rys.class_heads = sym;
++    rys.geometry_only = true;
++    const auto action = [&](bool use_rys, std::uint64_t* canonical_census = nullptr) {
++      std::string error_detail;
++      const auto status = enqueue_cuda_direct_jk_device_impl(
++          plan, spec, density, nullptr, elements, nullptr, output, nullptr, error, false, nullptr,
++          -1.0, canonical_census, error_detail, nullptr, 0, false, false, false, false, -1.0,
++          matrix_resources, use_rys ? &rys : nullptr);
++      if (status != GENERATIVEQC_STATUS_SUCCESS) throw DirectJkFailure{status, error_detail};
++    };
++
++    // Separate membership and output parity from the timed launches.
++    action(false, census);
++    const auto canonical_work = owner.download(census, 2);
++    const auto canonical_k = owner.download(output, elements);
++    const auto canonical_density = owner.download(plan->canonical_density, matrix);
++    direct_jk_require(!owner.download(error, 1).front(), "canonical K was nonfinite");
++    direct_jk_check(cudaMemsetAsync(bits, 0, word_count * sizeof(*bits), plan->stream));
++    rys.diagnostic_quartet_bits = bits;
++    rys.diagnostic_launched_classes = &classes;
++    action(true);
++    const auto visited = owner.download(bits, word_count);
++    const auto rys_k = owner.download(output, elements);
++    const auto rys_density = owner.download(plan->canonical_density, matrix);
++    direct_jk_require(!owner.download(error, 1).front(), "geometry-only Rys K was nonfinite");
++    rys.diagnostic_quartet_bits = nullptr;
++    rys.diagnostic_launched_classes = nullptr;
++    std::size_t canonical_retained{}, rys_retained{}, missing{}, extra{};
++    for (auto word : visited) rys_retained += std::popcount(word);
++    for (std::size_t a = 0, slot = 0; a < npairs; ++a)
++      for (std::size_t b = 0; b <= a; ++b, ++slot) {
++        const bool expected = pair_bound[a] * pair_bound[b] >= plan->screening_tolerance;
++        const bool observed = visited[slot / 32] & (1U << (slot % 32));
++        canonical_retained += expected;
++        missing += expected && !observed;
++        extra += observed && !expected;
++      }
++    double max_abs{}, canonical_norm{}, delta_norm{};
++    for (std::size_t i = 0; i < elements; ++i) {
++      const double diff = rys_k[i] - canonical_k[i];
++      max_abs = std::max(max_abs, std::abs(diff));
++      delta_norm += diff * diff;
++      canonical_norm += canonical_k[i] * canonical_k[i];
++    }
++    direct_jk_require(canonical_norm > 0.0 && std::isfinite(canonical_norm + delta_norm),
++                      "D1 output comparison requires a finite, nonzero canonical K");
++    for (auto& event : owner.events) direct_jk_check(cudaEventCreate(&event));
++    constexpr std::size_t repeats = 5;
++    std::array<float, repeats> canonical_ms{}, rys_ms{};
++    const auto time = [&](bool use_rys) {
++      direct_jk_check(cudaEventRecord(owner.events[0], plan->stream));
++      action(use_rys);
++      direct_jk_check(cudaEventRecord(owner.events[1], plan->stream));
++      direct_jk_check(cudaEventSynchronize(owner.events[1]));
++      float ms{};
++      direct_jk_check(cudaEventElapsedTime(&ms, owner.events[0], owner.events[1]));
++      return ms;
++    };
++    for (std::size_t i = 0; i < repeats; ++i) {
++      if (i % 2 == 0) {
++        canonical_ms[i] = time(false);
++        rys_ms[i] = time(true);
++      } else {
++        rys_ms[i] = time(true);
++        canonical_ms[i] = time(false);
++      }
++    }
++    const std::string path(prefix);
++    write_geometry_probe_matrix(path, ".canonical-density.bin", canonical_density);
++    write_geometry_probe_matrix(path, ".rys-density.bin", rys_density);
++    auto close = [](std::FILE* file) { if (file) std::fclose(file); };
++    const std::unique_ptr<std::FILE, decltype(close)> fp(
++        std::fopen((path + ".json").c_str(), "w"), close);
++    if (!fp) throw std::runtime_error("open D1 geometry probe receipt");
++    std::fprintf(fp.get(),
++                 "{\"timer\":\"cuda-events\",\"cartesian_ao_count\":%zu,"
++                 "\"canonical_values_visited\":%llu,\"canonical_recurrence_evaluations\":%llu,"
++                 "\"canonical_retained\":%zu,\"rys_retained\":%zu,\"missing\":%zu,\"extra\":%zu,"
++                 "\"rys_class_mask\":%llu,\"exchange_max_abs\":%.17g,"
++                 "\"exchange_relative_frobenius\":%.17g,\"canonical_ms\":[",
++                 n, static_cast<unsigned long long>(canonical_work[0]),
++                 static_cast<unsigned long long>(canonical_work[1]), canonical_retained, rys_retained,
++                 missing, extra, static_cast<unsigned long long>(classes), max_abs,
++                 std::sqrt(delta_norm / canonical_norm));
++    for (std::size_t i = 0; i < repeats; ++i)
++      std::fprintf(fp.get(), "%s%.9g", i ? "," : "", canonical_ms[i]);
++    std::fputs("],\"rys_ms\":[", fp.get());
++    for (std::size_t i = 0; i < repeats; ++i)
++      std::fprintf(fp.get(), "%s%.9g", i ? "," : "", rys_ms[i]);
++    if (std::fputs("]}\n", fp.get()) < 0 || std::fflush(fp.get()) != 0)
++      throw std::runtime_error("write D1 geometry probe receipt");
++  });
++}
++
++}  // namespace
+diff --git a/src/scf/cuda/direct_rys_values.cu b/src/scf/cuda/direct_rys_values.cu
+index 83ca24c3b..51f8e894d 100644
+--- a/src/scf/cuda/direct_rys_values.cu
++++ b/src/scf/cuda/direct_rys_values.cu
+@@ -200,10 +200,10 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
+     const DeviceBatch& batch, std::size_t first_pair, std::size_t second_pair,
+     double screening_tolerance, const double* shell_pair_bounds,
+     const ShellPairDensityBounds* shell_pair_density_bounds, bool unrestricted, bool want_j,
+-    bool want_k) {
++    bool want_k, bool geometry_only = false) {
+   const double quartet_bound = shell_pair_bounds[first_pair] * shell_pair_bounds[second_pair];
+   if (quartet_bound < screening_tolerance) return false;
+-  if (screening_tolerance <= 0.0) return true;
++  if (geometry_only || screening_tolerance <= 0.0) return true;
+ 
+   const std::int32_t system = batch.shell_pair_systems[first_pair];
+   const std::int32_t first_shell = batch.shell_pair_first[first_pair];
+@@ -241,6 +241,18 @@ __device__ __forceinline__ bool rys_shell_quartet_survives(
+   return !(quartet_bound * density_bound < screening_tolerance);
+ }
+ 
++__device__ __forceinline__ std::size_t geometry_probe_pair(std::size_t a, std::size_t b) {
++  const auto hi = a > b ? a : b;
++  const auto lo = a > b ? b : a;
++  return hi * (hi + 1) / 2 + lo;
++}
++
++__device__ __forceinline__ void mark_geometry_probe_quartet(
++    std::uint32_t* words, std::size_t i, std::size_t j, std::size_t k, std::size_t l) {
++  const auto slot = geometry_probe_pair(geometry_probe_pair(i, j), geometry_probe_pair(k, l));
++  atomicOr(words + slot / 32, 1U << (slot % 32));
++}
++
+ /** Direct non-symmetric global scatter of one box component (i,j,k,l) with weight v.
+  * Marked __noinline__ so this cold UHF/asymmetric path does not bloat register
+  * allocation in the symmetric RHF hot loops. */
+@@ -1419,7 +1431,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+     const double* schwarz_bounds, bool unrestricted, const double* total_density,
+     const double* spin_density, const std::uint8_t* active, double* coulomb_out, double* full_k_out,
+     double* range_k_out, DirectCoulombRange range_op, double omega, bool half_scatter_j,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -1534,7 +1547,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance) continue;
+@@ -1592,7 +1605,7 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+           s_state = 2;
+         } else if (rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                               topo.shell_pair_bounds, density_bounds, unrestricted,
+-                                              want_j, want_any_k)) {
++                                              want_j, want_any_k, geometry_only)) {
+           s_state = 1;
+         } else {
+           s_state = 0;
+@@ -1696,8 +1709,17 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+       __syncthreads();
+       const bool sym_k_smem = want_any_k && (s_sym_d != 0);
+ 
++      if (diagnostic_quartet_bits) {
++        for (int m = static_cast<int>(tid); m < kNTotal; m += kRysValueThreads) {
++          const int ab = m / kNCD, cd = m % kNCD;
++          if (s_Qab[ab] * s_Qcd[cd] >= screening_tolerance)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ab / kNB, ao_b + ab % kNB,
++                                        ao_c + cd / kND, ao_d + cd % kND);
++        }
++      }
++
+       // Primitive quartet loop
+-      const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++      const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+       for (std::int64_t pb = pb_begin; pb < pb_end; ++pb) {
+         for (std::int64_t pk = pk_begin; pk < pk_end; ++pk) {
+           if (tid < 2U) {
+@@ -1715,7 +1737,8 @@ __global__ __launch_bounds__(kRysValueThreads, 3) void direct_rys_value_cta_kern
+             const double prefactor = kTwoPi52 * bra.weighted_coefficient *
+                                      ket.weighted_coefficient / (p * q * sqrt(pq_sum));
+             const bool lr_eq =
+-                need_lr && direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
++                !geometry_only && need_lr &&
++                direct_rys_tables::direct_rys_lr_equals_full<kRoots>(arg, rho, omega);
+             if (tid == 0U) {
+               s_prim[0] = p;
+               s_prim[1] = q;
+@@ -2488,7 +2511,8 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -2509,7 +2533,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+   const std::size_t mat_size = n * n;
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -2554,7 +2578,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+     if (ket_begin >= ket_end) continue;
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -2608,7 +2632,7 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -2736,6 +2760,8 @@ __global__ __launch_bounds__(kRysValueThreads, 6) void direct_rys_value_small_lr
+                   q_ij * schwarz_bounds[phys_off + matrix_index(k, l, n)] < screening_tolerance) {
+                 eri_lr[m_s] = 0.0;
+               } else {
++                if (diagnostic_quartet_bits)
++                  mark_geometry_probe_quartet(diagnostic_quartet_bits, i, j, k, l);
+                 eri_lr[m_s] *= nabc * kCartNorm[LD][id];
+               }
+             }
+@@ -2865,7 +2891,8 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -2910,7 +2937,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+   const unsigned spin_count = unrestricted ? 2U : 1U;
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -2954,7 +2981,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -3003,7 +3030,7 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -3126,6 +3153,9 @@ __global__ __launch_bounds__(kSubwarpsPerBlock * 8, 8) void direct_rys_value_sub
+         } else {
+           const int ia = ab_idx / kNB, ib = ab_idx % kNB;
+           const int ic = cd_idx / kND, id = cd_idx % kND;
++          if (diagnostic_quartet_bits)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ia, ao_b + ib,
++                                        ao_c + ic, ao_d + id);
+           s_eri_lr[m] *=
+               sym * kCartNorm[LA][ia] * kCartNorm[LB][ib] * kCartNorm[LC][ic] * kCartNorm[LD][id];
+         }
+@@ -3247,7 +3277,8 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+     DeviceBatch batch, const GeneratedShellPairStream* topology_ptr, double screening_tolerance,
+     const double* schwarz_bounds, bool unrestricted, const double* spin_density,
+     const std::uint8_t* active, double* range_k_out, double omega,
+-    const std::uint32_t* sym_k_flag) {
++    const std::uint32_t* sym_k_flag, bool geometry_only,
++    std::uint32_t* diagnostic_quartet_bits) {
+   constexpr int kBraClass = LA * (LA + 1) / 2 + LB;
+   constexpr int kKetClass = LC * (LC + 1) / 2 + LD;
+   constexpr bool kSameClass = (kBraClass == kKetClass);
+@@ -3293,7 +3324,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+   const auto* density_bounds =
+       reinterpret_cast<const ShellPairDensityBounds*>(topo.shell_pair_density_bounds);
+   const unsigned spin_count = unrestricted ? 2U : 1U;
+-  const double prim_tol = (screening_tolerance > 0.0) ? (screening_tolerance * 1e-6) : 0.0;
++  const double prim_tol = !geometry_only && screening_tolerance > 0.0 ? screening_tolerance * 1e-6 : 0.0;
+   const double omega2 = omega * omega;
+ 
+   std::uint64_t total_bra = 0;
+@@ -3337,7 +3368,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+ 
+     const std::uint32_t bra_pair = topo.pair_order[bra_begin + bra_local];
+     const double q_bra = topo.shell_pair_bounds[bra_pair];
+-    const double sys_d_max = topo.system_density_bounds[system];
++    const double sys_d_max = geometry_only ? 1.0 : topo.system_density_bounds[system];
+     if (screening_tolerance > 0.0) {
+       const double q_ket0 = topo.shell_pair_bounds[topo.pair_order[ket_begin]];
+       if (q_bra * q_ket0 < screening_tolerance ||
+@@ -3386,7 +3417,7 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+       }
+       if (!rys_shell_quartet_survives(batch, bra_pair, ket_pair, screening_tolerance,
+                                       topo.shell_pair_bounds, density_bounds, unrestricted, false,
+-                                      true)) {
++                                      true, geometry_only)) {
+         continue;
+       }
+ 
+@@ -3512,6 +3543,9 @@ __launch_bounds__(kWarpsPerBlock * 32, 16 / kWarpsPerBlock) void direct_rys_valu
+         } else {
+           const int ia = ab_idx / kNB, ib = ab_idx % kNB;
+           const int ic = cd_idx / kND, id = cd_idx % kND;
++          if (diagnostic_quartet_bits)
++            mark_geometry_probe_quartet(diagnostic_quartet_bits, ao_a + ia, ao_b + ib,
++                                        ao_c + ic, ao_d + id);
+           s_eri_lr[m] *=
+               sym * kCartNorm[LA][ia] * kCartNorm[LB][ib] * kCartNorm[LC][ic] * kCartNorm[LD][id];
+         }
+@@ -3632,23 +3666,27 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_small_lr_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else if constexpr (kNTotal <= 81) {
+       const unsigned blocks = (raw_blocks * 2U) < 1360U ? (raw_blocks * 2U) : 1360U;
+       direct_rys_value_subwarp_lr_kernel<LA, LB, LC, LD, 8><<<blocks, 64U, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else if constexpr (kNTotal <= 360) {
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_warp_lr_kernel<LA, LB, LC, LD, 4><<<blocks, 128U, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+-          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag);
++          req.spin_density, req.active, req.range_k_out, req.omega, sym_k_flag,
++          req.geometry_only, req.diagnostic_quartet_bits);
+     } else {
+       const unsigned blocks = raw_blocks < 680U ? raw_blocks : 680U;
+       direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+           req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+           req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
+-          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
++          req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, req.geometry_only,
++          req.diagnostic_quartet_bits);
+     }
+     return cudaGetLastError();
+   }
+@@ -3681,7 +3719,7 @@ cudaError_t launch_one_rys_value_class(const DirectRysValueLaunch& req, unsigned
+     direct_rys_value_cta_kernel<LA, LB, LC, LD><<<blocks, kRysValueThreads, 0, req.stream>>>(
+         req.batch, req.topology, req.screening_tolerance, req.schwarz_bounds, req.unrestricted,
+         req.total_density, req.spin_density, req.active, req.coulomb_out, req.full_k_out,
+-        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag);
++        req.range_k_out, req.range_op, req.omega, half_scatter_j, sym_k_flag, false, nullptr);
+   }
+   return cudaGetLastError();
+ }
+@@ -3700,6 +3738,11 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
+                           (req.range_k_out != nullptr) &&
+                           (req.range_op == DirectCoulombRange::Long);
+ 
++  if (req.geometry_only && (!is_lr_only || req.unrestricted || req.batch.batch_size != 1 ||
++                            req.batch.direct_maximum_shell_angular > 2U))
++    return cudaErrorInvalidValue;
++  if (req.diagnostic_quartet_bits && !req.geometry_only) return cudaErrorInvalidValue;
++
+   // When this Rys launch owns all active classes (skip_class_mask == 0),
+   // use half-scatter (1 atomicAdd instead of 2) + 5 us post-symmetrization!
+   const bool half_scatter_j = (req.skip_class_mask == 0ULL) && (req.coulomb_out != nullptr);
+@@ -3730,6 +3773,8 @@ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req) {
+       err = launch_one_rys_value_class<LA, LB, LC, LD>(req, CLS, half_scatter_j, sym_k_flag, \
+                                                        is_lr_only);                          \
+       if (err != cudaSuccess) return err;                                                    \
++      if (req.diagnostic_launched_classes)                                               \
++        *req.diagnostic_launched_classes |= std::uint64_t{1} << (CLS);                   \
+     }                                                                                        \
+   } while (0)
+ 
+diff --git a/src/scf/cuda/direct_rys_values.hpp b/src/scf/cuda/direct_rys_values.hpp
+index 38c0fc7f0..f50b8d603 100644
+--- a/src/scf/cuda/direct_rys_values.hpp
++++ b/src/scf/cuda/direct_rys_values.hpp
+@@ -41,6 +41,11 @@ struct DirectRysValueLaunch {
+   // density-symmetry flag during restricted exchange dispatch; otherwise untouched and never a
+   // Rys work census).
+   std::uint32_t* class_heads{};
++  // Diagnostic singleton restricted erf action, with mirrored canonical AO
++  // bounds and shell maxima sorted by those same bounds.
++  bool geometry_only{};
++  std::uint32_t* diagnostic_quartet_bits{};
++  std::uint64_t* diagnostic_launched_classes{};  // host bitset
+ };
+ 
+ cudaError_t launch_direct_rys_values(const DirectRysValueLaunch& req);

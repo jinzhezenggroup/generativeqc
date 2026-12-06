@@ -76,7 +76,10 @@ from pathlib import Path
 
 target, locks = map(Path, sys.argv[1:])
 head = json.loads(target.read_text())["revision"]
-(current,) = [p.stem for p in locks.glob("*.json") if json.loads(p.read_text())["revision"] == head]
+(current,) = [
+    p.stem for p in locks.glob("*.json")
+    if not p.name.startswith(".") and json.loads(p.read_text())["revision"] == head
+]
 print(current)
 PY
 )

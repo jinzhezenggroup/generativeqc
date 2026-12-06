@@ -44,7 +44,7 @@ probe_one() {
     "$project" "$project/work-wb97x-589b5c1" "$case_dir/result" "$mode"
     "$stream" "$level" "$sid" plain )
   local -a extra=( "$@" )
-  if [[ "$probe" == d0 || "$probe" == f-probe ]]; then
+  if [[ "$probe" == d0 || "$probe" == f-probe || "$probe" == f-probe-packed ]]; then
     command=( "$nsys" profile --trace=cuda --sample=none --cpuctxsw=none --export=none
                --output "$case_dir/cuda" "${command[@]}" )
     extra+=( "GENERATIVEQC_DF_PROGRESS_TRACE=$case_dir/progress.jsonl" )
@@ -85,6 +85,9 @@ stage() (
         for sid in "${controls[@]}"; do probe_one "$probe" gqc-direct "$level" "$sid" master; done ;;
       f-probe)
         probe_one "$probe" gqc "$level" "${controls[1]}" master ;;
+      f-probe-packed)
+        probe_one "$probe" gqc "$level" "${controls[1]}" packed-single \
+          GENERATIVEQC_DF_VALUE_STORAGE=packed-single ;;
       f5a|f6)
         for mode in gqc gqc-direct; do
           for sid in "${controls[@]:1}"; do

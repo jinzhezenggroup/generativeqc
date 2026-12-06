@@ -1,0 +1,13 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.12, pytest-9.2.0, pluggy-1.7.0 -- /root/miniconda3/bin/python
+rootdir: /tmp/gqc-s2r2-ci-processor/checkout
+configfile: pyproject.toml
+plugins: anyio-4.10.0
+collecting ... collected 4 items
+
+tests/python/test_lr_df_admission_failures.py::test_optional_lr_admission_preserves_errors_caps_and_cleanup PASSED [ 25%]
+tests/python/test_rhf_resident_retry.py::test_resident_refusal_preserves_complete_exact_frame PASSED [ 50%]
+tests/python/test_rhf_resident_retry.py::test_host_refusal_and_late_failure_preserve_exact_retry PASSED [ 75%]
+tests/python/test_rhf_resident_values_lifetime.py::test_phase_values_retire_graphs_before_source_and_preserve_failures PASSED [100%]
+
+============================== 4 passed in 11.99s ==============================
