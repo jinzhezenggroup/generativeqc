@@ -62,13 +62,18 @@ stage() (
   start=$(date -u +%FT%TZ)
   finish() {
     local rc=$?
+    local archive_rc=0
     trap - EXIT
+    (cd "$work/$probe" && find . -type f ! -path '*/cold-cache/*' \
+        -print0 | tar --null -T - -czf "$shared/$probe/raw.tar.gz") || archive_rc=$?
+    if (( archive_rc == 0 )); then
+      sha256sum "$shared/$probe/raw.tar.gz" > "$shared/$probe/raw.sha256" || archive_rc=$?
+    fi
+    printf '%s\n' "$archive_rc" > "$shared/$probe/archive.exit"
+    if (( rc == 0 )); then rc=$archive_rc; fi
     printf '%s\n' "$rc" > "$shared/$probe/exit"
     printf '%s\t%s\t%s\ts2r1-round2-%s\t%s\n' "$start" "$(date -u +%FT%TZ)" "$node" \
       "$probe" "$rc" | tee -a "$ledger" > "$shared/$probe/window"
-    (cd "$work/$probe" && find . -type f ! -path '*/cold-cache/*' \
-        -print0 | tar --null -T - -czf "$shared/$probe/raw.tar.gz")
-    sha256sum "$shared/$probe/raw.tar.gz" > "$shared/$probe/raw.sha256"
     exit "$rc"
   }
   trap finish EXIT
@@ -115,6 +120,7 @@ stage() (
     esac
   done
 )
+overall=0
 for probe; do
   remaining=$((end - $(date -u +%s)))
   if (( remaining < 1800 )); then
@@ -127,5 +133,6 @@ for probe; do
   rc=$?
   set -e
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$probe" "$rc" >> "$shared/outcomes.tsv"
-  if (( rc != 0 )); then exit "$rc"; fi
+  if (( rc != 0 )); then overall=$rc; fi
 done
+exit "$overall"
