@@ -1,0 +1,14 @@
+{
+  "status": "RUNNING",
+  "node": {
+    "name": "qb-prod-gpu100",
+    "status": "READY"
+  },
+  "resource": {
+    "gpu_count": 1,
+    "gpu_type": "H100",
+    "cpu_count": 20,
+    "memory_gib": 200
+  },
+  "priority": "4"
+}

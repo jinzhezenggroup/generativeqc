@@ -1,0 +1,64 @@
+{
+  "addendum9_seconds": 10309,
+  "addendum9_card_hours": 2.863611111111111,
+  "round2_seconds": 39526,
+  "round2_card_hours": 10.979444444444445,
+  "previous_round2_card_hours": 8.115833333333333,
+  "stages": [
+    {
+      "label": "s2r1-round2-add9-direct-repeat-floor",
+      "start": "2026-12-06T16:12:04Z",
+      "stop": "2026-12-06T16:13:52Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 108
+    },
+    {
+      "label": "s2r1-round2-build-packed-planner-xc-fcf4366",
+      "start": "2026-12-06T16:17:25Z",
+      "stop": "2026-12-06T16:34:42Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 1037
+    },
+    {
+      "label": "s2r1-round2-add9-engagement",
+      "start": "2026-12-06T16:35:51Z",
+      "stop": "2026-12-06T17:25:51Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 3000
+    },
+    {
+      "label": "s2r1-round2-add9-decision",
+      "start": "2026-12-06T17:27:50Z",
+      "stop": "2026-12-06T18:01:28Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 2018
+    },
+    {
+      "label": "s2r1-round2-add9-tile-increment",
+      "start": "2026-12-06T18:02:23Z",
+      "stop": "2026-12-06T18:54:26Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 3123
+    },
+    {
+      "label": "s2r1-round2-add9-dense-f4",
+      "start": "2026-12-06T18:55:00Z",
+      "stop": "2026-12-06T19:12:03Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 1023
+    }
+  ],
+  "checkpoint_utc": "2026-12-06T19:12:58Z",
+  "platform_uptime_seconds": 44430,
+  "uptime_since_window_start_seconds": 44441,
+  "remaining_seconds": 20359,
+  "remaining_to_work_deadline_seconds": 19022,
+  "cutoff_utc": "2026-12-07T00:52:17+00:00",
+  "work_deadline_utc": "2026-12-07T00:30:00+00:00"
+}

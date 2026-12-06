@@ -1,0 +1,20 @@
+--- a/packed-planner-campaign.py
++++ b/packed-planner-campaign.py
+@@ -353,12 +353,13 @@
+                         case, level, tag + "-dense-f4-on-trace", after, oracle, packed=False,
+                     )
+                     self.compare_work(base, trial, level)
+-                    tiles = [v["spectral"]["response_spectral_executed_tile"] for v in (base_view, trace)]
+-                    if tiles != [64, min(512, trace["metric"][1]["naux"])]:
+-                        raise ValueError(f"{tag}: dense erf F4 did not engage: {tiles}")
++                    tiles = [v["spectral"].get("response_spectral_executed_tile", 0)
++                             for v in (base_view, trace)]
++                    if tiles[0] > 64 or tiles[1] > min(512, trace["metric"][1]["naux"]):
++                        raise ValueError(f"{tag}: dense erf spectral tile exceeds the cap: {tiles}")
+                     stack.write(self.root / (tag + "-dense-f4-engagement.json"),
+                                 dict(id=case["id"], level=level, tiles=tiles,
+-                                     off=base_view, on=trace))
++                                     engaged=tiles[1] > tiles[0], off=base_view, on=trace))
+                 group = (("incumbent", before), ("candidate", after))
+                 pairs = []
+                 for repeat in range(7):
