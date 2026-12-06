@@ -1,0 +1,54 @@
+[
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 3,
+    "delta": {
+      "energy_abs": 0.0,
+      "force_component_abs": 2.007283228522283e-13
+    },
+    "bits": {
+      "energy": true,
+      "ks_history": false,
+      "forces": false
+    }
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 3,
+    "delta": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 1.1771139618588222e-13
+    },
+    "bits": {
+      "energy": false,
+      "ks_history": false,
+      "forces": false
+    }
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:1941",
+    "level": 5,
+    "delta": {
+      "energy_abs": 5.684341886080802e-14,
+      "force_component_abs": 2.0250467969162855e-13
+    },
+    "bits": {
+      "energy": false,
+      "ks_history": false,
+      "forces": false
+    }
+  },
+  {
+    "id": "t1x:C6H12O/rxn5941:9",
+    "level": 5,
+    "delta": {
+      "energy_abs": 1.7053025658242404e-13,
+      "force_component_abs": 2.071676163950542e-13
+    },
+    "bits": {
+      "energy": false,
+      "ks_history": false,
+      "forces": false
+    }
+  }
+]

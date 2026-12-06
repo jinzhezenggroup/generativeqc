@@ -1,0 +1,16 @@
+g++-11 (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+global hybrid, without an erf exchange owner keeps incumbent selection
+RHF RI-JK, without an erf exchange owner keeps incumbent selection
+nonlocal correlation keeps incumbent selection
+1024 auxiliaries keeps incumbent selection
+63 orbital AOs keeps incumbent selection
+125 orbital AOs keeps incumbent selection
+375 auxiliaries keeps incumbent selection
+762 auxiliaries keeps incumbent selection
+explicit layout or capacity keeps incumbent selection
+orbital f shell keeps incumbent selection
+auxiliary h shell keeps incumbent selection
+non-spherical or ECP keeps incumbent selection
+batch, UKS, CPU, or another precision keeps incumbent selection
+one byte under the composite quote keeps incumbent selection
+measured-headroom tile admission and the default-off descent passed

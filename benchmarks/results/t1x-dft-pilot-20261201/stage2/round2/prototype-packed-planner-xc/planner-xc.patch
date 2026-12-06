@@ -1,0 +1,501 @@
+diff --git a/src/dft/ks_tile_policy.hpp b/src/dft/ks_tile_policy.hpp
+index 188566bd4..8396b826d 100644
+--- a/src/dft/ks_tile_policy.hpp
++++ b/src/dft/ks_tile_policy.hpp
+@@ -38,16 +38,23 @@ constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
+ /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
+  * The reservation is advisory and uses live free bytes at preparation.
+  * A raced allocation can still fall back to a smaller tile. */
++constexpr bool compact_gradient_tile_fits(std::size_t nao, std::size_t tile,
++                                          std::size_t available) noexcept {
++  constexpr std::size_t reserve = 1ULL << 30;
++  return nao > 0 && nao <= 128 && available >= reserve &&
++         tile <= (available - reserve) / (2 * 4 * sizeof(double) * nao);
++}
++
+ constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
+                                                 bool requires_tau, std::size_t available,
+-                                                int compute_major, int fp32_fp64_ratio) noexcept {
++                                                int compute_major, int fp32_fp64_ratio,
++                                                bool trial_8192 = false) noexcept {
+   if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
+       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
+     return 1024;
+-  constexpr std::size_t reserve = 1ULL << 30;
+-  const std::size_t bytes_per_point = 2 * 4 * sizeof(double) * nao;
+-  if (available >= reserve + bytes_per_point * 4096) return 4096;
+-  if (available >= reserve + bytes_per_point * 2048) return 2048;
++  if (trial_8192 && compact_gradient_tile_fits(nao, 8192, available)) return 8192;
++  if (compact_gradient_tile_fits(nao, 4096, available)) return 4096;
++  if (compact_gradient_tile_fits(nao, 2048, available)) return 2048;
+   return 1024;
+ }
+ 
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 652ea2bbb..09f01e6c0 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -54,6 +54,8 @@
+ #include "runtime/resource_ledger.hpp"
+ #include "runtime/resource_usage.hpp"
+ #include "runtime/web_job_progress.hpp"
++#include "scf/cuda_density_fitting.hpp"
++#include "scf/df_compact_ks_packing.hpp"
+ #include "scf/df_fock_capacity.hpp"
+ #include "scf/df_source_capacity.hpp"
+ #include "scf/df_value_storage.hpp"
+@@ -725,6 +727,83 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
+ #endif
+ }
+ 
++// Only the complete restricted RSH owner may opt either DF provider into
++// this diagnostic. RI-JK reference and nonlocal callers never construct it.
++bool diagnostic_compact_ks_df_packing(
++    const core::System& orbital, const core::System* auxiliary, const scf::ScfOptions& options,
++    const NativeKsExecutionPlan& plan, const dft::GridSpec& grid, generativeqc_backend backend,
++    int device, const runtime::DeviceCapacityReservation* capacity, bool singleton) {
++#if GENERATIVEQC_HAS_CUDA
++  const auto* enabled = std::getenv("GENERATIVEQC_DIAG_DF_AUTOMATIC_PACKED");
++  if (!enabled || std::string_view(enabled) != "1" || !auxiliary) return false;
++  const auto all_electron = [](const core::System& system) {
++    return system.ecp_terms.empty() && std::none_of(system.atoms.begin(), system.atoms.end(),
++        [](const auto& atom) { return atom.ecp_core != 0; });
++  };
++  const auto maximum_angular = [](const core::System& system) {
++    std::size_t maximum{};
++    for (const auto& shell : system.shells)
++      maximum = std::max(maximum, std::size_t{shell.angular_momentum});
++    return maximum;
++  };
++  const auto& spec = options.resolved_fock_build->spec;
++  const auto full_fit = [](const scf::FockTermSpec& term) {
++    return term.present && term.approximation == scf::FockApproximation::DensityFitted &&
++           term.op == scf::FockOperator::FullRange && term.omega == 0.0;
++  };
++  const bool restricted_cuda_fp64 =
++      singleton && backend == GENERATIVEQC_BACKEND_CUDA &&
++      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
++      plan.spin_channels == 1 && spec.spin == scf::FockSpin::Restricted &&
++      options.precision_mode == GENERATIVEQC_PRECISION_FP64;
++  const auto nao = molecule::ao_count(orbital);
++  const auto naux = molecule::ao_count(*auxiliary);
++  const auto orbital_max_l = maximum_angular(orbital);
++  if (!scf::compact_ks_packing_shape({
++          restricted_cuda_fp64,
++          orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
++              auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
++              all_electron(orbital) && all_electron(*auxiliary),
++          plan.range_exchange && plan.range_omega > 0.0 && plan.density_fitted_range_exchange &&
++              full_fit(spec.coulomb) && full_fit(spec.exchange),
++          static_cast<bool>(plan.nonlocal_correlation),
++          capacity || runtime::active_device_resource_ledger ||
++              options.reference_memory_budget_bytes || options.density_fitting_memory_budget_bytes ||
++              scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
++          nao, naux, orbital_max_l, maximum_angular(*auxiliary)}) ||
++      !native_cuda_stationary_binding(plan, options, grid, true, orbital_max_l, nao,
++                                      orbital.atoms.size(), false, orbital.basis_representation))
++    return false;
++  const auto fitted = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
++  const auto df_peak = std::max(fitted.retained_response_bytes, fitted.setup_bytes);
++  const auto exact_peak = ks_provider_bytes(orbital, backend, 1U);
++  const auto live = scf::cuda_density_fitting_memory_info(device);
++  const auto reserve = std::max<std::size_t>(1ULL << 30, live.total_bytes / 8);
++  const auto correction_peak = std::max(df_peak, exact_peak);
++  const bool fits =
++      live.available && scf::compact_ks_packing_quote(live.free_bytes, reserve, df_peak, correction_peak);
++  runtime::df_progress::Scope quote("diagnostic_ks_packed_owner_group");
++  runtime::df_progress::number("diagnostic_owner_group_available_bytes", live.free_bytes);
++  runtime::df_progress::number("diagnostic_owner_group_reserve_bytes", reserve);
++  runtime::df_progress::number("diagnostic_owner_group_primary_bytes", df_peak);
++  runtime::df_progress::number("diagnostic_owner_group_correction_bytes", correction_peak);
++  runtime::df_progress::number("diagnostic_owner_group_admitted", fits);
++  quote.finish();
++  return fits;
++#else
++  (void)orbital;
++  (void)auxiliary;
++  (void)options;
++  (void)plan;
++  (void)grid;
++  (void)backend;
++  (void)device;
++  (void)capacity;
++  (void)singleton;
++  return false;
++#endif
++}
++
+ /** Retained scientific state for one item. Execution policy belongs to
+  * KsPreparedBatch for both public single calculations and ragged batches. */
+ class KsPreparedState final : public KsSingleOwnerPort {
+@@ -735,7 +814,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                   const std::optional<core::System>& auxiliary,
+                   const runtime::DeviceCapacityReservation* capacity,
+                   std::optional<scf::CpuPackedEriPreparation> packed_eri,
+-                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry)
++                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry,
++                  bool singleton)
+       : capabilities_(capabilities),
+         system_(std::move(system)),
+         execution_plan_(execution_plan),
+@@ -750,6 +830,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                         16, device, options_.density_fitting_memory_budget_bytes)
+                   : nullptr),
+ #endif
++        compact_df_packing_(diagnostic_compact_ks_df_packing(
++            system_, auxiliary ? &*auxiliary : nullptr, options_, execution_plan_, grid, backend_,
++            device, capacity, singleton && initial_geometry)),
+         ordinary_fock_(
+             execution_plan.cosx_v1
+                 ? nullptr
+@@ -776,7 +859,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                           : 1U,
+                       ks_fitted_projection_reservation(system_, execution_plan_,
+                                                        *options_.resolved_fock_build),
+-                      packed_eri, shell_eri)),
++                      packed_eri, shell_eri, nullptr, nullptr,
++                      compact_df_packing_ ? scf::DfCompactKsPackedRank::Full
++                                          : scf::DfCompactKsPackedRank::Inactive)),
+         fock_(ordinary_fock_ ? *ordinary_fock_
+ #if GENERATIVEQC_HAS_CUDA
+               : cosx_ ? cosx_->coulomb_plan()
+@@ -837,6 +922,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+                               ? dft::nlc::Vv10DensityDomain::MolecularV1
+                               : dft::nlc::Vv10DensityDomain::StrictPositive;
+       bool enlarged_compact_scf = false;
++      bool match_compact_force_tile = false;
+       if (options_.automatic_xc_tile_points) {
+         // Resolve the two consumers independently. Explicit SCF tiles retain
+         // force inheritance; an explicit force tile always wins over this policy.
+@@ -906,9 +992,21 @@ class KsPreparedState final : public KsSingleOwnerPort {
+               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
+             const bool headroom = available >= (1ULL << 30);
+             if (compact_fitted || compact_direct) {
++              const bool fully_fitted =
++                  compact_fitted && (!execution_plan_.range_exchange ||
++                                     execution_plan_.density_fitted_range_exchange);
++              const auto* scf_tile = fully_fitted
++                                         ? std::getenv("GENERATIVEQC_DIAG_KS_DF_SCF_TILE_8192")
++                                         : nullptr;
++              const auto* force_tile =
++                  fully_fitted && automatic_force
++                      ? std::getenv("GENERATIVEQC_DIAG_KS_DF_MATCH_FORCE_TILE")
++                      : nullptr;
++              match_compact_force_tile = force_tile && std::string_view(force_tile) == "1";
+               options_.xc_tile_points = dft::compact_gradient_scf_tile(
+                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
+-                  target.compute_capability_major, target.fp32_fp64_ratio);
++                  target.compute_capability_major, target.fp32_fp64_ratio,
++                  scf_tile && std::string_view(scf_tile) == "1");
+               enlarged_compact_scf = options_.xc_tile_points > 1024;
+             } else if (headroom || large_nonlocal) {
+               options_.xc_tile_points = dft::automatic_ks_scf_tile(
+@@ -958,6 +1056,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             options_.xc_tile_points = 256;
+         }
+       }
++      if (match_compact_force_tile && options_.xc_tile_points > options_.xc_force_tile_points &&
++          admitted_cuda_stationary_binding()) {
++        const auto live = scf::cuda_density_fitting_memory_info(device);
++        if (live.available &&
++            dft::compact_gradient_tile_fits(basis_.nao, options_.xc_tile_points, live.free_bytes)) {
++          // Match the executed SCF tile, including any allocation retreat.
++          // The force controller still quotes and checks its own actual scratch.
++          options_.xc_force_tile_points = options_.xc_tile_points;
++          automatic_force_tile_enlarged_ = true;
++        }
++      }
+     }
+ #endif
+     runtime::sample_cpu_capacity(host_numeric_capacity());
+@@ -3551,7 +3660,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
+             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
+             std::nullopt, std::nullopt, stationary_response_refused,
+-            reuse_one_electron ? &fock_ : nullptr);
++            reuse_one_electron ? &fock_ : nullptr,
++            compact_df_packing_ && execution_plan_.density_fitted_range_exchange
++                ? scf::DfCompactKsPackedRank::Deficient
++                : scf::DfCompactKsPackedRank::Inactive);
+       }
+     };
+     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
+@@ -3738,6 +3850,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+ #if GENERATIVEQC_HAS_CUDA
+   std::unique_ptr<dft::PreparedCosxFockPlan> cosx_;
+ #endif
++  bool compact_df_packing_{};
+   std::unique_ptr<scf::PreparedFockPlan> ordinary_fock_;
+   // COSX owns its RI-J plan; do not allocate a second fit or one-electron owner.
+   const scf::PreparedFockPlan& fock_;
+@@ -4719,7 +4832,7 @@ class KsPreparedBatch final : public PreparedBatch,
+       return std::make_unique<KsPreparedState>(
+           capabilities_, system, execution_plan, options_, grid_spec_, backend_, device_,
+           ks_auxiliary_for_system(system, auxiliary_), capacity_.get(), packed_eri_, shell_eri_,
+-          initial_geometry);
++          initial_geometry, systems_.size() == 1);
+     };
+     std::unique_ptr<KsPreparedState> plan;
+     try {
+diff --git a/src/scf/cuda/df_plan_setup.cpp b/src/scf/cuda/df_plan_setup.cpp
+index 5ccdcc4bd..bff51056a 100644
+--- a/src/scf/cuda/df_plan_setup.cpp
++++ b/src/scf/cuda/df_plan_setup.cpp
+@@ -563,6 +563,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+   candidate->matrix_elements = matrix_elements;
+   candidate->tensor_elements_per_system = tensor_elements_per_system;
+   candidate->value_storage = storage;
++  candidate->value_storage.compact_ks_rank_refused = nullptr;
+   candidate->stored_pair_count = packed ? packed_capacity.pairs : matrix_elements;
+   candidate->stored_tensor_elements_per_system =
+       packed ? packed_capacity.tensor_per_system : tensor_elements_per_system;
+@@ -929,6 +930,15 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
+     detail = "fitted metric refused stationary response before value preparation";
+     return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+   }
++  if (storage.compact_ks_rank_refused) {
++    const bool want_full = storage.compact_ks_packed_rank == DfCompactKsPackedRank::Full;
++    if (batch_size != 1 || !diagnostics[0].response_valid ||
++        (candidate->metric_full_rank[0] != 0) != want_full) {
++      *storage.compact_ks_rank_refused = true;
++      detail = "compact KS packed metric rank or response did not qualify";
++      return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
++    }
++  }
+ 
+   // Keep raw A only after the unchanged metric cutoff has proved full rank.
+   // The factor-first vector solve borrows existing K panel scratch. A rank or
+diff --git a/src/scf/df_compact_ks_packing.hpp b/src/scf/df_compact_ks_packing.hpp
+new file mode 100644
+index 000000000..f0e4ab917
+--- /dev/null
++++ b/src/scf/df_compact_ks_packing.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++
++#include <cstddef>
++
++namespace generativeqc::scf {
++
++// These are metric ranks, independent of the occupied projection rank.
++enum class DfCompactKsPackedRank { Inactive, Full, Deficient };
++
++struct DfCompactKsPackingWorkload {
++  bool singleton_restricted_cuda_fp64{}, spherical_all_electron{}, concurrent_erf_fit{};
++  bool nonlocal_correlation{}, explicit_layout_or_capacity{};
++  std::size_t orbital_aos{}, auxiliary_aos{}, orbital_max_l{}, auxiliary_max_l{};
++};
++
++constexpr bool compact_ks_packing_shape(DfCompactKsPackingWorkload work) noexcept {
++  return work.singleton_restricted_cuda_fp64 && work.spherical_all_electron &&
++         work.concurrent_erf_fit && !work.nonlocal_correlation &&
++         !work.explicit_layout_or_capacity && work.orbital_aos >= 64 &&
++         work.orbital_aos <= 124 && work.auxiliary_aos >= 376 && work.auxiliary_aos <= 761 &&
++         work.auxiliary_aos < 1024 && work.orbital_max_l <= 2 && work.auxiliary_max_l <= 4;
++}
++
++constexpr bool compact_ks_packing_quote(std::size_t available, std::size_t reserve,
++                                        std::size_t primary, std::size_t correction) noexcept {
++  return reserve <= available && primary <= available - reserve &&
++         correction <= available - reserve - primary;
++}
++
++}  // namespace generativeqc::scf
+diff --git a/src/scf/df_value_storage.hpp b/src/scf/df_value_storage.hpp
+index 9a453ebc5..1f9539c18 100644
+--- a/src/scf/df_value_storage.hpp
++++ b/src/scf/df_value_storage.hpp
+@@ -7,6 +7,8 @@
+ #include <limits>
+ #include <stdexcept>
+ 
++#include "scf/df_compact_ks_packing.hpp"
++
+ namespace generativeqc::scf {
+ 
+ /** Persistent value representation, independent of packed derivative weights.
+@@ -86,6 +88,8 @@ struct DfValueStorageOptions {
+   // Synchronous preparation out-parameter for a caller that owns an exact
+   // stationary fallback. A response refusal leaves the candidate unpublished.
+   bool* stationary_response_refused{};
++  DfCompactKsPackedRank compact_ks_packed_rank{DfCompactKsPackedRank::Inactive};
++  bool* compact_ks_rank_refused{};
+ };
+ 
+ /** Checked capacities shared by the common planner and native allocator.
+diff --git a/src/scf/fock_prepared.cpp b/src/scf/fock_prepared.cpp
+index ad9dff7bd..5c0b01734 100644
+--- a/src/scf/fock_prepared.cpp
++++ b/src/scf/fock_prepared.cpp
+@@ -29,6 +29,7 @@
+ namespace generativeqc::scf {
+ namespace {
+ constexpr std::size_t kDefaultDeviceBudget = 256U * 1024U * 1024U;
++struct CompactKsPackingDeclined {};
+ 
+ generativeqc_status build_cuda_one_electron_integrals_bounded_stack(
+     int device, const core::System& system, integrals::IntegralData& output, std::string& detail,
+@@ -319,7 +320,7 @@ struct PreparedFockPlan::Impl {
+        FockOccupiedProjectionReservation projection_reservation_input,
+        std::optional<CpuPackedEriPreparation> packed_request,
+        std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused,
+-       const PreparedFockPlan* same_geometry_one_electron)
++       const PreparedFockPlan* same_geometry_one_electron, DfCompactKsPackedRank compact_ks_packed_rank)
+       : orbital(system),
+         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
+         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
+@@ -637,6 +638,29 @@ struct PreparedFockPlan::Impl {
+         }
+         return tiles;
+       };
++      bool compact_packed_selected = false;
++      const auto choose_compact_packed = [&](const DensityFittingTilePlan& ordinary, std::size_t n,
++                                              std::size_t a, std::size_t fixed) {
++        compact_packed_selected = false;
++        if (compact_ks_packed_rank == DfCompactKsPackedRank::Inactive || !reserved_rank ||
++            budget || !resolved.live_resource || !resolved.response_bytes ||
++            diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic ||
++            !ordinary.stores_full_three_center ||
++            ordinary.value_storage.pairs != DfPairStorage::Dense)
++          return ordinary;
++        try {
++          const auto packed = plan_requested_density_fitting_tiles(
++              DfPairStorageRequest::SymmetricLowerSingle, 1, n, a, n, reserved_rank, plan_budget,
++              fixed, true, 0, true);
++          if (!packed.stores_full_three_center || packed.value_storage.rank_capacity < reserved_rank ||
++              packed.peak_workspace_bytes > plan_budget)
++            return ordinary;
++          compact_packed_selected = true;
++          return packed;
++        } catch (const DensityFittingBudgetError&) {
++          return ordinary;
++        }
++      };
+       // Only a rejected automatic pure-J owner needs a live query. Leave
+       // portable inventory, explicit storage contracts and the response
+       // allowance unchanged. The selected quote remains bound at setup.
+@@ -684,13 +708,17 @@ struct PreparedFockPlan::Impl {
+       diagnostic.fitted_source = cuda_density_fitting_integral_source_diagnostic(source.get());
+       const auto metadata_bytes = cuda_density_fitting_integral_source_device_bytes(source.get());
+       auto tiles = plan_values(nbf, naux, metadata_bytes);
++      tiles = choose_compact_packed(tiles, nbf, naux, metadata_bytes);
+ #if GENERATIVEQC_HAS_CUDA
++      const auto actual_request =
++          compact_packed_selected ? DfPairStorageRequest::SymmetricLowerSingle
++                                  : diagnostic.variant.df_pair_storage_request;
+       // Keep B/U and panel geometry unchanged. Minimum-resident promotion may
+       // leave only a few bytes unused even when live fractional headroom can
+       // hold E. Offer the existing shape-bounded ceiling, preserve the response
+       // allowance, and charge only an actually retained source-byte increase.
+       const auto optional_ceiling =
+-          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic
++          actual_request == DfPairStorageRequest::Automatic
+               ? method_owned_df_optional_value_capacity(resolved, nbf, naux, reserved_rank,
+                                                         metadata_bytes, coulomb_only_packing)
+               : plan_budget;
+@@ -701,7 +729,7 @@ struct PreparedFockPlan::Impl {
+       bool rebalanced_source = false;
+       const auto source_tiles = [&](std::size_t extra_bytes) {
+         return plan_requested_density_fitting_tiles(
+-            diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, reserved_rank,
++            actual_request, 1, nbf, naux, nbf, reserved_rank,
+             plan_budget, add_size(metadata_bytes, extra_bytes), true, 0, true);
+       };
+       // LR response regenerates physical A even when forward B is resident.
+@@ -710,7 +738,7 @@ struct PreparedFockPlan::Impl {
+       // Quote both footprints before moving any staging. Only device bytes
+       // compete with the value tiles; host preparation has its own bound.
+       if (data.range_omega > 0.0 && reserved_rank &&
+-          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
++          actual_request == DfPairStorageRequest::Automatic &&
+           source_policy.requested_value_mapping == 3U && !source_policy.value_math &&
+           tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
+           plan_budget > metadata_bytes && source_allowance < plan_budget - metadata_bytes) {
+@@ -802,6 +830,8 @@ struct PreparedFockPlan::Impl {
+       runtime::df_progress::number("retained_occupied_rank", tiles.value_storage.rank_capacity);
+       runtime::df_progress::number("value_storage",
+                                    static_cast<unsigned>(tiles.value_storage.pairs));
++      if (compact_ks_packed_rank != DfCompactKsPackedRank::Inactive)
++        runtime::df_progress::number("diagnostic_compact_ks_packed", compact_packed_selected);
+       budget_trace.finish();
+       // Only the immutable pure-J method may request an unwhitened value
+       // representation. Keep the same capacity/panels and exact raw source.
+@@ -811,16 +841,30 @@ struct PreparedFockPlan::Impl {
+           tiles.value_storage.pairs == DfPairStorage::SymmetricLowerSingle &&
+           tiles.value_storage.rank_capacity == 0;
+       tiles.value_storage.stationary_response_refused = stationary_response_refused;
++      bool compact_rank_refused = false;
++      if (compact_packed_selected) {
++        tiles.value_storage.compact_ks_packed_rank = compact_ks_packed_rank;
++        tiles.value_storage.compact_ks_rank_refused = &compact_rank_refused;
++      }
+       data.value_storage = tiles.value_storage.pairs;
+       diagnostic.variant.df_pair_storage = data.value_storage;
+       CudaDensityFittingJkPlan* raw_plan{};
+       // from_source owns the transferred handle on both success and failure.
+       raw_source = source.release();
+-      checked(create_cuda_density_fitting_jk_plan_from_source(
+-                  device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
+-                  tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
+-                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
+-              detail);
++      const auto preparation = create_cuda_density_fitting_jk_plan_from_source(
++          device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
++          tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
++          tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace);
++      if (compact_packed_selected &&
++          (compact_rank_refused || preparation == GENERATIVEQC_STATUS_OUT_OF_MEMORY)) {
++#if GENERATIVEQC_HAS_CUDA
++        const auto pending = cudaGetLastError();
++        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
++          throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
++#endif
++        throw CompactKsPackingDeclined{};
++      }
++      checked(preparation, detail);
+       cuda_df.reset(raw_plan);
+ #if GENERATIVEQC_HAS_CUDA
+       if (coulomb_only_packing && diagnostic.variant.df_md_coulomb_requested) {
+@@ -872,12 +916,22 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
+                                    std::optional<CpuPackedEriPreparation> packed_eri,
+                                    std::optional<CpuShellEriPreparation> shell_eri,
+                                    bool* stationary_response_refused,
+-                                   const PreparedFockPlan* same_geometry_one_electron)
+-    : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
+-                                   retained_direct_derivative_order,
+-                                   retained_fitted_derivative_order, projection_reservation,
+-                                   packed_eri, shell_eri, stationary_response_refused,
+-                                   same_geometry_one_electron)) {}
++                                   const PreparedFockPlan* same_geometry_one_electron,
++                                   DfCompactKsPackedRank compact_ks_packed_rank) {
++  const auto prepare = [&](DfCompactKsPackedRank rank) {
++    return std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
++                                  retained_direct_derivative_order, retained_fitted_derivative_order,
++                                  projection_reservation, packed_eri, shell_eri,
++                                  stationary_response_refused, same_geometry_one_electron, rank);
++  };
++  try {
++    impl_ = prepare(compact_ks_packed_rank);
++  } catch (const CompactKsPackingDeclined&) {
++    // The optional candidate and its source have been drained and destroyed.
++    // Retry only a rank or resource decline, never the existing response gate.
++    impl_ = prepare(DfCompactKsPackedRank::Inactive);
++  }
++}
+ PreparedFockPlan::~PreparedFockPlan() = default;
+ PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
+                                    FockSpin spin, FockBackend backend, int device,
+diff --git a/src/scf/fock_prepared.hpp b/src/scf/fock_prepared.hpp
+index 94d25f2d4..5509bc96d 100644
+--- a/src/scf/fock_prepared.hpp
++++ b/src/scf/fock_prepared.hpp
+@@ -112,7 +112,8 @@ class PreparedFockPlan {
+                    std::optional<CpuPackedEriPreparation> packed_eri = {},
+                    std::optional<CpuShellEriPreparation> shell_eri = {},
+                    bool* stationary_response_refused = nullptr,
+-                   const PreparedFockPlan* same_geometry_one_electron = nullptr);
++                   const PreparedFockPlan* same_geometry_one_electron = nullptr,
++                   DfCompactKsPackedRank compact_ks_packed_rank = DfCompactKsPackedRank::Inactive);
+   /** Own explicit differentiable integral values for an unscreened HF solve.
+    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
+    * No integral or force provider is evaluated during construction. Such a plan
