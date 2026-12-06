@@ -2,6 +2,8 @@
 
 #include <cstddef>
 
+#include "dft/compact_range_df_policy.hpp"
+
 #include "runtime/cuda_fp64_matrix_policy.hpp"
 
 namespace generativeqc::dft {
@@ -38,16 +40,24 @@ constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
 /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
  * The reservation is advisory and uses live free bytes at preparation.
  * A raced allocation can still fall back to a smaller tile. */
+constexpr bool compact_gradient_tile_fits(std::size_t nao, std::size_t tile,
+                                          std::size_t available) noexcept {
+  constexpr std::size_t reserve = 1ULL << 30;
+  return nao > 0 && nao <= 128 && available >= reserve &&
+         tile <= (available - reserve) / (2 * 4 * sizeof(double) * nao);
+}
+
 constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
                                                 bool requires_tau, std::size_t available,
-                                                int compute_major, int fp32_fp64_ratio) noexcept {
+                                                int compute_major, int fp32_fp64_ratio,
+                                                bool compact_range_df = false) noexcept {
   if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 1024;
-  constexpr std::size_t reserve = 1ULL << 30;
-  const std::size_t bytes_per_point = 2 * 4 * sizeof(double) * nao;
-  if (available >= reserve + bytes_per_point * 4096) return 4096;
-  if (available >= reserve + bytes_per_point * 2048) return 2048;
+  if (compact_range_df && compact_gradient_tile_fits(nao, kCompactRangeDfXcTile, available))
+    return kCompactRangeDfXcTile;
+  if (compact_gradient_tile_fits(nao, 4096, available)) return 4096;
+  if (compact_gradient_tile_fits(nao, 2048, available)) return 2048;
   return 1024;
 }
 

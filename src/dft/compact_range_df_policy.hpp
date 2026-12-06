@@ -22,4 +22,11 @@ constexpr bool compact_range_df(CompactRangeDfWorkload work) noexcept {
          work.auxiliary_aos < 1024 && work.orbital_max_l <= 2 && work.auxiliary_max_l <= 4;
 }
 
+constexpr std::size_t kCompactRangeDfXcTile = 8192;
+
+constexpr bool compact_range_df_indexed_vxc(bool fitted_owner, std::size_t tile,
+                                             bool batch_launcher) noexcept {
+  return fitted_owner && tile == kCompactRangeDfXcTile && !batch_launcher;
+}
+
 }  // namespace generativeqc::dft

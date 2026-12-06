@@ -1793,7 +1793,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
        CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
-       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused,
+       bool compact_fitted_range_xc)
       : provider(plan),
         range_provider(separate_range_provider),
         basis(basis),
@@ -2664,7 +2665,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
         if (optional_lowering) {
           runtime::DeviceUnpromisedCapacityScope optional_scope;
           xc->prepare_potential(std::min(std::size_t{128ULL << 20}, optional_device_capacity()),
-                                options.max_iterations);
+                                options.max_iterations,
+                                compact_fitted_range_xc && strict_anchor_fp64 &&
+                                    xc_layout.jets == 4 && xc_layout.work_jets == 1);
           const auto& prepared = xc->potential_lowering();
           resource.xc_device_bytes = sum(resource.xc_device_bytes, prepared.matrix_bytes);
           resource.provider_device_bytes =
@@ -5699,11 +5702,12 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
                        CudaXcPreparationBudget xc_budget,
                        const scf::PreparedFockPlan* range_provider,
-                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused,
+                       bool compact_fitted_range_xc)
     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
                                    range_correction, nonlocal_correlation, nonlocal_domain,
                                    xc_budget, range_provider, user_program,
-                                   fitted_lr_response_refused)) {}
+                                   fitted_lr_response_refused, compact_fitted_range_xc)) {}
 
 CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const MolecularGrid& grid, const scf::ScfOptions& options,

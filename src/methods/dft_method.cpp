@@ -880,6 +880,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                               ? dft::nlc::Vv10DensityDomain::MolecularV1
                               : dft::nlc::Vv10DensityDomain::StrictPositive;
       bool enlarged_compact_scf = false;
+      bool compact_fitted_range_xc = false;
       if (options_.automatic_xc_tile_points) {
         // Resolve the two consumers independently. Explicit SCF tiles retain
         // force inheritance; an explicit force tile always wins over this policy.
@@ -949,9 +950,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
             const bool headroom = available >= (1ULL << 30);
             if (compact_fitted || compact_direct) {
+              compact_fitted_range_xc =
+                  compact_range_df_ && compact_fitted && automatic_force &&
+                  execution_plan_.density_fitted_range_exchange && range_correction_ &&
+                  fock_.density_fitting_response_valid() &&
+                  range_correction_->density_fitting_response_valid();
               options_.xc_tile_points = dft::compact_gradient_scf_tile(
                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
-                  target.compute_capability_major, target.fp32_fp64_ratio);
+                  target.compute_capability_major, target.fp32_fp64_ratio, compact_fitted_range_xc);
               enlarged_compact_scf = options_.xc_tile_points > 1024;
             } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
@@ -982,7 +988,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
             options_.xc_tile_points, range, nonlocal_.get(), domain, dft::CudaXcPreparationBudget{},
             range_correction_.get(),
             execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr,
-            fitted_lr_response_refused_);
+            fitted_lr_response_refused_, compact_fitted_range_xc);
       };
       while (true) {
         try {
@@ -999,6 +1005,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
             options_.xc_tile_points /= 2;
           else
             options_.xc_tile_points = 256;
+        }
+      }
+      if (compact_fitted_range_xc && options_.xc_tile_points > options_.xc_force_tile_points &&
+          admitted_cuda_stationary_binding()) {
+        const auto live = scf::cuda_density_fitting_memory_info(device);
+        if (live.available &&
+            dft::compact_gradient_tile_fits(basis_.nao, options_.xc_tile_points, live.free_bytes)) {
+          // Use the executed SCF width after any allocation retreat. The
+          // stationary controller separately quotes and owns its workspace.
+          options_.xc_force_tile_points = options_.xc_tile_points;
+          automatic_force_tile_enlarged_ = true;
         }
       }
     }
