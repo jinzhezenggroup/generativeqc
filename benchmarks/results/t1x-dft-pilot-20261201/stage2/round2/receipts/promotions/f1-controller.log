@@ -1,0 +1,28 @@
+build-round2-variants.sh: OK
+patches/f1.patch: OK
+source-lock/f1.json: OK
+./arm_exec.py: OK
+./base-source/master-inventory.json.gz: OK
+./base-source/master-overlay.tar.gz: OK
+./base-source/master-source.json: OK
+./build-round2.sh: OK
+./make_campaign_config_v2.py: OK
+./patches/df-exact-lr.patch: OK
+./patches/direct-xc.patch: OK
+./source-lock/base.json: OK
+./source-lock/df-exact-lr.json: OK
+./source-lock/direct-xc.json: OK
+./stage_master_remote.py: OK
+./verify_build.py: OK
+./build-round2-variants.sh: OK
+./patches/f1.patch: OK
+./source-lock/f1.json: OK
+sccache 0.16.0
+Traceback (most recent call last):
+  File "<stdin>", line 7, in <module>
+  File "<stdin>", line 7, in <listcomp>
+  File "/opt/generativeqc-reuse/python/lib/python3.11/pathlib.py", line 1059, in read_text
+    return f.read()
+           ^^^^^^^^
+  File "<frozen codecs>", line 322, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xa3 in position 45: invalid start byte
