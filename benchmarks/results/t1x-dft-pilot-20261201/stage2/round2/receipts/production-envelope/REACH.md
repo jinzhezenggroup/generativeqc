@@ -1,0 +1,67 @@
+# Production reach of the compact range-separated DF rules
+
+Source references below are at combined revision
+`ca1ba1cc09badb4c49d78b3c65b923a43d9076de`. The printed-condition inventory
+comes from the archived [scope review](../packed-storage-scope/SCOPE.md).
+This review uses existing shapes and source only.
+
+## Shared envelope
+
+- The prepared KS owner requires a singleton, restricted strict-FP64 CUDA DF
+  call, present fitted full-range J and K, and a concurrent positive-ω erf
+  exchange owner. It excludes COSX and nonlocal correlation. An initially
+  offered fitted erf owner can refuse its response without changing this
+  classification for the primary owner. See `src/methods/dft_method.cpp:729–765,
+  824–831, 3616–3665, 4807–4818`.
+- The orbital and auxiliary bases must both be all-electron and spherical.
+  The code checks ECP terms and atomic core counts, 64–124 orbital AOs through
+  d, and 376–761 auxiliary functions through g with an explicit limit below
+  1,024. See `src/methods/dft_method.cpp:738–764` and
+  `src/dft/compact_range_df_policy.hpp:17–22`.
+- A caller DF memory budget, a reference-memory budget, an active capacity
+  ledger, a capacity reservation or a non-Automatic DF storage request
+  excludes all three. See `src/methods/dft_method.cpp:753–764`.
+
+## Rule-specific admission
+
+| Rule | Additional condition and fallback | Source |
+| --- | --- | --- |
+| A. Storage | Initial preparation takes the existing stationary binding and checks primary plus worst-case fitted or exact correction against the live group quote. The primary proposal needs full rank. The erf proposal needs admitted rank-deficient response. Both proposals start from a fully stored dense Automatic plan, preserve the retained projection capacity and fall back on rank or resource decline. A true erf response refusal reaches the original exact correction with the primary owner intact. | `src/methods/dft_method.cpp:768–789, 824–858, 3640–3673`, `src/scf/fock_prepared.cpp:603–626, 805–832, 881–895`, `src/scf/cuda/df_plan_setup.cpp:925–942` |
+| B. F4 | Only the authenticated fitted, admitted, rank-deficient erf stationary response qualifies, on either dense or packed-single values. The force budget and response workspace determine the executed width. Ledger and allocation retries retain the smaller panel. A full-range or exact radial slot keeps its existing response plan. | `src/dft/cuda_stationary_controller.cpp:624–632`, `src/scf/fock_prepared.cpp:1102–1117`, `src/scf/cuda/df_gradient_bridge.cu:1078–1087, 1709–1721, 1795–1832` |
+| C. XC | Both fitted response owners must be live. The automatic compact-gradient grid and FP64 hardware check use the fully fitted option with the 1 GiB reserve and two four-jet windows. The matched force tile is independently checked after SCF preparation. The indexed Vxc exception additionally requires an executed 8,192-point SCF tile, the unbatched point binding, an active AO map and the existing optional FP64 matrix quote. Explicit SCF or force tiles retain the existing selection. | `src/methods/dft_method.cpp:922–957, 990–1000, 1023–1058`, `src/dft/ks_tile_policy.hpp:33–62`, `src/dft/compact_range_df_policy.hpp:25–30`, `src/dft/cuda_ks.cpp:2664–2674`, `src/dft/cuda_xc.cpp:625–660`, `python/generativeqc_compiler/dft/xc_lowering_profile.py:19–47` |
+
+## Printed conditions
+
+| Printed condition | A | B | C | Static evidence |
+| --- | --- | --- | --- | --- |
+| Water-cluster HF and global hybrids | No | No | No | The 96/452 row fits the dimensions. Its HF, B3LYP, PBE0 and M06-2X owners lack an erf correction. The other recorded sizes fall outside the envelope. |
+| Water-cluster ωB97M-V | No | No | No | Nonlocal correlation excludes both radial owners, including the dimension-eligible 96/452 row. |
+| Water-cluster semilocal rows | No | No | No | PBE, r²SCAN and r²SCAN-3c have no paired exchange owners. |
+| rMD17 fitted semilocal | No | No | No | The fitted owner provides pure Coulomb. Its existing compact XC choices are separate. |
+| CCSD(T)/CBS RI-JK reference, including QM7 | No | No | No | Routine populations fall below the auxiliary lower bound. QM7 DZ C3/C4 fit the dimensions and enter the RHF planner without an erf correction. TZ exceeds the orbital angular bound. |
+| sGDML full-DF RI-JK reference | No | No | No | The dimension-eligible malonaldehyde and benzene fits have RHF full-range owners. The remaining listed shapes exceed the AO limit. |
+| Transition1x ωB97X DF | Yes | Fitted erf | Both fitted | The ordinary fitted controls meet the paired-owner conditions. An erf refusal can preserve A on the primary, with the exact route using its existing force and XC providers. |
+| Transition1x ωB97M-V DF | No | No | No | Nonlocal correlation excludes the route at the common gate, regardless of rank or dimensions. |
+| Transition1x Direct | No | No | No | The incumbent Direct route has no fitted primary owner. |
+| Single-basis DF-CCSD(T) vs Psi4 | No | No | No | QM7 DZ C3/C4 use RI-JK RHF. Exact-reference controls have no fitted KS owners. |
+| CRBH20 | No | No | No | Some DZ shapes fit the dimensions and use RI-JK RHF. TZ and QZ exceed the orbital size bound. The correction and reused correlation components do not create a paired KS owner. |
+| HORM and cc-pCVTZ or sGDML correlation-only comparisons | No | No | No | Exact SCF or exact RHF with separate correlation factors bypasses the paired KS owner. |
+
+The RI-JK reference call chain remains
+`src/methods/rccsd_method.cpp:394–405`,
+`src/hf/df_reference.cpp:42–66` and `src/scf/rhf.cpp:1491–1504`.
+The scope therefore reaches only ωB97X DF among the printed conditions.
+
+## Scientific statements
+
+The CUDA DF metric still uses the symmetric eigendecomposition and the
+existing (10^{-10}\lambda_\mathrm{max}) relative cutoff. The rank decision
+precedes the new storage admission. See `src/scf/types.hpp:143`,
+`src/scf/cuda/df_plan_setup.cpp:762–817, 873–942`.
+
+Forces use the retained subspace of the fitted energy. The packed-single
+centered-displacement regression in
+`tests/python/test_range_separated_df.py:320–342,381–405` exercises both
+packed-symmetric source requests and the independent finite difference.
+The [D10 oracle census](../resident-four-jet/compact-vxc-engagement/summary.json)
+covers the matching analytic force on fitted controls.
