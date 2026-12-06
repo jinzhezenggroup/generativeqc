@@ -141,3 +141,37 @@ timed Jobs finish.
 **Drift that touches the measured paths (decision, 2026-12-04).** `d384d4881` (#3523) merged after `589b5c1`. It adds a through-f Rys Direct engine and fused range-separated J/K, and it touches the ωB97X Direct path and the DF exact-LR fallback. The measure block stays pinned to `589b5c1` and is not rebuilt. Goal round 1 and the freeze ran on that binary, and switching builds would require a new goal round. The README states that master changed the Direct range-separated engine after this measurement, that the change was not measured on a newer build, and that the results describe `589b5c1` only. The head is fetched again at submission and recorded. Later merges do not stop the measurement unless they are correctness fixes on these two paths.
 
 **Freeze record.** This commit holds the four frozen gate and cap files (`stream/{gates,caps}-measure-wb97x-l{3,5}-589b5c1.json`) and `build-589b5c1/`: the campaign config (SHA-256 `9cf39447…`), the build receipt, the acceptance receipt, `frozen-sha256.txt` and the work-script `SHA256SUMS`. All of them are committed before any measure-block data exists. Each Job also has a wall-time limit of 12 h (`--max-time 12`).
+
+### Stage-2 final native route readback
+
+For each printed arm and grid, report the configuration counts for #3577
+geometry-only Direct erf recomputation and #3575 retained exact DF erf
+correction, and the corresponding incumbent selections. Also report
+packed-single separately for the full-range and erf value owners, including
+which packed owners were selected by the compact rule A. Report B's executed
+capacity-sized panel, and C's executed 8,192-point SCF tile, matched force
+tile and indexed Vxc. List below-8,192 descents among eligible fitted calls
+separately from ordinary ineligible calls. Report missing traces and
+non-returns separately from observed non-engagement.
+
+Use native runtime traces keyed to the final measured configurations and
+their build identity. Capture the readback in the untimed final-build
+route replay, with the same settings and configuration IDs as the
+measurement. Keep the registered worker and the timed environment
+unchanged. The trace wrapper scopes one CUDA and progress pair per call.
+The indexed-Vxc fact comes from executed physical XC builds. The matched
+force fact comes from the executed stationary force tile. Per-owner counts
+use the published value owner rather than the proposed layout on a refused
+fit. The report groups by printed method, arm and grid, checks coverage
+against the final run ledger, and marks the native counters inapplicable
+to GPU4PySCF.
+
+The stated basis bounds put four-atom structures at no more than 56 AOs
+and structures with at least 21 atoms at no fewer than 126 AOs. Both exceed
+the applicability limits on opposite sides. Use only the runtime traces
+to count selections. Do not
+compute measure- or extension-block shape statistics in advance.
+
+[Trace worker](stage2/round2/notebook-prep/trace-frozen-worker.py) ·
+[Readback](stage2/round2/notebook-prep/final-route-readback.py) ·
+[Report](stage2/round2/notebook-prep/final-route-report.py)

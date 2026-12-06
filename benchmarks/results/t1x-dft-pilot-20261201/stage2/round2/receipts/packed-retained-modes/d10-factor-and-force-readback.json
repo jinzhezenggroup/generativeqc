@@ -1,0 +1,675 @@
+{
+  "archive_sha256": "d8d917c8cdeab813363638f5337667cdff8a27fc7ba9c2c96a32ef8e94b8de60",
+  "control_levels": {
+    "L3-00": {
+      "factors": [
+        {
+          "naux": 569,
+          "stored_rows": 569,
+          "factor_bytes": 23911656,
+          "packed_pairs": 5253
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-01": {
+      "factors": [
+        {
+          "naux": 431,
+          "stored_rows": 431,
+          "factor_bytes": 10088848,
+          "packed_pairs": 2926
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-02": {
+      "factors": [
+        {
+          "naux": 376,
+          "stored_rows": 376,
+          "factor_bytes": 6256640,
+          "packed_pairs": 2080
+        },
+        {
+          "naux": 376,
+          "stored_rows": 376,
+          "factor_bytes": 6256640,
+          "packed_pairs": 2080
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 376,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-03": {
+      "factors": [
+        {
+          "naux": 528,
+          "stored_rows": 528,
+          "factor_bytes": 18070272,
+          "packed_pairs": 4278
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-04": {
+      "factors": [
+        {
+          "naux": 599,
+          "stored_rows": 599,
+          "factor_bytes": 27175432,
+          "packed_pairs": 5671
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-05": {
+      "factors": [
+        {
+          "naux": 530,
+          "stored_rows": 530,
+          "factor_bytes": 18138720,
+          "packed_pairs": 4278
+        },
+        {
+          "naux": 530,
+          "stored_rows": 530,
+          "factor_bytes": 18138720,
+          "packed_pairs": 4278
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-06": {
+      "factors": [
+        {
+          "naux": 621,
+          "stored_rows": 621,
+          "factor_bytes": 29241648,
+          "packed_pairs": 5886
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-07": {
+      "factors": [
+        {
+          "naux": 578,
+          "stored_rows": 578,
+          "factor_bytes": 22431024,
+          "packed_pairs": 4851
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-08": {
+      "factors": [
+        {
+          "naux": 564,
+          "stored_rows": 564,
+          "factor_bytes": 21007872,
+          "packed_pairs": 4656
+        },
+        {
+          "naux": 564,
+          "stored_rows": 564,
+          "factor_bytes": 21007872,
+          "packed_pairs": 4656
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-09": {
+      "factors": [
+        {
+          "naux": 657,
+          "stored_rows": 657,
+          "factor_bytes": 33259968,
+          "packed_pairs": 6328
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-10": {
+      "factors": [
+        {
+          "naux": 669,
+          "stored_rows": 669,
+          "factor_bytes": 35082360,
+          "packed_pairs": 6555
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-11": {
+      "factors": [
+        {
+          "naux": 659,
+          "stored_rows": 659,
+          "factor_bytes": 33361216,
+          "packed_pairs": 6328
+        },
+        {
+          "naux": 659,
+          "stored_rows": 659,
+          "factor_bytes": 33361216,
+          "packed_pairs": 6328
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-12": {
+      "factors": [
+        {
+          "naux": 632,
+          "stored_rows": 632,
+          "factor_bytes": 27605760,
+          "packed_pairs": 5460
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-13": {
+      "factors": [
+        {
+          "naux": 707,
+          "stored_rows": 707,
+          "factor_bytes": 39710776,
+          "packed_pairs": 7021
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-14": {
+      "factors": [
+        {
+          "naux": 634,
+          "stored_rows": 634,
+          "factor_bytes": 27693120,
+          "packed_pairs": 5460
+        },
+        {
+          "naux": 634,
+          "stored_rows": 634,
+          "factor_bytes": 27693120,
+          "packed_pairs": 5460
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-15": {
+      "factors": [
+        {
+          "naux": 727,
+          "stored_rows": 727,
+          "factor_bytes": 42224160,
+          "packed_pairs": 7260
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-16": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-17": {
+      "factors": [
+        {
+          "naux": 761,
+          "stored_rows": 761,
+          "factor_bytes": 47182000,
+          "packed_pairs": 7750
+        }
+      ],
+      "force_erf": []
+    },
+    "L3-18": {
+      "factors": [
+        {
+          "naux": 745,
+          "stored_rows": 745,
+          "factor_bytes": 44717880,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 745,
+          "stored_rows": 745,
+          "factor_bytes": 44717880,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-19": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L3-20": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-00": {
+      "factors": [
+        {
+          "naux": 569,
+          "stored_rows": 569,
+          "factor_bytes": 23911656,
+          "packed_pairs": 5253
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-01": {
+      "factors": [
+        {
+          "naux": 431,
+          "stored_rows": 431,
+          "factor_bytes": 10088848,
+          "packed_pairs": 2926
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-02": {
+      "factors": [
+        {
+          "naux": 376,
+          "stored_rows": 376,
+          "factor_bytes": 6256640,
+          "packed_pairs": 2080
+        },
+        {
+          "naux": 376,
+          "stored_rows": 376,
+          "factor_bytes": 6256640,
+          "packed_pairs": 2080
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 376,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-03": {
+      "factors": [
+        {
+          "naux": 528,
+          "stored_rows": 528,
+          "factor_bytes": 18070272,
+          "packed_pairs": 4278
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-04": {
+      "factors": [
+        {
+          "naux": 599,
+          "stored_rows": 599,
+          "factor_bytes": 27175432,
+          "packed_pairs": 5671
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-05": {
+      "factors": [
+        {
+          "naux": 530,
+          "stored_rows": 530,
+          "factor_bytes": 18138720,
+          "packed_pairs": 4278
+        },
+        {
+          "naux": 530,
+          "stored_rows": 530,
+          "factor_bytes": 18138720,
+          "packed_pairs": 4278
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-06": {
+      "factors": [
+        {
+          "naux": 621,
+          "stored_rows": 621,
+          "factor_bytes": 29241648,
+          "packed_pairs": 5886
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-07": {
+      "factors": [
+        {
+          "naux": 578,
+          "stored_rows": 578,
+          "factor_bytes": 22431024,
+          "packed_pairs": 4851
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-08": {
+      "factors": [
+        {
+          "naux": 564,
+          "stored_rows": 564,
+          "factor_bytes": 21007872,
+          "packed_pairs": 4656
+        },
+        {
+          "naux": 564,
+          "stored_rows": 564,
+          "factor_bytes": 21007872,
+          "packed_pairs": 4656
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-09": {
+      "factors": [
+        {
+          "naux": 657,
+          "stored_rows": 657,
+          "factor_bytes": 33259968,
+          "packed_pairs": 6328
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-10": {
+      "factors": [
+        {
+          "naux": 669,
+          "stored_rows": 669,
+          "factor_bytes": 35082360,
+          "packed_pairs": 6555
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-11": {
+      "factors": [
+        {
+          "naux": 659,
+          "stored_rows": 659,
+          "factor_bytes": 33361216,
+          "packed_pairs": 6328
+        },
+        {
+          "naux": 659,
+          "stored_rows": 659,
+          "factor_bytes": 33361216,
+          "packed_pairs": 6328
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-12": {
+      "factors": [
+        {
+          "naux": 632,
+          "stored_rows": 632,
+          "factor_bytes": 27605760,
+          "packed_pairs": 5460
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-13": {
+      "factors": [
+        {
+          "naux": 707,
+          "stored_rows": 707,
+          "factor_bytes": 39710776,
+          "packed_pairs": 7021
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-14": {
+      "factors": [
+        {
+          "naux": 634,
+          "stored_rows": 634,
+          "factor_bytes": 27693120,
+          "packed_pairs": 5460
+        },
+        {
+          "naux": 634,
+          "stored_rows": 634,
+          "factor_bytes": 27693120,
+          "packed_pairs": 5460
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-15": {
+      "factors": [
+        {
+          "naux": 727,
+          "stored_rows": 727,
+          "factor_bytes": 42224160,
+          "packed_pairs": 7260
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-16": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-17": {
+      "factors": [
+        {
+          "naux": 761,
+          "stored_rows": 761,
+          "factor_bytes": 47182000,
+          "packed_pairs": 7750
+        }
+      ],
+      "force_erf": []
+    },
+    "L5-18": {
+      "factors": [
+        {
+          "naux": 745,
+          "stored_rows": 745,
+          "factor_bytes": 44717880,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 745,
+          "stored_rows": 745,
+          "factor_bytes": 44717880,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-19": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    },
+    "L5-20": {
+      "factors": [
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        },
+        {
+          "naux": 743,
+          "stored_rows": 743,
+          "factor_bytes": 44597832,
+          "packed_pairs": 7503
+        }
+      ],
+      "force_erf": [
+        {
+          "response_spectral_executed_tile": 512,
+          "screening_shell_enabled": 0,
+          "screening_shell_tasks_skipped": 0,
+          "metric_derivative_shell_panels": 0
+        }
+      ]
+    }
+  }
+}

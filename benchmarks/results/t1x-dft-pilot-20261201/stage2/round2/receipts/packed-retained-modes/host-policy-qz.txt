@@ -1,0 +1,39 @@
+g++-11 (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+a1effce39cba71770084c9f9d28faa089c25f946e9cba7cbfea032ed8a002281  policy-probe.cpp
+6df9c97d0f74dd42f85d579bc96599ea5cbf670f1e67b6689b705ccd4704c991  src/dft/compact_range_df_policy.hpp
+643d8cc9c34d2b07d8be3a2df1a6f45dada8f82ab7f4015acd64aa33902359b8  src/dft/ks_tile_policy.hpp
+3320d00c2e95aaccc1c05ba70d9e3b7007b738bbd77c9f58e3a10aafd721918a  src/scf/df_compact_ks_packing.hpp
+9931d73221dd81281e9522fb39e546e7f53f17d79bfcc5d6ff63a84ef37ff30f  src/scf/df_value_storage.hpp
+PASS eligible singleton restricted compact range DF
+PASS global hybrid and RHF RI-JK have no erf owner
+PASS pure-GGA fitted J has no exchange owners
+PASS nonlocal correlation
+PASS explicit layout
+PASS explicit capacity
+PASS caller DF budget
+PASS 63 orbital AOs
+PASS 125 orbital AOs
+PASS 64 orbital AOs
+PASS 124 orbital AOs
+PASS 375 auxiliary functions
+PASS 762 auxiliary functions
+PASS 1023 auxiliary functions
+PASS 1024 auxiliary functions
+PASS 376 auxiliary functions
+PASS 761 auxiliary functions
+PASS orbital f shell
+PASS auxiliary h shell
+PASS batch, UKS, CPU, Direct or mixed precision
+PASS Cartesian or ECP
+PASS A-selected packed-single owner qualifies for B
+PASS dense erf keeps the incumbent panel
+PASS independent #3579 streamed promotion keeps the incumbent panel
+PASS explicit layouts and out-of-envelope calls keep the incumbent panel
+PASS exact paired-owner quote
+PASS one byte under paired-owner quote
+PASS one-byte-short XC quote descends to 4096
+PASS executed 8192 point provider
+PASS 4096 keeps incumbent Vxc
+PASS 2048 keeps incumbent Vxc
+PASS batch launcher keeps incumbent Vxc
+PASS refused erf keeps incumbent Vxc

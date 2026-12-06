@@ -1,0 +1,15 @@
+{
+  "master_fetch_utc": "2026-12-06T22:02:03Z",
+  "master": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "original_d10": "6c00bde761cf14f519f2eb69e0e5446a3057810c",
+  "addendum11_combined": "ca1ba1cc09badb4c49d78b3c65b923a43d9076de",
+  "shared_envelope_commit": "6542dd6a34ba2270840ac4ae2669e4c6e99c9bf9",
+  "branches": {
+    "perf/cuda-compact-range-df-storage-rebased": "416184c89f401dffbbf327dd8545e91d1efd5a2f",
+    "perf/cuda-compact-erf-force-panels-rebased": "1fb805bef4d6b5cf29cd86ec830c5e6fe7129f27",
+    "perf/cuda-compact-range-df-xc-rebased": "ca25faffe3df59c721c6bcc3f9e57a6195e9a87e"
+  },
+  "combined_revision": "2dd4c24db2a887089dce58d369cde8d7c1e7e60a",
+  "combined_tree": "6d9624155c2698432886129705cc7f2909010c70",
+  "verified_merge_tree": "6d9624155c2698432886129705cc7f2909010c70"
+}

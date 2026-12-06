@@ -1,0 +1,108 @@
+"""Count observed production selections per functional, engine, arm and grid."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+
+
+def summarize(rows):
+    groups = defaultdict(list)
+    keys = set()
+    for row in rows:
+        if row["role"] != "production":
+            continue
+        group = row["method"], row["arm"], row["level"]
+        identity = (*group, row["id"])
+        if identity in keys:
+            raise ValueError(f"duplicate production configuration {identity!r}")
+        keys.add(identity)
+        groups[group].append(row)
+
+    result = []
+    for (method, arm, level), cases in sorted(groups.items()):
+        builds = {(row["library_sha256"], row["native_source_identity"],
+                   row["source_revision"], row["cohort"]) for row in cases}
+        if len(builds) != 1:
+            raise ValueError(f"mixed builds or cohorts for {method} {arm} L{level}")
+        (build,) = builds
+        observed = [row for row in cases if row["observed"]]
+        missing = [{"id": row["id"], "reason": row["reason"]}
+                   for row in cases if not row["observed"]]
+        fields = [set(row["engaged"]) for row in observed]
+        if fields and any(field != fields[0] for field in fields[1:]):
+            raise ValueError("inconsistent route counter schema")
+        counts = {}
+        for name in sorted(fields[0]) if fields else ():
+            flags = [row["engaged"][name] for row in observed]
+            if any(type(flag) is not bool for flag in flags):
+                raise ValueError(f"non-Boolean route flag for {name}")
+            counts[name] = {"engaged": sum(flags), "not_engaged": len(flags) - sum(flags)}
+        result.append({
+            "method": method, "arm": arm, "level": level,
+            "library_sha256": build[0], "native_source_identity": build[1],
+            "source_revision": build[2], "cohort": build[3],
+            "attempted": len(cases), "trace_observed": len(observed), "trace_missing": missing,
+            "counts": counts,
+            "physical_fock_builds_observed": sum(row["fock_builds"] for row in observed),
+            "indexed_xc_builds_observed": sum(
+                row["execution"]["indexed_physical_builds"] for row in observed),
+            "occupied_xc_provisional_builds_observed": sum(
+                row["execution"]["occupied_xc_provisional"] for row in observed),
+        })
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("readbacks", nargs="+", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--inventory", type=Path,
+                        help="printed arms from the final run ledger, with production_ids")
+    args = parser.parse_args()
+    rows = []
+    for path in args.readbacks:
+        with path.open() as stream:
+            rows.extend(json.loads(line) for line in stream)
+    reports = summarize(rows)
+    if args.inventory:
+        inventory = json.loads(args.inventory.read_text())
+        by_group = {(r["method"], r["arm"], r["level"]): r for r in reports}
+        actual_ids = defaultdict(set)
+        for row in rows:
+            if row["role"] == "production":
+                actual_ids[row["method"], row["arm"], row["level"]].add(row["id"])
+        seen = set()
+        for entry in inventory:
+            group = entry["method"], entry["arm"], entry["level"]
+            if group in seen:
+                raise ValueError(f"duplicate printed condition {group!r}")
+            seen.add(group)
+            ids = set(entry["production_ids"])
+            if len(ids) != len(entry["production_ids"]):
+                raise ValueError(f"duplicate production ID in final ledger for {group!r}")
+            if entry["arm"].startswith("gqc-"):
+                if ids != actual_ids[group]:
+                    raise ValueError(f"trace inventory differs from the final ledger for {group!r}")
+            elif entry["arm"].startswith("gpu4pyscf-"):
+                by_group[group] = {
+                    "method": group[0], "arm": group[1], "level": group[2],
+                    "attempted": len(ids), "counts": None, "trace_missing": [],
+                    "reason": "native GQC controls do not apply to this engine",
+                }
+            else:
+                raise ValueError(f"unknown printed arm {group!r}")
+        if seen != by_group.keys():
+            raise ValueError("a traced arm is absent from the printed final ledger")
+        reports = [by_group[key] for key in sorted(by_group)]
+    if not reports:
+        raise ValueError("no production trace records")
+    args.out.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
+    if any(row["trace_missing"] for row in reports):
+        raise SystemExit("incomplete native route coverage; see trace_missing in the report")
+
+
+if __name__ == "__main__":
+    main()
