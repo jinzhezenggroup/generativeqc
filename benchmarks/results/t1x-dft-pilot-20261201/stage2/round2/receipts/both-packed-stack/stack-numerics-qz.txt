@@ -1,0 +1,6 @@
+{"level": 3, "route": "fitted", "n": 8, "sampled_peak_bytes": 2351955968, "oracle_max": {"energy_abs": 6.245784334169002e-09, "force_component_abs": 4.660757680907679e-06}}
+{"level": 3, "route": "exact", "n": 13, "sampled_peak_bytes": 16123953152, "oracle_max": {"energy_abs": 1.6137846614583395e-10, "force_component_abs": 5.102474417650882e-06}}
+frame9 3 {'seconds': 1.3555816998705268, 'route': 'fitted', 'iterations': 14, 'fock_builds': 14, 'delta': {'energy_abs': 9.356426744488999e-11, 'force_component_abs': 4.660757680907679e-06}, 'converged': True, 'bad_gates': []}
+{"level": 5, "route": "fitted", "n": 8, "sampled_peak_bytes": 2372927488, "oracle_max": {"energy_abs": 6.2451022131426726e-09, "force_component_abs": 4.796918866956101e-06}}
+{"level": 5, "route": "exact", "n": 13, "sampled_peak_bytes": 16151216128, "oracle_max": {"energy_abs": 1.6160583982127719e-10, "force_component_abs": 5.065184033536951e-06}}
+frame9 5 {'seconds': 2.2980003708507866, 'route': 'fitted', 'iterations': 14, 'fock_builds': 14, 'delta': {'energy_abs': 9.976020010071807e-11, 'force_component_abs': 4.796918866956101e-06}, 'converged': True, 'bad_gates': []}

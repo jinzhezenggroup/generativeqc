@@ -105,12 +105,13 @@ def profile(archive):
             coulomb = [event for event in group if event["operation"] == "ri_j"]
             if len(exchanges) != 2 or len(coulomb) != 1:
                 raise ValueError(f"cannot attribute both radial actions in {label}, build {position + 1}")
-            regions = {region["name"]: region for region in op["regions"] if region["parent"] == -1}
+            (jk,) = [region for region in op["regions"] if region["name"] == "ks_jk"]
+            (xc,) = [region for region in op["regions"] if region["name"] == "ks_xc"]
             cycles.append(dict(
                 build=op["counters"]["fock_build"], wall_ms=op["host_completion_ms"],
                 full_j_ms=coulomb[0]["host_completion_ms"], full_k_ms=exchanges[0]["host_completion_ms"],
                 erf_k_ms=exchanges[1]["host_completion_ms"],
-                combined_jk_ms=regions["ks_jk"]["host_ms"], xc_ms=regions["ks_xc"]["host_ms"],
+                combined_jk_ms=jk["host_ms"], xc_ms=xc["host_ms"],
             ))
         response = [op for op in operations if op["operation"] == "force_response"]
         force_groups = {
@@ -141,13 +142,14 @@ def profile(archive):
 
 
 def paired(archive, reduced):
-    data = dict(unpack_json(archive, lambda name: name in {"summary.json", "commands.jsonl"}
+    data = dict(unpack_json(archive, lambda name: name in {"summary.json", "commands.jsonl", "comparisons.json"}
                             or name.endswith("/results.jsonl")))
     if json.loads(data["summary.json"]) != reduced:
         raise ValueError("derived and archived pair summaries differ")
     commands = [json.loads(line) for line in data["commands.jsonl"].splitlines()]
     starts = {row["name"]: row for row in commands if "command" in row}
     exits = {row["name"]: row["exit"] for row in commands if "exit" in row}
+    comparisons = json.loads(data["comparisons.json"])
     hashes = {entry["config_sha256"] for entry in starts.values()}
     if len(hashes) != 1 or len(commands) != 2 * len(starts) or starts.keys() != exits.keys() or any(exits.values()):
         raise ValueError("invalid command journal")
@@ -172,6 +174,7 @@ def paired(archive, reduced):
         else:
             same_settings[key] = row
     expected = 0
+    launch_positions = {name: position for position, name in enumerate(starts)}
     common = ("route", "iterations", "fock_builds", "converged")
     for arm, rows in reduced.items():
         index = Counter()
@@ -183,8 +186,15 @@ def paired(archive, reduced):
             savings = []
             for repetition, pair in enumerate(row["pairs"]):
                 endpoints = {}
-                for label in ("incumbent", "candidate"):
-                    name = f"{tag}-{arm}-r{repetition}-{label}"
+                order = ("incumbent", "candidate")
+                names = [f"{tag}-{arm}-r{repetition}-{label}" for label in order]
+                expected_order = names[::-1] if (repetition + index[level] - 1) % 2 else names
+                if sorted(names, key=launch_positions.__getitem__) != expected_order:
+                    raise ValueError(f"pair did not alternate: {tag} {arm} repeat {repetition}")
+                for label, name, switches in zip(order, names, comparisons[arm], strict=True):
+                    start = starts[name]
+                    if start["switches"] != switches or start["command"][-1] != "plain":
+                        raise ValueError(f"wrong timed arm or timing mode for {name}")
                     observed, reported = raw[name], pair[label]
                     if (any(observed[key] != reported[key] for key in common)
                         or observed["id"] != row["id"]

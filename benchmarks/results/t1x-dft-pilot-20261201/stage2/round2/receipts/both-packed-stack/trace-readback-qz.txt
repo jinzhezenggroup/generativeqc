@@ -1,0 +1,12 @@
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/20261206/gpu100-065232/both-packed-stack-resume/resume-stack-engagement/raw.tar.gz: OK
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/20261206/gpu100-065232/both-packed-stack-resume/profile/raw.tar.gz: OK
+Traceback (most recent call last):
+  File "/tmp/gqc-s2r2-add8-stack/read-both-packed-stack.py", line 232, in <module>
+    main()
+    ~~~~^^
+  File "/tmp/gqc-s2r2-add8-stack/read-both-packed-stack.py", line 225, in main
+    result = profile(args.raw)
+  File "/tmp/gqc-s2r2-add8-stack/read-both-packed-stack.py", line 113, in profile
+    combined_jk_ms=regions["ks_jk"]["host_ms"], xc_ms=regions["ks_xc"]["host_ms"],
+                   ~~~~~~~^^^^^^^^^
+KeyError: 'ks_jk'

@@ -32,7 +32,7 @@ The CPU-prepared [trace collector](../../notebook-prep/trace-printed-df-storage.
 
 The default cutoff is `1.0e-10` in `src/scf/types.hpp:143`. The CUDA setup factorizes the metric with `xsyevd` (`src/scf/cuda/df_plan_setup.cpp:801–817`), sets the absolute threshold to the relative threshold times the largest eigenvalue, and retains modes above it (`885–899`). The Automatic Cholesky whitening trial for a full-rank packed owner starts at 1,024 auxiliaries (`978–1019`), above the proposed limit. Packed spectral W batching and derivative panel sizing do not alter this decision.
 
-The existing packed-single regression runs the complete analytic gradient against a centered difference of the independently fitted energy, `tests/python/test_range_separated_df.py:320–342,381–401`. The checkpoint reports the independent fitted E+F oracle differences on the packed stack separately.
+The existing packed-single regression checks the native ωB97M‑V analytic gradient against a centered difference of the independently fitted energy, `tests/python/test_range_separated_df.py:320–342,346–380,381–401`. The current ωB97X stack's independent fitted E+F witness is frame 9. At L3 its absolute energy difference is 9.3564267445e-11 Eh and its maximum force-component difference is 4.6607576809e-6 Eh/Bohr. At L5 the corresponding differences are 9.9760200101e-11 Eh and 4.7969188670e-6 Eh/Bohr. Both used packed storage for both fitted owners and 14 physical Fock builds. [All-on oracle readback](stack-numerics-qz.txt)
 
 ## Final measurement counters
 

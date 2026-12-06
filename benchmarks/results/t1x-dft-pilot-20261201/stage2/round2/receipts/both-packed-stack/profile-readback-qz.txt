@@ -1,0 +1,2 @@
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/20261206/gpu100-065232/both-packed-stack-resume/profile/raw.tar.gz: OK
+[(3, 14, 311.354691, 606.619024, 182.04952, 182.246945, 69.79982811279535), (5, 14, 353.011751, 1371.81656, 176.146139, 177.566993, 64.6115139471417)]
