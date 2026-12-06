@@ -1,0 +1,127 @@
+{
+  "classification": "internal projection, absolute candidate endpoints, no additive credits",
+  "exact_mean_repeat_range_definition": "mean of per-control paired repeat ranges",
+  "bootstrap_seed": 2026120503,
+  "bootstrap_draws": 10000,
+  "branch": "B",
+  "levels": {
+    "3": {
+      "fitted": {
+        "n": 8,
+        "incumbent_endpoint_ms": 1159.4281753350515,
+        "candidate_endpoint_ms": 943.7373121327255,
+        "paired_mean_saving_ms": 213.01155275432393,
+        "mean_paired_repeat_range_ms": 23.74120446620509,
+        "individual_savings_above_spread": 8,
+        "unresolved_spread": []
+      },
+      "exact": {
+        "n": 13,
+        "incumbent_endpoint_ms": 2359.939352215196,
+        "candidate_endpoint_ms": 2274.2646905199554,
+        "paired_mean_saving_ms": 90.47408081376209,
+        "mean_paired_repeat_range_ms": 91.96128719486296,
+        "individual_savings_above_spread": 10,
+        "unresolved_spread": [
+          "t1x:C4H3N/rxn9167:548",
+          "t1x:C5H10O/rxn0031:207",
+          "t1x:C5H11NO/rxn8670:2683"
+        ]
+      },
+      "candidate_fitted_seconds_by_bin": [
+        0.6610116108786315,
+        0.8207356920465827,
+        0.8942922640126199,
+        0.9998472339939326,
+        0.9581842820625752,
+        1.0719424713558208
+      ],
+      "candidate_development_exact_seconds_by_bin": [
+        1.7512669825227931,
+        1.973757379106246,
+        2.1776151958620176,
+        2.420583995524794,
+        2.360180863412097,
+        2.7740813944255933
+      ],
+      "candidate_tune_exact_seconds": 2.650469355052337,
+      "tune_point": 0.9516017953164337,
+      "tune_lower": 0.9083142117161924,
+      "tune_point_required": 1.2771884703005396,
+      "development_point": 0.9333934247045514,
+      "development_lower": 0.9230154184861473,
+      "additional_fitted_endpoint_ms_required": {
+        "tune_lower_gt_1p2": 227.55047425905477,
+        "tune_point_above_boundary_with_0p02_margin": 238.64665675912434,
+        "development_lower_ge_1p22": 236.74356363376424
+      },
+      "minimum_paired_fitted_saving_ms": 108.2,
+      "checks": {
+        "tune_lower_gt_1p2": false,
+        "tune_point_above_boundary_with_0p02_margin": false,
+        "development_lower_ge_1p22": false,
+        "fitted_saving_pass": true,
+        "exact_mean_regression_within_repeat_range": true,
+        "engagement_and_validation_pass": true
+      },
+      "issues": {}
+    },
+    "5": {
+      "fitted": {
+        "n": 8,
+        "incumbent_endpoint_ms": 1616.4074035768863,
+        "candidate_endpoint_ms": 1399.4706477387808,
+        "paired_mean_saving_ms": 216.2552540539764,
+        "mean_paired_repeat_range_ms": 20.764542307006195,
+        "individual_savings_above_spread": 8,
+        "unresolved_spread": []
+      },
+      "exact": {
+        "n": 13,
+        "incumbent_endpoint_ms": 2851.468888075592,
+        "candidate_endpoint_ms": 2756.279521388933,
+        "paired_mean_saving_ms": 96.31874636173822,
+        "mean_paired_repeat_range_ms": 29.83674874457602,
+        "individual_savings_above_spread": 13,
+        "unresolved_spread": []
+      },
+      "candidate_fitted_seconds_by_bin": [
+        0.8807041249237955,
+        1.1746276600752026,
+        1.2655816501937807,
+        1.527356285834685,
+        1.415577198145911,
+        1.643972754245624
+      ],
+      "candidate_development_exact_seconds_by_bin": [
+        2.081292702467181,
+        2.415540739079006,
+        2.6506064709974453,
+        2.956296009477228,
+        2.8819813795853406,
+        3.3047507954761386
+      ],
+      "candidate_tune_exact_seconds": 3.2506975838914514,
+      "tune_point": 1.0178378895530984,
+      "tune_lower": 0.9905152753781186,
+      "tune_point_required": 1.2531010917499072,
+      "development_point": 1.0041898944350987,
+      "development_lower": 0.9980105825688259,
+      "additional_fitted_endpoint_ms_required": {
+        "tune_lower_gt_1p2": 240.5711986327534,
+        "tune_point_above_boundary_with_0p02_margin": 258.72620211711967,
+        "development_lower_ge_1p22": 259.02491708205906
+      },
+      "minimum_paired_fitted_saving_ms": 180.2,
+      "checks": {
+        "tune_lower_gt_1p2": false,
+        "tune_point_above_boundary_with_0p02_margin": false,
+        "development_lower_ge_1p22": false,
+        "fitted_saving_pass": true,
+        "exact_mean_regression_within_repeat_range": true,
+        "engagement_and_validation_pass": true
+      },
+      "issues": {}
+    }
+  }
+}

@@ -1,0 +1,772 @@
+{
+  "stage": "s2r1-round2-ps1-packed-single",
+  "node": "qb-prod-gpu100",
+  "start": "2026-12-06T08:24:59Z",
+  "end": "2026-12-06T08:58:51Z",
+  "seconds": 2032.0,
+  "card_hours": 0.5644444444444444,
+  "levels": {
+    "3": {
+      "fitted": {
+        "issues": {},
+        "arms": {
+          "incumbent": {
+            "plain_calls": 24,
+            "operator_storage": {
+              "full": {
+                "0": 8
+              },
+              "erf": {
+                "0": 8
+              }
+            },
+            "packed_generation_calls": 0,
+            "packed_pairs": 0,
+            "refusal_count": 0,
+            "lr_replay_case_count": 0,
+            "peak_sampled_device_bytes": 2513436672,
+            "force_route_operators": {
+              "full": 16,
+              "erf": 8
+            },
+            "materialized_shapes": [
+              [
+                64,
+                376
+              ],
+              [
+                92,
+                530
+              ],
+              [
+                96,
+                564
+              ],
+              [
+                104,
+                634
+              ],
+              [
+                112,
+                659
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                122,
+                745
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 6.245471695365268e-09,
+              "force_component_abs": 4.660739784334567e-06
+            }
+          },
+          "candidate": {
+            "plain_calls": 24,
+            "operator_storage": {
+              "full": {
+                "2": 8
+              },
+              "erf": {
+                "2": 8
+              }
+            },
+            "packed_generation_calls": 46,
+            "packed_pairs": 90622,
+            "refusal_count": 0,
+            "lr_replay_case_count": 0,
+            "peak_sampled_device_bytes": 2328887296,
+            "force_route_operators": {
+              "full": 16,
+              "erf": 8
+            },
+            "materialized_shapes": [
+              [
+                64,
+                376
+              ],
+              [
+                92,
+                530
+              ],
+              [
+                96,
+                564
+              ],
+              [
+                104,
+                634
+              ],
+              [
+                112,
+                659
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                122,
+                745
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 6.245670647331281e-09,
+              "force_component_abs": 4.660747168594437e-06
+            }
+          }
+        },
+        "paired_peak_change_bytes": [
+          -2097152,
+          -75497472,
+          -79691776,
+          -140509184,
+          -113246208,
+          -184549376,
+          -184549376,
+          -184549376
+        ]
+      },
+      "exact": {
+        "issues": {},
+        "arms": {
+          "incumbent": {
+            "plain_calls": 51,
+            "operator_storage": {
+              "full": {
+                "0": 13
+              },
+              "erf": {
+                "0": 13
+              }
+            },
+            "packed_generation_calls": 0,
+            "packed_pairs": 0,
+            "refusal_count": 13,
+            "lr_replay_case_count": 13,
+            "peak_sampled_device_bytes": 16157507584,
+            "force_route_operators": {
+              "full": 26
+            },
+            "materialized_shapes": [
+              [
+                76,
+                431
+              ],
+              [
+                92,
+                528
+              ],
+              [
+                98,
+                578
+              ],
+              [
+                102,
+                569
+              ],
+              [
+                104,
+                632
+              ],
+              [
+                106,
+                599
+              ],
+              [
+                108,
+                621
+              ],
+              [
+                112,
+                657
+              ],
+              [
+                114,
+                669
+              ],
+              [
+                118,
+                707
+              ],
+              [
+                120,
+                727
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                124,
+                761
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 1.609237187949475e-10,
+              "force_component_abs": 5.1024756020368045e-06
+            },
+            "exact_force_trace_operations": {
+              "t1x:C3H2N2O2/rxn5112:1116": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H3N/rxn9167:548": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C3H4N2O/rxn9095:29": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H4O/rxn9997:1396": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H5NO2/rxn9917:710": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H7N/rxn1604:431": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H7N3/rxn5259:914": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C7H8/rxn5020:3216": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H10O/rxn0031:207": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H10O/rxn6500:542": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H11NO/rxn8670:2683": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H12O/rxn5941:1941": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H13N/rxn6888:741": [
+                "direct_rsh_force_resident"
+              ]
+            }
+          },
+          "candidate": {
+            "plain_calls": 51,
+            "operator_storage": {
+              "full": {
+                "2": 13
+              },
+              "erf": {
+                "2": 13
+              }
+            },
+            "packed_generation_calls": 38,
+            "packed_pairs": 76742,
+            "refusal_count": 13,
+            "lr_replay_case_count": 13,
+            "peak_sampled_device_bytes": 16123953152,
+            "force_route_operators": {
+              "full": 26
+            },
+            "materialized_shapes": [
+              [
+                76,
+                431
+              ],
+              [
+                92,
+                528
+              ],
+              [
+                98,
+                578
+              ],
+              [
+                102,
+                569
+              ],
+              [
+                104,
+                632
+              ],
+              [
+                106,
+                599
+              ],
+              [
+                108,
+                621
+              ],
+              [
+                112,
+                657
+              ],
+              [
+                114,
+                669
+              ],
+              [
+                118,
+                707
+              ],
+              [
+                120,
+                727
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                124,
+                761
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 1.6132162272697315e-10,
+              "force_component_abs": 5.1024745819638895e-06
+            },
+            "exact_force_trace_operations": {
+              "t1x:C3H2N2O2/rxn5112:1116": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H3N/rxn9167:548": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C3H4N2O/rxn9095:29": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H4O/rxn9997:1396": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H5NO2/rxn9917:710": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H7N/rxn1604:431": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H7N3/rxn5259:914": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C7H8/rxn5020:3216": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H10O/rxn0031:207": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H10O/rxn6500:542": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H11NO/rxn8670:2683": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H12O/rxn5941:1941": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H13N/rxn6888:741": [
+                "direct_rsh_force_resident"
+              ]
+            }
+          }
+        },
+        "paired_peak_change_bytes": [
+          -20971520,
+          -10485760,
+          -16777216,
+          -25165824,
+          -23068672,
+          -20971520,
+          -27262976,
+          -29360128,
+          -25165824,
+          -29360128,
+          -29360128,
+          -33554432,
+          -33554432
+        ]
+      }
+    },
+    "5": {
+      "fitted": {
+        "issues": {},
+        "arms": {
+          "incumbent": {
+            "plain_calls": 24,
+            "operator_storage": {
+              "full": {
+                "0": 8
+              },
+              "erf": {
+                "0": 8
+              }
+            },
+            "packed_generation_calls": 0,
+            "packed_pairs": 0,
+            "refusal_count": 0,
+            "lr_replay_case_count": 0,
+            "peak_sampled_device_bytes": 2538602496,
+            "force_route_operators": {
+              "full": 16,
+              "erf": 8
+            },
+            "materialized_shapes": [
+              [
+                64,
+                376
+              ],
+              [
+                92,
+                530
+              ],
+              [
+                96,
+                564
+              ],
+              [
+                104,
+                634
+              ],
+              [
+                112,
+                659
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                122,
+                745
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 6.2448179960483685e-09,
+              "force_component_abs": 4.797008685553106e-06
+            }
+          },
+          "candidate": {
+            "plain_calls": 24,
+            "operator_storage": {
+              "full": {
+                "2": 8
+              },
+              "erf": {
+                "2": 8
+              }
+            },
+            "packed_generation_calls": 46,
+            "packed_pairs": 90622,
+            "refusal_count": 0,
+            "lr_replay_case_count": 0,
+            "peak_sampled_device_bytes": 2479882240,
+            "force_route_operators": {
+              "full": 16,
+              "erf": 8
+            },
+            "materialized_shapes": [
+              [
+                64,
+                376
+              ],
+              [
+                92,
+                530
+              ],
+              [
+                96,
+                564
+              ],
+              [
+                104,
+                634
+              ],
+              [
+                112,
+                659
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                122,
+                745
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 6.24493168288609e-09,
+              "force_component_abs": 4.7970261723429e-06
+            }
+          }
+        },
+        "paired_peak_change_bytes": [
+          -18874368,
+          -73400320,
+          -79691776,
+          -138412032,
+          -113246208,
+          -58720256,
+          -182452224,
+          -186646528
+        ]
+      },
+      "exact": {
+        "issues": {},
+        "arms": {
+          "incumbent": {
+            "plain_calls": 39,
+            "operator_storage": {
+              "full": {
+                "0": 13
+              },
+              "erf": {
+                "0": 13
+              }
+            },
+            "packed_generation_calls": 0,
+            "packed_pairs": 0,
+            "refusal_count": 13,
+            "lr_replay_case_count": 13,
+            "peak_sampled_device_bytes": 16184770560,
+            "force_route_operators": {
+              "full": 26
+            },
+            "materialized_shapes": [
+              [
+                76,
+                431
+              ],
+              [
+                92,
+                528
+              ],
+              [
+                98,
+                578
+              ],
+              [
+                102,
+                569
+              ],
+              [
+                104,
+                632
+              ],
+              [
+                106,
+                599
+              ],
+              [
+                108,
+                621
+              ],
+              [
+                112,
+                657
+              ],
+              [
+                114,
+                669
+              ],
+              [
+                118,
+                707
+              ],
+              [
+                120,
+                727
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                124,
+                761
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 1.61662683240138e-10,
+              "force_component_abs": 5.065185430197516e-06
+            },
+            "exact_force_trace_operations": {
+              "t1x:C3H2N2O2/rxn5112:1116": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H3N/rxn9167:548": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C3H4N2O/rxn9095:29": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H4O/rxn9997:1396": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H5NO2/rxn9917:710": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H7N/rxn1604:431": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H7N3/rxn5259:914": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C7H8/rxn5020:3216": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H10O/rxn0031:207": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H10O/rxn6500:542": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H11NO/rxn8670:2683": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H12O/rxn5941:1941": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H13N/rxn6888:741": [
+                "direct_rsh_force_resident"
+              ]
+            }
+          },
+          "candidate": {
+            "plain_calls": 39,
+            "operator_storage": {
+              "full": {
+                "2": 13
+              },
+              "erf": {
+                "2": 13
+              }
+            },
+            "packed_generation_calls": 38,
+            "packed_pairs": 76742,
+            "refusal_count": 13,
+            "lr_replay_case_count": 13,
+            "peak_sampled_device_bytes": 16151216128,
+            "force_route_operators": {
+              "full": 26
+            },
+            "materialized_shapes": [
+              [
+                76,
+                431
+              ],
+              [
+                92,
+                528
+              ],
+              [
+                98,
+                578
+              ],
+              [
+                102,
+                569
+              ],
+              [
+                104,
+                632
+              ],
+              [
+                106,
+                599
+              ],
+              [
+                108,
+                621
+              ],
+              [
+                112,
+                657
+              ],
+              [
+                114,
+                669
+              ],
+              [
+                118,
+                707
+              ],
+              [
+                120,
+                727
+              ],
+              [
+                122,
+                743
+              ],
+              [
+                124,
+                761
+              ]
+            ],
+            "max_oracle_abs": {
+              "energy_abs": 1.623448042664677e-10,
+              "force_component_abs": 5.065184283115087e-06
+            },
+            "exact_force_trace_operations": {
+              "t1x:C3H2N2O2/rxn5112:1116": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H3N/rxn9167:548": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C3H4N2O/rxn9095:29": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H4O/rxn9997:1396": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H5NO2/rxn9917:710": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H7N/rxn1604:431": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C4H7N3/rxn5259:914": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C7H8/rxn5020:3216": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H10O/rxn0031:207": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H10O/rxn6500:542": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C5H11NO/rxn8670:2683": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H12O/rxn5941:1941": [
+                "direct_rsh_force_resident"
+              ],
+              "t1x:C6H13N/rxn6888:741": [
+                "direct_rsh_force_resident"
+              ]
+            }
+          }
+        },
+        "paired_peak_change_bytes": [
+          -20971520,
+          -10485760,
+          -16777216,
+          -25165824,
+          -23068672,
+          -20971520,
+          -27262976,
+          -29360128,
+          -25165824,
+          -29360128,
+          -29360128,
+          -33554432,
+          -33554432
+        ]
+      }
+    }
+  }
+}
