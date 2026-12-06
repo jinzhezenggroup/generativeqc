@@ -6,6 +6,7 @@
 
 #include "core/types.hpp"
 #include "posthf/smooth_dlpno.hpp"
+#include "posthf/smooth_dlpno_spatial.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -29,10 +30,25 @@ struct SmoothUhfDlpnoOptions {
   /** Smooth C2 quintic PNO occupation transition window [n_lo, n_hi]. */
   double n_lo{1.0e-7};
   double n_hi{3.33e-7};
-  /** Smooth occupied-pair screening on s_pair[sigma,tau,ij] = sum_mu d_i^sigma(mu) d_j^tau(mu). */
+  /** Smooth occupied-pair screening on s_pair[sigma,tau,ij] = sum_A d_i^sigma(A) d_j^tau(A). */
   bool enable_pair_screening{false};
   double pair_lo{1.0e-6};
   double pair_hi{1.0e-3};
+  /** Spin-resolved moving smooth PAO virtual domain F_sp = U_v^T diag(w_pao) U_v (U_v = S^{1/2}
+   * C_vir) on SO(3)-invariant atom-summed orbital weights d_atom[i, A]. */
+  bool enable_pao_domain{false};
+  double pao_lo{1.0e-4};
+  double pao_hi{1.0e-2};
+  /** Spin-resolved regularized local DF fitting M_ij = W J W + gamma(I - W^2), K = W M^{-1} W. */
+  bool enable_local_fitting{false};
+  double fit_lo{1.0e-4};
+  double fit_hi{1.0e-2};
+  double fit_gamma{1.0};
+  /** Independent virtual PNO compression for the local UMP2 baseline (FullParent or
+   * SmoothMp2Pno). */
+  SmoothMp2Mode mp2_mode{SmoothMp2Mode::FullParent};
+  double mp2_n_lo{5.0e-9};
+  double mp2_n_hi{1.0e-8};
   /** Localize active alpha and beta occupied spaces independently via Pipek-Mezey (Mulliken). */
   bool localize_occupied{true};
   /** Apply diagonal-pair PNO filter W_ii to singles residual when mode != FullCanonical. */
@@ -119,12 +135,15 @@ struct SmoothUhfDlpnoResult {
   std::size_t triples_lambda_iterations{0};
   std::size_t partial_pno_count{0};
   std::size_t hard_pno_rank_sum{0};
+  std::size_t mp2_partial_pno_count{0};
   std::size_t partial_tno_count{0};
   std::size_t hard_tno_rank_sum{0};
   double cpl_residual_alpha{0.0};
   double cpl_residual_beta{0.0};
   std::vector<double> rotation_alpha;
   std::vector<double> rotation_beta;
+  std::vector<double> canonical_mo_alpha;
+  std::vector<double> canonical_mo_beta;
   std::vector<double> scf_density_alpha;
   std::vector<double> scf_density_beta;
   std::size_t contraction_work{0};

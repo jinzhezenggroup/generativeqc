@@ -304,8 +304,32 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   };
 
   std::vector<double> c_mo, eps, c_occ, density;
-  diag_fock(one_e.hcore, c_mo, eps);
-  build_density(c_mo, c_occ, density);
+  if (!opts.initial_density.empty()) {
+    if (opts.initial_density.size() != nbf_sq) {
+      throw std::invalid_argument("SmoothPnoCcsd initial_density size must equal nbf * nbf");
+    }
+    // Seed initial Fock build from the projected warm-start spin-orbital density D0 = C_occ C_occ^T
+    // (trace(D0 S) = n_occ) so cross-basis warm starts lock onto the same electronic root.
+    std::vector<double> aux0(naux, 0.0), j0(nbf_sq, 0.0), k0(nbf_sq, 0.0), tmp0(nbf_sq, 0.0);
+    tensor::cpu_gemv('N', naux, nbf_sq, b_ao.data(), opts.initial_density.data(), aux0.data(), 2.0,
+                     0.0, plan);
+    tensor::cpu_gemv('T', naux, nbf_sq, b_ao.data(), aux0.data(), j0.data(), 1.0, 0.0, plan);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, opts.initial_density.data(), tmp0.data(), 1.0,
+                       0.0, plan);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, tmp0.data(), bp, k0.data(), 1.0, 1.0, plan);
+    }
+    std::vector<double> fock0(nbf_sq, 0.0);
+    for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+      fock0[idx] = one_e.hcore[idx] + j0[idx] - k0[idx];
+    }
+    diag_fock(fock0, c_mo, eps);
+    build_density(c_mo, c_occ, density);
+  } else {
+    diag_fock(one_e.hcore, c_mo, eps);
+    build_density(c_mo, c_occ, density);
+  }
 
   constexpr std::size_t kMaxDiis = 8;
   std::vector<std::vector<double>> diis_f, diis_e;

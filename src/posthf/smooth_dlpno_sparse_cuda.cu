@@ -13,11 +13,68 @@
 
 namespace generativeqc::local_cc {
 
+/** RAII reusable device buffer ensuring deterministic cudaFree cleanup on normal or error exit. */
+template <typename T>
+class DeviceBuffer {
+ public:
+  DeviceBuffer() = default;
+  explicit DeviceBuffer(std::size_t count) { ensure(count); }
+  ~DeviceBuffer() { release(); }
+  DeviceBuffer(const DeviceBuffer&) = delete;
+  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+  void ensure(std::size_t count) {
+    if (count <= capacity_) {
+      count_ = count;
+      return;
+    }
+    release();
+    if (count > 0) {
+      const std::size_t bytes = count * sizeof(T);
+      const cudaError_t err = cudaMalloc(&ptr_, bytes);
+      if (err != cudaSuccess) {
+        throw std::runtime_error(std::string("SparseDlpno CUDA error in cudaMalloc: ") +
+                                 cudaGetErrorString(err));
+      }
+      capacity_ = count;
+      count_ = count;
+    }
+  }
+
+  void release() noexcept {
+    if (ptr_ != nullptr) {
+      (void)cudaFree(ptr_);
+      ptr_ = nullptr;
+      capacity_ = 0;
+      count_ = 0;
+    }
+  }
+
+  T* data() noexcept { return ptr_; }
+  const T* data() const noexcept { return ptr_; }
+  std::size_t size() const noexcept { return count_; }
+
+ private:
+  T* ptr_{nullptr};
+  std::size_t count_{0};
+  std::size_t capacity_{0};
+};
+
 /** Concrete stream-bound contraction context delegating cuBLAS ownership to
- *  generativeqc::tensor::CudaContractionContext. */
+ *  generativeqc::tensor::CudaContractionContext and retaining resident GPU workspace buffers
+ *  across CCSD iterations and triples batches to eliminate per-iteration cudaMalloc/cudaFree. */
 struct SparseCudaContext {
   cudaStream_t stream{nullptr};
   tensor::CudaContractionContext contraction{};
+  DeviceBuffer<double> d_b;
+  DeviceBuffer<double> d_x;
+  DeviceBuffer<double> d_b_perm;
+  DeviceBuffer<double> d_x_perm;
+  DeviceBuffer<double> d_t;
+  DeviceBuffer<double> d_r;
+  DeviceBuffer<double> d_lhs;
+  DeviceBuffer<double> d_rhs;
+  DeviceBuffer<double> d_out;
 
   SparseCudaContext() {
     const cudaError_t err = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
@@ -41,6 +98,15 @@ struct SparseCudaContext {
   }
 
   ~SparseCudaContext() {
+    d_b.release();
+    d_x.release();
+    d_b_perm.release();
+    d_x_perm.release();
+    d_t.release();
+    d_r.release();
+    d_lhs.release();
+    d_rhs.release();
+    d_out.release();
     contraction.reset();
     if (stream != nullptr) {
       (void)cudaStreamDestroy(stream);
@@ -92,34 +158,6 @@ int checked_int_dim(std::size_t v, const char* what) {
   }
   return static_cast<int>(v);
 }
-
-/** RAII device buffer wrapper ensuring deterministic cudaFree cleanup on normal or error exit. */
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ > 0) {
-      const std::size_t bytes = checked_mul_cu(count_, sizeof(T), "DeviceBuffer allocation");
-      check_cuda_call(cudaMalloc(&ptr_, bytes), "cudaMalloc");
-    }
-  }
-  ~DeviceBuffer() {
-    if (ptr_ != nullptr) {
-      (void)cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
 
 /** Fused transpose of two batched [B, m, r, r] row-major tensors into [B, r, m, r] row-major
  *  layout so the second PP-ladder contraction sum_q X[p,q] * B[p,q]^T executes as a single
@@ -205,12 +243,18 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
     const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
     const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
 
-    DeviceBuffer<double> d_b(checked_mul_cu(chunk_pairs, mrr, "d_b"));
-    DeviceBuffer<double> d_x(checked_mul_cu(chunk_pairs, mrr, "d_x"));
-    DeviceBuffer<double> d_b_perm(checked_mul_cu(chunk_pairs, mrr, "d_b_perm"));
-    DeviceBuffer<double> d_x_perm(checked_mul_cu(chunk_pairs, mrr, "d_x_perm"));
-    DeviceBuffer<double> d_t(checked_mul_cu(chunk_pairs, rr, "d_t"));
-    DeviceBuffer<double> d_r(checked_mul_cu(chunk_pairs, rr, "d_r"));
+    ctx->d_b.ensure(checked_mul_cu(chunk_pairs, mrr, "d_b"));
+    ctx->d_x.ensure(checked_mul_cu(chunk_pairs, mrr, "d_x"));
+    ctx->d_b_perm.ensure(checked_mul_cu(chunk_pairs, mrr, "d_b_perm"));
+    ctx->d_x_perm.ensure(checked_mul_cu(chunk_pairs, mrr, "d_x_perm"));
+    ctx->d_t.ensure(checked_mul_cu(chunk_pairs, rr, "d_t"));
+    ctx->d_r.ensure(checked_mul_cu(chunk_pairs, rr, "d_r"));
+    auto& d_b = ctx->d_b;
+    auto& d_x = ctx->d_x;
+    auto& d_b_perm = ctx->d_b_perm;
+    auto& d_x_perm = ctx->d_x_perm;
+    auto& d_t = ctx->d_t;
+    auto& d_r = ctx->d_r;
 
     for (std::size_t offset = 0; offset < bucket.n_pairs; offset += chunk_pairs) {
       const std::size_t batch = std::min(chunk_pairs, bucket.n_pairs - offset);
@@ -304,9 +348,12 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
   const auto rhs_s = static_cast<generativeqc_tensor::I>(rhs_stride);
   const auto out_s = static_cast<generativeqc_tensor::I>(out_stride);
 
-  DeviceBuffer<double> d_lhs(checked_mul_cu(chunk_triples, lhs_stride, "d_lhs"));
-  DeviceBuffer<double> d_rhs(checked_mul_cu(chunk_triples, rhs_stride, "d_rhs"));
-  DeviceBuffer<double> d_out(checked_mul_cu(chunk_triples, out_stride, "d_out"));
+  ctx->d_lhs.ensure(checked_mul_cu(chunk_triples, lhs_stride, "d_lhs"));
+  ctx->d_rhs.ensure(checked_mul_cu(chunk_triples, rhs_stride, "d_rhs"));
+  ctx->d_out.ensure(checked_mul_cu(chunk_triples, out_stride, "d_out"));
+  auto& d_lhs = ctx->d_lhs;
+  auto& d_rhs = ctx->d_rhs;
+  auto& d_out = ctx->d_out;
 
   std::size_t total_flops = 0;
   for (std::size_t offset = 0; offset < batch.n_triples; offset += chunk_triples) {
