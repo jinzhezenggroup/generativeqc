@@ -3162,7 +3162,7 @@ std::size_t cuda_direct_jk_selected_resident_value_bytes(const CudaDirectJkPlan*
 static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
     FockOperator source_operator, double omega, std::string& detail, double full_scale,
-    bool composite_producer = false) {
+    bool composite_producer = false, bool require_shared_lr_population = false) {
   if ((source_operator != FockOperator::FullRange && source_operator != FockOperator::ShortRange &&
        source_operator != FockOperator::LongRange) ||
       !std::isfinite(omega) || omega < 0.0 ||
@@ -3171,6 +3171,8 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   if (bucket_mask >= (1U << 28) || !std::isfinite(full_scale) ||
+      (require_shared_lr_population && (source_operator != FockOperator::LongRange ||
+                                        full_scale != 0.0 || bucket_mask != (1U << 28) - 1)) ||
       (composite_producer && (full_scale == 0.0 || source_operator != FockOperator::LongRange ||
                               bucket_mask != (1U << 28) - 1))) {
     detail = "invalid resident Direct bucket mask";
@@ -3200,6 +3202,20 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
     const auto required = cuda_direct_jk_selected_resident_value_bytes(plan, bucket_mask);
     if (!required) return;
     if (required > maximum_bytes) throw std::bad_alloc();
+    // Refuse shared-only erf population before allocating GPU values or launching
+    // component kernels when no eligible shared angular bucket is populated.
+    if (require_shared_lr_population) {
+      bool has_shared_bucket = false;
+      for (std::size_t item = 0; item < plan->diagnostic.batch_size && !has_shared_bucket; ++item)
+        for (unsigned first = 0; first < 7U && !has_shared_bucket; ++first)
+          for (unsigned second = 0; second <= first && !has_shared_bucket; ++second)
+            if (first + second >= 3 && first + second <= 9 &&
+                direct_jk_resident_bucket_count(plan, item, first, second) > 0)
+              has_shared_bucket = true;
+      if (!has_shared_bucket)
+        throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                              "shared erf population has no eligible angular bucket"};
+    }
     if (full_scale != 0.0 && !composite_producer)
       direct_jk_require(plan->resident_values &&
                             plan->resident_operator == FockOperator::LongRange &&
@@ -3254,6 +3270,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
         direct_jk_check(cudaMemsetAsync(lease.values, 0xff, required, plan->stream));
       }
     }
+    if (require_shared_lr_population && !lease.inverse)
+      throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "shared erf population lacks a quoted canonical inverse"};
     direct_jk_check(cudaMemsetAsync(plan->numerical_failure, 0, sizeof(int), plan->stream));
     std::size_t value_offset = 0;
     std::size_t shared_source_values = 0;
@@ -3320,6 +3339,9 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
                                         value_offset - shared_source_values);
     runtime::df_progress::Scope::number("resident_source_inverse_bytes",
                                         lease.inverse ? inverse_bytes : 0);
+    if (require_shared_lr_population && shared_source_values == 0)
+      throw DirectJkFailure{GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "shared erf population has no eligible angular bucket"};
     direct_jk_require(value_offset == required / sizeof(double), "resident Direct inventory drift");
     launch_independent_jk_finite_kernel(plan->stream, lease.values, value_offset,
                                         plan->numerical_failure);
@@ -3389,10 +3411,11 @@ static generativeqc_status prepare_cuda_direct_jk_range_resident_values_impl(
 
 generativeqc_status prepare_cuda_direct_jk_range_resident_values(
     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::uint32_t bucket_mask,
-    FockOperator source_operator, double omega, std::string& detail, double full_range_scale) {
+    FockOperator source_operator, double omega, std::string& detail, double full_range_scale,
+    bool require_shared_lr_population) {
   return prepare_cuda_direct_jk_range_resident_values_impl(
       plan, maximum_bytes, bucket_mask, source_operator, omega, detail, full_range_scale,
-      full_range_scale != 0.0);
+      full_range_scale != 0.0, require_shared_lr_population);
 }
 
 generativeqc_status prepare_cuda_direct_jk_combined_range_values(

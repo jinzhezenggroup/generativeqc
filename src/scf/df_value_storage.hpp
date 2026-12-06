@@ -83,6 +83,9 @@ struct DfValueStorageOptions {
   // still requires a full-rank metric; all other cases retain fitted B.
   bool coulomb_only_raw{};
   DfMetricWhitening metric_whitening{DfMetricWhitening::Automatic};
+  // Synchronous preparation out-parameter for a caller that owns an exact
+  // stationary fallback. A response refusal leaves the candidate unpublished.
+  bool* stationary_response_refused{};
 };
 
 /** Checked capacities shared by the common planner and native allocator.

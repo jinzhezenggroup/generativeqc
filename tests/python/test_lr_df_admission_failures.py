@@ -47,6 +47,7 @@ struct AutomaticLrFitRefused final : std::exception {};
 enum class Failure { none, allocation, primary_allocation, unsupported, invalid, cuda, unresolved };
 Failure failure=Failure::none;
 int live_fitted=0;
+bool wb97x_domain=false;
 namespace core { struct System {}; }
 namespace scf {
 enum class FockSpin { Restricted, Unrestricted };
@@ -63,7 +64,8 @@ class PreparedFockPlan {
   bool fitted_;
  public:
   PreparedFockPlan(const core::System&,const core::System*,Strategy strategy,int,
-                   std::size_t budget,unsigned direct,unsigned fitted,int)
+                   std::size_t budget,unsigned direct,unsigned fitted,int,
+                   std::nullopt_t,std::nullopt_t,bool* response_refused)
       : fitted_(strategy.spec.coulomb.approximation==FockApproximation::DensityFitted) {
     assert(budget<=64);
     if (!fitted_) { assert(live_fitted==0 && direct<=1 && !fitted); return; }
@@ -74,6 +76,10 @@ class PreparedFockPlan {
     if (failure==Failure::invalid) throw std::invalid_argument("invalid control");
     if (failure==Failure::cuda)
       throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR,"solver failure");
+    if (response_refused && failure==Failure::unresolved) {
+      *response_refused=true;
+      throw generativeqc::Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,"response refused");
+    }
     ++live_fitted;
   }
   ~PreparedFockPlan() { if (fitted_) --live_fitted; }
@@ -86,9 +92,12 @@ struct ExecutionPlan {
   bool density_fitted_range_exchange=true,automatic_density_fitted_range_exchange=true;
   double short_range_exchange=.15,long_range_exchange=1,range_omega=.3;
 };
-struct Options { double screening_tolerance=1e-14,density_fitting_relative_threshold=1e-10; };
+struct Options {
+  double screening_tolerance=1e-14,density_fitting_relative_threshold=1e-10;
+  std::size_t reference_memory_budget_bytes{},density_fitting_memory_budget_bytes{};
+};
 bool ks_is_unrestricted(const ExecutionPlan&) { return false; }
-bool ks_is_wb97x_rks(const ExecutionPlan&) noexcept { return false; }
+bool ks_is_wb97x_rks(const ExecutionPlan&) noexcept { return wb97x_domain; }
 enum class Wb97xLrResponseAction { KeepFitted, PrepareExact, RequireFreshPreparation };
 constexpr Wb97xLrResponseAction wb97x_lr_response_action(bool initial_geometry,
                                                          bool primary_admitted,
@@ -108,6 +117,9 @@ struct Primary {
   const core::System* auxiliary_system() const { return nullptr; }
   bool density_fitting_response_valid() const noexcept { return true; }
 };
+namespace runtime::df_progress {
+struct Scope { explicit Scope(const char*) {} void finish() {} };
+}
 struct Owner {
   ExecutionPlan execution_plan_;
   Options options_;
@@ -116,20 +128,24 @@ struct Owner {
   Primary fock_;
   std::optional<scf::Strategy> range_strategy_;
   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
-  const void* cuda_stationary_shape_binding() const noexcept { return nullptr; }
+  const int* capacity_{};
+  bool fitted_lr_response_refused_{};
+  bool cuda_stationary_shape_binding() const noexcept { return wb97x_domain; }
 """
 
 FACTORY = r"""
 struct PackedEriRequest { std::size_t maximum_bytes; };
 struct ShellEriRequest { std::size_t maximum_bytes; };
 struct KsPreparedState : Owner {
-  KsPreparedState(int,const core::System&,ExecutionPlan plan,Options,int,
-                  generativeqc_backend backend,int,const core::System*,const int*,
+  KsPreparedState(int,const core::System&,ExecutionPlan plan,Options opts,int,
+                  generativeqc_backend backend,int,const core::System*,const int* capacity,
                   std::optional<PackedEriRequest> packed_eri,
                   std::optional<ShellEriRequest> shell_eri, bool initial_geometry) {
     assert(!packed_eri && !shell_eri);  // Optional LR admission does not cache exact ERIs.
     execution_plan_=plan;
+    options_=opts;
     backend_=backend;
+    capacity_=capacity;
     if (plan.density_fitted_range_exchange && failure==Failure::primary_allocation)
       throw std::bad_alloc();
     prepare_range_exchange(0, initial_geometry);
@@ -199,5 +215,27 @@ int main() {
   failure=Failure::primary_allocation;
   const auto replay=owner.make_plan(core::System{}, {}, false);
   assert(!replay->execution_plan_.density_fitted_range_exchange);
+
+  wb97x_domain=true;
+  failure=Failure::unresolved;
+  auto early=owner.make_plan(core::System{});
+  assert(early->fitted_lr_response_refused_);
+  assert(!early->execution_plan_.density_fitted_range_exchange && live_fitted==0);
+  // Explicit DF/reference/capacity budgets must unwind and rebuild with full cap.
+  for (int budget_case=0; budget_case<3; ++budget_case) {
+    Batch budgeted;
+    budgeted.backend_=GENERATIVEQC_BACKEND_CUDA;
+    if (budget_case==0) budgeted.options_.density_fitting_memory_budget_bytes=64;
+    if (budget_case==1) budgeted.options_.reference_memory_budget_bytes=64;
+    if (budget_case==2) budgeted.capacity_=std::make_unique<int>(1);
+    auto rebuilt=budgeted.make_plan(core::System{});
+    assert(!rebuilt->fitted_lr_response_refused_);
+    assert(!rebuilt->execution_plan_.density_fitted_range_exchange && live_fitted==0);
+  }
+  try { owner.make_plan(core::System{}, {}, true); return 1; }
+  catch (const generativeqc::Error& error) {
+    assert(error.status()==GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+    assert(live_fitted==0);
+  }
 }
 """
