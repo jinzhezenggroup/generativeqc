@@ -1,0 +1,55 @@
+--- profile_one.c1
++++ profile_one.round2
+@@ -59,6 +59,41 @@
+         raise SystemExit(0)  # Explicit capability comparison, never a successful endpoint.
+     finally:
+         generativeqc.PrecisionCalculator = PrecisionCalculator
++    ao_receipt = {}
++    if os.environ.get("S2R2_COLLECT_AO_DIAGNOSTIC") == "1":
++        import ctypes
++        from generativeqc import _native
++        from generativeqc.batch import PreparedBatch
++
++        fields = (
++            "requested selected tiles empty_tiles min_active max_active active_sum "
++            "discovery_ao_jet_values point_ao_visits point_ao_square_sum dense_point_ao_square_sum "
++            "discovery_d2h_bytes reserved_device_bytes host_peak_bytes xc_evaluations"
++        ).split()
++
++        class AoDiagnostic(ctypes.Structure):
++            _fields_ = [
++                ("struct_size", ctypes.c_uint32), ("abi_version", ctypes.c_uint32),
++                *((name, ctypes.c_uint64) for name in fields),
++                ("cutoff", ctypes.c_double), ("discovery_seconds", ctypes.c_double),
++            ]
++
++        execute_prepared = PreparedBatch.execute
++
++        def execute_with_diagnostics(batch, *args, **kwargs):
++            result = execute_prepared(batch, *args, **kwargs)
++            getter = batch._library.generativeqc_batch_get_ks_ao_selection_diagnostic_v1
++            getter.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(AoDiagnostic)]
++            getter.restype = ctypes.c_int
++            diagnostic = AoDiagnostic(ctypes.sizeof(AoDiagnostic), _native.ABI_VERSION)
++            status = getter(batch._batch, 0, ctypes.byref(diagnostic))
++            _native.check(batch._library, status)
++            ao_receipt.update({field: getattr(diagnostic, field) for field in
++                               (*fields, "cutoff", "discovery_seconds")})
++            return result
++
++        PreparedBatch.execute = execute_with_diagnostics
++
+     original = PrecisionCalculator.singlepoint
+     captured = None
+     def observe(self, *args, **kwargs):
+@@ -90,7 +125,9 @@
+                     gates=base.gates(atoms(sid), energy, forces, limits),
+                     route=ks.range_exchange_route if ks is not None else None,
+                     grid_points=ks.grid_points if ks is not None else None,
+-                    tile_points=ks.tile_points if ks is not None else None, **diagnostic)
++                    tile_points=ks.tile_points if ks is not None else None,
++                    ks_history=ks.to_payload()["history"] if ks is not None else None,
++                    ao_selection=ao_receipt or None, **diagnostic)
+ else:
+     import bse_inputs
+     from gpu4pyscf.df import df, df_jk

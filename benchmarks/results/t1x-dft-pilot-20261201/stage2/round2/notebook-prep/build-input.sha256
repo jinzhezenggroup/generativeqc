@@ -1,0 +1,13 @@
+aaf99caa897661bb14d864b1c5407ca093865faf4029a4d4d13503756ccf4568  ./arm_exec.py
+ce13f83f96b41b24ac5414fdd22c2ee4cb2cae06702bef8c70b53463aca18c46  ./base-source/master-inventory.json.gz
+4f73b50f099a319ddc0749f03388f17ca5101bc480b1725650c2bb4975e05957  ./base-source/master-overlay.tar.gz
+50c155278a3c58721f4926edaf9c049ed424b495d882c718d91aa662cb94c4f7  ./base-source/master-source.json
+c198c576f511fd4ee3505c7645a014f3fd842e7a4270498c130c0c8885fcf4b5  ./build-round2.sh
+71d1929c9714dab8419627f37abad26692fa0ef312300607ef9ae546812c0045  ./make_campaign_config_v2.py
+1f3975784e79f97f94b6c6e65da082cd25f5af86752c7a498707b4af9e8289cc  ./patches/df-exact-lr.patch
+bb981e37323018583fb9ea65056f0245d323850074e7dbcf8e2db7088b8ee5e1  ./patches/direct-xc.patch
+50c155278a3c58721f4926edaf9c049ed424b495d882c718d91aa662cb94c4f7  ./source-lock/base.json
+bff9a10dfe3c44c80895040e188db2b1fb37742b9cde5666b44ad4a8e4af04d8  ./source-lock/df-exact-lr.json
+47b0988c1384d61a503b38ff4f4e41c11ea8b49c3be5d14734089869747e5e6e  ./source-lock/direct-xc.json
+989f79bbb90c8444516def6cb6a44675306d38a3ea4fb0e9168991de14b49fe5  ./stage_master_remote.py
+e42abd4f3e3b851eefc1b94244cca51c1c40ead4af3b7419094a191c9e8168d3  ./verify_build.py
