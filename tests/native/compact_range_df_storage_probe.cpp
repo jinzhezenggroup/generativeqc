@@ -57,9 +57,10 @@ int main() {
   }
   constexpr std::size_t reserve = 1ULL << 30, primary = 109228032, correction = 166723584;
   assert(compact_ks_packing_quote(reserve + primary + correction, reserve, primary, correction));
-  assert(!compact_ks_packing_quote(reserve + primary + correction - 1, reserve, primary, correction));
+  assert(
+      !compact_ks_packing_quote(reserve + primary + correction - 1, reserve, primary, correction));
   assert(!compact_ks_packing_quote(std::numeric_limits<std::size_t>::max(), 1,
-                                  std::numeric_limits<std::size_t>::max(), 1));
+                                   std::numeric_limits<std::size_t>::max(), 1));
   assert(compact_ks_packing_rank_admitted(DfCompactKsPackedRank::Full, true, true));
   assert(!compact_ks_packing_rank_admitted(DfCompactKsPackedRank::Full, true, false));
   assert(compact_ks_packing_rank_admitted(DfCompactKsPackedRank::Deficient, true, false));

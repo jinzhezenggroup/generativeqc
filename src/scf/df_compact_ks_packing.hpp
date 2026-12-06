@@ -8,7 +8,7 @@ namespace generativeqc::scf {
 enum class DfCompactKsPackedRank { Inactive, Full, Deficient };
 
 constexpr bool compact_ks_packing_rank_admitted(DfCompactKsPackedRank requested,
-                                               bool response_valid, bool full_rank) noexcept {
+                                                bool response_valid, bool full_rank) noexcept {
   return requested != DfCompactKsPackedRank::Inactive && response_valid &&
          full_rank == (requested == DfCompactKsPackedRank::Full);
 }

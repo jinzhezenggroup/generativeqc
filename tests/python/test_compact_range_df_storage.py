@@ -41,8 +41,27 @@ def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
                 return _native.STATUS_NOT_IMPLEMENTED
             values, count = args[-2:]
             absent = (1 << 64) - 1
-            values[:count] = (0, absent, 0, 0, 1, 2, 0, 1, absent, 0,
-                              4096, absent, 0, 0, 0, 12, 0, 3, 0)
+            values[:count] = (
+                0,
+                absent,
+                0,
+                0,
+                1,
+                2,
+                0,
+                1,
+                absent,
+                0,
+                4096,
+                absent,
+                0,
+                0,
+                0,
+                12,
+                0,
+                3,
+                0,
+            )
             return 0
 
         generativeqc_internal_calculation_get_ks_execution_selection_v1 = read

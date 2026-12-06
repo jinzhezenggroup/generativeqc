@@ -223,15 +223,17 @@ _EXECUTION_SELECTION_FIELDS = (
     "occupied_xc_provisional_builds",
     "warm_energy_rebase_builds",
 )
-_EXECUTION_SELECTION_FLAGS = frozenset({
-    "full_range_packed_by_policy",
-    "erf_packed_by_policy",
-    "df_erf_response_refused",
-    "capacity_spectral_panel",
-    "compact_xc_eligible",
-    "compact_xc_force_matched",
-    "compact_xc_descended",
-})
+_EXECUTION_SELECTION_FLAGS = frozenset(
+    {
+        "full_range_packed_by_policy",
+        "erf_packed_by_policy",
+        "df_erf_response_refused",
+        "capacity_spectral_panel",
+        "compact_xc_eligible",
+        "compact_xc_force_matched",
+        "compact_xc_descended",
+    }
+)
 
 
 def _execution_selection(
@@ -250,8 +252,11 @@ def _execution_selection(
         return None
     _native.check(library, status)
     return {
-        field: None if value == (1 << 64) - 1
-        else bool(value) if field in _EXECUTION_SELECTION_FLAGS else value
+        field: None
+        if value == (1 << 64) - 1
+        else bool(value)
+        if field in _EXECUTION_SELECTION_FLAGS
+        else value
         for field, value in zip(_EXECUTION_SELECTION_FIELDS, values, strict=True)
     }
 

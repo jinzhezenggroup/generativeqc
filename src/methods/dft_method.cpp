@@ -740,10 +740,10 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
 #endif
 }
 
-bool compact_range_df_workload(
-    const core::System& orbital, const core::System* auxiliary, const scf::ScfOptions& options,
-    const NativeKsExecutionPlan& plan, generativeqc_backend backend,
-    const runtime::DeviceCapacityReservation* capacity, bool singleton) {
+bool compact_range_df_workload(const core::System& orbital, const core::System* auxiliary,
+                               const scf::ScfOptions& options, const NativeKsExecutionPlan& plan,
+                               generativeqc_backend backend,
+                               const runtime::DeviceCapacityReservation* capacity, bool singleton) {
   if (!singleton || backend != GENERATIVEQC_BACKEND_CUDA ||
       options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
       options.precision_mode != GENERATIVEQC_PRECISION_FP64 || plan.spin_channels != 1 ||
@@ -761,26 +761,26 @@ bool compact_range_df_workload(
            term.op == scf::FockOperator::FullRange && term.omega == 0.0;
   };
   const auto& spec = options.resolved_fock_build->spec;
-  return dft::compact_range_df({
-      spec.spin == scf::FockSpin::Restricted,
-      orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
-          auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
-          dft::compact_range_df_all_electron(orbital) &&
-          dft::compact_range_df_all_electron(*auxiliary),
-      full_fit(spec.coulomb) && full_fit(spec.exchange), false,
-      dft::compact_range_df_resource_contract(
-          scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
-          capacity || runtime::active_device_resource_ledger, options.reference_memory_budget_bytes,
-          options.density_fitting_memory_budget_bytes),
-      molecule::ao_count(orbital), molecule::ao_count(*auxiliary),
-      maximum_angular(orbital), maximum_angular(*auxiliary)});
+  return dft::compact_range_df(
+      {spec.spin == scf::FockSpin::Restricted,
+       orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+           auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+           dft::compact_range_df_all_electron(orbital) &&
+           dft::compact_range_df_all_electron(*auxiliary),
+       full_fit(spec.coulomb) && full_fit(spec.exchange), false,
+       dft::compact_range_df_resource_contract(
+           scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
+           capacity || runtime::active_device_resource_ledger,
+           options.reference_memory_budget_bytes, options.density_fitting_memory_budget_bytes),
+       molecule::ao_count(orbital), molecule::ao_count(*auxiliary), maximum_angular(orbital),
+       maximum_angular(*auxiliary)});
 }
 
 #if GENERATIVEQC_HAS_CUDA
 bool compact_range_df_packing_fits(const core::System& orbital, const core::System* auxiliary,
-                                  const scf::ScfOptions& options, const NativeKsExecutionPlan& plan,
-                                  const dft::GridSpec& grid, generativeqc_backend backend,
-                                  int device) {
+                                   const scf::ScfOptions& options,
+                                   const NativeKsExecutionPlan& plan, const dft::GridSpec& grid,
+                                   generativeqc_backend backend, int device) {
   std::size_t maximum_angular{};
   for (const auto& shell : orbital.shells)
     maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
@@ -794,8 +794,8 @@ bool compact_range_df_packing_fits(const core::System& orbital, const core::Syst
   const auto live = scf::cuda_density_fitting_memory_info(device);
   const auto reserve = std::max<std::size_t>(1ULL << 30, live.total_bytes / 8);
   const auto correction_peak = std::max(df_peak, exact_peak);
-  const bool fits =
-      live.available && scf::compact_ks_packing_quote(live.free_bytes, reserve, df_peak, correction_peak);
+  const bool fits = live.available && scf::compact_ks_packing_quote(live.free_bytes, reserve,
+                                                                    df_peak, correction_peak);
   runtime::df_progress::Scope quote("ks_packed_owner_group");
   runtime::df_progress::number("owner_group_available_bytes", live.free_bytes);
   runtime::df_progress::number("owner_group_reserve_bytes", reserve);
@@ -833,13 +833,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
                         16, device, options_.density_fitting_memory_budget_bytes)
                   : nullptr),
 #endif
-        compact_range_df_(compact_range_df_workload(
-            system_, auxiliary ? &*auxiliary : nullptr, options_, execution_plan_, backend_,
-            capacity, singleton)),
+        compact_range_df_(compact_range_df_workload(system_, auxiliary ? &*auxiliary : nullptr,
+                                                    options_, execution_plan_, backend_, capacity,
+                                                    singleton)),
 #if GENERATIVEQC_HAS_CUDA
         compact_df_packing_(compact_range_df_ && initial_geometry &&
-                            compact_range_df_packing_fits(
-                                system_, &*auxiliary, options_, execution_plan_, grid, backend_, device)),
+                            compact_range_df_packing_fits(system_, &*auxiliary, options_,
+                                                          execution_plan_, grid, backend_, device)),
 #endif
         ordinary_fock_(
             execution_plan.cosx_v1

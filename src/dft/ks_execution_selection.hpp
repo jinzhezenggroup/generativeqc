@@ -33,12 +33,24 @@ struct KsExecutionSelection {
 
   // Fixed ordering for the private *_get_ks_execution_selection_v1 copy-out.
   constexpr std::array<std::uint64_t, field_count> values() const noexcept {
-    return {full_range_storage, erf_storage, full_range_packed_by_policy,
-            erf_packed_by_policy, df_erf_response_refused, exact_erf_actions,
-            geometry_rys_actions, gpu_replay_erf_actions, erf_force_panel,
-            capacity_spectral_panel, scf_tile_points, force_tile_points,
-            compact_xc_eligible, compact_xc_force_matched, compact_xc_descended,
-            xc_builds, indexed_xc_builds, occupied_xc_provisional_builds,
+    return {full_range_storage,
+            erf_storage,
+            full_range_packed_by_policy,
+            erf_packed_by_policy,
+            df_erf_response_refused,
+            exact_erf_actions,
+            geometry_rys_actions,
+            gpu_replay_erf_actions,
+            erf_force_panel,
+            capacity_spectral_panel,
+            scf_tile_points,
+            force_tile_points,
+            compact_xc_eligible,
+            compact_xc_force_matched,
+            compact_xc_descended,
+            xc_builds,
+            indexed_xc_builds,
+            occupied_xc_provisional_builds,
             warm_energy_rebase_builds};
   }
 };

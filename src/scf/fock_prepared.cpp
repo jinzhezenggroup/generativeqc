@@ -629,10 +629,10 @@ struct PreparedFockPlan::Impl {
       };
       bool compact_packed_selected = false;
       const auto choose_compact_packed = [&](const DensityFittingTilePlan& ordinary, std::size_t n,
-                                              std::size_t a, std::size_t fixed) {
+                                             std::size_t a, std::size_t fixed) {
         compact_packed_selected = false;
-        if (compact_ks_packed_rank == DfCompactKsPackedRank::Inactive || !reserved_rank ||
-            budget || !resolved.live_resource || !resolved.response_bytes ||
+        if (compact_ks_packed_rank == DfCompactKsPackedRank::Inactive || !reserved_rank || budget ||
+            !resolved.live_resource || !resolved.response_bytes ||
             diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic ||
             !ordinary.stores_full_three_center ||
             ordinary.value_storage.pairs != DfPairStorage::Dense)
@@ -641,7 +641,8 @@ struct PreparedFockPlan::Impl {
           const auto packed = plan_requested_density_fitting_tiles(
               DfPairStorageRequest::SymmetricLowerSingle, 1, n, a, n, reserved_rank, plan_budget,
               fixed, true, 0, true);
-          if (!packed.stores_full_three_center || packed.value_storage.rank_capacity < reserved_rank ||
+          if (!packed.stores_full_three_center ||
+              packed.value_storage.rank_capacity < reserved_rank ||
               packed.peak_workspace_bytes > plan_budget)
             return ordinary;
           compact_packed_selected = true;
@@ -699,9 +700,9 @@ struct PreparedFockPlan::Impl {
       auto tiles = plan_values(nbf, naux, metadata_bytes);
       tiles = choose_compact_packed(tiles, nbf, naux, metadata_bytes);
 #if GENERATIVEQC_HAS_CUDA
-      const auto actual_request =
-          compact_packed_selected ? DfPairStorageRequest::SymmetricLowerSingle
-                                  : diagnostic.variant.df_pair_storage_request;
+      const auto actual_request = compact_packed_selected
+                                      ? DfPairStorageRequest::SymmetricLowerSingle
+                                      : diagnostic.variant.df_pair_storage_request;
       // Keep B/U and panel geometry unchanged. Minimum-resident promotion may
       // leave only a few bytes unused even when live fractional headroom can
       // hold E. Offer the existing shape-bounded ceiling, preserve the response
@@ -718,8 +719,8 @@ struct PreparedFockPlan::Impl {
       bool rebalanced_source = false;
       const auto source_tiles = [&](std::size_t extra_bytes) {
         return plan_requested_density_fitting_tiles(
-            actual_request, 1, nbf, naux, nbf, reserved_rank,
-            plan_budget, add_size(metadata_bytes, extra_bytes), true, 0, true);
+            actual_request, 1, nbf, naux, nbf, reserved_rank, plan_budget,
+            add_size(metadata_bytes, extra_bytes), true, 0, true);
       };
       // LR response regenerates physical A even when forward B is resident.
       // Let optional immutable E displace interchangeable value staging, not
@@ -946,9 +947,9 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    DfCompactKsPackedRank compact_ks_packed_rank) {
   const auto prepare = [&](DfCompactKsPackedRank rank) {
     return std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
-                                  retained_direct_derivative_order, retained_fitted_derivative_order,
-                                  projection_reservation, packed_eri, shell_eri,
-                                  stationary_response_refused, rank);
+                                  retained_direct_derivative_order,
+                                  retained_fitted_derivative_order, projection_reservation,
+                                  packed_eri, shell_eri, stationary_response_refused, rank);
   };
   try {
     impl_ = prepare(compact_ks_packed_rank);

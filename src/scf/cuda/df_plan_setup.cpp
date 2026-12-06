@@ -951,10 +951,9 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
   }
   if (storage.compact_ks_rank_refused &&
-      (batch_size != 1 ||
-       !compact_ks_packing_rank_admitted(storage.compact_ks_packed_rank,
-                                         diagnostics[0].response_valid,
-                                         candidate->metric_full_rank[0] != 0))) {
+      (batch_size != 1 || !compact_ks_packing_rank_admitted(storage.compact_ks_packed_rank,
+                                                            diagnostics[0].response_valid,
+                                                            candidate->metric_full_rank[0] != 0))) {
     *storage.compact_ks_rank_refused = true;
     detail = "compact KS packed metric rank or response did not qualify";
     return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);

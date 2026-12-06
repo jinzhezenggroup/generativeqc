@@ -2654,7 +2654,8 @@ generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& 
                                                     CudaDirectJkPlan* plan, FockBuildSpec spec,
                                                     const double* density, std::size_t elements,
                                                     double* exchange, int* numerical_error,
-                                                    std::string& detail, bool* executed_geometry_rys) {
+                                                    std::string& detail,
+                                                    bool* executed_geometry_rys) {
   if (executed_geometry_rys) *executed_geometry_rys = false;
   if (source.owner != plan || spec.spin != FockSpin::Restricted || spec.coulomb.present ||
       !spec.exchange.present || spec.exchange.op != FockOperator::LongRange ||
