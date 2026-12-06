@@ -1,0 +1,19 @@
+2026-12-06T22:20:04Z
+check-route-report.py: OK
+check-worker-counters.py: OK
+compare-to-d10.py: OK
+final-route-readback.py: OK
+final-route-report.py: OK
+negative-campaign.py: OK
+packed-planner-campaign.py: OK
+prepare-worker-fixture.py: OK
+qualify-production.py: OK
+qualify-retained.py: OK
+resident-ao-campaign.py: OK
+trace-frozen-worker.py: OK
+run-retained-checks.sh: OK
+d10-qualification.json.gz: OK
+Python 3.10.12
+The AST blanket glob included a macOS AppleDouble sidecar from the staged tar archive.
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xa3 in position 45: invalid start byte
+The clean archive and exact checksum-list syntax check are recorded in qz-driver-checks-v5.txt.

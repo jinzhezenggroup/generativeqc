@@ -16,6 +16,8 @@ case "$stage" in
     engagement) reserve=2500 ;;
     dense) reserve=400 ;;
     worker) reserve=400 ;;
+    direct) reserve=500 ;;
+    negatives) reserve=600 ;;
     *) exit 2 ;;
 esac
 
@@ -60,10 +62,10 @@ finish() {
             -type f \( -name '*.json' -o -name '*.jsonl' -o -name '*.log' -o -name '*.memory-mib' -o -name '*.csv' \) -print0 |
             tar --null -T - -czf "$saved/raw.tar.gz"
         sha256sum "$saved/raw.tar.gz" > "$saved/raw.sha256"
-        for file in engagement.json dense-negative.json; do
+        for file in engagement.json dense-negative.json direct.json negatives.json; do
             [[ ! -f "results/$file" ]] || gzip -c "results/$file" > "$saved/$file.gz"
         done
-        for file in worker/membership.json worker/l[35]-readback.jsonl worker/counts.json; do
+        for file in worker/membership.json worker/l[35]-readback.jsonl worker/counts.json worker/worker-fields.json; do
             [[ ! -f "$file" ]] || cp "$file" "$saved/"
         done
     ) || arc=$?
@@ -100,6 +102,13 @@ case "$stage" in
     dense)
         "$python" -I -B qualify-retained.py dense "$project" "$candidate" \
             "$revision" "$work/results-root/results"
+        ;;
+    direct)
+        "$python" -I -B qualify-production.py direct "$project" "$candidate" \
+            "$revision" "$work/results-root/results" --master "$master" --master-revision "$master_rev"
+        ;;
+    negatives)
+        "$python" -I -B negative-campaign.py "$master" "$candidate" "$project" "$work/results-root/results"
         ;;
     worker)
         fixture=$work/results-root/worker

@@ -113,7 +113,7 @@ def engage(campaign, incumbent, archive):
 
                 rows.append(dict(
                     case, level=level, endpoint=endpoint, master_endpoint=base_endpoint,
-                    delta_to_master=delta, tiles=tiles, planner=planner, factors=factors,
+                    caps=caps, delta_to_master=delta, tiles=tiles, planner=planner, factors=factors,
                     force_erf=erf_response, master_force_erf=base_erf_response,
                     master_factors=base_factors, master_requested_storage=base_request,
                     master_tiles=d9.observed_tiles(base, base_path),

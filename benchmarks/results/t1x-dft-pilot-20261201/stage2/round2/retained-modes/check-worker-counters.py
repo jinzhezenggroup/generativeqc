@@ -15,6 +15,7 @@ def main():
     index = {r["level"]: r for r in json.loads((fixture / "counts.json").read_text())}
     if set(index) != {3, 5}:
         raise ValueError("expected both registered levels")
+    worker_fields = []
     for level in (3, 5):
         worker = jsonlines(fixture / f"l{level}-worker/records.jsonl")
         trace = jsonlines(fixture / f"l{level}-readback.jsonl")
@@ -36,7 +37,13 @@ def main():
             point = b["execution"]["point_binding"]
             if point["point_batch_launcher_bound"] or not point["point_launcher_bound"]:
                 raise ValueError(f"incorrect executed point binding for {a['id']}")
+            worker_fields.append({
+                "level": level, "id": a["id"], "passed": a["passed"],
+                "diagnostic_errors": a.get("diagnostic_errors"),
+                **{name: a[name] for name in fields},
+            })
         print(f"PASS L{level} {len(trace)} worker calls and {sum(row['fock_builds'] for row in trace)} Fock builds")
+    (fixture / "worker-fields.json").write_text(json.dumps(worker_fields, indent=2) + "\n")
 
 
 if __name__ == "__main__":
