@@ -156,3 +156,90 @@ actual free space between 78,920,220,672 and 82,858,672,128 bytes, with
 zero residency at either level.
 [Capacity](compact-vxc-engagement/capacity-summary.json) ·
 [Physical headroom](compact-vxc-engagement/physical-headroom.json)
+
+## D10 decision
+
+D10 was committed and pushed as `a1ca69be197887c01033ac72ad647fe93e1a5ade`
+at **20:21:08Z**. The run began at **20:21:40Z** and ended at
+**20:53:37Z**. It used the same verified library in both arms with the
+registered worker hash `8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de`.
+Automatic used all switches off. D10 used D9 plus R1 and compact indexed
+FP64 Vxc. R1 contributed zero resident bytes.
+[Declaration](declared-arm.json) · [Git time](decision/declared-git.txt) · [Window](decision/window)
+
+The qz readback independently verified 154 plain cold E+F pairs and
+350 commands. It included all eight fitted and 13 exact controls at both
+grids. All fitted cases cleared their individual repeat spread. All
+compared endpoints stayed inside the frozen energy and force caps with
+unchanged convergence, route and physical work. The maxima against
+the operator-matched oracle were 6.245642e-9 Eh and 5.102475e-6 Eh/Bohr.
+Per-case times and spreads are retained separately from their means.
+[Timing pairs](decision/PAIRS.tsv) · [Archive readback](decision/paired-readback.json) ·
+[Projection data](decision/projection.json)
+
+| Grid | Role | Automatic mean s | D10 mean s | Mean paired saving ms | Mean paired spread ms | Resolved | Pairs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| L3 | Fitted | 1.213298 | 0.873468 | 337.911 | 41.725 | 8 / 8 | 24 |
+| L3 | Exact | 2.453396 | 2.349754 | 110.231 | 62.324 | 12 / 13 | 47 |
+| L5 | Fitted | 1.669927 | 1.120761 | 545.767 | 46.123 | 8 / 8 | 24 |
+| L5 | Exact | 2.940352 | 2.846016 | 99.392 | 96.765 | 8 / 13 | 59 |
+
+The registered D10 comparison alone drives the projection. The 275 tune
+and 3,600 development configurations are covered by the measured
+AO, auxiliary and shell envelope, with zero uncovered review-1
+stream-cost weight. The tune point margin thresholds are
+1.2771884703 (L3) and 1.2531010917 (L5). Both conventions pass those
+thresholds, the tune lower-bound condition and the development
+lower-bound condition. The conditional tune stream check therefore
+stayed untriggered. [Projection and coverage](decision/projection.json)
+
+| Grid | Calibration | Equivalent fitted x | Tune point | Tune lower | Development point | Development 95% interval |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| L3 | Relative, decision | 25.296029% | 1.546029 | 1.475701 | 1.486365 | [1.463428, 1.509179] |
+| L5 | Relative, decision | 31.121006% | 1.640905 | 1.596857 | 1.592869 | [1.576264, 1.609435] |
+| L3 | Absolute, sensitivity | 40.141455% | 1.925199 | 1.837624 | 1.829079 | [1.788304, 1.870185] |
+| L5 | Absolute, sensitivity | 40.787151% | 1.911824 | 1.860503 | 1.843831 | [1.815436, 1.872236] |
+
+**D10 clears the projection checkpoint.** Its relative x exceeds
+14.156% at L3 and 14.630% at L5. The projected tune and development
+ratios are planning evidence from the control pairs. The separate
+entry-gate campaigns remain a later checkpoint.
+
+## Fitted endpoint attribution
+
+Separate cold pairs compared D9 and D10 on the eight fitted controls at
+each level using the same binary. The readback verified 52 pairs and
+120 commands. R1 remained on the one-tile fallback. The resolved L5
+endpoint improvement exceeds the 30 ms target, with all eight cases
+above their individual repeat spread. These pairs provide attribution
+and are separate from the deciding comparison.
+[Attribution readback](attribution/analysis.json) · [Pairs](attribution/PAIRS.tsv) ·
+[Window](attribution/window)
+
+| Level | D9 mean s | D10 mean s | Mean paired saving ms | Mean paired spread ms | Resolved positive | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| L3 | 0.970981 | 0.867087 | 100.823 | 41.704 | 7 / 8 | 28 |
+| L5 | 1.411484 | 1.140657 | 270.725 | 39.398 | 8 / 8 | 24 |
+
+## Coordinator checkpoint
+
+The N′, F4, XC tile and compact Vxc drafts cover their independent
+scope and validation. The R1 document records the proposed scope
+and the missing positive engagement evidence. Claude reviews the
+drafts before any production selection or entry-gate run.
+[Storage](pr-drafts/storage-nprime.md) · [F4](pr-drafts/f4-spectral-tile.md) ·
+[XC tiles](pr-drafts/fitted-xc-tiles.md) · [Vxc](pr-drafts/compact-vxc.md) ·
+[R1](pr-drafts/r1-resident-ao.md)
+
+The first profile invocation stopped before opening a GPU window on
+`cp: cannot stat '/tmp/gqc-s2r2-065232/add9-engagement/drivers/.': No such file or directory`.
+The capture used the signed driver bundle after that path correction.
+The qz shell and Python syntax checks passed. The separate host pytest
+probes were unavailable in the qz Python environment
+(`/root/miniconda3/bin/python3.13: No module named pytest`).
+The verified CUDA builds and independent H100 endpoint checks are recorded above.
+
+Addendum 10 used **1.287500 H100 card-hours**. The Round 2
+total is **12.266944 card-hours**. At 21:03:59Z the notebook was
+RUNNING on `qb-prod-gpu100`, with 3 h 48 min 18 s to its scheduled
+runtime cap. [Ledger](CARD-HOURS.md)

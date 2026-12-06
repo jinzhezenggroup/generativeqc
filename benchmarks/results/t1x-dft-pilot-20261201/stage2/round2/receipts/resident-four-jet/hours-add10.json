@@ -1,0 +1,91 @@
+{
+  "round2_prior_seconds": 39526,
+  "round2_prior_card_hours": 10.979444444444445,
+  "addendum10_seconds": 4635,
+  "addendum10_card_hours": 1.2875,
+  "round2_seconds": 44161,
+  "round2_card_hours": 12.266944444444444,
+  "windows": [
+    {
+      "stage": "s2r1-round2-add10-d9-profile",
+      "start": "2026-12-06T19:26:56Z",
+      "end": "2026-12-06T19:27:35Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 39,
+      "card_hours": 0.010833333333333334
+    },
+    {
+      "stage": "s2r1-round2-build-resident-four-jet-3a203a7",
+      "start": "2026-12-06T19:32:24Z",
+      "end": "2026-12-06T19:33:53Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 89,
+      "card_hours": 0.024722222222222222
+    },
+    {
+      "stage": "s2r1-round2-add10-resident-ao-engagement",
+      "start": "2026-12-06T19:36:25Z",
+      "end": "2026-12-06T19:37:03Z",
+      "node": "qb-prod-gpu100",
+      "exit": 1,
+      "seconds": 38,
+      "card_hours": 0.010555555555555556
+    },
+    {
+      "stage": "s2r1-round2-add10-resident-ao-engagement",
+      "start": "2026-12-06T19:38:34Z",
+      "end": "2026-12-06T19:52:44Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 850,
+      "card_hours": 0.2361111111111111
+    },
+    {
+      "stage": "s2r1-round2-build-compact-fitted-vxc-c1c10ec",
+      "start": "2026-12-06T19:54:28Z",
+      "end": "2026-12-06T19:56:57Z",
+      "node": "qb-prod-gpu100",
+      "exit": 1,
+      "seconds": 149,
+      "card_hours": 0.04138888888888889
+    },
+    {
+      "stage": "s2r1-round2-build-compact-fitted-vxc-verified-6c00bde",
+      "start": "2026-12-06T19:59:50Z",
+      "end": "2026-12-06T20:03:29Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 219,
+      "card_hours": 0.060833333333333336
+    },
+    {
+      "stage": "s2r1-round2-add10-compact-vxc-engagement",
+      "start": "2026-12-06T20:04:07Z",
+      "end": "2026-12-06T20:18:15Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 848,
+      "card_hours": 0.23555555555555555
+    },
+    {
+      "stage": "s2r1-round2-add10-decision",
+      "start": "2026-12-06T20:21:40Z",
+      "end": "2026-12-06T20:53:37Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 1917,
+      "card_hours": 0.5325
+    },
+    {
+      "stage": "s2r1-round2-add10-attribution",
+      "start": "2026-12-06T20:55:32Z",
+      "end": "2026-12-06T21:03:38Z",
+      "node": "qb-prod-gpu100",
+      "exit": 0,
+      "seconds": 486,
+      "card_hours": 0.135
+    }
+  ]
+}

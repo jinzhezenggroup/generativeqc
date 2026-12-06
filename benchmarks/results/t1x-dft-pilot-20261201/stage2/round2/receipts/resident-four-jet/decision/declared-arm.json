@@ -1,0 +1,47 @@
+{
+  "revision": "6c00bde761cf14f519f2eb69e0e5446a3057810c",
+  "build_sha256": "9d8c88e134526c1d3a4f770e4b461d899f25d1cc46c5aa0fa2ae507961e89d91",
+  "native_source_identity": "282efa2f62f78eda9fdc086c4f8c0d73f001b4761de354eaace95040f47ee7f3",
+  "cfg_sha256": "cd9c4b7ad9a89f1258fa744878e8258372aecc4fd1ee484f289e901505e2526b",
+  "qualification_sha256": "69d529de311cd55416c960bdb621cdcb75cb225ad8772942116ecb0b59c8b6ec",
+  "profile_qualification_sha256": "06d4f49d425e289fbcfcba4afc13d7cbaf70c14aaebbab5ce73b4ddf7d411f61",
+  "archive_evidence_sha256": "59021bcc27e9cafda2100d6f03ca87651abaf5c2adb32447e036bab0e5f9a270",
+  "worker_sha256": "8619baf35b4386dce74acd89f28ba0fb04f68c9667f2a679d6ba8539c7a2b2de",
+  "accepted": [
+    "scf8192",
+    "force_match",
+    "resident_ao",
+    "compact_vxc"
+  ],
+  "control_levels": 42,
+  "baseline_flags": {},
+  "flags": {
+    "GENERATIVEQC_DIAG_DF_AUTOMATIC_PACKED": "1",
+    "GENERATIVEQC_DIAG_DF_CAPACITY_SPECTRAL_TILE": "1",
+    "GENERATIVEQC_DIAG_KS_DF_SCF_TILE_8192": "1",
+    "GENERATIVEQC_DIAG_KS_DF_MATCH_FORCE_TILE": "1",
+    "GENERATIVEQC_DIAG_KS_DF_RESIDENT_AO": "1",
+    "GENERATIVEQC_DIAG_KS_DF_COMPACT_VXC_GEMM": "1"
+  },
+  "comparison": "Automatic vs D9 + R1 + compact indexed FP64 Vxc",
+  "r1_usage": "Qualifies the bounded refusal only. Stays at zero resident bytes.",
+  "target": "Same registered projections and margins as D9.",
+  "accepted_tiles": {
+    "fitted": [
+      8192,
+      8192
+    ],
+    "exact": [
+      4096,
+      1024
+    ]
+  },
+  "exclusions": [
+    "F3",
+    "F5(a)",
+    "F5(b)",
+    "F5(c)-core",
+    "F5(c)-integrals",
+    "forced both"
+  ]
+}

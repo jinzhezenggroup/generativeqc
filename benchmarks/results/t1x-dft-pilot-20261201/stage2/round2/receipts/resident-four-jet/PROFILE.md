@@ -110,7 +110,7 @@ and 8.30/8.16 ms. The implicit-nucleus kernel belongs to the one-electron
 bridge, where its two launches total about 3.3 ms in each profile
 (`src/scf/cuda/one_electron_gradient_launch.cuh:293–310`).
 Nuclear repulsion itself used one `nuclear_all_kernel` launch of
-0.239–0.240 ms. The single named `occupied_weighted_density_kernel` used
+0.2384–0.2396 ms. The single named `occupied_weighted_density_kernel` used
 0.0056–0.0059 ms before the force span; that excludes its surrounding matrix
 work and final proof.
 [Data](profile/profile-summary.json)
