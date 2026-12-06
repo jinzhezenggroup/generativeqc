@@ -31,7 +31,8 @@ generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& 
                                                     CudaDirectJkPlan* plan, FockBuildSpec spec,
                                                     const double* density, std::size_t elements,
                                                     double* exchange, int* numerical_error,
-                                                    std::string& detail);
+                                                    std::string& detail,
+                                                    bool* executed_geometry_rys = nullptr);
 
 /** Borrow the provider's ordinary nonblocking stream. Density producers,
  * XC and matrix consumers can enqueue on it without an intervening host

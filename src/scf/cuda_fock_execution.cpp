@@ -576,7 +576,8 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
     const PreparedFockPlan& plan, const ResolvedFockBuild& correction, const double* density,
     const double* beta, std::size_t matrix_elements, double* alpha_exchange, double* beta_exchange,
     int* numerical_error, std::string& detail, bool mixed_exchange, std::uint64_t* mixed_work_count,
-    const CudaDirectGeometryLr* geometry_lr) {
+    const CudaDirectGeometryLr* geometry_lr, bool* executed_geometry_rys) {
+  if (executed_geometry_rys) *executed_geometry_rys = false;
   const auto binding = prepared_cuda_fock_binding(plan);
   auto* source = plan.cuda_direct_source();
   const auto& primary = plan.strategy();
@@ -610,7 +611,8 @@ generativeqc_status enqueue_prepared_cuda_exchange_correction(
                                                  numerical_error, detail, mixed_work_count, true);
   if (geometry_lr && !beta && !beta_exchange && spec.exchange.op == FockOperator::LongRange)
     return enqueue_cuda_direct_geometry_lr(*geometry_lr, source, spec, density, matrix_elements,
-                                           alpha_exchange, numerical_error, detail);
+                                           alpha_exchange, numerical_error, detail,
+                                           executed_geometry_rys);
   return enqueue_cuda_direct_jk_device(source, spec, density, beta, matrix_elements, nullptr,
                                        alpha_exchange, beta_exchange, numerical_error, detail);
 }

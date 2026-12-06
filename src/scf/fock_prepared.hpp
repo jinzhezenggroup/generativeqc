@@ -41,6 +41,7 @@ struct FockPreparationDiagnostic {
   FockExecutionVariant variant;
   CudaDensityFittingSourceDiagnostic fitted_source;
   std::vector<CudaDensityFittingMetricDiagnostic> fitted;
+  bool compact_ks_packing_selected{};
 };
 
 /** Optional capacity requested by a method with integral restricted occupations.

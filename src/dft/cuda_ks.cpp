@@ -3027,6 +3027,26 @@ struct CudaKsPlan::Impl : KsStateStorage {
     output.dft_diagnostic.grid_points = xc_layout.npoint;
     output.dft_diagnostic.tile_points = xc_layout.tile_points;
     output.dft_diagnostic.ao_order = xc_layout.jets == 1 ? 0 : 1;
+    if (configured_chunk_width() == 1 && !configured_replay_enabled() && xc &&
+        options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused) {
+      // Host submissions represent actual work on the eager path. Captured or
+      // chunked execution cannot use this per-submission observation.
+      auto& selection = output.dft_diagnostic.execution_selection.emplace();
+      selection.scf_tile_points = xc_layout.tile_points;
+      selection.df_erf_response_refused = fitted_lr_response_refused;
+      const auto& primary = provider.diagnostic();
+      if (!primary.fitted.empty()) {
+        selection.full_range_storage = static_cast<std::uint64_t>(primary.fitted[0].pair_storage);
+        selection.full_range_packed_by_policy = primary.compact_ks_packing_selected;
+      }
+      if (range_provider) {
+        const auto& radial = range_provider->diagnostic();
+        if (!radial.fitted.empty()) {
+          selection.erf_storage = static_cast<std::uint64_t>(radial.fitted[0].pair_storage);
+          selection.erf_packed_by_policy = radial.compact_ks_packing_selected;
+        }
+      }
+    }
     // Scientific domain identity follows the functional, including B3LYP v2.
     output.dft_diagnostic.scf_domain_version = point_domain_version();
     output.initial_density_used = input != nullptr || use_warm;
@@ -3633,6 +3653,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                false);
     ++movement.warm_energy_rebase_fock_actions;
     ++output.fock_builds;
+    if (auto& selection = output.dft_diagnostic.execution_selection)
+      ++selection->warm_energy_rebase_builds;
     if (restored_warm_seed)
       ++output.precision.strict_stage_fock_builds;
     else
@@ -3728,6 +3750,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                 const scf::PreparedCudaOccupiedFockInput* occupied = nullptr) {
     if (!has_range_correction || !range_correction)
       throw std::logic_error("CUDA KS range correction is unavailable");
+    const auto record = [&](bool geometry, bool replay) {
+      auto& selection = output.dft_diagnostic.execution_selection;
+      const auto& term = range_correction->spec.exchange;
+      if (collect_work && selection && term.approximation == scf::FockApproximation::Exact &&
+          term.op == scf::FockOperator::LongRange)
+        selection->observe_erf(geometry, replay);
+    };
     pending_mixed_range_resident = false;
     if (use_source && range_source_active() && mixed_exchange == phase_source->mixed_recurrence()) {
       // Cached FP32 sources are mixed applications, not new recurrences. Clear
@@ -3744,19 +3773,23 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                       range_correction->screening_tolerance, detail, beta_density,
                                       spins == 2 ? range_exchange + matrix : nullptr);
       check(observe_value_dispatch(source_status, false, 1, collect_work), detail);
+      // value_bytes() is the GPU-resident portion of this submitted lease.
+      record(false, phase_source->value_bytes() != 0);
       pending_mixed_range_resident = mixed_exchange;
       return;
     }
     if (!range_provider) {
+      bool geometry_rys{};
       check(
           observe_value_dispatch(
               scf::enqueue_prepared_cuda_exchange_correction(
                   provider, *range_correction, alpha_density, beta_density, matrix, range_exchange,
                   spins == 2 ? range_exchange + matrix : nullptr, range_jk_error, detail,
                   mixed_exchange, mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr,
-                  use_source ? geometry_lr.get() : nullptr),
+                  use_source ? geometry_lr.get() : nullptr, &geometry_rys),
               false, 1, collect_work),
           detail);
+      record(geometry_rys, false);
       return;
     }
 
@@ -3786,6 +3819,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       }
       range_output_ready.record(correction_stream);
       check(cudaStreamWaitEvent(stream, range_output_ready.get(), 0));
+      record(false, false);
     } catch (...) {
       if (submitted) (void)cudaStreamSynchronize(correction_stream);
       throw;
@@ -3900,6 +3934,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
       runtime::cuda_trace::trace_counter("occupied_xc_frame_generation",
                                          pending_occupied_xc ? next_generation : 0);
       runtime::cuda_trace::trace_counter("occupied_xc_provisional", pending_occupied_xc);
+      if (auto& selection = output.dft_diagnostic.execution_selection) {
+        ++selection->xc_builds;
+        selection->indexed_xc_builds +=
+            xc->potential_lowering().candidate.algorithm == "indexed-symmetric-cross-gemm";
+        selection->occupied_xc_provisional_builds += pending_occupied_xc;
+      }
       if (!device_nonlocal || nonlocal_seed_stage) {
         xc->enqueue(density, elements, next_generation, phase, occupied_frame);
         return xc->view(next_generation);

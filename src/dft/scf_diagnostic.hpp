@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "dft/ao_selection_work.hpp"
+#include "dft/ks_execution_selection.hpp"
 #include "scf/coulomb_exchange_work.hpp"
 
 namespace generativeqc::dft {
@@ -77,6 +79,7 @@ struct ScfDiagnostic {
   CudaXcAoSelectionWork cuda_ao_selection;
   scf::CoulombExchangeWork coulomb_exchange_work{};
   RangeExchangeRoute range_exchange_route{RangeExchangeRoute::Absent};
+  std::optional<KsExecutionSelection> execution_selection;
   /** Private run-local VV10 work receipt: available, provisional Focks, target
    * Focks, exact-key probes, hits, executed pair sweeps. Zero availability means
    * these counters were not measured, rather than evidence of zero work. */
