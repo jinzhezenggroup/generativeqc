@@ -1,0 +1,16 @@
+{
+  "paired_trials": 788,
+  "commands": 1618,
+  "config_sha256": "dd62b70d2e05f7fc013a21382b3119109d133c56ebf83b4397a331dae682519f",
+  "status": "PASS",
+  "identical_setting_repeat_mismatches": {
+    "energy": 0,
+    "forces": 1366,
+    "ks_history": 0,
+    "comparisons": 1366
+  },
+  "max_identical_setting_delta": {
+    "energy_abs": 0.0,
+    "force_component_abs": 1.7763568394002505e-13
+  }
+}

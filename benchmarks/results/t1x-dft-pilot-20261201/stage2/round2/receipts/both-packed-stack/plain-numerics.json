@@ -1,0 +1,226 @@
+{
+  "L3/both/fitted": {
+    "incumbent": {
+      "energy_abs": 6.24564222562185e-09,
+      "force_component_abs": 4.660700726522027e-06
+    },
+    "candidate": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708117276702e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 2.3305801732931286e-12,
+      "force_component_abs": 5.509037670492489e-11
+    }
+  },
+  "L3/both/exact": {
+    "incumbent": {
+      "energy_abs": 1.6132162272697315e-10,
+      "force_component_abs": 5.102475474139112e-06
+    },
+    "candidate": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.1024744442962344e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 5.684341886080801e-13,
+      "force_component_abs": 2.0607515693882306e-11
+    }
+  },
+  "L5/both/fitted": {
+    "incumbent": {
+      "energy_abs": 6.244988526304951e-09,
+      "force_component_abs": 4.796908223470009e-06
+    },
+    "candidate": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.79692571203616e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 2.2168933355715126e-12,
+      "force_component_abs": 5.1514792431817114e-11
+    }
+  },
+  "L5/both/exact": {
+    "incumbent": {
+      "energy_abs": 1.6160583982127719e-10,
+      "force_component_abs": 5.065185493258184e-06
+    },
+    "candidate": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.065184381258803e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 7.389644451905042e-13,
+      "force_component_abs": 2.2672530519685097e-11
+    }
+  },
+  "L3/both-f3/fitted": {
+    "incumbent": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708111003942e-06
+    },
+    "candidate": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708122550261e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.474376176702208e-13
+    }
+  },
+  "L3/both-f3/exact": {
+    "incumbent": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.102474460283446e-06
+    },
+    "candidate": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.10247446916523e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.1457501614131615e-13
+    }
+  },
+  "L5/both-f3/fitted": {
+    "incumbent": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.796925712202693e-06
+    },
+    "candidate": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.796925717032163e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.8474111129762605e-13
+    }
+  },
+  "L5/both-f3/exact": {
+    "incumbent": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.0651843723770185e-06
+    },
+    "candidate": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.065184377706089e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.3322676295501878e-13
+    }
+  },
+  "L3/both-f4/fitted": {
+    "incumbent": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708106507538e-06
+    },
+    "candidate": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708116666079e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.4566126083082054e-13
+    }
+  },
+  "L3/both-f4/exact": {
+    "incumbent": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.102474453178019e-06
+    },
+    "candidate": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.102474473606122e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.2789769243681803e-13
+    }
+  },
+  "L5/both-f4/fitted": {
+    "incumbent": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.796925714756206e-06
+    },
+    "candidate": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.796925711758604e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.4210854715202004e-13
+    }
+  },
+  "L5/both-f4/exact": {
+    "incumbent": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.065184379038357e-06
+    },
+    "candidate": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.0651843768179106e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 0.0,
+      "force_component_abs": 1.2612133559741778e-13
+    }
+  },
+  "L3/all-on/fitted": {
+    "incumbent": {
+      "energy_abs": 6.24564222562185e-09,
+      "force_component_abs": 4.6607007143095736e-06
+    },
+    "candidate": {
+      "energy_abs": 6.245841177587863e-09,
+      "force_component_abs": 4.660708117054657e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 2.3305801732931286e-12,
+      "force_component_abs": 5.5094817597023393e-11
+    }
+  },
+  "L3/all-on/exact": {
+    "incumbent": {
+      "energy_abs": 1.6132162272697315e-10,
+      "force_component_abs": 5.102475468365952e-06
+    },
+    "candidate": {
+      "energy_abs": 1.617195266589988e-10,
+      "force_component_abs": 5.102474453622108e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 5.684341886080801e-13,
+      "force_component_abs": 2.05657713081564e-11
+    }
+  },
+  "L5/all-on/fitted": {
+    "incumbent": {
+      "energy_abs": 6.244988526304951e-09,
+      "force_component_abs": 4.796908231075037e-06
+    },
+    "candidate": {
+      "energy_abs": 6.2451022131426726e-09,
+      "force_component_abs": 4.796925707761801e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 2.2168933355715126e-12,
+      "force_component_abs": 5.1526338751273215e-11
+    }
+  },
+  "L5/all-on/exact": {
+    "incumbent": {
+      "energy_abs": 1.6160583982127719e-10,
+      "force_component_abs": 5.0651855110217525e-06
+    },
+    "candidate": {
+      "energy_abs": 1.6228796084760688e-10,
+      "force_component_abs": 5.065184377706089e-06
+    },
+    "candidate_minus_incumbent": {
+      "energy_abs": 7.389644451905042e-13,
+      "force_component_abs": 2.26902940880791e-11
+    }
+  }
+}
