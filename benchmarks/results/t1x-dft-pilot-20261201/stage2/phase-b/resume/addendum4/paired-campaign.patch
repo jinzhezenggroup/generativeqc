@@ -1,0 +1,19 @@
+--- a/paired_campaign.py
++++ b/paired_campaign.py
+@@ -28,6 +28,8 @@
+     "p3-tile": ("p3-panels", "df", ("P3-tile",)),
+     "p3-both": ("p3-panels", "df", ("P3-both",)),
+     "p4": ("p4-three-center", "df", ("P4-paired",)),
++    "p6": ("p6-p5", "direct", ("P6",)),
++    "p6-plus-p5": ("p6-p5", "direct", ("P6", "P5")),
+     "p5": ("p5-direct-xc", "direct", ("P5",)),
+     "df-exact-combined": ("combined", "df", ("P1b-df-shared", "P2")),
+     "df-fitted-combined": ("combined", "df", ("P3-both", "P4-paired")),
+@@ -355,6 +357,7 @@
+                         "residual_rms": receipt["final_physical_residual_rms"],
+                         "energy_change": receipt["final_energy_change"],
+                         "density_rms": receipt["final_density_rms"],
++                        "incremental_direct_jk": receipt["incremental_direct_jk"],
+                     }
+                 pairs.append(pair)
+                 saving = [p["incumbent"]["seconds"] - p["candidate"]["seconds"] for p in pairs]

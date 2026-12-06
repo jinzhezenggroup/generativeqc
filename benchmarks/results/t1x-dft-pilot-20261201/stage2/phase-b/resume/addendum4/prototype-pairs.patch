@@ -1,0 +1,10 @@
+--- a/prototype_pairs.py
++++ b/prototype_pairs.py
+@@ -13,6 +13,7 @@
+ 
+ DIAGNOSTIC_PREFIX = "GENERATIVEQC_DIAG_"
+ ISOLATED_KNOBS = {
++    "P6": {"GENERATIVEQC_DIAG_RSH_INCREMENTAL": "1"},
+     "P1a": {"GENERATIVEQC_DIAG_BOUNDED_ERF": "1"},
+     "P1b-df": {
+         "GENERATIVEQC_DIAG_ERF_REPLAY": "df",

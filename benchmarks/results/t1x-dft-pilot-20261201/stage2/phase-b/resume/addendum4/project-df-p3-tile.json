@@ -1,0 +1,125 @@
+{
+  "classification": "projection",
+  "fitted_stage": "p3-tile",
+  "exact_stage": "df-exact-combined",
+  "levels": {
+    "3": {
+      "scenarios": {
+        "zero": {
+          "tune_point": 1.134602405688735,
+          "tune_lower_projected_at_original_relative_width": 1.082990274720703,
+          "dev_point": 1.1051301207350475,
+          "dev_projection_ci95": [
+            1.0914534577831687,
+            1.118698800715276
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09815787241121424
+        },
+        "relative_per_bin": {
+          "tune_point": 1.157466572119191,
+          "tune_lower_projected_at_original_relative_width": 1.1048143690110273,
+          "dev_point": 1.1265011877266018,
+          "dev_projection_ci95": [
+            1.11244376543751,
+            1.1405024378887785
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.07986065968032419
+        },
+        "absolute_per_bin": {
+          "tune_point": 1.1695505679699654,
+          "tune_lower_projected_at_original_relative_width": 1.1163486738217154,
+          "dev_point": 1.1378079532081136,
+          "dev_projection_ci95": [
+            1.1232141523057846,
+            1.1523097042887989
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.07018837025883223
+        }
+      },
+      "tune_exact_endpoint_seconds": 2.76658605132252,
+      "dev_exact_endpoint_seconds_by_bin": [
+        1.8192910584621131,
+        2.05196304153651,
+        2.2832539081573486,
+        2.5537642864510417,
+        2.4637370749842376,
+        2.867213550489396
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.017381796147674322,
+        0.02188208093866706,
+        0.027224957011640072,
+        0.024140594992786646,
+        0.012816508766263723,
+        0.040662696585059166
+      ],
+      "fitted_paired_fractional_saving_by_bin": [
+        0.022694868859667327,
+        0.021536853065496683,
+        0.025051905624177077,
+        0.01853526950074489,
+        0.01103296457277967,
+        0.028185933916532003
+      ]
+    },
+    "5": {
+      "scenarios": {
+        "zero": {
+          "tune_point": 1.1187051041357774,
+          "tune_lower_projected_at_original_relative_width": 1.0886748328621239,
+          "dev_point": 1.1003835117733067,
+          "dev_projection_ci95": [
+            1.0927010017595828,
+            1.1080693798628225
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.09324386119720582
+        },
+        "relative_per_bin": {
+          "tune_point": 1.1329066084909638,
+          "tune_lower_projected_at_original_relative_width": 1.102495115189536,
+          "dev_point": 1.1138751865770902,
+          "dev_projection_ci95": [
+            1.1059719060557263,
+            1.1217769041969687
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.08167353829383561
+        },
+        "absolute_per_bin": {
+          "tune_point": 1.136512533213382,
+          "tune_lower_projected_at_original_relative_width": 1.1060042432698307,
+          "dev_point": 1.117318077144288,
+          "dev_projection_ci95": [
+            1.109308194393076,
+            1.1252977817748382
+          ],
+          "additional_uniform_fit_saving_fraction_to_tune_boundary": 0.0787354623045821
+        }
+      },
+      "tune_exact_endpoint_seconds": 3.3847750360146165,
+      "dev_exact_endpoint_seconds_by_bin": [
+        2.1377244433388114,
+        2.4861538687255234,
+        2.7432988109067082,
+        3.045043788384646,
+        3.014296527951956,
+        3.465715561294928
+      ],
+      "fitted_paired_saving_seconds_by_bin": [
+        0.033032107166945934,
+        0.007356048561632633,
+        0.011160424444824457,
+        0.018969949334859848,
+        0.033020731061697006,
+        0.03175626788288355
+      ],
+      "fitted_paired_fractional_saving_by_bin": [
+        0.03329727296119706,
+        0.0054124093735441955,
+        0.007601104945880086,
+        0.010563538917918657,
+        0.01982335964947141,
+        0.016204917781117493
+      ]
+    }
+  }
+}

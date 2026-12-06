@@ -1,0 +1,179 @@
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index 2a2954309..9bd1d4eb3 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -425,6 +425,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       incremental_energy_refinement{};
+   bool incremental_proposals_requested{true}, incremental_proposals_active{};
+   bool incremental_coarse_screening_requested{true};
++  bool diagnostic_rsh_incremental{};
+   bool mixed_source_coarse_screening_requested{};
+   bool fast_anchor_eligible{}, fast_anchor_active{}, fast_anchor_ready{}, pending_fast_delta{};
+   void* fast_anchor_arena{};
+@@ -934,7 +935,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // the ordinary facade. Unsupported producers retain the original action.
+     const double screening = ks_incremental_proposal_screening(
+         incremental_proposals_active && incremental_coarse_screening_requested &&
+-            pending_incremental_delta && !mixed,
++            pending_incremental_delta && !mixed && !diagnostic_rsh_incremental,
+         output.incremental_direct_jk.delta_builds, provider.strategy().screening_tolerance);
+     if (screening > provider.strategy().screening_tolerance) {
+       const auto status = scf::enqueue_prepared_cuda_fock_proposal(
+@@ -2130,7 +2131,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         provider.system().ecp_terms.empty() &&
+         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
+                      [](const auto& atom) { return atom.ecp_core != 0; });
+-    const bool auto_incremental = admit_ks_incremental_cold_auto(
++    const bool incumbent_auto_incremental = admit_ks_incremental_cold_auto(
+         {options.incremental_direct_jk_auto && !automatic_program, n,
+          provider.system().atoms.size(),
+          static_cast<bool>(fock_binding) && !fitted_coulomb && !fitted_exchange && has_exchange &&
+@@ -2145,6 +2146,29 @@ struct CudaKsPlan::Impl : KsStateStorage {
+              spins == 1 && !has_range_correction && !nonlocal_correlation &&
+              scf::direct_jk_incremental_exact_eligible(strategy) &&
+              !precision_schedule.any_lower_precision()});
++    // The range owner already has separate full and erf accumulators. Extend
++    // the automatic hybrid policy only to authenticated exact Direct pairs
++    // that can run the existing full-density Standard closure.
++    const auto* rsh_incremental = std::getenv("GENERATIVEQC_DIAG_RSH_INCREMENTAL");
++    diagnostic_rsh_incremental =
++        rsh_incremental && std::strcmp(rsh_incremental, "1") == 0 && has_range_correction &&
++        range_incremental_eligible &&
++        range_correction->spec.exchange.op == scf::FockOperator::LongRange &&
++        range_correction->spec.exchange.omega > 0.0 &&
++        range_correction->screening_tolerance == strategy.screening_tolerance &&
++        !strict_convergence &&
++        scf::standard_scf_convergence_requested(options.energy_tolerance, options.density_tolerance) &&
++        admit_ks_incremental_cold_auto(
++            {true, n, provider.system().atoms.size(),
++             static_cast<bool>(fock_binding) && !fitted_coulomb && !fitted_exchange && has_exchange &&
++                 spins == 1 && !nonlocal_correlation &&
++                 scf::direct_jk_incremental_exact_eligible(strategy) &&
++                 !precision_schedule.any_lower_precision(),
++             standard_convergence_model && grid_spec.version == 4 && !budget_fock &&
++                 configured_chunk_width() == 1 &&
++                 MatrixLibraryOwner::provider_allowance(static_cast<int>(n)),
++             auto_through_d, auto_all_electron, !runtime::active_device_resource_ledger, false});
++    const bool auto_incremental = incumbent_auto_incremental || diagnostic_rsh_incremental;
+     incremental_policy_options.incremental_direct_jk |= auto_incremental;
+     incremental_direct_jk_policy = scf::resolve_incremental_direct_jk_policy(
+         incremental_policy_options,
+@@ -2160,7 +2184,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       incremental_direct_jk_policy.effective_rebuild_interval = 1;
+     }
+     incremental_direct_jk = incremental_direct_jk_policy.active;
+-    if (automatic_program && incremental_direct_jk_policy.requested)
++    if (automatic_program && incremental_direct_jk_policy.requested && !diagnostic_rsh_incremental)
+       throw std::invalid_argument("automatic CUDA KS has no incremental Direct-J qualification");
+     if (incremental_direct_jk_policy.requested && !incremental_direct_jk)
+       throw std::invalid_argument(
+@@ -2811,7 +2835,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // UKS/ECP/range/nonlocal owners on their existing policy.
+     // Recompute on every begin so a later cold solve restores the capability.
+     const bool ordinary_incremental_warm =
+-        use_warm && spins == 1 && !has_range_correction && !nonlocal_correlation &&
++        use_warm && spins == 1 && (!has_range_correction || diagnostic_rsh_incremental) &&
++        !nonlocal_correlation &&
+         provider.system().ecp_terms.empty() &&
+         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
+                      [](const auto& atom) { return atom.ecp_core != 0; });
+@@ -2822,7 +2847,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         seed_origin == CudaKsSeedOrigin::NativeColdGuess ||
+         (seed_origin == CudaKsSeedOrigin::MovedBatchDensity && has_exchange);
+     incremental_direct_jk = ks_incremental_solve_active(
+-        incremental_direct_jk_policy.active, options.incremental_direct_jk_auto,
++        incremental_direct_jk_policy.active &&
++            (!diagnostic_rsh_incremental || standard_convergence_active()),
++        options.incremental_direct_jk_auto || diagnostic_rsh_incremental,
+         ordinary_incremental_warm, input != nullptr, admitted_owned_seed);
+     // Only an owner with the complete Standard full-density closure may use a
+     // bounded chain of screened proposals. J/K linearity is independent of
+@@ -2834,7 +2861,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     // warm performs no proposals.
+     incremental_proposals_active = incremental_direct_jk && incremental_proposals_requested &&
+                                    provider.strategy().screening_tolerance > 0.0 &&
+-                                   default_model_grid && standard_convergence_active();
++                                   (default_model_grid || diagnostic_rsh_incremental) &&
++                                   standard_convergence_active();
+     runtime::cuda_trace::trace_counter("incremental_proposals", incremental_proposals_active);
+     runtime::cuda_trace::trace_counter(
+         "incremental_refresh_interval",
+@@ -4295,6 +4323,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
+       pending_fitted_occupied = use_occupied_fitted;
+       pending_fitted_projection_scratch_generation = 0;
+       const double* jk_density = prepare_incremental_jk_density();
++      if (diagnostic_rsh_incremental) {
++        runtime::cuda_trace::trace_counter("diagnostic_p6_active", incremental_direct_jk);
++        runtime::cuda_trace::trace_counter("diagnostic_p6_delta", pending_incremental_delta);
++        runtime::cuda_trace::trace_counter("diagnostic_p6_full_energy_builds",
++                                           incremental_energy_full_builds);
++      }
+       generativeqc_status jk_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+       bool fused_rsh_values = false;
+       if (has_range_correction && !range_source_active() && !pending_mixed_coulomb &&
+diff --git a/src/methods/dft_method.cpp b/src/methods/dft_method.cpp
+index 9739d2fb2..e38b76a21 100644
+--- a/src/methods/dft_method.cpp
++++ b/src/methods/dft_method.cpp
+@@ -836,7 +836,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+       const auto domain = execution_plan_.nonlocal_correlation
+                               ? dft::nlc::Vv10DensityDomain::MolecularV1
+                               : dft::nlc::Vv10DensityDomain::StrictPositive;
+-      bool enlarged_fitted_scf = false;
++      bool enlarged_compact_scf = false;
+       if (options_.automatic_xc_tile_points) {
+         // Resolve the two consumers independently. Explicit SCF tiles retain
+         // force inheritance; an explicit force tile always wins over this policy.
+@@ -869,13 +869,28 @@ class KsPreparedState final : public KsSingleOwnerPort {
+         const bool compact_fitted =
+             fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+             dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
++        // Local diagnostic: the total AO width is a conservative upper bound
++        // for the active-AO union in every panel.
++        const char* direct_tile = std::getenv("GENERATIVEQC_DIAG_COMPACT_DIRECT_XC");
++        const bool compact_direct =
++            direct_tile && std::string_view(direct_tile) == "1" && fused_rks_fp64 &&
++            options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
++            !execution_plan_.nonlocal_correlation &&
++            system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
++            system_.ecp_terms.empty() &&
++            std::all_of(system_.atoms.begin(), system_.atoms.end(),
++                        [](const auto& atom) { return atom.ecp_core == 0; }) &&
++            std::all_of(system_.shells.begin(), system_.shells.end(),
++                        [](const auto& shell) { return shell.angular_momentum <= 2; }) &&
++            dft::compact_fitted_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
+         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
+                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
+                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
+         const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
+                                     basis_.nao < 512 &&
+                                     options_.application_precision_budget[0] == 0.0;
+-        if (unconstrained && (compact_fitted || compact_gga || large_nonlocal || small_nonlocal)) {
++        if (unconstrained &&
++            (compact_fitted || compact_direct || compact_gga || large_nonlocal || small_nonlocal)) {
+           runtime::CudaTargetInfo target;
+           char device_name[256]{};
+           auto status = runtime::cuda_device_facts(device, target, device_name);
+@@ -891,11 +906,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
+             if (status != cudaSuccess)
+               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
+             const bool headroom = available >= (1ULL << 30);
+-            if (compact_fitted) {
++            if (compact_fitted || compact_direct) {
+               options_.xc_tile_points = dft::compact_fitted_scf_tile(
+                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
+                   target.compute_capability_major, target.fp32_fp64_ratio);
+-              enlarged_fitted_scf = options_.xc_tile_points > 1024;
++              enlarged_compact_scf = options_.xc_tile_points > 1024;
+             } else if (headroom || large_nonlocal) {
+               options_.xc_tile_points = dft::automatic_ks_scf_tile(
+                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
+@@ -937,7 +952,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
+           const auto pending = cudaGetLastError();
+           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
+             throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
+-          if (enlarged_fitted_scf && options_.xc_tile_points > 1024)
++          if (enlarged_compact_scf && options_.xc_tile_points > 1024)
+             options_.xc_tile_points /= 2;
+           else
+             options_.xc_tile_points = 256;

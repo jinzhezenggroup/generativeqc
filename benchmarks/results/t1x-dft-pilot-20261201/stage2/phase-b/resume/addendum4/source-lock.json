@@ -1,0 +1,22 @@
+{
+  "base": {
+    "revision": "b76b717f6c8a1f59763543a8ad7dc62cc3605dcc",
+    "tree": "bd6bb8247e514a4ee9ee4d2a83a2540ed4d1e068",
+    "native_source_identity": "13e9384e613d233e7c1637d39d6df7b704d1048df6f5d777716a137cac3b63a2"
+  },
+  "export": {
+    "revision": "b7be5ebec1c637f76c1d4cc7f84332ef621e4c70",
+    "tree": "51f56609c428570f4b305eb32d849e6fa8780fe8",
+    "native_source_identity": "867a8a23065da6d816d215d573034dd416906c2eb5c661db2e6b397ac872486b"
+  },
+  "p1a-census": {
+    "revision": "5d18919ec6fcf871d913bd866870c238436750c8",
+    "tree": "478a7895fbfbf856e49ae7e446c620f6ef7ceb05",
+    "native_source_identity": "081d2d2c8507fca5f311ff46f1449545ef94c9b97ff938bc034be8dd5cce7145"
+  },
+  "p6-p5": {
+    "revision": "2d7eee194c467444fa7c426ff405ce3792b5363e",
+    "tree": "85067d0a33ef2f4e4801065d1cd8cd4a97be92b7",
+    "native_source_identity": "3bfa25fd85821cf4a0772567a56be5c1abf66ebe2efcddd3a904f1e791a3a707"
+  }
+}
