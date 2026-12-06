@@ -1,0 +1,21 @@
+      |          ^~~~~~
+[220/236] Building CUDA object CMakeFiles/generativeqc.dir/generated/mp2/mp2_sm90_t2_runtime.cu.o
+[221/236] Building CUDA object CMakeFiles/generativeqc.dir/generated/mp2/mp2_sm90_t4_runtime.cu.o
+[222/236] Building CUDA object CMakeFiles/generativeqc.dir/generated/mp2/mp2_sm90_t8_runtime.cu.o
+[223/236] Building CUDA object CMakeFiles/generativeqc.dir/generated/generated_grid_policy.cu.o
+FAILED: [code=254] CMakeFiles/generativeqc.dir/generated/generated_grid_policy.cu.o
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache /opt/generativeqc-reuse/cuda-12.9/bin/nvcc -forward-unknown-to-host-compiler -ccbin=/usr/bin/g++-12 -DGENERATIVEQC_BUILDING_LIBRARY=1 -DGENERATIVEQC_CUDA_PROFILE_ARCHITECTURE=90 -DGENERATIVEQC_CUDA_PROVIDER_CUMETAL=0 -DGENERATIVEQC_HAS_CUDA=1 -DGENERATIVEQC_HAS_GFN2_CUDA=1 -DGENERATIVEQC_HAS_OPENBLAS=1 -DGENERATIVEQC_OPENBLAS_HAS_GLOBAL_THREADS=1 -DGENERATIVEQC_OPENBLAS_HAS_LAPACKE=1 -DGENERATIVEQC_OPENBLAS_HAS_LOCAL_THREADS=1 -DGENERATIVEQC_OPENBLAS_LOCAL_THREADS_UNPREFIXED=1 -DGENERATIVEQC_OPENBLAS_SCIPY_PREFIX=1 -Dgenerativeqc_EXPORTS -I/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/include -I/tmp/gqc-s2r2-065232/build-12b414d/source/src/xtb/native -I/tmp/gqc-s2r2-065232/build-12b414d/source/src/xtb/native/src -I/tmp/gqc-s2r2-065232/build-12b414d/build/generated/ecp_gaussian -I/tmp/gqc-s2r2-065232/build-12b414d/build/generated -I/tmp/gqc-s2r2-065232/build-12b414d/source/include -I/tmp/gqc-s2r2-065232/build-12b414d/source/src -I/tmp/gqc-s2r2-065232/build-12b414d/build/generated/df_shells -I/tmp/gqc-s2r2-065232/build-12b414d/build/generated/libxc_semilocal_cuda -I/tmp/gqc-s2r2-065232/build-12b414d/source/src/dft -I/tmp/gqc-s2r2-065232/build-12b414d/source/src/tensor -I/tmp/gqc-s2r2-065232/build-12b414d/build/generated/production_shell_kernels -isystem /opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/include -O3 -DNDEBUG -std=c++20 "--generate-code=arch=compute_90,code=[compute_90,sm_90]" -Xcompiler=-fPIC --fmad=false -MD -MT CMakeFiles/generativeqc.dir/generated/generated_grid_policy.cu.o -MF CMakeFiles/generativeqc.dir/generated/generated_grid_policy.cu.o.d -x cu -c /tmp/gqc-s2r2-065232/build-12b414d/build/generated/generated_grid_policy.cu -o CMakeFiles/generativeqc.dir/generated/generated_grid_policy.cu.o
+cicc terminated (signal: 11)/tmp/gqc-s2r2-065232/build-12b414d/source/src/dft/generated_point_ad.hpp(277): warning #177-D: variable "v4" was declared but never referenced
+    const double v4 = (-(right.d[index]));
+                 ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/tmp/gqc-s2r2-065232/build-12b414d/source/src/dft/generated_point_ad.hpp(280): warning #177-D: variable "v6" was declared but never referenced
+    const double v6 = (-(right.tangent.d[index]));
+                 ^
+
+/tmp/gqc-s2r2-065232/build-12b414d/source/src/dft/generated_point_ad.hpp(270): warning #177-D: variable "v0" was declared but never referenced
+    const double v0 = (-(right.v));
+
+OK

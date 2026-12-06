@@ -1,0 +1,97 @@
+{
+  "grid": 5,
+  "role": "design aid only",
+  "target": 0.14629942782630678,
+  "curves": [
+    {
+      "uniform_fitted_delta_ms": 0,
+      "x": 0.14303881174782873
+    },
+    {
+      "uniform_fitted_delta_ms": 5,
+      "x": 0.14619112056243466
+    },
+    {
+      "uniform_fitted_delta_ms": 10,
+      "x": 0.1493366046488518
+    },
+    {
+      "uniform_fitted_delta_ms": 20,
+      "x": 0.15562547320951126
+    },
+    {
+      "uniform_fitted_delta_ms": 30,
+      "x": 0.16191663863355643
+    },
+    {
+      "uniform_fitted_delta_ms": 40,
+      "x": 0.1682028828690818
+    }
+  ],
+  "crossing_delta_ms": {
+    "lower": 5.166015625,
+    "upper": 5.17578125
+  },
+  "exact_endpoints_measured_and_held": {
+    "dev_exact_endpoint_seconds_by_bin": [
+      2.183388628414832,
+      2.496305919601582,
+      2.769098618067801,
+      3.0357765869703144,
+      3.0061430030036718,
+      3.4549331518355757
+    ],
+    "tune_exact_endpoint_seconds": 3.335494377883151
+  },
+  "x_exact_convention": "registered equivalent_fraction keeps exact costs at C1 inputs",
+  "bin_weights": [
+    {
+      "bin": 0,
+      "tune_stream_weight": 0.04197683559431182,
+      "development_stream_weight": 0.039557759562853144,
+      "development_fitted_work_share": 0.03043148593846953,
+      "paired_fitted_fraction": 0.10420752484315877,
+      "delta_x_from_one_ms_in_bin": 3.0171009711921215e-05
+    },
+    {
+      "bin": 1,
+      "tune_stream_weight": 0.14615826911763757,
+      "development_stream_weight": 0.14592522848316852,
+      "development_fitted_work_share": 0.12433242627316092,
+      "paired_fitted_fraction": 0.14809628180719703,
+      "delta_x_from_one_ms_in_bin": 9.331175169791095e-05
+    },
+    {
+      "bin": 2,
+      "tune_stream_weight": 0.2464719031265111,
+      "development_stream_weight": 0.24810792275524626,
+      "development_fitted_work_share": 0.23690660917909523,
+      "paired_fitted_fraction": 0.14820092278338304,
+      "delta_x_from_one_ms_in_bin": 0.00016347437849617563
+    },
+    {
+      "bin": 3,
+      "tune_stream_weight": 0.2924850648245526,
+      "development_stream_weight": 0.2949100087437024,
+      "development_fitted_work_share": 0.28507122237644866,
+      "paired_fitted_fraction": 0.16631166473503653,
+      "delta_x_from_one_ms_in_bin": 0.00015777901717228815
+    },
+    {
+      "bin": 4,
+      "tune_stream_weight": 0.19040262893167234,
+      "development_stream_weight": 0.19114651770838892,
+      "development_fitted_work_share": 0.2231760815517061,
+      "paired_fitted_fraction": 0.13798272133988784,
+      "delta_x_from_one_ms_in_bin": 0.00013333965034689754
+    },
+    {
+      "bin": 5,
+      "tune_stream_weight": 0.08250529840531455,
+      "development_stream_weight": 0.08035256274664075,
+      "development_fitted_work_share": 0.10008217468111956,
+      "paired_fitted_fraction": 0.1889617579154128,
+      "delta_x_from_one_ms_in_bin": 4.8848334699869156e-05
+    }
+  ]
+}

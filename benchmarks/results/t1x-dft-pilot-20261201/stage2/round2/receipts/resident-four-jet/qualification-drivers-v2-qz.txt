@@ -1,0 +1,5 @@
+packed-planner-campaign.py: OK
+resident-ao-campaign.py: OK
+run-resident-ao-qualification.sh: OK
+archive-evidence.json: OK
+driver syntax PASS

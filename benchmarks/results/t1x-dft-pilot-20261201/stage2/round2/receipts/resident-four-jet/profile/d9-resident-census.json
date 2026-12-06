@@ -1,0 +1,888 @@
+{
+  "arm": "D9",
+  "source": "add9/engagement/raw.tar.gz",
+  "rows": [
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        11206432
+      ],
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 123436,
+      "fock_builds": 13,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        5970144
+      ],
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 95632,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        11563578
+      ],
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 117938,
+      "fock_builds": 14,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 18,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        10725088
+      ],
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 123472,
+      "fock_builds": 18,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        13233456
+      ],
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 143088,
+      "fock_builds": 13,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        18035120
+      ],
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 166798,
+      "fock_builds": 14,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        18260200
+      ],
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 182716,
+      "fock_builds": 12,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        7198802
+      ],
+      "id": "t1x:C4H3N/rxn9167:548",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 99798,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 16,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        15507734
+      ],
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 147578,
+      "fock_builds": 16,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        17377994
+      ],
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 166834,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        18200864
+      ],
+      "id": "t1x:C5H10O/rxn0031:207",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 182752,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        23839772
+      ],
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 206462,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        25513066
+      ],
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 216450,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        14766148
+      ],
+      "id": "t1x:C5H7N/rxn1604:431",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 153148,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        22451896
+      ],
+      "id": "t1x:C6H10O/rxn6500:542",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 196870,
+      "fock_builds": 14,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        25647146
+      ],
+      "id": "t1x:C6H12O/rxn5941:0",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 216486,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        25124180
+      ],
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 216486,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        24851436
+      ],
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 3,
+      "route": "fitted",
+      "grid_points": 216486,
+      "fock_builds": 14,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        27168042
+      ],
+      "id": "t1x:C6H13N/rxn6888:741",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 226114,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 15,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        12710074
+      ],
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 138022,
+      "fock_builds": 15,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 15,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        19202892
+      ],
+      "id": "t1x:C7H8/rxn5020:3216",
+      "level": 3,
+      "route": "exact",
+      "grid_points": 177290,
+      "fock_builds": 15,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        31561724
+      ],
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 350300,
+      "fock_builds": 13,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        16480080
+      ],
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 266072,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        33597934
+      ],
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 346198,
+      "fock_builds": 14,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 18,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        30064360
+      ],
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 350300,
+      "fock_builds": 18,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        36358324
+      ],
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 397380,
+      "fock_builds": 13,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        49048464
+      ],
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 463034,
+      "fock_builds": 14,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        49010808
+      ],
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 493268,
+      "fock_builds": 12,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        20353538
+      ],
+      "id": "t1x:C4H3N/rxn9167:548",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 284646,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 16,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        43262800
+      ],
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 417682,
+      "fock_builds": 16,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        47898232
+      ],
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 463034,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        48410444
+      ],
+      "id": "t1x:C5H10O/rxn0031:207",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 493268,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        63635188
+      ],
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 558922,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        68060726
+      ],
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 583326,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 13,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        40479080
+      ],
+      "id": "t1x:C5H7N/rxn1604:431",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 421784,
+      "fock_builds": 13,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        60734072
+      ],
+      "id": "t1x:C6H10O/rxn6500:542",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 536246,
+      "fock_builds": 14,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 11,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        67294066
+      ],
+      "id": "t1x:C6H12O/rxn5941:0",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 583326,
+      "fock_builds": 11,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        66377700
+      ],
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 583326,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 14,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        65689850
+      ],
+      "id": "t1x:C6H12O/rxn5941:9",
+      "level": 5,
+      "route": "fitted",
+      "grid_points": 583326,
+      "fock_builds": 14,
+      "tile_points": 8192
+    },
+    {
+      "xc_builds": 12,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        72179980
+      ],
+      "id": "t1x:C6H13N/rxn6888:741",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 606002,
+      "fock_builds": 12,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 15,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        35802734
+      ],
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 395006,
+      "fock_builds": 15,
+      "tile_points": 4096
+    },
+    {
+      "xc_builds": 15,
+      "xc_point_batch_tiles": [
+        1
+      ],
+      "xc_point_batch_bytes": [
+        0
+      ],
+      "xc_resident_ao_bytes": [
+        0
+      ],
+      "xc_point_ao_visits": [
+        52419716
+      ],
+      "id": "t1x:C7H8/rxn5020:3216",
+      "level": 5,
+      "route": "exact",
+      "grid_points": 489166,
+      "fock_builds": 15,
+      "tile_points": 4096
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+compiler_stack_before_kib=8192
+compiler_stack_after_kib=unlimited

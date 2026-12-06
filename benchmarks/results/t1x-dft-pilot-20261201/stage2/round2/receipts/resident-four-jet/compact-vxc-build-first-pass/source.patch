@@ -1,0 +1,207 @@
+From c1c10ec8fecdce00650f209091312308b6c1f3d4 Mon Sep 17 00:00:00 2001
+From: xshengrui <2671170608@qq.com>
+Date: Sun, 6 Dec 2026 11:45:55 -0800
+Subject: [PATCH] diagnostics(cuda): qualify the compact fitted XC potential
+ portfolio
+
+Coding-Agent: Codex
+Codex-Version: 0.173.0
+Model: gpt-6.2-sol
+Reasoning-Effort: max
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dft/xc_lowering_profile.py                   |  8 ++++++--
+ .../dft/xc_potential_lowering.py                 |  5 +++--
+ src/dft/cuda_ks.cpp                              | 16 +++++++++++++++-
+ src/dft/cuda_xc.cpp                              | 13 +++++++++++--
+ src/dft/cuda_xc.hpp                              |  5 +++--
+ tests/python/test_cuda_ks_local_ao_capability.py |  7 ++++++-
+ tests/python/test_cuda_lowering_profile.py       |  2 +-
+ 7 files changed, 45 insertions(+), 11 deletions(-)
+
+diff --git a/python/generativeqc_compiler/dft/xc_lowering_profile.py b/python/generativeqc_compiler/dft/xc_lowering_profile.py
+index 40ec82f9a..7221563de 100644
+--- a/python/generativeqc_compiler/dft/xc_lowering_profile.py
++++ b/python/generativeqc_compiler/dft/xc_lowering_profile.py
+@@ -18,7 +18,7 @@ def emit_indexed_fp64_profile() -> str:
+ #include "runtime/cuda_lowering_profile.hpp"
+ namespace generativeqc::dft::cuda_xc_detail {
+ inline std::string_view indexed_fp64_profile_rejection(
+-    const CudaXcLayout& layout, std::size_t budget) {
++    const CudaXcLayout& layout, std::size_t budget, bool diagnostic_compact_indexed = false) {
+   const char* gga_control=std::getenv("GENERATIVEQC_CUDA_XC_GGA_GEMM");
+   if (gga_control && std::strcmp(gga_control,"0")!=0 && std::strcmp(gga_control,"1")!=0)
+     throw std::invalid_argument("GENERATIVEQC_CUDA_XC_GGA_GEMM accepts 0 or 1");
+@@ -28,7 +28,11 @@ inline std::string_view indexed_fp64_profile_rejection(
+       (layout.functional==semilocal_family_code(SemilocalFamily::Pbe) ||
+        layout.functional==semilocal_family_code(SemilocalFamily::B3lyp)) &&
+       (!gga_control || gga_control[0]!='0');
+-  const runtime::CudaLoweringProfile profile{true,{512,1U<<19,indexed_gga?1U:4U,1}};
++  const bool compact_potential = diagnostic_compact_indexed && layout.spins == 1 &&
++      layout.work_jets == 1 && (!gga_control || gga_control[0] != '0');
++  const runtime::CudaLoweringProfile profile{
++      true, compact_potential ? std::array<std::size_t,4>{64,1U<<16,1,4096}
++                              : std::array<std::size_t,4>{512,1U<<19,indexed_gga?1U:4U,1}};
+   const std::array<std::size_t,4> extents{
+       layout.nao,layout.npoint,layout.work_jets,layout.tile_points};
+   auto rejection=runtime::cuda_lowering_workload_rejection(profile,extents);
+diff --git a/python/generativeqc_compiler/dft/xc_potential_lowering.py b/python/generativeqc_compiler/dft/xc_potential_lowering.py
+index 7f9124162..d32dabc75 100644
+--- a/python/generativeqc_compiler/dft/xc_potential_lowering.py
++++ b/python/generativeqc_compiler/dft/xc_potential_lowering.py
+@@ -66,10 +66,11 @@ def emit_potential_portfolio(source: str) -> str:
+             "namespace generativeqc::dft::cuda_xc_detail {",
+             portfolio,
+             "std::unique_ptr<tensor::PreparedSymmetricProduct> prepare_potential(",
+-            "    const CudaXcLayout& l, cudaStream_t stream, std::size_t provider_budget, std::uint64_t expected_replays) {",
++            "    const CudaXcLayout& l, cudaStream_t stream, std::size_t provider_budget,",
++            "    std::uint64_t expected_replays, bool diagnostic_compact_indexed) {",
+             '  if (!expected_replays) throw std::invalid_argument("potential reuse must be positive");',
+             "  auto offers=xc_potential_candidates;",
+-            "  auto rejection=indexed_fp64_profile_rejection(l,provider_budget);",
++            "  auto rejection=indexed_fp64_profile_rejection(l,provider_budget,diagnostic_compact_indexed);",
+             "  bool indexed_gemm=l.local_ao;",
+             "#if defined(GENERATIVEQC_TEST_HOOKS)",
+             "  if (tensor::symmetric_product_indexed_gemm_for_test) rejection={};",
+diff --git a/src/dft/cuda_ks.cpp b/src/dft/cuda_ks.cpp
+index a8021b0b4..16a4c0449 100644
+--- a/src/dft/cuda_ks.cpp
++++ b/src/dft/cuda_ks.cpp
+@@ -2326,6 +2326,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
+     constexpr std::size_t ao_map_host_budget = 64U << 20;
+     CudaXcAoSelectionResources ao_selection_bound;
+     if (select_ao) ao_selection_bound = cuda_xc_ao_selection_resources(xc_layout);
++    const auto* compact_potential = std::getenv("GENERATIVEQC_DIAG_KS_DF_COMPACT_VXC_GEMM");
++    const bool diagnostic_compact_indexed =
++        compact_potential && std::string_view(compact_potential) == "1" && strict_anchor_fp64 &&
++        fitted_coulomb && fitted_exchange && range_provider && range_correction &&
++        range_correction->spec.exchange.approximation == scf::FockApproximation::DensityFitted &&
++        !nonlocal_correlation && spins == 1 && xc_layout.jets == 4 && xc_layout.work_jets == 1 &&
++        xc_layout.nao >= 64 && xc_layout.nao <= 124 &&
++        compact_gradient_scf_grid(xc_layout.nao, xc_layout.npoint, false) &&
++        xc_layout.tile_points >= 4096 && xc_layout.tile_points <= 8192 &&
++        !options.density_fitting_memory_budget_bytes && maximum_angular <= 2 &&
++        provider.system().basis_representation == core::kSphericalBasis &&
++        provider.system().ecp_terms.empty() &&
++        std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
++                     [](const auto& atom) { return atom.ecp_core != 0; });
+     // Only a complete native promise protects later fleet/force owners. An
+     // externally selected inventory alone supplies no optional-XC authority.
+     const bool optional_xc_admitted =
+@@ -2667,7 +2681,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
+         if (optional_lowering) {
+           runtime::DeviceUnpromisedCapacityScope optional_scope;
+           xc->prepare_potential(std::min(std::size_t{128ULL << 20}, optional_device_capacity()),
+-                                options.max_iterations);
++                                options.max_iterations, diagnostic_compact_indexed);
+           const auto& prepared = xc->potential_lowering();
+           resource.xc_device_bytes = sum(resource.xc_device_bytes, prepared.matrix_bytes);
+           resource.provider_device_bytes =
+diff --git a/src/dft/cuda_xc.cpp b/src/dft/cuda_xc.cpp
+index 9f9013d01..defd80db2 100644
+--- a/src/dft/cuda_xc.cpp
++++ b/src/dft/cuda_xc.cpp
+@@ -661,7 +661,8 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
+   ++transfers_.synchronizations;
+ }
+ 
+-void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays) {
++void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays,
++                                  bool diagnostic_compact_indexed) {
+   check_device();
+   if (evaluation_started_)
+     throw std::logic_error("XC potential preparation after evaluation began");
+@@ -674,12 +675,20 @@ void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t ex
+     // They cannot inherit the automatic strict-FP64 library qualification.
+     potential_binding_ = cuda_xc_detail::prepare_potential(
+         layout_, stream_, mixed_matrix_contractions_ || mixed_pbe_ao_ ? 0 : provider_budget,
+-        expected_replays);
++        expected_replays, diagnostic_compact_indexed && !point_binding_.launch_batch);
+   } catch (const generativeqc_tensor::DeviceAllocationError&) {
+     throw std::bad_alloc();
+   } catch (const generativeqc_tensor::DeviceRuntimeError& error) {
+     throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, error.what());
+   }
++  if (diagnostic_compact_indexed) {
++    runtime::df_progress::Scope trace("diagnostic_ks_df_compact_vxc");
++    const auto& plan = potential_binding_->diagnostic();
++    runtime::df_progress::Scope::label("algorithm", plan.candidate.algorithm.data());
++    runtime::df_progress::Scope::number("budget_bytes", provider_budget);
++    runtime::df_progress::Scope::number("provider_allowance_bytes", plan.provider_allowance);
++    runtime::df_progress::Scope::number("matrix_bytes", plan.matrix_bytes);
++  }
+ }
+ 
+ void CudaXcPlan::prepare_mixed_pbe_points(bool mixed_ao, bool mixed_contractions) {
+diff --git a/src/dft/cuda_xc.hpp b/src/dft/cuda_xc.hpp
+index 38248d935..f4d589573 100644
+--- a/src/dft/cuda_xc.hpp
++++ b/src/dft/cuda_xc.hpp
+@@ -318,7 +318,8 @@ class CudaXcPlan {
+    * The compiler adapter owns hardware/workload qualification; the method only
+    * supplies its admitted budget and expected reuse. Unknown costs preserve the
+    * existing qualified profile, without probing kernels or cold autotuning. */
+-  void prepare_potential(std::size_t provider_budget = 0, std::uint64_t expected_replays = 1);
++  void prepare_potential(std::size_t provider_budget = 0, std::uint64_t expected_replays = 1,
++                         bool diagnostic_compact_indexed = false);
+   const tensor::SymmetricProductDiagnostic& potential_lowering() const noexcept {
+     return potential_binding_->diagnostic();
+   }
+@@ -497,7 +498,7 @@ bool compact_point_batch_admitted(const CudaXcLayout& layout,
+                                   std::size_t first_tile, std::size_t end_tile, bool ragged);
+ std::unique_ptr<tensor::PreparedSymmetricProduct> prepare_potential(
+     const CudaXcLayout& layout, cudaStream_t stream, std::size_t provider_budget,
+-    std::uint64_t expected_replays = 1);
++    std::uint64_t expected_replays = 1, bool diagnostic_compact_indexed = false);
+ /** Compiler-emitted bounded selection; no CUDA calls and no runtime probing. */
+ CudaXcDensityBinding prepare_density_binding(std::int64_t n, std::int64_t count, std::int64_t spins,
+                                              std::int64_t work_jets,
+diff --git a/tests/python/test_cuda_ks_local_ao_capability.py b/tests/python/test_cuda_ks_local_ao_capability.py
+index 391abc765..b7f560ace 100644
+--- a/tests/python/test_cuda_ks_local_ao_capability.py
++++ b/tests/python/test_cuda_ks_local_ao_capability.py
+@@ -216,8 +216,9 @@ struct Xc {
+   std::size_t reserved{};
+   tensor::PanelProductDiagnostic diagnostic{};
+   tensor::PanelProductDiagnostic potential_diagnostic{};
+-  void prepare_potential(std::size_t, std::uint64_t replays) {
++  void prepare_potential(std::size_t, std::uint64_t replays, bool diagnostic_compact_indexed) {
+     assert(replays == 50);
++    assert(!diagnostic_compact_indexed);
+   }
+   const tensor::PanelProductDiagnostic& potential_lowering() const { return potential_diagnostic; }
+   struct BatchPlan { std::size_t device_bytes{}, tiles = 1; } batch;
+@@ -301,6 +302,9 @@ int main() {
+                                qualification == CudaXcCapability::Qualified;
+     const bool strict_anchor_fp64 = !automatic && !precision_schedule.any_lower_precision();
+     const bool fitted_coulomb = true, has_exchange = false, has_range_correction = false;
++    const bool fitted_exchange = false, diagnostic_compact_indexed = false;
++    const void* range_provider = nullptr;
++    bool diagnostic_resident_ao_pending = false;
+     const bool nonlocal_correlation = nonlocal;
+     const unsigned spins = 1;
+     Layout xc_layout{capable};
+@@ -319,6 +323,7 @@ int main() {
+ """
+         + source[prepare_start:prepare_end]
+         + r"""
++    assert(!diagnostic_resident_ao_pending);
+     assert(owner.admitted.precision.arithmetic.is_strict_fp64() == !mixed_density);
+     const bool admitted = host >= tensor::PreparedPanelProduct::host_reservation;
+     assert(owner.reserved == (admitted ? device : 0));
+diff --git a/tests/python/test_cuda_lowering_profile.py b/tests/python/test_cuda_lowering_profile.py
+index 9cc110b75..daf03d54c 100644
+--- a/tests/python/test_cuda_lowering_profile.py
++++ b/tests/python/test_cuda_lowering_profile.py
+@@ -194,7 +194,7 @@ def lowering_profile_probe(
+         adapter = emit_potential_portfolio("profile-test")
+         prepared, owner = "PreparedSymmetricProduct", "CudaSymmetricProduct"
+         metadata, alternative = "xc_potential", 3
+-        prepare = "prepare_potential(l,s,budget,replays)"
++        prepare = "prepare_potential(l,s,budget,replays,false)"
+         arguments = "true,true,true,replays"
+         algorithm = "indexed-symmetric-cross-gemm"
+     else:
+-- 
+2.56.0
+

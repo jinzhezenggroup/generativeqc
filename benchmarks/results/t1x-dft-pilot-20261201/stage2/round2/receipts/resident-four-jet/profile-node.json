@@ -1,0 +1,9 @@
+{
+  "status": "RUNNING",
+  "node": {
+    "name": "qb-prod-gpu100",
+    "status": "READY"
+  },
+  "priority": "4",
+  "uptime_seconds": "45261"
+}
