@@ -147,9 +147,13 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
   }
   const auto is_symmetric_square = [](const std::vector<double>& matrix, std::size_t n) {
     if (matrix.size() != n * n) return false;
+    constexpr double kRelTol = 16.0 * std::numeric_limits<double>::epsilon();
     for (std::size_t i = 0; i < n; ++i)
-      for (std::size_t j = i + 1; j < n; ++j)
-        if (std::abs(matrix[i * n + j] - matrix[j * n + i]) > 1e-12) return false;
+      for (std::size_t j = i + 1; j < n; ++j) {
+        const double a = matrix[i * n + j];
+        const double b = matrix[j * n + i];
+        if (std::abs(a - b) > kRelTol * std::max(std::abs(a), std::abs(b))) return false;
+      }
     return true;
   };
   const auto symmetrize_square = [](std::vector<double>& matrix, std::size_t n) {

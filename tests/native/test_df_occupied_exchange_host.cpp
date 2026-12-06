@@ -185,24 +185,30 @@ void launch_reduce_exchange_row_tile_kernel(int, int, int, cudaStream_t, std::si
 int main(int argc, char** argv) {
   assert(argc == 2);
   const std::string mode = argv[1];
-  const bool is_projected = mode == "projected" || mode == "projected_failure";
+  const bool is_projected =
+      mode == "projected" || mode == "projected_failure" || mode == "projected_rank_deficient";
   const bool is_packed = mode.starts_with("packed");
+  const bool is_packed_compressed = mode == "packed_compressed";
   const bool is_resident = mode == "resident" || is_packed;
   const bool library_gram = mode == "packed_library_gram";
   const bool generated_gram = mode == "packed_generated_gram";
   generated::planned_gram_splits = library_gram || generated_gram ? 1 : 0;
   constexpr std::size_t n = 3, a = 3, rank = 2;
+  const std::size_t stored_a = is_packed_compressed ? 2 : a;
   const double c[n][rank] = {{1, 2}, {3, -1}, {0.5, 4}};
-  std::vector<double> factors(n * n * a);
+  std::vector<double> factors(n * n * stored_a);
   for (std::size_t mu = 0; mu < n; ++mu)
     for (std::size_t nu = 0; nu < n; ++nu)
-      for (std::size_t q = 0; q < a; ++q)
-        factors[(mu * n + nu) * a + q] =
+      for (std::size_t q = 0; q < stored_a; ++q)
+        factors[(mu * n + nu) * stored_a + q] =
             0.25 + (is_packed ? std::max(mu, nu) + 2 * std::min(mu, nu) : mu + 2 * nu) - 0.5 * q;
   std::vector<double> packed;
   for (std::size_t mu = 0; mu < n; ++mu)
     for (std::size_t nu = 0; nu <= mu; ++nu)
-      for (std::size_t q = 0; q < a; ++q) packed.push_back(factors[(mu * n + nu) * a + q]);
+      for (std::size_t q = 0; q < stored_a; ++q)
+        packed.push_back(factors[(mu * n + nu) * stored_a + q]);
+  double dummy_metric_eigenvectors[a * a]{};
+  double dummy_metric_eigenvalues[a]{1.0, 2.0, 3.0};
   for (bool column_major : {false, true}) {
     for (bool triangular : {false, true}) {
       cublasContext handle{};
@@ -213,10 +219,11 @@ int main(int argc, char** argv) {
       plan.stream = stream;
       plan.nbf = n;
       plan.naux = a;
+      plan.stored_naux = stored_a;
       plan.matrix_elements = n * n;
       plan.tensor_elements_per_system = plan.stored_tensor_elements_per_system = factors.size();
       plan.row_tile = mode == "streamed" ? 2 : n;
-      plan.auxiliary_tile = is_resident ? a : 1;
+      plan.auxiliary_tile = is_resident ? stored_a : 1;
       plan.resident_exchange_enabled = is_resident;
       plan.packed_projection_blas = is_packed && mode != "packed_generated";
       plan.occupied_gram_library_capable = library_gram;
@@ -224,17 +231,24 @@ int main(int argc, char** argv) {
       plan.resident_raw_coulomb = mode == "raw";
       if (is_projected) {
         plan.integral_source = &plan;
-        plan.metric_full_rank = {true};
+        plan.metric_full_rank = {mode != "projected_rank_deficient"};
+        plan.metric_effective_rank = {mode == "projected_rank_deficient" ? 2 : a};
+        plan.metric_eigenvectors = dummy_metric_eigenvectors;
+        plan.metric_eigenvalues = dummy_metric_eigenvalues;
       }
       plan.triangular_exchange = triangular;
       plan.panel_capacity = n * n * a;
+      plan.projection_capacity = n * n * a;
       plan.three_center = factors.data();
       if (is_packed) {
-        plan.value_storage = {1, rank};
+        // For compressed packed tensors, leave rank_capacity=0 to verify that
+        // projection_capacity admits complete compressed U without reallocation.
+        plan.value_storage = {1, is_packed_compressed ? 0 : rank};
         plan.stored_pair_count = n * (n + 1) / 2;
         plan.stored_tensor_elements_per_system = packed.size();
         plan.three_center = packed.data();
         plan.panel_capacity = mode == "packed_tight" ? n * a - 1 : 2 * n * a;
+        plan.projection_capacity = is_packed_compressed ? n * stored_a * rank : n * n * a;
       }
       plan.streamed_raw_three_center = factors;
       plan.streamed_inverse_square_roots.assign(a * a, 0);
@@ -297,12 +311,12 @@ int main(int argc, char** argv) {
       for (std::size_t mu = 0; mu < n; ++mu) {
         for (std::size_t nu = 0; nu < n; ++nu) {
           double expected = 0;
-          for (std::size_t q = 0; q < a; ++q) {
+          for (std::size_t q = 0; q < stored_a; ++q) {
             for (std::size_t i = 0; i < requested_rank; ++i) {
               double left = 0, right = 0;
               for (std::size_t j = 0; j < n; ++j) {
-                left += factors[(mu * n + j) * a + q] * c[j][i];
-                right += factors[(nu * n + j) * a + q] * c[j][i];
+                left += factors[(mu * n + j) * stored_a + q] * c[j][i];
+                right += factors[(nu * n + j) * stored_a + q] * c[j][i];
               }
               expected += 1.25 * left * right;
             }

@@ -262,7 +262,7 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
           : plan.auxiliary_tile == plan.naux;
   if (plan.resident_exchange_enabled && !plan.streamed && plan.row_tile == plan.nbf &&
       complete_projection &&
-      effective_a * rank <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+      rank <= static_cast<std::size_t>(std::numeric_limits<int>::max()) / effective_a) {
     // B[mu,nu,Q] is a batch of column-major (Q,nu) matrices. Project the
     // contracted AO index directly, retaining U[mu,i,Q] in one existing
     // buffer. Flattening (i,Q) then sums every auxiliary contribution inside

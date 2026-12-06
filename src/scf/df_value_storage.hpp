@@ -88,8 +88,11 @@ struct DfValueStorageOptions {
   bool* stationary_response_refused{};
   // Permit automatic-budget streamed rank-deficient plans to promote to
   // compressed resident packed storage when live VRAM headroom permits.
-  // Explicit user memory caps leave this false to strictly honor the cap.
+  // Explicit user memory caps and explicit storage policies leave this false.
   bool allow_compressed_promotion{};
+  // Minimum live VRAM headroom (bytes) kept free beyond the promoted compressed
+  // tensor so response gradient allowances are never displaced.
+  std::size_t compressed_promotion_headroom_bytes{};
 };
 
 /** Checked capacities shared by the common planner and native allocator.

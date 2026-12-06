@@ -528,6 +528,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   }
   runtime::CudaTargetInfo lowering_target;
   bool gram_library_capable = false;
+  bool target_facts_queried = false;
   const bool gram_capability_needed =
       packed &&
       generated::df_occupied_gram_splits(nbf, naux * storage.rank_capacity, tile_elements);
@@ -535,6 +536,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
       (gram_capability_needed ||
        (df_packed_projection_auto_requested() &&
         df_packed_projection_work_admitted(nbf, naux, storage.rank_capacity, tile_elements)))) {
+    target_facts_queried = true;
     // Freeze a physical capability with this owner before any captured work.
     // Gram selection needs the same capability independently of an explicit
     // projection override, which must continue to control projection alone.
@@ -959,6 +961,20 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   // identically, cutting SCF setup and J/K work/bandwidth ~2x with zero
   // approximation. Force response never borrows three_center when
   // !metric_full_rank and retains its full-space spectral pseudoinverse VJP.
+  const auto refresh_packed_target_facts = [&]() {
+    if (target_facts_queried) return;
+    char device_name[256]{};
+    runtime::CudaTargetInfo target_info;
+    if (runtime::cuda_device_facts(device_id, target_info, device_name) == cudaSuccess) {
+      candidate->lowering_target = target_info;
+      constexpr runtime::CudaLoweringProfile gram_profile{true, {}};
+      candidate->occupied_gram_library_capable =
+          runtime::cuda_lowering_profile_rejection(gram_profile, target_info, {}).empty();
+      target_facts_queried = true;
+    } else {
+      (void)cudaGetLastError();
+    }
+  };
   const bool compressed_rank_deficient_packed =
       !candidate->streamed && !candidate->resident_raw_coulomb &&
       candidate->integral_source != nullptr && batch_size == 1 &&
@@ -969,7 +985,10 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     candidate->stored_naux = candidate->metric_effective_rank[0];
     candidate->stored_tensor_elements_per_system =
         candidate->stored_pair_count * candidate->stored_naux;
+    candidate->auxiliary_tile = std::min(candidate->auxiliary_tile, candidate->stored_naux);
+    auxiliary_tile = candidate->auxiliary_tile;
     tensor_bytes = batch_size * candidate->stored_tensor_elements_per_system * sizeof(double);
+    refresh_packed_target_facts();
     try {
       candidate->charge_contraction = coulomb_lowering::packed_charge(
           1, nbf, candidate->stored_naux, candidate->blas, candidate->stream);
@@ -981,6 +1000,9 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     } catch (const std::bad_alloc&) {
       detail = "allocate compressed Coulomb lowering metadata";
       return fail_plan(candidate, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+    } catch (const std::exception& error) {
+      detail = error.what();
+      return fail_plan(candidate, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
     }
   } else if (storage.allow_compressed_promotion && candidate->streamed &&
              candidate->integral_source != nullptr && batch_size == 1 &&
@@ -990,8 +1012,9 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     // A rank-deficient generated source (e.g. long-range erf(omega*r)/r on
     // ~100-atom diffuse systems) may miss full-rank residency yet fit cleanly
     // in VRAM once compressed to stored_naux = metric_effective_rank. Promote
-    // only when free VRAM leaves comfortable headroom for KS/XC workspaces and
-    // existing panel/projection scratch satisfies resident tile invariants.
+    // only when explicitly authorized for an automatic unconstrained plan,
+    // free VRAM leaves comfortable headroom for KS/XC and response workspaces,
+    // and existing panel/projection scratch satisfies resident tile invariants.
     const auto tile_capacity = std::min(candidate->projection_capacity, candidate->panel_capacity);
     const std::size_t compressed_pairs = (nbf * (nbf + 1)) / 2;
     const std::size_t compressed_naux = candidate->metric_effective_rank[0];
@@ -1003,8 +1026,10 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
       std::size_t free_bytes = 0;
       std::size_t total_bytes = 0;
       constexpr std::size_t kPromotionHeadroomBytes = std::size_t{2048} << 20;
+      const std::size_t headroom_bytes =
+          std::max(kPromotionHeadroomBytes, storage.compressed_promotion_headroom_bytes);
       if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess &&
-          free_bytes >= compressed_bytes + kPromotionHeadroomBytes) {
+          free_bytes >= headroom_bytes && compressed_bytes <= free_bytes - headroom_bytes) {
         double* promoted_three_center = nullptr;
         bool host_oom = false;
         const auto alloc_err = runtime::resource_cuda_malloc(
@@ -1014,6 +1039,10 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
             runtime::resource_cuda_free(candidate->exchange_tile_output);
             candidate->exchange_tile_output = nullptr;
           }
+          candidate->metric_project.reset();
+          candidate->metric_rotate.reset();
+          for (auto& binding : candidate->metric_charge) binding.reset();
+          for (auto& binding : candidate->metric_potential) binding.reset();
           candidate->three_center = promoted_three_center;
           candidate->streamed = false;
           candidate->value_storage.pairs = DfPairStorage::SymmetricLowerSingle;
@@ -1026,17 +1055,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
           candidate->auxiliary_tile = std::min(compressed_naux, tile_capacity / matrix_elements);
           auxiliary_tile = candidate->auxiliary_tile;
           tensor_bytes = compressed_bytes;
-          char promoted_device_name[256]{};
-          runtime::CudaTargetInfo promoted_target;
-          if (runtime::cuda_device_facts(device_id, promoted_target, promoted_device_name) ==
-              cudaSuccess) {
-            candidate->lowering_target = promoted_target;
-            constexpr runtime::CudaLoweringProfile gram_profile{true, {}};
-            candidate->occupied_gram_library_capable =
-                runtime::cuda_lowering_profile_rejection(gram_profile, promoted_target, {}).empty();
-          } else {
-            (void)cudaGetLastError();
-          }
+          refresh_packed_target_facts();
           try {
             candidate->charge_contraction = coulomb_lowering::packed_charge(
                 1, nbf, candidate->stored_naux, candidate->blas, candidate->stream);
@@ -1048,6 +1067,9 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
           } catch (const std::bad_alloc&) {
             detail = "allocate promoted Coulomb lowering metadata";
             return fail_plan(candidate, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+          } catch (const std::exception& error) {
+            detail = error.what();
+            return fail_plan(candidate, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
           }
         } else if (alloc_err == cudaErrorMemoryAllocation && !host_oom) {
           // Fragmentation or concurrent allocation race: keep streamed mode.

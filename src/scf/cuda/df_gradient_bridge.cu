@@ -1494,7 +1494,10 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                                                            : signature_packets ? 2
                                                                                                : 1);
     DfMetricHermiteTable metric_table;
-    const bool metric_shell_admitted = metric_shells_selected(auxiliary, range_omega, metric_table);
+    // Complete-metric shell launches require !schedule; skip optional metadata
+    // construction when a diagnostic schedule forces the generic derivative path.
+    const bool metric_shell_admitted =
+        !schedule && metric_shells_selected(auxiliary, range_omega, metric_table);
     std::unique_ptr<ShellMetadata> metric_shell_owner;
     std::unique_ptr<ShellMetadata> shell_o, shell_x;
     if (shell_execution) {
@@ -1588,9 +1591,29 @@ generativeqc_status execute_cuda_df_hf_gradient(
       }
     }
     if (metric_shell_admitted && !shell_x) {
-      metric_shell_owner =
-          std::make_unique<ShellMetadata>(auxiliary, host_a, x, arena, false, expansion_terms);
-      metric_shell_owner->view.range_omega = range_omega;
+      // Optional metric-shell metadata must not displace mandatory generic
+      // response storage under tight explicit budgets or live VRAM pressure.
+      const long double metric_shell_bytes = static_cast<long double>(auxiliary.shells.size()) *
+                                                 (sizeof(std::int32_t) + sizeof(std::int64_t)) +
+                                             sizeof(std::int64_t);
+      const long double mandatory_device_bytes =
+          6.0L * atoms * sizeof(double) +
+          (static_cast<long double>(source_fixed_elements) + 2.0L * n * n) * sizeof(double);
+      const long double pending_host_bytes =
+          metric_shell_bytes +
+          (static_cast<long double>(positions.capacity()) + result.capacity()) * sizeof(double);
+      if (metric_shell_bytes + mandatory_device_bytes <= maximum_bytes - arena.stats.device_bytes &&
+          pending_host_bytes < maximum_bytes - arena.stats.host_bytes) {
+        std::size_t free_bytes{}, total_bytes{};
+        check(cudaMemGetInfo(&free_bytes, &total_bytes));
+        if (df_response_optional_storage_fits(mandatory_device_bytes, metric_shell_bytes,
+                                              maximum_bytes - arena.stats.device_bytes, free_bytes,
+                                              runtime::device_resource_available(device))) {
+          metric_shell_owner =
+              std::make_unique<ShellMetadata>(auxiliary, host_a, x, arena, false, expansion_terms);
+          metric_shell_owner->view.range_omega = range_omega;
+        }
+      }
     }
     const ShellMetadata* metric_shells = !metric_shell_admitted ? nullptr
                                          : shell_x              ? shell_x.get()
