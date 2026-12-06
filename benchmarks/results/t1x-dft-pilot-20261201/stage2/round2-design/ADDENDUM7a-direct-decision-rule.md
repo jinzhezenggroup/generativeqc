@@ -43,9 +43,18 @@ The §4 checkpoint must provide:
    - the single-basis DF-CCSD(T) energy and force comparison with Psi4, which uses the RI-JK RHF reference on the full-DF path;
    - the CRBH20 barrier heights, which use the same RI-JK RHF reference.
 
-   Base each answer on the actual owner shapes and the rule. These are out of scope: HORM (exact integrals), and the cc-pCVTZ equilibrium geometries and the correlation-only sGDML model, both of which use an exact RHF reference and fit only correlation terms. This list was amended at about 11:05Z after the paper session corrected its earlier one.
+   Base each answer on the actual owner shapes and the rule. That includes the correlation-term fitting tensors, if the planner sees them. The paper session's reading treats the following as out of scope, but the per-condition trace decides, not this list: HORM (exact integrals), and the cc-pCVTZ equilibrium geometries and the correlation-only sGDML model, both of which use an exact RHF reference and fit only correlation terms. This list was amended at about 11:05Z after the paper session corrected its earlier one.
 5. **#3577 scope.** Claude added a Scope section to the #3577 body at about 11:00Z. It says the route excludes nonlocal correlation, so ωB97M‑V Direct keeps canonical recomputation. Keep that section on any rewrite of the body.
 3. **Confirmation, with path:line evidence, that two printed statements still hold on the adopted arm:**
    - the DF metric is factorized by eigendecomposition with a relative cutoff of 1e‑10;
    - DF forces are consistent with the DF energy, checked by the existing finite-difference or analytic oracle on a packed control.
 4. **The #3575 head.** The current head `e04f895ba` adds admission guards: no caller DF budget, spherical basis, no ECP. Bot approval at 09:45:30Z predates the last commit at 10:07:00Z, so re-request review on the current head. The split runs on `0d1f7ea8c`. The combined build must rebase onto the merged head and re-check engagement.
+
+## 3. Final measurement report item (paper session, about 11:15Z)
+
+For each printed arm and grid level, the final re-measurement report must give the number of configurations that took each new route and the number that took the canonical path. Count from the run records or traces, the same way the DF fallback count is reported. This covers:
+- #3577's geometry-only erf action in ωB97X Direct;
+- #3575's retained DF erf fallback;
+- any adopted packed storage selection.
+
+The ESI states these conditions from the records. The 160-Cartesian-AO limit of #3577 is checked only through these counts. Do not inspect the measure or extension blocks before the re-measurement.
