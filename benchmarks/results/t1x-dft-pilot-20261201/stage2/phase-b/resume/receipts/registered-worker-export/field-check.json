@@ -1,0 +1,25 @@
+{
+  "pass": true,
+  "arms": {
+    "df": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "passed": true,
+      "status": "returned",
+      "fock_builds": 14,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 14,
+      "post_scf_fock_builds": 0,
+      "diagnostic_errors_present": false
+    },
+    "direct": {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "passed": true,
+      "status": "returned",
+      "fock_builds": 14,
+      "mixed_stage_fock_builds": 0,
+      "strict_stage_fock_builds": 14,
+      "post_scf_fock_builds": 0,
+      "diagnostic_errors_present": false
+    }
+  }
+}
