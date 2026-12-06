@@ -1,0 +1,30 @@
+{
+  "request_utc": "2026-12-06T06:44:24Z",
+  "container_started_utc": "2026-12-06T06:52:17Z",
+  "notebook_running_utc": "2026-12-06T06:52:32Z",
+  "node": "qb-prod-gpu100",
+  "priority": 4,
+  "conservative_cutoff_utc": "2026-12-07T00:52:17Z",
+  "events": [
+    {
+      "time": "2026-12-05 22:35:20",
+      "message": "Committed notebook <redacted> as image generativeqc-science-py311-cuda129:stopsave-gqc-dft-t1x-wb97x-1203-dcede-20261206135931 (size: 40.45 GB), awaiting push..."
+    },
+    {
+      "time": "2026-12-05 22:44:12",
+      "message": "Notebook stopped because its CPU/GPU/MEM usage has not met the auto-recycle rules set by the manager."
+    },
+    {
+      "time": "2026-12-05 22:45:02",
+      "message": "Successfully assigned cq-nex-chem/gqc-dft-t1x-wb97x-1203--ec385d472c98-h4qlox3a5v to qb-prod-gpu100"
+    },
+    {
+      "time": "2026-12-05 22:52:17",
+      "message": "Started container gqc-dft-t1x-wb97x-1203--ec385d472c98"
+    },
+    {
+      "time": "2026-12-05 22:52:32",
+      "message": "Notebook is ready gqc-dft-t1x-wb97x-1203--ec385d472c98"
+    }
+  ]
+}
