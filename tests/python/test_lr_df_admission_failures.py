@@ -27,7 +27,12 @@ def test_optional_lr_admission_preserves_errors_caps_and_cleanup(
     executable = native_cxx.build_executable(
         [source],
         tmp_path / "admission",
-        compile_args=("-std=c++20", "-O2", f"-I{root / 'include'}", f"-I{root / 'src'}"),
+        compile_args=(
+            "-std=c++20",
+            "-O2",
+            f"-I{root / 'include'}",
+            f"-I{root / 'src'}",
+        ),
     )
     subprocess.run([str(executable)], check=True, timeout=10)
 
