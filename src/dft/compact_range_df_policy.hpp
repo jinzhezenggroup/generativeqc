@@ -4,6 +4,7 @@
 #include <cstddef>
 
 #include "core/types.hpp"
+#include "runtime/cuda_fp64_matrix_policy.hpp"
 
 namespace generativeqc::dft {
 
@@ -35,6 +36,34 @@ constexpr bool compact_range_df(CompactRangeDfWorkload work) noexcept {
          !work.explicit_resource_contract && work.orbital_aos >= 64 && work.orbital_aos <= 124 &&
          work.auxiliary_aos >= 376 && work.auxiliary_aos <= 761 && work.auxiliary_aos < 1024 &&
          work.orbital_max_l <= 2 && work.auxiliary_max_l <= 4;
+}
+
+constexpr std::size_t kCompactRangeDfXcTile = 8192;
+
+constexpr bool compact_range_df_xc_automatic(bool in_scope, bool both_owners_fitted,
+                                             bool automatic_scf, bool automatic_force,
+                                             int compute_major, int fp32_fp64_ratio) noexcept {
+  return in_scope && both_owners_fitted && automatic_scf && automatic_force &&
+         runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio);
+}
+
+constexpr bool compact_range_df_xc_descended(bool eligible, std::size_t executed_tile) noexcept {
+  return eligible && executed_tile < kCompactRangeDfXcTile;
+}
+
+constexpr bool compact_range_df_indexed_vxc(bool fitted_owner, std::size_t tile,
+                                            bool batch_launcher) noexcept {
+  return fitted_owner && tile == kCompactRangeDfXcTile && !batch_launcher;
+}
+
+// The resident AO allocation is already represented in live_after. Use the
+// original quote too, so a concurrent release cannot increase the shared cap.
+constexpr std::size_t compact_range_df_potential_budget(std::size_t provider_cap,
+                                                        std::size_t live_before,
+                                                        std::size_t resident_ao,
+                                                        std::size_t live_after) noexcept {
+  const auto remainder = live_before - std::min(live_before, resident_ao);
+  return std::min({provider_cap, remainder, live_after});
 }
 
 }  // namespace generativeqc::dft

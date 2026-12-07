@@ -13,12 +13,13 @@ def emit_indexed_fp64_profile() -> str:
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "dft/compact_range_df_policy.hpp"
 #include "dft/semilocal_family.hpp"
 #include "runtime/cuda_device_facts.hpp"
 #include "runtime/cuda_lowering_profile.hpp"
 namespace generativeqc::dft::cuda_xc_detail {
 inline std::string_view indexed_fp64_profile_rejection(
-    const CudaXcLayout& layout, std::size_t budget) {
+    const CudaXcLayout& layout, std::size_t budget, bool compact_indexed_potential = false) {
   const char* gga_control=std::getenv("GENERATIVEQC_CUDA_XC_GGA_GEMM");
   if (gga_control && std::strcmp(gga_control,"0")!=0 && std::strcmp(gga_control,"1")!=0)
     throw std::invalid_argument("GENERATIVEQC_CUDA_XC_GGA_GEMM accepts 0 or 1");
@@ -28,7 +29,16 @@ inline std::string_view indexed_fp64_profile_rejection(
       (layout.functional==semilocal_family_code(SemilocalFamily::Pbe) ||
        layout.functional==semilocal_family_code(SemilocalFamily::B3lyp)) &&
       (!gga_control || gga_control[0]!='0');
-  const runtime::CudaLoweringProfile profile{true,{512,1U<<19,indexed_gga?1U:4U,1}};
+  // Only the potential adapter can supply the bounded compact owner.
+  // Density and all other potential consumers retain the 512-AO profile.
+  const bool compact_potential =
+      compact_range_df_indexed_vxc(compact_indexed_potential, layout.tile_points, false) &&
+      layout.nao <= 124 && layout.npoint <= (1U << 20) && layout.spins == 1 &&
+      layout.work_jets == 1 && (!gga_control || gga_control[0] != '0');
+  const runtime::CudaLoweringProfile profile{
+      true, {compact_potential ? 64U : 512U, compact_potential ? 1U << 16 : 1U << 19,
+             (compact_potential || indexed_gga) ? 1U : 4U,
+             compact_potential ? kCompactRangeDfXcTile : 1U}};
   const std::array<std::size_t,4> extents{
       layout.nao,layout.npoint,layout.work_jets,layout.tile_points};
   auto rejection=runtime::cuda_lowering_workload_rejection(profile,extents);

@@ -729,6 +729,7 @@ generativeqc_status CudaStationaryController::gradient(
     runtime::cuda_trace::trace_counter("cached_geometry", resources_.cached_geometry ? 1 : 0);
     runtime::cuda_trace::trace_counter("grid_tile_points", tile_points_);
     runtime::cuda_trace::trace_counter("shared_nonlocal_grid", shared_nonlocal_grid ? 1 : 0);
+    resources_.force_tile_points = tile_points_;
     output.swap(candidate);
     // The force owner and its grid use private streams. Successful terminal
     // completion fences their writes before publication on the KS lease.

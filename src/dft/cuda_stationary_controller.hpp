@@ -20,6 +20,7 @@ struct CudaStationaryResources {
   std::size_t grid_provider_allowance_bytes{};
   std::size_t minimum_device_bytes{};
   std::size_t ao_map_host_bytes{};
+  std::size_t force_tile_points{};
   /** Optional center/phase geometry cache selected from the same fleet budget. */
   bool cached_geometry{};
   std::array<std::uint64_t, 24> stationary_work{};
