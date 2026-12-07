@@ -132,19 +132,24 @@ bool ecp_grid_pair_all_accepted(const EcpData& a, const EcpData& b) {
          check(a.nonlocal_derivative, b.nonlocal_derivative, true);
 }
 
-EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives) {
-  // Adaptive refinement ladder starting at the baseline (160,32)->(224,44) grid pair and
-  // escalating up to (448,88) if needed for steep off-center shells before failing closed.
+EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives,
+                                   bool allow_adaptive_ladder) {
+  // Baseline checked-grid gate uses (160,32)->(224,44). Pure power-2 physical ECPs
+  // (e.g. MDF/Stuttgart small-core ECPs with f/g channels or g orbital shells) may
+  // additionally escalate along an adaptive refinement ladder up to (448,88) before
+  // failing closed. General non-power-2 operators preserve the strict 2-grid gate so
+  // directional and raw checked-grid contracts remain identical.
   constexpr std::pair<unsigned, unsigned> kGridLadder[] = {
       {generated::ecp_coarse_radial_points, generated::ecp_coarse_polar_points},
       {generated::ecp_refined_radial_points, generated::ecp_refined_polar_points},
       {320U, 64U},
       {448U, 88U},
   };
+  const std::size_t max_steps = allow_adaptive_ladder ? std::size(kGridLadder) : 2U;
   auto prev = ecp_integrals(system, kGridLadder[0].first, kGridLadder[0].second, derivatives);
   runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
       prev.local, prev.nonlocal, prev.local_derivative, prev.nonlocal_derivative));
-  for (std::size_t step = 1; step < std::size(kGridLadder); ++step) {
+  for (std::size_t step = 1; step < max_steps; ++step) {
     auto next =
         ecp_integrals(system, kGridLadder[step].first, kGridLadder[step].second, derivatives);
     if (ecp_grid_pair_all_accepted(prev, next)) return next;
@@ -159,19 +164,23 @@ EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives)
 
 EcpData checked_ecp_integrals(const core::System& system, bool derivatives) {
   if (gaussian_ecp_supported(system)) return gaussian_ecp_integrals(system, derivatives);
-  // ECP integrals are strictly linear in ecp_terms. When all orbital shells satisfy l <= 3 and a
-  // subset of terms (e.g. s/p/d channels of Br ECP10MDF or I ECP28MDF) is analytically supported
-  // by gaussian_ecp_integrals while higher channels (e.g. compact f-channel terms) require the
-  // radial/angular grid, split the terms so steep off-center light-atom 1s shells (e.g. BrF/FI)
-  // integrate analytically on the diffuse s/p/d channels and only compact f-channel terms hit the
-  // grid (#3588 Track D).
-  if (!system.ecp_terms.empty()) {
+  // ECP integrals are strictly linear in ecp_terms. For physical power-2 ECPs (all terms
+  // having r^2 weight, e.g. Br ECP10MDF or I ECP28MDF) where s/p/d channels are analytically
+  // supported by gaussian_ecp_integrals while higher channels (f/g) require the radial/angular
+  // grid, split the terms so steep off-center light-atom 1s shells (e.g. BrF/FI) integrate
+  // analytically on the diffuse s/p/d channels and only compact higher-l terms hit the grid
+  // (#3588 Track D).
+  const bool all_power_two =
+      !system.ecp_terms.empty() &&
+      std::all_of(system.ecp_terms.begin(), system.ecp_terms.end(),
+                  [](const core::EcpTerm& term) { return term.power == 2U; });
+  if (all_power_two) {
     core::System gauss_sys = system;
     core::System grid_sys = system;
     gauss_sys.ecp_terms.clear();
     grid_sys.ecp_terms.clear();
     for (const auto& term : system.ecp_terms) {
-      if (term.power == 2 && term.channel >= -1 && term.channel <= 2) {
+      if (term.channel >= -1 && term.channel <= 2) {
         gauss_sys.ecp_terms.push_back(term);
       } else {
         grid_sys.ecp_terms.push_back(term);
@@ -180,7 +189,7 @@ EcpData checked_ecp_integrals(const core::System& system, bool derivatives) {
     if (!gauss_sys.ecp_terms.empty() && !grid_sys.ecp_terms.empty() &&
         gaussian_ecp_supported(gauss_sys)) {
       auto out = gaussian_ecp_integrals(gauss_sys, derivatives);
-      const auto rem = checked_ecp_grid_integrals(grid_sys, derivatives);
+      const auto rem = checked_ecp_grid_integrals(grid_sys, derivatives, true);
       for (std::size_t i = 0; i < out.local.size(); ++i) {
         out.local[i] += rem.local[i];
         out.nonlocal[i] += rem.nonlocal[i];
@@ -192,7 +201,7 @@ EcpData checked_ecp_integrals(const core::System& system, bool derivatives) {
       return out;
     }
   }
-  return checked_ecp_grid_integrals(system, derivatives);
+  return checked_ecp_grid_integrals(system, derivatives, all_power_two);
 }
 
 std::size_t ecp_workspace_capacity(const core::System& system) {
