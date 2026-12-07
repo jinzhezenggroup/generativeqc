@@ -67,10 +67,10 @@ void submit(dim3 grid, dim3 block, std::int32_t batch, std::int32_t nbf, std::in
             double* effective, double* cache, bool normalize = false,
             generativeqc::tensor::RingGramWork* work_record = nullptr, std::size_t shared = 0,
             cudaStream_t source_stream = nullptr, unsigned fail_at = 0) {
-  // Large ordered histories stage the pending row before the owner update.
-  // Both submissions must preserve the caller's stream; only the update
+  // Compact and large ordered histories stage the pending row before the owner
+  // update. Both submissions must preserve the caller's stream; only the update
   // receives its dynamic shared storage and system-grid padding.
-  const bool staged = nbf >= 512 && history >= 2;
+  const bool staged = nbf >= 32 && history >= 2;
   const Invocation requests[] = {staged
                                      ? Invocation{dim3(batch, history + 1), 256, 0, source_stream}
                                      : Invocation{grid, block, shared, source_stream},
@@ -204,11 +204,11 @@ int probe() {
 
   // Exercise both sides of admission, singleton fallback and multi-system
   // padded grids with nondefault stream/storage and either spin layout.
-  for (int nbf : {511, 512, 513})
+  for (int nbf : {31, 32, 33, 512})
     for (int spins : {1, 2})
       for (unsigned capacity : {1U, 2U, 8U})
         for (bool normalize : {false, true}) {
-          const unsigned stages = nbf >= 512 && capacity >= 2 ? 2 : 1;
+          const unsigned stages = nbf >= 32 && capacity >= 2 ? 2 : 1;
           for (unsigned fail_at = 0; fail_at <= stages; ++fail_at)
             submit(3, 32, 2, nbf, spins, capacity, &fock, &residual, &active, &fock_history,
                    &residual_history, &solve, &rhs, &count, &head, &effective, &cache, normalize,

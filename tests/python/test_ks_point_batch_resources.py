@@ -800,7 +800,7 @@ def test_incremental_gram_charges_only_optional_physical_cache(
     )
 
 
-@pytest.mark.parametrize("aos", [16, 511, 512, 768])
+@pytest.mark.parametrize("aos", [16, 31, 32, 512, 768])
 @pytest.mark.parametrize("history", [1, 2, 8, 64])
 @pytest.mark.parametrize("spins", [1, 2])
 def test_large_ks_automatic_gram_capacity_and_rollback(
@@ -829,7 +829,7 @@ def test_large_ks_automatic_gram_capacity_and_rollback(
         )
         inventories.append(tuple(output))
     automatic, serial, incremental = inventories
-    assert automatic == (incremental if aos >= 512 else serial)
+    assert automatic == (incremental if aos >= 32 else serial)
     expected = 8 * history * history if history >= 2 else 0
     assert incremental[0] - serial[0] == expected
     assert incremental[1:] == serial[1:]
@@ -842,7 +842,7 @@ def test_large_ks_automatic_gram_capacity_and_rollback(
     status = native_probe.generativeqc_resource_ks_cuda_v1(
         aos, 2, 2, 6, 49152, history, spins, 0, 256, output, 3
     )
-    assert (status != 0) == (aos >= 512 and history >= 2)
+    assert (status != 0) == (aos >= 32 and history >= 2)
     if status:
         assert tuple(output) == (17, 19, 23)
     monkeypatch.setenv(selection, "0")
