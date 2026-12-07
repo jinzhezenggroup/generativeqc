@@ -60,6 +60,16 @@ struct MolecularDfCcsdF12Result {
   /** Perturbative triples energy according to `options.triples_model`. */
   double conventional_triples_energy{0.0};
   double triples_energy{0.0};
+  /** Energy-only RHF Köhn (T)-F12 component breakdown & explicit truncation name (#3588 1.3a). */
+  double kohn_tf12_vir_coupling_energy{0.0};
+  double kohn_tf12_cabs_triples_energy{0.0};
+  std::string kohn_tf12_truncation;
+  /** Per-active-occupied-orbital Kállay (T+) diagnostics (#3588 1.3b).
+   * For RHF: length n_active_occ. For UHF: concatenated [alpha (n_act_a) | beta (n_act_b)]. */
+  std::vector<double> tplus_mp2_occ;
+  std::vector<double> tplus_f12_occ;
+  std::vector<double> tplus_triples_occ;
+  std::vector<double> tplus_scale_factors;
   double total_energy{0.0};
   bool is_unrestricted{false};
   std::size_t n_occ{0};
