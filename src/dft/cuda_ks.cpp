@@ -2701,8 +2701,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
             check(cudaMemGetInfo(&before, &total));
             xc->prepare_resident_ao(resident_ao_cap);
             check(cudaMemGetInfo(&after, &total));
-            provider_budget = compact_range_df_potential_budget(
-                provider_budget, before, xc->resident_ao_bytes(), after);
+            provider_budget = compact_range_df_potential_budget(provider_budget, before,
+                                                                xc->resident_ao_bytes(), after);
           }
           xc->prepare_potential(provider_budget, options.max_iterations, compact_potential);
           const auto& prepared = xc->potential_lowering();

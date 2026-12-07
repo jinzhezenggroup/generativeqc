@@ -1013,8 +1013,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   execution_plan_.density_fitted_range_exchange && range_correction_ &&
                       fock_.density_fitting_response_valid() &&
                       range_correction_->density_fitting_response_valid(),
-                  options_.automatic_xc_tile_points, automatic_force, target.compute_capability_major,
-                  target.fp32_fp64_ratio);
+                  options_.automatic_xc_tile_points, automatic_force,
+                  target.compute_capability_major, target.fp32_fp64_ratio);
               options_.xc_tile_points = dft::compact_gradient_scf_tile(
                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
                   target.compute_capability_major, target.fp32_fp64_ratio, compact_fitted_range_xc);
