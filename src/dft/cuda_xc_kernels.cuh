@@ -354,8 +354,8 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
                              potential, totals, error);
       cuda_check(cudaGetLastError());
       if (compensate_totals) {
-        accumulate_compensated_xc_totals<<<1, 32, 0, stream>>>(batch_totals, batch_count,
-                                                               l.tile_points, totals, error);
+        accumulate_compensated_xc_totals<<<3, 256, 0, stream>>>(batch_totals, batch_count,
+                                                                l.tile_points, totals, error);
         cuda_check(cudaGetLastError());
       }
       continue;
@@ -379,8 +379,8 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
       ao_offset += count * active * l.jets;
     }
     if (compensate_totals) {
-      accumulate_compensated_xc_totals<<<1, 32, 0, stream>>>(batch_totals, batch_count,
-                                                             l.tile_points, totals, error);
+      accumulate_compensated_xc_totals<<<3, 256, 0, stream>>>(batch_totals, batch_count,
+                                                              l.tile_points, totals, error);
       cuda_check(cudaGetLastError());
     }
   }

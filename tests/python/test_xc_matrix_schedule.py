@@ -81,7 +81,7 @@ def test_potential_uses_compact_triangular_tile_domain() -> None:
     """Potential launch work must contain only the authoritative tile triangle."""
     source = emit_native_xc_matrix_schedule()
     assert "const I tiles = (n+15)/16, tile_pairs = tiles*(tiles+1)/2;" in source
-    assert "dim3(tile_pairs,1,spins)" in source
+    assert "dim3(tile_pairs,split_k,spins)" in source
     assert "if (blockIdx.x > blockIdx.y) return;" not in source
     assert "tile_mu = pair-low*(low+1)/2;" in source
 
@@ -96,7 +96,7 @@ def test_tiled_potential_retains_optional_point_total_reduction() -> None:
     """The retained FP32 path can still fuse totals when its pointer is supplied."""
     source = emit_native_xc_matrix_schedule()
     assert "I work_jets, const double* point_totals, double* potential," in source
-    assert "point_totals && blockIdx.x == 0 && spin == 0" in source
+    assert "point_totals && blockIdx.x == 0 && split_id == 0 && spin == 0" in source
     assert "accumulate, error, ao_ids, full_n, blockIdx.z);" in source
     assert "threadIdx.y == 0 && threadIdx.x < 3" in source
     assert (

@@ -20,6 +20,25 @@ from .xc_density_provider import emit_density_provider
 from .xc_potential_lowering import emit_potential_portfolio
 
 
+def tiled_potential_split_k(
+    tile_pairs: int, count: int, *, tile: int = 16, accumulate: bool = True
+) -> int:
+    """Return the point-axis split-K factor for FP64 tiled XC potential assembly.
+
+    Compact AO bases produce only 10-100 upper-triangle tile pairs, which
+    under-saturate high-SM GPUs across multi-thousand-point grid tiles.
+    Splitting along the point axis raises CTA count toward ~384 with zero extra
+    workspace while preserving the non-atomic store path (split_k == 1) when
+    output is not pre-initialized (accumulate == False), for large AO bases
+    (tile_pairs >= 256), or for short point tiles (count < 4 * tile).
+    """
+    if not accumulate or tile_pairs <= 0 or tile_pairs >= 256 or count < 4 * tile:
+        return 1
+    target_splits = (384 + tile_pairs - 1) // tile_pairs
+    max_splits = count // (4 * tile)
+    return max(1, min(32, target_splits, max_splits))
+
+
 @dataclass(frozen=True, slots=True)
 class XcMatrixSchedule:
     """One compiler-owned CUDA matrix tile with explicit resource admission.
@@ -436,6 +455,19 @@ __device__ void tiled_potential_body(const double* ao, const double* work, I n, 
   // Bound live operand registers instead of fully expanding every point term.
   // The single accumulator and ordered FMA/fallback operations are unchanged.
   // Full unrolling can leave only one resident CTA even for a 16x16 tile.
+  // Optional point-axis split-K increases SM occupancy on compact AO matrices
+  // (e.g., 10-100 upper-triangle AO tile pairs across large grids) without
+  // extra workspace. Each split owns a disjoint contiguous range of @TILE@-
+  // aligned points; split_count == 1 preserves the historical non-atomic store
+  // path. Callers launching gridDim.y > 1 must pass accumulate == true with
+  // pre-initialized potential storage.
+  const I split_count = gridDim.y > 1 ? I(gridDim.y) : I(1);
+  const I split_id = split_count > 1 ? I(blockIdx.y) : I(0);
+  const I total_k_tiles = (count + @TILE_MINUS_ONE@) / @TILE@;
+  const I k_tiles_per_split = (total_k_tiles + split_count - 1) / split_count;
+  const I k_begin = split_id * k_tiles_per_split * @TILE@;
+  const I k_end_raw = (split_id + 1) * k_tiles_per_split * @TILE@;
+  const I k_end = k_end_raw < count ? k_end_raw : count;
   Arithmetic value = 0.0;
   for (I jet = 0; jet < work_jets; ++jet) {
     // Additional panels are diagonal bilinears derived by compact_panel_program.
@@ -446,12 +478,12 @@ __device__ void tiled_potential_body(const double* ao, const double* work, I n, 
     const bool cross = !DiagonalJets || jet == 0;
     const double* a = ao+jet*panel;
     const double* w = work+(spin*work_jets+jet)*panel;
-    for (I begin = 0; begin < count; begin += @TILE@) {
+    for (I begin = k_begin; begin < k_end; begin += @TILE@) {
       const I p = begin+y;
-      am[y][x] = p < count && mu < n ? a[p*n+mu] : 0.0;
-      an[y][x] = p < count && nu_load < n ? a[p*n+nu_load] : 0.0;
-      wm[y][x] = p < count && mu < n ? w[p*n+mu] : 0.0;
-      const Arithmetic right = p < count && nu_load < n ? w[p*n+nu_load] : 0.0;
+      am[y][x] = p < k_end && mu < n ? a[p*n+mu] : 0.0;
+      an[y][x] = p < k_end && nu_load < n ? a[p*n+nu_load] : 0.0;
+      wm[y][x] = p < k_end && mu < n ? w[p*n+mu] : 0.0;
+      const Arithmetic right = p < k_end && nu_load < n ? w[p*n+nu_load] : 0.0;
       bool reuse_diagonal = false;
       bool safe_cross = false;
       if (DiagonalJets && !cross) {
@@ -535,13 +567,28 @@ __device__ void tiled_potential_body(const double* ao, const double* work, I n, 
   }
   if (mu < n && nu < n && mu <= nu) {
     const I row = ao_ids ? ao_ids[mu] : mu, col = ao_ids ? ao_ids[nu] : nu;
-    const I index = (spin*full_n+row)*full_n+col;
-    const double prior = accumulate ? potential[index] : 0.0;
-    const double combined = finite(prior+static_cast<double>(value), error, 3);
-    potential[index] = combined;
-    potential[(spin*full_n+col)*full_n+row] = combined;
+    if (split_count > 1) {
+      if constexpr (std::is_same_v<Arithmetic, double>) {
+        if (k_begin < k_end) {
+          // Accumulate only into the canonical upper triangle (lo <= hi), then
+          // mirror once after the split-K grid completes so V[i,j] == V[j,i]
+          // bit-for-bit regardless of CTA atomic arrival order.
+          const I lo = row <= col ? row : col, hi = row <= col ? col : row;
+          const I index = (spin*full_n+lo)*full_n+hi;
+          const double contrib = finite(static_cast<double>(value), error, 3);
+          const double updated = atomicAdd(potential + index, contrib) + contrib;
+          finite(updated, error, 3);
+        }
+      }
+    } else {
+      const I index = (spin*full_n+row)*full_n+col;
+      const double prior = accumulate ? potential[index] : 0.0;
+      const double combined = finite(prior+static_cast<double>(value), error, 3);
+      potential[index] = combined;
+      potential[(spin*full_n+col)*full_n+row] = combined;
+    }
   }
-  if (point_totals && blockIdx.x == 0 && spin == 0 && threadIdx.y == 0 && threadIdx.x < 3) {
+  if (point_totals && blockIdx.x == 0 && split_id == 0 && spin == 0 && threadIdx.y == 0 && threadIdx.x < 3) {
     const I channel = threadIdx.x;
     Arithmetic sum = 0.0;
     for (I p = 0; p < count; ++p) sum += static_cast<Arithmetic>(point_totals[channel*count+p]);
@@ -566,6 +613,17 @@ __global__ void tiled_diagonal_potential(const double* ao, const double* work, I
     bool accumulate, int* error, const size_t* ao_ids, I full_n, const double* weights) {
   tiled_potential_body<false, Arithmetic, true>(ao, work, n, count, work_jets, point_totals,
       potential, totals, accumulate, error, ao_ids, full_n, blockIdx.z, weights);
+}
+
+__global__ void mirror_symmetric_potential(double* potential, I full_n, I spins) {
+  const I total = spins * full_n * full_n;
+  const I idx = I(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  const I matrix = full_n * full_n;
+  const I spin = idx / matrix;
+  const I rem = idx - spin * matrix;
+  const I row = rem / full_n, col = rem - row * full_n;
+  if (row > col) potential[idx] = potential[(spin * full_n + col) * full_n + row];
 }
 
 inline bool tiled_xc_admitted(I n, I count, I spins, I work_jets) {
@@ -603,6 +661,14 @@ void launch_density_product(cudaStream_t stream, const double* density,
         density,ao,n,count,spins,work_jets,work,error,ao_ids,full_n);
   }
 }
+inline I tiled_potential_split_k(I tile_pairs, I count, bool accumulate) noexcept {
+  if (!accumulate || tile_pairs <= 0 || tile_pairs >= 256 || count < 4 * @TILE@) return 1;
+  const I target_splits = (384 + tile_pairs - 1) / tile_pairs;
+  const I max_splits = count / (4 * @TILE@);
+  I split_k = target_splits < max_splits ? target_splits : max_splits;
+  if (split_k > 32) split_k = 32;
+  return split_k < 1 ? 1 : split_k;
+}
 template <class Arithmetic = double>
 inline void generated_potential(cudaStream_t stream, const double* ao,
     const double* coefficients, const double* weights, I n, I count, I spins,
@@ -620,21 +686,32 @@ inline void generated_potential(cudaStream_t stream, const double* ao,
   }
   if (tiled_xc_admitted(n, count, spins, work_jets) ||
       (std::is_same_v<Arithmetic, float> && fp32_tiled_xc_admitted(n, count, spins, work_jets))) {
+    const I tiles = (n+@TILE_MINUS_ONE@)/@TILE@, tile_pairs = tiles*(tiles+1)/2;
+    const I split_k = std::is_same_v<Arithmetic, double>
+        ? tiled_potential_split_k(tile_pairs, count, accumulate) : 1;
     if (work_jets == 4) {
       compact_diagonal_potential_panels<<<generativeqc_tensor::blocks(spins*count*n,128),128,0,stream>>>(
           ao,coefficients,weights,n,count,spins,terms,work_jets,work,error);
       generativeqc_tensor::cuda_check(cudaGetLastError());
-      const I tiles = (n+@TILE_MINUS_ONE@)/@TILE@, tile_pairs = tiles*(tiles+1)/2;
-      tiled_diagonal_potential<Arithmetic><<<dim3(tile_pairs,1,spins),dim3(@TILE@,@TILE@),0,stream>>>(
+      tiled_diagonal_potential<Arithmetic><<<dim3(tile_pairs,split_k,spins),dim3(@TILE@,@TILE@),0,stream>>>(
           ao,work,n,count,work_jets,point_totals,potential,totals,accumulate,error,ao_ids,full_n,weights);
+      if (split_k > 1) {
+        generativeqc_tensor::cuda_check(cudaGetLastError());
+        mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*full_n*full_n,256),256,0,stream>>>(
+            potential, full_n, spins);
+      }
       return;
     }
     compact_potential_panels<<<generativeqc_tensor::blocks(spins*count*n,128),128,0,stream>>>(
         ao,coefficients,weights,n,count,spins,terms,work_jets,work,error);
     generativeqc_tensor::cuda_check(cudaGetLastError());
-    const I tiles = (n+@TILE_MINUS_ONE@)/@TILE@, tile_pairs = tiles*(tiles+1)/2;
-    tiled_potential<Arithmetic><<<dim3(tile_pairs,1,spins),dim3(@TILE@,@TILE@),0,stream>>>(
+    tiled_potential<Arithmetic><<<dim3(tile_pairs,split_k,spins),dim3(@TILE@,@TILE@),0,stream>>>(
         ao,work,n,count,work_jets,point_totals,potential,totals,accumulate,error,ao_ids,full_n);
+    if (split_k > 1) {
+      generativeqc_tensor::cuda_check(cudaGetLastError());
+      mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*full_n*full_n,256),256,0,stream>>>(
+          potential, full_n, spins);
+    }
   } else {
     if (!accumulate) {
       generativeqc_tensor::cuda_check(cudaMemsetAsync(potential,0,spins*n*n*sizeof(double),stream));
