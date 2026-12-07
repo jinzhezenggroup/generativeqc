@@ -38,6 +38,9 @@ void shift_slot_coord(F12BasisSlot& slot, std::size_t coord, double delta) {
 void shift_additive_slot_coord(F12AdditiveSlot& slot, std::size_t coord, double delta) {
   shift_system_coord(slot.obs_system, coord, delta);
   shift_system_coord(slot.df_aux_system, coord, delta);
+  if (slot.df_jk_aux_system.has_value()) {
+    shift_system_coord(*slot.df_jk_aux_system, coord, delta);
+  }
 }
 
 F12FocalRequest shifted_request(const F12FocalRequest& base, std::size_t coord, double delta) {
@@ -52,6 +55,12 @@ F12FocalRequest shifted_request(const F12FocalRequest& base, std::size_t coord, 
   }
   if (req.high_ccsd_slot.has_value()) {
     shift_slot_coord(*req.high_ccsd_slot, coord, delta);
+  }
+  if (req.triples_slot.has_value()) {
+    shift_slot_coord(*req.triples_slot, coord, delta);
+  }
+  if (req.high_triples_slot.has_value()) {
+    shift_slot_coord(*req.high_triples_slot, coord, delta);
   }
   if (req.delta_cv_slot.has_value()) {
     shift_additive_slot_coord(*req.delta_cv_slot, coord, delta);
@@ -117,17 +126,31 @@ void validate_focal_request_geometry(const F12FocalRequest& request) {
   if (request.high_ccsd_slot.has_value()) {
     validate_f12_slot_geometry(ref, *request.high_ccsd_slot, "high_ccsd_slot");
   }
+  if (request.triples_slot.has_value()) {
+    validate_f12_slot_geometry(ref, *request.triples_slot, "triples_slot");
+  }
+  if (request.high_triples_slot.has_value()) {
+    validate_f12_slot_geometry(ref, *request.high_triples_slot, "high_triples_slot");
+  }
   if (request.delta_cv_slot.has_value()) {
     validate_same_ordered_geometry(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
     validate_same_electronic_state(ref, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
     validate_same_ordered_geometry(ref, request.delta_cv_slot->df_aux_system,
                                    "delta_cv_slot.df_aux");
+    if (request.delta_cv_slot->df_jk_aux_system.has_value()) {
+      validate_same_ordered_geometry(ref, *request.delta_cv_slot->df_jk_aux_system,
+                                     "delta_cv_slot.df_jk_aux");
+    }
   }
   if (request.delta_sr_slot.has_value()) {
     validate_same_ordered_geometry(ref, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
     validate_same_electronic_state(ref, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
     validate_same_ordered_geometry(ref, request.delta_sr_slot->df_aux_system,
                                    "delta_sr_slot.df_aux");
+    if (request.delta_sr_slot->df_jk_aux_system.has_value()) {
+      validate_same_ordered_geometry(ref, *request.delta_sr_slot->df_jk_aux_system,
+                                     "delta_sr_slot.df_jk_aux");
+    }
   }
 }
 
@@ -142,6 +165,9 @@ MolecularDfMp2F12Options make_mp2_options(const F12BasisSlot& slot, const F12Foc
   opts.unrestricted = use_uhf || (slot.obs_system.multiplicity != 1);
   opts.df_jk_aux_system = slot.df_jk_aux_system.has_value() ? &(*slot.df_jk_aux_system) : nullptr;
   opts.n_frozen_core = req.n_frozen_core;
+  opts.frozen_core_policy = req.frozen_core_policy;
+  opts.use_shell_character_frozen_core = req.use_shell_character_frozen_core;
+  opts.frozen_core_min_shell_gap_eh = req.frozen_core_min_shell_gap_eh;
   opts.enforce_internal_stability = req.enforce_internal_stability;
   opts.check_external_stability = check_external_stability;
   opts.stability_options = req.stability_options;
@@ -156,15 +182,61 @@ std::optional<double> finite_opt(const std::optional<double>& value) {
   return std::nullopt;
 }
 
-std::vector<double> try_project_warm_density(const core::System& obs_src,
-                                             const std::vector<double>& c_mo_src, std::size_t n_occ,
-                                             const core::System& obs_dst,
-                                             const tensor::CpuLinalgPlan& plan) {
-  try {
-    return project_occupied_subspace_density_cpu(obs_src, c_mo_src, n_occ, obs_dst, plan).density;
-  } catch (const std::exception&) {
-    return {};
+struct WarmProjectionAttempt {
+  std::vector<double> density;
+  double min_singular_value{1.0};
+  bool succeeded{false};
+};
+
+WarmProjectionAttempt try_project_warm_density_detail(const core::System& obs_src,
+                                                      const std::vector<double>& c_mo_src,
+                                                      std::size_t n_occ,
+                                                      const core::System& obs_dst,
+                                                      const tensor::CpuLinalgPlan& plan) {
+  if (n_occ == 0) {
+    const std::size_t n_dst_ao = molecule::ao_count(obs_dst);
+    return WarmProjectionAttempt{std::vector<double>(n_dst_ao * n_dst_ao, 0.0), 1.0, true};
   }
+  try {
+    auto proj = project_occupied_subspace_density_cpu(obs_src, c_mo_src, n_occ, obs_dst, plan);
+    return WarmProjectionAttempt{std::move(proj.density), proj.min_singular_value, true};
+  } catch (const std::exception&) {
+    return WarmProjectionAttempt{};
+  }
+}
+
+std::pair<double, double> compute_two_point_cbs_weights(
+    int low_cardinal, int high_cardinal, bool exponential_law, double param,
+    const std::optional<std::array<double, 2>>& explicit_weights, const char* label) {
+  if (explicit_weights.has_value()) {
+    const double w_lo = (*explicit_weights)[0];
+    const double w_hi = (*explicit_weights)[1];
+    if (!std::isfinite(w_lo) || !std::isfinite(w_hi)) {
+      throw std::invalid_argument(std::string(label) + ": explicit CBS weights must be finite");
+    }
+    return {w_lo, w_hi};
+  }
+  if (low_cardinal <= 0 || high_cardinal <= low_cardinal) {
+    throw std::invalid_argument(std::string(label) +
+                                ": two-point CBS extrapolation requires 0 < low_cardinal < "
+                                "high_cardinal");
+  }
+  if (!std::isfinite(param) || param <= 0.0) {
+    throw std::invalid_argument(std::string(label) +
+                                ": CBS extrapolation parameter must be finite and positive");
+  }
+  const double n1 = static_cast<double>(low_cardinal);
+  const double n2 = static_cast<double>(high_cardinal);
+  const double denom =
+      exponential_law ? -std::expm1(-param * (n2 - n1)) : -std::expm1(param * std::log(n1 / n2));
+  const double w_hi = 1.0 / denom;
+  const double w_lo = 1.0 - w_hi;
+  if (!std::isfinite(w_lo) || !std::isfinite(w_hi)) {
+    throw std::invalid_argument(std::string(label) +
+                                ": CBS extrapolation produced non-finite "
+                                "weights");
+  }
+  return {w_lo, w_hi};
 }
 
 }  // namespace
@@ -321,133 +393,279 @@ F12FocalSanityGateReport evaluate_f12_focal_sanity_gates(const F12FocalSanityGat
   const auto hfo_d = finite_opt(input.hf_ord_d);
   const auto hfo_t = finite_opt(input.hf_ord_t);
 
+  auto record_check = [&](std::string name, bool executed, bool passed, std::string missing,
+                          std::string detail) {
+    rep.check_statuses.push_back(F12FocalSanityCheckStatus{std::move(name), executed, passed,
+                                                           std::move(missing), std::move(detail)});
+  };
+  auto join_missing = [](std::initializer_list<std::pair<const char*, bool>> items) {
+    std::string out;
+    for (const auto& [label, present] : items) {
+      if (!present) {
+        if (!out.empty()) out += ", ";
+        out += label;
+      }
+    }
+    return out;
+  };
+
   // Gate A: SCF & MP2-F12 cross-basis monotonicity.
   if (hf_d.has_value() && hf_t.has_value() && hf_q.has_value()) {
     const double dhf_dt = *hf_t - *hf_d;
     const double dhf_tq = *hf_q - *hf_t;
     const double abs_dt = std::abs(dhf_dt);
+    bool check_passed = true;
+    std::string detail = "within_threshold";
     if (abs_dt > kGateAHfMinDtEh) {
       const double ratio = dhf_tq / abs_dt;
       if (dhf_tq > kGateAHfNonmonotonicRatio * abs_dt) {
         const std::string flag = "gate_a_hf_nonmonotonic(ratio=" + std::to_string(ratio) + ")";
         rep.gate_a_hard_flags.push_back(flag);
         rep.quarantine_reasons.push_back(flag);
+        check_passed = false;
+        detail = flag;
       } else if (std::abs(ratio) > kGateAHfStepRatioMax) {
         const std::string w =
             "gate_a_hf_slow_convergence(|ratio|=" + std::to_string(std::abs(ratio)) + ")";
         rep.gate_a_warnings.push_back(w);
         rep.warnings.push_back(w);
+        detail = w;
       }
     }
+    record_check("gate_a_hf_monotonicity_dtq", true, check_passed, "", std::move(detail));
+  } else {
+    record_check(
+        "gate_a_hf_monotonicity_dtq", false, true,
+        join_missing(
+            {{"hf_d", hf_d.has_value()}, {"hf_t", hf_t.has_value()}, {"hf_q", hf_q.has_value()}}),
+        "skipped");
   }
   if (mp2_t.has_value() && mp2_q.has_value() && input.n_valence_electrons >= 2) {
     const double dmp2_per_e = (*mp2_q - *mp2_t) * kKcalPerHartree / n_ve;
+    bool check_passed = true;
+    std::string detail = "within_threshold";
     if (dmp2_per_e > kGateAMp2NonmonotonicKcalPerE) {
       const std::string flag =
           "gate_a_mp2_nonmonotonic(" + std::to_string(dmp2_per_e) + " kcal/mol/e)";
       rep.gate_a_hard_flags.push_back(flag);
       rep.quarantine_reasons.push_back(flag);
+      check_passed = false;
+      detail = flag;
     }
+    record_check("gate_a_mp2_f12_monotonicity_tq", true, check_passed, "", std::move(detail));
+  } else {
+    record_check("gate_a_mp2_f12_monotonicity_tq", false, true,
+                 join_missing({{"mp2_f12_t", mp2_t.has_value()},
+                               {"mp2_f12_q", mp2_q.has_value()},
+                               {"n_valence_electrons>=2", input.n_valence_electrons >= 2}}),
+                 "skipped");
   }
 
   // Gate B: (T) & Delta-CC cross-basis consistency + ordinary vs F12 HF reference cross-check.
   if (ot_d.has_value() && ot_t.has_value() && input.n_valence_electrons >= 3) {
     const double d_ordt_per_e = (*ot_t - *ot_d) * kKcalPerHartree / n_ve;
+    bool check_passed = true;
+    std::string detail = "within_threshold";
     if (d_ordt_per_e > kGateBOrdTDiffUpperKcalPerE || d_ordt_per_e < kGateBOrdTDiffLowerKcalPerE) {
       const std::string flag =
           "gate_b_ordT_step_out_of_range(" + std::to_string(d_ordt_per_e) + " kcal/mol/e)";
       rep.gate_b_hard_flags.push_back(flag);
       rep.quarantine_reasons.push_back(flag);
+      check_passed = false;
+      detail = flag;
     }
+    record_check("gate_b_ordT_step_dt", true, check_passed, "", std::move(detail));
+  } else {
+    record_check("gate_b_ordT_step_dt", false, true,
+                 join_missing({{"ord_t_d", ot_d.has_value()},
+                               {"ord_t_t", ot_t.has_value()},
+                               {"n_valence_electrons>=3", input.n_valence_electrons >= 3}}),
+                 "skipped");
   }
   if (ot_t.has_value() && mp2_t.has_value() && input.n_valence_electrons >= 3 &&
       std::abs(*mp2_t) > kGateBOrdTMp2MinDenomEh) {
     const double ratio = *ot_t / *mp2_t;
+    bool check_passed = true;
+    std::string detail = "within_threshold";
     if (ratio < 0.0 || ratio > kGateBOrdTMp2RatioMax) {
       const std::string flag = "gate_b_ordT_mp2_ratio_out_of_range(" + std::to_string(ratio) + ")";
       rep.gate_b_hard_flags.push_back(flag);
       rep.quarantine_reasons.push_back(flag);
+      check_passed = false;
+      detail = flag;
     }
+    record_check("gate_b_ordT_mp2_ratio_t", true, check_passed, "", std::move(detail));
+  } else {
+    record_check("gate_b_ordT_mp2_ratio_t", false, true,
+                 join_missing({{"ord_t_t", ot_t.has_value()},
+                               {"mp2_f12_t", mp2_t.has_value()},
+                               {"n_valence_electrons>=3", input.n_valence_electrons >= 3},
+                               {"|mp2_f12_t|>1e-3",
+                                mp2_t.has_value() && std::abs(*mp2_t) > kGateBOrdTMp2MinDenomEh}}),
+                 "skipped");
   }
   if (cc_d.has_value() && cc_t.has_value() && input.n_valence_electrons >= 2) {
     const double dcc_per_e = std::abs(*cc_t - *cc_d) * kKcalPerHartree / n_ve;
+    bool check_passed = true;
+    std::string detail = "within_threshold";
     if (dcc_per_e > kGateBCcIncDiffKcalPerE) {
       const std::string flag = "gate_b_cc_inc_jump(" + std::to_string(dcc_per_e) + " kcal/mol/e)";
       rep.gate_b_hard_flags.push_back(flag);
       rep.quarantine_reasons.push_back(flag);
+      check_passed = false;
+      detail = flag;
     }
+    record_check("gate_b_cc_inc_step_dt", true, check_passed, "", std::move(detail));
+  } else {
+    record_check("gate_b_cc_inc_step_dt", false, true,
+                 join_missing({{"cc_inc_d", cc_d.has_value()},
+                               {"cc_inc_t", cc_t.has_value()},
+                               {"n_valence_electrons>=2", input.n_valence_electrons >= 2}}),
+                 "skipped");
   }
   if (hfo_d.has_value() && hf_d.has_value()) {
     const double diff_d = (*hfo_d - *hf_d) * kKcalPerHartree / n_ve;
+    std::string detail = "within_threshold";
     if (diff_d < -kGateBOrdHfDiffWarnKcalPerE) {
       const std::string w =
           "gate_b_hf_ord_D_below_f12_D(" + std::to_string(diff_d) + " kcal/mol/e)";
       rep.gate_b_warnings.push_back(w);
       rep.warnings.push_back(w);
+      detail = w;
     }
+    record_check("gate_b_hf_ord_vs_f12_d", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_b_hf_ord_vs_f12_d", false, true,
+                 join_missing({{"hf_ord_d", hfo_d.has_value()}, {"hf_d", hf_d.has_value()}}),
+                 "skipped");
   }
   if (hfo_t.has_value() && hf_t.has_value()) {
     const double diff_t = (*hfo_t - *hf_t) * kKcalPerHartree / n_ve;
+    std::string detail = "within_threshold";
     if (diff_t < -kGateBOrdHfDiffWarnKcalPerE) {
       const std::string w =
           "gate_b_hf_ord_T_below_f12_T(" + std::to_string(diff_t) + " kcal/mol/e)";
       rep.gate_b_warnings.push_back(w);
       rep.warnings.push_back(w);
+      detail = w;
     }
+    record_check("gate_b_hf_ord_vs_f12_t", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_b_hf_ord_vs_f12_t", false, true,
+                 join_missing({{"hf_ord_t", hfo_t.has_value()}, {"hf_t", hf_t.has_value()}}),
+                 "skipped");
   }
 
   // Gate C: CABS singles positivity & soft unbound-anion diagnostic.
-  auto check_cabs = [&](const char* card, const std::optional<double>& e_hfc,
-                        const std::optional<double>& e_hf) {
+  auto check_cabs = [&](const char* card, const char* hfc_name, const char* hf_name,
+                        const std::optional<double>& e_hfc, const std::optional<double>& e_hf) {
+    const std::string check_name = std::string("gate_c_cabs_sign_") + card;
     if (e_hfc.has_value() && e_hf.has_value()) {
       const double cabs_per_e = (*e_hfc - *e_hf) * kKcalPerHartree / n_ve;
+      bool check_passed = true;
+      std::string detail = "within_threshold";
       if (cabs_per_e > kGateCCabsPositiveKcalPerE) {
         const std::string flag = std::string("gate_c_positive_cabs_") + card + "(" +
                                  std::to_string(cabs_per_e) + " kcal/mol/e)";
         rep.gate_c_hard_flags.push_back(flag);
         rep.quarantine_reasons.push_back(flag);
+        check_passed = false;
+        detail = flag;
       }
+      record_check(check_name, true, check_passed, "", std::move(detail));
+    } else {
+      record_check(check_name, false, true,
+                   join_missing({{hfc_name, e_hfc.has_value()}, {hf_name, e_hf.has_value()}}),
+                   "skipped");
     }
   };
-  check_cabs("D", hfc_d, hf_d);
-  check_cabs("T", hfc_t, hf_t);
-  check_cabs("Q", hfc_q, hf_q);
+  check_cabs("D", "hf_cabs_d", "hf_d", hfc_d, hf_d);
+  check_cabs("T", "hf_cabs_t", "hf_t", hfc_t, hf_t);
+  check_cabs("Q", "hf_cabs_q", "hf_q", hfc_q, hf_q);
 
   const auto homo = finite_opt(input.homo_energy);
-  if (input.charge < 0 && homo.has_value() && *homo > 0.0) {
-    rep.hf_unbound_anion = true;
-    const std::string w = "hf_unbound_anion(HOMO=" + std::to_string(*homo) + " Eh)";
-    rep.gate_c_warnings.push_back(w);
-    rep.warnings.push_back(w);
+  if (input.charge < 0 && homo.has_value()) {
+    std::string detail = "bound_anion";
+    if (*homo > 0.0) {
+      rep.hf_unbound_anion = true;
+      const std::string w = "hf_unbound_anion(HOMO=" + std::to_string(*homo) + " Eh)";
+      rep.gate_c_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    }
+    record_check("gate_c_anion_homo_bound", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_c_anion_homo_bound", false, true,
+                 join_missing({{"charge<0", input.charge < 0}, {"homo_energy", homo.has_value()}}),
+                 "skipped");
   }
 
-  // Gate D: Multireference, spin contamination, and read-only RHF->UHF external stability flags.
+  // Gate D: Multireference (with optional caller-selectable D1 quarantine cutoff), spin
+  // contamination, and read-only RHF->UHF external stability flags.
   const auto d1 = finite_opt(input.d1_diagnostic);
   const auto mt2 = finite_opt(input.max_abs_t2);
   const auto sc = finite_opt(input.spin_contamination);
-  if (d1.has_value() && *d1 > kGateDD1Warn) {
-    const std::string w = "gate_d_multireference_d1(" + std::to_string(*d1) + ")";
-    rep.gate_d_warnings.push_back(w);
-    rep.warnings.push_back(w);
-  }
-  if (mt2.has_value() && *mt2 > kGateDMaxT2Warn) {
-    const std::string w = "gate_d_multireference_t2(" + std::to_string(*mt2) + ")";
-    rep.gate_d_warnings.push_back(w);
-    rep.warnings.push_back(w);
-  }
-  if (sc.has_value() && *sc > kGateDSpinContamWarn) {
-    const std::string w = "gate_d_spin_contamination(" + std::to_string(*sc) + ")";
-    rep.gate_d_warnings.push_back(w);
-    rep.warnings.push_back(w);
-  }
-  if (input.external_stable.has_value() && !(*input.external_stable)) {
-    std::string w = "gate_d_rhf_to_uhf_external_unstable";
-    if (input.external_lowest_eigenvalue.has_value() &&
-        std::isfinite(*input.external_lowest_eigenvalue)) {
-      w += "(lambda=" + std::to_string(*input.external_lowest_eigenvalue) + ")";
+  const auto d1_cut = finite_opt(input.d1_quarantine_threshold);
+  if (d1.has_value()) {
+    bool check_passed = true;
+    std::string detail = "within_threshold";
+    if (*d1 > kGateDD1Warn) {
+      const std::string w = "gate_d_multireference_d1(" + std::to_string(*d1) + ")";
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
     }
-    rep.gate_d_warnings.push_back(w);
-    rep.warnings.push_back(w);
+    if (d1_cut.has_value() && *d1_cut > 0.0 && *d1 > *d1_cut) {
+      const std::string flag =
+          "gate_d_d1_quarantine(" + std::to_string(*d1) + " > " + std::to_string(*d1_cut) + ")";
+      rep.gate_d_hard_flags.push_back(flag);
+      rep.quarantine_reasons.push_back(flag);
+      check_passed = false;
+      detail = flag;
+    }
+    record_check("gate_d_multireference_d1", true, check_passed, "", std::move(detail));
+  } else {
+    record_check("gate_d_multireference_d1", false, true, "d1_diagnostic", "skipped");
+  }
+  if (mt2.has_value()) {
+    std::string detail = "within_threshold";
+    if (*mt2 > kGateDMaxT2Warn) {
+      const std::string w = "gate_d_multireference_t2(" + std::to_string(*mt2) + ")";
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    }
+    record_check("gate_d_multireference_t2", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_d_multireference_t2", false, true, "max_abs_t2", "skipped");
+  }
+  if (sc.has_value()) {
+    std::string detail = "within_threshold";
+    if (*sc > kGateDSpinContamWarn) {
+      const std::string w = "gate_d_spin_contamination(" + std::to_string(*sc) + ")";
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    }
+    record_check("gate_d_spin_contamination", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_d_spin_contamination", false, true, "spin_contamination", "skipped");
+  }
+  if (input.external_stable.has_value()) {
+    std::string detail = "external_stable";
+    if (!(*input.external_stable)) {
+      std::string w = "gate_d_rhf_to_uhf_external_unstable";
+      if (input.external_lowest_eigenvalue.has_value() &&
+          std::isfinite(*input.external_lowest_eigenvalue)) {
+        w += "(lambda=" + std::to_string(*input.external_lowest_eigenvalue) + ")";
+      }
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    }
+    record_check("gate_d_external_stability", true, true, "", std::move(detail));
+  } else {
+    record_check("gate_d_external_stability", false, true, "external_stable", "skipped");
   }
 
   rep.quarantined = !rep.quarantine_reasons.empty();
@@ -700,9 +918,12 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     // never silently ignores enforce_internal_stability / check_external_stability /
     // stability_options.
     F12FocalSanityGateInput gate_in{};
-    gate_in.n_valence_electrons = out.is_unrestricted ? (out.primary_n_occ + out.primary_n_occ_beta)
-                                                      : (2 * out.primary_n_occ);
+    const std::size_t raw_elec = out.is_unrestricted ? (out.primary_n_occ + out.primary_n_occ_beta)
+                                                     : (2 * out.primary_n_occ);
+    const std::size_t frz_elec = 2 * request.smooth_dlpno.n_frozen_core;
+    gate_in.n_valence_electrons = raw_elec > frz_elec ? (raw_elec - frz_elec) : 0;
     gate_in.charge = request.primary_slot.obs_system.charge;
+    gate_in.d1_quarantine_threshold = request.d1_quarantine_threshold;
     if (!use_uhf && (request.enforce_internal_stability || request.check_external_stability)) {
       scf::DfRhfStabilitySolveOptions scf_opts{};
       scf_opts.metric_relative_threshold = request.metric_relative_threshold;
@@ -807,21 +1028,50 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     return out;
   }
 
-  if (request.high_ccsd_slot.has_value()) {
+  if (request.high_ccsd_slot.has_value() && !request.ccsd_slot.has_value()) {
     throw std::invalid_argument(
-        "F12FocalRequest high_ccsd_slot is only supported when smooth_dlpno.enabled is true");
+        "F12FocalRequest high_ccsd_slot requires ccsd_slot to be specified");
+  }
+  if (request.high_triples_slot.has_value() && !request.triples_slot.has_value()) {
+    throw std::invalid_argument(
+        "F12FocalRequest high_triples_slot requires triples_slot to be specified");
+  }
+  if (request.triples_slot.has_value() && request.triples_model == F12TriplesModel::None) {
+    throw std::invalid_argument(
+        "F12FocalRequest triples_slot requires triples_model != F12TriplesModel::None");
   }
 
-  // Guard (#3588 Part 1.2): reject incompatible additive ΔCV requests where the valence
-  // calculation uses a different frozen-core space than ΔCV's valence branch (e.g., adding a
-  // nonzero ΔCV to an all-active valence calculation would double-count core correlation).
-  if (request.delta_cv_slot.has_value() &&
-      request.delta_cv_slot->options.n_frozen_valence != request.n_frozen_core) {
-    throw std::invalid_argument(
-        "F12FocalRequest incompatible core spaces: delta_cv_slot.options.n_frozen_valence (" +
-        std::to_string(request.delta_cv_slot->options.n_frozen_valence) +
-        ") must equal request.n_frozen_core (" + std::to_string(request.n_frozen_core) +
-        ") to avoid double-counting or omitting core correlation");
+  // Guard (#3588 Part 1.2 / 2.2a): reject incompatible additive ΔCV requests where the valence
+  // calculation uses a different frozen-core space than ΔCV's valence branch.
+  const std::size_t expected_valence_frozen =
+      request.frozen_core_policy.has_value()
+          ? f12_frozen_core_orbitals_for_system(request.primary_slot.obs_system,
+                                                *request.frozen_core_policy)
+          : request.n_frozen_core;
+  if (request.delta_cv_slot.has_value()) {
+    const auto& cv_in_opts = request.delta_cv_slot->options;
+    if (request.frozen_core_policy.has_value()) {
+      if (cv_in_opts.frozen_core_policy.has_value() &&
+          *cv_in_opts.frozen_core_policy != *request.frozen_core_policy) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces: delta_cv_slot.options.frozen_core_policy "
+            "conflicts with request.frozen_core_policy");
+      }
+      if (!cv_in_opts.frozen_core_policy.has_value() && cv_in_opts.n_frozen_valence != 0 &&
+          cv_in_opts.n_frozen_valence != expected_valence_frozen) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces: delta_cv_slot.options.n_frozen_valence (" +
+            std::to_string(cv_in_opts.n_frozen_valence) +
+            ") conflicts with request.frozen_core_policy count (" +
+            std::to_string(expected_valence_frozen) + ")");
+      }
+    } else if (cv_in_opts.n_frozen_valence != request.n_frozen_core) {
+      throw std::invalid_argument(
+          "F12FocalRequest incompatible core spaces: delta_cv_slot.options.n_frozen_valence (" +
+          std::to_string(cv_in_opts.n_frozen_valence) + ") must equal request.n_frozen_core (" +
+          std::to_string(request.n_frozen_core) +
+          ") to avoid double-counting or omitting core correlation");
+    }
   }
 
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
@@ -845,34 +1095,35 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
         F12FocalComponentRecord{std::move(name), weight, energy, std::move(forces)});
   };
 
-  // Validate CBS parameters up front before launching expensive slot calculations.
+  // Validate all two-point CBS weights up front before launching expensive slot calculations.
   double w_hf_hi = 0.0, w_hf_low = 1.0, w_corr_hi = 0.0, w_corr_low = 1.0;
   if (request.high_cardinal_slot.has_value()) {
     const auto& hi = *request.high_cardinal_slot;
-    if (request.primary_slot.cardinal <= 0 || hi.cardinal <= request.primary_slot.cardinal) {
-      throw std::invalid_argument(
-          "two-point CBS extrapolation requires 0 < primary_slot.cardinal < "
-          "high_cardinal_slot.cardinal");
-    }
-    if (!std::isfinite(request.hf_cbs_alpha) || request.hf_cbs_alpha <= 0.0 ||
-        !std::isfinite(request.corr_cbs_exponent) || request.corr_cbs_exponent <= 0.0) {
-      throw std::invalid_argument("CBS extrapolation parameters must be finite and positive");
-    }
-    // Exact linear CBS weights (w_low + w_hi = 1) using cancellation-/overflow-free expm1:
-    //   HF+CABS: exp(-alpha * n) -> w_hi = 1 / (1 - exp(-alpha*(n2 - n1)))
-    //   Corr:    n^{-p}          -> w_hi = 1 / (1 - (n1 / n2)^p)
-    const double n1 = static_cast<double>(request.primary_slot.cardinal);
-    const double n2 = static_cast<double>(hi.cardinal);
-    const double hf_denom = -std::expm1(-request.hf_cbs_alpha * (n2 - n1));
-    const double corr_denom = -std::expm1(request.corr_cbs_exponent * std::log(n1 / n2));
-    w_hf_hi = 1.0 / hf_denom;
-    w_hf_low = 1.0 - w_hf_hi;
-    w_corr_hi = 1.0 / corr_denom;
-    w_corr_low = 1.0 - w_corr_hi;
-    if (!std::isfinite(w_hf_hi) || !std::isfinite(w_hf_low) || !std::isfinite(w_corr_hi) ||
-        !std::isfinite(w_corr_low)) {
-      throw std::invalid_argument("CBS extrapolation produced non-finite weights");
-    }
+    const bool hf_exp = (request.hf_cbs_law == F12HfExtrapolationLaw::Exponential);
+    const double hf_param = hf_exp ? request.hf_cbs_alpha : request.hf_cbs_exponent;
+    std::tie(w_hf_low, w_hf_hi) =
+        compute_two_point_cbs_weights(request.primary_slot.cardinal, hi.cardinal, hf_exp, hf_param,
+                                      request.hf_cbs_weights, "HF+CABS CBS");
+    std::tie(w_corr_low, w_corr_hi) = compute_two_point_cbs_weights(
+        request.primary_slot.cardinal, hi.cardinal, false, request.corr_cbs_exponent,
+        request.corr_cbs_weights, "MP2-F12 CBS");
+  }
+  double w_cc_low = 1.0, w_cc_hi = 0.0;
+  if (request.high_ccsd_slot.has_value()) {
+    std::tie(w_cc_low, w_cc_hi) = compute_two_point_cbs_weights(
+        request.ccsd_slot->cardinal, request.high_ccsd_slot->cardinal, false,
+        request.ccsd_cbs_exponent, request.ccsd_cbs_weights, "ΔCCSD-F12b CBS");
+  }
+  double w_trip_low = 1.0, w_trip_hi = 0.0;
+  if (request.high_triples_slot.has_value()) {
+    std::tie(w_trip_low, w_trip_hi) = compute_two_point_cbs_weights(
+        request.triples_slot->cardinal, request.high_triples_slot->cardinal, false,
+        request.triples_cbs_exponent, request.triples_cbs_weights, "Triples CBS");
+  } else if (request.high_ccsd_slot.has_value() && !request.triples_slot.has_value() &&
+             request.triples_model != F12TriplesModel::None) {
+    std::tie(w_trip_low, w_trip_hi) = compute_two_point_cbs_weights(
+        request.ccsd_slot->cardinal, request.high_ccsd_slot->cardinal, false,
+        request.triples_cbs_exponent, request.triples_cbs_weights, "Same-slot triples CBS");
   }
 
   // 1. Primary (or lower-cardinal) HF+CABS & MP2-F12 slot.
@@ -890,26 +1141,73 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   out.primary_mo_coefficients_obs_beta = low_res.mo_coefficients_obs_beta;
   out.diagnostics.homo_energy = low_res.homo_energy;
   out.diagnostics.lumo_energy = low_res.lumo_energy;
-  out.diagnostics.s_squared = 0.0;
-  out.diagnostics.spin_contamination = 0.0;
+  out.diagnostics.s_squared = low_res.s_squared;
+  out.diagnostics.spin_contamination = low_res.spin_contamination;
   out.diagnostics.primary_stability_restarts = low_res.stability_restarts;
   out.diagnostics.primary_internal_stability = low_res.internal_stability;
   out.diagnostics.primary_external_stability = low_res.external_stability;
+  out.diagnostics.slot_stability_reports.push_back(
+      F12FocalSlotStabilityRecord{"primary", request.primary_slot.cardinal, low_res.is_unrestricted,
+                                  false, 1.0, 1.0, low_res.internal_stability.has_value(),
+                                  low_res.stability_restarts, low_res.internal_stability});
   out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
       "primary", low_res.n_occ, low_res.is_unrestricted ? low_res.n_occ_beta : 0, low_res.n_cabs,
       low_res.n_obs_ao, low_res.mo_coefficients_obs, low_res.mo_coefficients_obs_beta});
 
+  const std::size_t active_occ_a =
+      low_res.n_occ > low_res.n_frozen_core ? (low_res.n_occ - low_res.n_frozen_core) : 0;
+  const std::size_t frozen_b_cnt =
+      low_res.is_unrestricted ? low_res.frozen_occupied_indices_beta.size() : low_res.n_frozen_core;
+  const std::size_t active_occ_b =
+      low_res.is_unrestricted
+          ? (low_res.n_occ_beta > frozen_b_cnt ? (low_res.n_occ_beta - frozen_b_cnt) : 0)
+          : active_occ_a;
+
   F12FocalSanityGateInput gate_in{};
-  gate_in.n_valence_electrons = 2 * low_res.n_occ;
+  gate_in.n_valence_electrons = active_occ_a + active_occ_b;
   gate_in.charge = request.primary_slot.obs_system.charge;
   gate_in.homo_energy = low_res.homo_energy;
-  gate_in.s_squared = 0.0;
-  gate_in.spin_contamination = 0.0;
+  gate_in.s_squared = low_res.s_squared;
+  gate_in.spin_contamination = low_res.spin_contamination;
+  gate_in.d1_quarantine_threshold = request.d1_quarantine_threshold;
   if (low_res.external_stability.has_value()) {
     gate_in.external_stable =
         (low_res.external_stability->status != scf::OrbitalStabilityStatus::Unstable);
     gate_in.external_lowest_eigenvalue = low_res.external_stability->lowest_eigenvalue;
   }
+
+  auto populate_warm_start = [&](MolecularDfMp2F12Options& opts, const core::System& dst_obs,
+                                 double& sigma_a, double& sigma_b, bool& warm_used) {
+    sigma_a = 1.0;
+    sigma_b = 1.0;
+    warm_used = false;
+    if (!request.cross_basis_warm_start) return;
+    if (!use_uhf) {
+      auto p = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                               low_res.mo_coefficients_obs, low_res.n_occ, dst_obs,
+                                               request.linalg_plan);
+      if (p.succeeded) {
+        opts.initial_density = std::move(p.density);
+        sigma_a = p.min_singular_value;
+        warm_used = true;
+      }
+    } else {
+      auto pa = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                low_res.mo_coefficients_obs, low_res.n_occ_alpha,
+                                                dst_obs, request.linalg_plan);
+      auto pb = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                low_res.mo_coefficients_obs_beta,
+                                                low_res.n_occ_beta, dst_obs, request.linalg_plan);
+      if (pa.succeeded && pb.succeeded) {
+        opts.initial_density_alpha = std::move(pa.density);
+        opts.initial_density_beta = std::move(pb.density);
+        sigma_a = pa.min_singular_value;
+        sigma_b = pb.min_singular_value;
+        warm_used = true;
+      }
+    }
+  };
+
   auto record_cardinal_low_order = [&](int cardinal, double hf_e, double hf_cabs_e,
                                        double mp2_f12_e) {
     if (cardinal == 2) {
@@ -958,24 +1256,34 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   } else {
     const auto& hi = *request.high_cardinal_slot;
     auto hi_opts = make_mp2_options(hi, request, request.compute_forces, use_uhf, false);
-    if (!use_uhf && request.cross_basis_warm_start) {
-      hi_opts.initial_density =
-          try_project_warm_density(request.primary_slot.obs_system, low_res.mo_coefficients_obs,
-                                   low_res.n_occ, hi.obs_system, request.linalg_plan);
-    }
+    double sigma_a = 1.0, sigma_b = 1.0;
+    bool warm_used = false;
+    populate_warm_start(hi_opts, hi.obs_system, sigma_a, sigma_b, warm_used);
     MolecularDfMp2F12Result hi_res;
     try {
       hi_res = compute_molecular_df_mp2_f12_cpu(hi.obs_system, hi.cabs_system, hi.df_aux_system,
                                                 hi_opts);
     } catch (const std::runtime_error&) {
-      if (hi_opts.initial_density.empty()) {
+      if (!warm_used) {
         throw;
       }
       hi_opts.initial_density.clear();
+      hi_opts.initial_density_alpha.clear();
+      hi_opts.initial_density_beta.clear();
+      warm_used = false;
       hi_res = compute_molecular_df_mp2_f12_cpu(hi.obs_system, hi.cabs_system, hi.df_aux_system,
                                                 hi_opts);
     }
     out.contraction_work += hi_res.contraction_work;
+    // Report spin contamination from the highest-cardinal F12 determinant (#3588 Section 4.1).
+    out.diagnostics.s_squared = hi_res.s_squared;
+    out.diagnostics.spin_contamination = hi_res.spin_contamination;
+    gate_in.s_squared = hi_res.s_squared;
+    gate_in.spin_contamination = hi_res.spin_contamination;
+    out.diagnostics.slot_stability_reports.push_back(
+        F12FocalSlotStabilityRecord{"high_cardinal", hi.cardinal, hi_res.is_unrestricted, warm_used,
+                                    sigma_a, sigma_b, hi_res.internal_stability.has_value(),
+                                    hi_res.stability_restarts, hi_res.internal_stability});
     out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
         "high_cardinal", hi_res.n_occ, hi_res.is_unrestricted ? hi_res.n_occ_beta : 0,
         hi_res.n_cabs, hi_res.n_obs_ao, hi_res.mo_coefficients_obs,
@@ -997,117 +1305,256 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     out.mp2_f12_corr_energy = w_corr_low * low_mp2_f12_e + w_corr_hi * hi_mp2_f12_e;
   }
 
-  // 2. Optional high-level ΔCCSD-F12b + selectable triples slot (#3201/#3202/#3530).
-  if (request.ccsd_slot.has_value()) {
-    const auto& cs = *request.ccsd_slot;
+  auto update_max_opt = [](std::optional<double>& dst, double v) {
+    if (!std::isfinite(v)) return;
+    dst = dst.has_value() ? std::max(*dst, v) : v;
+  };
+  auto run_cc_slot = [&](const std::string& slot_name, const F12BasisSlot& slot, bool enable_f12,
+                         F12TriplesModel triples_mode) -> MolecularDfCcsdF12Result {
     MolecularDfCcsdF12Options cc_opts{};
-    cc_opts.mp2_f12 = make_mp2_options(cs, request, request.compute_forces, use_uhf, false);
-    cc_opts.enable_f12 = request.ccsd_enable_f12;
-    cc_opts.triples_model = request.triples_model;
-    if (!use_uhf && request.cross_basis_warm_start) {
-      cc_opts.mp2_f12.initial_density =
-          try_project_warm_density(request.primary_slot.obs_system, low_res.mo_coefficients_obs,
-                                   low_res.n_occ, cs.obs_system, request.linalg_plan);
-    }
+    cc_opts.mp2_f12 = make_mp2_options(slot, request, request.compute_forces, use_uhf, false);
+    cc_opts.enable_f12 = enable_f12;
+    cc_opts.triples_model = triples_mode;
+    double sigma_a = 1.0, sigma_b = 1.0;
+    bool warm_used = false;
+    populate_warm_start(cc_opts.mp2_f12, slot.obs_system, sigma_a, sigma_b, warm_used);
     MolecularDfCcsdF12Result cc_res;
     try {
-      cc_res = compute_molecular_df_ccsd_f12b_cpu(cs.obs_system, cs.cabs_system, cs.df_aux_system,
-                                                  cc_opts);
+      cc_res = compute_molecular_df_ccsd_f12b_cpu(slot.obs_system, slot.cabs_system,
+                                                  slot.df_aux_system, cc_opts);
     } catch (const std::runtime_error&) {
-      if (cc_opts.mp2_f12.initial_density.empty()) {
+      if (!warm_used) {
         throw;
       }
       cc_opts.mp2_f12.initial_density.clear();
-      cc_res = compute_molecular_df_ccsd_f12b_cpu(cs.obs_system, cs.cabs_system, cs.df_aux_system,
-                                                  cc_opts);
+      cc_opts.mp2_f12.initial_density_alpha.clear();
+      cc_opts.mp2_f12.initial_density_beta.clear();
+      warm_used = false;
+      cc_res = compute_molecular_df_ccsd_f12b_cpu(slot.obs_system, slot.cabs_system,
+                                                  slot.df_aux_system, cc_opts);
     }
     out.contraction_work += cc_res.contraction_work;
-    out.delta_ccsd_f12b_energy = cc_res.delta_ccsd_f12b_energy;
-    out.triples_energy = cc_res.triples_energy;
-    out.diagnostics.t1_diagnostic = cc_res.t1_diagnostic;
-    out.diagnostics.d1_diagnostic = cc_res.d1_diagnostic;
-    out.diagnostics.max_abs_t1 = cc_res.max_abs_t1;
-    out.diagnostics.max_abs_t2 = cc_res.max_abs_t2;
-    gate_in.t1_diagnostic = cc_res.t1_diagnostic;
-    gate_in.d1_diagnostic = cc_res.d1_diagnostic;
-    gate_in.max_abs_t1 = cc_res.max_abs_t1;
-    gate_in.max_abs_t2 = cc_res.max_abs_t2;
-    if (cs.cardinal == 2) {
-      gate_in.cc_inc_d = cc_res.delta_ccsd_f12b_energy;
-      if (!request.ccsd_enable_f12 && request.triples_model == F12TriplesModel::ConventionalT) {
-        gate_in.ord_t_d = cc_res.triples_energy;
-        gate_in.hf_ord_d = cc_res.hf_energy;
+    update_max_opt(out.diagnostics.t1_diagnostic, cc_res.t1_diagnostic);
+    update_max_opt(out.diagnostics.d1_diagnostic, cc_res.d1_diagnostic);
+    update_max_opt(out.diagnostics.max_abs_t1, cc_res.max_abs_t1);
+    update_max_opt(out.diagnostics.max_abs_t2, cc_res.max_abs_t2);
+    update_max_opt(gate_in.t1_diagnostic, cc_res.t1_diagnostic);
+    update_max_opt(gate_in.d1_diagnostic, cc_res.d1_diagnostic);
+    update_max_opt(gate_in.max_abs_t1, cc_res.max_abs_t1);
+    update_max_opt(gate_in.max_abs_t2, cc_res.max_abs_t2);
+    out.diagnostics.slot_stability_reports.push_back(
+        F12FocalSlotStabilityRecord{slot_name, slot.cardinal, cc_res.is_unrestricted, warm_used,
+                                    sigma_a, sigma_b, cc_res.internal_stability.has_value(),
+                                    cc_res.stability_restarts, cc_res.internal_stability});
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        slot_name, cc_res.n_occ, cc_res.is_unrestricted ? cc_res.n_occ_beta : 0, cc_res.n_cabs,
+        cc_res.n_obs_ao, cc_res.mo_coefficients_obs, cc_res.mo_coefficients_obs_beta});
+    return cc_res;
+  };
+
+  auto record_cc_gate_metrics = [&](int cardinal, bool enable_f12, F12TriplesModel tmode,
+                                    const MolecularDfCcsdF12Result& r, bool record_cc,
+                                    bool record_triples) {
+    if (cardinal == 2) {
+      if (record_cc) {
+        gate_in.cc_inc_d = r.delta_ccsd_f12b_energy;
+        if (!gate_in.hf_d.has_value() && enable_f12) {
+          gate_in.hf_d = r.hf_energy;
+          gate_in.hf_cabs_d = r.hf_energy + r.cabs_singles_energy;
+        }
       }
-    } else if (cs.cardinal == 3) {
-      gate_in.cc_inc_t = cc_res.delta_ccsd_f12b_energy;
-      if (!request.ccsd_enable_f12 && request.triples_model == F12TriplesModel::ConventionalT) {
-        gate_in.ord_t_t = cc_res.triples_energy;
-        gate_in.hf_ord_t = cc_res.hf_energy;
+      if (record_triples && !enable_f12 && tmode == F12TriplesModel::ConventionalT) {
+        gate_in.ord_t_d = r.triples_energy;
+        gate_in.hf_ord_d = r.hf_energy;
+      }
+    } else if (cardinal == 3) {
+      if (record_cc) {
+        gate_in.cc_inc_t = r.delta_ccsd_f12b_energy;
+        if (!gate_in.hf_t.has_value() && enable_f12) {
+          gate_in.hf_t = r.hf_energy;
+          gate_in.hf_cabs_t = r.hf_energy + r.cabs_singles_energy;
+        }
+      }
+      if (record_triples && !enable_f12 && tmode == F12TriplesModel::ConventionalT) {
+        gate_in.ord_t_t = r.triples_energy;
+        gate_in.hf_ord_t = r.hf_energy;
       }
     }
-    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
-        "ccsd", cc_res.n_occ, cc_res.is_unrestricted ? cc_res.n_occ_beta : 0, cc_res.n_cabs,
-        cc_res.n_obs_ao, cc_res.mo_coefficients_obs, cc_res.mo_coefficients_obs_beta});
-    push_component("delta_ccsd_f12b", 1.0, cc_res.delta_ccsd_f12b_energy,
-                   cc_res.delta_ccsd_f12b_forces);
-    if (request.triples_model != F12TriplesModel::None) {
-      push_component("triples", 1.0, cc_res.triples_energy, cc_res.triples_forces);
+  };
+
+  // 2a. Optional high-level ΔCCSD-F12b slot(s) (+ same-slot triples when triples_slot is unset).
+  if (request.ccsd_slot.has_value()) {
+    const F12TriplesModel cc_tmode =
+        request.triples_slot.has_value() ? F12TriplesModel::None : request.triples_model;
+    const auto cc_lo = run_cc_slot("ccsd", *request.ccsd_slot, request.ccsd_enable_f12, cc_tmode);
+    record_cc_gate_metrics(request.ccsd_slot->cardinal, request.ccsd_enable_f12, cc_tmode, cc_lo,
+                           true, cc_tmode != F12TriplesModel::None);
+    if (!request.high_ccsd_slot.has_value()) {
+      out.delta_ccsd_f12b_energy = cc_lo.delta_ccsd_f12b_energy;
+      push_component("delta_ccsd_f12b", 1.0, cc_lo.delta_ccsd_f12b_energy,
+                     cc_lo.delta_ccsd_f12b_forces);
+      if (cc_tmode != F12TriplesModel::None) {
+        out.triples_energy = cc_lo.triples_energy;
+        push_component("triples", 1.0, cc_lo.triples_energy, cc_lo.triples_forces);
+      }
+    } else {
+      const auto cc_hi =
+          run_cc_slot("high_ccsd", *request.high_ccsd_slot, request.ccsd_enable_f12, cc_tmode);
+      record_cc_gate_metrics(request.high_ccsd_slot->cardinal, request.ccsd_enable_f12, cc_tmode,
+                             cc_hi, true, cc_tmode != F12TriplesModel::None);
+      out.delta_ccsd_f12b_energy =
+          w_cc_low * cc_lo.delta_ccsd_f12b_energy + w_cc_hi * cc_hi.delta_ccsd_f12b_energy;
+      push_component("delta_ccsd_f12b_low", w_cc_low, cc_lo.delta_ccsd_f12b_energy,
+                     cc_lo.delta_ccsd_f12b_forces);
+      push_component("delta_ccsd_f12b_high", w_cc_hi, cc_hi.delta_ccsd_f12b_energy,
+                     cc_hi.delta_ccsd_f12b_forces);
+      if (cc_tmode != F12TriplesModel::None) {
+        out.triples_energy = w_trip_low * cc_lo.triples_energy + w_trip_hi * cc_hi.triples_energy;
+        push_component("triples_low", w_trip_low, cc_lo.triples_energy, cc_lo.triples_forces);
+        push_component("triples_high", w_trip_hi, cc_hi.triples_energy, cc_hi.triples_forces);
+      }
     }
   }
 
-  // 3. Optional additive ΔCV correction slot (#3205, #3530).
+  // 2b. Optional independent perturbative triples slot(s) (#3588 2.1a).
+  if (request.triples_slot.has_value()) {
+    const auto t_lo = run_cc_slot("triples", *request.triples_slot, request.triples_enable_f12,
+                                  request.triples_model);
+    record_cc_gate_metrics(request.triples_slot->cardinal, request.triples_enable_f12,
+                           request.triples_model, t_lo, false, true);
+    if (!request.high_triples_slot.has_value()) {
+      out.triples_energy = t_lo.triples_energy;
+      push_component("triples", 1.0, t_lo.triples_energy, t_lo.triples_forces);
+    } else {
+      const auto t_hi = run_cc_slot("high_triples", *request.high_triples_slot,
+                                    request.triples_enable_f12, request.triples_model);
+      record_cc_gate_metrics(request.high_triples_slot->cardinal, request.triples_enable_f12,
+                             request.triples_model, t_hi, false, true);
+      out.triples_energy = w_trip_low * t_lo.triples_energy + w_trip_hi * t_hi.triples_energy;
+      push_component("triples_low", w_trip_low, t_lo.triples_energy, t_lo.triples_forces);
+      push_component("triples_high", w_trip_hi, t_hi.triples_energy, t_hi.triples_forces);
+    }
+  }
+
+  // 3. Optional additive ΔCV correction slot (#3205, #3530, #3588).
   if (request.delta_cv_slot.has_value()) {
     const auto& cv_slot = *request.delta_cv_slot;
     F12CorrectionOptions cv_opts = cv_slot.options;
     cv_opts.compute_forces = request.compute_forces;
     cv_opts.unrestricted =
         use_uhf || cv_opts.unrestricted || (cv_slot.obs_system.multiplicity != 1);
+    if (cv_slot.df_jk_aux_system.has_value()) {
+      cv_opts.df_jk_aux_system = &(*cv_slot.df_jk_aux_system);
+    }
+    if (request.frozen_core_policy.has_value() && !cv_opts.frozen_core_policy.has_value()) {
+      cv_opts.frozen_core_policy = request.frozen_core_policy;
+      cv_opts.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
+      cv_opts.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
+    }
     cv_opts.linalg_plan = request.linalg_plan;
-    if (!cv_opts.unrestricted && request.cross_basis_warm_start &&
-        cv_opts.initial_density.empty()) {
-      cv_opts.initial_density =
-          try_project_warm_density(request.primary_slot.obs_system, low_res.mo_coefficients_obs,
-                                   low_res.n_occ, cv_slot.obs_system, request.linalg_plan);
+    bool cv_warm = false;
+    if (request.cross_basis_warm_start) {
+      if (!cv_opts.unrestricted && cv_opts.initial_density.empty()) {
+        auto p = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                 low_res.mo_coefficients_obs, low_res.n_occ,
+                                                 cv_slot.obs_system, request.linalg_plan);
+        if (p.succeeded) {
+          cv_opts.initial_density = std::move(p.density);
+          cv_warm = true;
+        }
+      } else if (cv_opts.unrestricted && cv_opts.initial_density_alpha.empty()) {
+        auto pa = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                  low_res.mo_coefficients_obs, low_res.n_occ_alpha,
+                                                  cv_slot.obs_system, request.linalg_plan);
+        auto pb = try_project_warm_density_detail(
+            request.primary_slot.obs_system, low_res.mo_coefficients_obs_beta, low_res.n_occ_beta,
+            cv_slot.obs_system, request.linalg_plan);
+        if (pa.succeeded && pb.succeeded) {
+          cv_opts.initial_density_alpha = std::move(pa.density);
+          cv_opts.initial_density_beta = std::move(pb.density);
+          cv_warm = true;
+        }
+      }
     }
     DeltaCvResult cv_res;
     try {
       cv_res = compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
     } catch (const std::runtime_error&) {
-      if (cv_opts.initial_density.empty()) {
+      if (!cv_warm) {
         throw;
       }
       cv_opts.initial_density.clear();
+      cv_opts.initial_density_alpha.clear();
+      cv_opts.initial_density_beta.clear();
       cv_res = compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
     }
     out.delta_cv_energy = cv_res.delta_cv_energy;
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        "delta_cv", cv_res.n_occ, cv_res.is_unrestricted ? cv_res.n_occ_beta : 0, 0,
+        cv_res.n_obs_ao, cv_res.mo_coefficients_obs, cv_res.mo_coefficients_obs_beta});
     push_component("delta_cv", 1.0, cv_res.delta_cv_energy, cv_res.delta_cv_forces);
   }
 
-  // 4. Optional additive ΔSR (Full X2C-1e / DLU-X2C-1e + mixed ECP) slot (#3205, #3530).
+  // 4. Optional additive ΔSR (Full X2C-1e / DLU-X2C-1e + mixed ECP) slot (#3205, #3530, #3588).
   if (request.delta_sr_slot.has_value()) {
     const auto& sr_slot = *request.delta_sr_slot;
     F12CorrectionOptions sr_opts = sr_slot.options;
     sr_opts.compute_forces = request.compute_forces;
     sr_opts.unrestricted =
         use_uhf || sr_opts.unrestricted || (sr_slot.obs_system.multiplicity != 1);
+    if (sr_slot.df_jk_aux_system.has_value()) {
+      sr_opts.df_jk_aux_system = &(*sr_slot.df_jk_aux_system);
+    }
+    if (request.frozen_core_policy.has_value() && !sr_opts.frozen_core_policy.has_value()) {
+      sr_opts.frozen_core_policy = request.frozen_core_policy;
+      sr_opts.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
+      sr_opts.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
+    }
     sr_opts.linalg_plan = request.linalg_plan;
-    if (!sr_opts.unrestricted && request.cross_basis_warm_start &&
-        sr_opts.initial_density.empty()) {
-      sr_opts.initial_density =
-          try_project_warm_density(request.primary_slot.obs_system, low_res.mo_coefficients_obs,
-                                   low_res.n_occ, sr_slot.obs_system, request.linalg_plan);
+    bool sr_warm = false;
+    if (request.cross_basis_warm_start) {
+      if (!sr_opts.unrestricted && sr_opts.initial_density.empty()) {
+        auto p = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                 low_res.mo_coefficients_obs, low_res.n_occ,
+                                                 sr_slot.obs_system, request.linalg_plan);
+        if (p.succeeded) {
+          sr_opts.initial_density = std::move(p.density);
+          sr_warm = true;
+        }
+      } else if (sr_opts.unrestricted && sr_opts.initial_density_alpha.empty()) {
+        auto pa = try_project_warm_density_detail(request.primary_slot.obs_system,
+                                                  low_res.mo_coefficients_obs, low_res.n_occ_alpha,
+                                                  sr_slot.obs_system, request.linalg_plan);
+        auto pb = try_project_warm_density_detail(
+            request.primary_slot.obs_system, low_res.mo_coefficients_obs_beta, low_res.n_occ_beta,
+            sr_slot.obs_system, request.linalg_plan);
+        if (pa.succeeded && pb.succeeded) {
+          sr_opts.initial_density_alpha = std::move(pa.density);
+          sr_opts.initial_density_beta = std::move(pb.density);
+          sr_warm = true;
+        }
+      }
     }
     DeltaSrResult sr_res;
     try {
       sr_res = compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
     } catch (const std::runtime_error&) {
-      if (sr_opts.initial_density.empty()) {
+      if (!sr_warm) {
         throw;
       }
       sr_opts.initial_density.clear();
+      sr_opts.initial_density_alpha.clear();
+      sr_opts.initial_density_beta.clear();
       sr_res = compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
     }
     out.delta_sr_energy = sr_res.delta_sr_total_energy;
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        "delta_sr_nr", sr_res.n_occ, sr_res.is_unrestricted ? sr_res.n_occ_beta : 0, 0,
+        sr_res.n_obs_ao, sr_res.mo_coefficients_obs_nonrel,
+        sr_res.mo_coefficients_obs_nonrel_beta});
+    out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
+        "delta_sr_x2c", sr_res.n_occ, sr_res.is_unrestricted ? sr_res.n_occ_beta : 0, 0,
+        sr_res.n_obs_ao, sr_res.mo_coefficients_obs_x2c, sr_res.mo_coefficients_obs_x2c_beta});
     push_component("delta_sr", 1.0, sr_res.delta_sr_total_energy, sr_res.delta_sr_total_forces);
   }
 
@@ -1169,6 +1616,19 @@ F12FocalRichardsonFdResult evaluate_focal_richardson_fd_forces_cpu(
       }
       if (slot_name == "high_ccsd" && req.high_ccsd_slot.has_value()) {
         return req.high_ccsd_slot->obs_system;
+      }
+      if (slot_name == "triples" && req.triples_slot.has_value()) {
+        return req.triples_slot->obs_system;
+      }
+      if (slot_name == "high_triples" && req.high_triples_slot.has_value()) {
+        return req.high_triples_slot->obs_system;
+      }
+      if (slot_name == "delta_cv" && req.delta_cv_slot.has_value()) {
+        return req.delta_cv_slot->obs_system;
+      }
+      if ((slot_name == "delta_sr_nr" || slot_name == "delta_sr_x2c") &&
+          req.delta_sr_slot.has_value()) {
+        return req.delta_sr_slot->obs_system;
       }
       throw std::runtime_error("unknown focal continuity slot: " + slot_name);
     };

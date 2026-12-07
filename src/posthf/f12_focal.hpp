@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_F12_FOCAL_HPP
 #define GENERATIVEQC_POSTHF_F12_FOCAL_HPP
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -27,11 +28,21 @@ struct F12BasisSlot {
   double slater_beta{1.0};
 };
 
-/** Optional additive correction slot (OBS + DF auxiliary) for ΔCV or ΔSR (#3205). */
+/** Optional additive correction slot (OBS + DF correlation auxiliary + optional separate JK
+ * auxiliary) for ΔCV or ΔSR (#3205, #3588 2.1a). */
 struct F12AdditiveSlot {
   core::System obs_system;
   core::System df_aux_system;
   F12CorrectionOptions options{};
+  std::optional<core::System> df_jk_aux_system;
+};
+
+/** Extrapolation law for two-point HF+CABS CBS extrapolation (#3588 Part 3). */
+enum class F12HfExtrapolationLaw {
+  /** Exponential Karton-Martin / Peterson law `E(n) = E_CBS + A exp(-alpha * n)`. */
+  Exponential = 0,
+  /** Inverse power law `E(n) = E_CBS + A n^{-p}` (default p = 5.0; matches compiler CBS). */
+  InversePower = 1,
 };
 
 /** Optional Smooth DLPNO provider settings for dispatching upstream `execute_f12_focal_cpu`
@@ -86,17 +97,43 @@ struct F12FocalRequest {
   F12BasisSlot primary_slot;
   /** Optional higher-cardinal slot for two-point CBS extrapolation of HF+CABS and MP2-F12. */
   std::optional<F12BasisSlot> high_cardinal_slot;
+  /** HF+CABS extrapolation law (default Exponential; InversePower with p=5 matches compiler CBS).
+   */
+  F12HfExtrapolationLaw hf_cbs_law{F12HfExtrapolationLaw::Exponential};
   /** Exponential CBS parameter alpha for HF+CABS extrapolation (default 1.63). */
   double hf_cbs_alpha{1.63};
+  /** Inverse-power CBS exponent p for HF+CABS when `hf_cbs_law == InversePower` (default 5.0). */
+  double hf_cbs_exponent{5.0};
+  /** Optional explicit `[w_low, w_high]` linear weights overriding HF+CABS extrapolation law. */
+  std::optional<std::array<double, 2>> hf_cbs_weights;
   /** Power-law CBS exponent p for MP2-F12 correlation extrapolation (default 3.0). */
   double corr_cbs_exponent{3.0};
-  /** Optional slot for high-level ΔCCSD-F12b = E(CCSD-F12b) - E(MP2-F12) + triples (#3201/#3202).
-   */
+  /** Optional explicit `[w_low, w_high]` linear weights overriding MP2-F12 extrapolation law. */
+  std::optional<std::array<double, 2>> corr_cbs_weights;
+  /** Optional slot for high-level ΔCCSD-F12b = E(CCSD-F12b) - E(MP2-F12) (+ same-slot triples
+   * when `triples_slot` is unset, #3201/#3202/#3588). */
   std::optional<F12BasisSlot> ccsd_slot;
-  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of high-level CC+triples
-   * (supported when `smooth_dlpno.enabled == true`). */
+  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of ΔCCSD-F12b (supported
+   * in both canonical F12 focal and Smooth DLPNO modes, #3588 2.1a). */
   std::optional<F12BasisSlot> high_ccsd_slot;
   bool ccsd_enable_f12{true};
+  /** Power-law CBS exponent p for two-point ΔCCSD-F12b extrapolation (default 3.0). */
+  double ccsd_cbs_exponent{3.0};
+  /** Optional explicit `[w_low, w_high]` linear weights for two-point ΔCCSD-F12b extrapolation. */
+  std::optional<std::array<double, 2>> ccsd_cbs_weights;
+  /** Optional independent lower/single basis slot for perturbative triples (e.g. ordinary (T)
+   * on `aug-cc-pVDZ` decoupled from F12-dressed `ccsd_slot`, #3588 2.1a). When unset, triples
+   * are evaluated on `ccsd_slot` (and `high_ccsd_slot` if set). */
+  std::optional<F12BasisSlot> triples_slot;
+  /** Optional independent upper basis slot for two-point CBS extrapolation of triples (#3588). */
+  std::optional<F12BasisSlot> high_triples_slot;
+  /** Whether independent `triples_slot`/`high_triples_slot` enable F12 dressing (default false
+   * so independent triples evaluate ordinary CCSD(T) on ordinary bases, #3588 2.1a). */
+  bool triples_enable_f12{false};
+  /** Power-law CBS exponent p for two-point triples extrapolation (default 3.0). */
+  double triples_cbs_exponent{3.0};
+  /** Optional explicit `[w_low, w_high]` linear weights for two-point triples extrapolation. */
+  std::optional<std::array<double, 2>> triples_cbs_weights;
   F12TriplesModel triples_model{F12TriplesModel::None};
   /** Optional Smooth DLPNO provider configuration (default disabled => canonical F12 focal). */
   F12FocalSmoothDlpnoOptions smooth_dlpno{};
@@ -110,10 +147,23 @@ struct F12FocalRequest {
   bool unrestricted{false};
   /** Number of frozen-core spatial orbitals propagated to valence MP2-F12, CC, and triples slots
    * (0 = all-active; must match `delta_cv_slot.options.n_frozen_valence` when ΔCV is enabled,
-   * #3588). When `smooth_dlpno.enabled` is true, setting both `n_frozen_core` and
-   * `smooth_dlpno.n_frozen_core` to distinct nonzero values throws `std::invalid_argument`;
-   * otherwise the nonzero value is propagated to the Smooth DLPNO slots and ΔCV check. */
+   * #3588). Overridden when `frozen_core_policy` is set. When `smooth_dlpno.enabled` is true,
+   * setting both `n_frozen_core` and `smooth_dlpno.n_frozen_core` to distinct nonzero values
+   * throws `std::invalid_argument`; otherwise the nonzero value is propagated to the Smooth DLPNO
+   * slots and ΔCV check. */
   std::size_t n_frozen_core{0};
+  /** Optional unified frozen-core shell policy threaded into MP2-F12, CC, triples, ΔCV, and ΔSR
+   * (#3588 2.2a). */
+  std::optional<F12FrozenCorePolicy> frozen_core_policy;
+  /** Select frozen occupied orbitals by Löwdin `(Z, ecp_core, l)` shell character when
+   * `frozen_core_policy` is set (#3588 2.2a). */
+  bool use_shell_character_frozen_core{false};
+  /** Minimum orbital-energy gap (Eh) across the frozen-core boundary (0.0 disables, default
+   * 0.05 Eh, #3588 2.2a). */
+  double frozen_core_min_shell_gap_eh{kDefaultFrozenCoreMinShellGapEh};
+  /** Optional opt-in D1 multireference quarantine cutoff (e.g. 0.14; default unset so high-D1
+   * open-shell systems like CN emit a Gate D warning without being quarantined, #3588 2.2b). */
+  std::optional<double> d1_quarantine_threshold;
   /** Shared numerical/linalg options. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-6};
@@ -147,6 +197,19 @@ struct F12FocalSlotContinuityState {
   std::vector<double> mo_coefficients_obs_beta;
 };
 
+/** Per-slot projection overlap and orbital-stability status record (#3588 2.2b). */
+struct F12FocalSlotStabilityRecord {
+  std::string slot_name;
+  int cardinal{0};
+  bool is_unrestricted{false};
+  bool warm_started{false};
+  double projection_min_singular_value{1.0};
+  double projection_min_singular_value_beta{1.0};
+  bool stability_checked{false};
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+};
+
 /** Zero-iteration reference and correlated diagnostics aggregated by the focal driver (#3528). */
 struct F12FocalDiagnostics {
   double homo_energy{0.0};
@@ -160,6 +223,8 @@ struct F12FocalDiagnostics {
   std::size_t primary_stability_restarts{0};
   std::optional<scf::UhfStabilityResult> primary_internal_stability;
   std::optional<scf::UhfStabilityResult> primary_external_stability;
+  /** Independent projection-overlap and stability records for every evaluated slot (#3588). */
+  std::vector<F12FocalSlotStabilityRecord> slot_stability_reports;
 };
 
 /** Input metrics for size-intensive zero-reference focal sanity gates A/B/C/D (#3528). */
@@ -190,6 +255,17 @@ struct F12FocalSanityGateInput {
   std::optional<double> max_abs_t2;
   std::optional<bool> external_stable;
   std::optional<double> external_lowest_eigenvalue;
+  /** Optional opt-in D1 quarantine cutoff (default unset, #3588 2.2b). */
+  std::optional<double> d1_quarantine_threshold;
+};
+
+/** Execution status of one individual sanity-gate check (#3588 2.2b). */
+struct F12FocalSanityCheckStatus {
+  std::string check_name;
+  bool executed{false};
+  bool passed{true};
+  std::string missing_inputs;
+  std::string detail;
 };
 
 /** Structured size-intensive zero-reference sanity gate report (Gates A/B/C/D, #3528). */
@@ -206,7 +282,10 @@ struct F12FocalSanityGateReport {
   std::vector<std::string> gate_b_warnings;
   std::vector<std::string> gate_c_hard_flags;
   std::vector<std::string> gate_c_warnings;
+  std::vector<std::string> gate_d_hard_flags;
   std::vector<std::string> gate_d_warnings;
+  /** Per-check executed/skipped ledger with explicit missing input names (#3588 2.2b). */
+  std::vector<F12FocalSanityCheckStatus> check_statuses;
 };
 
 /** Result of cross-basis occupied-subspace density projection (#3528). */

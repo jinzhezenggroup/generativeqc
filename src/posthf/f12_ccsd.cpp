@@ -981,16 +981,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const std::size_t n_aux_jk = state.n_aux_jk;
   const auto& plan = options.mp2_f12.linalg_plan;
 
-  // Resolve active occupied indices (#3588 Part 1.2): frozen core orbitals remain in HF,
+  // Resolve active occupied indices (#3588 Part 1.2 / 2.2a): frozen core orbitals remain in HF,
   // extended Fock, CABS singles, P_OBS, and Q_12, while MP2, CC, and triples correlate active
   // occupied orbitals only.
-  const std::vector<std::size_t> active_occ = resolve_active_occupied_indices(
+  const auto occ_space = resolve_molecular_occupied_space_cpu(
+      obs_system, state.obs_overlap, state.mo_coefficients_obs, state.orbital_energies_obs,
       n_occ_full, options.mp2_f12.n_frozen_core, options.mp2_f12.frozen_occupied_indices,
-      "compute_molecular_df_ccsd_f12b_cpu");
+      options.mp2_f12.frozen_core_policy, options.mp2_f12.use_shell_character_frozen_core,
+      options.mp2_f12.frozen_core_min_shell_gap_eh, plan, "compute_molecular_df_ccsd_f12b_cpu",
+      false, "rhf");
+  const auto& active_occ = occ_space.active_indices;
   validate_frozen_core_orbital_gap(n_occ_full, active_occ, state.orbital_energies_obs, 1,
                                    "compute_molecular_df_ccsd_f12b_cpu");
   const std::size_t n_occ = active_occ.size();
-  const std::size_t n_frz = n_occ_full - n_occ;
+  const std::size_t n_frz = occ_space.frozen_indices.size();
   const std::size_t n_mo = n_occ + n_vir;
   std::vector<std::size_t> act_to_full(n_mo, 0);
   for (std::size_t i = 0; i < n_occ; ++i) act_to_full[i] = active_occ[i];
@@ -2600,6 +2604,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.obs_overlap = state.obs_overlap;
   res.homo_energy = state.homo_energy;
   res.lumo_energy = state.lumo_energy;
+  res.stability_restarts = state.stability_restarts;
+  res.internal_stability = state.internal_stability;
+  res.external_stability = state.external_stability;
+  res.frozen_occupied_indices = occ_space.frozen_indices;
 
   // 8. Analytic nuclear forces via F12b Lambda-equations, AOT ladder/V-tile pullbacks, and CPHF!
   if (compute_forces) {

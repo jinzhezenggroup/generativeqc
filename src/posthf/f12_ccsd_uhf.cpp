@@ -3719,18 +3719,26 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   const auto& raw_obs_a = session.raw_coul_obs_alpha();
   const auto& raw_obs_b = session.raw_coul_obs_beta();
 
-  // Resolve active occupied indices per spin channel (#3588 Part 1.2): frozen core orbitals stay
-  // in HF, extended Fock, CABS singles, P_OBS, and Q_12; MP2, CC, and triples correlate active
+  // Resolve active occupied indices per spin channel (#3588 Part 1.2 / 2.2a): frozen core orbitals
+  // stay in HF, extended Fock, CABS singles, P_OBS, and Q_12; MP2, CC, and triples correlate active
   // occupied orbitals only.
   const auto& frozen_b = options.mp2_f12.frozen_occupied_indices_beta.empty()
                              ? options.mp2_f12.frozen_occupied_indices
                              : options.mp2_f12.frozen_occupied_indices_beta;
-  const std::vector<std::size_t> active_occ_a = resolve_active_occupied_indices(
-      oa_full, options.mp2_f12.n_frozen_core, options.mp2_f12.frozen_occupied_indices,
-      "compute_molecular_df_ccsd_f12b_uhf_cpu(alpha)", /*allow_empty=*/true);
-  const std::vector<std::size_t> active_occ_b = resolve_active_occupied_indices(
-      ob_full, options.mp2_f12.n_frozen_core, frozen_b,
-      "compute_molecular_df_ccsd_f12b_uhf_cpu(beta)", /*allow_empty=*/true);
+  const auto occ_space_a = resolve_molecular_occupied_space_cpu(
+      obs_system, state.obs_overlap, state.mo_coefficients_obs_alpha,
+      state.orbital_energies_obs_alpha, oa_full, options.mp2_f12.n_frozen_core,
+      options.mp2_f12.frozen_occupied_indices, options.mp2_f12.frozen_core_policy,
+      options.mp2_f12.use_shell_character_frozen_core, options.mp2_f12.frozen_core_min_shell_gap_eh,
+      plan, "compute_molecular_df_ccsd_f12b_uhf_cpu(alpha)", /*allow_empty=*/true, "alpha");
+  const auto occ_space_b = resolve_molecular_occupied_space_cpu(
+      obs_system, state.obs_overlap, state.mo_coefficients_obs_beta,
+      state.orbital_energies_obs_beta, ob_full, options.mp2_f12.n_frozen_core, frozen_b,
+      options.mp2_f12.frozen_core_policy, options.mp2_f12.use_shell_character_frozen_core,
+      options.mp2_f12.frozen_core_min_shell_gap_eh, plan,
+      "compute_molecular_df_ccsd_f12b_uhf_cpu(beta)", /*allow_empty=*/true, "beta");
+  const auto& active_occ_a = occ_space_a.active_indices;
+  const auto& active_occ_b = occ_space_b.active_indices;
   if (active_occ_a.empty() && active_occ_b.empty()) {
     throw std::invalid_argument(
         "compute_molecular_df_ccsd_f12b_uhf_cpu: frozen-core selection leaves zero active occupied "
@@ -3742,8 +3750,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                                    "compute_molecular_df_ccsd_f12b_uhf_cpu(beta)");
   const std::size_t oa = active_occ_a.size();
   const std::size_t ob = active_occ_b.size();
-  const std::size_t n_frz = oa_full - oa;
-  const std::size_t n_frz_b = ob_full - ob;
+  const std::size_t n_frz = occ_space_a.frozen_indices.size();
+  const std::size_t n_frz_b = occ_space_b.frozen_indices.size();
   std::vector<std::size_t> vir_a_full(va, 0), vir_b_full(vb, 0);
   for (std::size_t a = 0; a < va; ++a) vir_a_full[a] = oa_full + a;
   for (std::size_t b = 0; b < vb; ++b) vir_b_full[b] = ob_full + b;
@@ -5186,6 +5194,14 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   res.mo_coefficients_obs = state.mo_coefficients_obs_alpha;
   res.mo_coefficients_obs_beta = state.mo_coefficients_obs_beta;
   res.obs_overlap = state.obs_overlap;
+  res.homo_energy = state.homo_energy;
+  res.lumo_energy = state.lumo_energy;
+  res.s_squared = state.s_squared;
+  res.spin_contamination = state.spin_contamination;
+  res.stability_restarts = state.stability_restarts;
+  res.internal_stability = state.internal_stability;
+  res.frozen_occupied_indices = occ_space_a.frozen_indices;
+  res.frozen_occupied_indices_beta = occ_space_b.frozen_indices;
 
   // 10. Analytic nuclear forces via antisymmetric-packed UHF Lambda-GMRES + AOT pullbacks + UHF
   // CPHF.
