@@ -489,6 +489,66 @@ EcpData gaussian_ecp_integrals(const core::System& system, bool derivatives,
   return result;
 }
 
+void add_gaussian_ecp_integrals(const core::System& system, bool derivatives, EcpData& target,
+                                EcpGaussianWork* observed, EcpGaussianLimits limits) {
+  if (!gaussian_ecp_supported(system))
+    throw std::invalid_argument("operator outside Gaussian ECP specialization");
+  const auto count = molecule::ao_count(system), size = runtime::size_mul(count, count);
+  const auto coordinates = derivatives ? runtime::size_mul(3, system.atoms.size()) : 0;
+  const auto derivative_size = runtime::size_mul(coordinates, size);
+  if (target.nbf != count || target.ncoord != coordinates || target.local.size() != size ||
+      target.nonlocal.size() != size || target.local_derivative.size() != derivative_size ||
+      target.nonlocal_derivative.size() != derivative_size)
+    throw std::invalid_argument("Gaussian ECP accumulation target layout mismatch");
+  std::vector<Group> groups;
+  auto work = preflight(system, derivatives ? 1 : 0, Retention::MatrixJets, groups, limits);
+  // Keep only Kahan compensation scalars alongside `target` so matrix storage stays
+  // at 2 EcpData equivalents (matching checked_ecp_cpu_grid_derivative_capacity)
+  // rather than retaining Sum buffers + a second EcpData simultaneously.
+  std::array<std::vector<double>, 2> value_corr{std::vector<double>(size, 0.0),
+                                                std::vector<double>(size, 0.0)};
+  std::array<std::vector<double>, 2> grad_corr{std::vector<double>(derivative_size, 0.0),
+                                               std::vector<double>(derivative_size, 0.0)};
+  runtime::CpuRetainedCapacity retained(
+      runtime::vector_capacities(value_corr[0], value_corr[1], grad_corr[0], grad_corr[1]));
+  const auto kahan_add = [](double& value, double& correction, double term) {
+    const double adjusted = term - correction;
+    const double next = value + adjusted;
+    correction = (next - value) - adjusted;
+    value = next;
+  };
+  evaluate(
+      system, derivatives ? 1 : 0, groups, work,
+      [&](const Shell& first, const Shell& second, unsigned center, std::size_t row,
+          std::size_t column, const std::array<Jet, 2>& jets) {
+        for (unsigned transpose = 0; transpose < (row == column ? 1U : 2U); ++transpose) {
+          const auto item = transpose ? column * count + row : row * count + column;
+          for (unsigned part = 0; part < 2; ++part) {
+            auto& val_dst = (part == 0) ? target.local : target.nonlocal;
+            kahan_add(val_dst[item], value_corr[part][item], jets[part][0]);
+            if (derivatives) {
+              auto& grad_dst = (part == 0) ? target.local_derivative : target.nonlocal_derivative;
+              for (unsigned axis = 0; axis < 6; ++axis)
+                scatter_axis(first, second, center, axis, [&](std::size_t coordinate, double sign) {
+                  const std::size_t idx = coordinate * size + item;
+                  kahan_add(grad_dst[idx], grad_corr[part][idx], sign * jets[part][1 + axis]);
+                });
+            }
+          }
+        }
+      });
+  const auto check_finite = [](const std::vector<double>& buf) {
+    for (double v : buf) {
+      if (!std::isfinite(v)) throw std::runtime_error("nonfinite Gaussian ECP endpoint output");
+    }
+  };
+  check_finite(target.local);
+  check_finite(target.nonlocal);
+  check_finite(target.local_derivative);
+  check_finite(target.nonlocal_derivative);
+  if (observed) *observed = work;
+}
+
 EcpWeightedSecondOrder gaussian_ecp_weighted_second_order(const core::System& system,
                                                           std::span<const double> weights,
                                                           EcpGaussianLimits limits) {

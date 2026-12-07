@@ -118,6 +118,8 @@ struct DeltaSrResult {
   /** SCF iteration counts for NR and warm-started X2C references (#3531). */
   std::size_t scf_iterations_nonrel{0};
   std::size_t scf_iterations_x2c{0};
+  /** True iff the CUDA device path completed without falling back to CPU. */
+  bool executed_on_cuda{false};
 };
 
 /** Evaluate #3205 same-determinant DF-MP2 core-valence energy and analytic nuclear forces. */

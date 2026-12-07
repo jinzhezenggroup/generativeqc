@@ -132,32 +132,46 @@ bool ecp_grid_pair_all_accepted(const EcpData& a, const EcpData& b) {
          check(a.nonlocal_derivative, b.nonlocal_derivative, true);
 }
 
-EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives,
-                                   bool allow_adaptive_ladder) {
-  // Baseline checked-grid gate uses (160,32)->(224,44). Pure power-2 physical ECPs
-  // (e.g. MDF/Stuttgart small-core ECPs with f/g channels or g orbital shells) may
-  // additionally escalate along an adaptive refinement ladder up to (448,88) before
-  // failing closed. General non-power-2 operators preserve the strict 2-grid gate so
-  // directional and raw checked-grid contracts remain identical.
-  constexpr std::pair<unsigned, unsigned> kGridLadder[] = {
-      {generated::ecp_coarse_radial_points, generated::ecp_coarse_polar_points},
-      {generated::ecp_refined_radial_points, generated::ecp_refined_polar_points},
-      {320U, 64U},
-      {448U, 88U},
-  };
-  const std::size_t max_steps = allow_adaptive_ladder ? std::size(kGridLadder) : 2U;
-  auto prev = ecp_integrals(system, kGridLadder[0].first, kGridLadder[0].second, derivatives);
+EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives) {
+  // Enforce the canonical two-grid convergence gate (160,32)->(224,44) so CPU
+  // execution matches checked_ecp_cpu_grid_derivative_capacity, ecp_workspace_capacity,
+  // and the CUDA checked-grid contract.
+  const auto coarse = ecp_integrals(system, generated::ecp_coarse_radial_points,
+                                    generated::ecp_coarse_polar_points, derivatives);
   runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
-      prev.local, prev.nonlocal, prev.local_derivative, prev.nonlocal_derivative));
-  for (std::size_t step = 1; step < max_steps; ++step) {
-    auto next =
-        ecp_integrals(system, kGridLadder[step].first, kGridLadder[step].second, derivatives);
-    if (ecp_grid_pair_all_accepted(prev, next)) return next;
-    prev = std::move(next);
+      coarse.local, coarse.nonlocal, coarse.local_derivative, coarse.nonlocal_derivative));
+  auto fine = ecp_integrals(system, generated::ecp_refined_radial_points,
+                            generated::ecp_refined_polar_points, derivatives);
+  if (!ecp_grid_pair_all_accepted(coarse, fine))
+    throw std::runtime_error(
+        "ECP quadrature convergence gate failed; this input is outside the validated execution "
+        "domain");
+  return fine;
+}
+
+// Split physical power-2 ECPs (e.g., Br ECP10MDF / I ECP28MDF) into analytic
+// local/s/p/d channels and compact higher-l (f/g) residual grid channels.
+// Returns true iff both subsets are non-empty and the s/p/d subset is supported
+// by the analytic Gaussian ECP backend.
+bool split_power_two_ecp_terms(const core::System& system, core::System& gauss_sys,
+                               core::System& grid_sys) {
+  if (system.ecp_terms.empty() ||
+      !std::all_of(system.ecp_terms.begin(), system.ecp_terms.end(),
+                   [](const core::EcpTerm& term) { return term.power == 2U; }))
+    return false;
+  gauss_sys = system;
+  grid_sys = system;
+  gauss_sys.ecp_terms.clear();
+  grid_sys.ecp_terms.clear();
+  for (const auto& term : system.ecp_terms) {
+    if (term.channel >= -1 && term.channel <= 2) {
+      gauss_sys.ecp_terms.push_back(term);
+    } else {
+      grid_sys.ecp_terms.push_back(term);
+    }
   }
-  throw std::runtime_error(
-      "ECP quadrature convergence gate failed; this input is outside the validated execution "
-      "domain");
+  return !gauss_sys.ecp_terms.empty() && !grid_sys.ecp_terms.empty() &&
+         gaussian_ecp_supported(gauss_sys);
 }
 
 }  // namespace
@@ -167,41 +181,19 @@ EcpData checked_ecp_integrals(const core::System& system, bool derivatives) {
   // ECP integrals are strictly linear in ecp_terms. For physical power-2 ECPs (all terms
   // having r^2 weight, e.g. Br ECP10MDF or I ECP28MDF) where s/p/d channels are analytically
   // supported by gaussian_ecp_integrals while higher channels (f/g) require the radial/angular
-  // grid, split the terms so steep off-center light-atom 1s shells (e.g. BrF/FI) integrate
-  // analytically on the diffuse s/p/d channels and only compact higher-l terms hit the grid
-  // (#3588 Track D).
-  const bool all_power_two =
-      !system.ecp_terms.empty() &&
-      std::all_of(system.ecp_terms.begin(), system.ecp_terms.end(),
-                  [](const core::EcpTerm& term) { return term.power == 2U; });
-  if (all_power_two) {
-    core::System gauss_sys = system;
-    core::System grid_sys = system;
-    gauss_sys.ecp_terms.clear();
-    grid_sys.ecp_terms.clear();
-    for (const auto& term : system.ecp_terms) {
-      if (term.channel >= -1 && term.channel <= 2) {
-        gauss_sys.ecp_terms.push_back(term);
-      } else {
-        grid_sys.ecp_terms.push_back(term);
-      }
-    }
-    if (!gauss_sys.ecp_terms.empty() && !grid_sys.ecp_terms.empty() &&
-        gaussian_ecp_supported(gauss_sys)) {
-      auto out = gaussian_ecp_integrals(gauss_sys, derivatives);
-      const auto rem = checked_ecp_grid_integrals(grid_sys, derivatives, true);
-      for (std::size_t i = 0; i < out.local.size(); ++i) {
-        out.local[i] += rem.local[i];
-        out.nonlocal[i] += rem.nonlocal[i];
-      }
-      for (std::size_t i = 0; i < out.local_derivative.size(); ++i) {
-        out.local_derivative[i] += rem.local_derivative[i];
-        out.nonlocal_derivative[i] += rem.nonlocal_derivative[i];
-      }
-      return out;
-    }
+  // grid, evaluate the compact higher-l grid subset first (at most 2 EcpData live during
+  // the coarse/fine convergence gate) and then accumulate the analytic s/p/d channels in
+  // place so peak matrix storage never exceeds 2 EcpData equivalents (#3588 Track D).
+  core::System gauss_sys;
+  core::System grid_sys;
+  if (split_power_two_ecp_terms(system, gauss_sys, grid_sys)) {
+    auto out = checked_ecp_grid_integrals(grid_sys, derivatives);
+    runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
+        out.local, out.nonlocal, out.local_derivative, out.nonlocal_derivative));
+    add_gaussian_ecp_integrals(gauss_sys, derivatives, out);
+    return out;
   }
-  return checked_ecp_grid_integrals(system, derivatives, all_power_two);
+  return checked_ecp_grid_integrals(system, derivatives);
 }
 
 std::size_t ecp_workspace_capacity(const core::System& system) {
@@ -229,9 +221,13 @@ std::size_t ecp_workspace_capacity(const core::System& system) {
                             runtime::size_mul(4 * sizeof(core::EcpTerm), system.ecp_terms.size()));
   for (const auto& shell : system.shells)
     bytes = runtime::size_add(bytes, runtime::size_mul(64, shell.primitives.size()));
-  return gaussian_ecp_supported(system)
-             ? std::max(bytes, gaussian_ecp_workspace_capacity(system, true))
-             : bytes;
+  if (gaussian_ecp_supported(system))
+    return std::max(bytes, gaussian_ecp_workspace_capacity(system, true));
+  core::System gauss_sys;
+  core::System grid_sys;
+  if (split_power_two_ecp_terms(system, gauss_sys, grid_sys))
+    return std::max(bytes, gaussian_ecp_workspace_capacity(gauss_sys, true));
+  return bytes;
 }
 
 std::size_t checked_ecp_cpu_grid_derivative_capacity(std::size_t aos, std::size_t atoms) {

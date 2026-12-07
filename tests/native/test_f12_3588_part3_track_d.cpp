@@ -146,6 +146,8 @@ void verify_x2c_hcore_derivative_fd(const std::string& label, const generativeqc
   opts.uncontract = true;
   const auto st0 = generativeqc::integrals::build_x2c_1e_state(obs, true, opts);
   const std::size_t n_sq = st0.nbf * st0.nbf;
+  require(st0.hcore_x2c_derivative.size() == 3 * obs.atoms.size() * n_sq,
+          label + " (" + variant_name(variant) + ") unexpected hcore_x2c_derivative size");
   constexpr double kH = 1.0e-3;
   double max_err = 0.0;
   for (std::size_t c : coords) {
@@ -158,10 +160,18 @@ void verify_x2c_hcore_derivative_fd(const std::string& label, const generativeqc
     const auto sm2 =
         generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, -2.0 * kH), false, opts);
     for (std::size_t k = 0; k < n_sq; ++k) {
+      const double analytic = st0.hcore_x2c_derivative[c * n_sq + k];
       const double fd =
           (-sp2.hcore_x2c[k] + 8.0 * sp1.hcore_x2c[k] - 8.0 * sm1.hcore_x2c[k] + sm2.hcore_x2c[k]) /
           (12.0 * kH);
-      max_err = std::max(max_err, std::abs(st0.hcore_x2c_derivative[c * n_sq + k] - fd));
+      const double err = std::abs(analytic - fd);
+      if (!std::isfinite(analytic) || !std::isfinite(fd) || !std::isfinite(err)) {
+        std::ostringstream oss;
+        oss << label << " (" << variant_name(variant) << ") non-finite dh/dR at coord=" << c
+            << " idx=" << k << ": analytic=" << analytic << " fd=" << fd;
+        throw std::runtime_error("test_f12_3588_part3_track_d failure: " + oss.str());
+      }
+      max_err = std::max(max_err, err);
     }
   }
   if (max_err >= tol) {
@@ -187,6 +197,10 @@ void verify_delta_sr_forces_fd(const std::string& label, const generativeqc::cor
   opts.compute_forces = true;
 
   const auto sr0 = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, opts);
+  const std::size_t expected_coords = 3 * obs.atoms.size();
+  require(sr0.delta_sr_hf_forces.size() == expected_coords &&
+              sr0.delta_sr_total_forces.size() == expected_coords,
+          label + " (" + variant_name(variant) + ") unexpected ΔSR force vector size");
   auto e_opts = opts;
   e_opts.compute_forces = false;
   constexpr double kH = 1.0e-3;
@@ -206,6 +220,12 @@ void verify_delta_sr_forces_fd(const std::string& label, const generativeqc::cor
                               pp1.delta_sr_hf_energy, pp2.delta_sr_hf_energy);
     const double fd_tot = rich(pm2.delta_sr_total_energy, pm1.delta_sr_total_energy,
                                pp1.delta_sr_total_energy, pp2.delta_sr_total_energy);
+    require_near(
+        sr0.delta_sr_hf_forces[c], fd_hf, tol,
+        label + " (" + variant_name(variant) + ") ΔSR HF force coord=" + std::to_string(c));
+    require_near(
+        sr0.delta_sr_total_forces[c], fd_tot, tol,
+        label + " (" + variant_name(variant) + ") ΔSR total force coord=" + std::to_string(c));
     max_hf_err = std::max(max_hf_err, std::abs(sr0.delta_sr_hf_forces[c] - fd_hf));
     max_tot_err = std::max(max_tot_err, std::abs(sr0.delta_sr_total_forces[c] - fd_tot));
   }
@@ -248,11 +268,13 @@ void test_all_electron_variants() {
   const auto r_loc = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_loc);
   const auto r_mol = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_mol);
   const auto r_full = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_full);
+  const double mol_vs_full = std::abs(r_mol.delta_sr_total_energy - r_full.delta_sr_total_energy);
+  const double loc_vs_full = std::abs(r_loc.delta_sr_total_energy - r_full.delta_sr_total_energy);
   require(std::abs(r_mol.delta_sr_total_energy - r_loc.delta_sr_total_energy) > 1.0e-7,
           "DluMolecularR must differ from DluLocalR via molecular R renormalization");
-  require(std::abs(r_mol.delta_sr_total_energy - r_full.delta_sr_total_energy) <
-              std::abs(r_loc.delta_sr_total_energy - r_full.delta_sr_total_energy) * 10.0 + 1.0e-3,
-          "DluMolecularR must remain close to FullX2c1e on H2O");
+  require(mol_vs_full > 1.0e-9, "DluMolecularR must remain distinct from FullX2c1e on H2O");
+  require(mol_vs_full < loc_vs_full,
+          "DluMolecularR must be closer to FullX2c1e than DluLocalR on H2O");
 
   // Open-shell UHF H2O+ doublet across all 3 variants.
   generativeqc::core::System obs_p, aux_p;
@@ -269,11 +291,17 @@ void test_all_electron_variants() {
     o_mol.compute_forces = true;
     const auto cpu_mol = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_mol);
     const auto gpu_mol = generativeqc::f12::compute_delta_sr_df_mp2_cuda_device(obs, aux, 0, o_mol);
+    require(gpu_mol.executed_on_cuda,
+            "CUDA H2O dlu_molecular_r must execute on CUDA rather than CPU fallback");
+    const std::size_t expected_coords = 3 * obs.atoms.size();
+    require(cpu_mol.delta_sr_total_forces.size() == expected_coords &&
+                gpu_mol.delta_sr_total_forces.size() == expected_coords,
+            "CUDA H2O dlu_molecular_r force vector size mismatch");
     require_near(gpu_mol.delta_sr_hf_energy, cpu_mol.delta_sr_hf_energy, 1.0e-12,
                  "CUDA H2O dlu_molecular_r dHF");
     require_near(gpu_mol.delta_sr_total_energy, cpu_mol.delta_sr_total_energy, 1.0e-12,
                  "CUDA H2O dlu_molecular_r dSR_tot");
-    for (std::size_t c = 0; c < cpu_mol.delta_sr_total_forces.size(); ++c) {
+    for (std::size_t c = 0; c < expected_coords; ++c) {
       require_near(gpu_mol.delta_sr_total_forces[c], cpu_mol.delta_sr_total_forces[c], 1.0e-11,
                    "CUDA H2O dlu_molecular_r force");
     }
@@ -324,14 +352,21 @@ void test_mixed_ae_ecp_brf_and_fi() {
       const auto cpu_mol = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_mol);
       const auto gpu_mol =
           generativeqc::f12::compute_delta_sr_df_mp2_cuda_device(obs, aux, 0, o_mol);
+      require(gpu_mol.executed_on_cuda,
+              std::string("CUDA ") + tc.name +
+                  " dlu_molecular_r must execute on CUDA rather than CPU fallback");
+      const std::size_t expected_coords = 3 * obs.atoms.size();
+      require(cpu_mol.delta_sr_total_forces.size() == expected_coords &&
+                  gpu_mol.delta_sr_total_forces.size() == expected_coords,
+              std::string("CUDA ") + tc.name + " dlu_molecular_r force vector size mismatch");
       require_near(gpu_mol.delta_sr_total_energy, cpu_mol.delta_sr_total_energy, 1.0e-10,
                    std::string("CUDA ") + tc.name + " dlu_molecular_r dSR_tot");
-      for (std::size_t c = 0; c < cpu_mol.delta_sr_total_forces.size(); ++c) {
+      for (std::size_t c = 0; c < expected_coords; ++c) {
         require_near(gpu_mol.delta_sr_total_forces[c], cpu_mol.delta_sr_total_forces[c], 1.0e-9,
                      std::string("CUDA ") + tc.name + " dlu_molecular_r force");
       }
       std::cout << "[PASS] #3588 Track D CUDA " << tc.name
-                << " dlu_molecular_r E+F parity vs CPU (<1e-11)\n";
+                << " dlu_molecular_r E+F parity vs CPU (<1e-9)\n";
     }
 #endif
   }
