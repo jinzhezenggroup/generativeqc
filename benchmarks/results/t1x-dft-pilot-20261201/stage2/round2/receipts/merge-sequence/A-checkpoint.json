@@ -1,0 +1,76 @@
+{
+  "utc": "2026-12-07T04:53:07Z",
+  "number": 3580,
+  "state": "OPEN",
+  "headRefOid": "0207d7211c2e1918263050710f56992399609a5d",
+  "baseRefOid": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "reviewDecision": "",
+  "mergeStateStatus": "BLOCKED",
+  "mergedAt": null,
+  "mergeCommit": null,
+  "autoMergeRequest": null,
+  "requests": [
+    "njzjz-bot"
+  ],
+  "reviews": [
+    {
+      "author": "coderabbitai",
+      "state": "COMMENTED",
+      "submittedAt": "2026-12-07T04:49:58Z"
+    }
+  ],
+  "required_exit": 0,
+  "required": [
+    {
+      "name": "CUDA runtime tests (CuMetal / Apple GPU)",
+      "state": "IN_PROGRESS",
+      "bucket": "pending",
+      "link": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749879027/job/146400065746"
+    },
+    {
+      "name": "pre-commit.ci - pr",
+      "state": "SUCCESS",
+      "bucket": "pass",
+      "link": "https://results.pre-commit.ci/run/github/1347498218/1796617885.c5Btrl-3RVetgq8dRxntpg"
+    }
+  ],
+  "failed": [
+    {
+      "name": "python (core-a)",
+      "status": "FAILURE",
+      "detailsUrl": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974/job/146401535769"
+    },
+    {
+      "name": "python (core-c)",
+      "status": "FAILURE",
+      "detailsUrl": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974/job/146401535735"
+    }
+  ],
+  "rollup": [
+    {
+      "status": null,
+      "conclusion": "SUCCESS",
+      "count": 2
+    },
+    {
+      "status": "COMPLETED",
+      "conclusion": "FAILURE",
+      "count": 2
+    },
+    {
+      "status": "COMPLETED",
+      "conclusion": "SKIPPED",
+      "count": 4
+    },
+    {
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS",
+      "count": 22
+    },
+    {
+      "status": "IN_PROGRESS",
+      "conclusion": "",
+      "count": 4
+    }
+  ]
+}
