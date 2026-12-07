@@ -73,3 +73,15 @@ The final build has the same native source identity as `1fff85d6a`.
 The initial build, refreshed M2 and both C2 fingerprints are in the
 [build windows](build-windows.json). Each AOT audit passed. The M2
 fetch immediately before device qualification is pinned separately.
+
+## Untimed qualification reader
+
+The first untimed call returned within the frozen caps. Its reader
+exited 1 with `ValueError: untraced native KS sizes or counts are missing`.
+Master has no force-tile copy-out before C′. The stationary-force trace
+on that call records the executed width. The reader now keeps the
+original missing field and uses the trace for master only. It requires
+C2's native copy-out and the trace to agree. No production, oracle,
+numerical or timed-driver setting changed. The [first reader attempt](qualification-reader-v1/qualification.txt)
+and its closed window are retained. Qualification restarted on the same
+source after a fresh fetch.

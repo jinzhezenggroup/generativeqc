@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/tmp/gqc-add18-source-matched-m2-20261207T123620Z/qualification-drivers/qualify-m2.py", line 126, in <module>
+    main()
+  File "/tmp/gqc-add18-source-matched-m2-20261207T123620Z/qualification-drivers/qualify-m2.py", line 118, in main
+    item["arms"][arm] = {**inspect(arm, directory, record, case["role"]),
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add18-source-matched-m2-20261207T123620Z/qualification-drivers/qualify-m2.py", line 37, in inspect
+    output = matched.execution_observation({**row, "status": "returned"}, "gqc-df",
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add18-source-matched-m2-20261207T123620Z/qualification-drivers/ks_execution_readback.py", line 19, in execution_observation
+    raise ValueError("untraced native KS sizes or counts are missing")
+ValueError: untraced native KS sizes or counts are missing

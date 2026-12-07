@@ -34,18 +34,27 @@ def diis_journal(directory):
 
 
 def inspect(arm, directory, row, role):
-    output = matched.execution_observation({**row, "status": "returned"}, "gqc-df",
-                                           require_shared_gate=True)
     selected = row["native_ks_execution"]
+    tiles = matched.d9.observed_tiles(row, directory)
+    force_copyout = selected["force_tile_points"]
+    if selected["scf_tile_points"] != tiles[0] or (
+        force_copyout != tiles[1] and (arm != "M2" or force_copyout is not None)
+    ):
+        raise ValueError("native tiles disagree with the executed trace")
+    # Master predates C's force-tile copy-out. For this traced observation,
+    # validate the rest of its host receipt against the measured force tile.
+    # Keep the original copy-out separate; there is no substitution on C2.
+    observed_selection = {**selected, "force_tile_points": tiles[1]}
+    output = matched.execution_observation(
+        {**row, "status": "returned", "native_ks_execution": observed_selection},
+        "gqc-df", require_shared_gate=True,
+    )
     observations = matched.r1.xc_census(directory)
     if len(observations) != row["fock_builds"]:
         raise ValueError("incomplete resident AO readback per physical Fock build")
     if len({entry["xc_resident_ao_bytes"] for entry in observations}) != 1:
         raise ValueError("resident AO storage changed between physical Fock builds")
     resident = observations[0]["xc_resident_ao_bytes"]
-    tiles = matched.d9.observed_tiles(row, directory)
-    if tiles != (selected["scf_tile_points"], selected["force_tile_points"]):
-        raise ValueError("native tiles disagree with the executed trace")
     fitted = role == "fitted"
     expected_compact = arm != "M2" and fitted
     for name in ("c_scf_tile_8192", "c_matched_force_tile_8192", "c_indexed_vxc"):
@@ -76,7 +85,8 @@ def inspect(arm, directory, row, role):
         "resident_ao": {"engaged": resident != 0, "bytes": resident,
                         "route": "resident-four-jet" if resident else "per-build-ao"},
         "df_erf_route": row["route"], "diis": diis_journal(directory), "scf_tile": tiles[0],
-        "force_tile": tiles[1], "erf_panel": panel, "erf_spectral": spectral,
+        "force_tile": tiles[1], "force_tile_copyout": force_copyout,
+        "native_ks_execution": selected, "erf_panel": panel, "erf_spectral": spectral,
         "indexed_vxc_builds": indexed, "potential_quote": joint,
         "xc_provider": "indexed-symmetric-cross-gemm" if indexed else "symmetric-cross-generated",
         "physical_fock_builds": row["fock_builds"], "selection": output,
