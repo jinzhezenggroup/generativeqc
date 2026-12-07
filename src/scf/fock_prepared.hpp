@@ -41,6 +41,7 @@ struct FockPreparationDiagnostic {
   FockExecutionVariant variant;
   CudaDensityFittingSourceDiagnostic fitted_source;
   std::vector<CudaDensityFittingMetricDiagnostic> fitted;
+  bool compact_ks_packing_selected{};
 };
 
 /** Optional capacity requested by a method with integral restricted occupations.
@@ -112,7 +113,8 @@ class PreparedFockPlan {
                    FockOccupiedProjectionReservation projection_reservation = {},
                    std::optional<CpuPackedEriPreparation> packed_eri = {},
                    std::optional<CpuShellEriPreparation> shell_eri = {},
-                   bool* stationary_response_refused = nullptr);
+                   bool* stationary_response_refused = nullptr,
+                   DfCompactKsPackedRank compact_ks_packed_rank = DfCompactKsPackedRank::Inactive);
   /** Own explicit differentiable integral values for an unscreened HF solve.
    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
    * No integral or force provider is evaluated during construction. Such a plan

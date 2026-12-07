@@ -1767,7 +1767,7 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
     double* correction = nullptr, std::size_t correction_elements = 0, bool allow_resident = true,
     bool allow_materialized_fixed = false, bool mixed_exchange = false, bool mixed_resident = false,
     double proposal_screening = -1.0, const MatrixLibraryResources* matrix_resources = nullptr,
-    const DirectRysValueLaunch* geometry_lr = nullptr) {
+    const DirectRysValueLaunch* geometry_lr = nullptr, bool* executed_geometry_rys = nullptr) {
   return direct_jk_guard(plan, detail, [&] {
     direct_jk_require(plan != nullptr, "null direct J/K plan");
     if (allow_resident && plan->host_cache) {
@@ -2103,6 +2103,7 @@ static generativeqc_status enqueue_cuda_direct_jk_device_impl(
           rys.range_k_out = plan->canonical_exchange;
           rys.omega = spec.exchange.omega;
           direct_jk_check(launch_direct_rys_values(rys));
+          if (executed_geometry_rys) *executed_geometry_rys = true;
         }
         std::size_t value_offset = 0;
         const auto canonical_items = geometry_lr ? 0U : plan->diagnostic.batch_size;
@@ -2653,7 +2654,9 @@ generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& 
                                                     CudaDirectJkPlan* plan, FockBuildSpec spec,
                                                     const double* density, std::size_t elements,
                                                     double* exchange, int* numerical_error,
-                                                    std::string& detail) {
+                                                    std::string& detail,
+                                                    bool* executed_geometry_rys) {
+  if (executed_geometry_rys) *executed_geometry_rys = false;
   if (source.owner != plan || spec.spin != FockSpin::Restricted || spec.coulomb.present ||
       !spec.exchange.present || spec.exchange.op != FockOperator::LongRange ||
       spec.exchange.approximation != FockApproximation::Exact || !(spec.exchange.omega > 0.0) ||
@@ -2664,7 +2667,7 @@ generativeqc_status enqueue_cuda_direct_geometry_lr(const CudaDirectGeometryLr& 
   return enqueue_cuda_direct_jk_device_impl(
       plan, spec, density, nullptr, elements, nullptr, exchange, nullptr, numerical_error, false,
       nullptr, -1.0, nullptr, detail, nullptr, 0, false, false, false, false, -1.0, nullptr,
-      direct_rys_values_enabled_env() ? &source.launch : nullptr);
+      direct_rys_values_enabled_env() ? &source.launch : nullptr, executed_geometry_rys);
 }
 
 generativeqc_status enqueue_cuda_direct_jk_device(

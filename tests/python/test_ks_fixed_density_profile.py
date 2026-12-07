@@ -68,6 +68,7 @@ def profile_program(
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "dft/ks_execution_selection.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "scf/cuda_value_work.hpp"
 using cudaStream_t = int;
@@ -165,7 +166,9 @@ struct RangeEvent {
 };
 namespace scf {
 using generativeqc::scf::observe_cuda_value_dispatch;
-struct Term { bool present{true}; double coefficient{1.0}; };
+using generativeqc::scf::FockApproximation;
+using generativeqc::scf::FockOperator;
+using Term = generativeqc::scf::FockTermSpec;
 struct Spec { Term coulomb, exchange{true, -0.125}; };
 struct Strategy { Spec spec; double screening_tolerance{1e-12}; };
 struct Direct {};
@@ -231,9 +234,10 @@ int enqueue_prepared_cuda_exchange_correction(Provider& provider, const Strategy
     const double* density, const double* beta, std::size_t matrix, double* k,
     double* kb, int* error, std::string&, bool mixed = false,
     std::uint64_t* arithmetic_work = nullptr,
-    const CudaDirectGeometryLr* geometry = nullptr) {
+    const CudaDirectGeometryLr* geometry = nullptr, bool* executed_geometry_rys = nullptr) {
   assert(!mixed && !arithmetic_work && strategy.spec.exchange.coefficient == -0.375);
   assert(!geometry);
+  if (executed_geometry_rys) *executed_geometry_rys = false;
   if (!provider.is_range) {
     assert(mode < 21 || mode >= 36);
     return enqueue('R', density, beta, matrix, nullptr, k, kb, error);
@@ -250,6 +254,7 @@ int enqueue_prepared_cuda_exchange_correction(Provider& provider, const Strategy
 struct PhaseSource {
   unsigned calls{}, audits{}, observations{};
   bool active() const { return mode != 32 && mode != 37; }
+  std::size_t value_bytes() const { return sizeof(double); }
   // Final-state profiling must bypass a retained mixed-recurrence source.
   bool mixed_recurrence() const { return mode == 41; }
   bool combined_exchange() const { return mode == 42; }
@@ -308,6 +313,7 @@ struct Xc {
 struct Impl {
   struct { struct {
     generativeqc::scf::CoulombExchangeWork coulomb_exchange_work{true, 123, 456};
+    std::optional<generativeqc::dft::KsExecutionSelection> execution_selection{std::in_place};
   } dft_diagnostic; } output;
   bool final_state_ready{true}, final_frame_ready{true}, final_stationary_weights_ready{true};
   bool final_fitted_projection_ready{true};
@@ -343,7 +349,11 @@ COMBINED_ACTIVE
     return {1, identity};
   }
   void current_device() const { check(cudaSetDevice(device)); }
-  Impl() { correction.spec.coulomb.present = false; correction.spec.exchange.coefficient = -0.375; }
+  Impl() {
+    correction.spec.coulomb.present = false;
+    correction.spec.exchange.coefficient = -0.375;
+    correction.spec.exchange.op = scf::FockOperator::LongRange;
+  }
 OBSERVER_METHOD
 RANGE_METHOD
 };
@@ -437,6 +447,7 @@ int main(int argc, char** argv) {
   }
   const auto& work = p.output.dft_diagnostic.coulomb_exchange_work;
   assert(work.complete && work.coulomb_applications == 123 && work.exchange_applications == 456);
+  assert(p.output.dft_diagnostic.execution_selection->exact_erf_actions == 0);
 }
 """
     directory = tmp_path_factory.mktemp("fixed-density-profile")

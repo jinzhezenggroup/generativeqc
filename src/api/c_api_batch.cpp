@@ -842,6 +842,16 @@ generativeqc_internal_batch_get_ks_range_exchange_route_v1(const generativeqc_ba
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+/** Use the ordinary result record, including the singleton batch adapter. */
+extern "C" GENERATIVEQC_API generativeqc_status
+generativeqc_internal_batch_get_ks_execution_selection_v1(const generativeqc_batch* batch,
+                                                          uint32_t index, uint64_t* out,
+                                                          size_t count) {
+  if (!batch || index >= batch->ks_diagnostics.size()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  return generativeqc::api::copy_ks_execution_selection(batch->ks_diagnostics[index], out, count);
+}
+
 /** Copy the optional VV10 work receipt without another device read or fence. */
 extern "C" GENERATIVEQC_API generativeqc_status generativeqc_internal_batch_get_nonlocal_work_v1(
     const generativeqc_batch* batch, uint32_t index, uint64_t* values, size_t count) {

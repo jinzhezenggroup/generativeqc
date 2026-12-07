@@ -30,6 +30,7 @@
 namespace generativeqc::scf {
 namespace {
 constexpr std::size_t kDefaultDeviceBudget = 256U * 1024U * 1024U;
+struct CompactKsPackingDeclined {};
 
 generativeqc_status build_cuda_one_electron_integrals_bounded_stack(
     int device, const core::System& system, integrals::IntegralData& output, std::string& detail,
@@ -297,7 +298,8 @@ struct PreparedFockPlan::Impl {
        unsigned retained_fitted_derivative_order_input,
        FockOccupiedProjectionReservation projection_reservation_input,
        std::optional<CpuPackedEriPreparation> packed_request,
-       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused)
+       std::optional<CpuShellEriPreparation> shell_request, bool* stationary_response_refused,
+       DfCompactKsPackedRank compact_ks_packed_rank)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
@@ -625,6 +627,30 @@ struct PreparedFockPlan::Impl {
         }
         return tiles;
       };
+      bool compact_packed_selected = false;
+      const auto choose_compact_packed = [&](const DensityFittingTilePlan& ordinary, std::size_t n,
+                                             std::size_t a, std::size_t fixed) {
+        compact_packed_selected = false;
+        if (compact_ks_packed_rank == DfCompactKsPackedRank::Inactive || !reserved_rank || budget ||
+            !resolved.live_resource || !resolved.response_bytes ||
+            diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic ||
+            !ordinary.stores_full_three_center ||
+            ordinary.value_storage.pairs != DfPairStorage::Dense)
+          return ordinary;
+        try {
+          const auto packed = plan_requested_density_fitting_tiles(
+              DfPairStorageRequest::SymmetricLowerSingle, 1, n, a, n, reserved_rank, plan_budget,
+              fixed, true, 0, true);
+          if (!packed.stores_full_three_center ||
+              packed.value_storage.rank_capacity < reserved_rank ||
+              packed.peak_workspace_bytes > plan_budget)
+            return ordinary;
+          compact_packed_selected = true;
+          return packed;
+        } catch (const DensityFittingBudgetError&) {
+          return ordinary;
+        }
+      };
       // Only a rejected automatic pure-J owner needs a live query. Leave
       // portable inventory, explicit storage contracts and the response
       // allowance unchanged. The selected quote remains bound at setup.
@@ -672,13 +698,17 @@ struct PreparedFockPlan::Impl {
       diagnostic.fitted_source = cuda_density_fitting_integral_source_diagnostic(source.get());
       const auto metadata_bytes = cuda_density_fitting_integral_source_device_bytes(source.get());
       auto tiles = plan_values(nbf, naux, metadata_bytes);
+      tiles = choose_compact_packed(tiles, nbf, naux, metadata_bytes);
 #if GENERATIVEQC_HAS_CUDA
+      const auto actual_request = compact_packed_selected
+                                      ? DfPairStorageRequest::SymmetricLowerSingle
+                                      : diagnostic.variant.df_pair_storage_request;
       // Keep B/U and panel geometry unchanged. Minimum-resident promotion may
       // leave only a few bytes unused even when live fractional headroom can
       // hold E. Offer the existing shape-bounded ceiling, preserve the response
       // allowance, and charge only an actually retained source-byte increase.
       const auto optional_ceiling =
-          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic
+          actual_request == DfPairStorageRequest::Automatic
               ? method_owned_df_optional_value_capacity(resolved, nbf, naux, reserved_rank,
                                                         metadata_bytes, coulomb_only_packing)
               : plan_budget;
@@ -689,8 +719,8 @@ struct PreparedFockPlan::Impl {
       bool rebalanced_source = false;
       const auto source_tiles = [&](std::size_t extra_bytes) {
         return plan_requested_density_fitting_tiles(
-            diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, reserved_rank,
-            plan_budget, add_size(metadata_bytes, extra_bytes), true, 0, true);
+            actual_request, 1, nbf, naux, nbf, reserved_rank, plan_budget,
+            add_size(metadata_bytes, extra_bytes), true, 0, true);
       };
       // LR response regenerates physical A even when forward B is resident.
       // Let optional immutable E displace interchangeable value staging, not
@@ -698,7 +728,7 @@ struct PreparedFockPlan::Impl {
       // Quote both footprints before moving any staging. Only device bytes
       // compete with the value tiles; host preparation has its own bound.
       if (data.range_omega > 0.0 && reserved_rank &&
-          diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
+          actual_request == DfPairStorageRequest::Automatic &&
           source_policy.requested_value_mapping == 3U && !source_policy.value_math &&
           tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
           plan_budget > metadata_bytes && source_allowance < plan_budget - metadata_bytes) {
@@ -790,6 +820,8 @@ struct PreparedFockPlan::Impl {
       runtime::df_progress::number("retained_occupied_rank", tiles.value_storage.rank_capacity);
       runtime::df_progress::number("value_storage",
                                    static_cast<unsigned>(tiles.value_storage.pairs));
+      if (compact_ks_packed_rank != DfCompactKsPackedRank::Inactive)
+        runtime::df_progress::number("compact_ks_packed", compact_packed_selected);
       budget_trace.finish();
       // Only the immutable pure-J method may request an unwhitened value
       // representation. Keep the same capacity/panels and exact raw source.
@@ -807,17 +839,32 @@ struct PreparedFockPlan::Impl {
           diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
           !tiles.stores_full_three_center;
       tiles.value_storage.compressed_promotion_headroom_bytes = resolved.response_bytes;
+      bool compact_rank_refused = false;
+      if (compact_packed_selected) {
+        tiles.value_storage.compact_ks_packed_rank = compact_ks_packed_rank;
+        tiles.value_storage.compact_ks_rank_refused = &compact_rank_refused;
+      }
       data.value_storage = tiles.value_storage.pairs;
       diagnostic.variant.df_pair_storage = data.value_storage;
       CudaDensityFittingJkPlan* raw_plan{};
       // from_source owns the transferred handle on both success and failure.
       raw_source = source.release();
-      checked(create_cuda_density_fitting_jk_plan_from_source(
-                  device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
-                  tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
-                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
-              detail);
+      const auto preparation = create_cuda_density_fitting_jk_plan_from_source(
+          device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
+          tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
+          tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace);
+      if (compact_packed_selected &&
+          (compact_rank_refused || preparation == GENERATIVEQC_STATUS_OUT_OF_MEMORY)) {
+#if GENERATIVEQC_HAS_CUDA
+        const auto pending = cudaGetLastError();
+        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
+          throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
+#endif
+        throw CompactKsPackingDeclined{};
+      }
+      checked(preparation, detail);
       cuda_df.reset(raw_plan);
+      diagnostic.compact_ks_packing_selected = compact_packed_selected;
 #if GENERATIVEQC_HAS_CUDA
       if (coulomb_only_packing && diagnostic.variant.df_md_coulomb_requested) {
         // No additional allowance: installation receives only the resolved
@@ -874,6 +921,18 @@ struct PreparedFockPlan::Impl {
     };
     cuda_view.emplace(strategy, diagnostic.nbf, diagnostic.ncoord, provider(strategy.spec.coulomb),
                       provider(strategy.spec.exchange));
+    if (fitted && !diagnostic.fitted.empty()) {
+      runtime::df_progress::Scope selection("prepared_df_value_owner");
+      if (selection.enabled()) {
+        const auto& stored = diagnostic.fitted.front();
+        runtime::df_progress::number("long_range_operator", fitted->range_omega > 0.0);
+        runtime::df_progress::number("value_storage", static_cast<unsigned>(stored.pair_storage));
+        runtime::df_progress::number("compact_ks_packing_selected",
+                                     diagnostic.compact_ks_packing_selected);
+        runtime::df_progress::number("stored_factor_bytes", stored.stored_factor_bytes);
+        runtime::df_progress::number("streamed", stored.streamed);
+      }
+    }
   }
 };
 
@@ -884,11 +943,22 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    FockOccupiedProjectionReservation projection_reservation,
                                    std::optional<CpuPackedEriPreparation> packed_eri,
                                    std::optional<CpuShellEriPreparation> shell_eri,
-                                   bool* stationary_response_refused)
-    : impl_(std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
-                                   retained_direct_derivative_order,
-                                   retained_fitted_derivative_order, projection_reservation,
-                                   packed_eri, shell_eri, stationary_response_refused)) {}
+                                   bool* stationary_response_refused,
+                                   DfCompactKsPackedRank compact_ks_packed_rank) {
+  const auto prepare = [&](DfCompactKsPackedRank rank) {
+    return std::make_unique<Impl>(system, auxiliary, strategy, device, budget,
+                                  retained_direct_derivative_order,
+                                  retained_fitted_derivative_order, projection_reservation,
+                                  packed_eri, shell_eri, stationary_response_refused, rank);
+  };
+  try {
+    impl_ = prepare(compact_ks_packed_rank);
+  } catch (const CompactKsPackingDeclined&) {
+    // The optional candidate and its source have been drained and destroyed.
+    // Retry only a rank or resource decline, never the existing response gate.
+    impl_ = prepare(DfCompactKsPackedRank::Inactive);
+  }
+}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,
