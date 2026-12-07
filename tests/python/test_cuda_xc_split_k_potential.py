@@ -237,3 +237,203 @@ extern "C" int run_split_k_potential(
             full_actual[s][np.ix_(unmapped, unmapped)],
             full_prior[s][np.ix_(unmapped, unmapped)],
         )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_DFT_CUDA_TEST") != "1",
+    reason="requires an explicitly Slurm-allocated GPU",
+)
+@pytest.mark.parametrize("spins", (1, 2))
+def test_generated_potential_meta_gga_indexed_split_k_matches_dense_oracle(
+    tmp_path: Path, spins: int
+) -> None:
+    """Production generated_potential (work_jets=4, ao_ids, full_n>n) matches NumPy."""
+    assert os.environ.get("SLURM_JOB_ID")
+    cupy = pytest.importorskip("cupy")
+    compiler = shutil.which("nvcc")
+    cache = shutil.which("sccache") or shutil.which("ccache")
+    assert compiler and cache
+    subprocess.run([cache, "--version"], check=True, capture_output=True)
+
+    # Extract the exact emitted panels + tiled kernels + production generated_potential
+    # launcher from emit_native_xc_matrix_schedule so split selection, panel
+    # preparation, tiled_diagonal_potential<double>, and mirror_symmetric_potential
+    # are all exercised end-to-end.
+    full_header = emit_native_xc_matrix_schedule(XcMatrixSchedule(16))
+    panels_start = full_header.index("__device__ void compact_potential_panels_body(")
+    tiled_start = full_header.index("template <bool Mixed, bool ActiveRowsOnly")
+    pot_end = full_header.index("// This adapter only supplies semantic operands")
+    # Slice the panel helpers + tiled potential core + generated_potential launcher
+    # (omitting density-only kernels that are not called here).
+    panels_code = full_header[
+        panels_start : full_header.index(
+            "template <bool Mixed, bool ActiveRowsOnly", panels_start
+        )
+    ]
+    pot_core_start = full_header.index(
+        "// One triangle is authoritative, including on diagonal and partial blocks.",
+        tiled_start,
+    )
+    split_k_start = full_header.index(
+        "inline I tiled_potential_split_k(", pot_core_start
+    )
+    pot_core_code = full_header[
+        pot_core_start : full_header.index(
+            "template <bool Mixed, bool Tiled", pot_core_start
+        )
+    ]
+    launcher_code = full_header[split_k_start:pot_end]
+
+    probe = tmp_path / "generated_potential_mgga_probe.cu"
+    probe.write_text(
+        "#include <cuda_runtime.h>\n"
+        "#include <cmath>\n"
+        "#include <cstddef>\n"
+        "#include <stdexcept>\n"
+        "#include <type_traits>\n"
+        "using I = long long;\n"
+        "namespace generativeqc_tensor {\n"
+        "inline unsigned blocks(I n, unsigned threads) {\n"
+        "  return static_cast<unsigned>((n + threads - 1) / threads);\n"
+        "}\n"
+        "inline void cuda_check(cudaError_t err) {\n"
+        "  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));\n"
+        "}\n"
+        "}  // namespace generativeqc_tensor\n"
+        "__device__ double finite(double value, int* error, int code) {\n"
+        "  if (!isfinite(value)) atomicExch(error, code);\n"
+        "  return value;\n"
+        "}\n"
+        "__global__ void assemble_potential(const double*, const double*, const double*,\n"
+        "    I, I, I, I, double*, int*, const size_t*, I) {}\n"
+        "__global__ void accumulate_totals(const double*, I, double*, int*) {}\n"
+        + panels_code
+        + pot_core_code
+        + launcher_code
+        + r"""
+extern "C" int run_generated_mgga_potential(
+    const double* ao, const double* coefficients, const double* weights,
+    long long n, long long count, long long spins, double* work,
+    double* potential, int* error, const size_t* ao_ids, long long full_n,
+    cudaStream_t stream) {
+  try {
+    generated_potential<double>(
+        stream, ao, coefficients, weights, n, count, spins, 5, 4, work,
+        nullptr, potential, nullptr, true, error, ao_ids, full_n);
+    return cudaGetLastError();
+  } catch (...) {
+    return static_cast<int>(cudaErrorUnknown);
+  }
+}
+"""
+    )
+    props = cupy.cuda.runtime.getDeviceProperties(0)
+    arch = f"sm_{props['major']}{props['minor']}"
+    lib_path = tmp_path / "generated_potential_mgga_probe.so"
+    subprocess.run(
+        [
+            cache,
+            compiler,
+            "-O3",
+            "-std=c++20",
+            f"-arch={arch}",
+            "-shared",
+            "-Xcompiler=-fPIC",
+            f"-I{ROOT / 'src'}",
+            str(probe),
+            "-o",
+            str(lib_path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=180,
+    )
+    lib = ctypes.CDLL(str(lib_path))
+    lib.run_generated_mgga_potential.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_longlong,
+        ctypes.c_longlong,
+        ctypes.c_longlong,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_longlong,
+        ctypes.c_void_p,
+    ]
+    lib.run_generated_mgga_potential.restype = ctypes.c_int
+
+    n, full_n, count = 60, 83, 1025
+    tiles = (n + 15) // 16
+    tile_pairs = tiles * (tiles + 1) // 2
+    # Confirm production split-K policy selects multiple splits for this shape.
+    assert tiled_potential_split_k(tile_pairs, count, tile=16, accumulate=True) > 1
+
+    rng = np.random.default_rng(20261208 + spins)
+    ao = rng.standard_normal((4, count, n), dtype=np.float64)
+    coefficients = rng.standard_normal((spins, 5, count), dtype=np.float64)
+    weights = rng.uniform(0.1, 1.5, size=(count,)).astype(np.float64)
+    ao_ids = rng.permutation(full_n)[:n].astype(np.uintp)
+    full_prior = rng.standard_normal((spins, full_n, full_n), dtype=np.float64)
+    full_prior = 0.5 * (full_prior + np.swapaxes(full_prior, -1, -2))
+
+    # Independent dense FP64 meta-GGA bilinear oracle:
+    # V[s, mu, nu] = sum_p w[p] * (c0*phi_mu*phi_nu
+    #   + sum_{j=1..3} c_j*(d_j phi_mu * phi_nu + phi_mu * d_j phi_nu)
+    #   + c4 * sum_{j=1..3} d_j phi_mu * d_j phi_nu).
+    w = weights
+    phi = ao[0]
+    grad = ao[1:4]
+    local_delta = np.zeros((spins, n, n), dtype=np.float64)
+    for s in range(spins):
+        wc0 = w * coefficients[s, 0]
+        local_delta[s] += np.einsum("p,pm,pn->mn", wc0, phi, phi)
+        for j in range(3):
+            wcj = w * coefficients[s, 1 + j]
+            cross_j = np.einsum("p,pm,pn->mn", wcj, grad[j], phi)
+            local_delta[s] += cross_j + cross_j.T
+        wc4 = w * coefficients[s, 4]
+        for j in range(3):
+            local_delta[s] += np.einsum("p,pm,pn->mn", wc4, grad[j], grad[j])
+
+    full_expected = full_prior.copy()
+    mapped_mask = np.zeros((full_n, full_n), dtype=bool)
+    idx = np.ix_(ao_ids, ao_ids)
+    mapped_mask[idx] = True
+    for s in range(spins):
+        full_expected[s][idx] += local_delta[s]
+
+    d_ao = cupy.asarray(ao)
+    d_coeff = cupy.asarray(coefficients)
+    d_weights = cupy.asarray(weights)
+    d_work = cupy.zeros((spins, 4, count, n), dtype=cupy.float64)
+    d_ids = cupy.asarray(ao_ids)
+    d_pot = cupy.asarray(full_prior.copy())
+    d_err = cupy.zeros(1, dtype=cupy.int32)
+
+    rc = lib.run_generated_mgga_potential(
+        d_ao.data.ptr,
+        d_coeff.data.ptr,
+        d_weights.data.ptr,
+        n,
+        count,
+        spins,
+        d_work.data.ptr,
+        d_pot.data.ptr,
+        d_err.data.ptr,
+        d_ids.data.ptr,
+        full_n,
+        cupy.cuda.Stream.null.ptr,
+    )
+    assert rc == 0
+    cupy.cuda.Stream.null.synchronize()
+    assert int(d_err.get()[0]) == 0
+    full_actual = d_pot.get()
+    np.testing.assert_array_equal(full_actual, np.swapaxes(full_actual, -1, -2))
+    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
+    for s in range(spins):
+        np.testing.assert_array_equal(
+            full_actual[s][~mapped_mask], full_prior[s][~mapped_mask]
+        )
