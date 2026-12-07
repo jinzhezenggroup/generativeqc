@@ -1,0 +1,31 @@
+{
+  "source": "raw.tar.gz",
+  "synthetic": false,
+  "scope": "historical addendum-12 frame 9 trace fixture",
+  "checks": [
+    {
+      "arm": "results",
+      "level": 3,
+      "trace_member": "./results/L3-20/trace-9.jsonl",
+      "width": 512
+    },
+    {
+      "arm": "results",
+      "level": 5,
+      "trace_member": "./results/L5-20/trace-9.jsonl",
+      "width": 512
+    },
+    {
+      "arm": "master-controls",
+      "level": 3,
+      "trace_member": "./master-controls/L3-20/trace-9.jsonl",
+      "width": 64
+    },
+    {
+      "arm": "master-controls",
+      "level": 5,
+      "trace_member": "./master-controls/L5-20/trace-9.jsonl",
+      "width": 64
+    }
+  ]
+}

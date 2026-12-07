@@ -73,26 +73,56 @@ def make_campaigns(project, build_root, work, plan, names):
     return builds
 
 
+def raw_spectral_panel_width(trace):
+    """Read the full-pair raw tiles shared by the incumbent and capacity paths."""
+    (response,) = [row for row in trace if row["operation"] == "force_response"
+                   and row["counters"].get("response_long_range_operator")]
+    if not response["valid"] or response["dropped_tiles"]:
+        raise ValueError("incomplete fitted erf response trace")
+    nbf, naux = response["nbf"], response["naux"]
+    pairs = nbf * (nbf + 1) // 2
+    tiles = sorted(
+        (tile for tile in response["tiles"] if tile["pair_begin"] == 0 and tile["pair_count"] == pairs
+         and tile["derivative_coordinate"] == -1 and not tile["transformed"]),
+        key=lambda tile: tile["auxiliary_begin"],
+    )
+    if not tiles or len(tiles) != response["counters"].get("response_spectral_packed_raw_panels"):
+        raise ValueError("cannot verify the spectral raw panel coverage")
+    width = tiles[0]["auxiliary_count"]
+    if width <= 0 or any(
+        tile["auxiliary_begin"] != start or tile["auxiliary_count"] != min(width, naux - start)
+        or tile["productions"] != 1
+        for tile, start in zip(tiles, range(0, naux, width), strict=True)
+    ):
+        raise ValueError("the spectral raw panel census was not contiguous")
+    return width
+
+
 def inspect(row, directory, endpoint, old, d10, arm):
     fitted = endpoint["route"] == "fitted"
     case = stack.evidence(directory, {**row, "switches": stack.BOTH}, endpoint["route"])
     planner = d9.signature(case)
     expected = dict(old["planner"])
     if fitted and arm == "AC":
-        expected["spectral_tile"] = 64
+        expected["spectral_tile"] = 0
     tiles = list(d9.observed_tiles(row, directory))
     binding, allowances = qualification.old.observe_potential(directory, row["fock_builds"])
     factors, responses = qualification.trace_factors(directory)
+    trace = list(r1.records(directory, "trace"))
     decisions = qualification.readback.read_call(
-        list(r1.records(directory, "trace")), list(r1.records(directory, "progress")),
+        trace, list(r1.records(directory, "progress")),
         {"fock_builds": row["fock_builds"]}, "gqc-df",
     )
     panel = [r["response_spectral_executed_tile"] for r in responses]
     admit = [bool(r["response_capacity_spectral_admitted"]) for r in responses]
     prior_panel = [r["response_spectral_executed_tile"] for r in old["force_erf"]]
     prior_admit = [bool(r["response_capacity_spectral_admitted"]) for r in old["force_erf"]]
+    executed_panel = raw_spectral_panel_width(trace) if fitted else None
     if fitted and arm == "AC":
-        prior_panel = [64]
+        # These two counters belong to B. AC retains the native raw tile trace.
+        if executed_panel != 64:
+            raise ValueError("AC did not execute the incumbent 64-column erf panel")
+        prior_panel = [0]
         prior_admit = [False]
     expected_flags = {
         "a_full_range_selected": True, "a_erf_selected": fitted,
@@ -113,7 +143,10 @@ def inspect(row, directory, endpoint, old, d10, arm):
         raise ValueError(f"route or selection changed on {arm}: {decisions['engaged']}")
     if any(row[key] != d10[key] for key in ("iterations", "fock_builds", "grid_points")):
         raise ValueError(f"grid or physical work changed on {arm}")
+    if fitted and arm == "ACB" and panel != [executed_panel]:
+        raise ValueError("the published B panel and the executed raw tile differ")
     return dict(endpoint=endpoint, planner=planner, tiles=tiles, factors=factors, force_erf=responses,
+                executed_erf_panel=executed_panel,
                 binding=binding, allowances=allowances, decisions=decisions,
                 peak_sampled_device_bytes=case["peak_sampled_device_bytes"],
                 trace_hashes=case["trace_hashes"])
