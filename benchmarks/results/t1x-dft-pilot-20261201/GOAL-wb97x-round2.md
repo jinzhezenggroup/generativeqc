@@ -1,14 +1,20 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
-> **Addendum 13, 2026-12-06.** The entry gate, final measure and any
-> extension use the diagnostic-only worker with SHA-256
-> `75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2`.
-> It reads the native CUDA KS execution selections in `describe()` after
-> `engine_interval`. The existing inputs, settings, timed block, caps and
-> estimator remain as registered. The gate reports missing execution
-> selections as diagnostic failures. Counts for the final report come
-> from the original untraced worker records, with missing records and
-> non-returns listed by ID. The final measure block is executed once.
+> **Amendment, 2026-12-06 23:50 UTC (committed 23:50:42Z as `136cc0409`; reviewed and confirmed by Claude 2026-12-07 ~00:15Z): untraced selection fields in the measure worker.** Registered before the entry-gate round, the measure re-measurement and the extension block.
+>
+> **Why.** ADDENDUM7a §3 (paper session) requires engaged and not-engaged counts for each new route, by printed arm and grid. Addenda 12 and 13 extend this to A, B and C. The earlier counts came from trace runs. Tracing changes the executed path and cannot be used on timed calls.
+>
+> **What changes.** GenerativeQC `describe()` in `stream/dft_stream.py` gains two diagnostic fields, read with `getattr` in the same way as the 07:34 amendment's fields:
+> - `range_exchange_route`;
+> - `native_ks_execution`, the native execution-selection copy-out.
+>
+> They are None where the build does not provide them. `describe()` runs after the timed `engine_interval`. No timed code, input, arm, setting, cap or estimator changes. The decoder `stream/ks_execution_readback.py` is used only by the report, not by the worker.
+>
+> **New worker.** SHA-256 `75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2`. It supersedes `8619baf3…`, which was named in the 07:34 and 15:32 amendments. The entry-gate round, the measure re-measurement and the extension block all use this one script. The worker is not changed after the gate round.
+>
+> **Gate and counts.**
+> - The gate counts a missing execution selection on a GenerativeQC record as a diagnostic failure. This is stricter than before and loosens nothing.
+> - Final-report counts come from the untraced worker records. Missing records and non-returns are listed by ID. The measure block is executed once.
 
 > **User decisions, 2026-12-06 (recorded verbatim from the dft-t1x session transcript).**
 >
