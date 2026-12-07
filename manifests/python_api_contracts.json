@@ -339,6 +339,7 @@
     "generativeqc.extensions.method.API_VERSION": "generativeqc/extensions/method.py:API_VERSION",
     "generativeqc.extensions.method.BackendCapability": "generativeqc_compiler/method/typecheck.py:BackendCapability",
     "generativeqc.extensions.method.D3Spec": "generativeqc_compiler/method/dispersion.py:D3Spec",
+    "generativeqc.extensions.method.D4Spec": "generativeqc_compiler/method/dispersion.py:D4Spec",
     "generativeqc.extensions.method.MethodIR": "generativeqc_compiler/method/spec.py:MethodIR",
     "generativeqc.extensions.method.MethodSpec": "generativeqc_compiler/method/spec.py:MethodSpec",
     "generativeqc.extensions.method.MethodTypeError": "generativeqc_compiler/method/typecheck.py:MethodTypeError",
@@ -8494,6 +8495,38 @@
       }
     },
     "generativeqc_compiler/method/dispersion.py:D3Spec.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc_compiler/method/dispersion.py:D4Spec": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_contracts.md#python-method-ownership",
+        "values": "docs/reference/python_contracts.md#python-method-values"
+      }
+    },
+    "generativeqc_compiler/method/dispersion.py:D4Spec.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-method-errors",
+        "values": "docs/reference/python_contracts.md#python-method-values"
+      }
+    },
+    "generativeqc_compiler/method/dispersion.py:D4Spec.identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc_compiler/method/dispersion.py:D4Spec.to_payload": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
