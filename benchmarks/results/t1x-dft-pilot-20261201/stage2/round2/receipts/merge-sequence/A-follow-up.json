@@ -1,0 +1,89 @@
+{
+  "pushed_utc": "2026-12-07T07:48:02Z",
+  "primary_reply": {
+    "created_at": "2026-12-07T07:48:28Z",
+    "html_url": "https://github.com/jinzhezenggroup/generativeqc/pull/3580#discussion_r4822316153",
+    "id": 4822316153
+  },
+  "fused_reply": {
+    "created_at": "2026-12-07T07:48:31Z",
+    "html_url": "https://github.com/jinzhezenggroup/generativeqc/pull/3580#discussion_r4822316506",
+    "id": 4822316506
+  },
+  "invalidation_reply": "https://github.com/jinzhezenggroup/generativeqc/pull/3580#issuecomment-7475420810",
+  "resolved": [
+    {
+      "id": "PRRT_kwDOUFEw6s7Adsxq",
+      "isResolved": true
+    },
+    {
+      "id": "PRRT_kwDOUFEw6s7Adsxn",
+      "isResolved": true
+    }
+  ],
+  "first_required_check_readback": {
+    "utc": "2026-12-07T07:48:59Z",
+    "number": 3580,
+    "state": "OPEN",
+    "headRefOid": "78472ee77614173123b50880c1c7c6722385a1de",
+    "baseRefOid": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+    "reviewDecision": "",
+    "mergeStateStatus": "BLOCKED",
+    "mergedAt": null,
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "requests": [
+      "njzjz-bot"
+    ],
+    "reviews": [
+      {
+        "author": "coderabbitai",
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-07T04:49:58Z"
+      }
+    ],
+    "required_exit": 0,
+    "required": [
+      {
+        "name": "CUDA runtime tests (CuMetal / Apple GPU)",
+        "state": "IN_PROGRESS",
+        "bucket": "pending",
+        "link": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47774801838/job/146479444929"
+      },
+      {
+        "name": "pre-commit.ci - pr",
+        "state": "PENDING",
+        "bucket": "pending",
+        "link": "https://results.pre-commit.ci/run/github/1347498218/1796629687.zeMtqNlcSwqINvN5BJj7IA"
+      }
+    ],
+    "failed": [],
+    "rollup": [
+      {
+        "status": null,
+        "conclusion": "PENDING",
+        "count": 2
+      },
+      {
+        "status": "COMPLETED",
+        "conclusion": "NEUTRAL",
+        "count": 1
+      },
+      {
+        "status": "COMPLETED",
+        "conclusion": "SKIPPED",
+        "count": 2
+      },
+      {
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "count": 4
+      },
+      {
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "count": 14
+      }
+    ]
+  }
+}

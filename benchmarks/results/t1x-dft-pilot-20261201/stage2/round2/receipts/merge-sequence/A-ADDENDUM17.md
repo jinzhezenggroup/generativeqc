@@ -85,3 +85,38 @@ ctime as the initial file. Both tests pass with the unmodified
 assertions when their tiny mutable inputs use the shared filesystem's
 observed ctime behavior. The standalone replay and both adapter cases
 passed together on qz. Build products and caches stayed local.
+
+## Passing qz CI partitions
+
+The final CPU wheel and all three pull-request partitions ran on
+`78472ee77614173123b50880c1c7c6722385a1de`. The
+[final qz receipt](A-qz-final-core.json.gz) records each full command,
+the package and JUnit hashes, and the original exit counts. Pre-commit
+also exited 0 at this head.
+
+| Partition | Passed | Skipped | Subtests passed | Exit |
+| --- | ---: | ---: | ---: | ---: |
+| core-a | 21,869 | 6,360 | 2,590 | 0 |
+| core-b | 22,750 | 6,006 | 165 | 0 |
+| core-c | 14,413 | 3,879 | 11,468 | 0 |
+
+The Ubuntu 24.04 qz runner uses ccache 4.14 on the ordinary core PATH,
+as the original hosted job does. The Python wheel's sccache stays
+installed in the unactivated venv. The qz userspace needed a Python
+launcher for subprocess probes, the CMake executable suite, Clang's
+AddressSanitizer package and the 770 offline-retention members from
+the two declared Git inventories. Both ctime fixtures case-select
+only the placement of their small writable inputs. Collection,
+selection, markers, assertions and four xdist workers stayed intact.
+
+The first core-a run with this PATH hit three missing CTest invocations
+and a transient `ProcessLookupError` while an unrelated PID exited
+during `Path('/proc').glob('[0-9]*/stat')`. The unchanged CTest and
+guard modules then passed 13 and 7 focused cases. The full core-a
+partition ran alone after core-b and core-c exited, with the CMake tool
+suite present, and passed. These reruns made no branch changes.
+
+A was pushed at the head and time in [the review readback](A-follow-up.json).
+Both inline threads have replies and are resolved. The early reset
+finding has its own reply and the PR body records the review changes
+and CPU counts. The protected checks have restarted on the fixed head.
