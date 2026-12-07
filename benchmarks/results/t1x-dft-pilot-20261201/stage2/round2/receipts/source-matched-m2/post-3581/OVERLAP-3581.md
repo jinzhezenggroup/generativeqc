@@ -48,3 +48,9 @@ matched indexed provider served 99 fitted builds per level. The
 [B panel table](qualification-analysis/B/B-panel-comparison.tsv)
 again matches all 16 reachable rows. [The declaration](declared-timing.json)
 keeps the registered controls, repeat rule and decision criteria.
+
+The declaration was verified on origin at 14:19:06Z. The timing
+controller began at 14:19:34Z on NB3. The [push receipt](declaration-push.tsv)
+and [start file](timing-start.utc) record their ordering. The qz
+[core-b retry](qz-stat/RESULTS.md) runs in parallel without a source
+change.

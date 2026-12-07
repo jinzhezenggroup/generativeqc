@@ -1,0 +1,117 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ test_replay_runtime_artifact_verifies_without_probing_compiler_or_launcher __
+
+tmp_path = PosixPath('/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-69798d3c0/qz-runtime-stat/overlay-5/test_replay_runtime_artifact_v0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f734136e310>
+
+    def test_replay_runtime_artifact_verifies_without_probing_compiler_or_launcher(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if shutil.which("c++") is None:
+            pytest.skip("native C++ compiler unavailable")
+        import subprocess as sp
+
+        from generativeqc_compiler.common import compiler_cache
+
+        compiler = CppCompilerAdapter(Path("c++"))
+        header = tmp_path / "coeff.hpp"
+        header.write_text("constexpr int coeff = 6;\n")
+        source = tmp_path / "kernel.cpp"
+        source.write_text(
+            '#include "coeff.hpp"\nextern "C" int answer() { return coeff * 7; }\n'
+        )
+        cache = tmp_path / "cache"
+        target = compiler.target
+        built = compile_runtime(compiler, cache, source, headers=(header,))
+
+        def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+            raise AssertionError("verified replay must not invoke any compiler or launcher")
+
+        monkeypatch.setattr(sp, "run", forbidden)
+        monkeypatch.setattr(sp, "check_output", forbidden)
+        monkeypatch.setattr(compiler_cache, "resolve_compiler_cache", forbidden)
+
+        # Indexed toolchain-free replay succeeds and loads the verified shared library.
+        replayed = replay_runtime_artifact(
+            cache,
+            source,
+            backend="cpu",
+            target=target,
+            headers=(header,),
+        )
+        assert replayed == built
+        library = ctypes.CDLL(str(replayed.library))
+        library.answer.restype = ctypes.c_int
+        assert library.answer() == 42
+
+        # Pinned expected_key and expected_toolchain both pass when matching.
+        pinned = replay_runtime_artifact(
+            cache,
+            source,
+            backend="cpu",
+            target=target,
+            headers=(header,),
+            expected_key=built.metadata["key"],
+            expected_toolchain=built.metadata["identity"]["compiler"],
+        )
+        assert pinned == built
+
+        # Clean misses (different flags or header bytes) return None without compiling.
+        assert (
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+                options=("-ffp-contract=off", "-DOTHER=1"),
+            )
+            is None
+        )
+        with pytest.raises(ValueError, match="toolchain identity mismatch"):
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+                expected_toolchain={"invocation": "other-cxx"},
+            )
+
+        # Modifying header while pinning the old key fails closed on semantic mismatch.
+        header.write_text("constexpr int coeff = 9;\n")
+        assert (
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+            )
+            is None
+        )
+        with pytest.raises(ValueError, match="semantic identity mismatch"):
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+                expected_key=built.metadata["key"],
+            )
+
+        # Corrupting binary bytes in an unmapped copy fails closed on binary integrity.
+        # (Avoid modifying an already-dlopen'd .so in place before interpreter exit.)
+        header.write_text("constexpr int coeff = 6;\n")
+        tampered_cache = tmp_path / "tampered-cache"
+        shutil.copytree(cache, tampered_cache)
+        tampered_so = tampered_cache / built.metadata["key"] / "runtime.so"
+        tampered_so.write_bytes(tampered_so.read_bytes() + b"\x00")
+>       with pytest.raises(ValueError, match="binary integrity failure"):
+E       Failed: DID NOT RAISE ValueError
+
+tests/python/test_native_runtime_cache.py:244: Failed
+=========================== short test summary info ============================
+FAILED tests/python/test_native_runtime_cache.py::test_replay_runtime_artifact_verifies_without_probing_compiler_or_launcher
+1 failed in 0.44s

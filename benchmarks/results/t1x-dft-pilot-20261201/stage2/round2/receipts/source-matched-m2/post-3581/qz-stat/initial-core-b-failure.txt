@@ -1,0 +1,76 @@
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+                expected_toolchain={"invocation": "other-cxx"},
+            )
+
+        # Modifying header while pinning the old key fails closed on semantic mismatch.
+        header.write_text("constexpr int coeff = 9;\n")
+        assert (
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+            )
+            is None
+        )
+        with pytest.raises(ValueError, match="semantic identity mismatch"):
+            replay_runtime_artifact(
+                cache,
+                source,
+                backend="cpu",
+                target=target,
+                headers=(header,),
+                expected_key=built.metadata["key"],
+            )
+
+        # Corrupting binary bytes in an unmapped copy fails closed on binary integrity.
+        # (Avoid modifying an already-dlopen'd .so in place before interpreter exit.)
+        header.write_text("constexpr int coeff = 6;\n")
+        tampered_cache = tmp_path / "tampered-cache"
+        shutil.copytree(cache, tampered_cache)
+        tampered_so = tampered_cache / built.metadata["key"] / "runtime.so"
+        tampered_so.write_bytes(tampered_so.read_bytes() + b"\x00")
+>       with pytest.raises(ValueError, match="binary integrity failure"):
+E       Failed: DID NOT RAISE ValueError
+
+tests/python/test_native_runtime_cache.py:244: Failed
+=============================== warnings summary ===============================
+tests/python/test_experimental_array_api.py::test_mean_empty_reduction_is_eager_nan_but_capture_is_unsupported
+  /tmp/gqc-a17-ci.GVkAgB/logs/ci-C-69798d3c0/core-b/checkout/.venv/lib/python3.11/site-packages/numpy/_core/fromnumeric.py:3824: RuntimeWarning: Mean of empty slice
+    return _methods._mean(a, axis=axis, dtype=dtype,
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 25 durations =============================
+106.66s call     tests/python/test_factorized_host.py::test_streamed_first_and_weighted_hvp_match_independent_libcint[angular0]
+92.36s call     tests/python/test_global_hybrid_hessian_lifecycle.py::test_changed_geometry_replay_and_failed_actions_leave_no_stale_result[B3LYP]
+40.25s call     tests/python/test_factorized_host.py::test_staged_wheel_factor_consumer_has_no_checkout_or_runtime_dependency
+39.09s setup    tests/python/test_df_cc_spectator_pairs_codegen.py::test_native_pair_actions_reconstruct_every_cut_and_uneven_q_tail[cpu-1-3-2-1]
+35.75s call     tests/python/test_uccsd_response.py::test_all_canonical_parameter_vjps_close_against_fermionic_hamiltonian
+29.08s call     tests/python/test_rccsdt_native_runtime_response_codegen.py::test_runtime_shape_triples_response_matches_tensorir
+27.61s call     tests/python/test_first_integral_spin_reuse.py::test_spin_panel_matches_independent_fixed_density_fock_directions[True]
+27.34s call     tests/python/test_first_integral_spin_reuse.py::test_spin_panel_matches_independent_fixed_density_fock_directions[False]
+27.11s call     tests/python/test_rccsd_native_hamiltonian_codegen.py::test_runtime_shape_hamiltonian_response_matches_tensorir
+24.94s call     tests/python/test_uccsd_response.py::test_native_jvp_vjp_physical_transpose_and_fermionic_finite_difference[populations0]
+24.71s setup    tests/python/test_host_grid_maps.py::test_ordered_maps_preserve_serial_bits_and_resources[native-0-0-5]
+24.58s call     tests/python/test_df_lambda_mixed_precision.py::test_generated_auxiliary_has_distinct_precision_and_ordered_widening
+23.53s call     tests/python/test_direct_range_shell_workspace.py::test_all_shell_classes_preserve_range_values_and_dual_geometry
+22.72s call     tests/python/test_uccsd_response.py::test_native_jvp_vjp_physical_transpose_and_fermionic_finite_difference[populations1]
+22.40s call     tests/python/test_public_api_contracts.py::PublicContractTests::test_current_inventory_is_complete_and_debt_free
+20.71s setup    tests/python/test_host_grid_maps.py::test_ordered_maps_preserve_serial_bits_and_resources[scalar-fallback-0-0-5]
+20.13s setup    tests/python/test_md_j_engine_runtime.py::test_native_md_j_engine_host_semantics[asan_ubsan-packed_locations_and_all_hierarchy_levels]
+19.42s call     tests/python/test_global_hybrid_ecp_forces.py::test_cs_b3lyp_native_default_grid_matches_independent_force_and_energy
+18.68s call     tests/python/test_native_stationary_cuda_binding.py::test_typed_geometry_helpers_link_across_native_profiles
+18.56s call     tests/python/test_stationary_reduction_authority.py::test_native_reduction_rejects_unsupported_external_source_inventory
+18.54s call     tests/python/test_raw_j_population_storage.py::test_population_bytes_match_recorded_integrity
+17.65s setup    tests/python/test_df_value_candidates.py::test_value_lowerings_against_libcint[asymmetric-angular0]
+17.40s setup    tests/python/test_host_xc_nuclear.py::test_actual_normalized_ao_motion_matches_independent_displacements[0]
+17.35s call     tests/python/test_xc_production_policy.py::test_runtime_and_cpu_generator_use_only_the_lightweight_dispatch
+16.60s setup    tests/python/test_df_auxiliary_g.py::test_all_added_cartesian_and_spherical_blocks[cpu-coincident-angular0]
+=========================== short test summary info ============================
+FAILED tests/python/test_native_runtime_cache.py::test_replay_runtime_artifact_verifies_without_probing_compiler_or_launcher - Failed: DID NOT RAISE ValueError
+1 failed, 19269 passed, 6378 skipped, 1 warning, 165 subtests passed in 893.06s (0:14:53)

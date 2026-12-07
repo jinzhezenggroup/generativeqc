@@ -1,0 +1,12 @@
+overlay	1	1 failed in 0.48s
+overlay	2	1 failed in 0.43s
+overlay	3	1 failed in 0.43s
+overlay	4	1 passed in 0.39s
+overlay	5	1 failed in 0.44s
+overlay	6	1 passed in 0.41s
+high-resolution	1	1 passed in 0.39s
+high-resolution	2	1 passed in 0.40s
+high-resolution	3	1 passed in 0.40s
+high-resolution	4	1 passed in 0.40s
+high-resolution	5	1 passed in 0.40s
+high-resolution	6	1 passed in 0.39s
