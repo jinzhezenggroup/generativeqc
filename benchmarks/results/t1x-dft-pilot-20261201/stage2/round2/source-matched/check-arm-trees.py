@@ -35,12 +35,15 @@ def main():
     prior = git("rev-parse", "a0db0526f")
     if rev["M"] != prior:
         raise ValueError("the fresh master differs from the reviewed common base")
-    for child, parent in (("A", original["A"]), ("AC", rev["A"]), ("ACB", rev["AC"])):
+    if git("merge-base", rev["A"], original["A"]) != original["A"]:
+        raise ValueError("A does not retain the accepted A changes")
+    for child, parent in (("AC", rev["A"]), ("ACB", rev["AC"])):
         if git("rev-parse", rev[child] + "^") != parent:
             raise ValueError(f"unexpected arm parent for {child}")
     if git("merge-base", rev["M"], rev["A"]) != rev["M"]:
         raise ValueError("A does not descend from fresh master")
-    for label, alias in (("AC", "diag/s2r2-source-matched-ac"), ("ACB", "diag/s2r2-source-matched-acb")):
+    for label, alias in (("AC", "diag/s2r2-source-matched-ac-final"),
+                         ("ACB", "diag/s2r2-source-matched-acb-final")):
         if git("rev-parse", alias) != rev[label]:
             raise ValueError(f"{alias} does not designate the corresponding PR tree")
 
@@ -89,8 +92,18 @@ def main():
     pr_deltas = {label: {"parent": rev[parent], "head": rev[child],
                          "paths": sorted(paths(rev[parent], rev[child]))}
                  for label, parent, child in (("A", "M", "A"), ("C", "A", "AC"), ("B", "AC", "ACB"))}
+    superseded = {arm: git("rev-parse", earlier) for arm, earlier in (
+        ("A", "aff2c253b"), ("AC", "63468fd70"), ("ACB", "3e8eda893"),
+    )}
+    for arm, before in superseded.items():
+        for filename in paths(before, rev[arm]):
+            old = git("show", f"{before}:{filename}")
+            new = git("show", f"{rev[arm]}:{filename}")
+            if old.split() != new.split():
+                raise ValueError(f"post-declaration change is not formatting: {arm}: {filename}")
     receipt = {
         "master_fetch_utc": fetch_utc, "addendum_13": original, "arms": arms,
+        "superseded_before_timing": superseded,
         "pr_parent_diffs": pr_deltas,
         "upstream_touched_path_changes": [], "exact_blob_matches": unchanged,
         "overlapping_paths": overlaps,

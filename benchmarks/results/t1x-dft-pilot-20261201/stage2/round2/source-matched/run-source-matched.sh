@@ -203,6 +203,20 @@ timing() {
     done
 }
 
+build_and_qualify() {
+    local previous=$1 arm
+    shift
+    for arm in "$@"; do
+        budget 5400
+        window "build-$arm" "$receipts/build-$arm" build_arm "$arm" "$previous"
+        previous=$arm
+    done
+    budget 3600
+    window qualify "$receipts/qualification" qualify
+    budget 600
+    window worker "$receipts/worker" worker
+}
+
 case "$action" in
     through-worker)
         budget 10800
@@ -220,16 +234,20 @@ case "$action" in
         ln -s "$run/sccache" "$active/sccache"
         git -C "$active/source" apply --check "$drivers/prior-master.patch"
         git -C "$active/source" apply "$drivers/prior-master.patch"
-        previous=
-        for arm in M A AC ACB; do
-            budget 5400
-            window "build-$arm" "$receipts/build-$arm" build_arm "$arm" "$previous"
-            previous=$arm
-        done
-        budget 3600
-        window qualify "$receipts/qualification" qualify
-        budget 600
-        window worker "$receipts/worker" worker
+        build_and_qualify "" M A AC ACB
+        ;;
+    resume-after-M)
+        budget 10800
+        test "$(cat "$receipts/build-M/exit")" = 0
+        test ! -e "$receipts/build-A"
+        test "$(revision "$active/source.json")" = "$(revision "$bundle/source-lock/M.json")"
+        (cd "$bundle" && sha256sum -c SHA256SUMS)
+        mv "$drivers" "$run/drivers-initial"
+        cp -a "$bundle" "$drivers"
+        (cd "$drivers" && sha256sum -c SHA256SUMS)
+        "$launcher" --version
+        verify_snapshots resume-after-M M
+        build_and_qualify M A AC ACB
         ;;
     timing)
         budget 5400

@@ -13,24 +13,29 @@
     },
     "A": {
       "ref": "perf/cuda-compact-range-df-storage-rebased",
-      "revision": "aff2c253bf096367dba27f6eeea538bd26b35afb",
-      "tree": "8df7321fbaa6153273512457c7bc1f07f107c932"
+      "revision": "0207d7211c2e1918263050710f56992399609a5d",
+      "tree": "eff7eb523ab86b41e7b74cee228342ae3e59e4d6"
     },
     "AC": {
       "ref": "perf/cuda-compact-range-df-xc-rebased",
-      "revision": "63468fd706f16ab80972a4759923eac004c3cf86",
-      "tree": "de3d160f2d5333514a9eb31330bb1bb51bfd035d"
+      "revision": "112707e0f471ba31ba9bec8dfbc260f7a1fca780",
+      "tree": "ea2c0efcfbe403ebacbf9fee1c2e1dabae57207d"
     },
     "ACB": {
       "ref": "perf/cuda-compact-erf-force-panels-rebased",
-      "revision": "3e8eda893bf173c9dff0d94df069facc43d9eeb9",
-      "tree": "fc81e03eb7108bb110f94060a422f9d95964d8d0"
+      "revision": "3e8dc193c59c39d3f68d8c5031890c04e51269ee",
+      "tree": "0fe1787986905af500cb04a5d64d191fdd5ed677"
     }
+  },
+  "superseded_before_timing": {
+    "A": "aff2c253bf096367dba27f6eeea538bd26b35afb",
+    "AC": "63468fd706f16ab80972a4759923eac004c3cf86",
+    "ACB": "3e8eda893bf173c9dff0d94df069facc43d9eeb9"
   },
   "pr_parent_diffs": {
     "A": {
       "parent": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
-      "head": "aff2c253bf096367dba27f6eeea538bd26b35afb",
+      "head": "0207d7211c2e1918263050710f56992399609a5d",
       "paths": [
         ".agents/notes/implemented/performance/2026-12-06-compact-range-df-storage.md",
         "python/generativeqc/_native.py",
@@ -58,8 +63,8 @@
       ]
     },
     "C": {
-      "parent": "aff2c253bf096367dba27f6eeea538bd26b35afb",
-      "head": "63468fd706f16ab80972a4759923eac004c3cf86",
+      "parent": "0207d7211c2e1918263050710f56992399609a5d",
+      "head": "112707e0f471ba31ba9bec8dfbc260f7a1fca780",
       "paths": [
         ".agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md",
         "python/generativeqc_compiler/dft/xc_lowering_profile.py",
@@ -79,8 +84,8 @@
       ]
     },
     "B": {
-      "parent": "63468fd706f16ab80972a4759923eac004c3cf86",
-      "head": "3e8eda893bf173c9dff0d94df069facc43d9eeb9",
+      "parent": "112707e0f471ba31ba9bec8dfbc260f7a1fca780",
+      "head": "3e8dc193c59c39d3f68d8c5031890c04e51269ee",
       "paths": [
         ".agents/notes/implemented/performance/2026-12-06-compact-erf-spectral-force-panel.md",
         "src/dft/cuda_stationary_controller.cpp",
@@ -269,12 +274,12 @@
     },
     "src/methods/dft_method.cpp": {
       "inputs": {
-        "A": "100644 blob 446c91266785c5995e5dd6d11186a3ee2da9afb5\tsrc/methods/dft_method.cpp",
+        "A": "100644 blob 9a3a1d23a6f54e877bc735a2f4e78563bb875e84\tsrc/methods/dft_method.cpp",
         "C": "100644 blob f5eae8ab7d2e0f606c1b32a8473cc680174daa63\tsrc/methods/dft_method.cpp",
         "B": "100644 blob 6835cd622e5f87c5fab81937b87af56460c605e2\tsrc/methods/dft_method.cpp"
       },
-      "ac": "100644 blob a76949314259ad0848dc281eec562fad0e426a7b\tsrc/methods/dft_method.cpp",
-      "acb": "100644 blob bd5977a3e4fead680dd9f25fa6a9f141487d1a71\tsrc/methods/dft_method.cpp"
+      "ac": "100644 blob b3902559e94e2eb562fda8d74ca9ccabbb17afe0\tsrc/methods/dft_method.cpp",
+      "acb": "100644 blob 5599b3f35ec0eed1c5c7465e37f8d9e0a76a1a51\tsrc/methods/dft_method.cpp"
     },
     "tests/python/test_lr_df_admission_failures.py": {
       "inputs": {

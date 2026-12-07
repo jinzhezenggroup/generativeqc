@@ -8,9 +8,9 @@ and the two rebased PR refs share the same respective heads.
 | Arm | Revision | Parent-arm diff |
 | --- | --- | --- |
 | M | `a0db0526f` | Upstream baseline |
-| A | `aff2c253b` | [A against M](A-minus-M.patch.gz) |
-| AC, C′ | `63468fd70` | [C′ against A](C-minus-A.patch.gz) |
-| ACB, B′ | `3e8eda893` | [B′ against C′](B-minus-AC.patch.gz) |
+| A | `0207d7211` | [A against M](A-minus-M.patch.gz) |
+| AC, C′ | `112707e0f` | [C′ against A](C-minus-A.patch.gz) |
+| ACB, B′ | `3e8dc193c` | [B′ against C′](B-minus-AC.patch.gz) |
 
 C′ uses A's shared helper and selection copy-out. Its delta adds the
 paired fitted tile and potential policy, its qualification, and the
@@ -18,8 +18,13 @@ force-tile result. B′ adds the packed erf panel policy, its
 qualification, and its executed-width result. The inherited helper,
 layout admission and copy-out stay single-owned. The exact parent paths
 and the inter-arm conflict readback are in [arm-sources.json](arm-sources.json).
-The rebased refs were pushed by lease at 00:23:23 UTC. Their readback
-includes the qualification aliases. [Remote heads](remote-arm-refs.tsv)
+The branch refs were first published at 00:23:23 UTC. A pre-commit
+run on qz reported `clang-format: files were modified by this hook` for
+two whitespace hunks in A's native result adapter. The corrected A and
+its rebased descendants were pushed at 02:11:02 UTC. A advanced normally
+and C′ and B′ used leases. The checked source diff to the first declared
+trees contains only those two whitespace hunks. The new qualification
+aliases designate the exact PR trees. [Remote heads](remote-arm-refs.tsv)
 
 ## Copy-out included in the endpoint
 
@@ -43,7 +48,7 @@ synchronizations, or allocations in the native getter
 `src/api/ks_diagnostic.hpp:13–20`). A's
 `adapt_result` copies the existing prepared-state decision into
 `compact_range_df_eligible` at
-`src/methods/dft_method.cpp:113–131,4192–4195,4317–4319`.
+`src/methods/dft_method.cpp:113–132,4193–4196,4318–4320`.
 The flag is the twentieth 64-bit value, after the 19 original fields.
 The registered worker, SHA-256
 `75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2`,
@@ -59,8 +64,8 @@ any additional result-building work. [Probe result](copy-out-qz.json)
 
 ## CPU tests and handoff
 
-The qz policy and copy-out tests passed on the three exact trees
-before device qualification. [A](host-A.txt), [AC](host-AC.txt), [ACB](host-ACB.txt)
+The qz policy and copy-out tests passed on the three trees before the
+formatting correction. [A](host-A.txt), [AC](host-AC.txt), [ACB](host-ACB.txt)
 
 After A squash-merges, rebase C′ onto merged A, then B′ onto merged C
 if B qualifies. A parent-only rewrite leaves the compared PR paths
