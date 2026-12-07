@@ -89,7 +89,7 @@ def write_panel_comparison(out, qualified):
     with (out / "B-panel-comparison.tsv").open("x", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
         writer.writerow(columns)
-        writer.writerows(rows)
+        writer.writerows(["N/A" if x is None else x for x in row] for row in rows)
     unmatched = [r[1] for r in rows if r[3] and r[6] is None]
     return {"controls": len(rows), "reachable": sum(r[3] for r in rows),
             "unresolved": unmatched,

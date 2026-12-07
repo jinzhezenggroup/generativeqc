@@ -17,8 +17,13 @@ def main():
     if tuple(plan["arms"]) != ("M2", "C2"):
         raise ValueError("the C-alone declaration requires M2 and C2")
     expected = [(level, row["id"]) for level in matched.stack.LEVELS for row in plan["controls"]]
-    qualified = matched.rows(qualification / "qualification.jsonl")
-    refs = matched.read(qualification / "oracles.json")
+    qualification_path = qualification / "qualification.jsonl"
+    oracle_path = qualification / "oracles.json"
+    if (matched.digest(qualification_path) != plan["qualification_sha256"]
+            or matched.digest(oracle_path) != plan["oracles_sha256"]):
+        raise ValueError("qualification or oracle bytes differ from the pushed declaration")
+    qualified = matched.rows(qualification_path)
+    refs = matched.read(oracle_path)
     if ([(row["level"], row["id"]) for row in qualified] != expected
             or [(row["level"], row["id"]) for row in refs] != expected
             or any(tuple(r["arms"]) != ("M2", "C2") for r in qualified)):

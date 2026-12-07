@@ -85,3 +85,15 @@ C2's native copy-out and the trace to agree. No production, oracle,
 numerical or timed-driver setting changed. The [first reader attempt](qualification-reader-v1/qualification.txt)
 and its closed window are retained. Qualification restarted on the same
 source after a fresh fetch.
+
+## Upstream #3581 landed during qualification
+
+The original M2/C2 untimed cohort passed all 42 cases at both arms.
+[Qualification](pre-3581-analysis/QUALIFICATION.tsv) records resident
+bytes, staged DIIS, tiles, indexed builds, panel and oracle errors.
+[B's construction comparison](pre-3581-analysis/B/B-panel-comparison.tsv)
+matches #3583 on all 16 reachable cases. Master advanced during this
+stage, before any timing. The [#3581 checkpoint](post-3581/OVERLAP-3581.md)
+records the clean rebase and byte-equal C increment. NB3 is rebuilding
+both arms on the refreshed master, and the qz workflow replay is
+running at the refreshed C′ head.

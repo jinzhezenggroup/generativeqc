@@ -1,0 +1,237 @@
+{
+  "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+  "cohort_sha256": "15a4346015701e52f4c0f4951a2c00e6588db3fc5e398187ecee0fb8e50a6e0f",
+  "controls": [
+    {
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "stream": "C3H2N2O2/rxn5112",
+      "bin": 0,
+      "role": "exact",
+      "natoms": 9,
+      "coord_sha256": "16e7d8b4c3e166386adb18c3727bf6cd70dd5c97e81422cddc68d2bf9cd4a62f"
+    },
+    {
+      "id": "t1x:C4H3N/rxn9167:548",
+      "stream": "C4H3N/rxn9167",
+      "bin": 0,
+      "role": "exact",
+      "natoms": 8,
+      "coord_sha256": "30f64e82059fab058f46e73852f221d7806d9365dee17f30ba844ad9dddffa6a"
+    },
+    {
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "stream": "C2H4O2/rxn1312",
+      "bin": 0,
+      "role": "fitted",
+      "natoms": 8,
+      "coord_sha256": "ea90cab8abb582981a017a5dfd000e1c423a2a9304af01ba827b151d5d58a6df"
+    },
+    {
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "stream": "C3H4N2O/rxn9095",
+      "bin": 1,
+      "role": "exact",
+      "natoms": 10,
+      "coord_sha256": "41ac7fee04761cb933931e67b7f0edf9305bdf960c0825318f41f2b38aee3c1f"
+    },
+    {
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "stream": "C6H4O/rxn9997",
+      "bin": 1,
+      "role": "exact",
+      "natoms": 11,
+      "coord_sha256": "cab24873ae0f2894c0825574f55cb29a88b67f337d750c401616d41764e0986a"
+    },
+    {
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "stream": "C2H4N2O2/rxn0874",
+      "bin": 1,
+      "role": "fitted",
+      "natoms": 10,
+      "coord_sha256": "a1ed46ea467caaaca23313606782c4eaf88f3568aaf6d5ea40cec2a49069dc2a"
+    },
+    {
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "stream": "C4H5NO2/rxn9917",
+      "bin": 2,
+      "role": "exact",
+      "natoms": 12,
+      "coord_sha256": "929f69458ea8e4fbb2d52bbd2fc1d65ef03aa2eb8f1f04f05e3eb8789ef3d7d4"
+    },
+    {
+      "id": "t1x:C5H7N/rxn1604:431",
+      "stream": "C5H7N/rxn1604",
+      "bin": 2,
+      "role": "exact",
+      "natoms": 13,
+      "coord_sha256": "0b99deb57d076b5afe1a9fe9dd738e2181e75f0e39c961b3e845107bac69f2ab"
+    },
+    {
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "stream": "C3H6N2O/rxn2011",
+      "bin": 2,
+      "role": "fitted",
+      "natoms": 12,
+      "coord_sha256": "f01d9478f820cf68667e42a7750b1ca2aa70cd8d689dce4a23440cd17794dd16"
+    },
+    {
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "stream": "C4H7N3/rxn5259",
+      "bin": 3,
+      "role": "exact",
+      "natoms": 14,
+      "coord_sha256": "fcab2b8fba5ad62627fed8f03b77998fb908a2f65cd005712c0b7421240a5258"
+    },
+    {
+      "id": "t1x:C7H8/rxn5020:3216",
+      "stream": "C7H8/rxn5020",
+      "bin": 3,
+      "role": "exact",
+      "natoms": 15,
+      "coord_sha256": "51b78482ed44cce2d9091cb20dbbf25db01f3eec9472a6f1d91ed93bd2cde395"
+    },
+    {
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "stream": "C3H7N3O/rxn6577",
+      "bin": 3,
+      "role": "fitted",
+      "natoms": 14,
+      "coord_sha256": "da36f52865f75319ca08b8c1f51760bb3f6123de61bb25ec8a511ed2eaef763d"
+    },
+    {
+      "id": "t1x:C5H10O/rxn0031:207",
+      "stream": "C5H10O/rxn0031",
+      "bin": 4,
+      "role": "exact",
+      "natoms": 16,
+      "coord_sha256": "6b4e8c4b614e578e37834268f281ec809154f09ba4e01416e8663d70e104d1d4"
+    },
+    {
+      "id": "t1x:C6H10O/rxn6500:542",
+      "stream": "C6H10O/rxn6500",
+      "bin": 4,
+      "role": "exact",
+      "natoms": 17,
+      "coord_sha256": "198987a999afbd2a3bf9579d83d8e4602ef65eebc8f47b624a6cfbda40b04188"
+    },
+    {
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "stream": "C4H10O2/rxn1024",
+      "bin": 4,
+      "role": "fitted",
+      "natoms": 16,
+      "coord_sha256": "8b00bbbda8a156ecef367be26314d6020991aa52350774d8fcec70da36c0669e"
+    },
+    {
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "stream": "C5H11NO/rxn8670",
+      "bin": 5,
+      "role": "exact",
+      "natoms": 18,
+      "coord_sha256": "9c7bd459550bf06b26ba6013833d74700da5f17be526cc43df29da69ed7d996f"
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "exact",
+      "natoms": 19,
+      "coord_sha256": "f8309938aba268422e5f414a34704fb1a54cb29d41fd6f0a6f877e829b4172f6"
+    },
+    {
+      "id": "t1x:C6H13N/rxn6888:741",
+      "stream": "C6H13N/rxn6888",
+      "bin": 5,
+      "role": "exact",
+      "natoms": 20,
+      "coord_sha256": "aaf64002b61f46f7919092290da91c81831522a6ccf6af15572a9e1b5a9f2239"
+    },
+    {
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "stream": "C5H12O2/rxn6065",
+      "bin": 5,
+      "role": "fitted",
+      "natoms": 19,
+      "coord_sha256": "5f7a464fa9ed4c191567c18c48ce6568c8e81bc994fad34a8a53da846b72a94e"
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:0",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "fitted",
+      "natoms": 19,
+      "coord_sha256": "3e64232ddfab586619fc2f9fa6632c3a3ef336878d07fe5906caeb63136b2876"
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "fitted",
+      "natoms": 19,
+      "coord_sha256": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147"
+    }
+  ],
+  "levels": [
+    3,
+    5
+  ],
+  "endpoint": "plain, untraced, cold complete energy plus analytic force, THREADS=1",
+  "arms": {
+    "M2": {
+      "revision": "2d8e0b59608dc0cb9ea16e19874a2e7cf3af4d7e",
+      "tree": "55550b077d4187aa7e4257b3582376971fdf01c8",
+      "native_source_identity": "2c56756f5a70cb2dc9a673b65459f815a736867c7a613573d2cc6945b856c9ea",
+      "fetch_utc": "2026-12-07T13:48:22Z"
+    },
+    "C2": {
+      "revision": "69798d3c041204aa57e4b3a1b9b49a287320cf2c",
+      "tree": "89c04203f566f419310dbf04cc1676a3874e696e",
+      "native_source_identity": "9aa664a273363a915f5a68eed0ad1f1b79f6789df4bb6dfe012d3156b1ff8635",
+      "fetch_utc": "2026-12-07T13:48:22Z"
+    }
+  },
+  "repeat_rule": {
+    "fitted": {
+      "minimum": 3,
+      "maximum": 7,
+      "arms": [
+        "M2",
+        "C2"
+      ],
+      "adaptive_pairs": [
+        [
+          "M2",
+          "C2"
+        ]
+      ]
+    },
+    "exact": {
+      "minimum": 3,
+      "maximum": 7,
+      "arms": [
+        "M2",
+        "C2"
+      ],
+      "adaptive_pairs": [
+        [
+          "M2",
+          "C2"
+        ]
+      ]
+    },
+    "rotation": "cyclic order shifted by the zero-based index within the role and level plus the round index",
+    "stopping": "at least three complete rounds, then stop when each declared contrast has max - min strictly smaller than the absolute paired median, or at the round limit"
+  },
+  "decision_rules": {
+    "minimum_fitted_above_spread": 5,
+    "C": "At both L3 and L5, mean paired endpoint saving is positive and at least 5 of 8 fitted controls exceed their own repeat spread.",
+    "exact": "At both L3 and L5, mean paired endpoint saving over the 13 exact controls is no worse than minus the mean paired spread.",
+    "stop": "If either rule fails, stop and report without re-timing."
+  },
+  "timing_authority": "qualification inputs only; declaration-push.tsv is required before timing",
+  "upstream": {
+    "prior_master": "670cc909bf39ff64dc2a2b1402293cbda056081d",
+    "trigger": "#3581, generated split-K Vxc and the strict FP64 XC totals launch",
+    "qualification": "same controls and caps on the new source"
+  }
+}

@@ -1,0 +1,26 @@
+# The post-#3581 source-matched comparison
+
+Master moved from `670cc909b` to `2d8e0b596` while the original
+untimed qualification was in progress. That qualification returned
+42 of 42 pairs within the frozen caps and was archived before any
+timing. For the 16 reachable fitted control-levels, the spectral and
+erf derivative widths already match B′ on #3583. Each grid used 376
+columns once and 512 columns seven times. The 26 exact controls do
+not have an admitted fitted erf response. The original B′ comparison
+therefore needs no separate timing or PR.
+
+The fresh C′ head is `69798d3c0` and its tree is `89c04203f`. A
+clean merge simulation produced that same tree. The binary diff of C′
+against its own parent is byte-identical before and after the rebase.
+The refreshed M2 and C2 source locks are included. The existing
+decision rule and the control inventory are unchanged.
+
+#3581 adds a split factor to the generated FP64 tiled-potential
+fallback and changes both compensated XC totals launches in
+`src/dft/cuda_xc_kernels.cuh` from one warp to three 256-thread
+blocks. The latter is under the strict-FP64 totals guard, irrespective
+of the indexed Vxc provider. The H100 diagnostic uses Nsight CUDA
+launch dimensions on one fitted and one exact geometry at each level
+and on both refreshed builds. The 42-pair qualification separately
+covers per-case provider, tile, response, resident AO and DIIS
+selection. No endpoint timing is taken on the pre-#3581 build.
