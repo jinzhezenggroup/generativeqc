@@ -346,9 +346,9 @@ struct ResolvedMolecularOccupiedSpace {
   }
   if (policy.has_value()) {
     if (use_shell_char) {
-      const auto sel =
-          select_frozen_core_orbitals_cpu(obs_system, overlap, mo_coefficients, orbital_energies,
-                                          n_occ_full, *policy, min_gap_eh, plan, spin_label);
+      const auto sel = select_frozen_core_orbitals_cpu(obs_system, overlap, mo_coefficients,
+                                                       orbital_energies, n_occ_full, *policy,
+                                                       min_gap_eh, plan, spin_label, allow_empty);
       out.frozen_indices = sel.frozen_indices;
       out.active_indices = sel.active_indices;
       if (!allow_empty && out.active_indices.empty()) {

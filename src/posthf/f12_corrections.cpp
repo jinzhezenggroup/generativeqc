@@ -732,7 +732,7 @@ std::vector<std::size_t> resolve_correction_frozen_indices(
   if (policy_opt.has_value()) {
     if (use_shell_char) {
       return select_frozen_core_orbitals_cpu(obs_system, overlap, c_mo, eps, n_occ, *policy_opt,
-                                             min_gap_eh, plan, spin_label)
+                                             min_gap_eh, plan, spin_label, /*allow_empty=*/true)
           .frozen_indices;
     }
     n_frozen_count = f12_frozen_core_orbitals_for_system(obs_system, *policy_opt);
@@ -2354,7 +2354,7 @@ FrozenCoreShellSelectionResult select_frozen_core_orbitals_cpu(
     const core::System& obs_system, std::span<const double> overlap,
     std::span<const double> mo_coefficients, std::span<const double> orbital_energies,
     std::size_t n_occ, F12FrozenCorePolicy policy, double min_gap_eh,
-    const tensor::CpuLinalgPlan& plan, const char* spin_label) {
+    const tensor::CpuLinalgPlan& plan, const char* spin_label, bool allow_empty) {
   if (!std::isfinite(min_gap_eh) || min_gap_eh < 0.0) {
     throw std::invalid_argument("min_gap_eh must be finite and nonnegative");
   }
@@ -2377,9 +2377,15 @@ FrozenCoreShellSelectionResult select_frozen_core_orbitals_cpu(
     res.is_prefix = true;
     return res;
   }
-  if (total_expected >= n_occ) {
+  if (total_expected > n_occ || (!allow_empty && total_expected == n_occ)) {
     throw std::invalid_argument(
         "shell-character frozen-core policy leaves zero active occupied orbitals");
+  }
+  if (total_expected == n_occ) {
+    res.frozen_indices.resize(n_occ);
+    for (std::size_t i = 0; i < n_occ; ++i) res.frozen_indices[i] = i;
+    res.is_prefix = true;
+    return res;
   }
 
   // Group atoms by unique (atomic_number, ecp_core) species so symmetry-delocalized core
@@ -2601,7 +2607,7 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
     const auto val = evaluate_frozen_core_df_ump2_corr(
         obs_system, jk_aux_system, df_aux_system, ref, df_jk, df_corr, j_spec_corr, b_mo_corr_a,
         b_mo_corr_b, separate_jk_corr, one_e.overlap_derivative, one_e.hcore_derivative, frz_val_a,
-        frz_val_b, identical_spaces ? false : options.compute_forces, options.linalg_plan);
+        frz_val_b, options.compute_forces, options.linalg_plan);
     const auto cv = identical_spaces
                         ? val
                         : evaluate_frozen_core_df_ump2_corr(
@@ -2629,11 +2635,10 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
     out.frozen_cv_indices = frz_cv_a;
     out.frozen_cv_indices_beta = frz_cv_b;
     if (options.compute_forces) {
-      const std::size_t ncoord = obs_system.atoms.size() * 3;
       if (identical_spaces) {
-        out.mp2_valence_forces.assign(ncoord, 0.0);
-        out.mp2_cv_forces.assign(ncoord, 0.0);
-        out.delta_cv_forces.assign(ncoord, 0.0);
+        out.mp2_valence_forces = val.corr_forces;
+        out.mp2_cv_forces = val.corr_forces;
+        out.delta_cv_forces.assign(val.corr_forces.size(), 0.0);
       } else {
         out.mp2_valence_forces = val.corr_forces;
         out.mp2_cv_forces = cv.corr_forces;

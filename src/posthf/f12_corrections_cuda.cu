@@ -1287,15 +1287,14 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         const auto val = evaluate_frozen_core_df_mp2_cuda(
             ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk, d_b_ao_jk,
             df_corr, j_spec_corr, b_mo_corr, separate_jk_corr, one_e.overlap_derivative,
-            one_e.hcore_derivative, frz_val, false, options.linalg_plan);
+            one_e.hcore_derivative, frz_val, options.compute_forces, options.linalg_plan);
         out.mp2_valence_energy = val.corr_energy;
         out.mp2_cv_energy = val.corr_energy;
         out.delta_cv_energy = 0.0;
         if (options.compute_forces) {
-          const std::size_t ncoord = obs_system.atoms.size() * 3;
-          out.mp2_valence_forces.assign(ncoord, 0.0);
-          out.mp2_cv_forces.assign(ncoord, 0.0);
-          out.delta_cv_forces.assign(ncoord, 0.0);
+          out.mp2_valence_forces = val.corr_forces;
+          out.mp2_cv_forces = val.corr_forces;
+          out.delta_cv_forces.assign(val.corr_forces.size(), 0.0);
         }
       } else {
         const auto val = evaluate_frozen_core_df_mp2_cuda(

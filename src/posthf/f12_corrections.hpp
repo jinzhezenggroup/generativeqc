@@ -77,7 +77,7 @@ struct FrozenCoreShellSelectionResult {
     std::span<const double> mo_coefficients, std::span<const double> orbital_energies,
     std::size_t n_occ, F12FrozenCorePolicy policy,
     double min_gap_eh = kDefaultFrozenCoreMinShellGapEh, const tensor::CpuLinalgPlan& plan = {},
-    const char* spin_label = nullptr);
+    const char* spin_label = nullptr, bool allow_empty = false);
 
 /** Options shared by native #3205 ΔSR (spin-free X2C-1e / DLU-X2C-1e) and ΔCV drivers. */
 struct F12CorrectionOptions {

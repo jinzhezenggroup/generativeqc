@@ -36,6 +36,9 @@ void shift_slot_coord(F12BasisSlot& slot, std::size_t coord, double delta) {
 }
 
 void shift_additive_slot_coord(F12AdditiveSlot& slot, std::size_t coord, double delta) {
+  if (!slot.df_jk_aux_system.has_value() && slot.options.df_jk_aux_system != nullptr) {
+    slot.df_jk_aux_system = *slot.options.df_jk_aux_system;
+  }
   shift_system_coord(slot.obs_system, coord, delta);
   shift_system_coord(slot.df_aux_system, coord, delta);
   if (slot.df_jk_aux_system.has_value()) {
@@ -807,14 +810,28 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     }
     const std::size_t effective_frozen_core =
         sd.n_frozen_core != 0 ? sd.n_frozen_core : request.n_frozen_core;
-    if (request.delta_cv_slot.has_value() &&
-        request.delta_cv_slot->options.n_frozen_valence != effective_frozen_core) {
+    if (request.d1_quarantine_threshold.has_value() &&
+        (!std::isfinite(*request.d1_quarantine_threshold) ||
+         *request.d1_quarantine_threshold > 0.0)) {
       throw std::invalid_argument(
-          "F12FocalRequest incompatible core spaces for Smooth DLPNO: "
-          "delta_cv_slot.options.n_frozen_valence (" +
-          std::to_string(request.delta_cv_slot->options.n_frozen_valence) +
-          ") must equal effective frozen-core count (" + std::to_string(effective_frozen_core) +
-          ")");
+          "F12FocalRequest Smooth DLPNO mode does not expose a D1 diagnostic; cannot enforce "
+          "d1_quarantine_threshold");
+    }
+    if (request.delta_cv_slot.has_value()) {
+      const auto& cv_in = request.delta_cv_slot->options;
+      if (cv_in.frozen_core_policy.has_value() || !cv_in.frozen_valence_indices.empty() ||
+          !cv_in.frozen_valence_indices_beta.empty() || cv_in.use_shell_character_frozen_core) {
+        throw std::invalid_argument(
+            "F12FocalRequest Smooth DLPNO mode does not support policy/explicit valence overrides "
+            "on delta_cv_slot");
+      }
+      if (cv_in.n_frozen_valence != effective_frozen_core) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces for Smooth DLPNO: "
+            "delta_cv_slot.options.n_frozen_valence (" +
+            std::to_string(cv_in.n_frozen_valence) + ") must equal effective frozen-core count (" +
+            std::to_string(effective_frozen_core) + ")");
+      }
     }
     // Configure RHF & UHF Smooth DLPNO options from F12FocalSmoothDlpnoOptions.
     auto& ro = sreq.rhf_options;
@@ -1050,12 +1067,25 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
           : request.n_frozen_core;
   if (request.delta_cv_slot.has_value()) {
     const auto& cv_in_opts = request.delta_cv_slot->options;
+    if (!cv_in_opts.frozen_valence_indices.empty() ||
+        !cv_in_opts.frozen_valence_indices_beta.empty()) {
+      throw std::invalid_argument(
+          "F12FocalRequest incompatible core spaces: delta_cv_slot.options.frozen_valence_indices "
+          "cannot override the primary focal valence space");
+    }
     if (request.frozen_core_policy.has_value()) {
       if (cv_in_opts.frozen_core_policy.has_value() &&
           *cv_in_opts.frozen_core_policy != *request.frozen_core_policy) {
         throw std::invalid_argument(
             "F12FocalRequest incompatible core spaces: delta_cv_slot.options.frozen_core_policy "
             "conflicts with request.frozen_core_policy");
+      }
+      if (cv_in_opts.frozen_core_policy.has_value() &&
+          cv_in_opts.use_shell_character_frozen_core != request.use_shell_character_frozen_core) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces: "
+            "delta_cv_slot.options.use_shell_character_frozen_core conflicts with "
+            "request.use_shell_character_frozen_core");
       }
       if (!cv_in_opts.frozen_core_policy.has_value() && cv_in_opts.n_frozen_valence != 0 &&
           cv_in_opts.n_frozen_valence != expected_valence_frozen) {
@@ -1064,6 +1094,22 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
             std::to_string(cv_in_opts.n_frozen_valence) +
             ") conflicts with request.frozen_core_policy count (" +
             std::to_string(expected_valence_frozen) + ")");
+      }
+    } else if (cv_in_opts.frozen_core_policy.has_value()) {
+      if (cv_in_opts.use_shell_character_frozen_core) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces: delta_cv_slot shell-character frozen core "
+            "requires request.frozen_core_policy and request.use_shell_character_frozen_core");
+      }
+      const std::size_t cv_policy_frozen = f12_frozen_core_orbitals_for_system(
+          request.delta_cv_slot->obs_system, *cv_in_opts.frozen_core_policy);
+      if (cv_policy_frozen != request.n_frozen_core) {
+        throw std::invalid_argument(
+            "F12FocalRequest incompatible core spaces: delta_cv_slot.options.frozen_core_policy "
+            "freezes " +
+            std::to_string(cv_policy_frozen) +
+            " orbitals, conflicting with request.n_frozen_core (" +
+            std::to_string(request.n_frozen_core) + ")");
       }
     } else if (cv_in_opts.n_frozen_valence != request.n_frozen_core) {
       throw std::invalid_argument(
@@ -1077,6 +1123,12 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
     throw std::invalid_argument(
         "Köhn (T)-F12 is energy-only; use evaluate_focal_richardson_fd_forces_cpu (#3202/#3206)");
+  }
+  if (request.triples_slot.has_value() &&
+      request.triples_model == F12TriplesModel::KohnTf12EnergyOnly && !request.triples_enable_f12) {
+    throw std::invalid_argument(
+        "F12FocalRequest independent triples_slot with KohnTf12EnergyOnly requires "
+        "triples_enable_f12 = true");
   }
 
   const std::size_t n_coords = request.primary_slot.obs_system.atoms.size() * 3;
