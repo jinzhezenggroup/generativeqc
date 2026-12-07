@@ -23,6 +23,7 @@ struct DfMdLayout {
   std::vector<DfMdPrimitive> primitives;
   std::array<std::size_t, 8> offsets{};
   std::size_t transform_elements{}, hermite_elements{}, response_elements{};
+  std::size_t component_count{};
   std::size_t device_bytes{}, host_peak_bytes{};
   bool auxiliary{};
 };
@@ -41,6 +42,53 @@ inline std::size_t multiply(std::size_t a, std::size_t b) {
 inline unsigned hermites(unsigned angular) {
   return (angular + 1) * (angular + 2) * (angular + 3) / 6;
 }
+inline double auxiliary_log_prefactor_bound(const core::System& auxiliary) noexcept {
+  // Upper-bound log(max |c_P| / gamma_P * max(1, (2*gamma_P)^{-l_P/2})) over all
+  // auxiliary primitives so exponential bra screening accounts for arbitrarily
+  // diffuse or large-coefficient auxiliary functions (e.g. gamma = 1e-80 where
+  // the Coulomb prefactor scales as gamma^{-1/4} = 1e20).
+  double max_log = 0.0;
+  for (const auto& shell : auxiliary.shells) {
+    const double half_l = 0.5 * static_cast<double>(shell.angular_momentum);
+    for (const auto& p : shell.primitives) {
+      if (!(p.exponent > 0.0) || !std::isfinite(p.exponent) || !std::isfinite(p.coefficient))
+        return std::numeric_limits<double>::infinity();
+      const double abs_c = std::abs(p.coefficient);
+      if (abs_c == 0.0) continue;
+      double log_scale = std::log(abs_c) - std::log(p.exponent);
+      if (half_l > 0.0 && 2.0 * p.exponent < 1.0) {
+        log_scale -= half_l * std::log(2.0 * p.exponent);
+      }
+      if (!std::isfinite(log_scale)) return std::numeric_limits<double>::infinity();
+      if (log_scale > max_log) max_log = log_scale;
+    }
+  }
+  return max_log;
+}
+inline bool screened_orbital_pair(const core::Atom& a, const core::Atom& b, double alpha,
+                                  double beta, double abs_weight, unsigned angular_ab,
+                                  double aux_log_bound) noexcept {
+  // Bounded negligible-overlap bra screening for raw Hermite generation:
+  // bound the complete three-center prefactor
+  //   35 * |c_a * c_b| / ((alpha+beta)^(3/2)) * (1 + R)^(l_a + l_b) * aux_scale
+  // and skip only when the complete bounded contribution is < exp(-58) (~6.5e-26).
+  // Same-atom pairs (r2 == 0) always survive.
+  if (!std::isfinite(aux_log_bound) || !(abs_weight > 0.0) || !std::isfinite(abs_weight))
+    return false;
+  const double dx = a.position[0] - b.position[0];
+  const double dy = a.position[1] - b.position[1];
+  const double dz = a.position[2] - b.position[2];
+  const double r2 = dx * dx + dy * dy + dz * dz;
+  const double sum = alpha + beta;
+  if (!(sum > 0.0) || !std::isfinite(sum)) return false;
+  double pair_log = std::log(35.0) + std::log(abs_weight) - 1.5 * std::log(sum);
+  if (angular_ab > 0U) {
+    pair_log += static_cast<double>(angular_ab) * std::log(1.0 + std::sqrt(r2));
+  }
+  const double total_log_bound = pair_log + aux_log_bound;
+  if (!std::isfinite(total_log_bound)) return false;
+  return (alpha * beta / sum) * r2 - std::max(0.0, total_log_bound) > 58.0;
+}
 }  // namespace df_md_layout_detail
 
 /** Preflight the entire unscreened optional storage before any large vector
@@ -53,7 +101,8 @@ inline unsigned hermites(unsigned angular) {
  * then omits charge, potential and raised-response device scratch. */
 namespace df_md_layout_detail {
 inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t device_limit,
-                         std::size_t host_limit, bool materialize, bool transforms_only = false) {
+                         std::size_t host_limit, bool materialize, bool transforms_only = false,
+                         double aux_log_bound = 0.0) {
   using namespace df_md_layout_detail;
   if (system.shells.empty() || system.atoms.empty() ||
       (system.basis_representation != GENERATIVEQC_BASIS_CARTESIAN &&
@@ -78,6 +127,7 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
         throw std::invalid_argument("DF MD primitive is invalid");
     aos = add(aos, molecule::shell_ao_count(shell.angular_momentum, system.basis_representation));
   }
+  const bool screen_pairs = !auxiliary && transforms_only;
   for (std::size_t i = 0; i < system.shells.size(); ++i) {
     const auto& a = system.shells[i];
     for (std::size_t j = 0; j < (auxiliary ? 1 : i + 1); ++j) {
@@ -86,7 +136,22 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
       const auto na =
           auxiliary ? 1 : molecule::shell_ao_count(a.angular_momentum, system.basis_representation);
       const auto nb = molecule::shell_ao_count(b.angular_momentum, system.basis_representation);
-      const auto count = multiply(auxiliary ? 1 : a.primitives.size(), b.primitives.size());
+      std::size_t count = 0;
+      if (screen_pairs && a.atom_index != b.atom_index) {
+        const auto& atom_a = system.atoms[a.atom_index];
+        const auto& atom_b = system.atoms[b.atom_index];
+        for (const auto& p : a.primitives)
+          for (const auto& q : b.primitives)
+            if (!screened_orbital_pair(atom_a, atom_b, p.exponent, q.exponent,
+                                       std::abs(p.coefficient * q.coefficient), angular,
+                                       aux_log_bound))
+              ++count;
+        if (!count) continue;
+      } else {
+        count = multiply(auxiliary ? 1 : a.primitives.size(), b.primitives.size());
+      }
+      result.component_count = add(
+          result.component_count, auxiliary ? nb : (i == j ? na * (na + 1) / 2 : multiply(na, nb)));
       primitive_count = add(primitive_count, count);
       result.offsets[angular + 1] = add(result.offsets[angular + 1], count);
       const auto states = multiply(count, hermites(angular));
@@ -156,6 +221,12 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
       const auto rb = system.atoms[b.atom_index].position;
       for (std::size_t p = 0; p < (auxiliary ? 1 : a.primitives.size()); ++p)
         for (const auto& q : b.primitives) {
+          if (screen_pairs && a.atom_index != b.atom_index &&
+              screened_orbital_pair(system.atoms[a.atom_index], system.atoms[b.atom_index],
+                                    a.primitives[p].exponent, q.exponent,
+                                    std::abs(a.primitives[p].coefficient * q.coefficient),
+                                    a.angular_momentum + b.angular_momentum, aux_log_bound))
+            continue;
           DfMdPrimitive primitive;
           primitive.first_ao = auxiliary ? 0 : shell_offsets[i];
           primitive.first_atom = a.atom_index;

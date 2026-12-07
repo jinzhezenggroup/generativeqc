@@ -77,9 +77,65 @@ __device__ void contract(DfDerivativeBasisView o, DfDerivativeBasisView x, const
       const unsigned lp = ap[0] + ap[1] + ap[2];
       if (li <= 1 && lj <= 1 && lp <= 1 && li + lj + lp != 0) return;
     }
-    const products::Factor factors[3]{{o, static_cast<std::int64_t>(element / x.nbf / o.nbf)},
-                                      {o, static_cast<std::int64_t>(element / x.nbf % o.nbf)},
-                                      {x, p}};
+    const auto mu = static_cast<std::int64_t>(element / x.nbf / o.nbf);
+    const auto nu = static_cast<std::int64_t>(element / x.nbf % o.nbf);
+    // Bounded negligible-overlap shell-pair bra screening: account for orbital
+    // and auxiliary primitive coefficients, exponents, and derivative prefactor
+    // scaling so only pairs whose bounded three-center derivative contribution
+    // is < exp(-58) (~6.5e-26) are skipped. Same-atom pairs always survive.
+    const auto s0 = o.ao_shells[mu];
+    const auto s1 = o.ao_shells[nu];
+    const auto s2 = x.ao_shells[p];
+    const auto a0 = o.shell_atoms[s0];
+    const auto a1 = o.shell_atoms[s1];
+    const auto p0_begin = o.primitive_offsets[s0], p0_end = o.primitive_offsets[s0 + 1];
+    const auto p1_begin = o.primitive_offsets[s1], p1_end = o.primitive_offsets[s1 + 1];
+    const auto p2_begin = x.primitive_offsets[s2], p2_end = x.primitive_offsets[s2 + 1];
+    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end && p2_begin < p2_end) {
+      const double dx = positions[3 * a0 + 0] - positions[3 * a1 + 0];
+      const double dy = positions[3 * a0 + 1] - positions[3 * a1 + 1];
+      const double dz = positions[3 * a0 + 2] - positions[3 * a1 + 2];
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      double e0_min = o.exponents[p0_begin], e0_max = e0_min,
+             c0_max = fabs(o.coefficients[p0_begin]);
+      for (auto idx = p0_begin + 1; idx < p0_end; ++idx) {
+        e0_min = fmin(e0_min, o.exponents[idx]);
+        e0_max = fmax(e0_max, o.exponents[idx]);
+        c0_max = fmax(c0_max, fabs(o.coefficients[idx]));
+      }
+      double e1_min = o.exponents[p1_begin], e1_max = e1_min,
+             c1_max = fabs(o.coefficients[p1_begin]);
+      for (auto idx = p1_begin + 1; idx < p1_end; ++idx) {
+        e1_min = fmin(e1_min, o.exponents[idx]);
+        e1_max = fmax(e1_max, o.exponents[idx]);
+        c1_max = fmax(c1_max, fabs(o.coefficients[idx]));
+      }
+      double aux_log = 0.0;
+      bool aux_ok = true;
+      for (auto idx = p2_begin; idx < p2_end; ++idx) {
+        const double ea = x.exponents[idx];
+        const double ca = fabs(x.coefficients[idx]);
+        if (!(ea > 0.0)) {
+          aux_ok = false;
+          break;
+        }
+        if (ca > 0.0) {
+          double ls = log(ca) - log(ea);
+          if (2.0 * ea < 1.0) ls -= 2.0 * log(2.0 * ea);
+          if (ls > aux_log) aux_log = ls;
+        }
+      }
+      const double sum_min = e0_min + e1_min;
+      if (aux_ok && e0_min > 0.0 && e1_min > 0.0 && c0_max > 0.0 && c1_max > 0.0) {
+        const double r = sqrt(r2);
+        const double deriv_scale = fmax(1.0, 2.0 * fmax(e0_max, e1_max) * (1.0 + r));
+        const double log_bound = log(35.0) + log(c0_max) + log(c1_max) - 1.5 * log(sum_min) +
+                                 6.0 * log(1.0 + r) + log(deriv_scale) + aux_log;
+        if (isfinite(log_bound) && (e0_min * e1_min / sum_min) * r2 - fmax(0.0, log_bound) > 58.0)
+          return;
+      }
+    }
+    const products::Factor factors[3]{{o, mu}, {o, nu}, {x, p}};
     const auto result = cooperative_contract<Terms, Lanes>(factors, positions, lane, omega);
     if (lane == 0) products::scatter(factors, result, weight, gradient);
   }
