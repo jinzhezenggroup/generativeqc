@@ -49,7 +49,8 @@ The host probes cover the shell and size boundaries, the explicit contracts
 and a one-byte-short joint quote. Compare both owners, rank, packed
 generation, exact-correction reuse and the analytic force on registered
 off-block H100 controls. The existing packed-single centered-displacement
-regression covers consistency with the DF energy.
+regression on ωB97M-V water at 24 AOs with explicit storage covers the
+packed-single layout. That case sits outside this Automatic rule.
 
 The rebased combined Automatic H100 build `2dd4c24db` was used for
 selection and oracle checks only. It selected packed-single for both admitted

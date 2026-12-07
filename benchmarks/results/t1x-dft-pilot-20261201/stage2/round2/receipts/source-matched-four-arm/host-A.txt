@@ -1,0 +1,5 @@
+aff2c253bf096367dba27f6eeea538bd26b35afb
+Python 3.13.12
++ python -m pytest -q -rs tests/python/test_compact_range_df_storage.py
+.....                                                                    [100%]
+5 passed in 2.35s

@@ -10,6 +10,12 @@ import re
 import sys
 
 
+COMPACT_COUNTS = (
+    "a_full_range_selected", "a_erf_selected", "b_capacity_sized_panel",
+    "c_scf_tile_8192", "c_matched_force_tile_8192", "c_indexed_vxc",
+)
+
+
 def read_worker_run(directory, build, cohort):
     """Read the original completed calls, with build and worker provenance."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "stream"))
@@ -36,7 +42,7 @@ def read_worker_run(directory, build, cohort):
             raw = json.loads(line)
             row = {**metadata, **{key: raw.get(key) for key in ("id", "role", "status", "fock_builds")}}
             try:
-                row.update(execution_observation(raw, arm))
+                row.update(execution_observation(raw, arm, require_shared_gate=True))
                 row["observed"] = True
             except ValueError as error:
                 row.update(observed=False, reason=str(error))
@@ -77,6 +83,14 @@ def summarize(rows):
             if any(type(flag) is not bool for flag in flags):
                 raise ValueError(f"non-Boolean route flag for {name}")
             counts[name] = {"engaged": sum(flags), "not_engaged": len(flags) - sum(flags)}
+        envelope_counts = {}
+        if unit == "record":
+            for name in COMPACT_COUNTS:
+                declined = [row for row in observed if not row["engaged"][name]]
+                envelope_counts[name] = {
+                    "outside_envelope": sum(row["shared_gate_eligible"] is False for row in declined),
+                    "inside_envelope_declined": sum(row["shared_gate_eligible"] is True for row in declined),
+                }
         result.append({
             "method": method, "arm": arm, "level": level,
             "library_sha256": build[0], "native_source_identity": build[1],
@@ -84,6 +98,7 @@ def summarize(rows):
             "attempted": len(cases), f"{unit}_observed": len(observed), f"{unit}_missing": missing,
             "non_returns": sum(row["status"] == "failed" for row in missing),
             "counts": counts,
+            **({"not_engaged_by_envelope": envelope_counts} if unit == "record" else {}),
             "physical_fock_builds_observed": sum(row["fock_builds"] for row in observed),
             "physical_xc_builds_observed": sum(
                 row["execution"]["physical_xc_builds"] for row in observed),

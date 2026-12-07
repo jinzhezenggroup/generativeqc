@@ -23,6 +23,8 @@ def ordinary(row):
     owners = trace["owners"]
     panel = trace["erf_force_panels"]
     selection = {
+        # This is a host fixture built from the archived in-envelope tune controls.
+        "compact_range_df_eligible": True,
         "full_range_storage": owners["full_range"]["value_storage"],
         "erf_storage": owners["erf"]["value_storage"],
         "full_range_packed_by_policy": flags["a_full_range_selected"],
@@ -108,6 +110,7 @@ def main(output):
                                        "compact_xc_descended": True, "warm_energy_rebase_builds": 1})
         direct = fake("direct-geometry", {**exact_fields, "full_range_storage": None,
                                          "full_range_packed_by_policy": False,
+                                         "compact_range_df_eligible": False,
                                          "geometry_rys_actions": xc})
         run = add_run("synthetic", "df", 3, [exact, descended])
         add_run("synthetic", "direct", 3, [direct])
@@ -136,6 +139,12 @@ def main(output):
             assert synthetic_df["counts"][key] == {"engaged": 1, "not_engaged": 1}, key
         assert synthetic_df["warm_energy_rebase_builds_observed"] == 1
         assert by_group["synthetic", "gqc-direct", 3]["counts"]["direct_geometry_rys"]["engaged"] == 1
+        assert synthetic_df["not_engaged_by_envelope"]["b_capacity_sized_panel"] == {
+            "outside_envelope": 0, "inside_envelope_declined": 1,
+        }
+        assert by_group["synthetic", "gqc-direct", 3]["not_engaged_by_envelope"]["b_capacity_sized_panel"] == {
+            "outside_envelope": 1, "inside_envelope_declined": 0,
+        }
         assert by_group["synthetic", "gpu4pyscf-direct", 3]["counts"] is None
         print("PASS: both archived grids, synthetic exact replay, descent, warm rebase and Direct")
 

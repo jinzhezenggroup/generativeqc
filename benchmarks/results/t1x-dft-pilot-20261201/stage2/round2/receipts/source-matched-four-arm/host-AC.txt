@@ -1,0 +1,6 @@
+63468fd706f16ab80972a4759923eac004c3cf86
+Python 3.13.12
++ python -m pytest -q -rs tests/python/test_compact_range_df_storage.py tests/python/test_ks_tile_policy.py tests/python/test_cuda_lowering_profile.py tests/python/test_dft_potential_lowering.py
+........................................................................ [ 68%]
+.................................                                        [100%]
+105 passed in 13.41s

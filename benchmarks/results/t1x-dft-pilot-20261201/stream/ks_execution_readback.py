@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-def execution_observation(row: dict, arm: str) -> dict:
+def execution_observation(row: dict, arm: str, *, require_shared_gate: bool = False) -> dict:
     """Check the untraced metadata before assigning engagement to a call."""
     if row.get("status") != "returned":
         raise ValueError("the endpoint did not return")
@@ -24,6 +24,9 @@ def execution_observation(row: dict, arm: str) -> dict:
     )
     if any(type(selection.get(name)) is not bool for name in flag_names):
         raise ValueError("untraced native KS selections are missing")
+    shared_gate = selection.get("compact_range_df_eligible")
+    if type(shared_gate) is not bool and (require_shared_gate or shared_gate is not None):
+        raise ValueError("untraced compact range-separated DF eligibility is unavailable")
     for name in ("full_range_storage", "erf_storage"):
         if name not in selection or (
             selection[name] is not None
@@ -46,6 +49,9 @@ def execution_observation(row: dict, arm: str) -> dict:
     erf_by_policy = selection["erf_packed_by_policy"]
     panel = selection["erf_force_panel"]
     capacity_panel = selection["capacity_spectral_panel"]
+    if shared_gate is False and any((full_by_policy, erf_by_policy, capacity_panel,
+                                     selection["compact_xc_eligible"])):
+        raise ValueError("compact rule engaged outside its native envelope")
     if (full_by_policy and not full_packed) or (erf_by_policy and not erf_packed):
         raise ValueError("the published compact DF owner is not packed-single")
     if capacity_panel and (not erf_by_policy or panel is None):
@@ -78,6 +84,7 @@ def execution_observation(row: dict, arm: str) -> dict:
     if (refused and not df_exact) or (df_exact and selection["erf_storage"] is not None):
         raise ValueError("the exact DF correction has an inconsistent owner selection")
     return {
+        "shared_gate_eligible": shared_gate,
         "engaged": {
             "a_full_range_selected": full_by_policy,
             "a_erf_selected": erf_by_policy,

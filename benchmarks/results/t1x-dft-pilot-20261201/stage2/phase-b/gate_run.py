@@ -290,7 +290,9 @@ def analyze(args: argparse.Namespace) -> None:
                 unavailable_selections = []
                 for row in records:
                     try:
-                        ks_execution_readback.execution_observation(row, f"gqc-{jk}")
+                        ks_execution_readback.execution_observation(
+                            row, f"gqc-{jk}", require_shared_gate=True
+                        )
                     except ValueError as error:
                         unavailable_selections.append({"id": row["id"], "reason": str(error)})
                 write(args.out / f"{step}-gqc-{jk}-execution-missing.json", unavailable_selections)

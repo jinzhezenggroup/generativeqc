@@ -1,0 +1,17 @@
+{
+  "host": "xshengrui--b02c79f24e01-mztaenxso3",
+  "python": "3.13.12",
+  "affinity": [
+    0
+  ],
+  "source_revision": "aff2c253bf096367dba27f6eeea538bd26b35afb",
+  "payload_fields": 20,
+  "payload_bytes": 160,
+  "measurements": 25000,
+  "median_ns": 5276.0,
+  "p95_ns": 5695.0,
+  "p99_ns": 8880.04,
+  "max_observed_ns": 46012,
+  "includes": "timer, ctypes allocation and native copy, Python dict decoding",
+  "bound_kind": "observed warm host ceiling on qz CPU"
+}

@@ -27,8 +27,10 @@ capacities or XC tiles and out-of-envelope shapes keep their selection.
 
 ## Ownership
 
-The compiler emits the candidate portfolio in
-`python/generativeqc_compiler/dft/xc_potential_lowering.py:68–84` and its
+The compiler defines the contraction AᵀW + WᵀA in
+`potential_panel_program` at
+`python/generativeqc_compiler/dft/xc_potential_lowering.py:21–36`.
+It emits the candidate portfolio at lines 39–84 and its
 workload qualification in
 `python/generativeqc_compiler/dft/xc_lowering_profile.py:21–48`.
 The existing native XC owner binds that portfolio in

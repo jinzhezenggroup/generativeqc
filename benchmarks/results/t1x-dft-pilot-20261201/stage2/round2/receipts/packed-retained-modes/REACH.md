@@ -61,12 +61,13 @@ existing 1e-10 × λmax relative cutoff. The rank decision
 precedes the new storage admission. See `src/scf/types.hpp:143`,
 `src/scf/cuda/df_plan_setup.cpp:780–835, 893–962`.
 
-Forces use the retained subspace of the fitted energy. The packed-single
+Forces use the retained subspace of the fitted energy. The
 centered-displacement regression in
-`tests/python/test_range_separated_df.py:320–342,381–405` exercises both
-packed-symmetric source requests and the independent finite difference.
-The [D10 oracle census](../resident-four-jet/compact-vxc-engagement/summary.json)
-covers the matching analytic force on fitted controls.
+`tests/python/test_range_separated_df.py:320–342,381–405` covers the
+packed-single layout on ωB97M-V water at 24 AOs with explicit storage.
+That input is outside all three Automatic rules. The source-matched
+qualification records plain fitted AC and ACB versus M and plain exact
+A versus M together with their operator-matched oracle deviations.
 
 #3579 compresses the value rows after the retained rank is known. Its
 streamed-to-resident promotion needs its own Automatic live-resource

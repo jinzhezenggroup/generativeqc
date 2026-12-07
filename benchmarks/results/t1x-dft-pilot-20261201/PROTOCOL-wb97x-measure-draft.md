@@ -160,7 +160,9 @@ non-returns separately from observed non-engagement.
 Use the original untraced worker `records.jsonl` and check the worker and
 library digests against the final build receipt. CUDA trace and DF progress
 trace destinations stay unset. The final run visits the block once.
-The indexed-Vxc counts come from actual physical XC builds. The worker
+The native compact-workload gate separates calls outside the shared
+envelope from in-envelope declines in the A, B and C counts. The indexed-Vxc
+counts come from actual physical XC builds. The worker
 also records provisional occupied-XC builds and fixed-density warm rebase
 builds, which reuse XC. The matched force count comes from the executed
 stationary force tile. Per-owner counts use the published value owner
