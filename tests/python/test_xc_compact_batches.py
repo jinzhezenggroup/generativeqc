@@ -615,6 +615,133 @@ int main() {
       assert(compact_work[offset]==-123.0);
     assert(error==0);
   }
+  // Exercise 2x2 register-blocked compact kernels (32x32 tile per 16x16 CTA):
+  // FP64 dense, FP32 exponent-scaled dense, FP64 provisional occupied, and
+  // FP64/FP32 diagonal local potentials against the same independent oracles.
+  {
+    std::vector<double> work2(work_size, -77.0);
+    launch({2,2,32},{16,16,1},[&] {
+      batch_density_products_2x2<double,false>(tiles.data(),density.data(),ao.data(),work2.data(),
+          full_n,spins,work_jets,ids.data(),&error,{});
+    });
+    for (const auto& tile : tiles)
+      for (I spin=0;spin<spins;++spin)
+        for (I jet=0;jet<jets;++jet)
+          for (I point=0;point<I(tile.count);++point)
+            for (I mu=0;mu<I(tile.active);++mu) {
+              double value=0.0;
+              for (I nu=0;nu<I(tile.active);++nu)
+                value+=density[(spin*full_n+ids[tile.map_offset+mu])*full_n+ids[tile.map_offset+nu]]*
+                    ao[tile.ao_offset+(jet*tile.count+point)*tile.active+nu];
+              close(work2[tile.work_offset+((spin*jets+jet)*tile.count+point)*tile.active+mu],value);
+            }
+    assert(error==0);
+
+    std::fill(work2.begin(),work2.end(),-77.0);
+    launch({2,2,32},{16,16,1},[&] {
+      batch_density_products_2x2<float,false>(tiles.data(),density.data(),ao.data(),work2.data(),
+          full_n,spins,work_jets,ids.data(),&error,{});
+    });
+    for (const auto& tile : tiles)
+      for (I spin=0;spin<spins;++spin)
+        for (I jet=0;jet<jets;++jet)
+          for (I point=0;point<I(tile.count);++point)
+            for (I mu=0;mu<I(tile.active);++mu) {
+              double value=0.0;
+              for (I nu=0;nu<I(tile.active);++nu)
+                value+=density[(spin*full_n+ids[tile.map_offset+mu])*full_n+ids[tile.map_offset+nu]]*
+                    ao[tile.ao_offset+(jet*tile.count+point)*tile.active+nu];
+              assert(std::abs(work2[tile.work_offset+((spin*jets+jet)*tile.count+point)*tile.active+mu]-value)<=1e-6);
+            }
+    assert(error==0);
+
+    // Provisional occupied 2x2 projection (active=35 > 32 tests both 16-wide sub-tiles).
+    const I occ_active=35,occ_points=37,occ_nao=40,occ_spins=2;
+    std::vector<size_t> occ_ids(occ_active);
+    for (I row=0;row<occ_active;++row) occ_ids[row]=row+2;
+    std::vector<double> occ_frame(occ_spins*occ_nao*occ_nao,0.0),occ_stored(occ_frame.size(),0.0),
+        occ_ao(4*occ_points*occ_active),occ_work(occ_spins*4*occ_points*occ_active,-99.0),
+        occ_feat(occ_spins*5*occ_points,0.0);
+    for (I row=0;row<occ_nao;++row) {
+      occ_frame[row]=0.1*std::sin(double(row+1));
+      occ_frame[occ_nao+row]=0.1*std::cos(double(row+2));
+      occ_frame[occ_nao*occ_nao+row]=0.07*std::sin(double(2*row+3));
+    }
+    for (I spin=0;spin<occ_spins;++spin) {
+      const I nocc=spin==0 ? 2 : 1;
+      for (I r=0;r<occ_nao;++r)
+        for (I c=0;c<occ_nao;++c) {
+          double s=0.0;
+          for (I o=0;o<nocc;++o) s+=occ_frame[(spin*occ_nao+o)*occ_nao+r]*occ_frame[(spin*occ_nao+o)*occ_nao+c];
+          occ_stored[(spin*occ_nao+r)*occ_nao+c]=s;
+        }
+    }
+    for (std::size_t idx=0;idx<occ_ao.size();++idx) occ_ao[idx]=0.05*std::cos(double(idx+3));
+    CudaXcCompactTile occ_tile{0,size_t(occ_points),size_t(occ_active),0,0,0,0};
+    CudaXcOccupiedDensity occ_witness{occ_stored.data(),occ_frame.data(),size_t(occ_nao),
+        size_t(occ_spins),{2,1},1,true};
+    launch({2,2,8},{16,16,1},[&] {
+      batch_density_products_2x2<double,true>(&occ_tile,occ_stored.data(),occ_ao.data(),
+          occ_work.data(),occ_nao,occ_spins,4,occ_ids.data(),&error,occ_witness);
+    });
+    launch({32,1,1},{128,1,1},[&] {
+      batch_density_features<true>(&occ_tile,occ_ao.data(),occ_work.data(),occ_feat.data(),
+          0,occ_spins,4,4,5,2,occ_ids.data(),&error,occ_witness);
+    });
+    for (I spin=0;spin<occ_spins;++spin)
+      for (I point=0;point<occ_points;++point) {
+        double ref[5]{};
+        for (I mu=0;mu<occ_active;++mu)
+          for (I nu=0;nu<occ_active;++nu) {
+            const double d_mn=occ_stored[(spin*occ_nao+occ_ids[mu])*occ_nao+occ_ids[nu]];
+            const double a_m0=occ_ao[point*occ_active+mu],a_n0=occ_ao[point*occ_active+nu];
+            ref[0]+=d_mn*a_m0*a_n0;
+            for (I j=1;j<4;++j) {
+              const double a_mj=occ_ao[(j*occ_points+point)*occ_active+mu];
+              const double a_nj=occ_ao[(j*occ_points+point)*occ_active+nu];
+              ref[j]+=2.0*d_mn*a_mj*a_n0;
+              ref[4]+=0.5*d_mn*a_mj*a_nj;
+            }
+          }
+        for (I t=0;t<5;++t) close(occ_feat[(spin*5+t)*occ_points+point],ref[t]);
+      }
+    assert(error==0);
+
+    // 2x2 diagonal local potentials (FP64 and FP32) vs independent bilinear oracle.
+    launch({64,4,1},{128,1,1},[&] {
+      batch_diagonal_potential_panels(tiles.data(),ao.data(),coefficients.data(),weights.data(),
+          work.data(),0,spins,terms,work_jets,&error);
+    });
+    std::fill(local.begin(),local.end(),0.0);
+    std::fill(potential.begin(),potential.end(),0.0);
+    std::fill(std::begin(totals),std::end(totals),0.0);
+    launch({3,1,8},{16,16,1},[&] {
+      batch_local_diagonal_potentials_2x2<double>(tiles.data(),ao.data(),work.data(),local.data(),
+          spins,work_jets,&error,weights.data());
+    });
+    launch({2,1,1},{128,1,1},[&] {
+      batch_ordered_scatter(tiles.data(),4,local.data(),point_totals.data(),0,ids.data(),full_n,
+          potential.data(),totals,&error);
+    });
+    for (std::size_t index=0;index<potential.size();++index) close(potential[index],expected[index]);
+    assert(error==0);
+
+    std::fill(local.begin(),local.end(),0.0);
+    std::fill(potential.begin(),potential.end(),0.0);
+    std::fill(std::begin(totals),std::end(totals),0.0);
+    launch({3,1,8},{16,16,1},[&] {
+      batch_local_diagonal_potentials_2x2<float>(tiles.data(),ao.data(),work.data(),local.data(),
+          spins,work_jets,&error,weights.data());
+    });
+    for (double value : local) assert(value==double(float(value)));
+    launch({2,1,1},{128,1,1},[&] {
+      batch_ordered_scatter(tiles.data(),4,local.data(),point_totals.data(),0,ids.data(),full_n,
+          potential.data(),totals,&error);
+    });
+    for (std::size_t index=0;index<potential.size();++index)
+      assert(std::abs(potential[index]-expected[index])<=1e-8);
+    assert(error==0);
+  }
   check_diagonal_ranges();
   check_cross_fma_range_fallback();
 }

@@ -132,11 +132,13 @@ struct Owner {
   unsigned spins = 1;
   std::size_t occupations[2]{1, 0};
   struct { bool any_lower_precision() const { return false; } } precision_schedule;
-  bool warm_factor_replay_enabled() const { return false; }
+  bool warm_factor_replay = false;
+  bool warm_factor_replay_enabled() const { return warm_factor_replay; }
   // This orbital-lifetime probe does not run the nonlocal initializer.
   bool confirm_nonlocal_stationary_density = false;
   bool confirm_direct_stationary_density = false;
   bool early_final_probe_ran = false;
+  bool preserved_proposal_ao = false;
   bool root_restart = false;
   generativeqc::scf::solver::OpenShellRootFollowing root_following;
   double warm_energy = -41.0, warm_energy_correction = -0x1p-42;
@@ -236,6 +238,14 @@ int main(int argc, char** argv) {
   if (scenario == "early-final-rejection") {
     owner.early_final_probe_ran = true;
     std::fill_n(owner.tmp1, 8, -99.0);
+    std::fill_n(owner.tmp2, 8, -99.0);
+  }
+  if (scenario == "early-final-rejection-preserved-ao") {
+    owner.early_final_probe_ran = true;
+    owner.preserved_proposal_ao = true;
+    owner.fitted_exchange = true;
+    owner.warm_factor_replay = true;
+    std::fill_n(owner.tmp1, 8, 25.0);
     std::fill_n(owner.tmp2, 8, -99.0);
   }
   const bool resident = scenario.find("resident-") == 0;
@@ -343,6 +353,15 @@ int main(int argc, char** argv) {
     owner.enqueue();
     assert(owner.finish() && owner.warm_orbitals_ready);
     assert(owner.warm_orbitals[0] == 20.0);
+  } else if (scenario == "early-final-rejection-preserved-ao") {
+    // When tmp1 (AO canonical C) was preserved across a rejected speculative probe,
+    // fitted occupied exchange retains the AO frame while XC occupied frame stays
+    // disabled because tmp2 was overwritten by the probe.
+    assert(owner.is_active && !owner.output.converged && !owner.final_state_ready);
+    assert(owner.warm_orbitals_ready && owner.warm_orbitals_are_ao);
+    assert(owner.occupied_fitted_factor_ready && !owner.occupied_xc_frame_ready);
+    assert(owner.density[0] == 20.0 && owner.warm_orbitals[0] == 25.0);
+    assert(owner.warm_ready && owner.warm[0] == 42.0 && owner.warm_energy == -41.0);
   } else if (scenario == "converged") {
     assert(owner.warm_ready && owner.warm[0] == 10.0);
     assert(owner.warm_energy == owner.physical.electronic_energy);
@@ -407,6 +426,7 @@ int main(int argc, char** argv) {
         "converged",
         "stationary-confirmation",
         "early-final-rejection",
+        "early-final-rejection-preserved-ao",
         "resident-converged",
         "resident-frozen",
         "resident-unconverged",

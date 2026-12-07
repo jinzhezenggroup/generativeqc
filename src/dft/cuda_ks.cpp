@@ -317,8 +317,12 @@ std::size_t cuda_ks_rebuild_state_bytes(std::size_t nao, unsigned spins, unsigne
 }
 
 std::size_t cuda_ks_point_batch_budget(const CudaXcLayout& layout) {
+  // Lower the meta-GGA large-batch threshold to nao >= 256 and npoint >= 131072
+  // so medium-sized grid_level=2 molecules receive the same 1 GiB compact
+  // point-batch budget as larger grids without altering small-grid resource
+  // bounds.
   const bool large =
-      layout.nao >= 512 && layout.npoint >= (1U << 19) && layout.jets >= 4 && layout.work_jets >= 4;
+      layout.nao >= 256 && layout.npoint >= (1U << 17) && layout.jets >= 4 && layout.work_jets >= 4;
   return large ? std::size_t{1} << 30
                : product(std::size_t{32} << 20, std::max(layout.jets, layout.work_jets));
 }
@@ -2701,7 +2705,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         };
         // Large meta-GGA grids amortize point launches with wider bounded
         // batches. Explicit caps and public-ledger refusal remain authoritative.
-        const bool large_point_batch = xc_layout.nao >= 512 && xc_layout.npoint >= (1U << 19) &&
+        const bool large_point_batch = xc_layout.nao >= 256 && xc_layout.npoint >= (1U << 17) &&
                                        xc_layout.jets >= 4 && xc_layout.work_jets >= 4;
         const auto point_batch_tiles =
             point_batch_size("GENERATIVEQC_CUDA_XC_BATCH_TILES", large_point_batch ? 64 : 32);
@@ -2860,6 +2864,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       ++movement.synchronizations;
       cold_fitted_factor_ready = scf::density_seed_reconstruction_accepted(errors[0], errors[1]);
       occupied_fitted_factor_ready = cold_fitted_factor_ready;
+      occupied_xc_frame_ready = cold_fitted_factor_ready && !device_chunk_mode;
       runtime::cuda_trace::trace_counter(
           cold_fitted_factor_ready ? "accepted" : "reconstruction_rejected", 1);
     } catch (...) {
@@ -4901,23 +4906,39 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // On a soft orbital manifold the extrapolated density can move much more
     // than the actual unshifted canonical density. Audit the latter directly:
     // its Löwdin-metric maximum is a separate gate from the AO proposal RMS.
+    // When a restricted fitted-exchange solve runs a speculative probe, borrow
+    // the dead Coulomb matrix `j` to preserve `tmp1` (the exact AO canonical C
+    // of `proposal`) across a rejected probe so the next iteration retains
+    // `ri_k_occupied` and its final force-response occupied projection lease.
+    bool preserved_proposal_ao = false;
+    const auto run_early_final_probe = [&] {
+      const bool save_ao = fitted_exchange && spins == 1 && !root_following.active() &&
+                           !incremental_direct_jk && warm_factor_replay_enabled();
+      if (save_ao)
+        check(
+            cudaMemcpyAsync(j, tmp1, elements * sizeof(double), cudaMemcpyDeviceToDevice, stream));
+      early_final_probe_ran = true;
+      converged = probe_current_final_state();
+      if (save_ao && !converged) {
+        check(
+            cudaMemcpyAsync(tmp1, j, elements * sizeof(double), cudaMemcpyDeviceToDevice, stream));
+        preserved_proposal_ao = true;
+      }
+    };
     if (!orbital_policy && canonical_final_probe && has_energy_history && full_energy_history &&
         output.energy_change < options.energy_tolerance &&
         physical.residual < physical_stationarity_tolerance() &&
         physical.maximum_residual < physical_stationarity_tolerance()) {
-      early_final_probe_ran = true;
-      converged = probe_current_final_state();
+      run_early_final_probe();
     } else if (converged && (standard_convergence_active() || automatic_program)) {
-      early_final_probe_ran = true;
-      converged = probe_current_final_state();
+      run_early_final_probe();
     } else if (!orbital_policy && !converged && early_final_probe_eligible && has_energy_history &&
                full_energy_history && output.energy_change < options.energy_tolerance &&
                physical.density_change < options.density_tolerance &&
                early_ks_final_probe_stationary(stopping, options.compute_forces ||
                                                              following_force_requested ||
                                                              options.export_physical_reference)) {
-      early_final_probe_ran = true;
-      converged = probe_current_final_state();
+      run_early_final_probe();
     }
     // Once the initialized target already passes every physical stationarity
     // gate, confirm its energy with another complete F[D] at that same D.
@@ -5124,7 +5145,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       } else if (is_active) {
         check(cudaMemcpyAsync(density, proposal, elements * sizeof(double),
                               cudaMemcpyDeviceToDevice, stream));
-        if (early_final_probe_ran || root_following.active()) {
+        if ((early_final_probe_ran && !preserved_proposal_ao) || root_following.active()) {
           // The rejected proof borrowed tmp1/tmp2/effective/residual. Proposal
           // D has separate storage, but its old eigen scratch is no longer a
           // valid warm orbital frame. The next ordinary sweep rebuilds it.
@@ -5140,7 +5161,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
           warm_orbitals_are_ao = retain_ao;
           ++movement.warm_orbital_frames_retained;
           occupied_fitted_factor_ready = fitted_exchange;
-          occupied_xc_frame_ready = !device_chunk_mode;
+          occupied_xc_frame_ready = !device_chunk_mode && !preserved_proposal_ao;
         }
       } else {
         occupied_fitted_factor_ready = false;
