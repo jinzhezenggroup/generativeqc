@@ -1,0 +1,88 @@
+{
+  "initial_fetch": {
+    "start_utc": "2026-12-07T12:36:18Z",
+    "finish_utc": "2026-12-07T12:36:20Z",
+    "revision": "60b7dbeab0381f0e1976b9970a03000199aa4d44"
+  },
+  "refresh": {
+    "start_utc": "2026-12-07T12:41:12Z",
+    "finish_utc": "2026-12-07T12:41:14Z",
+    "revision": "670cc909bf39ff64dc2a2b1402293cbda056081d"
+  },
+  "C": {
+    "local_head": "327aaaccf55b6ba0d77d3db5985c603205da17b7",
+    "local_base": "670cc909bf39ff64dc2a2b1402293cbda056081d",
+    "increment_sha256": "aeb09e0d2e6456508fe45245a3134e1e63f665b9dc461f772bf508c3f5d12271",
+    "increment_paths": [
+      ".agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md",
+      "python/generativeqc_compiler/dft/xc_lowering_profile.py",
+      "python/generativeqc_compiler/dft/xc_potential_lowering.py",
+      "src/dft/compact_range_df_policy.hpp",
+      "src/dft/cuda_ks.cpp",
+      "src/dft/cuda_ks.hpp",
+      "src/dft/cuda_stationary_controller.cpp",
+      "src/dft/cuda_stationary_controller.hpp",
+      "src/dft/cuda_xc.cpp",
+      "src/dft/cuda_xc.hpp",
+      "src/dft/ks_tile_policy.hpp",
+      "src/methods/dft_method.cpp",
+      "tests/python/test_cuda_ks_local_ao_capability.py",
+      "tests/python/test_cuda_lowering_profile.py",
+      "tests/python/test_ks_mixed_retry_handoff.py",
+      "tests/python/test_ks_tile_policy.py"
+    ],
+    "remote_readback": {
+      "headRefOid": "0caa0d145263bb0189fbcfbcc545ca31ee619bb8",
+      "isDraft": true,
+      "state": "OPEN"
+    },
+    "qz_label": "ci-C-327aaaccf"
+  },
+  "B": {
+    "local_rebase_against_initial_m2": "18a0b641198f624ab0fd6512d5c567142f40b747",
+    "current_master_merge_command": [
+      "git",
+      "merge-tree",
+      "--write-tree",
+      "670cc909bf39ff64dc2a2b1402293cbda056081d",
+      "18a0b641198f624ab0fd6512d5c567142f40b747"
+    ],
+    "exit": 1,
+    "stdout": "fa8eb14df85c585bec36aca43c352364e82e265d\n100644 44c7d5e40d59e1735379d77eaaaa95fb1b5db840 1\tsrc/scf/cuda/df_gradient_bridge.cu\n100644 19bfb44b29f6b8ad65b61fac68b99a91f7cd9c80 2\tsrc/scf/cuda/df_gradient_bridge.cu\n100644 410c6f18b91e9169a99ecbe55b946151482f5569 3\tsrc/scf/cuda/df_gradient_bridge.cu\n\nAuto-merging src/scf/cuda/df_gradient_bridge.cu\nCONFLICT (content): Merge conflict in src/scf/cuda/df_gradient_bridge.cu\nAuto-merging tests/python/test_df_response_tile_budget.py\n",
+    "stderr": "",
+    "conflicts": [
+      "src/scf/cuda/df_gradient_bridge.cu"
+    ],
+    "changed_capacity_rule": "Upstream min(512,capacity). B chooses min(512,capacity) only for the packed erf owner and min(64,capacity) otherwise."
+  },
+  "nb3": {
+    "notebook": "gqc-dft-t1x-wb97x-1207c",
+    "node": "qb-prod-gpu404",
+    "initial_build_source": {
+      "revision": "60b7dbeab0381f0e1976b9970a03000199aa4d44",
+      "tree": "86c8bff99e0b14a94f6c3460474c960f2bd182c8",
+      "fetch_utc": "2026-12-07T12:36:20Z",
+      "source_archive_sha256": "fd01df5821e55512b8fa6210913512ced94d78da969a33147cb025f2680fec7d",
+      "native_source_identity": "c04f1d9cd481014e811f03fdfde460c416a6255edcbb49460720a94226a5842e",
+      "task_files": {
+        "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+      },
+      "base_archive_sha256": "d5ff9cc082fb96e0ab009195e60184c17741ddfe4a589000954f98d0e48d9984",
+      "overlay_sha256": "07ac379ef146f4cd35c061b9755435b1cb57e05840383d031069def205e30bf6",
+      "inventory_sha256": "ce13f83f96b41b24ac5414fdd22c2ee4cb2cae06702bef8c70b53463aca18c46",
+      "changed_files": 984,
+      "removed_files": 587,
+      "protocol": {
+        "use": "Stage 2 round 2, notebook diagnostics on registered off-block controls"
+      },
+      "base_revision": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e"
+    },
+    "launch": [
+      "M2=14931",
+      "",
+      "OK"
+    ],
+    "timing_declared": false,
+    "timing_launched": false
+  }
+}
