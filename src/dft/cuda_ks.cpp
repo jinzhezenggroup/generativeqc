@@ -501,6 +501,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   std::size_t geometry_lr_device_bytes{};
   unsigned pending_iterations{};
   std::uint64_t pending_residual_matrix_products{};
+  bool pending_diis_executed{};
   std::array<std::uint64_t, kCudaKsChunkCapacity> pending_generations{};
   runtime::SolverRegionCudaExecutor solver_region_executor;
   runtime::CompiledExecutionRegion device_chunk_region;
@@ -1323,7 +1324,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                   scf::PrecisionDtype::Fp32, scf::PrecisionArithmeticMode::Mixed, 1,
                                   scf::PrecisionDtype::Fp64, scf::PrecisionDtype::Fp32);
       }
-      if (!final_closure)
+      if (pending_diis_executed)
         record_precision_operator(scf::PrecisionOperatorKind::Diis, scf::PrecisionDtype::Fp64,
                                   scf::PrecisionArithmeticMode::Strict);
       if (stabilize_occupations || root_following.active())
@@ -4610,17 +4611,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
         runtime::cuda_trace::trace_counter("orthogonal_diis_residuals", 1);
       }
       if (final_closure) {
+        pending_diis_executed = false;
         // Discard DIIS history and rebuild the closure proposal from F[D].
         // A stationary UKS occupation cycle still needs its virtual-space
         // shift, as on CPU. Export separately validates the unshifted F[D].
         check(cudaMemcpyAsync(effective, fock, elements * sizeof(double), cudaMemcpyDeviceToDevice,
                               stream));
       } else if (skip_cold_seed_diis && output.iterations == 0) {
+        pending_diis_executed = false;
         // Diagonalize the unrelaxed native cold-guess Fock directly without
         // inserting its large-residual error vector into the Pulay DIIS ring.
         check(cudaMemcpyAsync(effective, fock, elements * sizeof(double), cudaMemcpyDeviceToDevice,
                               stream));
       } else if (cold_fock_startup && output.iterations < kColdFockStartupIterations) {
+        pending_diis_executed = false;
         // The first history slot is dead until Pulay starts. Retain the
         // preceding damped proposal there, not a mislabeled physical history.
         // The last warmup proposal is unmodified F[D]; all warmup sweeps count
@@ -4632,6 +4636,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         runtime::cuda_trace::trace_counter(damp ? "startup_damped_focks" : "startup_current_focks",
                                            1);
       } else {
+        pending_diis_executed = true;
         if (ordered_diis_gram) {
           launch_update_diis_cached_gram(1, 32, 0, stream, 1, n, spins, history, fock,
                                          history_residual, enabled, fock_history, residual_history,
