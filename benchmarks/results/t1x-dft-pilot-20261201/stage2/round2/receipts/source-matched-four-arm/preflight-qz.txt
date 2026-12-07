@@ -1,0 +1,6 @@
+qz CPU, Python 3.13.12, no CUDA.
+PASS bundle SHA-256 and shell syntax on qz.
+PASS declared worker, tune/development membership, rotation and adaptive repeat fixtures.
+PASS synthetic source-matched reducer, frozen projection, and B-park arm selection.
+PASS archived worker counters fixture, with inside-declined and outside-envelope cases separated.
+Synthetic fixture values do not enter the qualification or performance tables.
