@@ -151,3 +151,17 @@ requeued at 09:14:57Z via the ordinary squash queue with the head
 pinned. The new queue commit `3b8432d6` has the same parent and tree
 as the first. See the [queue receipt](A-queue-retry.json).
 A CPU-only GCC reproduction was started on qz while the retry runs.
+
+## Native GCC check on qz
+
+The [qz CTest comparison](A-qz-gcc-recheck.json) used the stock native
+test command and Release, CUDA-off GCC configuration. A completed
+all 174 cases. Its CTest step took 822.96 s and the local run from
+configuration through CTest took 1,002 s, so the GitHub timeout did
+not recur on qz.
+
+Three qz failures were reproduced on the unchanged parent
+`a0db0526f` with the same errors, including the identical RHF-F12
+energy difference. The receipt gives the exact CTest failures and
+both head identities. No production or test change was made for
+those host differences. The queue retry still uses the approved tree.
