@@ -58,6 +58,7 @@ bool wb97x_domain=false;
 namespace core { struct System {}; }
 namespace scf {
 using generativeqc::scf::DfCompactKsPackedRank;
+using generativeqc::scf::compact_ks_erf_packing_request;
 enum class FockSpin { Restricted, Unrestricted };
 enum class FockBackend { Cpu, Cuda };
 enum class FockApproximation { Exact, DensityFitted };
@@ -123,9 +124,11 @@ int ks_fitted_projection_reservation(const core::System&,const ExecutionPlan&,sc
   return 0;
 }
 struct Primary {
+  struct Diagnostic { bool compact_ks_packing_selected{}; };
   scf::Strategy strategy() const { return {{{scf::FockApproximation::DensityFitted}}}; }
   const core::System* auxiliary_system() const { return nullptr; }
   bool density_fitting_response_valid() const noexcept { return true; }
+  Diagnostic diagnostic() const noexcept { return {}; }
 };
 namespace runtime::df_progress {
 struct Scope { explicit Scope(const char*) {} void finish() {} };
@@ -140,7 +143,6 @@ struct Owner {
   std::unique_ptr<scf::PreparedFockPlan> range_correction_;
   const int* capacity_{};
   bool fitted_lr_response_refused_{};
-  bool compact_df_packing_{};
   bool cuda_stationary_shape_binding() const noexcept { return wb97x_domain; }
 """
 
