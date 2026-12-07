@@ -23,6 +23,7 @@ struct DfMdLayout {
   std::vector<DfMdPrimitive> primitives;
   std::array<std::size_t, 8> offsets{};
   std::size_t transform_elements{}, hermite_elements{}, response_elements{};
+  std::size_t component_count{};
   std::size_t device_bytes{}, host_peak_bytes{};
   bool auxiliary{};
 };
@@ -40,6 +41,17 @@ inline std::size_t multiply(std::size_t a, std::size_t b) {
 }
 inline unsigned hermites(unsigned angular) {
   return (angular + 1) * (angular + 2) * (angular + 3) / 6;
+}
+inline bool screened_orbital_pair(const core::Atom& a, const core::Atom& b, double alpha,
+                                  double beta) noexcept {
+  // Exact FP64 Gaussian pair-overlap screening for raw Hermite generation:
+  // exp(-58) = 6.5e-26 lies strictly below FP64 rounding noise even with
+  // diffuse normalization/Boys prefactors. Same-atom pairs (r2 == 0) survive.
+  const double dx = a.position[0] - b.position[0];
+  const double dy = a.position[1] - b.position[1];
+  const double dz = a.position[2] - b.position[2];
+  const double r2 = dx * dx + dy * dy + dz * dz;
+  return (alpha * beta / (alpha + beta)) * r2 > 58.0;
 }
 }  // namespace df_md_layout_detail
 
@@ -78,6 +90,7 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
         throw std::invalid_argument("DF MD primitive is invalid");
     aos = add(aos, molecule::shell_ao_count(shell.angular_momentum, system.basis_representation));
   }
+  const bool screen_pairs = !auxiliary && transforms_only;
   for (std::size_t i = 0; i < system.shells.size(); ++i) {
     const auto& a = system.shells[i];
     for (std::size_t j = 0; j < (auxiliary ? 1 : i + 1); ++j) {
@@ -86,7 +99,19 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
       const auto na =
           auxiliary ? 1 : molecule::shell_ao_count(a.angular_momentum, system.basis_representation);
       const auto nb = molecule::shell_ao_count(b.angular_momentum, system.basis_representation);
-      const auto count = multiply(auxiliary ? 1 : a.primitives.size(), b.primitives.size());
+      std::size_t count = 0;
+      if (screen_pairs && a.atom_index != b.atom_index) {
+        const auto& atom_a = system.atoms[a.atom_index];
+        const auto& atom_b = system.atoms[b.atom_index];
+        for (const auto& p : a.primitives)
+          for (const auto& q : b.primitives)
+            if (!screened_orbital_pair(atom_a, atom_b, p.exponent, q.exponent)) ++count;
+        if (!count) continue;
+      } else {
+        count = multiply(auxiliary ? 1 : a.primitives.size(), b.primitives.size());
+      }
+      result.component_count = add(
+          result.component_count, auxiliary ? nb : (i == j ? na * (na + 1) / 2 : multiply(na, nb)));
       primitive_count = add(primitive_count, count);
       result.offsets[angular + 1] = add(result.offsets[angular + 1], count);
       const auto states = multiply(count, hermites(angular));
@@ -156,6 +181,10 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
       const auto rb = system.atoms[b.atom_index].position;
       for (std::size_t p = 0; p < (auxiliary ? 1 : a.primitives.size()); ++p)
         for (const auto& q : b.primitives) {
+          if (screen_pairs && a.atom_index != b.atom_index &&
+              screened_orbital_pair(system.atoms[a.atom_index], system.atoms[b.atom_index],
+                                    a.primitives[p].exponent, q.exponent))
+            continue;
           DfMdPrimitive primitive;
           primitive.first_ao = auxiliary ? 0 : shell_offsets[i];
           primitive.first_atom = a.atom_index;

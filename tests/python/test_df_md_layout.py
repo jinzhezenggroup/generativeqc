@@ -83,6 +83,46 @@ def test_invalid_metadata_fails_before_device_preparation(
     )
 
 
+@pytest.mark.parametrize("angular", (0, 1, 2, 3))
+@pytest.mark.parametrize("spherical", (False, True))
+def test_transforms_only_screens_distant_pairs_with_exact_component_census(
+    layout_probe: Any, angular: int, spherical: bool
+) -> None:
+    """Exact exp(-58) bra-overlap screening drops only distant transforms_only pairs."""
+    near = np.zeros(8, dtype=np.uint64)
+    far_unscreened = np.zeros(8, dtype=np.uint64)
+    far_screened = np.zeros(8, dtype=np.uint64)
+    assert (
+        layout_probe.layout(angular, spherical, False, 0, UNLIMITED, UNLIMITED, near)
+        == 0
+    )
+    # mutation=8 moves atom 1 to R=25 bohr so mu_min * R^2 > 58 for all cross primitives.
+    assert (
+        layout_probe.layout(
+            angular, spherical, False, 8, UNLIMITED, UNLIMITED, far_unscreened
+        )
+        == 0
+    )
+    assert (
+        layout_probe.layout(
+            angular, spherical, False, 9, UNLIMITED, UNLIMITED, far_screened
+        )
+        == 0
+    )
+    # Unscreened (transforms_only=false) keeps all 4 + 6 + 9 = 19 primitive pairs.
+    assert int(far_unscreened[2]) == 4 + 6 + 9
+    # Screened (transforms_only=true) retains all 4 + 9 = 13 same-atom primitive pairs
+    # and drops the 6 distant cross-atom primitive pairs with overlap < exp(-58).
+    assert int(far_screened[2]) == 4 + 9
+    na = 2 * angular + 1 if spherical else (angular + 1) * (angular + 2) // 2
+    # Component count drops from 2*na*(2*na+1)/2 to 2 * na*(na+1)/2 (same-shell pairs only).
+    assert int(far_unscreened[7]) == (2 * na) * (2 * na + 1) // 2
+    assert int(far_screened[7]) == 2 * (na * (na + 1) // 2)
+    # Preflight device bytes match materialized device bytes identically.
+    assert int(far_screened[6]) == int(far_screened[0])
+    assert int(far_screened[0]) < int(near[0])
+
+
 _PROBE = r"""
 #include <limits>
 #include "scf/cuda/df_md_layout.hpp"
@@ -99,6 +139,7 @@ extern "C" int layout(unsigned angular, unsigned spherical, unsigned auxiliary, 
                                             : GENERATIVEQC_BASIS_CARTESIAN;
     std::string detail;
     if (molecule::validate_and_normalize(system,detail)!=GENERATIVEQC_STATUS_SUCCESS) return 3;
+    bool transforms_only = false;
     switch(mutation) {
       case 1: system.shells.clear(); break;
       case 2: system.shells[0].atom_index=system.atoms.size(); break;
@@ -107,12 +148,15 @@ extern "C" int layout(unsigned angular, unsigned spherical, unsigned auxiliary, 
       case 5: system.shells[0].primitives[0].coefficient=std::numeric_limits<double>::quiet_NaN(); break;
       case 6: system.atoms[0].position[0]=std::numeric_limits<double>::infinity(); break;
       case 7: system.shells[0].primitives[0].coefficient=1e308; break;
+      case 8: system.atoms[1].position={25.0,0.0,0.0}; break;
+      case 9: system.atoms[1].position={25.0,0.0,0.0}; transforms_only=true; break;
     }
-    output[6]=df_md_layout_device_bytes(system,auxiliary,device,host);
-    const auto prepared=make_df_md_layout(system,auxiliary,device,host);
+    output[6]=df_md_layout_detail::layout(system,auxiliary,device,host,false,transforms_only).device_bytes;
+    const auto prepared=df_md_layout_detail::layout(system,auxiliary,device,host,true,transforms_only);
     output[0]=prepared.device_bytes; output[1]=prepared.host_peak_bytes;
     output[2]=prepared.primitives.size(); output[3]=prepared.aos.size();
     output[4]=prepared.transform_elements; output[5]=prepared.hermite_elements;
+    output[7]=prepared.component_count;
     // Independently check the upload boundary: component and Hermite ranges
     // are contiguous, disjoint and terminate at their advertised capacities.
     std::size_t e=0,h=0;

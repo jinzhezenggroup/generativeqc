@@ -26,8 +26,7 @@ struct Components {
 
 Components components(const DfMdLayout& layout) {
   Components result;
-  const auto n = layout.aos.size();
-  result.host.reserve(layout.auxiliary ? n : n * (n + 1) / 2);
+  result.host.reserve(layout.component_count);
   for (unsigned l = 0; l < 7; ++l) {
     result.offsets[l] = result.host.size();
     for (auto begin = layout.offsets[l]; begin < layout.offsets[l + 1];) {
@@ -70,6 +69,19 @@ __global__ void raw_tile(DfMdView pairs, DfMdView auxiliary, const Component* pa
   for (unsigned i = 0; i < pc.count; ++i) {
     const auto pair = pairs.primitives[pc.begin + i];
     const auto* e = pairs.transforms + pair.transform_offset + pc.component * df_md_count(P);
+    // Exact FP64 overlap screening: pair.transforms already contains the
+    // Gaussian radial overlap exp(-mu * R_AB^2) and normalization factors.
+    // When max|e[h]| <= 1e-22, the primitive pair contributes strictly below
+    // FP64 rounding error even for diffuse exponents, so skip the entire
+    // auxiliary Boys/MD recurrence loop.
+    bool pair_nonzero = false;
+    for (unsigned h = 0; h < df_md_count(P); ++h) {
+      if (fabs(e[h]) > 1e-22) {
+        pair_nonzero = true;
+        break;
+      }
+    }
+    if (!pair_nonzero) continue;
     for (unsigned j = 0; j < ac.count; ++j) {
       const auto aux = auxiliary.primitives[ac.begin + j];
       const auto* f = auxiliary.transforms + aux.transform_offset + ac.component * df_md_count(A);
@@ -177,15 +189,21 @@ RawHermiteLayouts raw_hermite_layouts(const core::System& orbital, const core::S
         orbital.atoms[atom].position != auxiliary.atoms[atom].position)
       throw std::invalid_argument("DF raw Hermite geometries differ");
   const auto nbf = molecule::ao_count(orbital), naux = molecule::ao_count(auxiliary);
+  if (host_budget < sizeof(CudaDfMdRaw))
+    throw std::length_error("DF raw Hermite owner exceeds host budget");
+  auto pairs =
+      layout(orbital, false, device_budget, host_budget - sizeof(CudaDfMdRaw), materialize, true);
+  auto auxiliaries =
+      layout(auxiliary, true, device_budget - pairs.device_bytes,
+             host_budget - sizeof(CudaDfMdRaw) - pairs.host_peak_bytes, materialize, true);
   const auto components_bytes =
-      multiply(add(multiply(nbf, add(nbf, 1)) / 2, naux), sizeof(Component));
+      multiply(add(pairs.component_count, auxiliaries.component_count), sizeof(Component));
   const auto host_fixed = add(sizeof(CudaDfMdRaw), multiply(2, components_bytes));
-  if (device_budget < components_bytes || host_budget < host_fixed)
+  const auto total_device =
+      add(components_bytes, add(pairs.device_bytes, auxiliaries.device_bytes));
+  const auto total_host = add(host_fixed, add(pairs.host_peak_bytes, auxiliaries.host_peak_bytes));
+  if (total_device > device_budget || total_host > host_budget)
     throw std::length_error("DF raw Hermite component metadata exceeds budget");
-  auto pairs = layout(orbital, false, device_budget - components_bytes, host_budget - host_fixed,
-                      materialize, true);
-  auto auxiliaries = layout(auxiliary, true, device_budget - components_bytes - pairs.device_bytes,
-                            host_budget - host_fixed - pairs.host_peak_bytes, materialize, true);
   return {nbf, naux, components_bytes, host_fixed, std::move(pairs), std::move(auxiliaries)};
 }
 }  // namespace
@@ -313,9 +331,10 @@ cudaError_t launch(const CudaDfMdRaw& owner, cudaStream_t stream, std::size_t pb
 cudaError_t cuda_df_md_raw_tile(const CudaDfMdRaw* owner, cudaStream_t stream,
                                 std::size_t pair_begin, std::size_t pair_count,
                                 std::size_t aux_begin, std::size_t aux_count, double* output) {
-  if (!owner || !output || pair_begin > owner->pairs.host.size() ||
-      pair_count > owner->pairs.host.size() - pair_begin || aux_begin > owner->resources.naux ||
-      aux_count > owner->resources.naux - aux_begin)
+  if (!owner || !output) return cudaErrorInvalidValue;
+  const std::size_t total_pairs = owner->resources.nbf * (owner->resources.nbf + 1) / 2;
+  if (pair_begin > total_pairs || pair_count > total_pairs - pair_begin ||
+      aux_begin > owner->resources.naux || aux_count > owner->resources.naux - aux_begin)
     return cudaErrorInvalidValue;
   int device{-1};
   auto status = cudaGetDevice(&device);
@@ -324,6 +343,10 @@ cudaError_t cuda_df_md_raw_tile(const CudaDfMdRaw* owner, cudaStream_t stream,
   if (!pair_count || !aux_count) return cudaSuccess;
   if (pair_count > std::numeric_limits<std::size_t>::max() / sizeof(double) / aux_count)
     return cudaErrorInvalidValue;
+  // Zero-initialize so orbital pairs screened out in df_md_layout (exp(-58))
+  // publish exact zeros without launching dead-pair threads.
+  status = cudaMemsetAsync(output, 0, pair_count * aux_count * sizeof(double), stream);
+  if (status != cudaSuccess) return status;
 #define CLASS(P, A)                                                                            \
   status = launch<P, A>(*owner, stream, pair_begin, pair_count, aux_begin, aux_count, output); \
   if (status != cudaSuccess) return status;

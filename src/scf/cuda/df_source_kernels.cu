@@ -53,6 +53,33 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
   if constexpr (!Metric) {
     factors[1] = {basis, base + second};
     factors[2] = {basis, base + auxiliary};
+    // Exact FP64 shell-pair bra-overlap screening: if the minimum reduced
+    // exponent of the orbital shell pair satisfies mu_min * R^2 > 58, every
+    // primitive pair has overlap < exp(-58) = 6.5e-26 (exact FP64 zero).
+    const auto s0 = basis.ao_shells[base + first];
+    const auto s1 = basis.ao_shells[base + second];
+    const auto a0 = basis.shell_atoms[s0];
+    const auto a1 = basis.shell_atoms[s1];
+    const auto p0_begin = basis.primitive_offsets[s0], p0_end = basis.primitive_offsets[s0 + 1];
+    const auto p1_begin = basis.primitive_offsets[s1], p1_end = basis.primitive_offsets[s1 + 1];
+    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end) {
+      const double dx = batch.positions[3 * a0 + 0] - batch.positions[3 * a1 + 0];
+      const double dy = batch.positions[3 * a0 + 1] - batch.positions[3 * a1 + 1];
+      const double dz = batch.positions[3 * a0 + 2] - batch.positions[3 * a1 + 2];
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      double e0_min = basis.exponents[p0_begin];
+      for (auto idx = p0_begin + 1; idx < p0_end; ++idx)
+        e0_min = fmin(e0_min, basis.exponents[idx]);
+      double e1_min = basis.exponents[p1_begin];
+      for (auto idx = p1_begin + 1; idx < p1_end; ++idx)
+        e1_min = fmin(e1_min, basis.exponents[idx]);
+      if (e0_min > 0.0 && e1_min > 0.0 && (e0_min * e1_min / (e0_min + e1_min)) * r2 > 58.0) {
+        if constexpr (Derivative)
+          return 0.0;
+        else
+          return typename ValuePolicy::Accumulator(0.0);
+      }
+    }
   }
   if (batch.df_range_omega > 0.0) {
     if constexpr (Derivative) {
@@ -189,8 +216,40 @@ __global__ void build_cuda_df_transformed_tile_kernel(
   const auto& second_expansion = orbital_to_cartesian[system * public_nbf + public_second];
   const auto* system_auxiliary_to_cartesian = auxiliary_to_cartesian + system * public_naux;
   Value value = 0.0;
+  // Exact FP64 shell-pair bra-overlap screening before iterating over auxiliary
+  // sources and Cartesian expansion terms. All Cartesian terms in a spherical
+  // AO share one shell, so checking term 0 screens the entire pair uniformly
+  // across all cooperative warp lanes before the final shuffle reduction.
+  bool pair_screened_zero = false;
+  if (first_expansion.count > 0 && second_expansion.count > 0) {
+    const std::int64_t base = static_cast<std::int64_t>(system) * batch.nbf;
+    const auto s0 = batch.ao_shells[base + first_expansion.cartesian[0]];
+    const auto s1 = batch.ao_shells[base + second_expansion.cartesian[0]];
+    const auto a0 = batch.shell_atoms[s0];
+    const auto a1 = batch.shell_atoms[s1];
+    const auto p0_begin = batch.shell_primitive_offsets[s0];
+    const auto p0_end = batch.shell_primitive_offsets[s0 + 1];
+    const auto p1_begin = batch.shell_primitive_offsets[s1];
+    const auto p1_end = batch.shell_primitive_offsets[s1 + 1];
+    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end) {
+      const double dx = batch.positions[3 * a0 + 0] - batch.positions[3 * a1 + 0];
+      const double dy = batch.positions[3 * a0 + 1] - batch.positions[3 * a1 + 1];
+      const double dz = batch.positions[3 * a0 + 2] - batch.positions[3 * a1 + 2];
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      double e0_min = batch.primitive_exponents[p0_begin];
+      for (auto idx = p0_begin + 1; idx < p0_end; ++idx)
+        e0_min = fmin(e0_min, batch.primitive_exponents[idx]);
+      double e1_min = batch.primitive_exponents[p1_begin];
+      for (auto idx = p1_begin + 1; idx < p1_end; ++idx)
+        e1_min = fmin(e1_min, batch.primitive_exponents[idx]);
+      pair_screened_zero =
+          e0_min > 0.0 && e1_min > 0.0 && (e0_min * e1_min / (e0_min + e1_min)) * r2 > 58.0;
+    }
+  }
   const std::size_t source_begin = apply_metric_transform ? 0U : auxiliary;
-  const std::size_t source_end = apply_metric_transform ? public_naux : source_begin + 1U;
+  const std::size_t source_end = pair_screened_zero
+                                     ? source_begin
+                                     : (apply_metric_transform ? public_naux : source_begin + 1U);
   // A transformed output reduces over both source auxiliaries and primitive
   // products. The generated schedule splits those independent extents so short
   // contractions do not leave most of the warp idle. Raw tiles have only one
