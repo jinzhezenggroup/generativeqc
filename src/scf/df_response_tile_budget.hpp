@@ -1,10 +1,24 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <initializer_list>
 #include <limits>
 
 namespace generativeqc::scf {
+
+constexpr std::size_t df_spectral_response_capacity(bool compact, std::size_t capacity) noexcept {
+  return std::min<std::size_t>(compact ? 512 : 64, capacity);
+}
+
+/** The ledger and the allocator use the same monotone retreat. A zero return
+ * preserves the original refusal when halving would not release storage. */
+template <class Workspace>
+std::size_t smaller_df_response_panel(std::size_t tile, std::size_t elements,
+                                      const Workspace& workspace) {
+  const auto smaller = tile / 2;
+  return smaller && workspace(smaller) < elements ? smaller : 0;
+}
 
 /** Disjoint fixed intervals for occupied response, measured in doubles.
  * General/raw and truncated consumers retain four metric matrices. A fitted

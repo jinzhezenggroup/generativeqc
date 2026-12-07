@@ -14,6 +14,7 @@
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/cuda_resources.cuh"
 #include "scf/cuda/rhf_policy.hpp"
+#include "scf/cuda_df_gradient.hpp"
 #include "scf/cuda_fock_execution.hpp"
 #include "scf/cuda_one_electron_gradient.hpp"
 #include "xc_cpu_generated.hpp"
@@ -309,9 +310,10 @@ generativeqc_status CudaStationaryController::gradient(
     const scf::ResolvedFockBuild* range, const CudaKsResidentNonlocalFeaturesBinding* nonlocal,
     const scf::PreparedFockPlan* range_provider,
     const CudaKsResidentFittedProjectionBinding* fitted_projection,
-    const CudaKsResidentOccupiedFactorBinding* occupied_factor) {
+    const CudaKsResidentOccupiedFactorBinding* occupied_factor, bool compact_range_df) {
   detail.clear();
   center_pair_token_ = {};
+  scf::DfGradientResources erf_response;
   struct ReuseAttempt {
     NonlocalOwner* owner;
     bool complete{};
@@ -637,7 +639,7 @@ generativeqc_status CudaStationaryController::gradient(
                      ? range_provider->consume_fitted_energy_derivatives(
                            device_, reinterpret_cast<void*>(range_binding.stream), density.alpha,
                            density.beta, weights.density, consume, detail, true, nullptr, false,
-                           occupied_factor ? &factor : nullptr)
+                           occupied_factor ? &factor : nullptr, compact_range_df, &erf_response)
                      : scf::consume_prepared_cuda_direct_long_range_derivatives_device(
                            *range_provider, density.alpha, density.beta, density.matrix_elements,
                            consume, detail);
@@ -730,6 +732,8 @@ generativeqc_status CudaStationaryController::gradient(
     runtime::cuda_trace::trace_counter("grid_tile_points", tile_points_);
     runtime::cuda_trace::trace_counter("shared_nonlocal_grid", shared_nonlocal_grid ? 1 : 0);
     resources_.force_tile_points = tile_points_;
+    resources_.erf_spectral_panel = erf_response.spectral_panel;
+    resources_.erf_capacity_spectral_panel = erf_response.capacity_spectral_panel;
     output.swap(candidate);
     // The force owner and its grid use private streams. Successful terminal
     // completion fences their writes before publication on the KS lease.

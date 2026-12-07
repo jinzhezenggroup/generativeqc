@@ -1731,8 +1731,12 @@ generativeqc_status execute_cuda_df_hf_gradient(
       const bool single_fitted_tensor = device_metric->full_rank && !borrowed && !whitened &&
                                         !raw_coulomb && panel_capacity / 2 < a &&
                                         panel_capacity > a;
+      // The compact radial owner qualifies a larger panel. The existing
+      // workspace quote and allocation retry still bound its executed width.
+      const bool capacity_spectral_panel =
+          resident_force && resident_force->capacity_spectral_panel;
       const auto capacity =
-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
+          spectral_occupied ? df_spectral_response_capacity(capacity_spectral_panel, panel_capacity)
           : owned_occupied
               ? std::min(occupied_tile,
                          (recycle_projection ? occupied->recyclable_final_projection_elements
@@ -1820,8 +1824,8 @@ generativeqc_status execute_cuda_df_hf_gradient(
         // fallback. Apply the same panel reduction as physical OOM recovery,
         // but before making a request known to exceed the bound ledger.
         if (elements > runtime::device_resource_available(device) / sizeof(double)) {
-          const auto smaller = std::max(std::size_t{1}, tile / 2);
-          if (tile <= 1 || workspace_size(smaller) >= elements) throw std::bad_alloc();
+          const auto smaller = smaller_df_response_panel(tile, elements, workspace_size);
+          if (!smaller) throw std::bad_alloc();
           tile = smaller;
           runtime::cuda_trace::trace_counter("response_ledger_panel_replans", 1);
           continue;
@@ -1830,15 +1834,23 @@ generativeqc_status execute_cuda_df_hf_gradient(
           workspace = static_cast<double*>(arena.allocate(elements * sizeof(double)));
           break;
         } catch (const CudaFailure& error) {
-          const auto smaller = std::max(std::size_t{1}, tile / 2);
-          if (error.status != cudaErrorMemoryAllocation || tile <= 1 ||
-              workspace_size(smaller) >= elements)
-            throw;
+          if (error.status != cudaErrorMemoryAllocation) throw;
+          const auto smaller = smaller_df_response_panel(tile, elements, workspace_size);
+          if (!smaller) throw;
           const auto pending = cudaGetLastError();
           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
           tile = smaller;
           runtime::cuda_trace::trace_counter("response_allocation_panel_retries", 1);
         }
+      }
+      if (spectral_occupied) {
+        arena.stats.spectral_panel = tile;
+        arena.stats.capacity_spectral_panel = capacity_spectral_panel;
+        runtime::cuda_trace::trace_counter("response_capacity_spectral_admitted",
+                                           capacity_spectral_panel);
+        runtime::cuda_trace::trace_counter("response_spectral_executed_tile", tile);
+        runtime::cuda_trace::trace_counter("response_spectral_workspace_bytes",
+                                           workspace_size(tile) * sizeof(double));
       }
       // Occupied projection scratch is dead before derivative consumption.
       // Borrow at most 64 auxiliary AO matrices from it: this bounds W
