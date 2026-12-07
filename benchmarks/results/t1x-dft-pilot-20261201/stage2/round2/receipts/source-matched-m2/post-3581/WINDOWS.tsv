@@ -1,0 +1,12 @@
+stage	start_utc	end_utc	node	ledger_label	exit	seconds	card_hours	source
+First master build	2026-12-07T12:38:12Z	2026-12-07T13:23:47Z	qb-prod-gpu404	s2r1-round2-add18-build-M2	0	2735	0.7597222222222222	build-initial/window
+Pre-#3581 M2 build	2026-12-07T13:24:00Z	2026-12-07T13:24:40Z	qb-prod-gpu404	s2r1-round2-add18-build-M2-current	0	40	0.011111111111111112	build-M2/window
+Pre-#3581 C2 build	2026-12-07T13:24:40Z	2026-12-07T13:27:49Z	qb-prod-gpu404	s2r1-round2-add18-build-C2	0	189	0.0525	build-C2/window
+Pre-#3581 C2 test-fixture rebuild	2026-12-07T13:30:47Z	2026-12-07T13:31:10Z	qb-prod-gpu404	s2r1-round2-add18-build-C2-final	0	23	0.006388888888888889	build-C2-final/window
+Initial qualification reader	2026-12-07T13:31:32Z	2026-12-07T13:32:30Z	qb-prod-gpu404	s2r1-round2-add18-qualification	1	58	0.01611111111111111	qualification-reader-v1/window
+Pre-#3581 qualification	2026-12-07T13:36:34Z	2026-12-07T13:49:48Z	qb-prod-gpu404	s2r1-round2-add18-qualification	0	794	0.22055555555555556	qualification/window
+Post-#3581 M2 build	2026-12-07T13:54:25Z	2026-12-07T14:00:56Z	qb-prod-gpu404	s2r1-round2-add18-build-M2-prime	0	391	0.10861111111111112	post-3581/build-M2-prime/window
+Post-#3581 C2 build	2026-12-07T14:00:56Z	2026-12-07T14:03:46Z	qb-prod-gpu404	s2r1-round2-add18-build-C2-prime	0	170	0.04722222222222222	post-3581/build-C2-prime/window
+Post-#3581 qualification	2026-12-07T14:04:34Z	2026-12-07T14:17:20Z	qb-prod-gpu404	s2r1-round2-add18-qualification	0	766	0.2127777777777778	post-3581/qualification/window
+Untimed Nsight launch check	2026-12-07T14:17:20Z	2026-12-07T14:18:29Z	qb-prod-gpu404	s2r1-round2-add18-trace-3581	0	69	0.019166666666666665	post-3581/trace-3581/window
+Declared untraced comparison	2026-12-07T14:19:34Z	2026-12-07T14:54:22Z	qb-prod-gpu404	s2r1-round2-add18-timing	0	2088	0.58	post-3581/timing/window

@@ -1,0 +1,9 @@
+{
+  "gpu_cards": 1,
+  "node": "qb-prod-gpu404",
+  "timed_and_diagnostic_card_hours": 2.0341666666666667,
+  "stage_seconds": 7323,
+  "container_start_utc": "2026-12-07T12:34:44Z",
+  "recorded_through_utc": "2026-12-07T14:54:22Z",
+  "container_uptime_through_comparison_seconds": 8378
+}
