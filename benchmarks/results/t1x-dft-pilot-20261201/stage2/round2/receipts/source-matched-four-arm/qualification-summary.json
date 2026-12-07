@@ -1,0 +1,428 @@
+{
+  "AC": {
+    "3": {
+      "qualification": {
+        "fitted": {
+          "n": 8,
+          "oracle_max": {
+            "energy_abs": 6.239730510060326e-09,
+            "force_component_abs": 4.660770648257095e-06
+          },
+          "erf_panels": {
+            "64": 8
+          },
+          "tile_counts": [
+            {
+              "tiles": [
+                8192,
+                8192
+              ],
+              "n": 8
+            }
+          ],
+          "physical_fock_builds": 99,
+          "indexed_physical_xc_builds": 99,
+          "exact_erf_replay_actions": 0,
+          "peak_sampled_device_bytes": 2647654400
+        },
+        "exact": {
+          "n": 13,
+          "oracle_max": {
+            "energy_abs": 1.617763700778596e-10,
+            "force_component_abs": 5.102474499807386e-06
+          },
+          "erf_panels": {},
+          "tile_counts": [
+            {
+              "tiles": [
+                4096,
+                1024
+              ],
+              "n": 13
+            }
+          ],
+          "physical_fock_builds": 179,
+          "indexed_physical_xc_builds": 0,
+          "exact_erf_replay_actions": 179,
+          "peak_sampled_device_bytes": 16123953152
+        }
+      },
+      "untraced_worker": {
+        "ids": [
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9",
+          "t1x:C6H12O/rxn5941:127",
+          "t1x:C6H12O/rxn5941:292"
+        ],
+        "field_nonnull_counts": {
+          "capacity_spectral_panel": 4,
+          "compact_range_df_eligible": 4,
+          "compact_xc_descended": 4,
+          "compact_xc_eligible": 4,
+          "compact_xc_force_matched": 4,
+          "df_erf_response_refused": 4,
+          "erf_force_panel": 0,
+          "erf_packed_by_policy": 4,
+          "erf_storage": 4,
+          "exact_erf_actions": 4,
+          "force_tile_points": 4,
+          "full_range_packed_by_policy": 4,
+          "full_range_storage": 4,
+          "geometry_rys_actions": 4,
+          "gpu_replay_erf_actions": 4,
+          "indexed_xc_builds": 4,
+          "occupied_xc_provisional_builds": 4,
+          "scf_tile_points": 4,
+          "warm_energy_rebase_builds": 4,
+          "xc_builds": 4
+        },
+        "engaged_counts": {
+          "a_erf_selected": 4,
+          "a_full_range_selected": 4,
+          "b_capacity_sized_panel": 0,
+          "c_compact_eligible": 4,
+          "c_descent_below_8192": 0,
+          "c_force_below_8192": 0,
+          "c_indexed_vxc": 4,
+          "c_matched_force_tile": 4,
+          "c_matched_force_tile_8192": 4,
+          "c_scf_tile_8192": 4,
+          "df_erf_response_refused": 0,
+          "df_exact_erf_fallback": 0,
+          "df_mixed_exact_erf_replay": 0,
+          "df_retained_exact_erf": 0,
+          "direct_geometry_rys": 0,
+          "direct_mixed_geometry_rys": 0,
+          "erf_packed_single": 4,
+          "full_range_packed_single": 4
+        },
+        "physical_fock_builds": [
+          11,
+          14,
+          13,
+          11
+        ],
+        "first_call_then_three_warm_calls": true
+      }
+    },
+    "5": {
+      "qualification": {
+        "fitted": {
+          "n": 8,
+          "oracle_max": {
+            "energy_abs": 6.238991545615136e-09,
+            "force_component_abs": 4.796853596999995e-06
+          },
+          "erf_panels": {
+            "64": 8
+          },
+          "tile_counts": [
+            {
+              "tiles": [
+                8192,
+                8192
+              ],
+              "n": 8
+            }
+          ],
+          "physical_fock_builds": 99,
+          "indexed_physical_xc_builds": 99,
+          "exact_erf_replay_actions": 0,
+          "peak_sampled_device_bytes": 2553282560
+        },
+        "exact": {
+          "n": 13,
+          "oracle_max": {
+            "energy_abs": 1.6262902136077173e-10,
+            "force_component_abs": 5.065184107699849e-06
+          },
+          "erf_panels": {},
+          "tile_counts": [
+            {
+              "tiles": [
+                4096,
+                1024
+              ],
+              "n": 13
+            }
+          ],
+          "physical_fock_builds": 179,
+          "indexed_physical_xc_builds": 0,
+          "exact_erf_replay_actions": 179,
+          "peak_sampled_device_bytes": 16151216128
+        }
+      },
+      "untraced_worker": {
+        "ids": [
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9",
+          "t1x:C6H12O/rxn5941:127",
+          "t1x:C6H12O/rxn5941:292"
+        ],
+        "field_nonnull_counts": {
+          "capacity_spectral_panel": 4,
+          "compact_range_df_eligible": 4,
+          "compact_xc_descended": 4,
+          "compact_xc_eligible": 4,
+          "compact_xc_force_matched": 4,
+          "df_erf_response_refused": 4,
+          "erf_force_panel": 0,
+          "erf_packed_by_policy": 4,
+          "erf_storage": 4,
+          "exact_erf_actions": 4,
+          "force_tile_points": 4,
+          "full_range_packed_by_policy": 4,
+          "full_range_storage": 4,
+          "geometry_rys_actions": 4,
+          "gpu_replay_erf_actions": 4,
+          "indexed_xc_builds": 4,
+          "occupied_xc_provisional_builds": 4,
+          "scf_tile_points": 4,
+          "warm_energy_rebase_builds": 4,
+          "xc_builds": 4
+        },
+        "engaged_counts": {
+          "a_erf_selected": 4,
+          "a_full_range_selected": 4,
+          "b_capacity_sized_panel": 0,
+          "c_compact_eligible": 4,
+          "c_descent_below_8192": 0,
+          "c_force_below_8192": 0,
+          "c_indexed_vxc": 4,
+          "c_matched_force_tile": 4,
+          "c_matched_force_tile_8192": 4,
+          "c_scf_tile_8192": 4,
+          "df_erf_response_refused": 0,
+          "df_exact_erf_fallback": 0,
+          "df_mixed_exact_erf_replay": 0,
+          "df_retained_exact_erf": 0,
+          "direct_geometry_rys": 0,
+          "direct_mixed_geometry_rys": 0,
+          "erf_packed_single": 4,
+          "full_range_packed_single": 4
+        },
+        "physical_fock_builds": [
+          11,
+          14,
+          13,
+          11
+        ],
+        "first_call_then_three_warm_calls": true
+      }
+    }
+  },
+  "ACB": {
+    "3": {
+      "qualification": {
+        "fitted": {
+          "n": 8,
+          "oracle_max": {
+            "energy_abs": 6.239730510060326e-09,
+            "force_component_abs": 4.6607706490342515e-06
+          },
+          "erf_panels": {
+            "376": 1,
+            "512": 7
+          },
+          "tile_counts": [
+            {
+              "tiles": [
+                8192,
+                8192
+              ],
+              "n": 8
+            }
+          ],
+          "physical_fock_builds": 99,
+          "indexed_physical_xc_builds": 99,
+          "exact_erf_replay_actions": 0,
+          "peak_sampled_device_bytes": 2651848704
+        },
+        "exact": {
+          "n": 13,
+          "oracle_max": {
+            "energy_abs": 1.617763700778596e-10,
+            "force_component_abs": 5.102474521123668e-06
+          },
+          "erf_panels": {},
+          "tile_counts": [
+            {
+              "tiles": [
+                4096,
+                1024
+              ],
+              "n": 13
+            }
+          ],
+          "physical_fock_builds": 179,
+          "indexed_physical_xc_builds": 0,
+          "exact_erf_replay_actions": 179,
+          "peak_sampled_device_bytes": 16123953152
+        }
+      },
+      "untraced_worker": {
+        "ids": [
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9",
+          "t1x:C6H12O/rxn5941:127",
+          "t1x:C6H12O/rxn5941:292"
+        ],
+        "field_nonnull_counts": {
+          "capacity_spectral_panel": 4,
+          "compact_range_df_eligible": 4,
+          "compact_xc_descended": 4,
+          "compact_xc_eligible": 4,
+          "compact_xc_force_matched": 4,
+          "df_erf_response_refused": 4,
+          "erf_force_panel": 4,
+          "erf_packed_by_policy": 4,
+          "erf_storage": 4,
+          "exact_erf_actions": 4,
+          "force_tile_points": 4,
+          "full_range_packed_by_policy": 4,
+          "full_range_storage": 4,
+          "geometry_rys_actions": 4,
+          "gpu_replay_erf_actions": 4,
+          "indexed_xc_builds": 4,
+          "occupied_xc_provisional_builds": 4,
+          "scf_tile_points": 4,
+          "warm_energy_rebase_builds": 4,
+          "xc_builds": 4
+        },
+        "engaged_counts": {
+          "a_erf_selected": 4,
+          "a_full_range_selected": 4,
+          "b_capacity_sized_panel": 4,
+          "c_compact_eligible": 4,
+          "c_descent_below_8192": 0,
+          "c_force_below_8192": 0,
+          "c_indexed_vxc": 4,
+          "c_matched_force_tile": 4,
+          "c_matched_force_tile_8192": 4,
+          "c_scf_tile_8192": 4,
+          "df_erf_response_refused": 0,
+          "df_exact_erf_fallback": 0,
+          "df_mixed_exact_erf_replay": 0,
+          "df_retained_exact_erf": 0,
+          "direct_geometry_rys": 0,
+          "direct_mixed_geometry_rys": 0,
+          "erf_packed_single": 4,
+          "full_range_packed_single": 4
+        },
+        "physical_fock_builds": [
+          11,
+          14,
+          13,
+          11
+        ],
+        "first_call_then_three_warm_calls": true
+      }
+    },
+    "5": {
+      "qualification": {
+        "fitted": {
+          "n": 8,
+          "oracle_max": {
+            "energy_abs": 6.238991545615136e-09,
+            "force_component_abs": 4.796853600497197e-06
+          },
+          "erf_panels": {
+            "376": 1,
+            "512": 7
+          },
+          "tile_counts": [
+            {
+              "tiles": [
+                8192,
+                8192
+              ],
+              "n": 8
+            }
+          ],
+          "physical_fock_builds": 99,
+          "indexed_physical_xc_builds": 99,
+          "exact_erf_replay_actions": 0,
+          "peak_sampled_device_bytes": 2570059776
+        },
+        "exact": {
+          "n": 13,
+          "oracle_max": {
+            "energy_abs": 1.6262902136077173e-10,
+            "force_component_abs": 5.065184114805277e-06
+          },
+          "erf_panels": {},
+          "tile_counts": [
+            {
+              "tiles": [
+                4096,
+                1024
+              ],
+              "n": 13
+            }
+          ],
+          "physical_fock_builds": 179,
+          "indexed_physical_xc_builds": 0,
+          "exact_erf_replay_actions": 179,
+          "peak_sampled_device_bytes": 16151216128
+        }
+      },
+      "untraced_worker": {
+        "ids": [
+          "t1x:C6H12O/rxn5941:0",
+          "t1x:C6H12O/rxn5941:9",
+          "t1x:C6H12O/rxn5941:127",
+          "t1x:C6H12O/rxn5941:292"
+        ],
+        "field_nonnull_counts": {
+          "capacity_spectral_panel": 4,
+          "compact_range_df_eligible": 4,
+          "compact_xc_descended": 4,
+          "compact_xc_eligible": 4,
+          "compact_xc_force_matched": 4,
+          "df_erf_response_refused": 4,
+          "erf_force_panel": 4,
+          "erf_packed_by_policy": 4,
+          "erf_storage": 4,
+          "exact_erf_actions": 4,
+          "force_tile_points": 4,
+          "full_range_packed_by_policy": 4,
+          "full_range_storage": 4,
+          "geometry_rys_actions": 4,
+          "gpu_replay_erf_actions": 4,
+          "indexed_xc_builds": 4,
+          "occupied_xc_provisional_builds": 4,
+          "scf_tile_points": 4,
+          "warm_energy_rebase_builds": 4,
+          "xc_builds": 4
+        },
+        "engaged_counts": {
+          "a_erf_selected": 4,
+          "a_full_range_selected": 4,
+          "b_capacity_sized_panel": 4,
+          "c_compact_eligible": 4,
+          "c_descent_below_8192": 0,
+          "c_force_below_8192": 0,
+          "c_indexed_vxc": 4,
+          "c_matched_force_tile": 4,
+          "c_matched_force_tile_8192": 4,
+          "c_scf_tile_8192": 4,
+          "df_erf_response_refused": 0,
+          "df_exact_erf_fallback": 0,
+          "df_mixed_exact_erf_replay": 0,
+          "df_retained_exact_erf": 0,
+          "direct_geometry_rys": 0,
+          "direct_mixed_geometry_rys": 0,
+          "erf_packed_single": 4,
+          "full_range_packed_single": 4
+        },
+        "physical_fock_builds": [
+          11,
+          14,
+          13,
+          11
+        ],
+        "first_call_then_three_warm_calls": true
+      }
+    }
+  }
+}

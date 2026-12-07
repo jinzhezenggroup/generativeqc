@@ -1,0 +1,33 @@
+{
+  "stream": "C6H12O/rxn5941",
+  "ids": [
+    "t1x:C6H12O/rxn5941:0",
+    "t1x:C6H12O/rxn5941:9",
+    "t1x:C6H12O/rxn5941:127",
+    "t1x:C6H12O/rxn5941:292"
+  ],
+  "coordinate_sha256": {
+    "t1x:C6H12O/rxn5941:0": "3e64232ddfab586619fc2f9fa6632c3a3ef336878d07fe5906caeb63136b2876",
+    "t1x:C6H12O/rxn5941:9": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147",
+    "t1x:C6H12O/rxn5941:127": "07b6449d79d82d6e01f9406d2b3d3dc1ea981bfb96dd339334ec24b884d68243",
+    "t1x:C6H12O/rxn5941:292": "323a3f6c1869c878878c84e8d2fde3637e7d30c7899cfa74ddb450c265254c07"
+  },
+  "measure_and_extension_overlap": 0,
+  "routes": {
+    "3": {
+      "t1x:C6H12O/rxn5941:0": "fitted",
+      "t1x:C6H12O/rxn5941:9": "fitted",
+      "t1x:C6H12O/rxn5941:127": "fitted",
+      "t1x:C6H12O/rxn5941:292": "fitted"
+    },
+    "5": {
+      "t1x:C6H12O/rxn5941:0": "fitted",
+      "t1x:C6H12O/rxn5941:9": "fitted",
+      "t1x:C6H12O/rxn5941:127": "fitted",
+      "t1x:C6H12O/rxn5941:292": "fitted"
+    }
+  },
+  "manifest_sha256": "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf",
+  "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+  "gate_sha256": "320a6ed68e92ff1ee5e11964fe0c2948bb641c6d938cc9c8d60a5e24a08ed2cd"
+}
