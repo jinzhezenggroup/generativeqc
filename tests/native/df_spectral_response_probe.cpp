@@ -48,8 +48,9 @@ extern "C" int df_spectral_response_probe(std::size_t n, std::size_t a, std::siz
   using namespace generativeqc;
   try {
     if (!n || !a || !terms || !tile || tile > a || n > 16 || a > 64 || terms > 3 || !rank ||
-        rank > n || mode > 3 || (mode >= 2 && terms != 1))
+        rank > n || mode > 4 || (mode >= 2 && terms != 1))
       throw std::invalid_argument("invalid spectral response probe shape");
+    const bool truncated_mode = mode == 3 || mode == 4;
     Storage owner;
     check(cudaStreamCreateWithFlags(&owner.stream, cudaStreamNonBlocking));
     if (cublasCreate(&owner.blas) != CUBLAS_STATUS_SUCCESS ||
@@ -62,10 +63,10 @@ extern "C" int df_spectral_response_probe(std::size_t n, std::size_t a, std::siz
                                        owner.allocate(a * a, eigenvectors),
                                        owner.allocate(a, eigenvalues),
                                        1e-12,
-                                       mode != 3,
+                                       !truncated_mode,
                                        1};
     const scf::CudaDfWhitenedTensorView fitted{
-        owner.allocate((mode == 3 ? matrix : pairs) * a, forward),
+        owner.allocate((truncated_mode ? matrix : pairs) * a, forward),
         n,
         a,
         pairs,
@@ -82,11 +83,11 @@ extern "C" int df_spectral_response_probe(std::size_t n, std::size_t a, std::siz
     const auto fixed =
         scf::df_occupied_response_workspace(n, a, terms, compact, spectral && !explicit_root);
     auto* workspace =
-        owner.allocate(mode == 3 ? scf::df_spectral_occupied_workspace(n, a, rank, tile)
+        owner.allocate(truncated_mode ? scf::df_spectral_occupied_workspace(n, a, rank, tile)
                        : compact ? fixed.elements
                                  : scf::cuda_df_response_workspace_elements(n, a, terms, tile));
     scf::CudaDfResponseBuffers occupied;
-    if (mode && mode != 3) {
+    if (mode && !truncated_mode) {
       occupied.occupied_response = true;
       occupied.fitted_occupied_source = &fitted;
       occupied.staging_elements = terms * a * rank * rank;
@@ -106,11 +107,18 @@ extern "C" int df_spectral_response_probe(std::size_t n, std::size_t a, std::siz
       }
     }
     const scf::CudaDfOccupiedResponseFactor spectral_factor{device_coefficients, rank, 2.0};
+    std::function<void(std::size_t, std::size_t, double*)> raw_panel_reader;
+    if (mode == 4) {
+      raw_panel_reader = [&](std::size_t begin, std::size_t count, double* output) {
+        check(cudaMemcpyAsync(output, fitted.data + begin * matrix, count * matrix * sizeof(double),
+                              cudaMemcpyDeviceToDevice, owner.stream));
+      };
+    }
     const auto status = scf::contract_cuda_df_response_weights(
         n, a, response, device_density, metric, tile, workspace, owner.stream, owner.blas, false,
         true,
         [&](std::size_t q, double* output) {
-          if (mode != 3) throw std::runtime_error("retained response reread raw values");
+          if (!truncated_mode) throw std::runtime_error("retained response reread raw values");
           check(cudaMemcpyAsync(output, fitted.data + q * matrix, matrix * sizeof(double),
                                 cudaMemcpyDeviceToDevice, owner.stream));
         },
@@ -126,9 +134,9 @@ extern "C" int df_spectral_response_probe(std::size_t n, std::size_t a, std::siz
                                   owner.stream));
           }
         },
-        nullptr, {}, false, {}, 256, {}, false, mode && mode != 3 ? &occupied : nullptr,
-        mode ? nullptr : &fitted, false, {}, {}, {}, compact, {},
-        mode == 3 ? &spectral_factor : nullptr);
+        nullptr, {}, false, {}, 256, {}, false, mode && !truncated_mode ? &occupied : nullptr,
+        mode ? nullptr : &fitted, false, raw_panel_reader, {}, {}, compact, {},
+        truncated_mode ? &spectral_factor : nullptr);
     check(cudaStreamSynchronize(owner.stream));
     return static_cast<int>(status);
   } catch (const std::exception& error) {

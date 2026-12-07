@@ -1732,7 +1732,7 @@ generativeqc_status execute_cuda_df_hf_gradient(
                                         !raw_coulomb && panel_capacity / 2 < a &&
                                         panel_capacity > a;
       const auto capacity =
-          spectral_occupied ? std::min<std::size_t>(64, panel_capacity)
+          spectral_occupied ? std::min<std::size_t>(512, panel_capacity)
           : owned_occupied
               ? std::min(occupied_tile,
                          (recycle_projection ? occupied->recyclable_final_projection_elements
@@ -2346,6 +2346,29 @@ generativeqc_status execute_cuda_df_hf_gradient(
       // This cache belongs to this response call and shares its stream, so a
       // warm replay or a changed geometry cannot reuse stale integrals.
       std::size_t spectral_raw_begin = a, spectral_raw_count = 0;
+      std::function<void(std::size_t, std::size_t, double*)> spectral_raw_panels;
+      if (spectral_occupied && source && !raw_coulomb) {
+        spectral_raw_panels = [&](std::size_t begin, std::size_t count, double* values) {
+          auto* packed = workspace + (source_fixed_elements - n * n);
+          if (begin < spectral_raw_begin ||
+              begin + count > spectral_raw_begin + spectral_raw_count) {
+            spectral_raw_begin = begin;
+            spectral_raw_count = std::min(tile, a - begin);
+            const auto status = generate_cuda_density_fitting_packed_raw_tile(
+                source, source_index, 0, n * (n + 1) / 2, begin, spectral_raw_count, stream_handle,
+                packed, detail);
+            if (status == GENERATIVEQC_STATUS_OUT_OF_MEMORY) throw std::bad_alloc();
+            if (status != GENERATIVEQC_STATUS_SUCCESS) throw std::runtime_error(detail);
+            arena.stats.recomputed_value_bytes +=
+                n * (n + 1) / 2 * spectral_raw_count * sizeof(double);
+            runtime::cuda_trace::trace_counter("response_spectral_packed_raw_panels", 1);
+          }
+          cuda_df::launch_unpack_df_values(arena.stream, n, spectral_raw_count, 0, n,
+                                           begin - spectral_raw_begin, count, true, packed, values);
+          check(cudaGetLastError());
+          runtime::cuda_trace::trace_counter("response_spectral_packed_raw_slices", count);
+        };
+      }
       check(contract_cuda_df_response_weights(
           n, a, terms, densities, *device_metric, consume_tile, workspace, arena.stream,
           reinterpret_cast<cublasHandle_t>(blas_handle), serial_dot, algebra == "blas",
@@ -2560,9 +2583,10 @@ generativeqc_status execute_cuda_df_hf_gradient(
                        : std::span<const std::int64_t>{},
           packed_block_rows, read_fitted, single_fitted_tensor,
           owned_occupied ? &owned_buffers : nullptr,
-          coulomb_policy != "panels" ? whitened : nullptr, raw_coulomb, raw_coulomb_reader,
-          raw_charge_reader, raw_derivative_consumer, compact_fitted_metric_workspace,
-          raw_metric_consumer, spectral_occupied ? &occupied->factors[0] : nullptr));
+          coulomb_policy != "panels" ? whitened : nullptr, raw_coulomb,
+          spectral_raw_panels ? spectral_raw_panels : raw_coulomb_reader, raw_charge_reader,
+          raw_derivative_consumer, compact_fitted_metric_workspace, raw_metric_consumer,
+          spectral_occupied ? &occupied->factors[0] : nullptr));
       if (gradient_copies > 1) {
         runtime::cuda_trace::TraceRegion reduction("gradient_probe_shard_reduction", arena.stream);
         // Each column is already a complete contracted atom gradient, not an
