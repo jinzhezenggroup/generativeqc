@@ -28,3 +28,20 @@ provider reuses the existing point kernels and indexed symmetric
 potential implementation. The inventory classifies the one-line
 net runtime header change, with no scientific-source or manifest
 ownership changes.
+
+## Final qz partitions and PR
+
+[The final CI replay](C-qz-final-core.json.gz) records all three
+workflow commands, exact test counts, package hashes and exits on
+`abb036224`. Pre-commit exited 0.
+
+| Partition | Passed | Skipped | Exit |
+| --- | ---: | ---: | ---: |
+| core-a | 21,869 | 6,360 | 0 |
+| core-b | 22,750 | 6,006 | 0 |
+| core-c | 14,426 | 3,879 | 0 |
+
+The rebased ref was pushed with a lease on its old head. [#3582](https://github.com/jinzhezenggroup/generativeqc/pull/3582)
+opened at 10:50:57Z against the merged A base and requested
+`njzjz-bot`. See [the open readback](C-open.json) and the
+[published body](C-published-body.md).
