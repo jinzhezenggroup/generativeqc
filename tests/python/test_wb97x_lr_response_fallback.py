@@ -153,7 +153,7 @@ def test_wb97x_ordinary_direct_recomputes_each_lr_build(
     journal = tmp_path / "direct-lr.jsonl"
     monkeypatch.setenv("GENERATIVEQC_DF_TRACE", str(journal))
     monkeypatch.setenv("GENERATIVEQC_DISABLE_DIRECT_RYS_VALUES", "1")
-    monkeypatch.delenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", raising=False)
+    monkeypatch.setenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", "0")
     calc = Calculator(
         method="wb97x-rks",
         device="cuda",
@@ -178,6 +178,29 @@ def test_wb97x_ordinary_direct_recomputes_each_lr_build(
         names = [region["name"] for region in row["regions"]]
         assert any(name.startswith("lr_direct_recompute/") for name in names)
         assert all("replay" not in name for name in names)
+
+    # Unset automatic mode preserves numerical parity on all GPUs (replaying
+    # combined canonical ERIs on low-FP64 high-SM devices, recomputing on
+    # full-rate FP64 devices).
+    np = pytest.importorskip("numpy")
+    monkeypatch.delenv("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES", raising=False)
+    monkeypatch.delenv("GENERATIVEQC_DF_TRACE", raising=False)
+    auto_calc = Calculator(
+        method="wb97x-rks",
+        device="cuda",
+        basis="sto-3g",
+        basis_representation="spherical",
+        density_fitting="none",
+        precision="fp64",
+        ks_options=KsOptions(grid=GridSpec.treutler(5)),
+    )
+    auto_result = auto_calc.singlepoint(atoms, properties=("energy", "forces"))
+    assert auto_result.converged
+    assert abs(auto_result.energy - result.energy) < 1e-11
+    assert (
+        np.max(np.abs(np.asarray(auto_result.forces) - np.asarray(result.forces)))
+        < 1e-9
+    )
 
 
 def test_wb97x_erf_response_refusal_replays_canonical_values(
