@@ -1,0 +1,15 @@
+{
+  "delta": {
+    "added_files": [],
+    "maintained_code_lines": {
+      "fallback": 0,
+      "oracle": 0,
+      "performance_exception": 0,
+      "runtime": 2,
+      "scientific": 0
+    },
+    "reclassified_files": [],
+    "removed_files": []
+  },
+  "all_handwritten_scientific_lines": 85701
+}

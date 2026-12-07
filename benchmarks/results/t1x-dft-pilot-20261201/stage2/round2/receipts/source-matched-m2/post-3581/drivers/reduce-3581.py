@@ -22,6 +22,7 @@ def case(directory, arm, level, frame):
                OR name.value LIKE '%tiled_potential%'
                OR name.value LIKE '%tiled_diagonal_potential%'
                OR name.value LIKE '%mirror_symmetric_potential%'
+               OR name.value LIKE '%pending_ordered_ring_gram%'
             GROUP BY 1,2,3,4,5,6,7
         """).fetchall()
         total = db.execute("SELECT count(*) FROM CUPTI_ACTIVITY_KIND_KERNEL").fetchone()[0]

@@ -24,3 +24,11 @@ launch dimensions on one fitted and one exact geometry at each level
 and on both refreshed builds. The 42-pair qualification separately
 covers per-case provider, tile, response, resident AO and DIIS
 selection. No endpoint timing is taken on the pre-#3581 build.
+
+Both refreshed builds finished and passed their AOT audits. The
+snapshot readbacks record the exact revision, library SHA-256 and
+native fingerprint. The qualifier's immediate fetch again returned
+`2d8e0b596`. The refreshed 42-pair qualification and the separate
+CUDA launch diagnostic run serially on NB3. The CUDA ownership
+inventory reports no scientific CUDA delta and two net native
+runtime lines across 472 inventoried files.

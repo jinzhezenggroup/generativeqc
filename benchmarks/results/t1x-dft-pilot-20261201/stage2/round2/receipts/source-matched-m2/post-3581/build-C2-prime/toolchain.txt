@@ -1,0 +1,14 @@
+sccache 0.16.0
+Python 3.11.16
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Tue_May_27_02:21:03_PDT_2025
+Cuda compilation tools, release 12.9, V12.9.86
+Build cuda_12.9.r12.9/compiler.36037853_0
+g++-12 (Ubuntu 12.3.0-1ubuntu1~22.04.3) 12.3.0
+Copyright (C) 2022 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+df9974db233a0b7a6c6d59c0e5d74e011566104098bcb3553495ff1b95bdeaf6  /opt/generativeqc-reuse/cuda-12.9/bin/nvcc
+88315fd2d961a1f4e4070b104d7bd4c7670df19d9949409879ba269466c196d3  /usr/bin/g++-12
