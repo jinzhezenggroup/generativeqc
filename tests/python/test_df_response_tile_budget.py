@@ -199,6 +199,7 @@ def test_spectral_packed_source_uses_the_consumer_workspace_boundary(
     )
     assert fixed is not None, "missing source admission declaration and guard"
     reader = cpp_if_block(bridge, "spectral_occupied && source")
+    panel_reader = cpp_if_block(bridge, "spectral_occupied && !raw_coulomb && source")
     consumer = cpp_function_definition(
         (root / "src/scf/cuda/df_response_weights.cu").read_text(),
         "contract_spectral_occupied_exchange",
@@ -218,6 +219,8 @@ def test_spectral_packed_source_uses_the_consumer_workspace_boundary(
         + layout.group()
         + SPECTRAL_PACKED_READER_SETUP
         + reader
+        + SPECTRAL_PACKED_PANEL_SETUP
+        + panel_reader
         + SPECTRAL_PACKED_MAIN
     )
     binary = tmp_path / "spectral_packed_layout"
@@ -243,6 +246,7 @@ SPECTRAL_PACKED_PRELUDE = r"""
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -284,12 +288,13 @@ void launch_unpack_df_values(int stream, std::size_t n, std::size_t columns,
                              std::size_t first_row, std::size_t rows, std::size_t column,
                              std::size_t count, bool auxiliary_major,
                              const double* packed, double* values) {
-  assert(stream==0 && first_row==0 && rows==n && count==1 && auxiliary_major);
-  assert(column<columns);
-  for (std::size_t i=0; i<n; ++i) for (std::size_t j=0; j<n; ++j) {
-    const auto high=std::max(i,j), low=std::min(i,j);
-    values[i*n+j]=packed[(high*(high+1)/2+low)*columns+column];
-  }
+  assert(stream==0 && first_row==0 && rows==n && count>=1 && auxiliary_major);
+  assert(column+count<=columns);
+  for (std::size_t s=0; s<count; ++s)
+    for (std::size_t i=0; i<n; ++i) for (std::size_t j=0; j<n; ++j) {
+      const auto high=std::max(i,j), low=std::min(i,j);
+      values[s*n*n+i*n+j]=packed[(high*(high+1)/2+low)*columns+column+s];
+    }
 }
 }  // namespace cuda_df
 std::size_t selected_fixed(std::size_t n, std::size_t a, std::size_t term_count,
@@ -338,8 +343,14 @@ SPECTRAL_PACKED_READER_SETUP = r"""
   auto read=[&](std::size_t p, double* values) {
 """
 
-SPECTRAL_PACKED_MAIN = r"""
+SPECTRAL_PACKED_PANEL_SETUP = r"""
   };
+  constexpr bool raw_coulomb=false;
+  std::function<void(std::size_t, std::size_t, double*)> spectral_raw_panels;
+"""
+
+SPECTRAL_PACKED_MAIN = r"""
+  assert(spectral_raw_panels);
   auto check_guards=[&] {
     assert(storage.front()==guard && storage.back()==guard);
     assert(std::all_of(workspace,raw,[&](double v) { return v==untouched; }));
@@ -375,6 +386,30 @@ SPECTRAL_PACKED_MAIN = r"""
   assert(fixture.calls==old_calls+(a>tile));
   assert(raw[0]==fixture.value(0,0));
   check_guards();
+  // Exercise batched panel unpacking into the disjoint tail of weights when at
+  // least two dense slices fit past the packed prefix.
+  const auto packed_reserve=tile*pairs;
+  const auto tail_slices=tile*n*n>packed_reserve ? (tile*n*n-packed_reserve)/(n*n) : 0;
+  if (tail_slices>=2) {
+    spectral_raw_begin=a;
+    spectral_raw_count=0;
+    const auto before_panel_calls=fixture.calls;
+    std::fill(weights,workspace+elements,untouched);
+    auto* unpacked_panel=weights+packed_reserve;
+    for (std::size_t begin=0; begin<a;) {
+      const auto tile_rem=tile-(begin%tile);
+      const auto count=std::min({tail_slices,tile_rem,a-begin});
+      spectral_raw_panels(begin,count,unpacked_panel);
+      for (std::size_t s=0; s<count; ++s)
+        for (std::size_t i=0; i<n; ++i) for (std::size_t j=0; j<n; ++j) {
+          const auto high=std::max(i,j), low=std::min(i,j);
+          assert(unpacked_panel[s*n*n+i*n+j]==fixture.value(high*(high+1)/2+low,begin+s));
+        }
+      check_guards();
+      begin+=count;
+    }
+    assert(fixture.calls-before_panel_calls==(a+tile-1)/tile);
+  }
   // Once projection is finished, the complete dense derivative panel reuses
   // the same interval without crossing the allocation's trailing sentinel.
   std::fill(weights,weights+tile*n*n,37);
