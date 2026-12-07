@@ -1,0 +1,40 @@
+Compile requests                          195
+Compile requests executed                 439
+Cache hits                                342
+Cache hits (C/C++)                        119
+Cache hits (CUBIN)                         61
+Cache hits (CUDA)                          54
+Cache hits (CUDA (Device code))            54
+Cache hits (PTX)                           54
+Cache misses                               36
+Cache misses (C/C++)                       15
+Cache misses (CUDA)                         7
+Cache misses (CUDA (Device code))           7
+Cache misses (PTX)                          7
+Cache hits rate                         90.48 %
+Cache hits rate (C/C++)                 88.81 %
+Cache hits rate (CUBIN)                100.00 %
+Cache hits rate (CUDA)                  88.52 %
+Cache hits rate (CUDA (Device code))    88.52 %
+Cache hits rate (PTX)                   88.52 %
+Cache timeouts                              0
+Cache read errors                           0
+Forced recaches                             0
+Cache write errors                          0
+Cache errors                                0
+Compilations                               97
+Compilation failures                        0
+Non-cacheable compilations                 61
+Non-cacheable calls                         0
+Non-compilation calls                       0
+Unsupported compiler calls                  0
+Average cache write                     0.001 s
+Average compiler                        5.939 s
+Average cache read hit                  0.000 s
+Failed distributed compilations             0
+Cache location                       Local disk: "/tmp/gqc-add14-20261207T020146Z/active/sccache"
+Base directories                     (none)
+Use direct/preprocessor mode?        yes
+Version (client)                     0.16.0
+Cache size                                  1 GiB
+Max cache size                             10 GiB

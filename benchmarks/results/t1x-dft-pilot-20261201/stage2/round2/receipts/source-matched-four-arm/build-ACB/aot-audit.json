@@ -1,0 +1,131 @@
+{
+  "primary": {
+    "aot_binary_bytes": 46128128,
+    "aot_package_bytes": 46137832,
+    "aot_to_native_ratio": 0.06034483029282818,
+    "architecture": "sm_90",
+    "artifacts": [
+      {
+        "artifact_key": "a7612c9c765fc7d6e632da1a254414ac3ef25fa7f44cd716e49e6653e61b1a20",
+        "binary_bytes": 46128128,
+        "binary_sha256": "a36c5ebc83c5d63de809cffcee8d8cab90a3785197c022fe0c3b56df6a1655d5",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": null,
+        "contract_identity": "5907a78c28abfe3ba394f7951acb8505ef96a33a9949302a3d6a19dee6c89338",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 3,
+        "library": "/tmp/gqc-add14-20261207T020146Z/active/build/libgenerativeqc_stationary_force.so",
+        "name": "b3lyp_rks",
+        "plan_identity": "4f78872228aeb4d15165d576dcbba68828d4223776be39f7531659424031c9aa",
+        "source_identity": "f50015fddb78b1bdb468a77088b88fcd70cfb883c94308561a78a1ba698a9706",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "d8ad06dcce19314a68dcbbbc7f9c75bfca69e9e4e244df5e584aa7e7344a79fe",
+        "binary_bytes": 46128128,
+        "binary_sha256": "a36c5ebc83c5d63de809cffcee8d8cab90a3785197c022fe0c3b56df6a1655d5",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": null,
+        "contract_identity": "d9c05b003cabe1136bc98ebdd7389f59c5696df5d60257329011649c43e8b2d4",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 4,
+        "library": "/tmp/gqc-add14-20261207T020146Z/active/build/libgenerativeqc_stationary_force.so",
+        "name": "wb97mv_rks",
+        "plan_identity": "08bfb11297671fd964657003cd9b6a01728cc249a558c269f4a194c019ebffe1",
+        "source_identity": "994caff8cc84ca73ca2b6df4db758f8578bb5414c80b1d56f84276d2f2c94efa",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "b01f682fcd2fdb140998a0010a331b584c79f42ab9eb3fad3bc53e05e552aeeb",
+        "binary_bytes": 46128128,
+        "binary_sha256": "a36c5ebc83c5d63de809cffcee8d8cab90a3785197c022fe0c3b56df6a1655d5",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": [
+          "",
+          "x",
+          "xx",
+          "xy",
+          "xz",
+          "y",
+          "yy",
+          "yz",
+          "z",
+          "zz"
+        ],
+        "contract_identity": "e0f4bf11af78042e9b2440c5cb3b01909156324f60adb4e9fdb1cf1ed0d47282",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 3,
+        "library": "/tmp/gqc-add14-20261207T020146Z/active/build/libgenerativeqc_stationary_force.so",
+        "name": "b3lyp_rks_spd",
+        "plan_identity": "4f78872228aeb4d15165d576dcbba68828d4223776be39f7531659424031c9aa",
+        "source_identity": "92cc949ee145ce0aac28637785fcfdabbebfe8df6b404c4a1acfea13d52902ea",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "da2412541b6f1f3f1483c00530f9e95f3e2c8d6f5dcf02a7adec234df1a30cf8",
+        "binary_bytes": 46128128,
+        "binary_sha256": "a36c5ebc83c5d63de809cffcee8d8cab90a3785197c022fe0c3b56df6a1655d5",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": [
+          "",
+          "x",
+          "xx",
+          "xy",
+          "xz",
+          "y",
+          "yy",
+          "yz",
+          "z",
+          "zz"
+        ],
+        "contract_identity": "5cfa768a051540dc4788157adc4cf7ab0c8a763bbbdb4464b009f1507df1b3dd",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 4,
+        "library": "/tmp/gqc-add14-20261207T020146Z/active/build/libgenerativeqc_stationary_force.so",
+        "name": "wb97mv_rks_spd",
+        "plan_identity": "08bfb11297671fd964657003cd9b6a01728cc249a558c269f4a194c019ebffe1",
+        "source_identity": "154a2fbac6b490d49e396231fed0e659047092dd7f9ed00c6e10715be629c0a7",
+        "spin": "unpolarized"
+      }
+    ],
+    "directory": "/tmp/gqc-add14-20261207T020146Z/active/build",
+    "manifest_bytes": 9704,
+    "native_artifacts": [
+      {
+        "binary_bytes": 764408944,
+        "binary_sha256": "9793cddac3fda0adb4af29bfe4b6a4a37dc515130d901949abeadf9dd7f0d56d",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "consumer_profile": "shared_dd1ecb8e5580ff17b04f439e",
+        "contract_identity": "395e85207ff045a20f04e357ad17dc65d87ce0a6c871ac7ead373742ce88b26f",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 262154,
+        "library": "/tmp/gqc-add14-20261207T020146Z/active/build/libgenerativeqc.so.0.1.0",
+        "name": "libxc_262154_rks",
+        "plan_identity": "bbdebc34526afaa04480ae534fd10e6413200589d7cc14f2e9faed97ef9478bc",
+        "registry_verified": true,
+        "spin": "unpolarized"
+      }
+    ],
+    "native_library_bytes": 764408944
+  }
+}
