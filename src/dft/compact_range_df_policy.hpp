@@ -37,4 +37,20 @@ constexpr bool compact_range_df(CompactRangeDfWorkload work) noexcept {
          work.orbital_max_l <= 2 && work.auxiliary_max_l <= 4;
 }
 
+constexpr std::size_t kCompactRangeDfXcTile = 8192;
+
+constexpr bool compact_range_df_xc_automatic(bool in_scope, bool both_owners_fitted,
+                                             bool automatic_scf, bool automatic_force) noexcept {
+  return in_scope && both_owners_fitted && automatic_scf && automatic_force;
+}
+
+constexpr bool compact_range_df_xc_descended(bool eligible, std::size_t executed_tile) noexcept {
+  return eligible && executed_tile < kCompactRangeDfXcTile;
+}
+
+constexpr bool compact_range_df_indexed_vxc(bool fitted_owner, std::size_t tile,
+                                            bool batch_launcher) noexcept {
+  return fitted_owner && tile == kCompactRangeDfXcTile && !batch_launcher;
+}
+
 }  // namespace generativeqc::dft

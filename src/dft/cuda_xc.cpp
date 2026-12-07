@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "dft/compact_range_df_policy.hpp"
 #include "dft/grid_spatial_order.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/split_hybrid_cuda_domain.hpp"
@@ -621,7 +622,8 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
   ++transfers_.synchronizations;
 }
 
-void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays) {
+void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays,
+                                   bool compact_indexed_potential) {
   check_device();
   if (evaluation_started_)
     throw std::logic_error("XC potential preparation after evaluation began");
@@ -634,11 +636,27 @@ void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t ex
     // They cannot inherit the automatic strict-FP64 library qualification.
     potential_binding_ = cuda_xc_detail::prepare_potential(
         layout_, stream_, mixed_matrix_contractions_ || mixed_pbe_ao_ ? 0 : provider_budget,
-        expected_replays);
+        expected_replays,
+        compact_range_df_indexed_vxc(compact_indexed_potential, layout_.tile_points,
+                                     point_binding_.launch_batch != nullptr));
   } catch (const generativeqc_tensor::DeviceAllocationError&) {
     throw std::bad_alloc();
   } catch (const generativeqc_tensor::DeviceRuntimeError& error) {
     throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, error.what());
+  }
+  runtime::df_progress::Scope trace("cuda_xc_potential_binding");
+  if (trace.enabled()) {
+    const auto& plan = potential_binding_->diagnostic();
+    runtime::df_progress::Scope::label("algorithm", plan.candidate.algorithm.data());
+    runtime::df_progress::Scope::number("budget_bytes", provider_budget);
+    runtime::df_progress::Scope::number("provider_allowance_bytes", plan.provider_allowance);
+    runtime::df_progress::Scope::number("matrix_bytes", plan.matrix_bytes);
+    runtime::df_progress::Scope::number("tile_points", layout_.tile_points);
+    runtime::df_progress::Scope::number("point_launcher_bound", point_binding_.launch != nullptr);
+    runtime::df_progress::Scope::number("point_batch_launcher_bound",
+                                        point_binding_.launch_batch != nullptr);
+    if (const auto* point = point_binding_.automatic_program)
+      runtime::df_progress::Scope::label("automatic_point_program", point->identifier);
   }
 }
 

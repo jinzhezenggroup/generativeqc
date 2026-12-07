@@ -318,7 +318,8 @@ class CudaXcPlan {
    * The compiler adapter owns hardware/workload qualification; the method only
    * supplies its admitted budget and expected reuse. Unknown costs preserve the
    * existing qualified profile, without probing kernels or cold autotuning. */
-  void prepare_potential(std::size_t provider_budget = 0, std::uint64_t expected_replays = 1);
+  void prepare_potential(std::size_t provider_budget = 0, std::uint64_t expected_replays = 1,
+                         bool compact_indexed_potential = false);
   const tensor::SymmetricProductDiagnostic& potential_lowering() const noexcept {
     return potential_binding_->diagnostic();
   }
@@ -497,7 +498,7 @@ bool compact_point_batch_admitted(const CudaXcLayout& layout,
                                   std::size_t first_tile, std::size_t end_tile, bool ragged);
 std::unique_ptr<tensor::PreparedSymmetricProduct> prepare_potential(
     const CudaXcLayout& layout, cudaStream_t stream, std::size_t provider_budget,
-    std::uint64_t expected_replays = 1);
+    std::uint64_t expected_replays = 1, bool compact_indexed_potential = false);
 /** Compiler-emitted bounded selection; no CUDA calls and no runtime probing. */
 CudaXcDensityBinding prepare_density_binding(std::int64_t n, std::int64_t count, std::int64_t spins,
                                              std::int64_t work_jets,
