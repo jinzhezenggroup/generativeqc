@@ -57,7 +57,8 @@ def verify_order(plan, cases):
 
 def write_panel_comparison(out, qualified):
     """B’s reachable arm and #3583 both start with min(512, capacity)."""
-    columns = ("level", "id", "role", "A_selected_packed_erf", "upstream_width", "B_width",
+    columns = ("level", "id", "role", "A_selected_packed_erf", "upstream_spectral_width",
+               "upstream_erf_force_width", "B_spectral_width", "B_erf_force_width",
                "panel_capacity_lower_bound", "retreats_recorded")
     rows = []
     for case in qualified:
@@ -81,16 +82,18 @@ def write_panel_comparison(out, qualified):
             target = min(512, a)
             if capacity_bound >= target and retreats == 0:
                 predicted = target
+        # A-selected erf forces use the rank-deficient (whitened-response)
+        # branch, where the force consumer takes the spectral tile directly.
         rows.append((case["level"], case["id"], case["role"], reachable, panel,
-                     predicted, capacity_bound, retreats))
+                     panel, predicted, predicted, capacity_bound, retreats))
     with (out / "B-panel-comparison.tsv").open("x", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
         writer.writerow(columns)
         writer.writerows(rows)
-    unmatched = [r[1] for r in rows if r[3] and r[5] is None]
+    unmatched = [r[1] for r in rows if r[3] and r[6] is None]
     return {"controls": len(rows), "reachable": sum(r[3] for r in rows),
             "unresolved": unmatched,
-            "equal_when_reachable": not unmatched and all(r[4] == r[5] for r in rows if r[3])}
+            "equal_when_reachable": not unmatched and all(r[4:6] == r[6:8] for r in rows if r[3])}
 
 
 def main():

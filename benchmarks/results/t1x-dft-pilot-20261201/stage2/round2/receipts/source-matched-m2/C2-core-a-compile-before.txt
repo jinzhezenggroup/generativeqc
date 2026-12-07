@@ -1,0 +1,19 @@
++ root=/tmp/gqc-a17-ci.GVkAgB
++ run=/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a
++ src=/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0
++ export PATH=/tmp/gqc-a17-ci.GVkAgB/bin:/usr/local/bin:/usr/bin:/bin
++ PATH=/tmp/gqc-a17-ci.GVkAgB/bin:/usr/local/bin:/usr/bin:/bin
++ ccache --version
++ sed -n 1p
+ccache version 4.14
++ /tmp/gqc-a17-ci.GVkAgB/bin/ccache /usr/bin/c++ -std=c++20 -O0 -DGENERATIVEQC_HAS_CUDA=0 -I/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/checkout/src -I/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/checkout/include -I/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0 -c /tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0/prepared.cpp -o /tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/reproduce-prepare.o
+/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0/prepared.cpp: In function ‘int main()’:
+/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0/prepared.cpp:252:89: error: ‘struct Layout’ has no member named ‘tile_points’
+  252 |                               compact_range_df_indexed_vxc(compact_potential, xc_layout.tile_points,
+      |                                                                                         ^~~~~~~~~~~
+/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0/prepared.cpp:253:64: error: ‘struct Xc’ has no member named ‘has_point_batch_launcher’
+  253 |                                                            xc->has_point_batch_launcher());
+      |                                                                ^~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/gqc-a17-ci.GVkAgB/logs/ci-C-1fff85d6a/core-a/runner-temp/pytest-of-root/pytest-4/popen-gw1/test_prepared_density_preserve0/prepared.cpp:262:19: error: ‘cudaMemGetInfo’ was not declared in this scope
+  262 |             check(cudaMemGetInfo(&before, &total));
+      |                   ^~~~~~~~~~~~~~

@@ -57,3 +57,19 @@ qualification inputs record these identities and the registered
 controls. They do not authorize a timed endpoint. The timing entry
 requires the qualified control records and the SHA of a pushed
 pre-timing declaration. [Preparation](C-only-preparation.json)
+
+## Final qualification head
+
+The first full qz replay passed core-b and core-c. Core-a's
+`test_prepared_density_preserves_local_ao_component_precision` host
+probe lacked the executed tile, batch launcher and free-memory query
+interfaces used by the joint XC quote. The [compiler replay](C2-core-a-compile-before.txt)
+reproduced all three missing interfaces. Test-only `79ceb8fc4` supplies
+the host facts and makes a joint memory query fail if the ordinary
+density path attempts one. [The focused rerun](C2-focus-after.txt)
+passed all four tests. The full workflows are rerunning on this head.
+
+The final build has the same native source identity as `1fff85d6a`.
+The initial build, refreshed M2 and both C2 fingerprints are in the
+[build windows](build-windows.json). Each AOT audit passed. The M2
+fetch immediately before device qualification is pinned separately.
