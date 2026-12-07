@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from generativeqc_compiler.method import (
     BackendCapability,
     D3Spec,
+    D4Spec,
     MethodIR,
     MethodSpec,
     MethodTypeError,
@@ -35,7 +36,10 @@ def compose(
         Mapping[str, Coefficient] | Iterable[tuple[str, Coefficient]] | None
     ) = None,
     exact_exchange: Coefficient | None = None,
-    dispersion: D3Spec | None = None,
+    short_range_exchange: Coefficient | None = None,
+    long_range_exchange: Coefficient | None = None,
+    range_omega: Coefficient | None = None,
+    dispersion: D3Spec | D4Spec | None = None,
     spin: str | None = None,
 ) -> MethodIR:
     """Compose supported primitives directly into canonical scientific IR."""
@@ -47,6 +51,8 @@ def compose(
         raise ValueError("provide xc or semilocal_components, not both")
 
     inherited_exchange = Fraction(0)
+    inherited_lr_exchange = Fraction(0)
+    inherited_omega = Fraction(0)
     if xc is not None:
         if not isinstance(xc, FunctionalSpec):
             raise TypeError(
@@ -57,12 +63,10 @@ def compose(
                 f"requested spin {spin!r} conflicts with XC spin {xc.spin!r}"
             )
         spin = xc.spin
-        if xc.range_omega or xc.long_range_exchange:
-            raise UnsupportedMethod(
-                "range-separated XC metadata is not representable by MethodIR yet"
-            )
         components = _normalize_components(xc.components)
         inherited_exchange = xc.exact_exchange
+        inherited_lr_exchange = xc.long_range_exchange
+        inherited_omega = xc.range_omega
     elif semilocal_components is None:
         components = ()
     else:
@@ -78,10 +82,37 @@ def compose(
                 "explicit exact exchange conflicts with XC exchange metadata"
             )
 
+    sr_exchange = (
+        Fraction(0)
+        if short_range_exchange is None
+        else _coefficient(short_range_exchange, "short-range exchange")
+    )
+
+    if long_range_exchange is None:
+        lr_exchange = inherited_lr_exchange
+    else:
+        lr_exchange = _coefficient(long_range_exchange, "long-range exchange")
+        if inherited_lr_exchange and lr_exchange != inherited_lr_exchange:
+            raise UnsupportedMethod(
+                "explicit long-range exchange conflicts with XC exchange metadata"
+            )
+
+    if range_omega is None:
+        omega = inherited_omega
+    else:
+        omega = _coefficient(range_omega, "range omega")
+        if inherited_omega and omega != inherited_omega:
+            raise UnsupportedMethod(
+                "explicit range omega conflicts with XC range metadata"
+            )
+
     spec = MethodSpec(
         identifier=identifier,
         semilocal_components=tuple(components),
         exact_exchange=exchange,
+        short_range_exchange=sr_exchange,
+        long_range_exchange=lr_exchange,
+        range_omega=omega,
         dispersion=dispersion,
     )
     return _resolve_method(spec, spin="unpolarized" if spin is None else spin)
@@ -137,6 +168,7 @@ __all__ = [
     "API_VERSION",
     "BackendCapability",
     "D3Spec",
+    "D4Spec",
     "MethodIR",
     "MethodSpec",
     "MethodTypeError",

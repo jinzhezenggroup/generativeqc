@@ -178,6 +178,7 @@ class D4Spec:
     version: str = "d4-bj-eeq-spec-v1"
 
     def __post_init__(self) -> None:
+        """Validate the D4(BJ)-EEQ parameters, cutoffs, and pinned table digests."""
         if self.version != "d4-bj-eeq-spec-v1":
             raise ValueError("unsupported D4 specification version")
         if self.reference_model != "eeq" or self.charge_model != "eeq2019":
@@ -211,10 +212,12 @@ class D4Spec:
                 raise ValueError(f"{field} requires a lowercase SHA-256 digest")
 
     def to_payload(self) -> typing.Any:
+        """Serialize the canonical D4(BJ)-EEQ parameter payload."""
         return asdict(self)
 
     @property
     def identity(self) -> typing.Any:
+        """Return the SHA-256 identity of the canonical parameter payload."""
         return canonical_hash(self.to_payload())
 
 
