@@ -68,6 +68,12 @@ struct MolecularDfCcsdF12Result {
   std::size_t n_occ_beta{0};
   std::size_t n_vir_alpha{0};
   std::size_t n_vir_beta{0};
+  /** Number of frozen-core occupied orbitals excluded from CC/MP2/triples (#3588).
+   * For RHF this equals both spin channels; for UHF it reports the alpha frozen count
+   * (see `n_frozen_core_alpha` and `n_frozen_core_beta` for spin-resolved counts). */
+  std::size_t n_frozen_core{0};
+  std::size_t n_frozen_core_alpha{0};
+  std::size_t n_frozen_core_beta{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_obs_ao{0};

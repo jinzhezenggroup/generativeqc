@@ -108,6 +108,12 @@ struct F12FocalRequest {
   bool compute_forces{false};
   /** Force open-shell UHF across all slots (auto-enabled when primary multiplicity != 1). */
   bool unrestricted{false};
+  /** Number of frozen-core spatial orbitals propagated to valence MP2-F12, CC, and triples slots
+   * (0 = all-active; must match `delta_cv_slot.options.n_frozen_valence` when ΔCV is enabled,
+   * #3588). When `smooth_dlpno.enabled` is true, setting both `n_frozen_core` and
+   * `smooth_dlpno.n_frozen_core` to distinct nonzero values throws `std::invalid_argument`;
+   * otherwise the nonzero value is propagated to the Smooth DLPNO slots and ΔCV check. */
+  std::size_t n_frozen_core{0};
   /** Shared numerical/linalg options. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-6};

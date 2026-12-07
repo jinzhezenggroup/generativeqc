@@ -2675,11 +2675,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
                                                          const core::System& df_aux_system,
                                                          const MolecularDfMp2F12Options& options) {
   if (options.unrestricted || obs_system.multiplicity != 1) {
-    if (options.n_frozen_core != 0 || !options.active_occupied_rotation.empty() ||
-        !options.reference_active_occ_mo.empty() ||
+    if (!options.active_occupied_rotation.empty() || !options.reference_active_occ_mo.empty() ||
         static_cast<bool>(options.f12_orbital_weight_callback)) {
       throw std::invalid_argument(
-          "compute_molecular_df_mp2_f12_cpu open-shell UHF does not support n_frozen_core, "
+          "compute_molecular_df_mp2_f12_cpu open-shell UHF does not support "
           "active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
     }
     return detail::compute_molecular_df_mp2_f12_uhf_cpu(obs_system, cabs_system, df_aux_system,
@@ -2765,18 +2764,27 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
 
   double mp2_energy = 0.0;
   double f12_energy = 0.0;
-  const std::size_t n_frz = options.n_frozen_core;
-  if (n_frz >= n_occ) {
+  const std::vector<std::size_t> active_occ =
+      resolve_active_occupied_indices(n_occ, options.n_frozen_core, options.frozen_occupied_indices,
+                                      "compute_molecular_df_mp2_f12_cpu");
+  validate_frozen_core_orbital_gap(n_occ, active_occ, state.orbital_energies_obs, 1,
+                                   "compute_molecular_df_mp2_f12_cpu");
+  const std::size_t n_act = active_occ.size();
+  const std::size_t n_frz = n_occ - n_act;
+  if (!options.frozen_occupied_indices.empty() &&
+      (!options.active_occupied_rotation.empty() || !options.reference_active_occ_mo.empty() ||
+       static_cast<bool>(options.f12_orbital_weight_callback))) {
     throw std::invalid_argument(
-        "MolecularDfMp2F12Options n_frozen_core must be strictly less than n_occ");
+        "compute_molecular_df_mp2_f12_cpu explicit frozen_occupied_indices cannot be combined "
+        "with active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
   }
-  const std::size_t n_act = n_occ - n_frz;
   std::vector<double> orbital_f12_energies(n_act, 0.0);
   std::vector<double> select_i(n_occ, 0.0);
   std::vector<double> select_j(n_occ, 0.0);
   const double bar_one = 1.0;
 
-  for (std::size_t i = n_frz; i < n_occ; ++i) {
+  for (std::size_t ia = 0; ia < n_act; ++ia) {
+    const std::size_t i = active_occ[ia];
     std::fill(select_i.begin(), select_i.end(), 0.0);
     select_i[i] = 1.0;
 
@@ -2798,7 +2806,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
     const auto dout = pair_aot::run_mp2_f12_diag_cpu(
         n_occ, n_vir, n_cabs, n_aux, din, pair_arena.data(), pair_arena.size(), &dispatch_mol_gemm);
     f12_energy += dout.pair_energy[0];
-    orbital_f12_energies[i - n_frz] += dout.pair_energy[0];
+    orbital_f12_energies[ia] += dout.pair_energy[0];
     total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
     // Ordinary closed-shell DF-MP2 diagonal pair energy & exact cotangents.
@@ -2875,7 +2883,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
       add_vec(f12_cot.bar_metric_comm, dv_out.bar_metric_double_commutator);
     }
 
-    for (std::size_t j = i + 1; j < n_occ; ++j) {
+    for (std::size_t ja = ia + 1; ja < n_act; ++ja) {
+      const std::size_t j = active_occ[ja];
       std::fill(select_j.begin(), select_j.end(), 0.0);
       select_j[j] = 1.0;
 
@@ -2904,8 +2913,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
           pair_aot::run_mp2_f12_offdiag_cpu(n_occ, n_vir, n_cabs, n_aux, oin, pair_arena.data(),
                                             pair_arena.size(), &dispatch_mol_gemm);
       f12_energy += oout.pair_energy[0];
-      orbital_f12_energies[i - n_frz] += 0.5 * oout.pair_energy[0];
-      orbital_f12_energies[j - n_frz] += 0.5 * oout.pair_energy[0];
+      orbital_f12_energies[ia] += 0.5 * oout.pair_energy[0];
+      orbital_f12_energies[ja] += 0.5 * oout.pair_energy[0];
       total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
       // Ordinary closed-shell DF-MP2 off-diagonal pair & exact cotangents.

@@ -669,18 +669,20 @@ void test_f12_rotation_and_guard_regressions() {
   }
   require(nan_rejected, "nonfinite reference_active_occ_mo must throw");
 
-  // 4. Open-shell UHF F12 and standalone compute_smooth_pno_ccsd_cpu fail closed on unsupported
-  // opts.
+  // 4. Open-shell UHF F12 now supports frozen-core (#3588 1.2) while still rejecting unsupported
+  // localization/rotation options; standalone compute_smooth_pno_ccsd_cpu still rejects
+  // n_frozen_core.
   bool uhf_f12_rejected = false;
   try {
     f12::MolecularDfMp2F12Options uopts{};
     uopts.unrestricted = true;
-    uopts.n_frozen_core = 1;
+    uopts.active_occupied_rotation = {1.0};
     (void)f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, uopts);
   } catch (const std::invalid_argument&) {
     uhf_f12_rejected = true;
   }
-  require(uhf_f12_rejected, "open-shell UHF F12 must reject nonzero n_frozen_core");
+  require(uhf_f12_rejected,
+          "open-shell UHF F12 must reject unsupported active_occupied_rotation option");
 
   bool standalone_fc_rejected = false;
   try {

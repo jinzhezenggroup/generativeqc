@@ -215,6 +215,7 @@ generativeqc::f12::F12FocalRequest make_full_focal_request(const generativeqc::c
   req.ccsd_slot = generativeqc::f12::F12BasisSlot{obs_lo, cabs, aux, std::nullopt, 2, 1.0};
   req.ccsd_enable_f12 = true;
   req.triples_model = tm;
+  req.n_frozen_core = 1;
   generativeqc::f12::F12CorrectionOptions cv_opts{};
   cv_opts.n_frozen_valence = 1;
   cv_opts.n_frozen_cv = 0;

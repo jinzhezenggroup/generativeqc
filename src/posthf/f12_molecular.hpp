@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -94,11 +95,19 @@ struct MolecularDfMp2F12Options {
   bool check_external_stability{false};
   /** Tuning controls for Seeger-Pople internal/external orbital stability checks (#3528). */
   scf::UhfStabilityOptions stability_options{};
-  /** Number of lowest canonical occupied spatial orbitals frozen from MP2/F12 correlation
-   * pairs (0 = all active). Core orbitals remain in HF, Fock, CABS singles, and Q_12.
-   * Currently supported on closed-shell CPU RHF; open-shell UHF CPU and CUDA fail closed if
-   * nonzero. */
+  /** Number of lowest canonical occupied spatial orbitals frozen from MP2/F12/CC/triples
+   * correlation pairs (0 = all active). Core orbitals remain in HF, Fock, CABS singles, and Q_12.
+   * Supported across CPU RHF/UHF and CUDA paths (#3588). */
   std::size_t n_frozen_core{0};
+  /** Optional explicit canonical occupied orbital indices to freeze (sorted or unsorted,
+   * strictly in `[0, n_occ)` with no duplicates). When non-empty, overrides the lowest-prefix
+   * `n_frozen_core` cut for RHF or UHF alpha spin (e.g. shell-character frozen-core selection
+   * when semi-core ordering crosses a frozen shell boundary). */
+  std::vector<std::size_t> frozen_occupied_indices{};
+  /** Optional explicit canonical beta occupied orbital indices to freeze for open-shell UHF.
+   * When empty and `frozen_occupied_indices` is non-empty, `frozen_occupied_indices` is used
+   * for both spins; otherwise freezes the lowest `n_frozen_core` beta orbitals. */
+  std::vector<std::size_t> frozen_occupied_indices_beta{};
   /** Optional active occupied orthogonal rotation U [n_act, n_act] (row-major: L = C_act * U)
    * to evaluate semicanonical per-localized-orbital F12/3C(FIX) energies F_i in the caller's
    * localized frame using the rotated occupied Fock diagonal (e.g., for size-consistent
@@ -186,6 +195,88 @@ struct MolecularDfMp2F12Result {
    * reference_active_occ_mo is provided. */
   double same_root_subspace_error{0.0};
 };
+
+/** Resolve sorted active canonical occupied indices in `[0, n_occ_full)` from either an
+ * explicit frozen index list or a lowest-energy prefix `n_frozen_core` (#3588).
+ *
+ * Rejects out-of-range, duplicate, or all-frozen selections (`active.empty()` when `n_occ_full > 0`
+ * unless `allow_empty` is true, e.g. a 0-active-beta spin channel with active alpha).
+ */
+[[nodiscard]] inline std::vector<std::size_t> resolve_active_occupied_indices(
+    std::size_t n_occ_full, std::size_t n_frozen_core,
+    const std::vector<std::size_t>& explicit_frozen, const char* label, bool allow_empty = false) {
+  std::vector<bool> is_frozen(n_occ_full, false);
+  if (!explicit_frozen.empty()) {
+    if (n_frozen_core != 0 && explicit_frozen.size() != n_frozen_core) {
+      throw std::invalid_argument(std::string(label) +
+                                  ": frozen_occupied_indices length conflicts with n_frozen_core");
+    }
+    for (std::size_t idx : explicit_frozen) {
+      if (idx >= n_occ_full) {
+        throw std::invalid_argument(std::string(label) +
+                                    ": frozen_occupied_indices entry out of occupied range");
+      }
+      if (is_frozen[idx]) {
+        throw std::invalid_argument(std::string(label) +
+                                    ": duplicate entry in frozen_occupied_indices");
+      }
+      is_frozen[idx] = true;
+    }
+  } else {
+    if (n_frozen_core > n_occ_full) {
+      throw std::invalid_argument(std::string(label) +
+                                  ": n_frozen_core exceeds occupied orbital count");
+    }
+    for (std::size_t i = 0; i < n_frozen_core; ++i) {
+      is_frozen[i] = true;
+    }
+  }
+  std::vector<std::size_t> active;
+  active.reserve(n_occ_full);
+  for (std::size_t i = 0; i < n_occ_full; ++i) {
+    if (!is_frozen[i]) active.push_back(i);
+  }
+  if (!allow_empty && active.empty()) {
+    throw std::invalid_argument(std::string(label) +
+                                ": frozen-core selection leaves zero active occupied orbitals");
+  }
+  return active;
+}
+
+/** Reject frozen-core selections that split a degenerate or near-degenerate occupied shell.
+ *
+ * Uses the same 1e-8 Eh boundary tolerance as DF-MP2 in `f12_corrections.cpp` so canonical
+ * correlation energies and analytic forces never depend on the arbitrary SCF orbital rotation
+ * inside a degenerate occupied shell.
+ */
+inline void validate_frozen_core_orbital_gap(std::size_t n_occ_full,
+                                             const std::vector<std::size_t>& active_occ,
+                                             const std::vector<double>& orbital_energies_or_fock,
+                                             std::size_t stride, const char* label) {
+  if (active_occ.empty() || active_occ.size() >= n_occ_full) return;
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  std::vector<bool> is_active(n_occ_full, false);
+  for (std::size_t idx : active_occ) {
+    if (idx < n_occ_full) is_active[idx] = true;
+  }
+  auto eps = [&](std::size_t idx) {
+    return stride == 1 ? orbital_energies_or_fock[idx]
+                       : orbital_energies_or_fock[idx * stride + idx];
+  };
+  for (std::size_t f = 0; f < n_occ_full; ++f) {
+    if (is_active[f]) continue;
+    const double ef = eps(f);
+    for (std::size_t a : active_occ) {
+      const double gap = eps(a) - ef;
+      if (!std::isfinite(gap) || std::abs(gap) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            std::string(label) +
+            ": frozen-core boundary splits degenerate or near-degenerate occupied orbitals; "
+            "freeze or activate the entire degenerate shell");
+      }
+    }
+  }
+}
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
  *
