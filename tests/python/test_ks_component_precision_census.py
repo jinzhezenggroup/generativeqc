@@ -74,6 +74,7 @@ struct Owner {
   bool occupied_xc_executed{}, strict_refinement{};
   unsigned occupied_xc_refinement_iterations{};
   std::uint64_t pending_residual_matrix_products{};
+  bool pending_diis_executed{true};
   bool standard{}, pure_uks_orthogonal_diis{}, cold_fock_startup{};
   static constexpr unsigned kColdFockStartupIterations = 3;
   unsigned executed_products{};
@@ -159,7 +160,7 @@ std::uint64_t count(const Owner& p, Kind kind, Mode mode = Mode::Strict,
   return total;
 }
 void check_inventory(const Owner& p, bool coulomb, bool density, bool stabilized, bool closure,
-                     bool has_nonlocal = false) {
+                     bool has_nonlocal = false, bool diis_executed = true) {
   assert(count(p, Kind::CoulombJ) == !coulomb);
   assert(count(p, Kind::CoulombJ, Mode::Mixed) == coulomb);
   assert(count(p, Kind::MatrixProduct) == (stabilized ? 9U : 7U));
@@ -171,9 +172,10 @@ void check_inventory(const Owner& p, bool coulomb, bool density, bool stabilized
   for (const auto kind : {Kind::Xc, Kind::FockAssembly, Kind::PhysicalResidual,
                           Kind::Eigensolver, Kind::DensityBuild, Kind::Diagnostics})
     assert(count(p, kind) == 1 && count(p, kind, Mode::Mixed) == 0);
-  assert(count(p, Kind::Diis) == !closure);
+  const bool expect_diis = !closure && diis_executed;
+  assert(count(p, Kind::Diis) == expect_diis);
   assert(count(p, Kind::OccupationStabilization) == stabilized);
-  const auto expected_rows = 9U + !closure + stabilized + density + coulomb + has_nonlocal;
+  const auto expected_rows = 9U + expect_diis + stabilized + density + coulomb + has_nonlocal;
   assert(p.output.precision_work.operators.size() == expected_rows);
 }
 int main() {
@@ -274,6 +276,7 @@ int main() {
       Owner p;
       p.stabilize_occupations = stabilized;
       p.final_closure = closure;
+      p.pending_diis_executed = !closure;
       p.complete(coulomb, density, 11);
       check_inventory(p, coulomb, density, stabilized, closure);
       assert(p.output.precision_work.events.size() == 1);
@@ -282,10 +285,18 @@ int main() {
                                  : scf::PrecisionWorkEventKind::StrictFock));
       assert(!p.output.precision_work.complete && !p.output.precision_work.operator_inventory_complete);
     }
+  {
+    // Cold-seed DIIS skip does not record a DIIS operator execution.
+    Owner skipped;
+    skipped.pending_diis_executed = false;
+    skipped.complete(false, false, 0);
+    check_inventory(skipped, false, false, false, false, false, false);
+  }
   for (bool closure : {false, true}) {
     Owner followed;
     assert(followed.root_following.observe(1, true, true, 0.01, 0.1, 0.0));
     followed.final_closure = closure;
+    followed.pending_diis_executed = !closure;
     followed.complete(false, false, 0);
     check_inventory(followed, false, false, true, closure);
   }

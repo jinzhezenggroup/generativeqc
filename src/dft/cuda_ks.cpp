@@ -486,7 +486,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   double warm_energy{std::numeric_limits<double>::infinity()};
   double warm_energy_correction{};
   bool warm_energy_baseline{};
-  bool cold_fock_startup{}, pure_uks_orthogonal_diis{};
+  bool cold_fock_startup{}, pure_uks_orthogonal_diis{}, skip_cold_seed_diis{};
   // These three scalars belong to the immutable warm density, which can be
   // older than the latest final state when warm_updates is false. Never use
   // xc->view(generation) to reconstruct that frozen seed's energy later.
@@ -501,6 +501,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   std::size_t geometry_lr_device_bytes{};
   unsigned pending_iterations{};
   std::uint64_t pending_residual_matrix_products{};
+  bool pending_diis_executed{};
   std::array<std::uint64_t, kCudaKsChunkCapacity> pending_generations{};
   runtime::SolverRegionCudaExecutor solver_region_executor;
   runtime::CompiledExecutionRegion device_chunk_region;
@@ -1323,7 +1324,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                   scf::PrecisionDtype::Fp32, scf::PrecisionArithmeticMode::Mixed, 1,
                                   scf::PrecisionDtype::Fp64, scf::PrecisionDtype::Fp32);
       }
-      if (!final_closure)
+      if (pending_diis_executed)
         record_precision_operator(scf::PrecisionOperatorKind::Diis, scf::PrecisionDtype::Fp64,
                                   scf::PrecisionArithmeticMode::Strict);
       if (stabilize_occupations || root_following.active())
@@ -2134,12 +2135,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (spins != 1 && (mixed_warmup.switch_residual > 0.0 || mixed_warmup.max_iterations))
         throw std::invalid_argument("bounded mixed-precision warmup requires restricted CUDA KS");
     }
+    const bool strict_fp64_execution =
+        !budget_fock && !budget_stationarity && !precision_schedule.any_lower_precision();
+    const bool explicit_fp64_mode =
+        options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) == GENERATIVEQC_PRECISION_FP64;
     pure_uks_orthogonal_diis = cuda_ks_orthogonal_diis_requested(
         {spins, functional, !fitted_coulomb && !fitted_exchange,
          !has_exchange && !has_range_correction && !nonlocal_correlation,
-         options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) ==
-                 GENERATIVEQC_PRECISION_FP64 &&
-             !budget_fock && !budget_stationarity && !precision_schedule.any_lower_precision(),
+         spins == 1 ? strict_fp64_execution : (explicit_fp64_mode && strict_fp64_execution),
          provider.system().ecp_terms.empty() &&
              std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                           [](const auto& atom) { return atom.ecp_core != 0; })});
@@ -3047,6 +3050,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
          !strict_direct_vv10_skip_seed);
     nonlocal_seed_stage =
         nonlocal_initialization && (!outer_requested || (native_cold_seed && cold_seed_stage));
+    skip_cold_seed_diis =
+        cuda_ks_skip_cold_seed_diis(spins, native_cold_seed, use_warm) && !nonlocal_seed_stage;
     nonlocal_inner_residual_tolerance =
         nonlocal_proposal_model && standard_stopping ? physical_stationarity_tolerance() : 1e-9;
     nonlocal_frozen_stage = pending_nonlocal_frozen = false;
@@ -4606,12 +4611,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
         runtime::cuda_trace::trace_counter("orthogonal_diis_residuals", 1);
       }
       if (final_closure) {
+        pending_diis_executed = false;
         // Discard DIIS history and rebuild the closure proposal from F[D].
         // A stationary UKS occupation cycle still needs its virtual-space
         // shift, as on CPU. Export separately validates the unshifted F[D].
         check(cudaMemcpyAsync(effective, fock, elements * sizeof(double), cudaMemcpyDeviceToDevice,
                               stream));
+      } else if (skip_cold_seed_diis && output.iterations == 0) {
+        pending_diis_executed = false;
+        // Diagonalize the unrelaxed native cold-guess Fock directly without
+        // inserting its large-residual error vector into the Pulay DIIS ring.
+        check(cudaMemcpyAsync(effective, fock, elements * sizeof(double), cudaMemcpyDeviceToDevice,
+                              stream));
       } else if (cold_fock_startup && output.iterations < kColdFockStartupIterations) {
+        pending_diis_executed = false;
         // The first history slot is dead until Pulay starts. Retain the
         // preceding damped proposal there, not a mislabeled physical history.
         // The last warmup proposal is unmodified F[D]; all warmup sweeps count
@@ -4623,6 +4636,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         runtime::cuda_trace::trace_counter(damp ? "startup_damped_focks" : "startup_current_focks",
                                            1);
       } else {
+        pending_diis_executed = true;
         if (ordered_diis_gram) {
           launch_update_diis_cached_gram(1, 32, 0, stream, 1, n, spins, history, fock,
                                          history_residual, enabled, fock_history, residual_history,

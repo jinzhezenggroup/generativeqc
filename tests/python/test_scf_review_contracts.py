@@ -28,7 +28,7 @@ int main() {
   const CudaKsDiisMetricDomain qualified{
       2, semilocal_family_code(SemilocalFamily::Pbe), true, true, true, true};
   assert(cuda_ks_orthogonal_diis_requested(qualified));
-  for (unsigned spins : {0U, 1U, 3U}) {
+  for (unsigned spins : {0U, 3U}) {
     auto rejected = qualified;
     rejected.spins = spins;
     assert(!cuda_ks_orthogonal_diis_requested(rejected));
@@ -47,6 +47,26 @@ int main() {
     rejected.*member = false;
     assert(!cuda_ks_orthogonal_diis_requested(rejected));
   }
+  // Restricted strict-FP64 all-electron KS uses the orthonormal Pulay metric
+  // across both DF/Direct routes and all functionals, while mixed/ECP stay off.
+  for (auto family : {SemilocalFamily::Lda, SemilocalFamily::Pbe, SemilocalFamily::B3lyp,
+                      SemilocalFamily::R2scan, SemilocalFamily::Wb97mv}) {
+    for (bool exact_primary : {false, true}) {
+      for (bool semilocal_only : {false, true}) {
+        const CudaKsDiisMetricDomain rks{
+            1, semilocal_family_code(family), exact_primary, semilocal_only, true, true};
+        assert(cuda_ks_orthogonal_diis_requested(rks));
+      }
+    }
+  }
+  assert(!cuda_ks_orthogonal_diis_requested(
+      {1, semilocal_family_code(SemilocalFamily::B3lyp), false, false, false, true}));
+  assert(!cuda_ks_orthogonal_diis_requested(
+      {1, semilocal_family_code(SemilocalFamily::B3lyp), false, false, true, false}));
+  assert(cuda_ks_skip_cold_seed_diis(1, true, false));
+  assert(!cuda_ks_skip_cold_seed_diis(1, false, false));
+  assert(!cuda_ks_skip_cold_seed_diis(1, true, true));
+  assert(!cuda_ks_skip_cold_seed_diis(2, true, false));
   KsStoppingState state{2, false, true, true, 1e-12, 1e-10, 1e-10,
                         5e-9, 1e-9, 1e-5, 1e-9};
   assert(!ordinary_ks_converged(state));
