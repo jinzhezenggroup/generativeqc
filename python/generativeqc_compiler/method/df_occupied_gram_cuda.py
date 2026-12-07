@@ -118,18 +118,22 @@ __global__ void df_occupied_gram_partials(
   const int tile_i = blockIdx.x, tile_j = blockIdx.y;
   if (tile_i < tile_j) return;
   const int x = threadIdx.x, y = threadIdx.y, lane = y * 16 + x;
-  const int begin = blockIdx.z * chunk;
-  const int end = min(reduction, begin + chunk);
+  const std::size_t reduction_size = static_cast<std::size_t>(reduction);
+  const std::size_t chunk_size = static_cast<std::size_t>(chunk);
+  const std::size_t begin = static_cast<std::size_t>(blockIdx.z) * chunk_size;
+  const std::size_t remaining = begin < reduction_size ? reduction_size - begin : 0;
+  const std::size_t end = begin + (remaining < chunk_size ? remaining : chunk_size);
   __shared__ double a[tile][panel + 1], b[tile][panel + 1];
   double c00 = 0, c01 = 0, c10 = 0, c11 = 0;
-  for (int offset = begin; offset < end; offset += panel) {
+  for (std::size_t offset = begin; offset < end; offset += panel) {
     for (int element = lane; element < tile * panel; element += 256) {
       const int row = element / panel, column = element % panel;
       const int i = tile_i * tile + row, j = tile_j * tile + row;
-      a[row][column] = i < n && offset + column < end
-          ? input[static_cast<std::size_t>(i) * reduction + offset + column] : 0;
-      b[row][column] = j < n && offset + column < end
-          ? input[static_cast<std::size_t>(j) * reduction + offset + column] : 0;
+      const std::size_t col = offset + static_cast<std::size_t>(column);
+      a[row][column] = i < n && col < end
+          ? input[static_cast<std::size_t>(i) * reduction_size + col] : 0;
+      b[row][column] = j < n && col < end
+          ? input[static_cast<std::size_t>(j) * reduction_size + col] : 0;
     }
     __syncthreads();
 #pragma unroll
