@@ -1,0 +1,16 @@
+.agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md
+python/generativeqc_compiler/dft/xc_lowering_profile.py
+python/generativeqc_compiler/dft/xc_potential_lowering.py
+src/dft/compact_range_df_policy.hpp
+src/dft/cuda_ks.cpp
+src/dft/cuda_ks.hpp
+src/dft/cuda_stationary_controller.cpp
+src/dft/cuda_stationary_controller.hpp
+src/dft/cuda_xc.cpp
+src/dft/cuda_xc.hpp
+src/dft/ks_tile_policy.hpp
+src/methods/dft_method.cpp
+tests/python/test_cuda_ks_local_ao_capability.py
+tests/python/test_cuda_lowering_profile.py
+tests/python/test_ks_mixed_retry_handoff.py
+tests/python/test_ks_tile_policy.py

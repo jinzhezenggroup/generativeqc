@@ -1,0 +1,26 @@
+{
+  "number": 3582,
+  "state": "OPEN",
+  "isDraft": false,
+  "headRefOid": "69798d3c041204aa57e4b3a1b9b49a287320cf2c",
+  "baseRefOid": "2d8e0b59608dc0cb9ea16e19874a2e7cf3af4d7e",
+  "mergeStateStatus": "BLOCKED",
+  "reviewRequests": [
+    {
+      "__typename": "User",
+      "login": "njzjz-bot"
+    }
+  ],
+  "first_checks": [
+    {
+      "name": "CUDA runtime tests (CuMetal / Apple GPU)",
+      "status": "IN_PROGRESS",
+      "conclusion": ""
+    },
+    {
+      "name": "pre-commit.ci - pr",
+      "status": "SUCCESS",
+      "conclusion": null
+    }
+  ]
+}
