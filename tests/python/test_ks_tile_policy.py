@@ -10,6 +10,63 @@ if TYPE_CHECKING:
     from conftest import NativeCxx
 
 
+def test_compact_range_df_tiles_provider_and_observed_descent(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
+    """Match the force tile only after automatic SCF and workspace admission."""
+    root = Path(__file__).resolve().parents[2]
+    source = tmp_path / "compact_xc_tiles.cpp"
+    source.write_text(r"""
+#include <cassert>
+#include "api/ks_diagnostic.hpp"
+#include "dft/ks_tile_policy.hpp"
+
+int main() {
+  using namespace generativeqc;
+  using namespace dft;
+  constexpr std::size_t nao=96, points=1U<<17, incumbent=1024, tile=8192;
+  constexpr std::size_t quote=(1ULL<<30)+2*4*sizeof(double)*nao*tile;
+  const auto eligible = compact_range_df_xc_automatic(true, true, true, true);
+  assert(eligible);
+  assert(!compact_range_df_xc_automatic(false, true, true, true));
+  assert(!compact_range_df_xc_automatic(true, false, true, true));
+  assert(!compact_range_df_xc_automatic(true, true, false, true));
+  const auto explicit_force = compact_range_df_xc_automatic(true, true, true, false);
+  assert(!explicit_force);
+  assert(compact_range_df_force_tile(explicit_force, nao, tile, 512, quote) == 512);
+  const auto scf = compact_gradient_scf_tile(nao, points, false, quote, 9, 2, eligible);
+  const auto descended = compact_gradient_scf_tile(nao, points, false, quote-1, 9, 2, eligible);
+  assert(scf == 8192 && descended == 4096);
+  assert(compact_range_df_force_tile(eligible, nao, scf, incumbent, quote) == tile);
+  assert(compact_range_df_force_tile(eligible, nao, scf, incumbent, quote-1) == incumbent);
+  assert(compact_range_df_force_tile(eligible, nao, descended, incumbent, quote-1) == 4096);
+  assert(compact_range_df_indexed_vxc(eligible, scf, false));
+  assert(!compact_range_df_indexed_vxc(eligible, scf, true));
+  assert(!compact_range_df_indexed_vxc(eligible, descended, false));
+  assert(!compact_range_df_indexed_vxc(eligible, incumbent, false));
+  assert(!compact_range_df_indexed_vxc(explicit_force, scf, false));
+
+  std::optional<ScfDiagnostic> output(std::in_place);
+  auto& observed=output->execution_selection.emplace();
+  observed.scf_tile_points=descended;
+  observed.force_tile_points=compact_range_df_force_tile(eligible, nao, descended, incumbent, quote-1);
+  observed.compact_xc_eligible=eligible;
+  observed.compact_xc_force_matched=observed.scf_tile_points==observed.force_tile_points;
+  observed.compact_xc_descended=compact_range_df_xc_descended(eligible, descended);
+  auto payload=KsExecutionSelection{}.values();
+  assert(api::copy_ks_execution_selection(output, payload.data(), payload.size())==GENERATIVEQC_STATUS_SUCCESS);
+  assert(payload[10]==4096 && payload[11]==4096);
+  assert(payload[12]==1 && payload[13]==1 && payload[14]==1 && payload[16]==0);
+}
+""")
+    exe = required_native_cxx.build_executable(
+        [source],
+        tmp_path / "compact_xc_tiles",
+        compile_args=("-std=c++20", f"-I{root / 'src'}", f"-I{root / 'include'}"),
+    )
+    subprocess.run([str(exe)], check=True, timeout=15)
+
+
 def test_automatic_tile_preserves_overrides_and_resource_fallbacks(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:

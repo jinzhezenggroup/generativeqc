@@ -67,6 +67,24 @@ int main(int argc,char** argv) {
   probed_target.fp32_fp64_ratio=2;
   std::size_t budget=128ULL<<20;
   bool library=true;
+  if (mode.starts_with("compact-")) {
+    layout.nao = mode == "compact-outside-envelope" ? 125 : 96;
+    layout.npoint = 1U << 17;
+    layout.work_jets = 1;
+    layout.tile_points = mode == "compact-descent" ? 4096 :
+                         mode == "compact-above-tile" ? 16384 : 8192;
+    const bool compact = supports_compact_potential &&
+                         mode != "compact-unqualified" && mode != "compact-batch";
+    library = supports_compact_potential && mode == "compact-admitted";
+    forbid_probe = !library;
+    auto binding = prepare_probe(layout, stream, budget, 40, compact);
+    const auto& diagnostic = binding->diagnostic();
+    assert((diagnostic.candidate.provider == "cublas") == library);
+    assert(!library || diagnostic.candidate.algorithm == "indexed-symmetric-cross-gemm");
+    binding.reset();
+    assert(device == 1 && live_handles == 0 && device_allocation_owners.empty());
+    return 0;
+  }
   if(mode=="consumer") {probed_target.compute_capability_major=12;probed_target.fp32_fp64_ratio=64;library=false;}
   if(mode=="unknown") {probed_target.fp32_fp64_ratio=0;library=false;}
   if(mode=="old") {probed_target.compute_capability_major=7;library=false;}
@@ -194,7 +212,7 @@ def lowering_profile_probe(
         adapter = emit_potential_portfolio("profile-test")
         prepared, owner = "PreparedSymmetricProduct", "CudaSymmetricProduct"
         metadata, alternative = "xc_potential", 3
-        prepare = "prepare_potential(l,s,budget,replays)"
+        prepare = "prepare_potential(l,s,budget,replays,compact)"
         arguments = "true,true,true,replays"
         algorithm = "indexed-symmetric-cross-gemm"
     else:
@@ -220,10 +238,12 @@ def lowering_profile_probe(
     probe = f"""
 using ProbePrepared=generativeqc::tensor::{prepared};
 constexpr std::string_view probe_algorithm="{algorithm}";
+constexpr bool supports_compact_potential={str(potential).lower()};
 using namespace generativeqc::dft;
 using namespace generativeqc::dft::cuda_xc_detail;
 std::unique_ptr<ProbePrepared> prepare_probe(
-    const CudaXcLayout& l,cudaStream_t s,std::size_t budget,std::uint64_t replays) {{
+    const CudaXcLayout& l,cudaStream_t s,std::size_t budget,std::uint64_t replays,
+    bool compact=false) {{
   return {prepare};
 }}
 std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
@@ -286,6 +306,12 @@ std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
         "gga-other",
         "gga-consumer",
         "gga-small",
+        "compact-admitted",
+        "compact-unqualified",
+        "compact-batch",
+        "compact-descent",
+        "compact-above-tile",
+        "compact-outside-envelope",
         "gga-invalid",
         "meta-rollback",
         "dense",

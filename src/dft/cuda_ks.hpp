@@ -267,7 +267,7 @@ class CudaKsPlan {
              CudaXcPreparationBudget xc_budget = {},
              const scf::PreparedFockPlan* range_provider = nullptr,
              const CudaXcPointProgram* user_program = nullptr,
-             bool fitted_lr_response_refused = false);
+             bool fitted_lr_response_refused = false, bool compact_fitted_range_xc = false);
   CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis, const MolecularGrid& grid,
              const scf::ScfOptions& options, SemilocalFamily functional,
              std::size_t tile_points = 256,

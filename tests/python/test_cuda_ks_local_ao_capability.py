@@ -216,8 +216,9 @@ struct Xc {
   std::size_t reserved{};
   tensor::PanelProductDiagnostic diagnostic{};
   tensor::PanelProductDiagnostic potential_diagnostic{};
-  void prepare_potential(std::size_t, std::uint64_t replays) {
+  void prepare_potential(std::size_t, std::uint64_t replays, bool compact) {
     assert(replays == 50);
+    assert(!compact);
   }
   const tensor::PanelProductDiagnostic& potential_lowering() const { return potential_diagnostic; }
   struct BatchPlan { std::size_t device_bytes{}, tiles = 1; } batch;
@@ -301,6 +302,7 @@ int main() {
                                qualification == CudaXcCapability::Qualified;
     const bool strict_anchor_fp64 = !automatic && !precision_schedule.any_lower_precision();
     const bool fitted_coulomb = true, has_exchange = false, has_range_correction = false;
+    const bool compact_fitted_range_xc = false;
     const bool nonlocal_correlation = nonlocal;
     const unsigned spins = 1;
     Layout xc_layout{capable};
