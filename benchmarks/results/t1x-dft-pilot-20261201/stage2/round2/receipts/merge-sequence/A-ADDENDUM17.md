@@ -1,0 +1,87 @@
+# PR A follow-up
+
+PR [#3580](https://github.com/jinzhezenggroup/generativeqc/pull/3580)
+opened at `0207d7211`. The approved correction is `5ca8b58a6`.
+The follow-up fixture-only commit is `78472ee77`.
+
+The erf owner now requests the compact deficient layout only when the
+primary has completed compact full-rank admission. Its incumbent request
+applies after primary rank refusal, allocation refusal or independent
+streamed promotion. Storage and compact-policy engagement remain separate
+per-owner fields. The host test injects the two refusals through
+preparation, checks ordinary streamed promotion, and exercises native
+copy-out for each outcome.
+
+The qualification and plain timing records confirm primary compact
+admission on every observed candidate. Both candidate arms in the
+42-control-level device qualification report full primary metric rank
+and admitted response. The fix changes selection in the declined-primary
+case, which is outside the source-matched timing controls. See
+[source record checks](A-qualification-primary.json).
+
+The eager path counts a successful fused exact long-range submission
+once. The standalone fallback records its own work. The host readback
+test covers successful, unsupported and failed fused submissions,
+as well as short-range and fitted corrections. Solve entry resets the
+selection with the early work census so a fallible seed preparation
+cannot expose old selection evidence.
+
+The hosted failures are from [workflow run
+47749878974](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974).
+
+| Workflow partition | Original setup errors | Fixtures |
+| --- | ---: | --- |
+| [core-a](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974/job/146401535769) | 86 | Fixed-density profiling |
+| [core-b](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974/job/146401535751) | 152 | Mixed retry and automatic phase-source policy |
+| [core-c](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47749878974/job/146401535735) | 82 | Preliminary CUDA control and occupied projection reservation |
+
+The host doubles now implement the current selection, potential
+provider, active source and radial-submit interfaces. The projection
+probe exercises the allocator and retry state with the revised planner
+inputs. Its existing capacity and budget cases remain covered. The
+focused qz run passed 338 tests, and the repeat pre-commit run passed
+after repository formatting.
+
+## Full workflow reproductions
+
+Both revisions use the pull-request environment and command in
+`.github/workflows/ci.yml`, including both shard selectors, the nightly
+marker exclusion, the native and safe diagnostic plugins and four xdist
+workers. The hosted CPU package imports GLIBC 2.38 symbols. The qz
+Ubuntu 22.04 image provides glibc 2.35, so qz builds the CPU package
+for each tested revision with the workflow wheel script. The qz build
+uses its private GCC 12.3 toolchain and system archive dependencies.
+The pinned CPU Torch wheel and compiler-cache release were staged
+locally. Qz linker setup exposes the same SciPy OpenBLAS provider to
+the CLI and pytest. These adaptations apply to the host environment.
+
+The first complete qz replay used the resident Ubuntu 22.04 userspace.
+The [six-run receipt](A-qz-jammy.json.gz) preserves the command lines,
+package hashes, collection inputs, counts and JUnit outcomes.
+
+| Partition | Published head, failed / setup errors | Initial fixed head, failed / setup errors | Hosted fixture errors reproduced and removed |
+| --- | ---: | ---: | ---: |
+| core-a | 31 / 116 | 32 / 30 | 86 |
+| core-b | 81 / 193 | 81 / 41 | 152 |
+| core-c | 36 / 237 | 37 / 155 | 82 |
+
+The optional-LR admission host double in core-c also needed the
+completed primary diagnostic and the paired-request helper. The old
+double failed compilation for both missing members. The updated
+double passed its original allocation, response and cleanup test.
+Pre-commit passed at `78472ee77`.
+
+The full qz runs exposed missing system compiler tools, incomplete
+Git history and filesystem timestamp behavior. The private Ubuntu
+24.04 userspace supplies the hosted runner's compiler family and CMake
+3.31.6. The original tree equals GitHub's workflow merge tree
+`2b1a147e4`; its hosted wheel was verified and is usable inside
+the Ubuntu 24.04 environment. All 62 historical members required by
+the failed offline checks were staged as the original Git objects.
+
+Two independent artifact-identity tests also failed when qz's local
+filesystem gave a same-size overwrite and restored mtime the same
+ctime as the initial file. Both tests pass with the unmodified
+assertions when their tiny mutable inputs use the shared filesystem's
+observed ctime behavior. The standalone replay and both adapter cases
+passed together on qz. Build products and caches stayed local.

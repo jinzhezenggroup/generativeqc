@@ -1,0 +1,24 @@
+{
+  "qualified_full_admitted": {
+    "AC:L3": 21,
+    "AC:L5": 21,
+    "ACB:L3": 21,
+    "ACB:L5": 21
+  },
+  "source_files": {
+    "qualification/qualification.json.gz": "b7be6286220a3dd2e1d3193ea9812391e9098067a4043c244ea38689040eac09",
+    "timing/paired-records.jsonl.gz": "a10c5a7017c79414484eeba18a1d22ed0f73391ce63cff05c5aba74a2b764788"
+  },
+  "timed_full_admitted": {
+    "A:L3": 79,
+    "A:L5": 75,
+    "AC:L3": 36,
+    "AC:L5": 32,
+    "ACB:L3": 36,
+    "ACB:L5": 32
+  },
+  "timed_full_rank_visible": {
+    "A:L3": 40,
+    "A:L5": 40
+  }
+}
