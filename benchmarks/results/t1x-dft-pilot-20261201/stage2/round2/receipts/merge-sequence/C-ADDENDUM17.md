@@ -83,3 +83,10 @@ zero failures and `The operation was canceled.` The bot started
 an unchanged same-head retry. The [CI receipt](C-hosted-infra-retry.json)
 records the workflow and both attempts. A qz replay uses the
 same CTest command against the approved source.
+
+The [native qz replay](C-qz-native-replay.json) completed all 174
+CTest cases in 823.04 seconds, with 1,002 seconds from configure
+through CTest. It returned exit 8 with the same three failures
+recorded earlier on unchanged `a0db0526f`, including the same
+1.094e-12 Eh RHF-F12 difference. The hosted cancellation did not
+reproduce on qz. No code, thresholds or workflow limits changed.

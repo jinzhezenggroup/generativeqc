@@ -1,0 +1,35 @@
+{
+  "head": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+  "command": "ctest --test-dir build --output-on-failure --parallel 2",
+  "replay_environment": "qz Ubuntu 24.04 GCC 13 Release CPU-only with ccache, reproducing the hosted CTest command; qz build parallelism capped at 16.",
+  "start_utc": "2026-12-07T11:50:55Z",
+  "ctest_start_utc": "2026-12-07T11:53:54Z",
+  "ctest_end_utc": "2026-12-07T12:07:37Z",
+  "elapsed_seconds": 1002,
+  "ctest_exit": 8,
+  "log_sha256": "e7b691cba500b116096c6cdfe45db49f8f578d7ba26bb6a2e7034b7a8b75e18e",
+  "ctest_evidence": [
+    "18/174 Test  #17: generativeqc_f12_3529_tests .................................***Failed    3.78 sec",
+    "test_f12_3529 failure: Al2F6 auxiliary metric must exercise inverse-Cholesky retry",
+    "25/174 Test  #24: generativeqc_smooth_dlpno_phase4_focal_tests ................***Failed   34.19 sec",
+    "[RHF-F12-E+F-vs-Eonly] d_tot=1.094e-12 d_hf=9.379e-13 d_mp2=1.110e-14 d_cc=1.887e-15 d_t=5.821e-18 d_cv=6.939e-18 d_sr=1.421e-13",
+    "FAILED: test_smooth_dlpno_phase4_focal failure: E+F and energy-only focal endpoints must return identical total energy",
+    "52/174 Test  #52: generativeqc_occupied_projection_tests ......................***Failed    0.03 sec",
+    "source density contains unsupported discarded metric components",
+    "98% tests passed, 3 tests failed out of 174",
+    "Total Test time (real) = 823.04 sec",
+    "Errors while running CTest"
+  ],
+  "ccache_stats_sha256": {
+    "before": "16f9725f761f235ab7f5c9f71743fe5e31f21bdf621c677f0d4ef38f8e20d4d1",
+    "after": "bb54aca1302cf96dd00f8559bedeff2788d4160befc9088b1d3f8ccebf874666"
+  },
+  "unchanged_master": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "unchanged_master_receipt": "A-qz-gcc-recheck.json",
+  "matching_baseline_diagnostics": [
+    "test_f12_3529 failure: Al2F6 auxiliary metric must exercise inverse-Cholesky retry",
+    "[RHF-F12-E+F-vs-Eonly] d_tot=1.094e-12 d_hf=9.379e-13 d_mp2=1.110e-14 d_cc=1.887e-15 d_t=5.821e-18 d_cv=6.939e-18 d_sr=1.421e-13",
+    "FAILED: test_smooth_dlpno_phase4_focal failure: E+F and energy-only focal endpoints must return identical total energy",
+    "source density contains unsupported discarded metric components"
+  ]
+}
