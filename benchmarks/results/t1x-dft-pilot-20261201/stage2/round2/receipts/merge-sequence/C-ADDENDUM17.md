@@ -90,3 +90,26 @@ through CTest. It returned exit 8 with the same three failures
 recorded earlier on unchanged `a0db0526f`, including the same
 1.094e-12 Eh RHF-F12 difference. The hosted cancellation did not
 reproduce on qz. No code, thresholds or workflow limits changed.
+
+## Green retry and an earlier queue-tree conflict
+
+The unchanged hosted GCC retry passed. All three protected checks
+were green. The approved exact head entered the squash queue at
+12:19:52Z. The queue reported `UNMERGEABLE` against its earlier
+synthetic base `670cc909b`, with no synthetic C′ head. An independent
+`git merge-tree` is clean against the fetched master `423ef3152`
+and reports content conflicts against the queue base in
+`src/dft/cuda_xc.cpp` and `src/dft/ks_tile_policy.hpp`.
+
+The queued #3584 changes timed local-AO preparation on the qualified
+workload. Its low-FP64 tile branch remains separate from C′, but its
+resident-AO branch omits both the old exchange exclusion and the
+point-batch-arena requirement. The earlier D9 census recorded zero
+resident bytes on all 42 calls. Its selected-point tables span
+95,632–606,002 points and 191,044,608–2,309,759,360 four-jet bytes.
+They meet the new shape and fixed ceiling. Actual admission still
+checks the live-memory limit and allocation success. The scheduler
+change can replace the recurrent AO evaluator with resident reads
+at the same XC execution path C′ changes. These are source checks
+and size calculations. The queued tree has no H100 qualification
+for this stack. [Queue and source receipt](C-queue-overlap.json)

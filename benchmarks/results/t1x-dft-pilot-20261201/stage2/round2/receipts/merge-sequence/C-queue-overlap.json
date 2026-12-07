@@ -1,0 +1,130 @@
+{
+  "pull_request": 3582,
+  "head": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+  "retry_gcc_pass": {
+    "completed_at": "2026-12-07T12:14:21Z",
+    "conclusion": "success",
+    "name": "cpu (gcc)",
+    "started_at": "2026-12-07T11:48:57Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-07T12:14:13Z",
+        "conclusion": "success",
+        "name": "Test",
+        "started_at": "2026-12-07T11:51:51Z",
+        "status": "completed"
+      }
+    ]
+  },
+  "required_checks": [
+    {
+      "bucket": "pass",
+      "link": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47807238766/job/146624929226",
+      "name": "Pass CI checks",
+      "state": "SUCCESS"
+    },
+    {
+      "bucket": "pass",
+      "link": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47807238626/job/146588502913",
+      "name": "CUDA runtime tests (CuMetal / Apple GPU)",
+      "state": "SUCCESS"
+    },
+    {
+      "bucket": "pass",
+      "link": "https://results.pre-commit.ci/run/github/1347498218/1796641764.ukTam1anQxGshXyZq6XdnQ",
+      "name": "pre-commit.ci - pr",
+      "state": "SUCCESS"
+    }
+  ],
+  "queue_submission": "2026-12-07T12:19:44Z\tApproved exact head and all protected checks passed. Submitted to the ordinary merge queue.",
+  "queue_first_readback": {
+    "state": "OPEN",
+    "headRefOid": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+    "mergedAt": null,
+    "mergeCommit": null,
+    "mergeQueueEntry": {
+      "position": 4,
+      "state": "UNMERGEABLE",
+      "enqueuedAt": "2026-12-07T12:19:52Z",
+      "headCommit": null,
+      "baseCommit": {
+        "oid": "670cc909bf39ff64dc2a2b1402293cbda056081d"
+      }
+    }
+  },
+  "merge_simulations": [
+    {
+      "base": "423ef31524818370b1bb6819a72bd5a5ae12bff1",
+      "command": "git merge-tree --write-tree 423ef31524818370b1bb6819a72bd5a5ae12bff1 88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+      "exit": 0,
+      "result_tree": "084dd6c3f5d59e72cfe459207cd3a81668ad26bb",
+      "conflicts": []
+    },
+    {
+      "base": "670cc909bf39ff64dc2a2b1402293cbda056081d",
+      "command": "git merge-tree --write-tree 670cc909bf39ff64dc2a2b1402293cbda056081d 88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+      "exit": 1,
+      "result_tree": "30a4672d92ab7a75af9d4260c005e53df8de15f2",
+      "conflicts": [
+        "src/dft/cuda_xc.cpp",
+        "src/dft/ks_tile_policy.hpp"
+      ]
+    }
+  ],
+  "queued_ancestor_commits": [
+    "670cc909bf39ff64dc2a2b1402293cbda056081d perf(cuda-df): enlarge spectral occupied response panels and batch occupied contractions (#3583)",
+    "60b7dbeab0381f0e1976b9970a03000199aa4d44 perf(cuda-scf): widen staged ordered incremental DIIS Gram to compact KS bases (#3586)",
+    "b53bd946da09ed3ae877811b85751141a5cf0d80 perf(cuda-xc): retain single-tile 4-jet FP64 AO panels and enlarge low-FP64 XC tiles (#3584)"
+  ],
+  "resident_ao_evidence": {
+    "source": "../resident-four-jet/profile/d9-resident-census.json",
+    "rows": [
+      {
+        "level": 3,
+        "control_route": "fitted",
+        "n": 8,
+        "at_or_above_new_grid_minimum": 8,
+        "point_min": 95632,
+        "point_max": 216486,
+        "projected_four_jet_bytes_min": 191044608,
+        "projected_four_jet_bytes_max": 820708672,
+        "zero_old_resident_bytes": 8
+      },
+      {
+        "level": 3,
+        "control_route": "exact",
+        "n": 13,
+        "at_or_above_new_grid_minimum": 13,
+        "point_min": 99798,
+        "point_max": 226114,
+        "projected_four_jet_bytes_min": 230361664,
+        "projected_four_jet_bytes_max": 869377344,
+        "zero_old_resident_bytes": 13
+      },
+      {
+        "level": 5,
+        "control_route": "fitted",
+        "n": 8,
+        "at_or_above_new_grid_minimum": 8,
+        "point_min": 266072,
+        "point_max": 583326,
+        "projected_four_jet_bytes_min": 527362560,
+        "projected_four_jet_bytes_max": 2177943232,
+        "zero_old_resident_bytes": 8
+      },
+      {
+        "level": 5,
+        "control_route": "exact",
+        "n": 13,
+        "at_or_above_new_grid_minimum": 13,
+        "point_min": 284646,
+        "point_max": 606002,
+        "projected_four_jet_bytes_min": 651313216,
+        "projected_four_jet_bytes_max": 2309759360,
+        "zero_old_resident_bytes": 13
+      }
+    ],
+    "qualification": "D9 trace arithmetic, not measured on the queued base"
+  }
+}
