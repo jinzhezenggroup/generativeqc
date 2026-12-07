@@ -203,8 +203,7 @@ struct MolecularDfMp2F12Result {
  */
 [[nodiscard]] inline std::vector<std::size_t> resolve_active_occupied_indices(
     std::size_t n_occ_full, std::size_t n_frozen_core,
-    const std::vector<std::size_t>& explicit_frozen, const char* label,
-    bool allow_empty = false) {
+    const std::vector<std::size_t>& explicit_frozen, const char* label, bool allow_empty = false) {
   std::vector<bool> is_frozen(n_occ_full, false);
   if (!explicit_frozen.empty()) {
     if (n_frozen_core != 0 && explicit_frozen.size() != n_frozen_core) {

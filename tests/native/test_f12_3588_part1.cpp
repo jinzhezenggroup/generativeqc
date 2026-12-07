@@ -173,7 +173,8 @@ struct DenseSpinOrbitalCcsdF12Result {
 
 DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
     const generativeqc::core::System& obs, const generativeqc::core::System& cabs,
-    const generativeqc::core::System& aux, const generativeqc::f12::MolecularDfMp2F12Options& mp2_o) {
+    const generativeqc::core::System& aux,
+    const generativeqc::f12::MolecularDfMp2F12Options& mp2_o) {
   auto uo = mp2_o;
   uo.unrestricted = true;
   uo.compute_forces = false;
@@ -190,9 +191,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
   const std::size_t n_ri = st.n_ri;
   const std::size_t n_aux = st.n_aux;
 
-  const auto& frozen_b =
-      uo.frozen_occupied_indices_beta.empty() ? uo.frozen_occupied_indices
-                                              : uo.frozen_occupied_indices_beta;
+  const auto& frozen_b = uo.frozen_occupied_indices_beta.empty() ? uo.frozen_occupied_indices
+                                                                 : uo.frozen_occupied_indices_beta;
   const auto act_a = generativeqc::f12::resolve_active_occupied_indices(
       oa_full, uo.n_frozen_core, uo.frozen_occupied_indices, "dense_ref(alpha)");
   const auto act_b = generativeqc::f12::resolve_active_occupied_indices(
@@ -304,8 +304,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
         st.metric_f12_over_coulomb);
   };
 
-  // Raw C and V in RI space for opposite-spin pairs require spin-overlap S_ab = C_ri_a^T S_ri C_ri_b
-  // for the 1/8 particle-exchange SP dressing: M_dressed = 3/8 M + 1/8 S_ab M^T S_ab.
+  // Raw C and V in RI space for opposite-spin pairs require spin-overlap S_ab = C_ri_a^T S_ri
+  // C_ri_b for the 1/8 particle-exchange SP dressing: M_dressed = 3/8 M + 1/8 S_ab M^T S_ab.
   const auto& sab = st.cross_overlap_ri;
   auto opp_dressed_mat = [&](const std::vector<double>& m_raw) -> std::vector<double> {
     // m_raw is [n_ri, n_ri] indexed (p_alpha, q_beta).
@@ -579,8 +579,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
           for (std::size_t j = 0; j < no; ++j) {
             double v = g[g4(m, n, i, j)];
             for (std::size_t e = 0; e < nv; ++e)
-              v += t1[j * nv + e] * g[g4(m, n, i, no + e)] -
-                   t1[i * nv + e] * g[g4(m, n, j, no + e)];
+              v +=
+                  t1[j * nv + e] * g[g4(m, n, i, no + e)] - t1[i * nv + e] * g[g4(m, n, j, no + e)];
             for (std::size_t e = 0; e < nv; ++e)
               for (std::size_t ff = 0; ff < nv; ++ff)
                 v += 0.25 * tau[idx_oovv(i, j, e, ff)] * g[g4(m, n, no + e, no + ff)];
@@ -703,8 +703,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
                    t1[j * nv + e] * g[g4(no + a, no + b, no + e, i)];
             }
             for (std::size_t m = 0; m < no; ++m) {
-              v -= t1[m * nv + a] * g[g4(m, no + b, i, j)] -
-                   t1[m * nv + b] * g[g4(m, no + a, i, j)];
+              v -=
+                  t1[m * nv + a] * g[g4(m, no + b, i, j)] - t1[m * nv + b] * g[g4(m, no + a, i, j)];
             }
             r2[idx_oovv(i, j, a, b)] = v;
           }
@@ -721,9 +721,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
       for (std::size_t j = 0; j < no; ++j)
         for (std::size_t a = 0; a < nv; ++a)
           for (std::size_t b = 0; b < nv; ++b)
-            t2[idx_oovv(i, j, a, b)] +=
-                r2[idx_oovv(i, j, a, b)] /
-                (F(i, i) + F(j, j) - F(no + a, no + a) - F(no + b, no + b));
+            t2[idx_oovv(i, j, a, b)] += r2[idx_oovv(i, j, a, b)] /
+                                        (F(i, i) + F(j, j) - F(no + a, no + a) - F(no + b, no + b));
   }
 
   return DenseSpinOrbitalCcsdF12Result{e_c_mp2, eval_energy(t1, t2), e_mp2, iter};
@@ -764,7 +763,8 @@ void verify_two_step_ccsd_forces(const std::string& label, const generativeqc::c
   std::cout << std::scientific << std::setprecision(2) << "[PASS] " << label
             << " two-step FD err: h=" << max_err_h << " h/2=" << max_err_half
             << " Rich=" << max_err_rich << " Eh/bohr\n";
-  require(max_err_rich < tol, label + " Richardson FD force mismatch: " + std::to_string(max_err_rich));
+  require(max_err_rich < tol,
+          label + " Richardson FD force mismatch: " + std::to_string(max_err_rich));
 }
 
 void test_oriented_h2_singlet_independent_dense_and_forces() {
@@ -851,7 +851,8 @@ void test_uhf_h3_and_frozen_core_independent_dense() {
       const auto rhf = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, opts);
       auto u_opts = opts;
       u_opts.mp2_f12.unrestricted = true;
-      const auto uhf = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, u_opts);
+      const auto uhf =
+          generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, u_opts);
       const auto dense =
           solve_independent_dense_spin_orbital_ccsd_f12b(obs, cabs, aux, opts.mp2_f12);
       const double dense_corr =
@@ -868,7 +869,8 @@ void test_uhf_h3_and_frozen_core_independent_dense() {
     }
   }
 
-  // 3. Frozen-core UHF H2O+ doublet (n_frozen_core=1 => 4 alpha, 3 beta active: nonzero aa, bb, ab).
+  // 3. Frozen-core UHF H2O+ doublet (n_frozen_core=1 => 4 alpha, 3 beta active: nonzero aa, bb,
+  // ab).
   {
     generativeqc::core::System obs, cabs, aux;
     build_h2o_systems(obs, cabs, aux, 1, 2);
@@ -1055,7 +1057,8 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
     require_near(g1.total_energy, r_m1.total_energy, 1.0e-13, "CUDA frozen=1 MP2-F12 vs CPU");
     require_near(gi.total_energy, r_mi.total_energy, 1.0e-13, "CUDA frozen={1} MP2-F12 vs CPU");
     require(g1.n_frozen_core == 1 && gi.n_frozen_core == 1, "CUDA n_frozen_core metadata");
-    std::cout << "[PASS] #3588 1.2 CUDA RHF MP2-F12 frozen=1 & frozen={1} parity vs CPU (<1e-13 Ha)\n";
+    std::cout
+        << "[PASS] #3588 1.2 CUDA RHF MP2-F12 frozen=1 & frozen={1} parity vs CPU (<1e-13 Ha)\n";
   }
 #endif
 
@@ -1086,7 +1089,8 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
     const auto ok = generativeqc::f12::execute_f12_focal_cpu(bad_req);
     require(std::isfinite(ok.total_energy), "consistent frozen-core focal+ΔCV must succeed");
   }
-  std::cout << "[PASS] #3588 1.2 focal incompatible valence/ΔCV frozen-core guard verified (RHF & UHF)\n";
+  std::cout
+      << "[PASS] #3588 1.2 focal incompatible valence/ΔCV frozen-core guard verified (RHF & UHF)\n";
 }
 
 }  // namespace

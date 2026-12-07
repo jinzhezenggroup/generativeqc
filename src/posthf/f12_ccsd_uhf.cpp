@@ -378,15 +378,12 @@ struct UccsdIntegrals {
   std::vector<double> govvv_aa, govvv_bb, govvv_ab, govvv_ba;  // [o,v,v,v]
 };
 
-UccsdIntegrals build_uccsd_integrals(const std::vector<std::size_t>& active_occ_a,
-                                     const std::vector<std::size_t>& active_occ_b,
-                                     std::size_t oa_full, std::size_t ob_full, std::size_t va,
-                                     std::size_t vb, std::size_t n_aux, std::size_t n_ri,
-                                     const std::vector<double>& fock_ri_a,
-                                     const std::vector<double>& fock_ri_b,
-                                     const std::vector<double>& b_mo_a,
-                                     const std::vector<double>& b_mo_b,
-                                     const tensor::CpuLinalgPlan& plan) {
+UccsdIntegrals build_uccsd_integrals(
+    const std::vector<std::size_t>& active_occ_a, const std::vector<std::size_t>& active_occ_b,
+    std::size_t oa_full, std::size_t ob_full, std::size_t va, std::size_t vb, std::size_t n_aux,
+    std::size_t n_ri, const std::vector<double>& fock_ri_a, const std::vector<double>& fock_ri_b,
+    const std::vector<double>& b_mo_a, const std::vector<double>& b_mo_b,
+    const tensor::CpuLinalgPlan& plan) {
   const std::size_t oa = active_occ_a.size();
   const std::size_t ob = active_occ_b.size();
   const std::size_t n_mo = oa_full + va;
@@ -3817,12 +3814,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   }
 
   // Helper: evaluate projected V tile over arbitrary OBS left/right index subsets.
-  auto eval_v_from_dressed = [&](const std::vector<std::size_t>& left_idx,
-                                 const std::vector<std::size_t>& right_idx,
-                                 const std::vector<double>& gem_obs,
-                                 const std::vector<double>& fg_block,
-                                 const std::vector<double>& fit_l_obs,
-                                 const std::vector<double>& raw_r_obs) -> std::vector<double> {
+  auto eval_v_from_dressed =
+      [&](const std::vector<std::size_t>& left_idx, const std::vector<std::size_t>& right_idx,
+          const std::vector<double>& gem_obs, const std::vector<double>& fg_block,
+          const std::vector<double>& fit_l_obs,
+          const std::vector<double>& raw_r_obs) -> std::vector<double> {
     const std::size_t nl = left_idx.size();
     const std::size_t nr = right_idx.size();
     std::vector<double> v_out(nl * nr, 0.0);
@@ -4285,10 +4281,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     if (options.enable_f12 && oa >= 1 && ob >= 1 && va >= 1 && vb >= 1 && n_cabs >= 1) {
       const std::size_t p_sz =
           opp_aot::mp2_f12_opp_spin_arena_elements(oa_full, ob_full, n_mo, n_ri, n_aux);
-      const std::size_t v_sz =
-          compute_forces
-              ? opp_aot::mp2_f12_opp_spin_vjp_arena_elements(oa_full, ob_full, n_mo, n_ri, n_aux)
-              : 0;
+      const std::size_t v_sz = compute_forces ? opp_aot::mp2_f12_opp_spin_vjp_arena_elements(
+                                                    oa_full, ob_full, n_mo, n_ri, n_aux)
+                                              : 0;
       opp_arena.assign(std::max(p_sz, v_sz), 0.0);
     }
     std::vector<double> sel_i(n_ri, 0.0), sel_j(n_ri, 0.0);
@@ -4404,7 +4399,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               add_vec(dst.bar_exchange_beta, vout.bar_exchange_beta);
               add_occ_slice(dst.bar_fit_corr_alpha, oa_full, ifull, vout.bar_fit_i_alpha);
               add_occ_slice(dst.bar_fit_corr_beta, ob_full, jfull, vout.bar_fit_j_beta);
-              add_occ_slice(dst.bar_raw_coul_corr_beta, ob_full, jfull, vout.bar_raw_coulomb_j_beta);
+              add_occ_slice(dst.bar_raw_coul_corr_beta, ob_full, jfull,
+                            vout.bar_raw_coulomb_j_beta);
               add_occ_slice(dst.bar_raw_f12_alpha, oa_full, ifull, vout.bar_raw_geminal_i_alpha);
               add_occ_slice(dst.bar_raw_f12_beta, ob_full, jfull, vout.bar_raw_geminal_j_beta);
               add_occ_slice(dst.bar_raw_f12_sq_alpha, oa_full, ifull,
@@ -4843,9 +4839,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   }
 
   const double e_cc_f12b =
-      options.enable_f12
-          ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
-          : e_cc_conv;
+      options.enable_f12 ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
+                         : e_cc_conv;
   const double e_mp2_ref = options.enable_f12 ? (mp2_ord_energy + mp2_f12_energy) : mp2_ord_energy;
 
   // 8. Optional spin-blocked UHF perturbative triples: ConventionalT or TPlus (#3202, #3530).
@@ -5376,11 +5371,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                                                n_cabs, n_mo, bg_vc, fit_occ[ifull], fit_occ[jfull],
                                                raw_f12[ifull], raw_f12[jfull], state.metric_f12,
                                                bfit, bfit, braw, braw, cot.bar_metric_f12, plan);
-            pullback_robust_df_pair_matrix_uhf(n_aux, o_full, o_full, n_ri, ifull, jfull, n_cabs,
-                                               n_mo, v, o_full, bg_cv, fit_occ[ifull],
-                                               fit_occ[jfull], raw_f12[ifull], raw_f12[jfull],
-                                               state.metric_f12, bfit, bfit, braw, braw,
-                                               cot.bar_metric_f12, plan);
+            pullback_robust_df_pair_matrix_uhf(
+                n_aux, o_full, o_full, n_ri, ifull, jfull, n_cabs, n_mo, v, o_full, bg_cv,
+                fit_occ[ifull], fit_occ[jfull], raw_f12[ifull], raw_f12[jfull], state.metric_f12,
+                bfit, bfit, braw, braw, cot.bar_metric_f12, plan);
           }
         }
         for (std::size_t a = 0; a < v; ++a)
@@ -5454,8 +5448,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     // Helper: pull back bar_v_{aa,bb,ab} and bar_v_vo_{aa,bb,ab}, bar_v_ov_ab via AOT
     // cc_f12_v_tile_vjp (ZERO O(V^4)!).
     auto pullback_v_uhf = [&](const std::vector<double>& bv_aa, const std::vector<double>& bv_bb,
-                              const std::vector<double>& bv_ab,
-                              const std::vector<double>& bv_vo_aa,
+                              const std::vector<double>& bv_ab, const std::vector<double>& bv_vo_aa,
                               const std::vector<double>& bv_vo_bb,
                               const std::vector<double>& bv_vo_ab,
                               const std::vector<double>& bv_ov_ab,
@@ -5669,9 +5662,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     auto accum_lambda_v_vo_uhf = [&](const std::vector<double>& l1a, const std::vector<double>& l1b,
                                      const std::vector<double>& l2aa,
                                      const std::vector<double>& l2ab,
-                                     const std::vector<double>& l2bb,
-                                     std::vector<double>& bv_vo_aa, std::vector<double>& bv_vo_bb,
-                                     std::vector<double>& bv_vo_ab, std::vector<double>& bv_ov_ab) {
+                                     const std::vector<double>& l2bb, std::vector<double>& bv_vo_aa,
+                                     std::vector<double>& bv_vo_bb, std::vector<double>& bv_vo_ab,
+                                     std::vector<double>& bv_ov_ab) {
       for (std::size_t i = 0; i < oa; ++i) {
         for (std::size_t a = 0; a < va; ++a) {
           const double la = l1a[i * va + a];

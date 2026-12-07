@@ -1023,7 +1023,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   std::vector<double> eps_occ(n_occ, 0.0);
   std::vector<double> eps_vir(n_vir, 0.0);
   std::vector<double> eps_cabs(n_cabs, 0.0);
-  for (std::size_t i = 0; i < n_occ; ++i) eps_occ[i] = fock_ri[active_occ[i] * n_ri + active_occ[i]];
+  for (std::size_t i = 0; i < n_occ; ++i)
+    eps_occ[i] = fock_ri[active_occ[i] * n_ri + active_occ[i]];
   for (std::size_t a = 0; a < n_vir; ++a) {
     eps_vir[a] = fock_ri[(n_occ_full + a) * n_ri + (n_occ_full + a)];
   }
@@ -1043,12 +1044,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                        : 0;
   std::size_t max_pair_arena = std::max(diag_arena, offdiag_arena);
   if (compute_forces) {
-    max_pair_arena = std::max(
-        max_pair_arena, pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux));
+    max_pair_arena = std::max(max_pair_arena, pair_aot::mp2_f12_diag_vjp_arena_elements(
+                                                  n_occ_full, n_vir, n_cabs, n_aux));
     if (n_occ_full > 1) {
-      max_pair_arena = std::max(
-          max_pair_arena,
-          pair_aot::mp2_f12_offdiag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux));
+      max_pair_arena = std::max(max_pair_arena, pair_aot::mp2_f12_offdiag_vjp_arena_elements(
+                                                    n_occ_full, n_vir, n_cabs, n_aux));
     }
   }
   std::vector<double> pair_arena(max_pair_arena, 0.0);
@@ -1098,9 +1098,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   std::size_t vtile_arena_sz =
       vtile_aot::cc_f12_v_tile_arena_elements(n_mo_full, n_aux, max_tile_dim, max_tile_dim);
   if (compute_forces) {
-    vtile_arena_sz = std::max(
-        vtile_arena_sz,
-        vtile_aot::cc_f12_v_tile_vjp_arena_elements(n_mo_full, n_aux, max_tile_dim, max_tile_dim));
+    vtile_arena_sz = std::max(vtile_arena_sz, vtile_aot::cc_f12_v_tile_vjp_arena_elements(
+                                                  n_mo_full, n_aux, max_tile_dim, max_tile_dim));
   }
   std::vector<double> vtile_arena(vtile_arena_sz, 0.0);
 
@@ -1142,9 +1141,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         vin.geminal_coulomb = fg_tile.data();
         vin.geminal_obs = gem_obs.data();
         vin.raw_coulomb_right = raw_right.data();
-        const auto vout = vtile_aot::run_cc_f12_v_tile_cpu(
-            n_mo_full, n_aux, left, right, vin, vtile_arena.data(), vtile_arena.size(),
-            &dispatch_ccsd_pair_gemm);
+        const auto vout =
+            vtile_aot::run_cc_f12_v_tile_cpu(n_mo_full, n_aux, left, right, vin, vtile_arena.data(),
+                                             vtile_arena.size(), &dispatch_ccsd_pair_gemm);
         total_work += vtile_aot::cc_f12_v_tile_contraction_work(n_mo_full, n_aux, left, right);
         for (std::size_t al = 0; al < left; ++al) {
           for (std::size_t bl = 0; bl < right; ++bl) {
@@ -1268,8 +1267,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         const auto dvo = pair_aot::run_mp2_f12_diag_vjp_cpu(n_occ_full, n_vir, n_cabs, n_aux, dv,
                                                             pair_arena.data(), pair_arena.size(),
                                                             &dispatch_ccsd_pair_gemm);
-        total_work +=
-            pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+        total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
         add_vec(mp2_f12_cot->bar_fock, dvo.bar_fock);
         add_vec(mp2_f12_cot->bar_exchange, dvo.bar_exchange);
         add_occ_slice(mp2_f12_cot->bar_fit_corr, i_full, dvo.bar_fit_i);
@@ -1328,9 +1326,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       oin.select_i = select_i.data();
       oin.select_j = select_j.data();
 
-      const auto oout =
-          pair_aot::run_mp2_f12_offdiag_cpu(n_occ_full, n_vir, n_cabs, n_aux, oin, pair_arena.data(),
-                                            pair_arena.size(), &dispatch_ccsd_pair_gemm);
+      const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(n_occ_full, n_vir, n_cabs, n_aux, oin,
+                                                          pair_arena.data(), pair_arena.size(),
+                                                          &dispatch_ccsd_pair_gemm);
       const double e_f12_ij = oout.pair_energy[0];
       mp2_f12_energy += e_f12_ij;
       e_f12_occ[i] += 0.5 * e_f12_ij;
@@ -1849,9 +1847,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   }
   const double e_cc_f12b =
-      options.enable_f12
-          ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
-          : e_cc_conv;
+      options.enable_f12 ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
+                         : e_cc_conv;
   const double e_mp2_ref = options.enable_f12 ? (mp2_energy + mp2_f12_energy) : mp2_energy;
 
   // 6. Optional perturbative triples: ConventionalT, TPlus, or energy-only Köhn (T)-F12 (#3202).
@@ -2230,9 +2227,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             din.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i_full].data();
             din.raw_f12_squared_i = state.raw_f12_squared_by_occ[i_full].data();
             din.select_i = select_i.data();
-            const auto dout = pair_aot::run_mp2_f12_diag_cpu(
-                n_occ_full, n_vir, n_cabs, n_aux, din, pair_arena.data(), pair_arena.size(),
-                &dispatch_ccsd_pair_gemm);
+            const auto dout = pair_aot::run_mp2_f12_diag_cpu(n_occ_full, n_vir, n_cabs, n_aux, din,
+                                                             pair_arena.data(), pair_arena.size(),
+                                                             &dispatch_ccsd_pair_gemm);
             std::vector<double> bar_g(vv, 0.0);
             for (std::size_t a = 0; a < n_vir; ++a) {
               for (std::size_t b = 0; b < n_vir; ++b) {
@@ -2558,16 +2555,16 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                          bar_f_vc.data(), 1.0, 1.0, plan);
         tensor::cpu_gemm('T', 'N', n_cabs, n_vir, n_vir, f_vc.data(), bar_c_dir.data(),
                          bar_gem_cv.data(), 1.0, 0.0, plan);
-        pullback_robust_df_pair_matrix(
-            n_aux, n_occ_full, n_ri, i_full, j_full, n_vir, n_occ_full, n_cabs, n_mo_full,
-            bar_gem_vc, state.fit_by_occ[i_full], state.fit_by_occ[j_full],
-            state.raw_f12_by_occ[i_full], state.raw_f12_by_occ[j_full], state.metric_f12,
-            cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
-        pullback_robust_df_pair_matrix(
-            n_aux, n_occ_full, n_ri, i_full, j_full, n_cabs, n_mo_full, n_vir, n_occ_full,
-            bar_gem_cv, state.fit_by_occ[i_full], state.fit_by_occ[j_full],
-            state.raw_f12_by_occ[i_full], state.raw_f12_by_occ[j_full], state.metric_f12,
-            cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
+        pullback_robust_df_pair_matrix(n_aux, n_occ_full, n_ri, i_full, j_full, n_vir, n_occ_full,
+                                       n_cabs, n_mo_full, bar_gem_vc, state.fit_by_occ[i_full],
+                                       state.fit_by_occ[j_full], state.raw_f12_by_occ[i_full],
+                                       state.raw_f12_by_occ[j_full], state.metric_f12,
+                                       cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
+        pullback_robust_df_pair_matrix(n_aux, n_occ_full, n_ri, i_full, j_full, n_cabs, n_mo_full,
+                                       n_vir, n_occ_full, bar_gem_cv, state.fit_by_occ[i_full],
+                                       state.fit_by_occ[j_full], state.raw_f12_by_occ[i_full],
+                                       state.raw_f12_by_occ[j_full], state.metric_f12,
+                                       cot.bar_fit_corr, cot.bar_raw_f12, cot.bar_metric_f12, plan);
       };
       for (std::size_t i = 0; i < n_occ; ++i) {
         std::vector<double> bcd(vv, 0.0);
@@ -2790,10 +2787,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     std::vector<double> dummy_t1(ov, 0.0), dummy_t2(oo * vv, 0.0);
     std::vector<double> bar_h_eff_cc(n_mo * n_mo, 0.0);
     std::vector<double> bar_b_act_cc(n_aux * n_mo * n_mo, 0.0);
-    rccsd_residual_vjp(
-        final_cache, h_eff_mo, b_mo_act, t2, std::span<const double>(lam_cc).subspan(0, ov),
-        std::span<const double>(lam_cc).subspan(ov, oo * vv), max_aux_slice, dummy_t1, dummy_t2,
-        &bar_h_eff_cc, &bar_b_act_cc, plan, total_work);
+    rccsd_residual_vjp(final_cache, h_eff_mo, b_mo_act, t2,
+                       std::span<const double>(lam_cc).subspan(0, ov),
+                       std::span<const double>(lam_cc).subspan(ov, oo * vv), max_aux_slice,
+                       dummy_t1, dummy_t2, &bar_h_eff_cc, &bar_b_act_cc, plan, total_work);
     pullback_h_eff(bar_h_eff_cc, *delta_cc_cot, bar_b_act_cc);
     scatter_bar_b_mo_act(bar_b_act_cc, *delta_cc_cot);
     // Add direct bar_ovov_cc -> delta_cc_cot->bar_b_mo_corr.
@@ -2844,10 +2841,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       std::vector<double> lam_t(lam_t_res.solution.begin(), lam_t_res.solution.end());
       std::vector<double> bar_h_eff_t(n_mo * n_mo, 0.0);
       std::vector<double> bar_b_act_t(n_aux * n_mo * n_mo, 0.0);
-      rccsd_residual_vjp(
-          final_cache, h_eff_mo, b_mo_act, t2, std::span<const double>(lam_t).subspan(0, ov),
-          std::span<const double>(lam_t).subspan(ov, oo * vv), max_aux_slice, dummy_t1, dummy_t2,
-          &bar_h_eff_t, &bar_b_act_t, plan, total_work);
+      rccsd_residual_vjp(final_cache, h_eff_mo, b_mo_act, t2,
+                         std::span<const double>(lam_t).subspan(0, ov),
+                         std::span<const double>(lam_t).subspan(ov, oo * vv), max_aux_slice,
+                         dummy_t1, dummy_t2, &bar_h_eff_t, &bar_b_act_t, plan, total_work);
       pullback_h_eff(bar_h_eff_t, *triples_cot, bar_b_act_t);
       scatter_bar_b_mo_act(bar_b_act_t, *triples_cot);
       if (options.enable_f12) {

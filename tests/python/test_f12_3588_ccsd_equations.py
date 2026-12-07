@@ -10,12 +10,15 @@ src/posthf/f12_ccsd_uhf.cpp against the compiler reference programs
   3. Nonzero antisymmetrized aa, bb, ab spin-orbital blocks (n_o >= 2, n_v >= 2).
   4. Exact closed-shell spin-orbital reduction to spatial RHF.
 """
+
 from __future__ import annotations
 
 import numpy as np
 from generativeqc_compiler.cc.f12_geminal_energy import all_pair_geminal_energy
 from generativeqc_compiler.cc.f12_residual import fixed_pair_cc_residual
-from generativeqc_compiler.cc.uccsd_f12_sources import build_uccsd_f12_correction_program
+from generativeqc_compiler.cc.uccsd_f12_sources import (
+    build_uccsd_f12_correction_program,
+)
 from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
 from generativeqc_compiler.tensor import execute
 
@@ -145,21 +148,33 @@ def test_uhf_ccsd_f12b_nonzero_spin_blocks_match_compiler_ir() -> None:
     t1b = rng.normal(size=(ob, vb))
     t2aa = rng.normal(size=(oa, oa, va, va))
     t2aa = 0.25 * (
-        t2aa - t2aa.transpose(1, 0, 2, 3) - t2aa.transpose(0, 1, 3, 2) + t2aa.transpose(1, 0, 3, 2)
+        t2aa
+        - t2aa.transpose(1, 0, 2, 3)
+        - t2aa.transpose(0, 1, 3, 2)
+        + t2aa.transpose(1, 0, 3, 2)
     )
     t2bb = rng.normal(size=(ob, ob, vb, vb))
     t2bb = 0.25 * (
-        t2bb - t2bb.transpose(1, 0, 2, 3) - t2bb.transpose(0, 1, 3, 2) + t2bb.transpose(1, 0, 3, 2)
+        t2bb
+        - t2bb.transpose(1, 0, 2, 3)
+        - t2bb.transpose(0, 1, 3, 2)
+        + t2bb.transpose(1, 0, 3, 2)
     )
     t2ab = rng.normal(size=(oa, ob, va, vb))
 
     c_aa = rng.normal(size=(oa, oa, va, va))
     c_aa = 0.25 * (
-        c_aa - c_aa.transpose(1, 0, 2, 3) - c_aa.transpose(0, 1, 3, 2) + c_aa.transpose(1, 0, 3, 2)
+        c_aa
+        - c_aa.transpose(1, 0, 2, 3)
+        - c_aa.transpose(0, 1, 3, 2)
+        + c_aa.transpose(1, 0, 3, 2)
     )
     c_bb = rng.normal(size=(ob, ob, vb, vb))
     c_bb = 0.25 * (
-        c_bb - c_bb.transpose(1, 0, 2, 3) - c_bb.transpose(0, 1, 3, 2) + c_bb.transpose(1, 0, 3, 2)
+        c_bb
+        - c_bb.transpose(1, 0, 2, 3)
+        - c_bb.transpose(0, 1, 3, 2)
+        + c_bb.transpose(1, 0, 3, 2)
     )
     c_ab = rng.normal(size=(oa, ob, va, vb))
 
@@ -187,7 +202,11 @@ def test_uhf_ccsd_f12b_nonzero_spin_blocks_match_compiler_ir() -> None:
     w_ov_ab = rng.normal(size=(oa, ob, oa, vb))
 
     # Ensure all three spin blocks (aa, bb, ab) are strictly nonzero.
-    assert np.linalg.norm(t2aa) > 0.1 and np.linalg.norm(t2bb) > 0.1 and np.linalg.norm(t2ab) > 0.1
+    assert (
+        np.linalg.norm(t2aa) > 0.1
+        and np.linalg.norm(t2bb) > 0.1
+        and np.linalg.norm(t2ab) > 0.1
+    )
     assert np.linalg.norm(w_vo_aa) > 0.1 and np.linalg.norm(w_vo_bb) > 0.1
 
     out = execute(
@@ -241,8 +260,12 @@ def test_uhf_ccsd_f12b_nonzero_spin_blocks_match_compiler_ir() -> None:
         - np.einsum("ijkb,ka->ijab", w_ov_ab, t1a)
     )
 
-    tau_aa = t2aa + np.einsum("ia,jb->ijab", t1a, t1a) - np.einsum("ib,ja->ijab", t1a, t1a)
-    tau_bb = t2bb + np.einsum("ia,jb->ijab", t1b, t1b) - np.einsum("ib,ja->ijab", t1b, t1b)
+    tau_aa = (
+        t2aa + np.einsum("ia,jb->ijab", t1a, t1a) - np.einsum("ib,ja->ijab", t1a, t1a)
+    )
+    tau_bb = (
+        t2bb + np.einsum("ia,jb->ijab", t1b, t1b) - np.einsum("ib,ja->ijab", t1b, t1b)
+    )
     tau_ab = t2ab + np.einsum("ia,jb->ijab", t1a, t1b)
 
     e_cpp = float(
@@ -337,5 +360,7 @@ def test_uhf_spin_orbital_reduces_identically_to_rhf_closed_shell() -> None:
     np.testing.assert_allclose(r1a_uhf, r1_rhf, rtol=0.0, atol=1e-14)
     np.testing.assert_allclose(r1b_uhf, r1_rhf, rtol=0.0, atol=1e-14)
     np.testing.assert_allclose(r2ab_uhf, r2_rhf, rtol=0.0, atol=1e-14)
-    np.testing.assert_allclose(r2aa_uhf, r2_rhf - r2_rhf.transpose(0, 1, 3, 2), rtol=0.0, atol=1e-14)
+    np.testing.assert_allclose(
+        r2aa_uhf, r2_rhf - r2_rhf.transpose(0, 1, 3, 2), rtol=0.0, atol=1e-14
+    )
     assert abs(e_uhf - e_rhf) < 1e-14

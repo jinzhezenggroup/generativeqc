@@ -126,9 +126,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
-  const std::vector<std::size_t> active_occ = resolve_active_occupied_indices(
-      n_occ, options.n_frozen_core, options.frozen_occupied_indices,
-      "compute_molecular_df_mp2_f12_cuda");
+  const std::vector<std::size_t> active_occ =
+      resolve_active_occupied_indices(n_occ, options.n_frozen_core, options.frozen_occupied_indices,
+                                      "compute_molecular_df_mp2_f12_cuda");
   const std::size_t n_act = active_occ.size();
   const std::size_t n_frz = n_occ - n_act;
   const std::size_t n_vir = state.n_vir;
