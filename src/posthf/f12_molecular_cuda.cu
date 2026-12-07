@@ -126,13 +126,16 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
-  const std::vector<std::size_t> active_occ =
-      resolve_active_occupied_indices(n_occ, options.n_frozen_core, options.frozen_occupied_indices,
-                                      "compute_molecular_df_mp2_f12_cuda");
+  const auto occ_space = resolve_molecular_occupied_space_cpu(
+      obs_system, state.obs_overlap, state.mo_coefficients_obs, state.orbital_energies_obs, n_occ,
+      options.n_frozen_core, options.frozen_occupied_indices, options.frozen_core_policy,
+      options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+      options.linalg_plan, "compute_molecular_df_mp2_f12_cuda", false, "rhf");
+  const auto& active_occ = occ_space.active_indices;
   validate_frozen_core_orbital_gap(n_occ, active_occ, state.orbital_energies_obs, 1,
                                    "compute_molecular_df_mp2_f12_cuda");
   const std::size_t n_act = active_occ.size();
-  const std::size_t n_frz = n_occ - n_act;
+  const std::size_t n_frz = occ_space.frozen_indices.size();
   const std::size_t n_vir = state.n_vir;
   const std::size_t n_cabs = state.n_cabs;
   const std::size_t n_ext = n_vir + n_cabs;
@@ -341,6 +344,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.n_aux_jk = n_aux_jk;
   result.n_obs_ao = state.n_obs_ao;
   result.n_frozen_core = n_frz;
+  result.frozen_occupied_indices = occ_space.frozen_indices;
   result.scf_iterations = state.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.contraction_work = total_work;

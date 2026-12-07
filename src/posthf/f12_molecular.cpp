@@ -2764,19 +2764,24 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
 
   double mp2_energy = 0.0;
   double f12_energy = 0.0;
-  const std::vector<std::size_t> active_occ =
-      resolve_active_occupied_indices(n_occ, options.n_frozen_core, options.frozen_occupied_indices,
-                                      "compute_molecular_df_mp2_f12_cpu");
+  const auto occ_space = resolve_molecular_occupied_space_cpu(
+      obs_system, state.obs_overlap, state.mo_coefficients_obs, state.orbital_energies_obs, n_occ,
+      options.n_frozen_core, options.frozen_occupied_indices, options.frozen_core_policy,
+      options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+      options.linalg_plan, "compute_molecular_df_mp2_f12_cpu", false, "rhf");
+  const auto& active_occ = occ_space.active_indices;
   validate_frozen_core_orbital_gap(n_occ, active_occ, state.orbital_energies_obs, 1,
                                    "compute_molecular_df_mp2_f12_cpu");
   const std::size_t n_act = active_occ.size();
-  const std::size_t n_frz = n_occ - n_act;
-  if (!options.frozen_occupied_indices.empty() &&
+  const std::size_t n_frz = occ_space.frozen_indices.size();
+  if ((!options.frozen_occupied_indices.empty() ||
+       (options.frozen_core_policy.has_value() && options.use_shell_character_frozen_core)) &&
       (!options.active_occupied_rotation.empty() || !options.reference_active_occ_mo.empty() ||
        static_cast<bool>(options.f12_orbital_weight_callback))) {
     throw std::invalid_argument(
-        "compute_molecular_df_mp2_f12_cpu explicit frozen_occupied_indices cannot be combined "
-        "with active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
+        "compute_molecular_df_mp2_f12_cpu explicit/shell-character frozen_occupied_indices cannot "
+        "be combined with active_occupied_rotation, reference_active_occ_mo, or "
+        "f12_orbital_weight_callback");
   }
   std::vector<double> orbital_f12_energies(n_act, 0.0);
   std::vector<double> select_i(n_occ, 0.0);
@@ -3402,6 +3407,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   result.internal_stability = state.internal_stability;
   result.external_stability = state.external_stability;
   result.n_frozen_core = n_frz;
+  result.frozen_occupied_indices = occ_space.frozen_indices;
   result.orbital_f12_energies = std::move(orbital_f12_energies);
   result.weighted_f12_forces = std::move(weighted_f12_forces);
   result.bar_active_occupied_rotation = std::move(bar_active_occ_rot);

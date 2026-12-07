@@ -113,9 +113,16 @@ struct MolecularDfCcsdF12Result {
   /** Reference beta OBS MO coefficients for UHF (empty for RHF). */
   std::vector<double> mo_coefficients_obs_beta;
   std::vector<double> obs_overlap;
-  /** Zero-iteration reference frontier orbital energies (#3528). */
+  /** Zero-iteration reference frontier orbital energies, UHF spin, and stability (#3528, #3588). */
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  double s_squared{0.0};
+  double spin_contamination{0.0};
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::optional<scf::UhfStabilityResult> external_stability;
+  std::vector<std::size_t> frozen_occupied_indices;
+  std::vector<std::size_t> frozen_occupied_indices_beta;
 };
 
 /** Execute native closed-shell RHF or open-shell UHF DF-CCSD-F12b (and optional (T)/(T+)/

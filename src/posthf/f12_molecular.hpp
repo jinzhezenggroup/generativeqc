@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -12,6 +13,7 @@
 
 #include "core/types.hpp"
 #include "generativeqc/generativeqc.hpp"
+#include "posthf/f12_corrections.hpp"
 #include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -86,10 +88,14 @@ struct MolecularDfMp2F12Options {
    * `obs_system.multiplicity == 1`. Automatically enabled when `obs_system.multiplicity != 1`. */
   bool unrestricted{false};
   /** Optional warm-start AO spin-orbital density `D = C_occ C_occ^T` `[n_obs_ao, n_obs_ao]`
-   * (trace = `n_occ`) for cross-basis occupied-subspace continuation (#3528). */
+   * (trace = `n_occ`) for RHF cross-basis occupied-subspace continuation (#3528). */
   std::vector<double> initial_density{};
-  /** Enforce Seeger-Pople internal RHF->RHF stability checking with multi-angle downhill
-   * damped-DIIS restarts (#3528). Never switches closed-shell RHF to broken-symmetry UHF. */
+  /** Optional warm-start AO spin densities `[n_obs_ao, n_obs_ao]` for open-shell UHF cross-basis
+   * occupied-subspace continuation (#3588 2.2b). */
+  std::vector<double> initial_density_alpha{};
+  std::vector<double> initial_density_beta{};
+  /** Enforce Seeger-Pople internal RHF->RHF or UHF->UHF stability verification with downhill
+   * restarts (#3528, #3588). Never switches closed-shell RHF to broken-symmetry UHF. */
   bool enforce_internal_stability{true};
   /** Optional read-only Seeger-Pople external RHF->UHF stability diagnostic (#3528). */
   bool check_external_stability{false};
@@ -99,6 +105,14 @@ struct MolecularDfMp2F12Options {
    * correlation pairs (0 = all active). Core orbitals remain in HF, Fock, CABS singles, and Q_12.
    * Supported across CPU RHF/UHF and CUDA paths (#3588). */
   std::size_t n_frozen_core{0};
+  /** Optional shell-selection policy overriding `n_frozen_core` (#3588 2.2a). */
+  std::optional<F12FrozenCorePolicy> frozen_core_policy;
+  /** Select explicit frozen occupied orbital indices by Löwdin `(Z, ecp_core, l)` shell character
+   * when `frozen_core_policy` is set (#3588 2.2a). */
+  bool use_shell_character_frozen_core{false};
+  /** Minimum orbital-energy gap (Eh) across the frozen-core boundary (0.0 disables, default
+   * 0.05 Eh, #3588 2.2a). */
+  double frozen_core_min_shell_gap_eh{kDefaultFrozenCoreMinShellGapEh};
   /** Optional explicit canonical occupied orbital indices to freeze (sorted or unsorted,
    * strictly in `[0, n_occ)` with no duplicates). When non-empty, overrides the lowest-prefix
    * `n_frozen_core` cut for RHF or UHF alpha spin (e.g. shell-character frozen-core selection
@@ -174,11 +188,17 @@ struct MolecularDfMp2F12Result {
   std::vector<double> orbital_energies_obs;
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  /** Exact UHF expectation value <S^2> and spin contamination <S^2> - S(S+1) (0 for RHF, #3588). */
+  double s_squared{0.0};
+  double spin_contamination{0.0};
   std::size_t stability_restarts{0};
   std::optional<scf::UhfStabilityResult> internal_stability;
   std::optional<scf::UhfStabilityResult> external_stability;
   /** Number of frozen-core occupied orbitals excluded from MP2/F12 correlation pairs. */
   std::size_t n_frozen_core{0};
+  /** Resolved frozen canonical occupied indices (alpha/RHF and UHF beta, #3588 2.2a). */
+  std::vector<std::size_t> frozen_occupied_indices;
+  std::vector<std::size_t> frozen_occupied_indices_beta;
   /** Per-active-orbital F12/3C(FIX) energies F_i [n_occ - n_frozen_core] in the active occupied
    * frame (canonical when active_occupied_rotation is empty, summing to f12_correction_energy;
    * semicanonical diagonal-Fock approximation in the rotated frame when active_occupied_rotation
@@ -276,6 +296,78 @@ inline void validate_frozen_core_orbital_gap(std::size_t n_occ_full,
       }
     }
   }
+}
+
+/** Resolved active and frozen canonical occupied indices for one spin channel (#3588 2.2a). */
+struct ResolvedMolecularOccupiedSpace {
+  std::vector<std::size_t> active_indices;
+  std::vector<std::size_t> frozen_indices;
+};
+
+/** Resolve active and frozen occupied canonical indices from explicit indices, a policy
+ * (optionally via Löwdin shell-character selection), or a lowest-energy prefix, while enforcing
+ * the configured frozen-core boundary shell-gap guard (#3588 2.2a). */
+[[nodiscard]] inline ResolvedMolecularOccupiedSpace resolve_molecular_occupied_space_cpu(
+    const core::System& obs_system, std::span<const double> overlap,
+    std::span<const double> mo_coefficients, std::span<const double> orbital_energies,
+    std::size_t n_occ_full, std::size_t n_frozen_core,
+    const std::vector<std::size_t>& explicit_frozen,
+    const std::optional<F12FrozenCorePolicy>& policy, bool use_shell_char, double min_gap_eh,
+    const tensor::CpuLinalgPlan& plan, const char* label, bool allow_empty = false,
+    const char* spin_label = nullptr) {
+  ResolvedMolecularOccupiedSpace out;
+  if (!explicit_frozen.empty()) {
+    out.active_indices = resolve_active_occupied_indices(n_occ_full, n_frozen_core, explicit_frozen,
+                                                         label, allow_empty);
+    out.frozen_indices = explicit_frozen;
+    std::sort(out.frozen_indices.begin(), out.frozen_indices.end());
+    if (min_gap_eh > 0.0 && !out.frozen_indices.empty() && !orbital_energies.empty()) {
+      bool is_prefix = true;
+      for (std::size_t k = 0; k < out.frozen_indices.size(); ++k) {
+        if (out.frozen_indices[k] != k) is_prefix = false;
+      }
+      if (is_prefix) {
+        (void)check_frozen_core_shell_gap_cpu(orbital_energies, out.frozen_indices.size(),
+                                              n_occ_full, min_gap_eh, true, spin_label);
+      } else {
+        for (std::size_t f : out.frozen_indices) {
+          for (std::size_t a : out.active_indices) {
+            const double gap = std::abs(orbital_energies[a] - orbital_energies[f]);
+            if (!std::isfinite(gap) || gap < min_gap_eh) {
+              throw std::invalid_argument(
+                  std::string(label) +
+                  ": explicit frozen-core selection splits a near-degenerate shell");
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+  if (policy.has_value()) {
+    if (use_shell_char) {
+      const auto sel = select_frozen_core_orbitals_cpu(obs_system, overlap, mo_coefficients,
+                                                       orbital_energies, n_occ_full, *policy,
+                                                       min_gap_eh, plan, spin_label, allow_empty);
+      out.frozen_indices = sel.frozen_indices;
+      out.active_indices = sel.active_indices;
+      if (!allow_empty && out.active_indices.empty()) {
+        throw std::invalid_argument(std::string(label) +
+                                    ": frozen-core selection leaves zero active occupied orbitals");
+      }
+      return out;
+    }
+    n_frozen_core = f12_frozen_core_orbitals_for_system(obs_system, *policy);
+  }
+  out.active_indices = resolve_active_occupied_indices(n_occ_full, n_frozen_core, explicit_frozen,
+                                                       label, allow_empty);
+  out.frozen_indices.resize(n_frozen_core);
+  for (std::size_t i = 0; i < n_frozen_core; ++i) out.frozen_indices[i] = i;
+  if (n_frozen_core > 0 && min_gap_eh > 0.0 && !orbital_energies.empty()) {
+    (void)check_frozen_core_shell_gap_cpu(orbital_energies, n_frozen_core, n_occ_full, min_gap_eh,
+                                          true, spin_label);
+  }
+  return out;
 }
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.
@@ -449,6 +541,14 @@ struct PreparedMolecularUhfF12State {
   std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
   bool used_inverse_cholesky_whitening{false};
+  double homo_energy{0.0};
+  double lumo_energy{0.0};
+  double s_squared{0.0};
+  double spin_contamination{0.0};
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::vector<double> orbital_energies_obs_alpha;
+  std::vector<double> orbital_energies_obs_beta;
 
   std::vector<double> mo_coefficients_obs_alpha;  // [n_obs_ao, n_mo_obs]
   std::vector<double> mo_coefficients_obs_beta;   // [n_obs_ao, n_mo_obs]

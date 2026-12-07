@@ -600,10 +600,18 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   if (request.delta_cv_slot.has_value()) {
     validate_same_geometry(ref_sys, request.delta_cv_slot->obs_system, "delta_cv_slot.obs");
     validate_same_geometry(ref_sys, request.delta_cv_slot->df_aux_system, "delta_cv_slot.aux");
+    if (request.delta_cv_slot->df_jk_aux_system.has_value()) {
+      validate_same_geometry(ref_sys, *request.delta_cv_slot->df_jk_aux_system,
+                             "delta_cv_slot.df_jk_aux");
+    }
   }
   if (request.delta_sr_slot.has_value()) {
     validate_same_geometry(ref_sys, request.delta_sr_slot->obs_system, "delta_sr_slot.obs");
     validate_same_geometry(ref_sys, request.delta_sr_slot->df_aux_system, "delta_sr_slot.aux");
+    if (request.delta_sr_slot->df_jk_aux_system.has_value()) {
+      validate_same_geometry(ref_sys, *request.delta_sr_slot->df_jk_aux_system,
+                             "delta_sr_slot.df_jk_aux");
+    }
   }
 
   const bool use_uhf = request.force_uhf || (ref_sys.multiplicity != 1);
@@ -807,6 +815,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     const auto& cv_slot = *request.delta_cv_slot;
     if (!use_uhf) {
       f12::F12CorrectionOptions cv_opts = cv_slot.options;
+      if (cv_slot.df_jk_aux_system.has_value()) {
+        cv_opts.df_jk_aux_system = &(*cv_slot.df_jk_aux_system);
+      }
       cv_opts.compute_forces = do_forces;
       cv_opts.metric_relative_threshold = request.metric_relative_threshold;
       cv_opts.linalg_plan = request.linalg_plan;
@@ -826,6 +837,11 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       push_comp("delta_cv", 1.0, cv.delta_cv_energy, cv.delta_cv_forces, res.delta_cv_energy,
                 res.delta_cv_forces);
     } else {
+      if (cv_slot.df_jk_aux_system.has_value() || cv_slot.options.df_jk_aux_system != nullptr) {
+        throw std::invalid_argument(
+            "SmoothDlpnoFocal open-shell UHF delta_cv_slot does not support a separate "
+            "df_jk_aux_system");
+      }
       // Exact same-determinant open-shell UHF ΔCV = E_UMP2(n_frozen_cv) - E_UMP2(n_frozen_val)!
       SmoothUhfDlpnoOptions u_cv{};
       u_cv.mode = SmoothPnoMode::FullCanonical;
@@ -857,6 +873,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   if (request.delta_sr_slot.has_value()) {
     const auto& sr_slot = *request.delta_sr_slot;
     f12::F12CorrectionOptions sr_opts = sr_slot.options;
+    if (sr_slot.df_jk_aux_system.has_value()) {
+      sr_opts.df_jk_aux_system = &(*sr_slot.df_jk_aux_system);
+    }
     sr_opts.unrestricted =
         use_uhf || sr_opts.unrestricted || (sr_slot.obs_system.multiplicity != 1);
     sr_opts.compute_forces = do_forces;
