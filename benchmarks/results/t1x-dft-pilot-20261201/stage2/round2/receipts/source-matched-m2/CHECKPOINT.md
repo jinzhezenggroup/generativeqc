@@ -38,3 +38,22 @@ still uses the old 512-AO split. The operative staged-kernel condition
 is `nbf >= 32 && history_capacity >= 2` in
 `src/scf/cuda/scf_diis_kernels.cu`. Report both the raw label and the
 actual path it denotes at the pinned source.
+
+## Addendum 18a continuation
+
+The coordinator registered the C′-alone decision at `edd8af46f`. B′
+stays parked while we compare its proposed widths with #3583 on the
+same controls. The remote C′ update was a merge by `njzjz-bot` with
+parents `88e71e218` and `60b7dbeab`. Replaying that remote branch on
+`670cc909b` reproduces the exact content of both conflict-resolution
+files. The additional local paths contain only the approved scope,
+quote, test and rationale updates. A qz formatter changed whitespace
+in two C++ files. The current local head is `1fff85d6a`.
+
+The final head passed the 104 focused qz host checks. Its full qz
+workflow replay is running. The NB3 build chain is staged to advance
+the first baseline to the refreshed master and then apply C′. The
+qualification inputs record these identities and the registered
+controls. They do not authorize a timed endpoint. The timing entry
+requires the qualified control records and the SHA of a pushed
+pre-timing declaration. [Preparation](C-only-preparation.json)

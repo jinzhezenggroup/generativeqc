@@ -1,0 +1,52 @@
+{
+  "coordinator_decision": "edd8af46f",
+  "remote_C_update": {
+    "commit": "0caa0d145263bb0189fbcfbcc545ca31ee619bb8",
+    "author": "njzjz-bot",
+    "parents": [
+      "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+      "60b7dbeab0381f0e1976b9970a03000199aa4d44"
+    ],
+    "remote_tree_replayed_on_current_master": "2b8ea2f428c6cf71444cc915bf6e206a9df7c356",
+    "merge_resolution_paths_identical": [
+      "src/dft/cuda_xc.cpp",
+      "src/dft/ks_tile_policy.hpp"
+    ],
+    "local_extra_paths": [
+      "M\t.agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md",
+      "M\tsrc/dft/compact_range_df_policy.hpp",
+      "M\tsrc/dft/cuda_ks.cpp",
+      "M\tsrc/dft/cuda_xc.hpp",
+      "M\tsrc/methods/dft_method.cpp",
+      "M\ttests/python/test_cuda_lowering_profile.py",
+      "M\ttests/python/test_ks_tile_policy.py"
+    ]
+  },
+  "candidate": "1fff85d6a2fd8d462145742e45053636e8c1c2f4",
+  "qz": {
+    "full_label": "ci-C-1fff85d6a",
+    "format_correction_whitespace_only": true,
+    "focused_log": "C-focused-qz.txt",
+    "focused_sha256": "37281c77cb60f77fdec8c49d1f762a5db6b4253a73ce8476b7881fec2a64ca12"
+  },
+  "build_arms": {
+    "M2": {
+      "revision": "670cc909bf39ff64dc2a2b1402293cbda056081d",
+      "tree": "39a6d482d78cbef92f113b9b62ff462b3079e6cf",
+      "native_source_identity": "05899034c65f66f442860987744ce3dc90f489673a8ad365f45f0db7b0575d1d",
+      "fetch_utc": "2026-12-07T12:41:14Z"
+    },
+    "C2": {
+      "revision": "1fff85d6a2fd8d462145742e45053636e8c1c2f4",
+      "tree": "bbea085227041cc8d1f56cf24515271a0465bf00",
+      "native_source_identity": "ed2fd3511051b6af88356abd159d24332a944f9d54a6afd120813e7af3f6f91e",
+      "fetch_utc": "2026-12-07T12:41:14Z"
+    }
+  },
+  "NB3_chained_controller": [
+    "controller=176218",
+    "",
+    "OK"
+  ],
+  "timed": false
+}

@@ -1,0 +1,5 @@
+ccache version 4.14
+python -m pytest -p no:cacheprovider -q tests/python/test_ks_tile_policy.py tests/python/test_cuda_lowering_profile.py
+........................................................................ [ 69%]
+................................                                         [100%]
+104 passed in 10.86s
