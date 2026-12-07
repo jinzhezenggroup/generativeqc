@@ -1,0 +1,7 @@
+Rehearsal on pre-merge tree R; non-deciding.
+NB2
+qb-prod-gpu409
+2026-12-07T09:30:23Z
+NVIDIA H100 80GB HBM3, GPU-132fd495-9e7d-ef53-78e8-5144fa659e4b, 81559 MiB, 595.58.03, 00000000:19:00.0
+/      overlay
+container_hostname=gqc-dft-t1x-wb97x-1207b--9ff76fcf0f6e-5zx2f3mhds

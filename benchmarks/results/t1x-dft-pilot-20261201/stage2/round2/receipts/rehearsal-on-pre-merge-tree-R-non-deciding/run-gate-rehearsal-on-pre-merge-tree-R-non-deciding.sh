@@ -11,7 +11,7 @@ block=$7
 coordination=$8
 label=rehearsal-on-pre-merge-tree-R-non-deciding
 python=${project%/*}/h100-portability/20261027-fd06/env/bin/python
-build=${saved%/*}/build
+build=${9:-${saved%/*}/build}
 config=$work/snapshot/campaign-config-g4p-latest.json
 root=$work/gate-root-$block
 registered=$bundle/gate-bundle-$label
@@ -30,13 +30,15 @@ trap finish EXIT
 "$python" -I -B - "$coordination" "$config" "$build/reference-environment-$label.json" "$notebook" "$node" "$block" <<'PY'
 import json
 from pathlib import Path
+import subprocess
 import sys
 coordination, config, versions = (json.loads(Path(arg).read_text()) for arg in sys.argv[1:4])
 notebook, node, block = sys.argv[4:]
 assert coordination['qualification']['status'] == 'PASS'
 assert coordination['qualification']['calls'] == 42
 assert coordination['qualification']['caps'] == {'energy_abs': 4e-8, 'force_component_abs': 5e-5}
-assert coordination['placement'][block] == {'notebook': notebook, 'node': node}
+[gpu_uuid] = subprocess.check_output(['nvidia-smi', '--query-gpu=uuid', '--format=csv,noheader'], text=True).splitlines()
+assert coordination['placement'][block] == {'notebook': notebook, 'node': node, 'gpu_uuid': gpu_uuid}
 assert all(config[k] == coordination['qualification'][k] for k in ('library_sha256', 'native_source_identity'))
 assert config['source_revision'] == coordination['qualification']['revision']
 assert versions['versions'] == coordination['reference_versions'][notebook]

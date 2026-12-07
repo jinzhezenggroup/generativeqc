@@ -1,0 +1,33 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "command_sha256": "cf63a7a7b4e3e5add1df09ccfe63fb7106e75efb5df34c8a3d8c9c145b26674e",
+  "inputs": {
+    "cuda-host/Release/generativeqc_direct_native.a": [
+      199026856,
+      "4d50208b8e4efbb9024b4d631c44bff66e7817a8456ea81eed70bc5c5a24e98a"
+    ],
+    "cuda-host/Release/generativeqc_gfn2_cuda.a": [
+      9625666,
+      "3b742271c0ebf3904cfaec77f2b98707eec5bcabb9dc795b34fb71b5aa7ae541"
+    ],
+    "cuda-host/Release/generativeqc_native_stationary.a": [
+      29783326,
+      "02c953583c12fbb15c949a49af9982492e500379f7d343da9d7b9063c9329a08"
+    ]
+  },
+  "nb2_original_inputs": {
+    "cuda-host/Release/generativeqc_direct_native.a": [
+      199027112,
+      "0e13eaaeb9e915ff50e81772e880ce753de85b4b2ac66ff7713ba98bf939bc40"
+    ],
+    "cuda-host/Release/generativeqc_gfn2_cuda.a": [
+      9625698,
+      "c240d089ce38e7b7bf38d1da2bdcb189599c25b9b6c7df5c082916706eddab61"
+    ],
+    "cuda-host/Release/generativeqc_native_stationary.a": [
+      29783326,
+      "2b70a6ff54f2b30b7ee59e857bf9d6a49ecb8e8b906925e0a485711586f7ad91"
+    ]
+  },
+  "non_replaced_inventory_match": true
+}
