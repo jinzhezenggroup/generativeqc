@@ -1,0 +1,11 @@
+bse_inputs.py: OK
+campaign.py: OK
+dft_stream.py: OK
+ks_execution_readback.py: OK
+observe.py: OK
+prepare_inputs.py: OK
+campaign-entry.sh: OK
+membership.json: OK
+cases/C6H8O__rxn6795.txt: OK
+cases/C7H12__rxn9584.txt: OK
+cases/geometries.json: OK

@@ -1,0 +1,19 @@
+{
+  "revision": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "tree": "4a4fac0dcb8447629a1b5e903a64cf2e1b323179",
+  "fetch_utc": "2026-12-07T15:12:55Z",
+  "source_archive_sha256": "b684ad4c4854bdb779de9a3fd32026ca2fc861dc472a26be4b1082cc4de04d3e",
+  "native_source_identity": "2eb5606d3ce891e96fb889bfec2dbab5c74dacd05c4a7cec30c0836dbf66a17a",
+  "task_files": {
+    "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+  },
+  "base_archive_sha256": "a8b174513d78875bed182022808b49620014e47aee9b7677d0ac5c19bb5d94a5",
+  "overlay_sha256": "789555ce36b972f69a36df86a65b465e4e5809a9e7cea6df54c9526868ca58d2",
+  "inventory_sha256": "7646774231225fc0b0741bfb25c5d23c251c4f34bb5d2b4acc935b7b8c7c6ff4",
+  "changed_files": 56,
+  "removed_files": 14,
+  "base_revision": "69798d3c041204aa57e4b3a1b9b49a287320cf2c",
+  "protocol": {
+    "use": "Addendum 19 SCF isolation on two development configurations"
+  }
+}

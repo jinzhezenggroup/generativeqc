@@ -1,0 +1,699 @@
+{
+  "engine": "gqc",
+  "ks": {
+    "occupations": [
+      26,
+      26
+    ],
+    "electrons": [
+      25.999999999999993,
+      25.999999999999993
+    ],
+    "grid_points": 177254,
+    "tile_points": 8192,
+    "ao_order": 1,
+    "scf_domain": "libxc-7.0/range-host-variational-v1",
+    "initial_density_used": true,
+    "fock_builds": 25,
+    "components": {
+      "nuclear": 299.0668583101781,
+      "one_electron": -1009.2772042787186,
+      "hartree": 446.00216373406806,
+      "xc": -44.02409195768916
+    },
+    "density_change_max": 7.500656608535603e-08,
+    "physical_residual_max": 4.4275798716622895e-08,
+    "history": [
+      {
+        "iteration": 1,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -984.8224534848628,
+          "hartree": 423.40963230548846,
+          "xc": -42.91958170101602
+        },
+        "energy_change": null,
+        "density_change_max": 0.04374787853072983,
+        "physical_residual_max": 0.05358215558475268,
+        "electrons": [
+          26.0000000000001,
+          26.0000000000001
+        ],
+        "occupation_stabilized": false,
+        "energy": -305.2655445702122
+      },
+      {
+        "iteration": 2,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1026.9468847535286,
+          "hartree": 467.41543843649055,
+          "xc": -44.98609924250117
+        },
+        "energy_change": 0.18514267914891142,
+        "density_change_max": 0.029085607057518066,
+        "physical_residual_max": 0.05908089849812017,
+        "electrons": [
+          25.999999999999996,
+          25.999999999999996
+        ],
+        "occupation_stabilized": false,
+        "energy": -305.4506872493611
+      },
+      {
+        "iteration": 3,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1008.8308569890365,
+          "hartree": 445.9100853565613,
+          "xc": -44.15509776639506
+        },
+        "energy_change": 2.5583238393310497,
+        "density_change_max": 0.01055943846020186,
+        "physical_residual_max": 0.016367478248502924,
+        "electrons": [
+          26.000000000000018,
+          26.000000000000018
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.0090110886922
+      },
+      {
+        "iteration": 4,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1008.3966565642371,
+          "hartree": 445.060846098532,
+          "xc": -43.93003338783478
+        },
+        "energy_change": 0.18997445466961327,
+        "density_change_max": 0.004784291643357423,
+        "physical_residual_max": 0.006565766725721633,
+        "electrons": [
+          26.00000000000001,
+          26.00000000000001
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.1989855433618
+      },
+      {
+        "iteration": 5,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1008.9183091963062,
+          "hartree": 445.5926638847771,
+          "xc": -43.99121779707735
+        },
+        "energy_change": 0.05101925506652374,
+        "density_change_max": 0.00293195046303184,
+        "physical_residual_max": 0.0019461868619969338,
+        "electrons": [
+          26.000000000000004,
+          26.000000000000004
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.25000479842834
+      },
+      {
+        "iteration": 6,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.259477121972,
+          "hartree": 445.96259825796784,
+          "xc": -44.03876541129256
+        },
+        "energy_change": 0.01878116669034334,
+        "density_change_max": 0.0026149288700464484,
+        "physical_residual_max": 0.0015059403181371844,
+        "electrons": [
+          25.999999999999996,
+          25.999999999999996
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2687859651187
+      },
+      {
+        "iteration": 7,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.0700951073993,
+          "hartree": 445.7454961846327,
+          "xc": -44.02891513759694
+        },
+        "energy_change": 0.017869785066745462,
+        "density_change_max": 0.0012569864162628485,
+        "physical_residual_max": 0.0014728692360529883,
+        "electrons": [
+          26.0,
+          26.0
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.28665575018545
+      },
+      {
+        "iteration": 8,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.0827295595675,
+          "hartree": 445.76380962115604,
+          "xc": -44.02591445606721
+        },
+        "energy_change": 0.008679665884817106,
+        "density_change_max": 0.005927565528424568,
+        "physical_residual_max": 0.0014093055822888194,
+        "electrons": [
+          26.000000000000007,
+          26.000000000000007
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2779760843006
+      },
+      {
+        "iteration": 9,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.1742309026909,
+          "hartree": 445.887385791643,
+          "xc": -44.02461227019667
+        },
+        "energy_change": 0.03337701323416284,
+        "density_change_max": 0.0024035799676044075,
+        "physical_residual_max": 0.0012314744502850735,
+        "electrons": [
+          26.000000000000032,
+          26.000000000000032
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.24459907106643
+      },
+      {
+        "iteration": 10,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.1671429927283,
+          "hartree": 445.88541501111627,
+          "xc": -44.0220144196317
+        },
+        "energy_change": 0.007714980000768284,
+        "density_change_max": 0.00107405537342899,
+        "physical_residual_max": 0.0011009705868163231,
+        "electrons": [
+          25.999999999999996,
+          25.999999999999996
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23688409106563
+      },
+      {
+        "iteration": 11,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2362202966013,
+          "hartree": 445.95791349884024,
+          "xc": -44.02365393821244
+        },
+        "energy_change": 0.0017816652701834453,
+        "density_change_max": 0.002855118819587261,
+        "physical_residual_max": 0.000804359733818715,
+        "electrons": [
+          26.00000000000002,
+          26.00000000000002
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23510242579545
+      },
+      {
+        "iteration": 12,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2317503378109,
+          "hartree": 445.9548817107606,
+          "xc": -44.022331226251005
+        },
+        "energy_change": null,
+        "density_change_max": 0.0005445361812298397,
+        "physical_residual_max": 0.0004252355956854413,
+        "electrons": [
+          26.000000000000014,
+          26.000000000000014
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23234154312325
+      },
+      {
+        "iteration": 13,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2564686993314,
+          "hartree": 445.9813894390831,
+          "xc": -44.024081976041764
+        },
+        "energy_change": 3.86170112960825e-05,
+        "density_change_max": 0.0005743313300075889,
+        "physical_residual_max": 0.0002716369562168954,
+        "electrons": [
+          25.999999999999996,
+          25.999999999999996
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.232302926112
+      },
+      {
+        "iteration": 14,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.270765148218,
+          "hartree": 445.996211902729,
+          "xc": -44.02457138626945
+        },
+        "energy_change": 3.660453153552461e-05,
+        "density_change_max": 0.00012119790575263446,
+        "physical_residual_max": 0.00010538721047910914,
+        "electrons": [
+          26.000000000000018,
+          26.000000000000018
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2322663215803
+      },
+      {
+        "iteration": 15,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.273038054562,
+          "hartree": 445.9981597509916,
+          "xc": -44.02425267098745
+        },
+        "energy_change": 6.342799315950705e-06,
+        "density_change_max": 0.00010896371292386983,
+        "physical_residual_max": 4.915602408153652e-05,
+        "electrons": [
+          26.0,
+          26.0
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227266437976
+      },
+      {
+        "iteration": 16,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2773091713399,
+          "hartree": 446.00244604810126,
+          "xc": -44.02426868960525
+        },
+        "energy_change": 8.382860372046087e-07,
+        "density_change_max": 2.895016153794537e-05,
+        "physical_residual_max": 1.2074292611544617e-05,
+        "electrons": [
+          26.000000000000014,
+          26.000000000000014
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2322735026658
+      },
+      {
+        "iteration": 17,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2773747943598,
+          "hartree": 446.0024432581659,
+          "xc": -44.02420087310111
+        },
+        "energy_change": 5.964512765409739e-07,
+        "density_change_max": 1.2083432118080202e-05,
+        "physical_residual_max": 4.771507497910823e-06,
+        "electrons": [
+          25.999999999999986,
+          25.999999999999986
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.232274099117
+      },
+      {
+        "iteration": 18,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2771159617863,
+          "hartree": 446.0020744677379,
+          "xc": -44.02409099182069
+        },
+        "energy_change": 7.657402669094105e-08,
+        "density_change_max": 4.40872338581888e-06,
+        "physical_residual_max": 2.0174125117800793e-06,
+        "electrons": [
+          26.00000000000001,
+          26.00000000000001
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227417569103
+      },
+      {
+        "iteration": 19,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772599274949,
+          "hartree": 446.0022351422202,
+          "xc": -44.02410771615011
+        },
+        "energy_change": 1.555578214845633e-08,
+        "density_change_max": 2.5163463228282e-06,
+        "physical_residual_max": 7.558391870028846e-07,
+        "electrons": [
+          26.0,
+          26.0
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2322741912468
+      },
+      {
+        "iteration": 20,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772417642465,
+          "hartree": 446.0022076200174,
+          "xc": -44.02409836325466
+        },
+        "energy_change": 6.058850735444636e-09,
+        "density_change_max": 6.484582250950402e-07,
+        "physical_residual_max": 6.319876992881905e-07,
+        "electrons": [
+          26.000000000000004,
+          26.000000000000004
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2322741973057
+      },
+      {
+        "iteration": 21,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772457196098,
+          "hartree": 446.00221198082124,
+          "xc": -44.02409877048374
+        },
+        "energy_change": 1.7885043056320159e-09,
+        "density_change_max": 5.609229186873895e-07,
+        "physical_residual_max": 6.847775255560699e-07,
+        "electrons": [
+          26.000000000000004,
+          26.000000000000004
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227419909426
+      },
+      {
+        "iteration": 22,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772414979471,
+          "hartree": 446.00220664333324,
+          "xc": -44.024097653146725
+        },
+        "energy_change": 1.511731508299535e-09,
+        "density_change_max": 1.9818166835363814e-06,
+        "physical_residual_max": 6.201419095808385e-07,
+        "electrons": [
+          25.999999999999993,
+          25.999999999999993
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.2322741975825
+      },
+      {
+        "iteration": 23,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772154867131,
+          "hartree": 446.0021768444169,
+          "xc": -44.02409386154094
+        },
+        "energy_change": 3.9234388426177405e-09,
+        "density_change_max": 2.301465724824562e-06,
+        "physical_residual_max": 3.987613231231918e-07,
+        "electrons": [
+          25.999999999999993,
+          25.999999999999993
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227419365907
+      },
+      {
+        "iteration": 24,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772158396871,
+          "hartree": 446.0021756656475,
+          "xc": -44.024092328263535
+        },
+        "energy_change": 1.5339704684842474e-09,
+        "density_change_max": 2.361469726700589e-07,
+        "physical_residual_max": 9.62235643132678e-08,
+        "electrons": [
+          26.00000000000001,
+          26.00000000000001
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227419212503
+      },
+      {
+        "iteration": 25,
+        "components": {
+          "nuclear": 299.0668583101781,
+          "one_electron": -1009.2772042787186,
+          "hartree": 446.00216373406806,
+          "xc": -44.02409195768916
+        },
+        "energy_change": 3.6552017145402545e-11,
+        "density_change_max": 7.500656608535603e-08,
+        "physical_residual_max": 4.4275798716622895e-08,
+        "electrons": [
+          25.999999999999993,
+          25.999999999999993
+        ],
+        "occupation_stabilized": false,
+        "energy": -308.23227419216164
+      }
+    ],
+    "coulomb_exchange_work": {
+      "complete": true,
+      "coulomb_applications": 25,
+      "exchange_applications": 50
+    },
+    "range_exchange_route": "fitted",
+    "nonlocal_work": null,
+    "nonlocal_history_scopes": null,
+    "execution_selection": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 8192,
+      "force_tile_points": 8192,
+      "compact_xc_eligible": true,
+      "compact_xc_force_matched": true,
+      "compact_xc_descended": false,
+      "xc_builds": 25,
+      "indexed_xc_builds": 25,
+      "occupied_xc_provisional_builds": 10,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    }
+  },
+  "initial_guess": {
+    "kind": "huckel",
+    "outcome": "used",
+    "work_counters_complete": true,
+    "preliminary_iterations": 15,
+    "preliminary_fock_builds": 15,
+    "target_attempts": 1,
+    "discarded_target_iterations": 0,
+    "discarded_target_fock_builds": 0,
+    "preparation_numeric_capacity": 18821720,
+    "preparation_seconds": 0.01092553
+  },
+  "first_physical_energy": -305.2655445702122,
+  "settings": {
+    "initial_guess": {
+      "schema_version": 1,
+      "kind": "huckel",
+      "max_iterations": 32,
+      "diis_history": 8,
+      "energy_tolerance": 1e-06,
+      "density_tolerance": 0.0001,
+      "maximum_numeric_bytes": null,
+      "grid": null
+    },
+    "energy_tolerance": 1e-09,
+    "density_tolerance": 1e-05,
+    "screening_tolerance": 1e-12,
+    "max_iterations": 100,
+    "diis_history": 8,
+    "damping": null,
+    "level_shift": null,
+    "used_existing_density": true
+  },
+  "orbitals": {
+    "metadata": [
+      8,
+      114,
+      1,
+      15,
+      2143,
+      177254,
+      262154,
+      1230264577,
+      1,
+      1,
+      25,
+      25,
+      0,
+      1,
+      1,
+      1131068
+    ],
+    "native_residual": 4.4275798716622895e-08,
+    "density_reconstruction_max": 7.406016347966116e-07,
+    "mo_overlap_error_max": 1.4056596204602651e-14,
+    "physical_fvo_norm": 1.717519190861708e-13,
+    "physical_fvo_max": 3.4949995967122707e-14,
+    "occupied_edge": [
+      -0.43618801724227907,
+      -0.38497203489807863,
+      -0.36117686811168354,
+      -0.21349347040040265
+    ],
+    "virtual_edge": [
+      -0.05794634561766505,
+      0.17992879279179502,
+      0.1918883509845472,
+      0.21118517562101843
+    ],
+    "gap_eh": 0.1555471247827376,
+    "aufbau": true,
+    "occupied": 26,
+    "occupations": [
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "native_snapshot_count": 1
+}
