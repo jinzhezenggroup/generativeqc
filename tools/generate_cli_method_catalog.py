@@ -177,10 +177,15 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
                     "canonical semilocal family requires its full method graph",
                 )
             # The complete canonical graph is already lowered by the native KS
-            # owner. Carry SR/LR and VV10 together; omitting either changes SCF.
+            # owner. Carry SR/LR and any required VV10 together.
+            cuda_admitted = (
+                bool(record["cuda_nonlocal_correlation"])
+                if plan.nonlocal_correlation is not None
+                else bool(record["cuda_ks"])
+            )
             return (
                 True,
-                bool(record["cuda_nonlocal_correlation"]),
+                cuda_admitted,
                 str(record["scf_domain"]),
                 "",
             )

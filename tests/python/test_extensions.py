@@ -33,8 +33,39 @@ def test_public_builders_are_exact_and_fail_closed() -> None:
         range_omega="1/5",
         long_range_exchange="1/4",
     )
-    with pytest.raises(method.UnsupportedMethod, match="range-separated"):
-        method.compose("ranged", xc=ranged)
+    ranged_ir = method.compose(
+        "ranged",
+        xc=ranged,
+        short_range_exchange="3/20",
+    )
+    assert ranged_ir.spin == "unpolarized"
+    with pytest.raises(method.UnsupportedMethod, match="conflicts with XC range"):
+        method.compose("ranged-conflict", xc=ranged, range_omega="3/10")
+    with pytest.raises(method.UnsupportedMethod, match="conflicts with XC exchange"):
+        method.compose("lr-conflict", xc=ranged, long_range_exchange="1/2")
+
+    from generativeqc_compiler.method.dispersion import pbe_d4_eeq_spec
+
+    assert method.D4Spec is type(pbe_d4_eeq_spec())
+    ranged_d4 = method.compose(
+        "ranged-d4",
+        semilocal_components={"GGA_X_PBE": 1, "GGA_C_PBE": 1},
+        short_range_exchange="1/5",
+        long_range_exchange="1",
+        range_omega="3/10",
+        dispersion=pbe_d4_eeq_spec(),
+    )
+    assert (
+        ranged_d4.identity
+        == method.compose(
+            "ranged-d4",
+            semilocal_components=(("GGA_X_PBE", "1"), ("GGA_C_PBE", "1")),
+            short_range_exchange="1/5",
+            long_range_exchange="1",
+            range_omega="3/10",
+            dispersion=pbe_d4_eeq_spec(),
+        ).identity
+    )
 
     inherited = xc.compose(
         "hybrid",
