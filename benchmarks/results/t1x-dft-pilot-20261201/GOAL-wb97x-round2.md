@@ -115,6 +115,10 @@ The first measure block on `589b5c1` gave these throughput ratios, GenerativeQC 
 Answers given in this session on 2026-12-04/05:
 - On what to do with DF next: "先优化回退再重测 (Recommended)".
 - On publication: "等最终测量一起公开". The first measurement is published together with the final one, in the same public directory as a `first-round-589b5c1/` subdirectory. It is not published separately now.
+- **Clarified 2026-12-07 at about 04:25Z.** Claude reported that the pilot branch had been on the public repository since 2026-12-06 10:26:36Z, and asked what to do with the remote branch. The user answered: "每次有效果的优化都是允许公开提pr，merge的。我说的最终测量后公开的是最后正式测量结果".
+  - Effective optimizations may be opened publicly as PRs and merged.
+  - "Published after the final measurement" refers to the final formal measurement results.
+  - The remote pilot branch is not deleted.
 - On re-measurement: "测速块只重测一次 (Recommended)".
 - On the extension block: "加测扩展块 (Recommended)". The paid Jobs are still confirmed by the user before submission.
 
