@@ -18,10 +18,24 @@ struct CudaKsDiisMetricDomain {
 
 /** Fit orbital rotations rather than the arbitrary scale of nonorthogonal AOs.
  * This changes proposals only: the physical AO residual, iteration budget and
- * unshifted canonical-density proof remain independent acceptance gates. */
+ * unshifted canonical-density proof remain independent acceptance gates.
+ * Admitted for strict-FP64 all-electron restricted KS (independent of
+ * functional or DF/Direct route) and the qualified exact-primary semilocal UKS
+ * domain. */
 constexpr bool cuda_ks_orthogonal_diis_requested(const CudaKsDiisMetricDomain& domain) noexcept {
+  if (!domain.strict_fp64 || !domain.all_electron) return false;
+  if (domain.spins == 1) return true;
   return domain.spins == 2 && domain.functional == semilocal_family_code(SemilocalFamily::Pbe) &&
-         domain.exact_primary && domain.semilocal_only && domain.strict_fp64 && domain.all_electron;
+         domain.exact_primary && domain.semilocal_only;
+}
+
+/** Skip pushing the unrelaxed iteration-0 Fock matrix of a native cold initial
+ * guess (Huckel or Hcore) into Pulay DIIS history, matching standard
+ * diis_start_cycle = 1 practice. Warm, imported, and transported densities
+ * retain iteration-0 DIIS entry immediately. */
+constexpr bool cuda_ks_skip_cold_seed_diis(unsigned spins, bool native_cold_seed,
+                                           bool warm_start) noexcept {
+  return spins == 1 && native_cold_seed && !warm_start;
 }
 
 /** Large KS residuals amortize the pending-row launch and separately charged
