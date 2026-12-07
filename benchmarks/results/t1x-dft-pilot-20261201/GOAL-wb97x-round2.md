@@ -1,6 +1,6 @@
 # ωB97X goal, second stage: beat GPU4PySCF on all four measure conditions
 
-> **Amendment, 2026-12-06 23:50 UTC (committed 23:50:42Z as `136cc0409`; reviewed and confirmed by Claude 2026-12-07 ~00:15Z): untraced selection fields in the measure worker.** Registered before the entry-gate round, the measure re-measurement and the extension block.
+> **Amendment, 2026-12-06 23:50 UTC (committed 23:50:42Z as `136cc0409`; reviewed and confirmed by Claude in `2cfc439d3`, committed 2026-12-07 00:08:50Z): untraced selection fields in the measure worker.** The confirmation time first written here, ~00:15Z, was later than its commit and has been corrected. Registered before the entry-gate round, the measure re-measurement and the extension block.
 >
 > **Why.** ADDENDUM7a §3 (paper session) requires engaged and not-engaged counts for each new route, by printed arm and grid. Addenda 12 and 13 extend this to A, B and C. The earlier counts came from trace runs. Tracing changes the executed path and cannot be used on timed calls.
 >
