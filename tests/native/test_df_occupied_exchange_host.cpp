@@ -88,6 +88,11 @@ std::size_t planned_gram_splits{};
 std::size_t df_occupied_gram_splits(std::size_t, std::size_t, std::size_t) {
   return planned_gram_splits;
 }
+std::size_t df_occupied_gram_compact_schedule(std::size_t, std::size_t, std::size_t,
+                                              std::size_t& chunk_out) {
+  chunk_out = planned_gram_splits ? 32768 : 0;
+  return planned_gram_splits;
+}
 }  // namespace generated
 // Numerical layout doubles exercise the actual occupied caller and BLAS adapter.
 // Independent full-tensor contractions below check the complete K output.

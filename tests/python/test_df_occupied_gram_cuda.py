@@ -42,10 +42,10 @@ def test_generated_gram_ragged_shapes_and_capture(tmp_path: Path) -> None:
         + r"""
 void check(cudaError_t e) {if(e!=cudaSuccess){std::fprintf(stderr,"CUDA: %s\n",cudaGetErrorString(e));std::exit(1);}}
 void blas_check(cublasStatus_t e) {if(e!=CUBLAS_STATUS_SUCCESS)std::exit(2);}
-void run(int n,int k,double weight) {
+void run(int n,int k,double weight,int chunk=32768) {
  using namespace generativeqc::scf::generated;
  const auto nn=std::size_t(n)*n;
- const int splits=(k+32767)/32768,tiles=(n+31)/32;
+ const int splits=(k+chunk-1)/chunk,tiles=(n+31)/32;
  std::vector<double> host(std::size_t(n)*k), actual(nn), reference(nn);
  for(std::size_t i=0;i<host.size();++i)host[i]=std::sin(double(i%104729)*0.17)*0.013;
  double *u,*partial,*out,*ref;
@@ -58,7 +58,7 @@ void run(int n,int k,double weight) {
  blas_check(cublasDgemm(h,CUBLAS_OP_T,CUBLAS_OP_N,n,n,k,&weight,u,k,u,k,&zero,ref,n));
  check(cudaStreamSynchronize(stream));
  const auto launch=[&]{
-  df_occupied_gram_partials<<<dim3(tiles,tiles,splits),dim3(16,16),0,stream>>>(n,k,u,partial);
+  df_occupied_gram_partials<<<dim3(tiles,tiles,splits),dim3(16,16),0,stream>>>(n,k,u,partial,chunk);
   df_occupied_gram_reduce<<<(nn+255)/256,256,0,stream>>>(n,splits,weight,partial,out);
   check(cudaGetLastError());
  };
@@ -97,7 +97,7 @@ int main(int argc,char**) {
  if(argc>1) { // Small racecheck domain retains AO and reduction tails/two slices.
   run(33,79,2);run(17,32769,1);return 0;
  }
- run(17,79,2);run(33,32769,1);run(385,65539,-0.5);run(773,131075,2);
+ run(17,79,2);run(33,32769,1);run(122,21547,1.0,1088);run(60,7182,-0.5,512);run(385,65539,-0.5);run(773,131075,2);
 }
 """
     )

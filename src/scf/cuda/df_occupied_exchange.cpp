@@ -345,10 +345,11 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     // buffer is dead between projection and K consumption; only its charged
     // capacity may hold deterministic triangular reduction slices. Restrict
     // promotion to packed sources; all other providers retain their BLAS path.
-    const auto planned_gram_splits =
-        packed && plan.triangular_exchange
-            ? generated::df_occupied_gram_splits(plan.nbf, a * rank, plan.panel_capacity)
-            : 0;
+    std::size_t gram_chunk = 0;
+    const auto planned_gram_splits = packed && plan.triangular_exchange
+                                         ? generated::df_occupied_gram_compact_schedule(
+                                               plan.nbf, a * rank, plan.panel_capacity, gram_chunk)
+                                         : 0;
     // FP64 matrix-capable devices execute the full Gram faster through the
     // typed library product, despite its extra triangle. Keep the generated
     // split schedule on low/unknown FP64 capability and outside its original
@@ -358,7 +359,7 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     if (gram_splits) {
       runtime::cuda_trace::TraceRegion gram("ri_k_occupied_split_gram", plan.stream);
       error = launch_split_occupied_gram(plan.stream, plan.nbf, a * rank, gram_splits, weight, u,
-                                         plan.exchange_intermediate, output);
+                                         plan.exchange_intermediate, output, gram_chunk);
       if (error != cudaSuccess) return cuda_failure(error, "split occupied DF Gram", detail);
       triangular = true;
       trace_counter("occupied_exchange_split_count", gram_splits);
