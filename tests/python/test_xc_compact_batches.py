@@ -303,6 +303,12 @@ float __double2float_rn(double value) { return float(value); }
 float __fadd_rn(float left,float right) { return left+right; }
 float __fmul_rn(float left,float right) { return left*right; }
 double __dadd_rn(double left,double right) { return left+right; }
+double atomicAdd(double* address,double value) {
+  std::atomic_ref<double> slot(*address);
+  double expected=slot.load(std::memory_order_relaxed);
+  while (!slot.compare_exchange_weak(expected,expected+value,std::memory_order_relaxed)) {}
+  return expected;
+}
 double finite(double value,int* error,int node) {
   if (!std::isfinite(value)) std::atomic_ref<int>(*error).store(node+1);
   return value;
