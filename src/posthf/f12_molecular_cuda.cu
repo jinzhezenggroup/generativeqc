@@ -118,15 +118,19 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     throw std::invalid_argument(
         "compute_molecular_df_mp2_f12_cuda supports only restricted closed-shell references");
   }
-  if (options.n_frozen_core != 0 || !options.active_occupied_rotation.empty() ||
-      !options.reference_active_occ_mo.empty() ||
+  if (!options.active_occupied_rotation.empty() || !options.reference_active_occ_mo.empty() ||
       static_cast<bool>(options.f12_orbital_weight_callback)) {
     throw std::invalid_argument(
-        "compute_molecular_df_mp2_f12_cuda does not support n_frozen_core, "
+        "compute_molecular_df_mp2_f12_cuda does not support "
         "active_occupied_rotation, reference_active_occ_mo, or f12_orbital_weight_callback");
   }
   const auto state = prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options);
   const std::size_t n_occ = state.n_occ;
+  const std::vector<std::size_t> active_occ = resolve_active_occupied_indices(
+      n_occ, options.n_frozen_core, options.frozen_occupied_indices,
+      "compute_molecular_df_mp2_f12_cuda");
+  const std::size_t n_act = active_occ.size();
+  const std::size_t n_frz = n_occ - n_act;
   const std::size_t n_vir = state.n_vir;
   const std::size_t n_cabs = state.n_cabs;
   const std::size_t n_ext = n_vir + n_cabs;
@@ -229,7 +233,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   std::vector<double> g_host(vir_sq, 0.0);
   std::vector<double> inv_gap_host(vir_sq, 0.0);
 
-  for (std::size_t i = 0; i < n_occ; ++i) {
+  for (std::size_t ia = 0; ia < n_act; ++ia) {
+    const std::size_t i = active_occ[ia];
     pair_aot::mp2_f12_diag_Inputs din{};
     din.exchange = d_exchange_ri.data();
     din.fit_i = d_fit_by_occ[i].data();
@@ -263,7 +268,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
       mp2_energy -= g_host[ab] * g_host[ab] * inv_gap_host[ab];
     }
 
-    for (std::size_t j = i + 1; j < n_occ; ++j) {
+    for (std::size_t ja = ia + 1; ja < n_act; ++ja) {
+      const std::size_t j = active_occ[ja];
       pair_aot::mp2_f12_offdiag_Inputs oin{};
       oin.exchange = d_exchange_ri.data();
       oin.fit_i = d_fit_by_occ[i].data();
@@ -332,6 +338,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.n_aux = n_aux;
   result.n_aux_jk = n_aux_jk;
   result.n_obs_ao = state.n_obs_ao;
+  result.n_frozen_core = n_frz;
   result.scf_iterations = state.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.contraction_work = total_work;

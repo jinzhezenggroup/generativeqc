@@ -168,6 +168,7 @@ void test_3206_focal_cbs_analytic_forces_and_same_root_fd() {
   req.high_cardinal_slot = generativeqc::f12::F12BasisSlot{obs_hi, cabs, aux, std::nullopt, 3, 1.1};
   req.hf_cbs_alpha = 1.63;
   req.corr_cbs_exponent = 3.0;
+  req.n_frozen_core = 1;
   generativeqc::f12::F12CorrectionOptions cv_opts{};
   cv_opts.n_frozen_valence = 1;
   req.delta_cv_slot = generativeqc::f12::F12AdditiveSlot{obs_lo, aux, cv_opts};

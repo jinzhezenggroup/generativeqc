@@ -68,6 +68,8 @@ struct MolecularDfCcsdF12Result {
   std::size_t n_occ_beta{0};
   std::size_t n_vir_alpha{0};
   std::size_t n_vir_beta{0};
+  /** Number of frozen-core occupied spatial orbitals excluded from CC/MP2/triples (#3588). */
+  std::size_t n_frozen_core{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_obs_ao{0};

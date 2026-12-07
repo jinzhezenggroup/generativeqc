@@ -2372,8 +2372,26 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
   const double one = 1.0;
   const double zero = 0.0;
 
-  // 2a. Same-spin triplet pairs (alpha-alpha and beta-beta, i < j).
+  // Resolve active occupied indices per spin channel; frozen core orbitals stay in HF,
+  // extended Fock, CABS singles, and the strong-orthogonality projector Q_12 (#3588).
+  const auto& frozen_b = options.frozen_occupied_indices_beta.empty()
+                             ? options.frozen_occupied_indices
+                             : options.frozen_occupied_indices_beta;
+  const std::vector<std::size_t> active_occ_a = resolve_active_occupied_indices(
+      na, options.n_frozen_core, options.frozen_occupied_indices,
+      "compute_molecular_df_mp2_f12_uhf_cpu(alpha)", /*allow_empty=*/true);
+  const std::vector<std::size_t> active_occ_b = resolve_active_occupied_indices(
+      nb, options.n_frozen_core, frozen_b, "compute_molecular_df_mp2_f12_uhf_cpu(beta)",
+      /*allow_empty=*/true);
+  if (active_occ_a.empty() && active_occ_b.empty()) {
+    throw std::invalid_argument(
+        "compute_molecular_df_mp2_f12_uhf_cpu: frozen-core selection leaves zero active occupied "
+        "orbitals");
+  }
+
+  // 2a. Same-spin triplet pairs (alpha-alpha and beta-beta, i < j over active occupied).
   auto eval_same_spin_sector = [&](std::size_t n_occ_s, std::size_t n_vir_s,
+                                   const std::vector<std::size_t>& active_s,
                                    const std::vector<double>& fock_s,
                                    const std::vector<double>& ex_s,
                                    const std::vector<std::vector<double>>& fit_s,
@@ -2383,7 +2401,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
                                    const std::vector<std::vector<double>>& raw_fg_s,
                                    const std::vector<std::vector<double>>& raw_uf_s,
                                    bool is_alpha) {
-    if (n_occ_s < 2) return;
+    if (active_s.size() < 2) return;
     std::size_t arena_sz =
         ss_aot::mp2_f12_same_spin_arena_elements(n_occ_s, n_vir_s, n_cabs, n_aux);
     if (options.compute_forces) {
@@ -2394,10 +2412,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
     std::vector<double> sel_i(n_occ_s, 0.0);
     std::vector<double> sel_j(n_occ_s, 0.0);
 
-    for (std::size_t i = 0; i < n_occ_s; ++i) {
+    for (std::size_t ia = 0; ia < active_s.size(); ++ia) {
+      const std::size_t i = active_s[ia];
       std::fill(sel_i.begin(), sel_i.end(), 0.0);
       sel_i[i] = 1.0;
-      for (std::size_t j = i + 1; j < n_occ_s; ++j) {
+      for (std::size_t ja = ia + 1; ja < active_s.size(); ++ja) {
+        const std::size_t j = active_s[ja];
         std::fill(sel_j.begin(), sel_j.end(), 0.0);
         sel_j[j] = 1.0;
 
@@ -2500,17 +2520,17 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
       }
     }
   };
-  eval_same_spin_sector(na, va, st.fock_ri_alpha, st.exchange_ri_alpha, st.fit_by_occ_alpha,
-                        st.raw_coulomb_by_occ_alpha, st.raw_f12_by_occ_alpha,
+  eval_same_spin_sector(na, va, active_occ_a, st.fock_ri_alpha, st.exchange_ri_alpha,
+                        st.fit_by_occ_alpha, st.raw_coulomb_by_occ_alpha, st.raw_f12_by_occ_alpha,
                         st.raw_f12_squared_by_occ_alpha, st.raw_f12_over_coulomb_by_occ_alpha,
                         st.raw_double_commutator_by_occ_alpha, true);
-  eval_same_spin_sector(nb, vb, st.fock_ri_beta, st.exchange_ri_beta, st.fit_by_occ_beta,
-                        st.raw_coulomb_by_occ_beta, st.raw_f12_by_occ_beta,
+  eval_same_spin_sector(nb, vb, active_occ_b, st.fock_ri_beta, st.exchange_ri_beta,
+                        st.fit_by_occ_beta, st.raw_coulomb_by_occ_beta, st.raw_f12_by_occ_beta,
                         st.raw_f12_squared_by_occ_beta, st.raw_f12_over_coulomb_by_occ_beta,
                         st.raw_double_commutator_by_occ_beta, false);
 
-  // 2b. Opposite-spin alpha-beta pairs (all i in [0, na), j in [0, nb)).
-  if (na > 0 && nb > 0) {
+  // 2b. Opposite-spin alpha-beta pairs over active occupied orbitals.
+  if (!active_occ_a.empty() && !active_occ_b.empty()) {
     std::size_t arena_sz = os_aot::mp2_f12_opp_spin_arena_elements(na, nb, n_mo_obs, n_ri, n_aux);
     if (options.compute_forces) {
       arena_sz = std::max(
@@ -2520,10 +2540,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
     std::vector<double> sel_i(n_ri, 0.0);
     std::vector<double> sel_j(n_ri, 0.0);
 
-    for (std::size_t i = 0; i < na; ++i) {
+    for (std::size_t i : active_occ_a) {
       std::fill(sel_i.begin(), sel_i.end(), 0.0);
       sel_i[i] = 1.0;
-      for (std::size_t j = 0; j < nb; ++j) {
+      for (std::size_t j : active_occ_b) {
         std::fill(sel_j.begin(), sel_j.end(), 0.0);
         sel_j[j] = 1.0;
 
@@ -2636,6 +2656,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
   result.n_aux = n_aux;
   result.n_aux_jk = st.n_aux_jk;
   result.n_obs_ao = st.n_obs_ao;
+  result.n_frozen_core = na - active_occ_a.size();
   result.scf_iterations = st.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.mo_coefficients_obs = st.mo_coefficients_obs_alpha;

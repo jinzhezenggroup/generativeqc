@@ -141,6 +141,7 @@ MolecularDfMp2F12Options make_mp2_options(const F12BasisSlot& slot, const F12Foc
   opts.compute_forces = compute_forces;
   opts.unrestricted = use_uhf || (slot.obs_system.multiplicity != 1);
   opts.df_jk_aux_system = slot.df_jk_aux_system.has_value() ? &(*slot.df_jk_aux_system) : nullptr;
+  opts.n_frozen_core = req.n_frozen_core;
   opts.enforce_internal_stability = req.enforce_internal_stability;
   opts.check_external_stability = check_external_stability;
   opts.stability_options = req.stability_options;
@@ -789,6 +790,18 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   if (request.high_ccsd_slot.has_value()) {
     throw std::invalid_argument(
         "F12FocalRequest high_ccsd_slot is only supported when smooth_dlpno.enabled is true");
+  }
+
+  // Guard (#3588 Part 1.2): reject incompatible additive ΔCV requests where the valence
+  // calculation uses a different frozen-core space than ΔCV's valence branch (e.g., adding a
+  // nonzero ΔCV to an all-active valence calculation would double-count core correlation).
+  if (request.delta_cv_slot.has_value() &&
+      request.delta_cv_slot->options.n_frozen_valence != request.n_frozen_core) {
+    throw std::invalid_argument(
+        "F12FocalRequest incompatible core spaces: delta_cv_slot.options.n_frozen_valence (" +
+        std::to_string(request.delta_cv_slot->options.n_frozen_valence) +
+        ") must equal request.n_frozen_core (" + std::to_string(request.n_frozen_core) +
+        ") to avoid double-counting or omitting core correlation");
   }
 
   if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
