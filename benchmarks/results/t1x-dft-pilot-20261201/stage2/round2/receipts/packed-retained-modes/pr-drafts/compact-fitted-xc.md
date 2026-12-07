@@ -1,4 +1,4 @@
-# Pair an 8,192-point fitted XC tile with indexed FP64 potential assembly
+# perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc
 
 Select an 8,192-point automatic SCF XC tile for a compact paired fitted
 owner, and use the matching stationary XC tile when its force quote fits.
@@ -27,8 +27,10 @@ capacities or XC tiles and out-of-envelope shapes keep their selection.
 
 ## Ownership
 
-The compiler emits the candidate portfolio and its workload qualification
-in `python/generativeqc_compiler/dft/xc_potential_lowering.py:68–84`.
+The compiler emits the candidate portfolio in
+`python/generativeqc_compiler/dft/xc_potential_lowering.py:68–84` and its
+workload qualification in
+`python/generativeqc_compiler/dft/xc_lowering_profile.py:21–48`.
 The existing native XC owner binds that portfolio in
 `src/dft/cuda_xc.cpp:625–660`. The selected native symmetric-product
 provider calls vendor FP64 `cublasDgemm` and launches native indexed
@@ -50,24 +52,46 @@ The compact lowering exception is recorded in
 
 ## Validation
 
-On H100, alternating complete fitted energy-and-force calls resolved
-mean endpoint savings of 100.823 ms and 270.725 ms from the
-potential-enabled change. Both arms in this comparison used the
-8,192-point tiles. The provider requires that tile, which is included
-in this change. The standalone tile comparison did not resolve the
-larger-grid saving. Seven and eight of eight controls exceeded repeat
-spread for the potential-enabled change, respectively. The largest
+On H100, the D10 attribution in `receipts/resident-four-jet/` used
+diagnostic revision `6c00bde76` on base `12b414de5`. Alternating
+complete fitted energy-and-force calls resolved mean endpoint savings
+of 100.823 ms at L3 and 270.725 ms at L5 from the potential-enabled
+change. Both arms used 8,192-point tiles. Seven and eight of eight
+controls exceeded repeat spread, respectively. The separate tile
+increment on `fcf4366d5` on the same base measured 19.2 ms at L3
+and 19.8 ms at L5 in `receipts/packed-planner-xc/`. At L5, zero of
+eight tile-only cases exceeded repeat spread. The tile travels with
+the potential provider it enables. The largest
 recorded provider-plus-matrix charge was 100,782,368 bytes. Physical Fock
 counts and the radial route matched, and the operator-matched energy and
 force oracle checks passed.
 
-On the rebased Automatic H100 library, every fitted control used matching
+The rebased combined Automatic H100 build `2dd4c24db` was used for
+selection and oracle checks only. Every fitted control used matching
 8,192-point SCF and force tiles. The indexed provider served all 198
 physical fitted Fock builds with the unbatched point launcher. Exact
 corrections kept the incumbent potential on every build.
 
 #3579 is in the base and owns the retained-mode compression. It leaves
 the XC portfolio selection independent.
+
+## Tests
+
+- `tests/python/test_ks_tile_policy.py` exercises default and explicit
+  tile selection, the joint headroom boundary, stationary force matching,
+  a tile descent, batched-point exclusion and the executed-tile readback.
+- `tests/python/test_cuda_lowering_profile.py` compiles the emitted
+  potential adapter to exercise the 8,192-point exception and its
+  exclusions alongside the ordinary 512-AO and density profiles.
+- `tests/python/test_cuda_ks_local_ao_capability.py` updates its host
+  potential-binding stub for the additional workload argument. It still
+  checks that the prepared physical layout propagates to the KS owner.
+  The existing potential-lowering regressions retain their tolerances.
+- `tests/python/test_lr_df_admission_failures.py` supplies the singleton
+  argument in the existing host factory fixture. Its refusal, budget
+  and cleanup checks are unchanged.
+  The qz pre-commit and pytest commands and results are in
+  `receipts/pr-tests/C/`.
 
 ## Refs
 

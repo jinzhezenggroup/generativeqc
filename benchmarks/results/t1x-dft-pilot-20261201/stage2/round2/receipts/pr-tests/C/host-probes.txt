@@ -1,0 +1,7 @@
+6a34631531b026169964fe19b540bf09953dd9e9
+Python 3.13.12
+$ python -m pytest -q -rs tests/python/test_ks_tile_policy.py tests/python/test_cuda_lowering_profile.py tests/python/test_dft_potential_lowering.py tests/python/test_cuda_ks_local_ao_capability.py
+........................................................................ [ 69%]
+................................                                         [100%]
+104 passed in 8.58s
+exit_code=0

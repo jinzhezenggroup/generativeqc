@@ -1,0 +1,7 @@
+Private CPU validation venv
+$ /root/miniconda3/bin/python3.13 -m venv --without-pip venv313
+$ venv313/bin/python pip.pyz install pytest==9.2.0 numpy==2.2.6 scipy==1.15.3 pyscf==2.14.0
+Successfully installed h5py-3.16.0 iniconfig-2.3.1 numpy-2.2.6 packaging-26.4 pluggy-1.7.0 pygments-2.21.0 pyscf-2.14.0 pytest-9.2.0 scipy-1.15.3 setuptools-84.2.1
+exit_code=0
+Python 3.13.12
+/dev/nvidiactl absent

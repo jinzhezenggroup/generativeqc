@@ -1,0 +1,16 @@
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp: In lambda function:
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp:131:13: error: ‘compact_df_packing_’ was not declared in this scope
+  131 |             compact_df_packing_ && execution_plan_.density_fitted_range_exchange
+      |             ^~~~~~~~~~~~~~~~~~~
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp:132:24: error: ‘scf::DfCompactKsPackedRank’ has not been declared
+  132 |                 ? scf::DfCompactKsPackedRank::Deficient
+      |                        ^~~~~~~~~~~~~~~~~~~~~
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp:133:24: error: ‘scf::DfCompactKsPackedRank’ has not been declared
+  133 |                 : scf::DfCompactKsPackedRank::Inactive);
+      |                        ^~~~~~~~~~~~~~~~~~~~~
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp: In lambda function:
+/tmp/pytest-of-root/pytest-23/test_optional_lr_admission_pre0/admission.cpp:239:29: error: ‘systems_’ was not declared in this scope; did you mean ‘system’?
+  239 |           initial_geometry, systems_.size() == 1);
+      |                             ^~~~~~~~
+      |                             system
+exit_code=1

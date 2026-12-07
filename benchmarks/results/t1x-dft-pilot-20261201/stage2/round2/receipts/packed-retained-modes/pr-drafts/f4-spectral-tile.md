@@ -1,4 +1,4 @@
-# Size the compact packed erf stationary force panel from capacity
+# perf(cuda-df): size the compact packed erf force panel from capacity
 
 Use a larger auxiliary panel in the occupied spectral force response
 when the existing force workspace can hold it. The contraction
@@ -13,6 +13,13 @@ spread. The stationary route, physical work counts and independent
 energy and force comparisons passed. The dense runs are supplementary
 layout evidence. They resolved a gain in three and two of eight controls,
 respectively.
+
+The packed timing comes from `receipts/both-packed-stack/` on
+`de081a8dd`, based on `562716ab8` with #3575, before #3577 and #3579.
+#3579 changed the fitted erf force kernel through bounded shell screening
+and the Hermite metric derivative. The panel timing predates that change.
+The rebased combined build `2dd4c24db` verified panel selection and
+independent oracle accuracy only.
 
 ## Scope
 
@@ -44,8 +51,23 @@ checks. On a forced-dense fitted control, the device trace recorded the
 incumbent 64-column panel and no compact-panel admission. A host test
 also checks that upstream streamed promotion alone does not enable B.
 
+## Tests
+
+- `tests/python/test_df_response_tile_budget.py` adds an executable
+  case backed by `tests/native/compact_erf_panel_probe.cpp`. It exercises
+  selection on the A-selected owner, the incumbent for dense, independently
+  promoted, full-range and exact slots, the workspace bound, ledger and
+  allocation retry, and the executed-panel result field.
+- The existing response-capacity and numerical tests keep their coverage.
+  The inherited optional-LR refusal probe uses the singleton and packing
+  fixture from A.
+  The qz pre-commit and pytest commands and results are in
+  `receipts/pr-tests/B/`.
+
 ## Refs
 
 #3520, #3575, #3579
+
+<!-- Insert the merged compact paired-owner storage PR (A) here before opening. -->
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

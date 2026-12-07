@@ -1,0 +1,6 @@
+8f743c212e77f2d9656c173037c440888f0ea26e
+Python 3.13.12
+$ python -m pytest -q -rs tests/python/test_lr_df_admission_failures.py
+.                                                                        [100%]
+1 passed in 0.63s
+exit_code=0

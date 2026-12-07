@@ -1,0 +1,6 @@
+6f47a42810ccac18931e865201eedbddf90746c0
+Python 3.13.12
+$ python -m pytest -q -rs tests/python/test_df_response_tile_budget.py tests/python/test_compact_range_df_storage.py
+......                                                                   [100%]
+6 passed in 3.18s
+exit_code=0

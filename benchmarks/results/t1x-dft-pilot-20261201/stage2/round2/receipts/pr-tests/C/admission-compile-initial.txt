@@ -1,0 +1,6 @@
+/tmp/pytest-of-root/pytest-22/test_optional_lr_admission_pre0/admission.cpp: In lambda function:
+/tmp/pytest-of-root/pytest-22/test_optional_lr_admission_pre0/admission.cpp:236:29: error: ‘systems_’ was not declared in this scope; did you mean ‘system’?
+  236 |           initial_geometry, systems_.size() == 1);
+      |                             ^~~~~~~~
+      |                             system
+exit_code=1

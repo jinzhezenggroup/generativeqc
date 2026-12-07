@@ -1,0 +1,14 @@
+$ git rev-parse HEAD
+1232449c1dbda0e43d455bc1c2a73d101c8348b9
+Python 3.13.12
+$ pytest --version
+$ pytest -q -rs tests/python/test_ks_tile_policy.py tests/python/test_cuda_lowering_profile.py tests/python/test_dft_potential_lowering.py tests/python/test_range_separated_df.py tests/python/test_rhf_compact_source_admission.py tests/python/test_df_promotion_storage.py tests/python/test_df_policy_evidence_storage.py tests/python/test_df_retained_response_storage.py tests/python/test_df_final_occupied_evidence_storage.py tests/python/test_df_response_tile_budget.py tests/python/test_cuda_ks_local_ao_capability.py tests/python/test_lr_df_admission_failures.py tests/python/test_compact_range_df_storage.py
+E               subprocess.CalledProcessError: Command '['/tmp/gqc-s2r2-pr-tests.td94VOQW/ccache-root/usr/bin/ccache', '/tmp/gqc-s2r2-ci-processor/bin/c++', '-std=c++20', '-O2', '-I/tmp/gqc-s2r2-pr-tests.td94VOQW/test-A/include', '-c', '/tmp/pytest-of-root/pytest-24/test_optional_lr_admission_pre0/admission.cpp', '-o', '/tmp/pytest-of-root/pytest-24/test_optional_lr_admission_pre0/.admission.0.o']' returned non-zero exit status 1.
+SKIPPED [22] tests/python/test_range_separated_df.py:81: requires an explicitly allocated CUDA device
+SKIPPED [2] tests/python/test_range_separated_df.py:231: requires an explicitly allocated CUDA device
+SKIPPED [5] tests/python/test_range_separated_df.py:345: requires an explicitly scheduled CUDA device
+SKIPPED [8] tests/python/test_range_separated_df.py:422: requires an explicitly scheduled CUDA device
+SKIPPED [4] tests/python/test_range_separated_df.py:519: requires an explicitly scheduled CUDA device
+SKIPPED [7] tests/python/test_range_separated_df.py:604: requires an explicitly scheduled CUDA device
+1 failed, 135 passed, 48 skipped in 166.38s (0:02:46)
+exit_code=1

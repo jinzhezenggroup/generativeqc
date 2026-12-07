@@ -1,0 +1,11 @@
+sha256 33f0ff143e05bf41747dd82d779420b517120db25ea41e167f89962150ef6b7d both-packed-stack/PAIRS.tsv
+both-packed-stack/PAIRS.tsv arm=both grid=L3 mean_paired_saving_ms=215.184763510 above_repeat_spread=8/8
+both-packed-stack/PAIRS.tsv arm=both grid=L5 mean_paired_saving_ms=217.087974626 above_repeat_spread=8/8
+both-packed-stack/PAIRS.tsv arm=both-f4 grid=L3 mean_paired_saving_ms=34.146914550 above_repeat_spread=7/8
+both-packed-stack/PAIRS.tsv arm=both-f4 grid=L5 mean_paired_saving_ms=35.029957508 above_repeat_spread=7/8
+sha256 91839fce19214173323b187b1082a1c2ac6f8c417c676ef18965bfce1c999e2a resident-four-jet/attribution/analysis.json
+resident-four-jet/attribution/analysis.json grid=L3 mean_paired_saving_ms=100.823450251 above_repeat_spread=7/8
+resident-four-jet/attribution/analysis.json grid=L5 mean_paired_saving_ms=270.724780741 above_repeat_spread=8/8
+sha256 1432b8757825fc96871d8cda1ac08fe90cc9879199489e511661362e0f965587 packed-planner-xc/tile-increment/analysis.json
+packed-planner-xc/tile-increment/analysis.json grid=L3 mean_paired_saving_ms=19.162688288 above_repeat_spread=2/8
+packed-planner-xc/tile-increment/analysis.json grid=L5 mean_paired_saving_ms=19.838761044 above_repeat_spread=0/8

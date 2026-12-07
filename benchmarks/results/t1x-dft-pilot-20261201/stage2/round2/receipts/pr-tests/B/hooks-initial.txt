@@ -1,0 +1,58 @@
+$ git rev-parse HEAD
+94e0cc425d74c511ecbb525b79b9cd3a19adaeab
+$ python --version
+Python 3.10.12
+$ hostname
+[qz CPU host]
+$ pre-commit --version
+pre-commit 4.6.2
+$ pre-commit run --files .agents/notes/implemented/performance/2026-12-06-compact-erf-spectral-force-panel.md .agents/notes/implemented/performance/2026-12-06-compact-range-df-storage.md python/generativeqc/_native.py python/generativeqc/ks_diagnostics.py src/api/c_api_batch.cpp src/api/c_api_calculation.cpp src/api/ks_diagnostic.hpp src/dft/compact_range_df_policy.hpp src/dft/cuda_ks.cpp src/dft/cuda_stationary_controller.cpp src/dft/cuda_stationary_controller.hpp src/dft/ks_execution_selection.hpp src/dft/scf_diagnostic.hpp src/methods/dft_method.cpp src/scf/cuda/df_gradient_bridge.cu src/scf/cuda/df_plan_setup.cpp src/scf/cuda/direct_jk.cpp src/scf/cuda_density_fitting.hpp src/scf/cuda_df_gradient.hpp src/scf/cuda_direct_jk_device.hpp src/scf/cuda_fock_execution.cpp src/scf/cuda_fock_execution.hpp src/scf/df_compact_ks_packing.hpp src/scf/df_response_tile_budget.hpp src/scf/df_spectral_panel_policy.hpp src/scf/df_value_storage.hpp src/scf/fock_prepared.cpp src/scf/fock_prepared.hpp tests/native/compact_erf_panel_probe.cpp tests/native/compact_range_df_storage_probe.cpp tests/python/test_compact_range_df_storage.py tests/python/test_df_response_tile_budget.py
+Compact staged shared publication data (review and restage)...(no files to check)Skipped
+trim trailing whitespace..........................................................Passed
+fix end of files..................................................................Passed
+check yaml....................................................(no files to check)Skipped
+check json....................................................(no files to check)Skipped
+check for added large files.......................................................Passed
+check for merge conflicts.........................................................Passed
+check for broken symlinks.....................................(no files to check)Skipped
+check toml....................................................(no files to check)Skipped
+Check tracked evidence retention and review size..................................Passed
+Check shared publication storage compaction.......................................Passed
+Check generated native method metadata............................................Passed
+Check generated rational Libxc execution recipes..................................Passed
+Check public native contracts and reference.......................................Passed
+Check packaged Graph-generated XC point arithmetic............(no files to check)Skipped
+Check packaged Graph-generated integral arithmetic............(no files to check)Skipped
+Check packaged Graph-generated AO jet arithmetic..............(no files to check)Skipped
+Check C API handle ownership and native core isolation............................Passed
+Check scientific compiler dependency directions...................................Passed
+Check wheel JIT force-include asset closure.......................................Passed
+Check Python/native runtime call-path source anchors..............................Passed
+Check native high-order scalar contraction regressions............................Passed
+- hook id: native-complexity-audit
+- duration: 6.88s
+
+native complexity audit: 1173 files, 1112 high-order loop nests; fixed-extent-inner-loop=99, high-order-loop=668, high-rank-output-materialization=92, high-rank-source-contraction=253
+
+Check native CUDA ownership inventory and source anchors..........................Passed
+Check performance default-promotion inventory.....................................Passed
+Check shared SCF dependency directions............................................Passed
+Check cross-method electronic-structure boundaries................................Passed
+Check CUDA tensor and solver vendor ownership.....................................Passed
+Check provider-selection ownership................................................Passed
+ruff (legacy alias)...............................................................Passed
+Check public Python contracts and Ruff D1xx.......................................Passed
+ruff format.......................................................................Failed
+- hook id: ruff-format
+- files were modified by this hook
+
+2 files reformatted, 2 files left unchanged
+
+clang-format......................................................................Failed
+- hook id: clang-format
+- files were modified by this hook
+Structural lint for maintained C++/CUDA...........................................Passed
+- hook id: ast-grep-native
+- duration: 0.18s
+Test structural lint rules....................................(no files to check)Skipped
+exit_code=1

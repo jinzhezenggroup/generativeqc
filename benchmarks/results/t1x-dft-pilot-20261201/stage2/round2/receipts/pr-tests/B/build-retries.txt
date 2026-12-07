@@ -1,0 +1,16 @@
+
+build-initial
+$ git rev-parse HEAD
+$ cmake -S /tmp/gqc-s2r2-pr-tests.td94VOQW/test-B -B /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B -G Ninja -DCMAKE_BUILD_TYPE=Release -DGENERATIVEQC_ENABLE_CUDA=OFF -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_BUILD_CLI=OFF -DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas -DCMAKE_CXX_COMPILER=/tmp/gqc-s2r2-ci-processor/bin/c++ -DCMAKE_CXX_COMPILER_LAUNCHER=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/sccache -DPython3_EXECUTABLE=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/python
+$ cmake --build /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B --parallel 6
+FAILED: [code=127] libgenerativeqc_host_hessian_aot.a
+/bin/sh: 1: CMAKE_AR-NOTFOUND: not found
+exit_code=127
+
+build-cached-archiver
+$ git rev-parse HEAD
+$ cmake -S /tmp/gqc-s2r2-pr-tests.td94VOQW/test-B -B /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B -G Ninja -DCMAKE_BUILD_TYPE=Release -DGENERATIVEQC_ENABLE_CUDA=OFF -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_BUILD_CLI=OFF -DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas -DCMAKE_CXX_COMPILER=/tmp/gqc-s2r2-ci-processor/bin/c++ -DCMAKE_AR=/tmp/gqc-s2r2-ci-processor/root/usr/bin/x86_64-linux-gnu-ar -DCMAKE_RANLIB=/tmp/gqc-s2r2-ci-processor/root/usr/bin/x86_64-linux-gnu-ranlib -DCMAKE_CXX_COMPILER_LAUNCHER=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/sccache -DPython3_EXECUTABLE=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/python
+$ cmake --build /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B --parallel 12
+FAILED: [code=127] libgenerativeqc_host_hessian_aot.a
+/bin/sh: 1: CMAKE_AR-NOTFOUND: not found
+exit_code=127

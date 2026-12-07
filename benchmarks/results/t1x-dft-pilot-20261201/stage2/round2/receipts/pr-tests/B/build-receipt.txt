@@ -1,0 +1,17 @@
+$ git rev-parse HEAD
+37730db0a7f85a8584c0d535ca1aa525afbb2aba
+$ python --version
+$ hostname
+$ sccache --version
+$ sccache --show-stats
+$ c++ --version
+$ cmake --fresh -S /tmp/gqc-s2r2-pr-tests.td94VOQW/test-B -B /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B -G Ninja -DCMAKE_BUILD_TYPE=Release -DGENERATIVEQC_ENABLE_CUDA=OFF -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_BUILD_CLI=OFF -DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas -DCMAKE_CXX_COMPILER=/tmp/gqc-s2r2-ci-processor/bin/c++ -DCMAKE_AR:FILEPATH=/tmp/gqc-s2r2-ci-processor/root/usr/bin/x86_64-linux-gnu-ar -DCMAKE_RANLIB:FILEPATH=/tmp/gqc-s2r2-ci-processor/root/usr/bin/x86_64-linux-gnu-ranlib -DCMAKE_CXX_COMPILER_LAUNCHER=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/sccache -DPython3_EXECUTABLE=/tmp/gqc-s2r2-pr-tests.td94VOQW/venv/bin/python
+-- GenerativeQC CPU linear algebra: OpenBLAS (local threads=1, global threads=1, LAPACKE=1)
+-- Configuring done (4.8s)
+-- Generating done (0.1s)
+$ cmake --build /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B --parallel 12
+[336/338] Linking CXX shared library libgenerativeqc.so.0.1.0
+$ sccache --show-stats
+$ sha256sum /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B/libgenerativeqc.so
+c11d0a3981af86a555fae8117d406970338792e127ea58235405748117f342c5  /tmp/gqc-s2r2-pr-tests.td94VOQW/build-B/libgenerativeqc.so
+exit_code=0
