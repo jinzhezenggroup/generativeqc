@@ -32,3 +32,19 @@ native fingerprint. The qualifier's immediate fetch again returned
 CUDA launch diagnostic run serially on NB3. The CUDA ownership
 inventory reports no scientific CUDA delta and two net native
 runtime lines across 472 inventoried files.
+
+Nsight confirmed the three-channel, 256-thread compensated totals in
+all eight profiled calls. The master also launched the split-K tiled
+potential for both routes. C2's exact route used that same split-K
+path, and its indexed fitted route launched no split-K potential.
+The staged DIIS Gram kernel ran in every profile. These observations
+show that #3581 changes the actual control execution on H100. The
+[launch census](trace-3581/LAUNCHES.tsv) is untimed evidence.
+
+The refreshed qualification passed all 42 pairs. Both arms kept
+resident AO and staged DIIS on each control. Physical Fock counts,
+iterations, routes and the frozen oracle checks all passed. The
+matched indexed provider served 99 fitted builds per level. The
+[B panel table](qualification-analysis/B/B-panel-comparison.tsv)
+again matches all 16 reachable rows. [The declaration](declared-timing.json)
+keeps the registered controls, repeat rule and decision criteria.

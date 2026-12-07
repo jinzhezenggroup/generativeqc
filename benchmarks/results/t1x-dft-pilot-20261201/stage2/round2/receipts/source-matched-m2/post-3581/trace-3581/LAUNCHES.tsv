@@ -1,0 +1,9 @@
+arm	grid_level	frame	erf_route	fock_builds	three_channel_totals	split_k_tiled_potential	mirror_launches	staged_diis_gram_launches
+M2	3	9	fitted	14	742	742	742	14
+M2	3	1941	exact	12	636	636	636	12
+M2	5	9	fitted	14	2002	2002	2002	14
+M2	5	1941	exact	12	1716	1716	1716	12
+C2	3	9	fitted	14	378	0	0	14
+C2	3	1941	exact	12	636	636	636	12
+C2	5	9	fitted	14	1008	0	0	14
+C2	5	1941	exact	12	1716	1716	1716	12

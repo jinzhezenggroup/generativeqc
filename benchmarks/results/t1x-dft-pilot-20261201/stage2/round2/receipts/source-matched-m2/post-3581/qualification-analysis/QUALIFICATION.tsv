@@ -1,0 +1,85 @@
+level	role	id	arm	resident_ao_route	resident_ao_bytes	diis_route_reported	diis_kernel_dispatch	diis_gram_dot_reductions	scf_tile	force_tile	xc_provider	erf_panel	erf_route	iterations	physical_fock_builds	indexed_fock_builds	oracle_delta_energy_Eh	oracle_delta_force_Eh_per_bohr
+3	exact	t1x:C3H2N2O2/rxn5112:1116	M2	resident-four-jet	370034496	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	1.4762235878151841e-10	2.7757662017791063e-06
+3	exact	t1x:C3H2N2O2/rxn5112:1116	C2	resident-four-jet	370034496	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	1.475086719437968e-10	2.775766304807803e-06
+3	exact	t1x:C4H3N/rxn9167:548	M2	resident-four-jet	230361664	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.3460521586239338e-10	4.799026257273908e-06
+3	exact	t1x:C4H3N/rxn9167:548	C2	resident-four-jet	230361664	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.3457679415296298e-10	4.799026083857072e-06
+3	fitted	t1x:C2H4O2/rxn1312:1065	M2	resident-four-jet	190127104	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	376	fitted	11	11	0	6.240156835701782e-09	3.64762363025406e-06
+3	fitted	t1x:C2H4O2/rxn1312:1065	C2	resident-four-jet	191044608	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	376	fitted	11	11	11	6.240185257411213e-09	3.6476239695382162e-06
+3	exact	t1x:C3H4N2O/rxn9095:29	M2	resident-four-jet	343202816	ordered-warp	ordered-staged	116	4096	1024	symmetric-cross-generated		exact	18	18	0	1.5933210306684487e-10	3.7331343429869435e-06
+3	exact	t1x:C3H4N2O/rxn9095:29	C2	resident-four-jet	343202816	ordered-warp	ordered-staged	116	4096	1024	symmetric-cross-generated		exact	18	18	0	1.5944578990456648e-10	3.7331343198943046e-06
+3	exact	t1x:C6H4O/rxn9997:1396	M2	resident-four-jet	406722368	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	1.1647216524579562e-10	3.303476364902025e-06
+3	exact	t1x:C6H4O/rxn9997:1396	C2	resident-four-jet	406722368	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	1.1641532182693481e-10	3.303475641480702e-06
+3	fitted	t1x:C2H4N2O2/rxn0874:1015	M2	resident-four-jet	355329024	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated	512	fitted	13	13	0	2.841488822014071e-09	2.0962234498211885e-06
+3	fitted	t1x:C2H4N2O2/rxn0874:1015	C2	resident-four-jet	358605824	ordered-warp	ordered-staged	76	8192	8192	indexed-symmetric-cross-gemm	512	fitted	13	13	13	2.841488822014071e-09	2.0962169385851936e-06
+3	exact	t1x:C4H5NO2/rxn9917:710	M2	resident-four-jet	496247488	ordered-warp	ordered-staged	100	4096	1024	symmetric-cross-generated		exact	16	16	0	6.0254023992456496e-12	2.806517601428027e-06
+3	exact	t1x:C4H5NO2/rxn9917:710	C2	resident-four-jet	496247488	ordered-warp	ordered-staged	100	4096	1024	symmetric-cross-generated		exact	16	16	0	6.139089236967266e-12	2.8065176431724126e-06
+3	exact	t1x:C5H7N/rxn1604:431	M2	resident-four-jet	472516736	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.623448042664677e-10	3.9405347305176974e-06
+3	exact	t1x:C5H7N/rxn1604:431	C2	resident-four-jet	472516736	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.6200374375330284e-10	3.940534640367588e-06
+3	fitted	t1x:C3H6N2O/rxn2011:1051	M2	resident-four-jet	419407360	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated	512	fitted	13	13	0	3.3668925425445195e-09	2.50647216470945e-06
+3	fitted	t1x:C3H6N2O/rxn2011:1051	C2	resident-four-jet	423470592	ordered-warp	ordered-staged	76	8192	8192	indexed-symmetric-cross-gemm	512	fitted	13	13	13	3.367006229382241e-09	2.5064744691993823e-06
+3	exact	t1x:C4H7N3/rxn5259:914	M2	resident-four-jet	556095808	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	6.650680006714538e-11	3.0228159206835414e-06
+3	exact	t1x:C4H7N3/rxn5259:914	C2	resident-four-jet	556095808	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	6.627942639170215e-11	3.0228160441403418e-06
+3	exact	t1x:C7H8/rxn5020:3216	M2	resident-four-jet	614492544	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	5.0874859880423173e-11	2.4671766656325644e-06
+3	exact	t1x:C7H8/rxn5020:3216	C2	resident-four-jet	614492544	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	5.0874859880423173e-11	2.46717668084262e-06
+3	fitted	t1x:C3H7N3O/rxn6577:110	M2	resident-four-jet	570308096	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated	512	fitted	14	14	0	1.3373551155382302e-09	2.6392064817123972e-06
+3	fitted	t1x:C3H7N3O/rxn6577:110	C2	resident-four-jet	577123840	ordered-warp	ordered-staged	84	8192	8192	indexed-symmetric-cross-gemm	512	fitted	14	14	14	1.337411958957091e-09	2.6392083770435115e-06
+3	exact	t1x:C5H10O/rxn0031:207	M2	resident-four-jet	582427648	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.1402789823478088e-10	5.102474513130062e-06
+3	exact	t1x:C5H10O/rxn0031:207	C2	resident-four-jet	582427648	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.1402789823478088e-10	5.102474416318614e-06
+3	exact	t1x:C6H10O/rxn6500:542	M2	resident-four-jet	718460672	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	5.4797055781818926e-11	3.4578765015780277e-06
+3	exact	t1x:C6H10O/rxn6500:542	C2	resident-four-jet	718460672	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	5.491074261954054e-11	3.4578764527282146e-06
+3	fitted	t1x:C4H10O2/rxn1024:1019	M2	resident-four-jet	579214592	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated	512	fitted	12	12	0	1.5519390217377804e-09	1.2417887091942248e-06
+3	fitted	t1x:C4H10O2/rxn1024:1019	C2	resident-four-jet	584326400	ordered-warp	ordered-staged	68	8192	8192	indexed-symmetric-cross-gemm	512	fitted	12	12	12	1.5519958651566412e-09	1.2417689774224527e-06
+3	exact	t1x:C5H11NO/rxn8670:2683	M2	resident-four-jet	762872704	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.2737367544323206e-12	1.1141062599140383e-06
+3	exact	t1x:C5H11NO/rxn8670:2683	C2	resident-four-jet	762872704	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.5011104298755527e-12	1.1141062620061148e-06
+3	exact	t1x:C6H12O/rxn5941:1941	M2	resident-four-jet	803973760	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	1.1141310096718371e-11	5.6678771720442e-07
+3	exact	t1x:C6H12O/rxn5941:1941	C2	resident-four-jet	803973760	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	1.0913936421275139e-11	5.667877287507395e-07
+3	exact	t1x:C6H13N/rxn6888:741	M2	resident-four-jet	869377344	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.665956344571896e-11	1.563030391338316e-06
+3	exact	t1x:C6H13N/rxn6888:741	C2	resident-four-jet	869377344	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.660272002685815e-11	1.5630303966673864e-06
+3	fitted	t1x:C5H12O2/rxn6065:103	M2	resident-four-jet	809471296	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	512	fitted	11	11	0	8.242295734817162e-12	1.8596025785910797e-06
+3	fitted	t1x:C5H12O2/rxn6065:103	C2	resident-four-jet	816418112	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	512	fitted	11	11	11	7.901235221652314e-12	1.8596085187283506e-06
+3	fitted	t1x:C6H12O/rxn5941:0	M2	resident-four-jet	803931456	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	512	fitted	11	11	0	2.4721202862565406e-10	1.4815006403878783e-06
+3	fitted	t1x:C6H12O/rxn5941:0	C2	resident-four-jet	820708672	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	512	fitted	11	11	11	2.473825588822365e-10	1.4815067839180074e-06
+3	fitted	t1x:C6H12O/rxn5941:9	M2	resident-four-jet	782663040	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated	512	fitted	14	14	0	9.282530299969949e-11	4.660720418214748e-06
+3	fitted	t1x:C6H12O/rxn5941:9	C2	resident-four-jet	795245952	ordered-warp	ordered-staged	84	8192	8192	indexed-symmetric-cross-gemm	512	fitted	14	14	14	9.299583325628191e-11	4.6607154081113045e-06
+5	exact	t1x:C3H2N2O2/rxn5112:1116	M2	resident-four-jet	1075133888	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	1.48929757415317e-10	2.7679579073236482e-06
+5	exact	t1x:C3H2N2O2/rxn5112:1116	C2	resident-four-jet	1075133888	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	1.4927081792848185e-10	2.767957989036063e-06
+5	exact	t1x:C4H3N/rxn9167:548	M2	resident-four-jet	651313216	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.34718902700115e-10	4.798517428739046e-06
+5	exact	t1x:C4H3N/rxn9167:548	C2	resident-four-jet	651313216	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.347473244095454e-10	4.798517528437074e-06
+5	fitted	t1x:C2H4O2/rxn1312:1065	M2	resident-four-jet	522512896	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	376	fitted	11	11	0	6.239787353479187e-09	3.6603599395945707e-06
+5	fitted	t1x:C2H4O2/rxn1312:1065	C2	resident-four-jet	527362560	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	376	fitted	11	11	11	6.239787353479187e-09	3.6603611368590805e-06
+5	exact	t1x:C3H4N2O/rxn9095:29	M2	resident-four-jet	962059520	ordered-warp	ordered-staged	116	4096	1024	symmetric-cross-generated		exact	18	18	0	1.588773557159584e-10	3.7194811888241475e-06
+5	exact	t1x:C3H4N2O/rxn9095:29	C2	resident-four-jet	962059520	ordered-warp	ordered-staged	116	4096	1024	symmetric-cross-generated		exact	18	18	0	1.5899104255368002e-10	3.7194811319807286e-06
+5	exact	t1x:C6H4O/rxn9997:1396	M2	resident-four-jet	1145687488	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	1.156195139628835e-10	3.308396006818093e-06
+5	exact	t1x:C6H4O/rxn9997:1396	C2	resident-four-jet	1145687488	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	1.156195139628835e-10	3.3083956649804236e-06
+5	fitted	t1x:C2H4N2O2/rxn0874:1015	M2	resident-four-jet	1003683712	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated	512	fitted	13	13	0	2.8408067009877414e-09	2.0728995877572487e-06
+5	fitted	t1x:C2H4N2O2/rxn0874:1015	C2	resident-four-jet	1009975168	ordered-warp	ordered-staged	76	8192	8192	indexed-symmetric-cross-gemm	512	fitted	13	13	13	2.8408067009877414e-09	2.0729158838328487e-06
+5	exact	t1x:C4H5NO2/rxn9917:710	M2	resident-four-jet	1384409600	ordered-warp	ordered-staged	100	4096	1024	symmetric-cross-generated		exact	16	16	0	6.423306331271306e-12	2.8047337083947355e-06
+5	exact	t1x:C4H5NO2/rxn9917:710	C2	resident-four-jet	1384409600	ordered-warp	ordered-staged	100	4096	1024	symmetric-cross-generated		exact	16	16	0	6.366462912410498e-12	2.804733643557711e-06
+5	exact	t1x:C5H7N/rxn1604:431	M2	resident-four-jet	1295330560	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.609237187949475e-10	3.937084952720937e-06
+5	exact	t1x:C5H7N/rxn1604:431	C2	resident-four-jet	1295330560	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.609805622138083e-10	3.937085157890152e-06
+5	fitted	t1x:C3H6N2O/rxn2011:1051	M2	resident-four-jet	1150951424	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated	512	fitted	13	13	0	3.366153578099329e-09	2.513159640893381e-06
+5	fitted	t1x:C3H6N2O/rxn2011:1051	C2	resident-four-jet	1163466368	ordered-warp	ordered-staged	76	8192	8192	indexed-symmetric-cross-gemm	512	fitted	13	13	13	3.36621042151819e-09	2.5131543741063744e-06
+5	exact	t1x:C4H7N3/rxn5259:914	M2	resident-four-jet	1532743424	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	6.707523425575346e-11	3.0240642225898284e-06
+5	exact	t1x:C4H7N3/rxn5259:914	C2	resident-four-jet	1532743424	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	6.696154741803184e-11	3.0240642652223926e-06
+5	exact	t1x:C7H8/rxn5020:3216	M2	resident-four-jet	1677430912	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	4.945377440890297e-11	2.4635166487874116e-06
+5	exact	t1x:C7H8/rxn5020:3216	C2	resident-four-jet	1677430912	ordered-warp	ordered-staged	92	4096	1024	symmetric-cross-generated		exact	15	15	0	4.96243046654854e-11	2.4635166704367606e-06
+5	fitted	t1x:C3H7N3O/rxn6577:110	M2	resident-four-jet	1552577088	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated	512	fitted	14	14	0	1.3404815035755746e-09	2.638722432689311e-06
+5	fitted	t1x:C3H7N3O/rxn6577:110	C2	resident-four-jet	1569550848	ordered-warp	ordered-staged	84	8192	8192	indexed-symmetric-cross-gemm	512	fitted	14	14	14	1.3404815035755746e-09	2.6387258767121557e-06
+5	exact	t1x:C5H10O/rxn0031:207	M2	resident-four-jet	1549134208	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.1124257071060129e-10	5.065184387476052e-06
+5	exact	t1x:C5H10O/rxn0031:207	C2	resident-four-jet	1549134208	ordered-warp	ordered-staged	76	4096	1024	symmetric-cross-generated		exact	13	13	0	1.1129941412946209e-10	5.0651843999105495e-06
+5	exact	t1x:C6H10O/rxn6500:542	M2	resident-four-jet	1943490304	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	5.519495971384458e-11	3.4604444070218676e-06
+5	exact	t1x:C6H10O/rxn6500:542	C2	resident-four-jet	1943490304	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated		exact	14	14	0	5.496758603840135e-11	3.460444560232645e-06
+5	fitted	t1x:C4H10O2/rxn1024:1019	M2	resident-four-jet	1552092928	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated	512	fitted	12	12	0	1.5517116480623372e-09	1.2391489421226254e-06
+5	fitted	t1x:C4H10O2/rxn1024:1019	C2	resident-four-jet	1568345856	ordered-warp	ordered-staged	68	8192	8192	indexed-symmetric-cross-gemm	512	fitted	12	12	12	1.5517116480623372e-09	1.2391529060629125e-06
+5	exact	t1x:C5H11NO/rxn8670:2683	M2	resident-four-jet	2036326016	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	3.637978807091713e-12	1.1176725189451786e-06
+5	exact	t1x:C5H11NO/rxn8670:2683	C2	resident-four-jet	2036326016	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	3.581135388230905e-12	1.1176725182061864e-06
+5	exact	t1x:C6H12O/rxn5941:1941	M2	resident-four-jet	2124086400	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	9.947598300641403e-12	5.658666104579879e-07
+5	exact	t1x:C6H12O/rxn5941:1941	C2	resident-four-jet	2124086400	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	9.833911462919787e-12	5.658666442087679e-07
+5	exact	t1x:C6H13N/rxn6888:741	M2	resident-four-jet	2309759360	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.8251179173821583e-11	1.5459070219492332e-06
+5	exact	t1x:C6H13N/rxn6888:741	C2	resident-four-jet	2309759360	ordered-warp	ordered-staged	68	4096	1024	symmetric-cross-generated		exact	12	12	0	2.8194335754960775e-11	1.5459070894507931e-06
+5	fitted	t1x:C5H12O2/rxn6065:103	M2	resident-four-jet	2155136704	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	512	fitted	11	11	0	8.86757334228605e-12	1.8546441236111377e-06
+5	fitted	t1x:C5H12O2/rxn6065:103	C2	resident-four-jet	2177943232	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	512	fitted	11	11	11	8.753886504564434e-12	1.8546425337717665e-06
+5	fitted	t1x:C6H12O/rxn5941:0	M2	resident-four-jet	2121166400	ordered-warp	ordered-staged	60	4096	1024	symmetric-cross-generated	512	fitted	11	11	0	2.480646799085662e-10	1.4802957508663894e-06
+5	fitted	t1x:C6H12O/rxn5941:0	C2	resident-four-jet	2153410112	ordered-warp	ordered-staged	60	8192	8192	indexed-symmetric-cross-gemm	512	fitted	11	11	11	2.4789414965198375e-10	1.4802850643036436e-06
+5	fitted	t1x:C6H12O/rxn5941:9	M2	resident-four-jet	2069307200	ordered-warp	ordered-staged	84	4096	1024	symmetric-cross-generated	512	fitted	14	14	0	9.941913958755322e-11	4.796924463812413e-06
+5	fitted	t1x:C6H12O/rxn5941:9	C2	resident-four-jet	2102075200	ordered-warp	ordered-staged	84	8192	8192	indexed-symmetric-cross-gemm	512	fitted	14	14	14	9.93054527498316e-11	4.796936972584209e-06

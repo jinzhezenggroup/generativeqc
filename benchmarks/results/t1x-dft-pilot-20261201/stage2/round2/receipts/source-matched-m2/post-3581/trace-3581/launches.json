@@ -1,0 +1,2456 @@
+[
+  {
+    "arm": "M2",
+    "level": 3,
+    "frame": 9,
+    "route": "fitted",
+    "physical_fock_builds": 14,
+    "device_kernels": 15456,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": null,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 14,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 742
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          31,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          33,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          34,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          40,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          41,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          51,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 126
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 112
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 140
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 56
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 70
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 126
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 546
+      }
+    ]
+  },
+  {
+    "arm": "M2",
+    "level": 3,
+    "frame": 1941,
+    "route": "exact",
+    "physical_fock_builds": 12,
+    "device_kernels": 14358,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": null,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": false,
+      "df_erf_response_refused": true,
+      "exact_erf_actions": 12,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 12,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": null,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 12,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 636
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          36,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          38,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          48,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          49,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          50,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 72
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 192
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 84
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          59,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 132
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 492
+      }
+    ]
+  },
+  {
+    "arm": "M2",
+    "level": 5,
+    "frame": 9,
+    "route": "fitted",
+    "physical_fock_builds": 14,
+    "device_kernels": 27770,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": null,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 14,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 2002
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          30,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          31,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          32,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          33,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 70
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          34,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 70
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          36,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          37,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          38,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          41,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 70
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          43,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 56
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 112
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 70
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          47,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 56
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          48,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          49,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 56
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          50,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          51,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 42
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 84
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 28
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 238
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 266
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 280
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 112
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 126
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 266
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 546
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 1190
+      }
+    ]
+  },
+  {
+    "arm": "M2",
+    "level": 5,
+    "frame": 1941,
+    "route": "exact",
+    "physical_fock_builds": 12,
+    "device_kernels": 25412,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": null,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": false,
+      "df_erf_response_refused": true,
+      "exact_erf_actions": 12,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 12,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": null,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 12,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 1716
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          30,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          33,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          34,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          36,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          37,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 48
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          38,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          39,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          40,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          41,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 96
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          45,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 72
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          47,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          48,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 96
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          49,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          50,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 108
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 144
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 180
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 144
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 372
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 156
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          59,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 60
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 504
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 1152
+      }
+    ]
+  },
+  {
+    "arm": "C2",
+    "level": 3,
+    "frame": 9,
+    "route": "fitted",
+    "physical_fock_builds": 14,
+    "device_kernels": 11350,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 8192,
+      "force_tile_points": 8192,
+      "compact_xc_eligible": true,
+      "compact_xc_force_matched": true,
+      "compact_xc_descended": false,
+      "xc_builds": 14,
+      "indexed_xc_builds": 14,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 378
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      }
+    ]
+  },
+  {
+    "arm": "C2",
+    "level": 3,
+    "frame": 1941,
+    "route": "exact",
+    "physical_fock_builds": 12,
+    "device_kernels": 14358,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": null,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": false,
+      "df_erf_response_refused": true,
+      "exact_erf_actions": 12,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 12,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": 1024,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 12,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 636
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          36,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          38,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          48,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          49,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          50,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 72
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 192
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 84
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          59,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 132
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 492
+      }
+    ]
+  },
+  {
+    "arm": "C2",
+    "level": 5,
+    "frame": 9,
+    "route": "fitted",
+    "physical_fock_builds": 14,
+    "device_kernels": 16615,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 8192,
+      "force_tile_points": 8192,
+      "compact_xc_eligible": true,
+      "compact_xc_force_matched": true,
+      "compact_xc_descended": false,
+      "xc_builds": 14,
+      "indexed_xc_builds": 14,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 1008
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 14
+      }
+    ]
+  },
+  {
+    "arm": "C2",
+    "level": 5,
+    "frame": 1941,
+    "route": "exact",
+    "physical_fock_builds": 12,
+    "device_kernels": 25412,
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": null,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": false,
+      "df_erf_response_refused": true,
+      "exact_erf_actions": 12,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 12,
+      "erf_force_panel": null,
+      "capacity_spectral_panel": false,
+      "scf_tile_points": 4096,
+      "force_tile_points": 1024,
+      "compact_xc_eligible": false,
+      "compact_xc_force_matched": false,
+      "compact_xc_descended": false,
+      "xc_builds": 12,
+      "indexed_xc_builds": 0,
+      "occupied_xc_provisional_builds": 6,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "launches": [
+      {
+        "kernel": "accumulate_compensated_xc_totals",
+        "grid": [
+          3,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 1716
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          30,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          33,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          34,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          36,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          37,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 48
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          38,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          39,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          40,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          41,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          42,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          44,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 96
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          45,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 36
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          46,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 72
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          47,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          48,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 96
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          49,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          50,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 108
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          52,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          53,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          54,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 144
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          55,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 180
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          56,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 144
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          57,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 372
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          58,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 156
+      },
+      {
+        "kernel": "mirror_symmetric_potential",
+        "grid": [
+          59,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 24
+      },
+      {
+        "kernel": "pending_ordered_ring_gram",
+        "grid": [
+          1,
+          9,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "n": 12
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          21,
+          19,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 60
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          28,
+          14,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 504
+      },
+      {
+        "kernel": "tiled_potential",
+        "grid": [
+          36,
+          11,
+          1
+        ],
+        "block": [
+          16,
+          16,
+          1
+        ],
+        "n": 1152
+      }
+    ]
+  }
+]

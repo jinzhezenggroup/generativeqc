@@ -1,0 +1,4 @@
+utc	event	node
+2026-12-07T12:34:44Z	container-start	qb-prod-gpu404
+2026-12-07T12:34:57Z	service-ready	qb-prod-gpu404
+2026-12-08T05:33:47Z	conservative-launch-cutoff	qb-prod-gpu404
