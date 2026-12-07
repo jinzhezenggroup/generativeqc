@@ -490,6 +490,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool warm_incumbent_deferred{};
   std::size_t following_force_device_bytes{};
   bool fitted_lr_response_refused{};
+  bool compact_range_df_xc{};
   bool following_force_requested{};
   std::unique_ptr<scf::CudaDirectGeometryLr, decltype(&scf::destroy_cuda_direct_geometry_lr)>
       geometry_lr{nullptr, &scf::destroy_cuda_direct_geometry_lr};
@@ -1809,7 +1810,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
        CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
-       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused,
+       bool compact_fitted_range_xc)
       : provider(plan),
         range_provider(separate_range_provider),
         basis(basis),
@@ -1821,7 +1823,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         range_correction(range ? std::optional<scf::ResolvedFockBuild>(*range) : std::nullopt),
         nonlocal_correlation(nonlocal),
         nonlocal_domain(domain),
-        fitted_lr_response_refused(fitted_lr_response_refused) {
+        fitted_lr_response_refused(fitted_lr_response_refused),
+        compact_range_df_xc(compact_fitted_range_xc) {
     automatic_program =
         user_program ? user_program : generated::automatic_cuda_point_entry(functional);
     if (!curated_cuda_ks_functional(functional) &&
@@ -2677,10 +2680,31 @@ struct CudaKsPlan::Impl : KsStateStorage {
           resource.retained_host_numeric_bytes =
               sum(resource.retained_host_numeric_bytes, prepared->host_bytes);
         }
+        const bool resident_ao_workload =
+            strict_anchor_fp64 && !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
+            xc_layout.jets == 4 && xc_layout.nao > 0 && xc_layout.nao <= 256 &&
+            xc_layout.npoint >= (1U << 16) && !runtime::active_device_resource_ledger &&
+            !options.reference_memory_budget_bytes && options.max_iterations >= 4;
+        const bool compact_potential = compact_fitted_range_xc && strict_anchor_fp64 &&
+                                       xc_layout.jets == 4 && xc_layout.work_jets == 1;
+        const bool joint_xc = optional_lowering && resident_ao_workload && xc_layout.local_ao &&
+                              compact_range_df_indexed_vxc(compact_potential, xc_layout.tile_points,
+                                                           xc->has_point_batch_launcher());
+        constexpr std::size_t resident_ao_cap = std::size_t{6} << 30;
         if (optional_lowering) {
           runtime::DeviceUnpromisedCapacityScope optional_scope;
-          xc->prepare_potential(std::min(std::size_t{128ULL << 20}, optional_device_capacity()),
-                                options.max_iterations);
+          auto provider_budget = std::min(std::size_t{128ULL << 20}, optional_device_capacity());
+          if (joint_xc) {
+            // Give the existing resident owner first use of the shared live
+            // quote. The provider may use only what remains after that charge.
+            std::size_t before{}, after{}, total{};
+            check(cudaMemGetInfo(&before, &total));
+            xc->prepare_resident_ao(resident_ao_cap);
+            check(cudaMemGetInfo(&after, &total));
+            provider_budget = compact_range_df_potential_budget(
+                provider_budget, before, xc->resident_ao_bytes(), after);
+          }
+          xc->prepare_potential(provider_budget, options.max_iterations, compact_potential);
           const auto& prepared = xc->potential_lowering();
           resource.xc_device_bytes = sum(resource.xc_device_bytes, prepared.matrix_bytes);
           resource.provider_device_bytes =
@@ -2736,13 +2760,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
           resource.xc_device_bytes =
               sum(resource.xc_device_bytes, xc->point_batch_plan().device_bytes);
         }
-        const bool resident_ao_workload =
-            strict_anchor_fp64 && !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
-            xc_layout.jets == 4 && xc_layout.nao > 0 && xc_layout.nao <= 256 &&
-            xc_layout.npoint >= (1U << 16) && !runtime::active_device_resource_ledger &&
-            !options.reference_memory_budget_bytes && options.max_iterations >= 4;
         if (resident_ao_workload) {
-          xc->prepare_resident_ao(std::size_t{6} << 30);
+          if (!joint_xc) xc->prepare_resident_ao(resident_ao_cap);
           resource.xc_device_bytes = sum(resource.xc_device_bytes, xc->resident_ao_bytes());
         }
         prepared_ao_work = xc->ao_selection_work();
@@ -3051,6 +3070,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // chunked execution cannot use this per-submission observation.
       auto& selection = output.dft_diagnostic.execution_selection.emplace();
       selection.scf_tile_points = xc_layout.tile_points;
+      selection.compact_xc_eligible = compact_range_df_xc;
+      selection.compact_xc_descended =
+          compact_range_df_xc_descended(compact_range_df_xc, xc_layout.tile_points);
       selection.df_erf_response_refused = fitted_lr_response_refused;
       const auto& primary = provider.diagnostic();
       if (!primary.fitted.empty())
@@ -3925,8 +3947,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
           density_provider ? density_provider->provider_allowance : 0);
       runtime::cuda_trace::trace_counter("xc_density_matrix_bytes",
                                          density_provider ? density_provider->matrix_bytes : 0);
+      const auto& potential = xc->potential_lowering();
       runtime::cuda_trace::trace_counter("xc_potential_provider_allowance",
-                                         xc->potential_lowering().provider_allowance);
+                                         potential.provider_allowance);
+      runtime::cuda_trace::trace_counter("xc_scf_tile_points", xc->layout().tile_points);
+      runtime::cuda_trace::trace_counter(
+          "xc_indexed_fp64_vxc", potential.candidate.algorithm == "indexed-symmetric-cross-gemm");
       CudaXcOccupiedDensity occupied_frame;
       const CudaXcOccupiedDensity candidate{
           density,         tmp1, n, spins, {occupations[0], spins == 2 ? occupations[1] : 0},
@@ -5761,11 +5787,12 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
                        CudaXcPreparationBudget xc_budget,
                        const scf::PreparedFockPlan* range_provider,
-                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused)
+                       const CudaXcPointProgram* user_program, bool fitted_lr_response_refused,
+                       bool compact_fitted_range_xc)
     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
                                    range_correction, nonlocal_correlation, nonlocal_domain,
                                    xc_budget, range_provider, user_program,
-                                   fitted_lr_response_refused)) {}
+                                   fitted_lr_response_refused, compact_fitted_range_xc)) {}
 
 CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const MolecularGrid& grid, const scf::ScfOptions& options,
