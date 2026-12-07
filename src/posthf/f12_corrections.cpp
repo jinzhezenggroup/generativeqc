@@ -2231,7 +2231,8 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
     std::span<const double> t2, std::span<const double> v_ovov, std::span<const double> v_vvvo,
     std::span<const double> v_ooov, std::span<const double> f_virt_cabs,
     std::span<const double> c_tilde, std::span<const double> w_cabs, std::span<const double> v_cabs,
-    bool is_closed_shell_singlet, bool request_forces, const tensor::CpuLinalgPlan& linalg_plan) {
+    bool is_closed_shell_singlet, bool request_forces, const tensor::CpuLinalgPlan& linalg_plan,
+    const KohnTf12CabsTripleProvider& cabs_triple_provider) {
   if (!is_closed_shell_singlet) {
     throw std::invalid_argument("Köhn (T)-F12 is restricted to closed-shell RHF singlets (#3202)");
   }
@@ -2263,7 +2264,14 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
     throw std::invalid_argument("Köhn (T)-F12 tensor shape mismatch");
   }
   const bool has_vir_coupling = (n_cabs > 0) && !f_virt_cabs.empty() && !c_tilde.empty();
-  const bool has_cabs_block = (n_cabs > 0) && !w_cabs.empty() && !v_cabs.empty();
+  const bool has_cabs_provider = (n_cabs > 0) && static_cast<bool>(cabs_triple_provider);
+  const bool has_cabs_spans = (n_cabs > 0) && !w_cabs.empty() && !v_cabs.empty();
+  if (has_cabs_provider && (!w_cabs.empty() || !v_cabs.empty())) {
+    throw std::invalid_argument(
+        "Köhn (T)-F12 cannot combine streaming cabs_triple_provider with dense w_cabs/v_cabs "
+        "spans");
+  }
+  const bool has_cabs_block = has_cabs_provider || has_cabs_spans;
   if (has_vir_coupling) {
     const std::size_t f_vc_size = checked_mul(checked_mul(n_occ, vv), n_cabs);
     const std::size_t c_til_size = checked_mul(checked_mul(oo, n_cabs), n_vir);
@@ -2271,11 +2279,16 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
       throw std::invalid_argument("Köhn (T)-F12 virtual coupling shape mismatch");
     }
   }
+  const std::size_t cabs_slice_size = has_cabs_block ? checked_mul(vv, n_cabs) : 0;
   if (has_cabs_block) {
-    const std::size_t cabs_block_size = checked_mul(checked_mul(ooo, vv), n_cabs);
-    if (eps_cabs.size() != n_cabs || w_cabs.size() != cabs_block_size ||
-        v_cabs.size() != cabs_block_size) {
-      throw std::invalid_argument("Köhn (T)-F12 CABS triples block shape mismatch");
+    if (eps_cabs.size() != n_cabs) {
+      throw std::invalid_argument("Köhn (T)-F12 CABS orbital energy shape mismatch");
+    }
+    if (!has_cabs_provider) {
+      const std::size_t cabs_block_size = checked_mul(ooo, cabs_slice_size);
+      if (w_cabs.size() != cabs_block_size || v_cabs.size() != cabs_block_size) {
+        throw std::invalid_argument("Köhn (T)-F12 CABS triples block shape mismatch");
+      }
     }
   }
   const auto all_finite = [](std::span<const double> values) {
@@ -2314,9 +2327,15 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
   }
   std::vector<double> cabs_arena;
   std::vector<double> denom_cabs;
+  std::vector<double> w_cabs_slice;
+  std::vector<double> v_cabs_slice;
   if (has_cabs_block) {
     cabs_arena.resize(cc::kohn_tf12_aot::kohn_tf12_cabs_energy_arena_elements(n_vir, n_cabs));
-    denom_cabs.resize(vv * n_cabs);
+    denom_cabs.resize(cabs_slice_size);
+    if (has_cabs_provider) {
+      w_cabs_slice.resize(cabs_slice_size);
+      v_cabs_slice.resize(cabs_slice_size);
+    }
   }
 
   // Permutations of (i, j, k) paired with simultaneous permutations of (a, b, c).
@@ -2448,7 +2467,6 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
         }
 
         if (has_cabs_block) {
-          const std::size_t triple_off = ((i * n_occ + j) * n_occ + k) * vv * n_cabs;
           for (std::size_t a = 0; a < n_vir; ++a) {
             for (std::size_t b = 0; b < n_vir; ++b) {
               for (std::size_t x = 0; x < n_cabs; ++x) {
@@ -2463,8 +2481,15 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
           }
           cc::kohn_tf12_aot::kohn_tf12_cabs_energy_Inputs cinp{};
           cinp.denom_cabs = denom_cabs.data();
-          cinp.v_cabs = v_cabs.data() + triple_off;
-          cinp.w_cabs = w_cabs.data() + triple_off;
+          if (has_cabs_provider) {
+            cabs_triple_provider(i, j, k, w_cabs_slice, v_cabs_slice);
+            cinp.w_cabs = w_cabs_slice.data();
+            cinp.v_cabs = v_cabs_slice.data();
+          } else {
+            const std::size_t triple_off = ((i * n_occ + j) * n_occ + k) * cabs_slice_size;
+            cinp.v_cabs = v_cabs.data() + triple_off;
+            cinp.w_cabs = w_cabs.data() + triple_off;
+          }
           const auto cres = cc::kohn_tf12_aot::run_kohn_tf12_cabs_energy_cpu(
               n_vir, n_cabs, cinp, cabs_arena.data(), cabs_arena.size(), dispatch_corr_gemm);
           e_cabs_acc += *cres.energy;

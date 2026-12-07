@@ -268,6 +268,8 @@ void verify_tplus_partitions_and_scale_derivative_forces(
   //      F_total_(T+) = F_fixed_scale(-sum s_i(R0) d e_i^(T)/dR) + F_scale_deriv(-sum e_i^(T)(R0) d
   //      s_i/dR)
   //    and verify BOTH total (T+) force and non-trivial scale-derivative contribution!
+  require(res.triples_forces.size() == 3 * obs.atoms.size(),
+          label + " triples_forces length mismatch");
   auto e_opts = opts;
   e_opts.mp2_f12.compute_forces = false;
   const double h = 1.0e-3;
@@ -302,6 +304,11 @@ void verify_tplus_partitions_and_scale_derivative_forces(
       f_fixed_scale += res.tplus_scale_factors[i] * de_t;
       f_scale_deriv += res.tplus_triples_occ[i] * ds_i;
     }
+    require(std::isfinite(f_scale_deriv), label + " non-finite scale-derivative FD force");
+    require_near(res.triples_forces[coord], f_tp_fd, 1.0e-8,
+                 label + " (T+) analytic vs two-step FD force");
+    require_near(res.triples_forces[coord], f_fixed_scale + f_scale_deriv, 1.0e-8,
+                 label + " (T+) analytic vs decomposed FD force");
     max_tot_err = std::max(max_tot_err, std::abs(res.triples_forces[coord] - f_tp_fd));
     max_decomp_err = std::max(
         max_decomp_err, std::abs(res.triples_forces[coord] - (f_fixed_scale + f_scale_deriv)));
@@ -352,6 +359,9 @@ void test_track_b_kallay_tplus_rhf_and_uhf() {
     require_near(u_res.tplus_scale_factors[n_act + i], r_res.tplus_scale_factors[i], 1.0e-8,
                  "UHF==RHF scale_b");
   }
+  require(r_res.triples_forces.size() == 3 * obs.atoms.size() &&
+              u_res.triples_forces.size() == r_res.triples_forces.size(),
+          "UHF==RHF (T+) triples_forces length mismatch");
   for (std::size_t c = 0; c < r_res.triples_forces.size(); ++c) {
     require_near(u_res.triples_forces[c], r_res.triples_forces[c], 1.0e-10,
                  "UHF==RHF (T+) triples force");
