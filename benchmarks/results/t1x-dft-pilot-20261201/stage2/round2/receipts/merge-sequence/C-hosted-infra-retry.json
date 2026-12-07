@@ -1,0 +1,42 @@
+{
+  "pull_request": 3582,
+  "head": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+  "original_run": {
+    "attempt": 1,
+    "conclusion": "cancelled",
+    "event": "pull_request",
+    "headSha": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+    "status": "completed",
+    "url": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47807238766"
+  },
+  "job": {
+    "id": 146590073643,
+    "name": "cpu (gcc)",
+    "html_url": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47807238766/job/146590073643",
+    "conclusion": "cancelled",
+    "started_at": "2026-12-07T11:16:32Z",
+    "completed_at": "2026-12-07T11:46:47Z",
+    "run_attempt": 1
+  },
+  "test_step": {
+    "name": "Test",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "number": 18,
+    "started_at": "2026-12-07T11:19:55Z",
+    "completed_at": "2026-12-07T11:46:45Z"
+  },
+  "configured_job_timeout_minutes": 30,
+  "log_sha256": "925535190707c074e4233bca58630ed39c126fde73a8d8fa7ad645df68d8245c",
+  "ctest_command": "ctest --test-dir build --output-on-failure --parallel 2",
+  "ctest_reported_passes": 48,
+  "ctest_reported_failures": [],
+  "last_ctest_error": "The operation was canceled.",
+  "retry": {
+    "run_attempt": 2,
+    "head_sha": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+    "triggering_actor": "njzjz-bot",
+    "run_started_at": "2026-12-07T11:48:51Z",
+    "html_url": "https://github.com/jinzhezenggroup/generativeqc/actions/runs/47807238766"
+  }
+}

@@ -64,3 +64,22 @@ source was restored. Commit `88e71e218` changes only
 `test_cuda_lowering_profile.py`. Its production tree and CUDA
 ownership are identical to the already-qualified C′ head.
 The refreshed hosted checks and qz partitions are running.
+
+## Approved-head qz replay and hosted retry
+
+The [reviewed-head qz receipt](C-qz-review-core.json.gz) records
+three passing full workflow partitions and pre-commit on `88e71e218`.
+
+| Partition | Passed | Skipped | Exit |
+| --- | ---: | ---: | ---: |
+| core-a | 21,869 | 6,360 | 0 |
+| core-b | 22,750 | 6,006 | 0 |
+| core-c | 14,428 | 3,879 | 0 |
+
+[`njzjz-bot` approved the tested head](https://github.com/jinzhezenggroup/generativeqc/pull/3582#pullrequestreview-6220392111)
+at 11:29:52Z. GitHub's first GCC job reached the 30-minute job
+limit during CTest. The log reported 48 of 174 cases passed,
+zero failures and `The operation was canceled.` The bot started
+an unchanged same-head retry. The [CI receipt](C-hosted-infra-retry.json)
+records the workflow and both attempts. A qz replay uses the
+same CTest command against the approved source.
