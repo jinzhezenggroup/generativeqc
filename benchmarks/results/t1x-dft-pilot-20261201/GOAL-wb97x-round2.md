@@ -8,7 +8,11 @@
 > - `range_exchange_route`;
 > - `native_ks_execution`, the native execution-selection copy-out.
 >
-> They are None where the build does not provide them. `describe()` runs after the timed `engine_interval`. No timed code, input, arm, setting, cap or estimator changes. The decoder `stream/ks_execution_readback.py` is used only by the report, not by the worker.
+> They are None where the build does not provide them. `describe()` runs after the timed `engine_interval`. No timed worker code, input, arm, setting, cap or estimator changes. The values these fields read come from a native copy-out in the compact storage library change (PR A).
+>
+> **Copy-out cost** (added 2026-12-07, before the gate round). That copy-out runs inside the timed `singlepoint` call: one ctypes call that copies 160 bytes of host state, with no device synchronization. On qz CPU, warm calls through ctypes and dictionary decoding measured 5.276 µs median, 8.880 µs p99 and 46.012 µs at most (`stage2/round2/receipts/source-matched-four-arm/CPU-PREPARATION.md`, `copy-out-qz.json`). Every GenerativeQC endpoint timed from that library on, including the source-matched comparison, includes it.
+>
+> The decoder `stream/ks_execution_readback.py` is used only by the report, not by the worker.
 >
 > **New worker.** SHA-256 `75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2`. It supersedes `8619baf3…`, which was named in the 07:34 and 15:32 amendments. The entry-gate round, the measure re-measurement and the extension block all use this one script. The worker is not changed after the gate round.
 >
