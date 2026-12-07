@@ -80,7 +80,7 @@ void test_3205_x2c_pyscf_oracle_and_derivatives() {
   //    PySCF trace(h_x2c) = -74.840814889867332
   //    PySCF ||h_x2c - h_nr||_F = 0.017294952922126
   generativeqc::integrals::X2c1eOptions full_opts{};
-  full_opts.dlu = false;
+  full_opts.variant = generativeqc::integrals::X2c1eVariant::FullX2c1e;
   full_opts.uncontract = true;
   const auto st_full = generativeqc::integrals::build_x2c_1e_state(obs, true, full_opts);
   const std::size_t n = st_full.nbf;
@@ -119,7 +119,8 @@ void test_3205_x2c_pyscf_oracle_and_derivatives() {
   constexpr double kStep = 1.0e-3;
   for (bool use_dlu : {false, true}) {
     generativeqc::integrals::X2c1eOptions opts{};
-    opts.dlu = use_dlu;
+    opts.variant = use_dlu ? generativeqc::integrals::X2c1eVariant::DluLocalR
+                           : generativeqc::integrals::X2c1eVariant::FullX2c1e;
     opts.uncontract = true;
     const auto st0 = generativeqc::integrals::build_x2c_1e_state(obs, true, opts);
     double max_err = 0.0;
@@ -193,7 +194,8 @@ void test_3205_delta_sr_and_delta_cv_forces_fd() {
     generativeqc::f12::F12CorrectionOptions sr_opts{};
     sr_opts.n_frozen_valence = 1;
     sr_opts.compute_forces = true;
-    sr_opts.x2c.dlu = use_dlu;
+    sr_opts.x2c.variant = use_dlu ? generativeqc::integrals::X2c1eVariant::DluLocalR
+                                  : generativeqc::integrals::X2c1eVariant::FullX2c1e;
     sr_opts.x2c.uncontract = true;
     const auto sr0 = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, sr_opts);
     require(sr0.delta_sr_hf_energy < -0.03 && sr0.delta_sr_hf_energy > -0.05,
@@ -255,7 +257,7 @@ void test_3205_delta_sr_and_delta_cv_forces_fd() {
   generativeqc::f12::F12CorrectionOptions mixed_opts{};
   mixed_opts.n_frozen_valence = 9;
   mixed_opts.compute_forces = true;
-  mixed_opts.x2c.dlu = true;
+  mixed_opts.x2c.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
   mixed_opts.x2c.uncontract = true;
   const auto hbr0 = generativeqc::f12::compute_delta_sr_df_mp2_cpu(hbr_obs, hbr_aux, mixed_opts);
   mixed_opts.compute_forces = false;
@@ -774,7 +776,7 @@ void test_3202_tplus_and_kohn_tf12() {
         make_system({{6, {0.0, 0.0, 0.0}, 0}}, {{0, 0, {{10.0, 1.0}}}, {0, 4, {{100.0, 1.0}}}},
                     generativeqc::core::kSphericalBasis);
     generativeqc::integrals::X2c1eOptions xopts{};
-    xopts.dlu = true;
+    xopts.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
     xopts.uncontract = true;
     const auto g_state = generativeqc::integrals::build_x2c_1e_state(g_sys, false, xopts);
     require(g_state.nbf == 10 && std::all_of(g_state.hcore_x2c.begin(), g_state.hcore_x2c.end(),

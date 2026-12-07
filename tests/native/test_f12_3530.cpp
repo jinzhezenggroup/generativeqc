@@ -224,7 +224,7 @@ generativeqc::f12::F12FocalRequest make_full_focal_request(const generativeqc::c
   generativeqc::f12::F12CorrectionOptions sr_opts{};
   sr_opts.n_frozen_valence = 1;
   sr_opts.unrestricted = unrestricted;
-  sr_opts.x2c.dlu = true;
+  sr_opts.x2c.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
   req.delta_sr_slot = generativeqc::f12::F12AdditiveSlot{obs_lo, aux, sr_opts};
   req.unrestricted = unrestricted;
   req.compute_forces = true;
@@ -388,7 +388,8 @@ void test_uhf_h2o_cation_pyscf_oracle_and_full_focal_forces() {
     for (bool use_dlu : {false, true}) {
       generativeqc::f12::F12CorrectionOptions sr_opts{};
       sr_opts.n_frozen_valence = 1;
-      sr_opts.x2c.dlu = use_dlu;
+      sr_opts.x2c.variant = use_dlu ? generativeqc::integrals::X2c1eVariant::DluLocalR
+                                    : generativeqc::integrals::X2c1eVariant::FullX2c1e;
       sr_opts.compute_forces = true;
       const auto sr_ana = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, sr_opts);
       require(sr_ana.is_unrestricted, "UHF ΔSR must report is_unrestricted=true");
@@ -527,7 +528,7 @@ void test_uhf_oh_doublet_and_heavy_ecp_uhf_forces() {
     // 2b. HBr+ (ECP10MDF) UHF ΔSR (DLU-X2C-1e + ECP10MDF) & ΔCV forces vs FD.
     generativeqc::f12::F12CorrectionOptions sr_opts{};
     sr_opts.n_frozen_valence = 4;  // freeze Br 3s, 3p (4 orbitals)
-    sr_opts.x2c.dlu = true;
+    sr_opts.x2c.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
     sr_opts.compute_forces = true;
     const auto sr_ana = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, sr_opts);
     auto sr_e_opts = sr_opts;

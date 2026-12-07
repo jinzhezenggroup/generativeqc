@@ -1258,6 +1258,7 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
       ops.detach_borrowed();
       blas_ctx.reset();
       cudaStreamDestroy(stream);
+      out.executed_on_cuda = true;
       return out;
     } catch (...) {
       cudaStreamSynchronize(stream);
