@@ -570,7 +570,7 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
   check_device();
   if (evaluation_started_ || resident_ao_)
     throw std::logic_error("resident AO preparation requires an unused XC owner");
-  if (!point_batch_arena_ || !layout_.local_ao || layout_.response || layout_.jets != 4 ||
+  if (!layout_.local_ao || layout_.response || layout_.jets != 4 ||
       layout_.ao_precision != CudaXcAoPrecision::Fp64)
     return;
   const auto bytes_per_visit = layout_.jets * sizeof(double);
@@ -619,6 +619,17 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
   resident_ao_bytes_ = bytes;
   transfers_.output_d2h_bytes += sizeof(int);  // setup validation result
   ++transfers_.synchronizations;
+}
+
+std::size_t CudaXcPlan::retire_resident_ao() {
+  if (!resident_ao_) return 0;
+  check_device();
+  const auto bytes = resident_ao_bytes_;
+  auto* storage = resident_ao_;
+  resident_ao_ = nullptr;
+  resident_ao_bytes_ = 0;
+  generativeqc::runtime::resource_cuda_free(storage);
+  return bytes;
 }
 
 void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays) {
