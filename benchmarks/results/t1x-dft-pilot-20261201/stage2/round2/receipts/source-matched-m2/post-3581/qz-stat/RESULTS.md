@@ -24,3 +24,12 @@ core-b partition again. The qz runner enables its existing targeted
 fixture in core-b and retains pytest's normal test selection. The
 repository test, its assertions and the production source are unchanged.
 [Replay driver](replay-core-b-stat.sh)
+
+The replay passed all 19,270 core-b cases selected by the workflow.
+The selected-test and selection-argument files are byte-identical to
+the initial replay. Core-a passed 17,748 tests and core-c passed
+22,045. Pre-commit exited 0. The combined receipt preserves the
+original successful core-a and core-c runs and the clean core-b
+replay on the same `69798d3c0` package. The local replay wrapper SHA-256
+is `029c84eae07e1e720b613a90c50753e35df07fa718f84de36bc2234493e66b63`.
+[Full qz receipt](../C2-qz-final-core.json.gz)
