@@ -176,11 +176,12 @@ def test_rotated_metric_physical_adjoints(
     assert np.all(abs(bar_m - expected_m) <= 2e-6 + 3e-9 * scale)
 
 
+@pytest.mark.parametrize("mode", (3, 4), ids=("slice", "batched-panel"))
 @pytest.mark.parametrize("tile", (1, 3, 11))
 @pytest.mark.parametrize("coefficient", (0.25, -0.13))
 @pytest.mark.parametrize("condition", (1e2, 1e6))
 def test_truncated_occupied_exchange_preserves_subspace_motion(
-    spectral_probe: Any, tile: int, coefficient: float, condition: float
+    spectral_probe: Any, mode: int, tile: int, coefficient: float, condition: float
 ) -> None:
     """Compare to full-AO spectral adjoints, including retained/discarded mixing.
 
@@ -221,7 +222,7 @@ def test_truncated_occupied_exchange_preserves_subspace_motion(
         1,
         tile,
         rank,
-        3,
+        mode,
         False,
         False,
         *(x.ctypes.data_as(dp) for x in arrays),

@@ -1812,6 +1812,7 @@ static cudaError_t contract_spectral_occupied_exchange(
     std::size_t n, std::size_t a, double coefficient, CudaDfOccupiedResponseFactor factor,
     CudaDfMetricView metric, std::size_t tile, double* workspace, cudaStream_t stream,
     cublasHandle_t blas, const std::function<void(std::size_t, double*)>& read_values,
+    const std::function<void(std::size_t, std::size_t, double*)>& read_raw_panels,
     const std::function<void(unsigned, runtime::StridedRange, std::size_t, const double*)>&
         consume) {
   const auto rank = factor.rank, rr = rank * rank, aa = a * a, nn = n * n;
@@ -1833,13 +1834,42 @@ static cudaError_t contract_spectral_occupied_exchange(
   const auto checked = [](cublasStatus_t status) {
     if (status != CUBLAS_STATUS_SUCCESS) throw CudaDfResponseBlasFailure{status};
   };
-  for (std::size_t q = 0; q < a; ++q) {
-    read_values(q, raw);
-    checked(generativeqc_tensor::submit_column_gemm(
-        {blas, false, false, ni, ri, ni, &one, raw, ni, factor.coefficients, ni, &zero, half, ni}));
-    checked(generativeqc_tensor::submit_column_gemm({blas, true, false, ri, ri, ni, &one,
-                                                     factor.coefficients, ni, half, ni, &zero,
-                                                     raw_projected + q * rr, ri}));
+  const auto int_max = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  // Both packed raw staging (first tile*n*(n+1)/2 doubles of weights) and fitted
+  // (a*r*r doubles, dead during both projection loops) are already charged to
+  // this workspace. Reuse their disjoint intervals to batch P_Q = C^T A_Q C and
+  // W_Q = C bar_P_Q C^T without changing memory footprint.
+  const std::size_t packed_reserve = tile * (n * (n + 1) / 2);
+  const std::size_t weights_tail_slices =
+      tile * nn > packed_reserve ? (tile * nn - packed_reserve) / nn : 0;
+  const std::size_t half_batch_capacity = (a * rr) / (n * rank);
+  const std::size_t read_batch_limit =
+      std::min({weights_tail_slices, half_batch_capacity, tile, int_max / n});
+  if (read_raw_panels && read_batch_limit >= 2) {
+    auto* unpacked_panel = weights + packed_reserve;
+    for (std::size_t begin = 0; begin < a;) {
+      const std::size_t tile_rem = tile - (begin % tile);
+      const std::size_t count = std::min({read_batch_limit, tile_rem, a - begin});
+      read_raw_panels(begin, count, unpacked_panel);
+      checked(generativeqc_tensor::submit_column_gemm(
+          {blas, true, false, ri, static_cast<int>(n * count), ni, &one, factor.coefficients, ni,
+           unpacked_panel, ni, &zero, fitted, ri}));
+      checked(generativeqc_tensor::submit_column_batched_gemm(
+          {blas, false, false, ri, ri, ni, &one, fitted, ri, static_cast<long long>(n * rank),
+           factor.coefficients, ni, 0LL, &zero, raw_projected + begin * rr, ri,
+           static_cast<long long>(rr), static_cast<int>(count)}));
+      begin += count;
+    }
+  } else {
+    for (std::size_t q = 0; q < a; ++q) {
+      read_values(q, raw);
+      checked(
+          generativeqc_tensor::submit_column_gemm({blas, false, false, ni, ri, ni, &one, raw, ni,
+                                                   factor.coefficients, ni, &zero, half, ni}));
+      checked(generativeqc_tensor::submit_column_gemm({blas, true, false, ri, ri, ni, &one,
+                                                       factor.coefficients, ni, half, ni, &zero,
+                                                       raw_projected + q * rr, ri}));
+    }
   }
   checked(generativeqc_tensor::submit_column_gemm({blas, false, false, rri, ai, ai, &one,
                                                    raw_projected, rri, metric.inverse_square_root,
@@ -1857,15 +1887,29 @@ static cudaError_t contract_spectral_occupied_exchange(
   auto error = cudaGetLastError();
   if (error != cudaSuccess) return error;
   consume(1, {}, aa, bar_root);
+  const std::size_t weight_batch_limit = std::min({half_batch_capacity, tile, int_max / rank});
   for (std::size_t begin = 0; begin < a; begin += tile) {
     const auto count = std::min(tile, a - begin);
-    for (std::size_t q = 0; q < count; ++q) {
-      checked(generativeqc_tensor::submit_column_gemm(
-          {blas, false, false, ni, ri, ri, &one, factor.coefficients, ni,
-           raw_projected + (begin + q) * rr, ri, &zero, half, ni}));
-      checked(generativeqc_tensor::submit_column_gemm({blas, false, true, ni, ni, ri, &one, half,
-                                                       ni, factor.coefficients, ni, &zero,
-                                                       weights + q * nn, ni}));
+    if (weight_batch_limit >= 2) {
+      for (std::size_t offset = 0; offset < count; offset += weight_batch_limit) {
+        const auto sub = std::min(weight_batch_limit, count - offset);
+        checked(generativeqc_tensor::submit_column_gemm(
+            {blas, false, false, ni, static_cast<int>(rank * sub), ri, &one, factor.coefficients,
+             ni, raw_projected + (begin + offset) * rr, ri, &zero, fitted, ni}));
+        checked(generativeqc_tensor::submit_column_batched_gemm(
+            {blas, false, true, ni, ni, ri, &one, fitted, ni, static_cast<long long>(n * rank),
+             factor.coefficients, ni, 0LL, &zero, weights + offset * nn, ni,
+             static_cast<long long>(nn), static_cast<int>(sub)}));
+      }
+    } else {
+      for (std::size_t q = 0; q < count; ++q) {
+        checked(generativeqc_tensor::submit_column_gemm(
+            {blas, false, false, ni, ri, ri, &one, factor.coefficients, ni,
+             raw_projected + (begin + q) * rr, ri, &zero, half, ni}));
+        checked(generativeqc_tensor::submit_column_gemm({blas, false, true, ni, ni, ri, &one, half,
+                                                         ni, factor.coefficients, ni, &zero,
+                                                         weights + q * nn, ni}));
+      }
     }
     consume(0, {begin, nn, 1, a}, count * nn, weights);
     runtime::cuda_trace::trace_counter("response_auxiliary_blocks", 1);
@@ -1902,7 +1946,7 @@ cudaError_t contract_cuda_df_response_weights(
       return cudaErrorInvalidValue;
     return contract_spectral_occupied_exchange(n, a, terms[0].exchange_coefficient,
                                                *spectral_occupied, metric, tile, workspace, stream,
-                                               blas, read_values, consume);
+                                               blas, read_values, read_raw_panels, consume);
   }
   if (compact_fitted_metric_workspace &&
       (!streamed_occupied || !streamed_occupied->fitted_occupied_source || !metric.full_rank ||
