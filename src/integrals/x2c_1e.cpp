@@ -408,11 +408,24 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
     throw std::invalid_argument("X2C-1e requires finite non-negative eigenvalue_threshold");
   }
 
-  // In DLU mode, if every basis shell belongs to a scalar-ECP atom, all atomic decoupling blocks
-  // are exact nonrelativistic identities (X_A = I, X_W,A = 0, R_A = I), so no p·V·p or working-
-  // basis decoupling build is needed.
+  const bool has_any_ecp =
+      !system.ecp_terms.empty() ||
+      std::any_of(system.atoms.begin(), system.atoms.end(),
+                  [](const core::Atom& atom) { return atom.ecp_core > 0; });
+  const bool is_dlu = (options.variant == X2c1eVariant::DluLocalR ||
+                       options.variant == X2c1eVariant::DluMolecularR);
+  if (options.variant == X2c1eVariant::FullX2c1e && has_any_ecp) {
+    throw std::invalid_argument(
+        "X2c1eVariant::FullX2c1e cannot be used on mixed all-electron/ECP systems because "
+        "full molecular Dirac decoupling double-counts scalar relativity on ECP centers; "
+        "select X2c1eVariant::DluLocalR or X2c1eVariant::DluMolecularR instead");
+  }
+
+  // In either DLU mode, if every basis shell belongs to a scalar-ECP atom, all atomic decoupling
+  // blocks are exact nonrelativistic identities (X_A = I, X_W,A = 0, S_nesc = S, R = I), so no
+  // p·V·p or working-basis decoupling build is needed.
   const bool dlu_all_scalar_ecp =
-      options.dlu &&
+      is_dlu &&
       std::all_of(system.shells.begin(), system.shells.end(), [&](const core::Shell& shell) {
         return shell.atom_index < system.atoms.size() &&
                system.atoms[shell.atom_index].ecp_core > 0;
@@ -429,7 +442,7 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
   X2c1eState state;
   state.nbf = n_pub;
   state.ncoord = ncoord;
-  state.dlu = options.dlu;
+  state.variant = options.variant;
   state.uncontracted = options.uncontract;
   state.speed_of_light = options.speed_of_light;
   state.nuclear_repulsion = rel_public.nuclear_repulsion;
@@ -478,17 +491,16 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
   std::vector<double> h_u(n_u_sq, 0.0);
   std::vector<double> dh_u(include_derivatives ? ncoord * n_u_sq : 0, 0.0);
 
-  if (options.dlu) {
-    // Atomic-block DLU-X2C-1e: assemble block-diagonal X = (+) X_A and R = (+) R_A
-    // from isolated all-electron atoms. Scalar-ECP atoms already carry relativistic
-    // core potentials, so they stay in the exact nonrelativistic X2C limit
-    // (X_A = I_A, R_A = I_A, X_W,A = 0) with no kinetic loss or relativistic double-counting.
+  if (is_dlu) {
+    // Atomic-block DLU-X2C-1e: assemble block-diagonal X = (+) X_A (and local R = (+) R_A for
+    // DluLocalR) from isolated all-electron atoms. Scalar-ECP atoms stay in the exact
+    // nonrelativistic X2C limit (X_A = I_A, R_A = I_A, X_W,A = 0, dX_A = 0).
     std::vector<double> x_mol(n_u_sq, 0.0);
     std::vector<double> x_w_mol(n_u_sq, 0.0);
-    std::vector<double> r_mol(n_u_sq, 0.0);
+    std::vector<double> r_local_mol(n_u_sq, 0.0);
     for (std::size_t i = 0; i < n_u; ++i) {
       x_mol[i * n_u + i] = 1.0;
-      r_mol[i * n_u + i] = 1.0;
+      r_local_mol[i * n_u + i] = 1.0;
     }
 
     const auto atom_aos = collect_atom_ao_indices(work.system);
@@ -496,7 +508,6 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
       const auto& ao_list = atom_aos[atom_idx];
       if (ao_list.empty()) continue;
       if (work.system.atoms[atom_idx].ecp_core > 0) {
-        // Scalar ECP atom stays strictly nonrelativistic (X_A = I, R_A = I, X_W,A = 0).
         continue;
       }
       core::System atom_sys;
@@ -517,13 +528,15 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
         for (std::size_t j = 0; j < na; ++j) {
           x_mol[ao_list[i] * n_u + ao_list[j]] = dec.x_mat[i * na + j];
           x_w_mol[ao_list[i] * n_u + ao_list[j]] = dec.x_mat[i * na + j];
-          r_mol[ao_list[i] * n_u + ao_list[j]] = dec.r_mat[i * na + j];
+          r_local_mol[ao_list[i] * n_u + ao_list[j]] = dec.r_mat[i * na + j];
         }
       }
     }
 
-    auto eval_dlu_h = [&](const std::vector<double>& t_m, const std::vector<double>& v_m,
-                          const std::vector<double>& w_m) {
+    auto eval_h_nesc = [&](const std::vector<double>& t_m, const std::vector<double>& v_m,
+                           const std::vector<double>& w_m) {
+      // H_nesc = V + T X + X^T T - X^T T X + (1/4c^2) X_W^T W X_W
+      //        = V + T - dX^T T dX + (1/4c^2) X_W^T W X_W (where dX = X - I).
       const auto tx = matmul(t_m, n_u, n_u, x_mol, n_u, options.linalg_plan);
       const auto xtx = matmul(x_mol, n_u, n_u, tx, n_u, options.linalg_plan, true, false);
       const auto xwx =
@@ -536,30 +549,138 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
                              xtx[i * n_u + j] + inv_4c2 * xwx[i * n_u + j];
         }
       }
-      return symmetrize(
-          matmul(r_mol, n_u, n_u, matmul(l_m, n_u, n_u, r_mol, n_u, options.linalg_plan), n_u,
-                 options.linalg_plan, true, false),
-          n_u);
+      return symmetrize(std::move(l_m), n_u);
     };
 
-    h_u = eval_dlu_h(rel_u.kinetic, rel_u.nuclear, rel_u.pvp);
-    if (include_derivatives) {
-      // Because atomic DLU blocks (X_A, R_A) are strictly translationally invariant
-      // (dX/dR = 0, dR/dR = 0), the exact analytic derivative is simply R^T (dL/dR) R!
-      for (std::size_t coord = 0; coord < ncoord; ++coord) {
-        const std::size_t off = coord * n_u_sq;
-        std::vector<double> dt(
-            rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off),
-            rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
-        std::vector<double> dv(
-            rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off),
-            rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
-        std::vector<double> dw(
-            rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off),
-            rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
-        const auto dh_coord = eval_dlu_h(dt, dv, dw);
-        std::copy(dh_coord.begin(), dh_coord.end(),
-                  dh_u.begin() + static_cast<std::ptrdiff_t>(off));
+    if (options.variant == X2c1eVariant::DluLocalR) {
+      auto eval_dlu_local = [&](const std::vector<double>& t_m, const std::vector<double>& v_m,
+                                const std::vector<double>& w_m) {
+        const auto l_m = eval_h_nesc(t_m, v_m, w_m);
+        return symmetrize(
+            matmul(r_local_mol, n_u, n_u,
+                   matmul(l_m, n_u, n_u, r_local_mol, n_u, options.linalg_plan), n_u,
+                   options.linalg_plan, true, false),
+            n_u);
+      };
+      h_u = eval_dlu_local(rel_u.kinetic, rel_u.nuclear, rel_u.pvp);
+      if (include_derivatives) {
+        // Because atomic DLU blocks (X_A, R_A) satisfy dX/dR = 0 and dR/dR = 0,
+        // the exact analytic derivative is simply R_local^T (dH_nesc/dR) R_local.
+        for (std::size_t coord = 0; coord < ncoord; ++coord) {
+          const std::size_t off = coord * n_u_sq;
+          std::vector<double> dt(
+              rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          std::vector<double> dv(
+              rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          std::vector<double> dw(
+              rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          const auto dh_coord = eval_dlu_local(dt, dv, dw);
+          std::copy(dh_coord.begin(), dh_coord.end(),
+                    dh_u.begin() + static_cast<std::ptrdiff_t>(off));
+        }
+      }
+    } else {
+      // DluMolecularR (#3588 Track D):
+      //   S_nesc = S + (1/2c^2) X_W^T T X_W
+      //   A      = S^{-1/2} S_nesc S^{-1/2}
+      //   R      = S^{-1/2} A^{-1/2} S^{1/2}
+      //   h_u    = R^T H_nesc R
+      // with exact analytic nuclear derivative (dX/dR = 0, dR/dR via Daleckii-Krein).
+      const auto& p = options.linalg_plan;
+      const auto s_eig =
+          eigendecompose_spd(rel_u.overlap, n_u, options.eigenvalue_threshold, p, "overlap S");
+      const auto s_inv_sqrt = sym_power(s_eig, -0.5, p);
+      const auto s_sqrt = sym_power(s_eig, 0.5, p);
+
+      const auto xw_t_xw = matmul(x_w_mol, n_u, n_u,
+                                  matmul(rel_u.kinetic, n_u, n_u, x_w_mol, n_u, p), n_u, p, true,
+                                  false);
+      std::vector<double> s_nesc(n_u_sq, 0.0);
+      for (std::size_t i = 0; i < n_u_sq; ++i) {
+        s_nesc[i] = rel_u.overlap[i] + inv_2c2 * xw_t_xw[i];
+      }
+      s_nesc = symmetrize(std::move(s_nesc), n_u);
+
+      const auto a_mat = symmetrize(
+          matmul(s_inv_sqrt, n_u, n_u, matmul(s_nesc, n_u, n_u, s_inv_sqrt, n_u, p), n_u, p), n_u);
+      const auto a_eig = eigendecompose_spd(a_mat, n_u, options.eigenvalue_threshold, p,
+                                            "DLU molecular renormalization matrix A");
+      const auto a_inv_sqrt = sym_power(a_eig, -0.5, p);
+      const auto r_mol =
+          matmul(s_inv_sqrt, n_u, n_u, matmul(a_inv_sqrt, n_u, n_u, s_sqrt, n_u, p), n_u, p);
+      const auto h_nesc = eval_h_nesc(rel_u.kinetic, rel_u.nuclear, rel_u.pvp);
+      h_u = symmetrize(
+          matmul(r_mol, n_u, n_u, matmul(h_nesc, n_u, n_u, r_mol, n_u, p), n_u, p, true, false),
+          n_u);
+
+      if (include_derivatives) {
+        const auto h_nesc_r = matmul(h_nesc, n_u, n_u, r_mol, n_u, p);
+        const auto ainv_ssqrt = matmul(a_inv_sqrt, n_u, n_u, s_sqrt, n_u, p);
+        const auto sinv_ainv = matmul(s_inv_sqrt, n_u, n_u, a_inv_sqrt, n_u, p);
+        const auto snesc_sinv = matmul(s_nesc, n_u, n_u, s_inv_sqrt, n_u, p);
+
+        for (std::size_t coord = 0; coord < ncoord; ++coord) {
+          const std::size_t off = coord * n_u_sq;
+          std::vector<double> ds(
+              rel_u.overlap_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.overlap_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          std::vector<double> dt(
+              rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.kinetic_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          std::vector<double> dv(
+              rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.nuclear_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+          std::vector<double> dw(
+              rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off),
+              rel_u.pvp_derivative.begin() + static_cast<std::ptrdiff_t>(off + n_u_sq));
+
+          // dS_nesc = dS + (1/2c^2) X_W^T (dT) X_W (since dX_W/dR = 0).
+          const auto xw_dt_xw =
+              matmul(x_w_mol, n_u, n_u, matmul(dt, n_u, n_u, x_w_mol, n_u, p), n_u, p, true, false);
+          std::vector<double> ds_nesc(n_u_sq, 0.0);
+          for (std::size_t i = 0; i < n_u_sq; ++i) {
+            ds_nesc[i] = ds[i] + inv_2c2 * xw_dt_xw[i];
+          }
+          ds_nesc = symmetrize(std::move(ds_nesc), n_u);
+
+          // Exact Daleckii-Krein derivative dR from (dS, dS_nesc).
+          const auto d_sinv = sym_power_derivative(s_eig, -0.5, ds, p);
+          const auto d_ssqrt = sym_power_derivative(s_eig, 0.5, ds, p);
+          const auto da_1 = matmul(d_sinv, n_u, n_u, snesc_sinv, n_u, p);
+          const auto da_2 =
+              matmul(s_inv_sqrt, n_u, n_u, matmul(ds_nesc, n_u, n_u, s_inv_sqrt, n_u, p), n_u, p);
+          std::vector<double> da(n_u_sq, 0.0);
+          for (std::size_t i = 0; i < n_u; ++i) {
+            for (std::size_t j = 0; j < n_u; ++j) {
+              da[i * n_u + j] = da_1[i * n_u + j] + da_1[j * n_u + i] + da_2[i * n_u + j];
+            }
+          }
+          const auto d_ainv = sym_power_derivative(a_eig, -0.5, da, p);
+          const auto dr1 = matmul(d_sinv, n_u, n_u, ainv_ssqrt, n_u, p);
+          const auto dr2 =
+              matmul(s_inv_sqrt, n_u, n_u, matmul(d_ainv, n_u, n_u, s_sqrt, n_u, p), n_u, p);
+          const auto dr3 = matmul(sinv_ainv, n_u, n_u, d_ssqrt, n_u, p);
+          std::vector<double> dr(n_u_sq, 0.0);
+          for (std::size_t i = 0; i < n_u_sq; ++i) {
+            dr[i] = dr1[i] + dr2[i] + dr3[i];
+          }
+
+          // dH_nesc (with dX/dR = 0) and dh_u = dR^T H_nesc R + R^T dH_nesc R + R^T H_nesc dR.
+          const auto dh_nesc = eval_h_nesc(dt, dv, dw);
+          const auto dr_hr = matmul(dr, n_u, n_u, h_nesc_r, n_u, p, true, false);
+          const auto r_dh_r =
+              matmul(r_mol, n_u, n_u, matmul(dh_nesc, n_u, n_u, r_mol, n_u, p), n_u, p, true,
+                     false);
+          for (std::size_t i = 0; i < n_u; ++i) {
+            for (std::size_t j = 0; j < n_u; ++j) {
+              dh_u[off + i * n_u + j] =
+                  dr_hr[i * n_u + j] + dr_hr[j * n_u + i] + r_dh_r[i * n_u + j];
+            }
+          }
+        }
       }
     }
   } else {

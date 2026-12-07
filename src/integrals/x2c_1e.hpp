@@ -37,26 +37,28 @@ struct RelativisticOneElectronData {
 [[nodiscard]] RelativisticOneElectronData build_relativistic_one_electron_integrals(
     const core::System& system, bool include_derivatives = true, bool include_pvp = true);
 
-/** Configuration for spin-free one-electron X2C / DLU-X2C Hamiltonian construction (#3205).
- *
- * - `dlu = true`: Diagonal Local approximation to the Unitary decoupling transformation
- *   (Peng, Middendorf, Weigend, Reiher, J. Chem. Phys. 138, 184105 (2013)). Atomic
- *   decoupling blocks (X_A, R_A) are built from isolated all-electron atoms; atoms carrying
- *   a scalar ECP use kinetic operator block `X_A = I`, `p·V·p` operator block `X_W,A = 0`,
- *   and renormalization `R_A = I`. This reproduces `T + V` on the scalar-ECP diagonal block
- *   before adding the residual ECP, keeping identical ECPs on both nonrelativistic and
- *   relativistic sides without double-counting relativistic core effects.
- * - `dlu = false`: Full molecular spin-free X2C-1e decoupling matching PySCF `sfx2c1e()`,
- *   with exact Cheng-Gauss analytic nuclear derivatives of X and R.
- * - `uncontract = true`: Decontract shells (deduplicating identical exponents per atom/l)
- *   before solving the modified Dirac equation and contract h^{X2C} back to the public AO
- *   basis, matching PySCF's default `xuncontract=True`.
- */
+/** Spin-free one-electron X2C Hamiltonian variant (#3205, #3588 Track D). */
+enum class X2c1eVariant {
+  /** Atomic-block DLU decoupling with local atomic renormalization R = (+) R_A (`dlu_local_r`).
+   * Scalar-ECP atoms stay nonrelativistic (X_A = I, X_W,A = 0, R_A = I), and dX/dR = dR/dR = 0. */
+  DluLocalR,
+  /** Atomic-block DLU decoupling X = (+) X_A (scalar-ECP atoms: X_A = I, X_W,A = 0) with full
+   * molecular renormalization R = S^{-1/2} (S^{-1/2} S_nesc S^{-1/2})^{-1/2} S^{1/2} and exact
+   * Daleckii-Krein dR/dR nuclear derivatives (`dlu_molecular_r`). */
+  DluMolecularR,
+  /** Full molecular spin-free X2C-1e decoupling matching PySCF `sfx2c1e()` (`full_x2c_1e`),
+   * with exact Cheng-Gauss dX/dR and dR/dR nuclear derivatives. Rejected on mixed AE/ECP systems
+   * to prevent double-counting scalar relativity on ECP centers. */
+  FullX2c1e,
+};
+
+/** Configuration for spin-free one-electron X2C / DLU-X2C Hamiltonian construction (#3205, #3588). */
 struct X2c1eOptions {
   /** Speed of light in atomic units (CODATA / PySCF `lib.param.LIGHT_SPEED`). */
   double speed_of_light{137.03599967994};
-  /** Use atomic-block DLU-X2C-1e (`true`) or full molecular X2C-1e (`false`). */
-  bool dlu{true};
+  /** One-electron X2C decoupling / renormalization variant (`DluLocalR`, `DluMolecularR`,
+   * or `FullX2c1e`). */
+  X2c1eVariant variant{X2c1eVariant::DluLocalR};
   /** Decontract primitive shells prior to X2C-1e decoupling. */
   bool uncontract{true};
   /** Minimum eigenvalue threshold for metric/kinetic inverse square roots. */
@@ -70,7 +72,7 @@ struct X2c1eState {
   std::size_t nbf{0};
   std::size_t nbf_decoupled{0};
   std::size_t ncoord{0};
-  bool dlu{true};
+  X2c1eVariant variant{X2c1eVariant::DluLocalR};
   bool uncontracted{true};
   double speed_of_light{137.03599967994};
   double nuclear_repulsion{0.0};
