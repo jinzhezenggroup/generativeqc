@@ -2347,7 +2347,7 @@ generativeqc_status execute_cuda_df_hf_gradient(
       // warm replay or a changed geometry cannot reuse stale integrals.
       std::size_t spectral_raw_begin = a, spectral_raw_count = 0;
       std::function<void(std::size_t, std::size_t, double*)> spectral_raw_panels;
-      if (spectral_occupied && source && !raw_coulomb) {
+      if (spectral_occupied && !raw_coulomb && source) {
         spectral_raw_panels = [&](std::size_t begin, std::size_t count, double* values) {
           auto* packed = workspace + (source_fixed_elements - n * n);
           if (begin < spectral_raw_begin ||
