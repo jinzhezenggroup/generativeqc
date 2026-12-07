@@ -26,12 +26,14 @@ int main() {
   using namespace dft;
   constexpr std::size_t nao=96, points=1U<<17, incumbent=1024, tile=8192;
   constexpr std::size_t quote=(1ULL<<30)+2*4*sizeof(double)*nao*tile;
-  const auto eligible = compact_range_df_xc_automatic(true, true, true, true);
+  const auto eligible = compact_range_df_xc_automatic(true, true, true, true, 9, 2);
   assert(eligible);
-  assert(!compact_range_df_xc_automatic(false, true, true, true));
-  assert(!compact_range_df_xc_automatic(true, false, true, true));
-  assert(!compact_range_df_xc_automatic(true, true, false, true));
-  const auto explicit_force = compact_range_df_xc_automatic(true, true, true, false);
+  assert(!compact_range_df_xc_automatic(false, true, true, true, 9, 2));
+  assert(!compact_range_df_xc_automatic(true, false, true, true, 9, 2));
+  assert(!compact_range_df_xc_automatic(true, true, false, true, 9, 2));
+  assert(!compact_range_df_xc_automatic(true, true, true, true, 12, 64));
+  assert(!compact_range_df_xc_automatic(true, true, true, true, 7, 2));
+  const auto explicit_force = compact_range_df_xc_automatic(true, true, true, false, 9, 2);
   assert(!explicit_force);
   assert(compact_range_df_force_tile(explicit_force, nao, tile, 512, quote) == 512);
   const auto scf = compact_gradient_scf_tile(nao, points, false, quote, 9, 2, eligible);
@@ -45,6 +47,15 @@ int main() {
   assert(!compact_range_df_indexed_vxc(eligible, descended, false));
   assert(!compact_range_df_indexed_vxc(eligible, incumbent, false));
   assert(!compact_range_df_indexed_vxc(explicit_force, scf, false));
+
+  constexpr std::size_t resident = 256ULL<<20, provider_cap = 128ULL<<20;
+  constexpr std::size_t joint = resident + provider_cap;
+  assert(compact_range_df_potential_budget(provider_cap, joint, resident, provider_cap) == provider_cap);
+  assert(compact_range_df_potential_budget(provider_cap, joint-1, resident, provider_cap) == provider_cap-1);
+  assert(compact_range_df_potential_budget(provider_cap, joint, resident, provider_cap-1) == provider_cap-1);
+  assert(compact_range_df_potential_budget(provider_cap, resident-1, resident, provider_cap) == 0);
+  constexpr std::size_t live_with_resident = quote+resident-1;
+  assert(compact_range_df_force_tile(eligible, nao, scf, incumbent, live_with_resident-resident) == incumbent);
 
   std::optional<ScfDiagnostic> output(std::in_place);
   auto& observed=output->execution_selection.emplace();
@@ -345,6 +356,12 @@ static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * byt
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 8192 * bytes_per_point - 1, 12, 64) == 4096);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 12, 64) == 2048);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 12, 64) == 1024);
+// Even with an in-scope compact candidate, the low-FP64 descent is unchanged.
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point, 12, 64, true) == 16384);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point - 1, 12, 64, true) == 8192);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 8192 * bytes_per_point - 1, 12, 64, true) == 4096);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 12, 64, true) == 2048);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 12, 64, true) == 1024);
 static_assert(compact_gradient_scf_tile(130, 65536, false, reserve * 2, 12, 64) == 16384);
 static_assert(compact_gradient_scf_tile(257, 65536, false, reserve * 2, 12, 64) == 1024);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 7, 64) == 1024);

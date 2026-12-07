@@ -96,10 +96,25 @@ int main(int argc,char** argv) {
     layout.tile_points = mode == "compact-descent" ? 4096 :
                          mode == "compact-above-tile" ? 16384 : 8192;
     const bool compact = supports_compact_potential && mode != "compact-unqualified";
-    const bool native = mode == "compact-native-admitted" || mode == "compact-batch";
+    const bool low_fp64 = mode == "compact-low-fp64";
+    const bool joint_exact = mode == "compact-joint-exact";
+    const bool joint_short = mode == "compact-joint-short";
+    const bool native = mode == "compact-native-admitted" || mode == "compact-batch" ||
+                        low_fp64 || joint_exact || joint_short;
     library = supports_compact_potential &&
-              (mode == "compact-admitted" || mode == "compact-native-admitted");
-    forbid_probe = !library;
+              (mode == "compact-admitted" || mode == "compact-native-admitted" || joint_exact);
+    forbid_probe = !(library || (supports_compact_potential && (low_fp64 || joint_short)));
+    if (low_fp64) {
+      probed_target.compute_capability_major = 12;
+      probed_target.fp32_fp64_ratio = 64;
+    }
+    if (joint_exact || joint_short) {
+      constexpr std::size_t resident = 256ULL << 20;
+      const auto provider = CudaContractionContext::kProviderAllowance +
+                            layout.nao * layout.nao * sizeof(double);
+      budget = compact_range_df_potential_budget(budget, resident + provider - joint_short,
+                                                 resident, provider);
+    }
     auto binding = prepare_probe(layout, stream, budget, 40, compact, native,
                                  mode == "compact-batch");
     const auto& diagnostic = binding->diagnostic();
@@ -359,6 +374,9 @@ std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
         "compact-native-admitted",
         "compact-unqualified",
         "compact-batch",
+        "compact-low-fp64",
+        "compact-joint-exact",
+        "compact-joint-short",
         "compact-descent",
         "compact-above-tile",
         "compact-outside-envelope",

@@ -19,6 +19,13 @@ amortizes preparation and indexed scatter at this small AO width.
 The generated provider remains available on a smaller tile or when
 the optional library provider declines.
 
+The compact exception requires full-rate FP64 matrix hardware. The
+ordinary low-FP64 tile policy keeps its own descent and provider. When
+the resident four-jet AO path and compact potential can both apply,
+prepare the AO owner first. The potential quote is bounded by the
+initial free bytes less the resident charge and by a fresh free-byte
+readback. The force tile uses live headroom after both owners prepare.
+
 The [mapped density study](2026-10-05-mapped-xc-density-crossover.md)
 measured density contraction at 128–512 points per tile. The present
 change concerns the symmetric potential assembly at 8,192 points.
