@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <limits>
 
+#include "generativeqc/generativeqc.h"
+#include "scf/fock_build.hpp"
+
 namespace generativeqc::dft {
 
 /** Observations from an eager native CUDA KS solve and its stationary force.
@@ -25,11 +28,30 @@ struct KsExecutionSelection {
   std::uint64_t warm_energy_rebase_builds{};
   bool compact_range_df_eligible{};
 
+  constexpr void observe_fitted_storage(scf::FockOperator op, std::uint64_t storage,
+                                        bool packed_by_policy) noexcept {
+    if (op == scf::FockOperator::LongRange) {
+      erf_storage = storage;
+      erf_packed_by_policy = packed_by_policy;
+    } else if (op == scf::FockOperator::FullRange) {
+      full_range_storage = storage;
+      full_range_packed_by_policy = packed_by_policy;
+    }
+  }
+
   /** Report actual submitted operators, not eligibility or a planned source. */
   constexpr void observe_erf(bool geometry_rys, bool gpu_replay) noexcept {
     ++exact_erf_actions;
     geometry_rys_actions += geometry_rys;
     gpu_replay_erf_actions += gpu_replay;
+  }
+
+  constexpr void observe_fused_range(generativeqc_status status,
+                                     const scf::FockTermSpec& exchange) noexcept {
+    if (status == GENERATIVEQC_STATUS_SUCCESS && exchange.present &&
+        exchange.approximation == scf::FockApproximation::Exact &&
+        exchange.op == scf::FockOperator::LongRange)
+      observe_erf(false, false);
   }
 
   // Fixed ordering for the private *_get_ks_execution_selection_v1 copy-out.

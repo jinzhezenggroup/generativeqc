@@ -13,6 +13,12 @@ constexpr bool compact_ks_packing_rank_admitted(DfCompactKsPackedRank requested,
          full_rank == (requested == DfCompactKsPackedRank::Full);
 }
 
+constexpr DfCompactKsPackedRank compact_ks_erf_packing_request(
+    bool fitted_erf, bool primary_full_admitted) noexcept {
+  return fitted_erf && primary_full_admitted ? DfCompactKsPackedRank::Deficient
+                                             : DfCompactKsPackedRank::Inactive;
+}
+
 constexpr bool compact_ks_packing_quote(std::size_t available, std::size_t reserve,
                                         std::size_t primary, std::size_t correction) noexcept {
   return reserve <= available && primary <= available - reserve &&

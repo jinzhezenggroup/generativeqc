@@ -2859,6 +2859,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     diis_work_published = diis_work_ready = false;
     if (diis_work_readback) *diis_work_readback = {};
     output.dft_diagnostic.coulomb_exchange_work = {};
+    output.dft_diagnostic.execution_selection.reset();
     final_state_ready = final_frame_ready = final_stationary_weights_ready = false;
     final_fitted_projection_ready = final_occupied_factor_ready = false;
     final_generation = 0;
@@ -3035,16 +3036,17 @@ struct CudaKsPlan::Impl : KsStateStorage {
       selection.scf_tile_points = xc_layout.tile_points;
       selection.df_erf_response_refused = fitted_lr_response_refused;
       const auto& primary = provider.diagnostic();
-      if (!primary.fitted.empty()) {
-        selection.full_range_storage = static_cast<std::uint64_t>(primary.fitted[0].pair_storage);
-        selection.full_range_packed_by_policy = primary.compact_ks_packing_selected;
-      }
+      if (!primary.fitted.empty())
+        selection.observe_fitted_storage(scf::FockOperator::FullRange,
+                                         static_cast<std::uint64_t>(primary.fitted[0].pair_storage),
+                                         primary.compact_ks_packing_selected);
       if (range_provider) {
         const auto& radial = range_provider->diagnostic();
-        if (!radial.fitted.empty()) {
-          selection.erf_storage = static_cast<std::uint64_t>(radial.fitted[0].pair_storage);
-          selection.erf_packed_by_policy = radial.compact_ks_packing_selected;
-        }
+        if (!radial.fitted.empty())
+          selection.observe_fitted_storage(
+              scf::FockOperator::LongRange,
+              static_cast<std::uint64_t>(radial.fitted[0].pair_storage),
+              radial.compact_ks_packing_selected);
       }
     }
     // Scientific domain identity follows the functional, including B3LYP v2.
@@ -4442,6 +4444,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         // missing application. The two actual fallback calls are counted.
         if (jk_status != GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
           observe_value_dispatch(jk_status, true, 2);
+        if (auto& selection = output.dft_diagnostic.execution_selection)
+          selection->observe_fused_range(jk_status, range_correction->spec.exchange);
         fused_rsh_values = jk_status == GENERATIVEQC_STATUS_SUCCESS;
         if (!fused_rsh_values && jk_status != GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
           check(jk_status, detail);

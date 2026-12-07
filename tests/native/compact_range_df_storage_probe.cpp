@@ -78,12 +78,22 @@ int main() {
   observed.compact_range_df_eligible = true;
   observed.observe_erf(false, true);
   observed.observe_erf(false, false);
+  FockTermSpec exchange;
+  exchange.op = FockOperator::LongRange;
+  observed.observe_fused_range(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, exchange);
+  observed.observe_fused_range(GENERATIVEQC_STATUS_CUDA_ERROR, exchange);
+  observed.observe_fused_range(GENERATIVEQC_STATUS_SUCCESS, exchange);
+  exchange.op = FockOperator::ShortRange;
+  observed.observe_fused_range(GENERATIVEQC_STATUS_SUCCESS, exchange);
+  exchange.op = FockOperator::LongRange;
+  exchange.approximation = FockApproximation::DensityFitted;
+  observed.observe_fused_range(GENERATIVEQC_STATUS_SUCCESS, exchange);
   assert(api::copy_ks_execution_selection(result, payload.data(), payload.size() - 1) ==
          GENERATIVEQC_STATUS_INVALID_ARGUMENT);
   assert(api::copy_ks_execution_selection(result, payload.data(), payload.size()) ==
          GENERATIVEQC_STATUS_SUCCESS);
   assert(payload[0] == 2 && payload[1] == KsExecutionSelection::unavailable);
   assert(payload[2] == 1 && payload[4] == 1);
-  assert(payload[5] == 2 && payload[6] == 0 && payload[7] == 1);
+  assert(payload[5] == 3 && payload[6] == 0 && payload[7] == 1);
   assert(payload.back() == 1);
 }

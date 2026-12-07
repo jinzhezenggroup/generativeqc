@@ -3648,9 +3648,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
             std::nullopt, std::nullopt, stationary_response_refused,
-            compact_df_packing_ && execution_plan_.density_fitted_range_exchange
-                ? scf::DfCompactKsPackedRank::Deficient
-                : scf::DfCompactKsPackedRank::Inactive);
+            scf::compact_ks_erf_packing_request(execution_plan_.density_fitted_range_exchange,
+                                                fock_.diagnostic().compact_ks_packing_selected));
       }
     };
     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
