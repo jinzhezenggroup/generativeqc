@@ -1,0 +1,90 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "qualification": {
+    "label": "rehearsal on pre-merge tree R; non-deciding",
+    "status": "PASS",
+    "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+    "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+    "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+    "calls": 42,
+    "caps": {
+      "energy_abs": 4e-08,
+      "force_component_abs": 5e-05
+    },
+    "qualified_acb_sha256": "b7be6286220a3dd2e1d3193ea9812391e9098067a4043c244ea38689040eac09",
+    "maxima": {
+      "energy_abs": 6.239673666641465e-09,
+      "force_component_abs": 5.10247423868293e-06
+    }
+  },
+  "placement": {
+    "tune": {
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "gpu_uuid": "GPU-b1218279-58e0-0c5c-04a3-94aa5e1b9f40"
+    },
+    "dev": {
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "gpu_uuid": "GPU-132fd495-9e7d-ef53-78e8-5144fa659e4b"
+    }
+  },
+  "status_at_launch": {
+    "NB1": {
+      "name": "gqc-dft-t1x-wb97x-1203",
+      "status": "RUNNING",
+      "node": {
+        "name": "qb-prod-gpu146",
+        "status": "READY"
+      },
+      "image": "generativeqc-science-py311-cuda129:20261015",
+      "compute_group": "\u5f00\u53d1\u533a-H100-cuda13.2\u7248\u672c-183\u6838",
+      "resource": {
+        "gpu_count": 1,
+        "gpu_type": "H100",
+        "cpu_count": 20,
+        "memory_gib": 200
+      },
+      "uptime_seconds": "3344",
+      "auto_stop_in_seconds": "0",
+      "observed_utc": "2026-12-07T10:29:56.045019+00:00"
+    },
+    "NB2": {
+      "name": "gqc-dft-t1x-wb97x-1207b",
+      "status": "RUNNING",
+      "node": {
+        "name": "qb-prod-gpu409",
+        "status": "READY"
+      },
+      "image": "generativeqc-science-py311-cuda129:20261015",
+      "compute_group": "\u5f00\u53d1\u533a-H100-cuda13.2\u7248\u672c-183\u6838",
+      "resource": {
+        "gpu_count": 1,
+        "gpu_type": "H100",
+        "cpu_count": 20,
+        "memory_gib": 200
+      },
+      "uptime_seconds": "4109",
+      "auto_stop_in_seconds": "0",
+      "observed_utc": "2026-12-07T10:29:56.045020+00:00"
+    }
+  },
+  "reference_versions": {
+    "NB1": {
+      "cupy": "14.2.0",
+      "gpu4pyscf": "1.9.3",
+      "gpu4pyscf_libxc": "7.1.2 (CUDA)",
+      "numpy": "2.4.6",
+      "pyscf": "2.15.1",
+      "pyscf_libxc": "7.1.2"
+    },
+    "NB2": {
+      "cupy": "14.2.0",
+      "gpu4pyscf": "1.9.3",
+      "gpu4pyscf_libxc": "7.1.2 (CUDA)",
+      "numpy": "2.4.6",
+      "pyscf": "2.15.1",
+      "pyscf_libxc": "7.1.2"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+Rehearsal on pre-merge tree R; non-deciding.
+NB1
+qb-prod-gpu146
+2026-12-07T10:19:40Z
+NVIDIA H100 80GB HBM3, GPU-b1218279-58e0-0c5c-04a3-94aa5e1b9f40, 81559 MiB, 595.58.03

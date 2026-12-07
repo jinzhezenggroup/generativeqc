@@ -1,0 +1,17 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "status": "PASS",
+  "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+  "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+  "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+  "calls": 42,
+  "caps": {
+    "energy_abs": 4e-08,
+    "force_component_abs": 5e-05
+  },
+  "qualified_acb_sha256": "b7be6286220a3dd2e1d3193ea9812391e9098067a4043c244ea38689040eac09",
+  "maxima": {
+    "energy_abs": 6.239673666641465e-09,
+    "force_component_abs": 5.10247423868293e-06
+  }
+}
