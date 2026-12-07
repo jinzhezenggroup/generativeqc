@@ -174,7 +174,7 @@ void test_3206_focal_cbs_analytic_forces_and_same_root_fd() {
   req.delta_cv_slot = generativeqc::f12::F12AdditiveSlot{obs_lo, aux, cv_opts};
   generativeqc::f12::F12CorrectionOptions sr_opts{};
   sr_opts.n_frozen_valence = 1;
-  sr_opts.x2c.dlu = true;
+  sr_opts.x2c.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
   sr_opts.x2c.uncontract = true;
   req.delta_sr_slot = generativeqc::f12::F12AdditiveSlot{obs_lo, aux, sr_opts};
   req.compute_forces = true;
