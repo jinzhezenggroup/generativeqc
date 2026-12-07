@@ -3,8 +3,10 @@
 ## Complete-call evidence
 
 Cold, untraced complete energy-and-force calls on packed-single H100
-controls compared `3e8dc193c` (ACB) with its parent `112707e0f` (AC),
-both built on master `a0db0526f`. The panel saved a mean 38.362 ms at L3
+controls outside the evaluation cohorts (off-block) compared the tile
+and Vxc change on top of storage selection, `112707e0f` (AC), with
+the force panel change on top of AC, `3e8dc193c` (ACB). Both were built
+on master `a0db0526f`. The panel saved a mean 38.362 ms at L3
 and 38.449 ms at L5 across paired medians. The mean repeat spreads were
 31.402 and 20.472 ms. Five and six of eight fitted controls exceeded
 their own spread, respectively. Energies matched in every timed pair.
@@ -12,8 +14,8 @@ The largest force-component difference was 1.563194e-13 Eh/Bohr.
 The independent oracle maxima were 6.239731e-9 Eh and 4.796854e-6
 Eh/Bohr. The stationary route and physical Fock counts stayed the same.
 
-Earlier packed timing in `receipts/both-packed-stack/` saved 34.147
-and 35.030 ms on `de081a8dd`, based on `562716ab8` with #3575, before
+Earlier packed timing saved 34.147 and 35.030 ms on `de081a8dd`,
+based on `562716ab8` with #3575, before
 #3577 and #3579. Seven of eight controls exceeded repeat spread at each
 level. The dense runs supply supplementary layout evidence and resolved
 a gain on three and two of eight controls, respectively. #3579 changed
@@ -66,9 +68,8 @@ the upstream streamed promotion path separately.
 - The existing response-capacity and numerical tests keep their coverage.
   The inherited optional-LR refusal probe uses the singleton and packing
   fixture from A.
-  The qz pre-commit and pytest commands and results are in
-  `receipts/pr-tests/B/` and
-  `receipts/source-matched-four-arm/host-final/ACB-*.txt`.
+- At `3e8dc193c`, pre-commit passed on all changed files and the affected
+  qz CPU suite passed 152 tests. The suite skipped 48 CUDA-device cases.
 
 ## Refs
 

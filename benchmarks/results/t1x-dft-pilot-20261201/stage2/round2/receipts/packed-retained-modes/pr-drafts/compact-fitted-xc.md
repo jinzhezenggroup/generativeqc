@@ -2,9 +2,10 @@
 
 ## Complete-call evidence
 
-Cold, untraced complete energy-and-force calls on H100 compared
-`112707e0f` (AC) with its parent `0207d7211` (A), both built on
-master `a0db0526f`. The tile and potential combination saved a mean
+Cold, untraced complete energy-and-force calls on H100 compared the tile
+and Vxc change on top of A, `112707e0f` (AC), with packed storage alone,
+`0207d7211` (A). Both were built on master `a0db0526f` using controls
+outside the evaluation cohorts (off-block). The combined change saved a mean
 107.905 ms at L3 and 294.715 ms at L5 across paired medians. The mean
 repeat spreads were 23.556 and 34.486 ms. All eight fitted controls
 exceeded their own spread at each level. The largest paired energy
@@ -67,21 +68,22 @@ The compact lowering exception is recorded in
 
 ## Validation
 
-The historical attribution in `receipts/resident-four-jet/` used
-diagnostic revision `6c00bde76` on base `12b414de5`. Alternating
+The earlier attribution used diagnostic revision `6c00bde76` on base
+`12b414de5`. Alternating
 complete fitted energy-and-force calls measured mean endpoint savings
 of 100.823 ms at L3 and 270.725 ms at L5 from the potential-enabled
 change. Both arms used 8,192-point tiles. Seven and eight of eight
 controls exceeded repeat spread, respectively. The separate tile
 increment on `fcf4366d5` on the same base measured 19.2 ms at L3
-and 19.8 ms at L5 in `receipts/packed-planner-xc/`. At L5, zero of
+and 19.8 ms at L5. At L5, zero of
 eight tile-only cases exceeded repeat spread. The tile travels with
 the potential provider it enables. The largest
 recorded provider-plus-matrix charge was 100,782,368 bytes. Physical Fock
 counts and the radial route matched, and the operator-matched energy and
 force oracle checks passed.
 
-The final AC and ACB qualification confirmed matching 8,192-point
+Qualification of AC and the force panel change on top of it,
+`3e8dc193c` (ACB), confirmed matching 8,192-point
 SCF and force tiles for every fitted control. In each arm the indexed
 provider served all 198 physical fitted Fock builds with the unbatched
 point launcher. Exact corrections kept the incumbent potential on
@@ -104,10 +106,8 @@ the XC portfolio selection independent.
   potential-binding stub for the additional workload argument. It still
   checks that the prepared physical layout propagates to the KS owner.
   The existing potential-lowering regressions retain their tolerances.
-
-The qz pre-commit and pytest commands and results are in
-`receipts/pr-tests/C/` and
-`receipts/source-matched-four-arm/host-final/AC-*.txt`.
+- At `112707e0f`, pre-commit passed on all changed files and the affected
+  qz CPU suite passed 151 tests. The suite skipped 48 CUDA-device cases.
 
 ## Refs
 
