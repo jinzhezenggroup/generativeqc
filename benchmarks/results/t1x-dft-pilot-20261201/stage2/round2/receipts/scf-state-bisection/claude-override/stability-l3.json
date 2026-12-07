@@ -1,0 +1,28 @@
+[
+ {
+  "id": "t1x:C6H8O/rxn6795:56",
+  "gqc_density_energy_pyscf": -308.23227419217415,
+  "pyscf_vo_gradient_max": 4.219577069299007e-07,
+  "homo": -0.21349334882075802,
+  "lumo": -0.057946245595705,
+  "internal_stable": false,
+  "follow_energy": -308.3926876503457,
+  "follow_converged": true,
+  "follow_cycles": 13,
+  "restart_from_gqc_energy": -308.2322741921836,
+  "restart_cycles": 1
+ },
+ {
+  "id": "t1x:C7H12/rxn9584:663",
+  "gqc_density_energy_pyscf": -273.4379611179449,
+  "pyscf_vo_gradient_max": 2.593526335798249e-06,
+  "homo": -0.20194913549740673,
+  "lumo": -0.12015275213473814,
+  "internal_stable": false,
+  "follow_energy": -273.6813463763845,
+  "follow_converged": true,
+  "follow_cycles": 14,
+  "restart_from_gqc_energy": -273.437961117807,
+  "restart_cycles": 5
+ }
+]
