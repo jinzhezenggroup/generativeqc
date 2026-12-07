@@ -2736,11 +2736,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
           resource.xc_device_bytes =
               sum(resource.xc_device_bytes, xc->point_batch_plan().device_bytes);
         }
-        if (strict_anchor_fp64 && fitted_coulomb && !has_exchange && !has_range_correction &&
-            !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
-            compact_gga_grid(xc_layout.nao, xc_layout.npoint) &&
-            !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
-            options.max_iterations >= 4) {
+        const bool resident_ao_workload =
+            strict_anchor_fp64 && !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
+            xc_layout.jets == 4 && xc_layout.nao > 0 && xc_layout.nao <= 256 &&
+            xc_layout.npoint >= (1U << 16) && !runtime::active_device_resource_ledger &&
+            !options.reference_memory_budget_bytes && options.max_iterations >= 4;
+        if (resident_ao_workload) {
           xc->prepare_resident_ao(std::size_t{6} << 30);
           resource.xc_device_bytes = sum(resource.xc_device_bytes, xc->resident_ao_bytes());
         }
@@ -6425,9 +6426,10 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
                                                       density_provider->provider_allowance);
     const bool density_retirement_pending =
         impl_->xc && impl_->xc->density_provider_retirement_pending();
+    const bool resident_ao_storage = impl_->xc && impl_->xc->resident_ao_bytes() != 0;
     if ((additional_device_bytes > free_before || density_retirement_pending) &&
         (impl_->fast_anchor_arena || impl_->nonlocal_anchor_arena || impl_->phase_source ||
-         impl_->geometry_lr || density_storage)) {
+         impl_->geometry_lr || resident_ao_storage || density_storage)) {
       // The final-state token excludes active/pending SCF work. Drain its
       // producer before freeing optional cold-SCF storage. Downstream D/W/XC
       // leases borrow neither the anchor nor the independently owned ERIs.
@@ -6448,6 +6450,14 @@ generativeqc_status CudaKsPlan::prepare_force_memory(const CudaKsFinalStateToken
       }
       if (additional_device_bytes > free_after && impl_->geometry_lr) {
         retired += impl_->retire_geometry_lr();
+        check(cudaMemGetInfo(&free_after, &total));
+      }
+      if (additional_device_bytes > free_after && resident_ao_storage) {
+        impl_->device_chunk_region.invalidate();
+        impl_->solver_region_executor.invalidate();
+        const auto ao_bytes = impl_->xc->retire_resident_ao();
+        impl_->resource.xc_device_bytes -= ao_bytes;
+        retired += ao_bytes;
         check(cudaMemGetInfo(&free_after, &total));
       }
       if ((additional_device_bytes > free_after || density_retirement_pending) && density_storage) {

@@ -35,12 +35,28 @@ constexpr bool compact_gradient_scf_grid(std::size_t nao, std::size_t points,
   return !requires_tau && nao > 0 && nao <= 128 && points >= (1U << 16) && points <= (1U << 20);
 }
 
+/** Low-FP64 high-SM devices benefit from larger XC panels up to 256 AOs. */
+constexpr bool compact_gradient_scf_low_fp64_grid(std::size_t nao, std::size_t points,
+                                                  bool requires_tau) noexcept {
+  return !requires_tau && nao > 0 && nao <= 256 && points >= (1U << 16) && points <= (1U << 20);
+}
+
 /** Reserve the incumbent device headroom and two four-jet FP64 AO windows.
  * The reservation is advisory and uses live free bytes at preparation.
  * A raced allocation can still fall back to a smaller tile. */
 constexpr std::size_t compact_gradient_scf_tile(std::size_t nao, std::size_t points,
                                                 bool requires_tau, std::size_t available,
                                                 int compute_major, int fp32_fp64_ratio) noexcept {
+  if (compact_gradient_scf_low_fp64_grid(nao, points, requires_tau) && compute_major >= 8 &&
+      fp32_fp64_ratio > 2) {
+    constexpr std::size_t reserve = 1ULL << 30;
+    const std::size_t bytes_per_point = 2 * 4 * sizeof(double) * nao;
+    if (available >= reserve + bytes_per_point * 16384) return 16384;
+    if (available >= reserve + bytes_per_point * 8192) return 8192;
+    if (available >= reserve + bytes_per_point * 4096) return 4096;
+    if (available >= reserve + bytes_per_point * 2048) return 2048;
+    return 1024;
+  }
   if (!compact_gradient_scf_grid(nao, points, requires_tau) ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 1024;

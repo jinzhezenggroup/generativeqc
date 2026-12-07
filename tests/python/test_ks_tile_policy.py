@@ -280,8 +280,18 @@ static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * byte
 static_assert(compact_gradient_scf_tile(129, 65536, false, reserve * 2, 9, 2) == 1024);
 static_assert(compact_gradient_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
 static_assert(compact_gradient_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
-static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 9, 64) == 1024);
 static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
+// Low-FP64 high-SM devices (compute_major >= 8, fp32_fp64_ratio > 2) step down
+// from 16384 through 1024 within the same 1 GiB headroom reserve up to 256 AOs.
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point, 12, 64) == 16384);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point - 1, 12, 64) == 8192);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 8192 * bytes_per_point - 1, 12, 64) == 4096);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 12, 64) == 2048);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 12, 64) == 1024);
+static_assert(compact_gradient_scf_tile(130, 65536, false, reserve * 2, 12, 64) == 16384);
+static_assert(compact_gradient_scf_tile(257, 65536, false, reserve * 2, 12, 64) == 1024);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 7, 64) == 1024);
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 12, 64) == 1024);
 int main() {}
 """
     )
