@@ -987,6 +987,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const std::vector<std::size_t> active_occ = resolve_active_occupied_indices(
       n_occ_full, options.mp2_f12.n_frozen_core, options.mp2_f12.frozen_occupied_indices,
       "compute_molecular_df_ccsd_f12b_cpu");
+  validate_frozen_core_orbital_gap(n_occ_full, active_occ, state.orbital_energies_obs, 1,
+                                   "compute_molecular_df_ccsd_f12b_cpu");
   const std::size_t n_occ = active_occ.size();
   const std::size_t n_frz = n_occ_full - n_occ;
   const std::size_t n_mo = n_occ + n_vir;
@@ -1484,17 +1486,24 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   }
 
   // 4. Solve closed-shell T1-dressed DF-RCCSD / DF-CCSD-F12b amplitudes over the active MO space.
-  std::vector<double> b_mo_act(n_aux * n_mo * n_mo, 0.0);
-  for (std::size_t p = 0; p < n_aux; ++p) {
-    const double* src_p = b_mo.data() + p * n_mo_full * n_mo_full;
-    double* dst_p = b_mo_act.data() + p * n_mo * n_mo;
-    for (std::size_t r = 0; r < n_mo; ++r) {
-      const std::size_t rf = act_to_full[r];
-      for (std::size_t s = 0; s < n_mo; ++s) {
-        dst_p[r * n_mo + s] = src_p[rf * n_mo_full + act_to_full[s]];
+  // Reuse the session DF tensor directly when the active occupied set is the full occupied set.
+  bool active_is_full = (n_occ == n_occ_full);
+  for (std::size_t i = 0; active_is_full && i < n_occ; ++i) active_is_full = (active_occ[i] == i);
+  std::vector<double> b_mo_act_gathered;
+  if (!active_is_full) {
+    b_mo_act_gathered.assign(n_aux * n_mo * n_mo, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double* src_p = b_mo.data() + p * n_mo_full * n_mo_full;
+      double* dst_p = b_mo_act_gathered.data() + p * n_mo * n_mo;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        const std::size_t rf = act_to_full[r];
+        for (std::size_t s = 0; s < n_mo; ++s) {
+          dst_p[r * n_mo + s] = src_p[rf * n_mo_full + act_to_full[s]];
+        }
       }
     }
   }
+  const std::vector<double>& b_mo_act = active_is_full ? b_mo : b_mo_act_gathered;
   std::vector<double> h_eff_mo(n_mo * n_mo, 0.0);
   for (std::size_t r = 0; r < n_mo; ++r) {
     const std::size_t rf = act_to_full[r];
@@ -2397,6 +2406,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.n_vir_alpha = n_vir;
   res.n_vir_beta = n_vir;
   res.n_frozen_core = n_frz;
+  res.n_frozen_core_alpha = n_frz;
+  res.n_frozen_core_beta = n_frz;
   res.n_cabs = n_cabs;
   res.n_aux = n_aux;
   res.n_obs_ao = state.n_obs_ao;

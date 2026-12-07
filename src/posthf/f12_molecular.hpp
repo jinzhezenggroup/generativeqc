@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 #define GENERATIVEQC_POSTHF_F12_MOLECULAR_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -240,6 +241,41 @@ struct MolecularDfMp2F12Result {
                                 ": frozen-core selection leaves zero active occupied orbitals");
   }
   return active;
+}
+
+/** Reject frozen-core selections that split a degenerate or near-degenerate occupied shell.
+ *
+ * Uses the same 1e-8 Eh boundary tolerance as DF-MP2 in `f12_corrections.cpp` so canonical
+ * correlation energies and analytic forces never depend on the arbitrary SCF orbital rotation
+ * inside a degenerate occupied shell.
+ */
+inline void validate_frozen_core_orbital_gap(std::size_t n_occ_full,
+                                             const std::vector<std::size_t>& active_occ,
+                                             const std::vector<double>& orbital_energies_or_fock,
+                                             std::size_t stride, const char* label) {
+  if (active_occ.empty() || active_occ.size() >= n_occ_full) return;
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  std::vector<bool> is_active(n_occ_full, false);
+  for (std::size_t idx : active_occ) {
+    if (idx < n_occ_full) is_active[idx] = true;
+  }
+  auto eps = [&](std::size_t idx) {
+    return stride == 1 ? orbital_energies_or_fock[idx]
+                       : orbital_energies_or_fock[idx * stride + idx];
+  };
+  for (std::size_t f = 0; f < n_occ_full; ++f) {
+    if (is_active[f]) continue;
+    const double ef = eps(f);
+    for (std::size_t a : active_occ) {
+      const double gap = eps(a) - ef;
+      if (!std::isfinite(gap) || std::abs(gap) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            std::string(label) +
+            ": frozen-core boundary splits degenerate or near-degenerate occupied orbitals; "
+            "freeze or activate the entire degenerate shell");
+      }
+    }
+  }
 }
 
 /** Prepared MO-basis molecular F12 state shared by CPU and CUDA execution paths.

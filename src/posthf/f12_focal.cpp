@@ -578,6 +578,26 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     } else {
       sreq.triples_model = local_cc::SmoothFocalTriplesModel::None;
     }
+    // Reconcile top-level and Smooth DLPNO frozen-core counts (#3588): reject conflicting nonzero
+    // settings and enforce ΔCV core-space compatibility against the effective frozen-core count.
+    if (request.n_frozen_core != 0 && sd.n_frozen_core != 0 &&
+        request.n_frozen_core != sd.n_frozen_core) {
+      throw std::invalid_argument(
+          "F12FocalRequest conflicting frozen-core counts: request.n_frozen_core (" +
+          std::to_string(request.n_frozen_core) + ") != smooth_dlpno.n_frozen_core (" +
+          std::to_string(sd.n_frozen_core) + ")");
+    }
+    const std::size_t effective_frozen_core =
+        sd.n_frozen_core != 0 ? sd.n_frozen_core : request.n_frozen_core;
+    if (request.delta_cv_slot.has_value() &&
+        request.delta_cv_slot->options.n_frozen_valence != effective_frozen_core) {
+      throw std::invalid_argument(
+          "F12FocalRequest incompatible core spaces for Smooth DLPNO: "
+          "delta_cv_slot.options.n_frozen_valence (" +
+          std::to_string(request.delta_cv_slot->options.n_frozen_valence) +
+          ") must equal effective frozen-core count (" + std::to_string(effective_frozen_core) +
+          ")");
+    }
     // Configure RHF & UHF Smooth DLPNO options from F12FocalSmoothDlpnoOptions.
     auto& ro = sreq.rhf_options;
     ro.spatial_cc_options.enable_pao_domain = !sd.full_canonical && sd.enable_pao_domain;
@@ -601,7 +621,7 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     ro.spatial_cc_options.ccsd_options.n_lo = sd.pno_n_lo;
     ro.spatial_cc_options.ccsd_options.n_hi = sd.pno_n_hi;
     ro.spatial_cc_options.ccsd_options.localize_occupied = sd.localize_occupied;
-    ro.spatial_cc_options.ccsd_options.n_frozen_core = sd.n_frozen_core;
+    ro.spatial_cc_options.ccsd_options.n_frozen_core = effective_frozen_core;
     ro.enable_tno_filter = !sd.full_canonical && sd.enable_tno_filter;
     ro.tno_lo = sd.tno_lo;
     ro.tno_hi = sd.tno_hi;
@@ -633,7 +653,7 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     uo.mp2_n_lo = sd.mp2_n_lo;
     uo.mp2_n_hi = sd.mp2_n_hi;
     uo.localize_occupied = sd.localize_occupied;
-    uo.n_frozen_core = sd.n_frozen_core;
+    uo.n_frozen_core = effective_frozen_core;
     uo.enable_tno_filter = !sd.full_canonical && sd.enable_tno_filter;
     uo.tno_lo = sd.tno_lo;
     uo.tno_hi = sd.tno_hi;

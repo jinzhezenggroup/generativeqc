@@ -3736,9 +3736,14 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
         "compute_molecular_df_ccsd_f12b_uhf_cpu: frozen-core selection leaves zero active occupied "
         "orbitals");
   }
+  validate_frozen_core_orbital_gap(oa_full, active_occ_a, state.fock_ri_alpha, n_ri,
+                                   "compute_molecular_df_ccsd_f12b_uhf_cpu(alpha)");
+  validate_frozen_core_orbital_gap(ob_full, active_occ_b, state.fock_ri_beta, n_ri,
+                                   "compute_molecular_df_ccsd_f12b_uhf_cpu(beta)");
   const std::size_t oa = active_occ_a.size();
   const std::size_t ob = active_occ_b.size();
   const std::size_t n_frz = oa_full - oa;
+  const std::size_t n_frz_b = ob_full - ob;
   std::vector<std::size_t> vir_a_full(va, 0), vir_b_full(vb, 0);
   for (std::size_t a = 0; a < va; ++a) vir_a_full[a] = oa_full + a;
   for (std::size_t b = 0; b < vb; ++b) vir_b_full[b] = ob_full + b;
@@ -3795,10 +3800,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<double> v_aa(oa * oa * va * va, 0.0);
   std::vector<double> v_bb(ob * ob * vb * vb, 0.0);
   std::vector<double> v_ab(oa * ob * va * vb, 0.0);
-  std::vector<double> v_vo_aa(oa * oa * va * oa, 0.0);
-  std::vector<double> v_vo_bb(ob * ob * vb * ob, 0.0);
-  std::vector<double> v_vo_ab(oa * ob * va * ob, 0.0);
-  std::vector<double> v_ov_ab(oa * ob * oa * vb, 0.0);
+  std::vector<double> v_vo_aa(options.enable_f12 ? oa * oa * va * oa : 0, 0.0);
+  std::vector<double> v_vo_bb(options.enable_f12 ? ob * ob * vb * ob : 0, 0.0);
+  std::vector<double> v_vo_ab(options.enable_f12 ? oa * ob * va * ob : 0, 0.0);
+  std::vector<double> v_ov_ab(options.enable_f12 ? oa * ob * oa * vb : 0, 0.0);
 
   const std::size_t tile_v = std::max<std::size_t>(1, options.v_tile_size);
   const std::size_t max_tile_v =
@@ -4701,10 +4706,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<double> bar_c_bb_cc = bar_c_bb_from_mp2;
   std::vector<double> bar_c_ab_cc = bar_c_ab_from_mp2;
   std::vector<double> bar_v_aa_cc(s_t2aa, 0.0), bar_v_bb_cc(s_t2bb, 0.0), bar_v_ab_cc(s_t2ab, 0.0);
-  std::vector<double> bar_v_vo_aa_cc(oa * oa * va * oa, 0.0);
-  std::vector<double> bar_v_vo_bb_cc(ob * ob * vb * ob, 0.0);
-  std::vector<double> bar_v_vo_ab_cc(oa * ob * va * ob, 0.0);
-  std::vector<double> bar_v_ov_ab_cc(oa * ob * oa * vb, 0.0);
+  const bool f12_force_cot = options.enable_f12 && compute_forces;
+  std::vector<double> bar_v_vo_aa_cc(f12_force_cot ? oa * oa * va * oa : 0, 0.0);
+  std::vector<double> bar_v_vo_bb_cc(f12_force_cot ? ob * ob * vb * ob : 0, 0.0);
+  std::vector<double> bar_v_vo_ab_cc(f12_force_cot ? oa * ob * va * ob : 0, 0.0);
+  std::vector<double> bar_v_ov_ab_cc(f12_force_cot ? oa * ob * oa * vb : 0, 0.0);
 
   for (std::size_t k = 0; k < s_t1a; ++k) {
     e_cc_conv += g.fov_a[k] * t1a[k];
@@ -5141,6 +5147,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   res.n_vir_alpha = va;
   res.n_vir_beta = vb;
   res.n_frozen_core = n_frz;
+  res.n_frozen_core_alpha = n_frz;
+  res.n_frozen_core_beta = n_frz_b;
   res.n_cabs = n_cabs;
   res.n_aux = n_aux;
   res.n_obs_ao = state.n_obs_ao;

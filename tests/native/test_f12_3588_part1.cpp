@@ -517,6 +517,7 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
 
   // Textbook Stanton-Gauss spin-orbital CCSD + Knizia Eqs. 4.123-4.124 F12b residuals.
   std::size_t iter = 0;
+  bool converged = false;
   for (; iter < 600; ++iter) {
     std::vector<double> tau_tilde(no * no * nv * nv, 0.0);
     std::vector<double> tau(no * no * nv * nv, 0.0);
@@ -710,9 +711,18 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
           }
 
     double max_res = 0.0;
-    for (double x : r1) max_res = std::max(max_res, std::abs(x));
-    for (double x : r2) max_res = std::max(max_res, std::abs(x));
-    if (max_res < 1.0e-13) break;
+    for (double x : r1) {
+      require(std::isfinite(x), "dense spin-orbital CCSD-F12b reference r1 is non-finite");
+      max_res = std::max(max_res, std::abs(x));
+    }
+    for (double x : r2) {
+      require(std::isfinite(x), "dense spin-orbital CCSD-F12b reference r2 is non-finite");
+      max_res = std::max(max_res, std::abs(x));
+    }
+    if (max_res < 1.0e-13) {
+      converged = true;
+      break;
+    }
 
     for (std::size_t i = 0; i < no; ++i)
       for (std::size_t a = 0; a < nv; ++a)
@@ -725,6 +735,8 @@ DenseSpinOrbitalCcsdF12Result solve_independent_dense_spin_orbital_ccsd_f12b(
                                         (F(i, i) + F(j, j) - F(no + a, no + a) - F(no + b, no + b));
   }
 
+  require(converged,
+          "dense spin-orbital CCSD-F12b reference did not converge within 600 iterations");
   return DenseSpinOrbitalCcsdF12Result{e_c_mp2, eval_energy(t1, t2), e_mp2, iter};
 }
 
@@ -736,6 +748,9 @@ void verify_two_step_ccsd_forces(const std::string& label, const generativeqc::c
   auto ana_opts = opts;
   ana_opts.mp2_f12.compute_forces = true;
   const auto ana = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, ana_opts);
+  const std::size_t expected_coords = 3 * obs.atoms.size();
+  require(ana.total_forces.size() == expected_coords,
+          label + " analytic force vector length mismatch");
   auto e_opts = opts;
   e_opts.mp2_f12.compute_forces = false;
 
@@ -743,6 +758,7 @@ void verify_two_step_ccsd_forces(const std::string& label, const generativeqc::c
   double max_err_half = 0.0;
   double max_err_rich = 0.0;
   for (std::size_t coord : coords) {
+    require(coord < expected_coords, label + " coordinate index out of range");
     auto eval = [&](double d) {
       return generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(
                  shift_coord(obs, coord, d), shift_coord(cabs, coord, d),
@@ -756,6 +772,10 @@ void verify_two_step_ccsd_forces(const std::string& label, const generativeqc::c
     const double f_h = -(fp2 - fm2) / (2.0 * h);
     const double f_half = -(fp1 - fm1) / h;
     const double f_rich = (4.0 * f_half - f_h) / 3.0;
+    require(std::isfinite(f_h) && std::isfinite(f_half) && std::isfinite(f_rich),
+            label + " non-finite FD force");
+    require_near(ana.total_forces[coord], f_rich, tol,
+                 label + " Richardson FD force coord " + std::to_string(coord));
     max_err_h = std::max(max_err_h, std::abs(ana.total_forces[coord] - f_h));
     max_err_half = std::max(max_err_half, std::abs(ana.total_forces[coord] - f_half));
     max_err_rich = std::max(max_err_rich, std::abs(ana.total_forces[coord] - f_rich));
@@ -973,7 +993,10 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
   const auto rf_m1 = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, m1);
   const auto uf_m1 = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, um1);
   require_near(rf_m1.total_energy, uf_m1.total_energy, 1.0e-12, "frozen=1 MP2-F12 RHF==UHF E");
-  for (std::size_t c = 0; c < rf_m1.total_forces.size(); ++c) {
+  const std::size_t n_h2o_coords = 3 * obs.atoms.size();
+  require(rf_m1.total_forces.size() == n_h2o_coords && uf_m1.total_forces.size() == n_h2o_coords,
+          "frozen=1 MP2-F12 force vector length mismatch");
+  for (std::size_t c = 0; c < n_h2o_coords; ++c) {
     require_near(rf_m1.total_forces[c], uf_m1.total_forces[c], 1.0e-10,
                  "frozen=1 MP2-F12 RHF==UHF F");
   }
@@ -988,7 +1011,9 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
   const auto r_cc = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, cc_r);
   const auto u_cc = generativeqc::f12::compute_molecular_df_ccsd_f12b_cpu(obs, cabs, aux, cc_u);
   require_near(r_cc.total_energy, u_cc.total_energy, 1.0e-11, "frozen=1 CCSD-F12b(T+) RHF==UHF E");
-  for (std::size_t c = 0; c < r_cc.total_forces.size(); ++c) {
+  require(r_cc.total_forces.size() == n_h2o_coords && u_cc.total_forces.size() == n_h2o_coords,
+          "frozen=1 CCSD-F12b(T+) force vector length mismatch");
+  for (std::size_t c = 0; c < n_h2o_coords; ++c) {
     require_near(r_cc.total_forces[c], u_cc.total_forces[c], 1.0e-10,
                  "frozen=1 CCSD-F12b(T+) RHF==UHF F");
   }
@@ -1020,6 +1045,9 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
     up1.compute_forces = true;
     const auto r0 = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs_p, cabs_p, aux_p, up0);
     const auto r1 = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs_p, cabs_p, aux_p, up1);
+    const std::size_t expected_p_coords = 3 * obs_p.atoms.size();
+    require(r1.total_forces.size() == expected_p_coords,
+            "UHF H2O+ frozen=1 MP2-F12 force vector length mismatch");
     require_near(r1.hf_energy, r0.hf_energy, 1.0e-14, "UHF H2O+ frozen=1 HF invariance");
     require_near(r1.cabs_singles_energy, r0.cabs_singles_energy, 1.0e-14,
                  "UHF H2O+ frozen=1 CABS invariance");
@@ -1028,6 +1056,7 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
     const double h = 1.0e-3;
     double max_err = 0.0;
     for (std::size_t coord : {std::size_t{2}, std::size_t{5}}) {
+      require(coord < expected_p_coords, "UHF H2O+ frozen=1 MP2-F12 coord out of range");
       auto ev = [&](double d) {
         return generativeqc::f12::compute_molecular_df_mp2_f12_cpu(
                    shift_coord(obs_p, coord, d), shift_coord(cabs_p, coord, d),
@@ -1037,6 +1066,10 @@ void test_frozen_core_invariants_forces_cuda_and_focal_guards() {
       const double fh = -(ev(h) - ev(-h)) / (2.0 * h);
       const double f2 = -(ev(0.5 * h) - ev(-0.5 * h)) / h;
       const double fr = (4.0 * f2 - fh) / 3.0;
+      require(std::isfinite(fh) && std::isfinite(f2) && std::isfinite(fr),
+              "UHF H2O+ frozen=1 MP2-F12 non-finite FD force");
+      require_near(r1.total_forces[coord], fr, 1.0e-8,
+                   "UHF H2O+ frozen=1 MP2-F12 FD coord " + std::to_string(coord));
       max_err = std::max(max_err, std::abs(r1.total_forces[coord] - fr));
     }
     require(max_err < 1.0e-8, "UHF H2O+ frozen=1 MP2-F12 FD mismatch: " + std::to_string(max_err));

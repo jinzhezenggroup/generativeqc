@@ -129,6 +129,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   const std::vector<std::size_t> active_occ =
       resolve_active_occupied_indices(n_occ, options.n_frozen_core, options.frozen_occupied_indices,
                                       "compute_molecular_df_mp2_f12_cuda");
+  validate_frozen_core_orbital_gap(n_occ, active_occ, state.orbital_energies_obs, 1,
+                                   "compute_molecular_df_mp2_f12_cuda");
   const std::size_t n_act = active_occ.size();
   const std::size_t n_frz = n_occ - n_act;
   const std::size_t n_vir = state.n_vir;

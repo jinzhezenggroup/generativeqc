@@ -1,9 +1,11 @@
 """Termwise verification of canonical RHF and UHF CCSD-F12b equations (#3588 1.1a & 1.1b).
 
 Compares the SP-dressed spatial RHF and spin-orbital UHF (aa, bb, ab) residuals
-and geminal energy couplings implemented in src/posthf/f12_ccsd.cpp and
-src/posthf/f12_ccsd_uhf.cpp against the compiler reference programs
-(f12_residual, f12_geminal_energy, uccsd_f12_sources) and verifies:
+and geminal energy couplings produced by the compiler reference programs
+(f12_residual, f12_geminal_energy, uccsd_f12_sources) against NumPy formulas.
+These tests do not invoke the native routines in src/posthf/f12_ccsd.cpp or
+src/posthf/f12_ccsd_uhf.cpp (native parity is verified separately in
+tests/native/test_f12_3588_part1.cpp). This module verifies:
   1. Connected-only C*t2 energy coupling (no factor-of-2 double counting, no t1*t1).
   2. Complete V_vv, -V_vo t1 - t1 V_ov doubles terms, singles source, and singles
      energy back-coupling (Knizia Eqs. 4.123-4.127).
@@ -132,10 +134,24 @@ def test_rhf_ccsd_f12b_residuals_and_energy_match_compiler_ir() -> None:
 
     # 4. Issue #3588 section 1.1b exact scalar reproducer:
     #    no=1, nv=1, t1=0, C=0, V_vv=0.06, V_vo=V_ov=0.04 => r1=0.02, r2=0.03.
-    w_vv_1 = 0.5 * 0.06
-    w_vo_1 = 0.5 * 0.04
-    assert abs((2.0 * w_vo_1 - w_vo_1) - 0.02) < 1e-15
-    assert abs(w_vv_1 - 0.03) < 1e-15
+    prog_scalar = fixed_pair_cc_residual(1, 1, diagonal=True)
+    out_scalar = execute(
+        prog_scalar,
+        {
+            "t1": np.zeros((1, 1)),
+            "v_vv": np.array([[0.06]]),
+            "v_ov": np.array([[0.04]]),
+            "v_vo": np.array([[0.04]]),
+            "fock_coupling_vv": np.zeros((1, 1)),
+            "select_m": np.array([1.0]),
+        },
+    )
+    np.testing.assert_allclose(
+        out_scalar.outputs["singles_m"], np.array([0.02]), rtol=0.0, atol=1e-15
+    )
+    np.testing.assert_allclose(
+        out_scalar.outputs["doubles_mn"], np.array([[0.03]]), rtol=0.0, atol=1e-15
+    )
 
 
 def test_uhf_ccsd_f12b_nonzero_spin_blocks_match_compiler_ir() -> None:

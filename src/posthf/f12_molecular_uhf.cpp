@@ -2388,6 +2388,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
         "compute_molecular_df_mp2_f12_uhf_cpu: frozen-core selection leaves zero active occupied "
         "orbitals");
   }
+  validate_frozen_core_orbital_gap(na, active_occ_a, st.fock_ri_alpha, n_ri,
+                                   "compute_molecular_df_mp2_f12_uhf_cpu(alpha)");
+  validate_frozen_core_orbital_gap(nb, active_occ_b, st.fock_ri_beta, n_ri,
+                                   "compute_molecular_df_mp2_f12_uhf_cpu(beta)");
 
   // 2a. Same-spin triplet pairs (alpha-alpha and beta-beta, i < j over active occupied).
   auto eval_same_spin_sector = [&](std::size_t n_occ_s, std::size_t n_vir_s,
