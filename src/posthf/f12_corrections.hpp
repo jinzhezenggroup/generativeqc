@@ -166,6 +166,8 @@ struct KohnTf12EnergyResult {
   double f12_cabs_triples_energy{0.0};
   double total_tf12_energy{0.0};
   std::size_t contraction_work{0};
+  /** Explicit name of the retained (T)-F12 term subset (#3588 1.3a). */
+  std::string truncation_name;
 };
 
 /** Evaluate #3202 energy-only closed-shell RHF singlet Köhn extended-SP (T)-F12.

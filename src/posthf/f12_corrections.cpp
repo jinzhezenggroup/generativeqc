@@ -2479,6 +2479,15 @@ KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
   out.f12_virtual_coupling_energy = e_tot_vir_acc - e_conv_acc;
   out.f12_cabs_triples_energy = e_cabs_acc;
   out.total_tf12_energy = e_tot_vir_acc + e_cabs_acc;
+  if (has_vir_coupling && has_cabs_block) {
+    out.truncation_name = "truncated_vir_and_1cabs_coupling";
+  } else if (has_vir_coupling) {
+    out.truncation_name = "truncated_vir_coupling_only";
+  } else if (has_cabs_block) {
+    out.truncation_name = "truncated_1cabs_only";
+  } else {
+    out.truncation_name = "conventional_t_zero_f12";
+  }
   return out;
 }
 

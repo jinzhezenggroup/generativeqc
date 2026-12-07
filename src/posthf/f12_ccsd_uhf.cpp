@@ -4852,6 +4852,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   // 8. Optional spin-blocked UHF perturbative triples: ConventionalT or TPlus (#3202, #3530).
   double e_t_conv = 0.0;
   double e_triples = 0.0;
+  std::vector<double> tplus_mp2_out;
+  std::vector<double> tplus_f12_out;
+  std::vector<double> tplus_triples_out;
+  std::vector<double> tplus_scales_out;
   std::array<double, 16> telemetry{};
   std::optional<MolecularF12UhfRiCotangents> triples_cot;
   std::vector<double> grad_t1a_t, grad_t1b_t, grad_t2aa_t, grad_t2ab_t, grad_t2bb_t;
@@ -4896,6 +4900,22 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     } else {
       e_triples = e_t_conv;
       telemetry[9] = 1.0;
+    }
+    tplus_mp2_out.reserve(oa + ob);
+    tplus_f12_out.reserve(oa + ob);
+    tplus_triples_out.reserve(oa + ob);
+    tplus_scales_out.reserve(oa + ob);
+    for (std::size_t i = 0; i < oa; ++i) {
+      tplus_mp2_out.push_back(e_mp2_occ_a[i]);
+      tplus_f12_out.push_back(options.enable_f12 ? e_f12_occ_a[i] : 0.0);
+      tplus_triples_out.push_back(t_fwd.e_occ_alpha[i]);
+      tplus_scales_out.push_back(w_t_a[i]);
+    }
+    for (std::size_t i = 0; i < ob; ++i) {
+      tplus_mp2_out.push_back(e_mp2_occ_b[i]);
+      tplus_f12_out.push_back(options.enable_f12 ? e_f12_occ_b[i] : 0.0);
+      tplus_triples_out.push_back(t_fwd.e_occ_beta[i]);
+      tplus_scales_out.push_back(w_t_b[i]);
     }
 
     if (compute_forces) {
@@ -5138,6 +5158,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   res.delta_ccsd_f12b_energy = e_cc_f12b - e_mp2_ref;
   res.conventional_triples_energy = e_t_conv;
   res.triples_energy = e_triples;
+  res.tplus_mp2_occ = std::move(tplus_mp2_out);
+  res.tplus_f12_occ = std::move(tplus_f12_out);
+  res.tplus_triples_occ = std::move(tplus_triples_out);
+  res.tplus_scale_factors = std::move(tplus_scales_out);
   res.total_energy =
       res.hf_energy + res.cabs_singles_energy + res.ccsd_f12b_corr_energy + res.triples_energy;
   res.n_occ = oa_full;
