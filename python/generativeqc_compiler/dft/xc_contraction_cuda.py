@@ -615,15 +615,22 @@ __global__ void tiled_diagonal_potential(const double* ao, const double* work, I
       potential, totals, accumulate, error, ao_ids, full_n, blockIdx.z, weights);
 }
 
-__global__ void mirror_symmetric_potential(double* potential, I full_n, I spins) {
-  const I total = spins * full_n * full_n;
+__global__ void mirror_symmetric_potential(double* potential, I n, I full_n, I spins,
+                                           const size_t* ao_ids = nullptr) {
+  const I total = spins * n * n;
   const I idx = I(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= total) return;
-  const I matrix = full_n * full_n;
+  const I matrix = n * n;
   const I spin = idx / matrix;
   const I rem = idx - spin * matrix;
-  const I row = rem / full_n, col = rem - row * full_n;
-  if (row > col) potential[idx] = potential[(spin * full_n + col) * full_n + row];
+  const I mu = rem / n, nu = rem - mu * n;
+  if (mu < nu) {
+    const I row = ao_ids ? static_cast<I>(ao_ids[mu]) : mu;
+    const I col = ao_ids ? static_cast<I>(ao_ids[nu]) : nu;
+    const I lo = row <= col ? row : col, hi = row <= col ? col : row;
+    potential[(spin * full_n + hi) * full_n + lo] =
+        potential[(spin * full_n + lo) * full_n + hi];
+  }
 }
 
 inline bool tiled_xc_admitted(I n, I count, I spins, I work_jets) {
@@ -697,8 +704,8 @@ inline void generated_potential(cudaStream_t stream, const double* ao,
           ao,work,n,count,work_jets,point_totals,potential,totals,accumulate,error,ao_ids,full_n,weights);
       if (split_k > 1) {
         generativeqc_tensor::cuda_check(cudaGetLastError());
-        mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*full_n*full_n,256),256,0,stream>>>(
-            potential, full_n, spins);
+        mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*n*n,256),256,0,stream>>>(
+            potential, n, full_n, spins, ao_ids);
       }
       return;
     }
@@ -709,8 +716,8 @@ inline void generated_potential(cudaStream_t stream, const double* ao,
         ao,work,n,count,work_jets,point_totals,potential,totals,accumulate,error,ao_ids,full_n);
     if (split_k > 1) {
       generativeqc_tensor::cuda_check(cudaGetLastError());
-      mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*full_n*full_n,256),256,0,stream>>>(
-          potential, full_n, spins);
+      mirror_symmetric_potential<<<generativeqc_tensor::blocks(spins*n*n,256),256,0,stream>>>(
+          potential, n, full_n, spins, ao_ids);
     }
   } else {
     if (!accumulate) {

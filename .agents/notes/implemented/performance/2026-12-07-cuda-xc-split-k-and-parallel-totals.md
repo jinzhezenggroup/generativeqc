@@ -17,7 +17,7 @@ On high-SM, low-FP64-throughput CUDA GPUs (e.g., RTX 5090 `sm_120`, 170 SMs, `fp
    - Each `(tile_pair, split_id, spin)` CTA reduces a disjoint contiguous `TILE`-aligned point slice `[k_begin, k_end)` and accumulates via FP64 `atomicAdd` into the canonical upper triangle `(lo <= hi)` of pre-initialized `potential` storage, followed by a single `mirror_symmetric_potential` pass so `V[i, j] == V[j, i]` bit-for-bit regardless of CTA atomic arrival order. Only `split_id == 0` performs the `point_totals` epilogue.
    - Applies to both GGA (`tiled_potential<double>`) and meta-GGA (`tiled_diagonal_potential<double>`), with zero additional device memory and no change to FP32 or large-AO paths.
 2. **Channel-parallel multi-warp compensated XC total reduction**:
-   - Extended `accumulate_compensated_xc_totals` to accept `gridDim.x == 3` (one CTA per channel) and arbitrary block sizes up to 1024 threads (32 warps), combining per-warp two-word `(sum, correction)` Neumaier states in shared memory before updating `totals[channel]` and `totals[channel + 3]`.
+   - Extended `accumulate_compensated_xc_totals` to accept `gridDim.x == 3` (one CTA per channel) and one-dimensional blocks of 32–1024 threads in multiples of 32 (1–32 full warps), combining per-warp two-word `(sum, correction)` Neumaier states in shared memory before updating `totals[channel]` and `totals[channel + 3]`.
    - Updated `src/dft/cuda_xc_kernels.cuh` to launch `<<<3, 256>>>` while preserving full backward compatibility with `<<<1, 32>>>`.
 
 ## Rejected alternatives

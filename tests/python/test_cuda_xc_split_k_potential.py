@@ -107,19 +107,19 @@ def test_split_k_tiled_potential_matches_numpy_einsum_oracle(
 extern "C" int run_split_k_potential(
     const double* ao, const double* work, long long n, long long count,
     long long spins, long long split_k, double* potential, int* error,
-    cudaStream_t stream) {
+    const size_t* ao_ids, long long full_n, cudaStream_t stream) {
   const long long tiles = (n + 15) / 16;
   const long long tile_pairs = tiles * (tiles + 1) / 2;
   tiled_potential<double>
       <<<dim3(tile_pairs, split_k, spins), dim3(16, 16), 0, stream>>>(
           ao, work, n, count, 1, nullptr, potential, nullptr, true, error,
-          nullptr, n);
+          ao_ids, full_n);
   auto err = cudaGetLastError();
   if (err != cudaSuccess) return err;
   if (split_k > 1) {
     const long long total = spins * n * n;
     mirror_symmetric_potential<<<(total + 255) / 256, 256, 0, stream>>>(
-        potential, n, spins);
+        potential, n, full_n, spins, ao_ids);
     err = cudaGetLastError();
   }
   return err;
@@ -158,6 +158,8 @@ extern "C" int run_split_k_potential(
         ctypes.c_void_p,
         ctypes.c_void_p,
         ctypes.c_void_p,
+        ctypes.c_longlong,
+        ctypes.c_void_p,
     ]
     lib.run_split_k_potential.restype = ctypes.c_int
 
@@ -185,6 +187,8 @@ extern "C" int run_split_k_potential(
             split_k,
             d_pot.data.ptr,
             d_err.data.ptr,
+            0,
+            n,
             cupy.cuda.Stream.null.ptr,
         )
         assert rc == 0
@@ -193,3 +197,43 @@ extern "C" int run_split_k_potential(
         actual = d_pot.get()
         np.testing.assert_array_equal(actual, np.swapaxes(actual, -1, -2))
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+    # Also test an indexed active-AO subset mapped into a larger full_n matrix:
+    # mapped pairs must match the oracle bit-exactly symmetrically while
+    # unmapped entries remain untouched.
+    full_n = n + 19
+    ao_ids = rng.permutation(full_n)[:n].astype(np.uintp)
+    full_prior = rng.standard_normal((spins, full_n, full_n), dtype=np.float64)
+    full_prior = 0.5 * (full_prior + np.swapaxes(full_prior, -1, -2))
+    full_expected = full_prior.copy()
+    idx = np.ix_(ao_ids, ao_ids)
+    for s in range(spins):
+        full_expected[s][idx] += cross[s] + cross[s].T
+    d_ids = cupy.asarray(ao_ids)
+    d_full_pot = cupy.asarray(full_prior.copy())
+    d_err = cupy.zeros(1, dtype=cupy.int32)
+    rc = lib.run_split_k_potential(
+        d_ao.data.ptr,
+        d_work.data.ptr,
+        n,
+        count,
+        spins,
+        8,
+        d_full_pot.data.ptr,
+        d_err.data.ptr,
+        d_ids.data.ptr,
+        full_n,
+        cupy.cuda.Stream.null.ptr,
+    )
+    assert rc == 0
+    cupy.cuda.Stream.null.synchronize()
+    assert int(d_err.get()[0]) == 0
+    full_actual = d_full_pot.get()
+    np.testing.assert_array_equal(full_actual, np.swapaxes(full_actual, -1, -2))
+    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
+    unmapped = np.setdiff1d(np.arange(full_n), ao_ids)
+    for s in range(spins):
+        np.testing.assert_array_equal(
+            full_actual[s][np.ix_(unmapped, unmapped)],
+            full_prior[s][np.ix_(unmapped, unmapped)],
+        )
