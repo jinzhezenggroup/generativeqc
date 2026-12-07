@@ -1,0 +1,111 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "absolute_energy_bound_Eh": 1e-06,
+  "cycle_multiplier": 1.5,
+  "cycle_offset": 5,
+  "windows": {
+    "tune-l3": {
+      "archive_sha256": "e70f1781a34ee3de1c71cbd0e4042eb29a9f121a473981f166b89bce3ae24f08",
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "2f1732ecc26043be2ef04a6e58e497e5afd64365e3d1d2b087cc795ad3fbb88a",
+      "acceptance_sha256": "9ad9b0f93199d152ab35fa97c57e4f844a0e1576924b3f9b7b0c32b85572b036",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+      "arms": {
+        "df": {
+          "counted_pairs": 275,
+          "energy_flags": 0,
+          "iteration_flags": 0,
+          "both_flags": 0,
+          "missing_energy": [],
+          "missing_iterations": [],
+          "flagged": []
+        },
+        "direct": {
+          "counted_pairs": 275,
+          "energy_flags": 0,
+          "iteration_flags": 0,
+          "both_flags": 0,
+          "missing_energy": [],
+          "missing_iterations": [],
+          "flagged": []
+        }
+      }
+    },
+    "tune-l5": {
+      "archive_sha256": "0ecd3b24c2bd6e5b56d26a390a48ea8b085da2ce1be7f4c9e6b3c2c74d9579ad",
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "2f1732ecc26043be2ef04a6e58e497e5afd64365e3d1d2b087cc795ad3fbb88a",
+      "acceptance_sha256": "9ad9b0f93199d152ab35fa97c57e4f844a0e1576924b3f9b7b0c32b85572b036",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+      "arms": {
+        "df": {
+          "counted_pairs": 275,
+          "energy_flags": 0,
+          "iteration_flags": 0,
+          "both_flags": 0,
+          "missing_energy": [],
+          "missing_iterations": [],
+          "flagged": []
+        },
+        "direct": {
+          "counted_pairs": 275,
+          "energy_flags": 0,
+          "iteration_flags": 0,
+          "both_flags": 0,
+          "missing_energy": [],
+          "missing_iterations": [],
+          "flagged": []
+        }
+      }
+    },
+    "dev-l3": {
+      "archive_sha256": "8107a6e1793f6a901aa57882fb9f40210bdab6a6986f457acc5c898d43c56c32",
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "e145249c081537fa497da1e997db67c3a97a622d14bd419329d0b3477f8bfbf6",
+      "acceptance_sha256": "7bd8b19c03a8a8ed20308f64bb978b1ade754acc51d61d8bc9eabfb2d8835130",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+      "arms": {
+        "df": {
+          "counted_pairs": 3600,
+          "energy_flags": 2,
+          "iteration_flags": 2,
+          "both_flags": 2,
+          "missing_energy": [],
+          "missing_iterations": [],
+          "flagged": [
+            {
+              "id": "t1x:C6H8O/rxn6795:56",
+              "delta_energy_Eh": 0.16041345803171225,
+              "energy_flag": true,
+              "gqc_iterations": 25,
+              "gpu4pyscf_cycles": 13,
+              "iteration_limit": 24.5,
+              "iteration_flag": true,
+              "gqc_converged": true,
+              "gpu4pyscf_converged": true,
+              "gqc_route": "fitted"
+            },
+            {
+              "id": "t1x:C7H12/rxn9584:663",
+              "delta_energy_Eh": 0.2433852588130776,
+              "energy_flag": true,
+              "gqc_iterations": 63,
+              "gpu4pyscf_cycles": 12,
+              "iteration_limit": 23.0,
+              "iteration_flag": true,
+              "gqc_converged": true,
+              "gpu4pyscf_converged": true,
+              "gqc_route": "fitted"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

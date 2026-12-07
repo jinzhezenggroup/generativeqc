@@ -1,0 +1,76 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "cases": {
+    "t1x:C6H8O/rxn6795:56": {
+      "basis_hashes": {
+        "orbital_basis_sha256": "8d19174ab887135718eaf4b9bb4614520e3f9891863601c497bc8a3579422b80",
+        "aux_basis_sha256": "a9002b5f4c88749c774209b074493b44d930cad5632f7362639ed4c4f700cb66"
+      },
+      "gqc": {
+        "id": "t1x:C6H8O/rxn6795:56",
+        "energy": -308.2322741921615,
+        "iterations": 25,
+        "G1_converged": true,
+        "passed": true,
+        "initial_guess": {
+          "kind": "huckel",
+          "outcome": "used",
+          "work_counters_complete": true,
+          "preliminary_iterations": 15,
+          "preliminary_fock_builds": 15,
+          "target_attempts": 1,
+          "discarded_target_iterations": 0,
+          "discarded_target_fock_builds": 0,
+          "preparation_numeric_capacity": 18821720,
+          "preparation_seconds": 0.00945387
+        },
+        "range_exchange_route": "fitted",
+        "production_index_1": 3
+      },
+      "gpu4pyscf": {
+        "id": "t1x:C6H8O/rxn6795:56",
+        "energy": -308.39268765019324,
+        "cycles": 13,
+        "G1_converged": true,
+        "passed": true,
+        "production_index_1": 3
+      }
+    },
+    "t1x:C7H12/rxn9584:663": {
+      "basis_hashes": {
+        "orbital_basis_sha256": "8d19174ab887135718eaf4b9bb4614520e3f9891863601c497bc8a3579422b80",
+        "aux_basis_sha256": "a9002b5f4c88749c774209b074493b44d930cad5632f7362639ed4c4f700cb66"
+      },
+      "gqc": {
+        "id": "t1x:C7H12/rxn9584:663",
+        "energy": -273.43796111747685,
+        "iterations": 63,
+        "G1_converged": true,
+        "passed": true,
+        "initial_guess": {
+          "kind": "huckel",
+          "outcome": "used",
+          "work_counters_complete": true,
+          "preliminary_iterations": 8,
+          "preliminary_fock_builds": 8,
+          "target_attempts": 1,
+          "discarded_target_iterations": 0,
+          "discarded_target_fock_builds": 0,
+          "preparation_numeric_capacity": 19071576,
+          "preparation_seconds": 0.009448747
+        },
+        "range_exchange_route": "fitted",
+        "production_index_1": 7
+      },
+      "gpu4pyscf": {
+        "id": "t1x:C7H12/rxn9584:663",
+        "energy": -273.6813463762899,
+        "cycles": 12,
+        "G1_converged": true,
+        "passed": true,
+        "production_index_1": 7
+      }
+    }
+  },
+  "source_archive_sha256": "8107a6e1793f6a901aa57882fb9f40210bdab6a6986f457acc5c898d43c56c32"
+}

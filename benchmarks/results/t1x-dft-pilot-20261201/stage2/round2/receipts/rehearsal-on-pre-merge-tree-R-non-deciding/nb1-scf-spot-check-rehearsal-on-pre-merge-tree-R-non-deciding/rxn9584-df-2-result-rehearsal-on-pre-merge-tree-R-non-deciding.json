@@ -1,0 +1,298 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "id": "t1x:C7H12/rxn9584:663",
+  "jk": "df",
+  "attempt": 2,
+  "returncode": 0,
+  "error": null,
+  "started": "2026-12-07T15:13:55Z",
+  "finished": "2026-12-07T15:14:01Z",
+  "row": {
+    "id": "t1x:C7H12/rxn9584:663",
+    "role": "production",
+    "wall_start_unix": 1796656437.9428058,
+    "seconds": 1.9338850190397352,
+    "wall_end_unix": 1796656439.876692,
+    "status": "returned",
+    "energy": -273.43796111747685,
+    "forces_eh_per_bohr": [
+      [
+        -0.0006274847588025878,
+        -0.00604051834556385,
+        0.002138396787360497
+      ],
+      [
+        -0.045937534838775385,
+        0.01746878161495813,
+        0.007413206092246938
+      ],
+      [
+        0.0068224156752072496,
+        -0.0030241789872911262,
+        0.003545660137636908
+      ],
+      [
+        -0.06199825550559712,
+        0.00024199352522003004,
+        0.0023732349655207763
+      ],
+      [
+        -0.0013890157844169693,
+        0.0014350433527487994,
+        -0.010190179018531809
+      ],
+      [
+        0.39080351057125284,
+        -0.02475292255827588,
+        -0.026304612988970355
+      ],
+      [
+        -0.27231909895748707,
+        -3.0153796117815546e-06,
+        0.027463416271352514
+      ],
+      [
+        0.0005425665438433536,
+        -0.0001636643166693652,
+        -0.0009091150699356287
+      ],
+      [
+        -0.0005814469661242772,
+        0.00010115530465582001,
+        -0.002096613713280071
+      ],
+      [
+        -0.0002307637011289554,
+        0.0007915340037073504,
+        4.3204261878537764e-05
+      ],
+      [
+        -0.004417929263087039,
+        -0.0018811771240576647,
+        0.007131711401184182
+      ],
+      [
+        -0.007225391476130549,
+        0.008524268483639165,
+        -0.005158348490514886
+      ],
+      [
+        -0.002367118015225822,
+        0.0030263629241571444,
+        -0.005638922082884135
+      ],
+      [
+        -0.0009022595591603455,
+        0.002341145397125377,
+        -0.002840888413890852
+      ],
+      [
+        0.0009560814411201657,
+        -0.00039109746182242056,
+        -0.0001691661195271088
+      ],
+      [
+        -0.001999268965419243,
+        0.0007247327023043315,
+        0.0013638671809608205
+      ],
+      [
+        -0.0006808857394058343,
+        0.0004302294179796551,
+        -0.0007667657020491436
+      ],
+      [
+        0.004545203626769745,
+        0.0004648840224651986,
+        0.003648601078982794
+      ],
+      [
+        -0.002993324327315028,
+        0.0007064434242360224,
+        -0.001046686577934386
+      ]
+    ],
+    "G1_converged": true,
+    "G2_finite": true,
+    "net_force_max": 3.9440672949808686e-13,
+    "G3_net_force": true,
+    "net_torque_max": 0.0002171419292070799,
+    "G4_net_torque": true,
+    "passed": true,
+    "device_memory_mib_after": 716,
+    "gpu_memory_used_mib_after": 725,
+    "iterations": 63,
+    "fock_builds": 63,
+    "mixed_stage_fock_builds": 0,
+    "strict_stage_fock_builds": 63,
+    "post_scf_fock_builds": 0,
+    "executed_backend": "cuda",
+    "final_energy_change": 3.57295021343702e-11,
+    "final_density_rms": 2.860339330183625e-07,
+    "final_physical_residual_rms": 1.5227506790325488e-07,
+    "final_physical_residual_max": 1.5227506790325488e-07,
+    "final_density_change_max": 2.860339330183625e-07,
+    "initial_guess": {
+      "kind": "huckel",
+      "outcome": "used",
+      "work_counters_complete": true,
+      "preliminary_iterations": 8,
+      "preliminary_fock_builds": 8,
+      "target_attempts": 1,
+      "discarded_target_iterations": 0,
+      "discarded_target_fock_builds": 0,
+      "preparation_numeric_capacity": 19071576,
+      "preparation_seconds": 0.010821015
+    },
+    "incremental_direct_jk": null,
+    "range_exchange_route": "fitted",
+    "native_ks_execution": {
+      "full_range_storage": 2,
+      "erf_storage": 2,
+      "full_range_packed_by_policy": true,
+      "erf_packed_by_policy": true,
+      "df_erf_response_refused": false,
+      "exact_erf_actions": 0,
+      "geometry_rys_actions": 0,
+      "gpu_replay_erf_actions": 0,
+      "erf_force_panel": 512,
+      "capacity_spectral_panel": true,
+      "scf_tile_points": 8192,
+      "force_tile_points": 8192,
+      "compact_xc_eligible": true,
+      "compact_xc_force_matched": true,
+      "compact_xc_descended": false,
+      "xc_builds": 63,
+      "indexed_xc_builds": 63,
+      "occupied_xc_provisional_builds": 10,
+      "warm_energy_rebase_builds": 0,
+      "compact_range_df_eligible": true
+    },
+    "nonlocal_work": null,
+    "seconds_since_process_start": 4.279204342979938
+  },
+  "summary": {
+    "engine": "gqc",
+    "method": "wb97x",
+    "jk": "df",
+    "stream": "C7H12/rxn9584",
+    "natoms": 19,
+    "symbols": [
+      "C",
+      "C",
+      "C",
+      "C",
+      "C",
+      "C",
+      "C",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H",
+      "H"
+    ],
+    "settings": {
+      "method": "wb97x-rks",
+      "policy": "standard",
+      "jk": "df",
+      "density_fitting": "cuda",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "energy_tolerance": null,
+      "density_tolerance": null,
+      "grid": "treutler(3)",
+      "grid_points": 216522,
+      "vv10_grid": {
+        "applicable": false,
+        "requested_level": null
+      },
+      "versions": {
+        "cupy": "13.6.0"
+      }
+    },
+    "gates": {
+      "net_force": 1e-08,
+      "net_torque": 0.002,
+      "note": "measure gates frozen from the tune block",
+      "provenance": {
+        "tune_root": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97x-589b5c1/tune-l3",
+        "method": "wb97x",
+        "level": 3,
+        "maxima": {
+          "net_torque": 0.000951150458732161,
+          "net_torque_by_arm": {
+            "gqc-df": 0.0009498409023257785,
+            "gqc-direct": 0.0009496366664934685,
+            "gpu4pyscf-df": 0.000951150458732161,
+            "gpu4pyscf-direct": 0.0009509477242294653
+          }
+        },
+        "rule": "G3 is fixed at 1e-8 Eh/Bohr. G4 is twice the largest net torque over all four tune arms, rounded up to one significant digit."
+      }
+    },
+    "required_gates": [
+      "G1_converged",
+      "G2_finite",
+      "G3_net_force",
+      "G4_net_torque"
+    ],
+    "ids_file_sha256": "6f7b95e663d2929492e35f6e2cd1f5448b214f3e244a72c24a8bd1ae787bdd54",
+    "geometries_sha256": "6ffa21ccc143dbe6eb039d7641cc34e96382d450f4ef6ba6b457c351fc9ee286",
+    "orbital_basis_sha256": "8d19174ab887135718eaf4b9bb4614520e3f9891863601c497bc8a3579422b80",
+    "aux_basis_sha256": "a9002b5f4c88749c774209b074493b44d930cad5632f7362639ed4c4f700cb66",
+    "script_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+    "library": "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/snapshot/build/libgenerativeqc.so",
+    "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+    "host": "gqc-dft-t1x-wb97x-1203--ec385d472c98-kfxtvixujf",
+    "python": "3.11.16 (main, Sep  1 2026, 14:18:37) [Clang 22.1.3 ]",
+    "process_start_unix": 1796656435.7808967,
+    "threads": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1"
+    },
+    "cupy_cache_dir": "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn9584-df-2-rehearsal-on-pre-merge-tree-R-non-deciding-cupy-cache",
+    "import_seconds": 0.038642483996227384,
+    "setup_seconds": 2.1232234539929777,
+    "end_to_end_seconds": 4.27982093510218,
+    "chain": {
+      "sampled": 1,
+      "returned": 1,
+      "converged": 1,
+      "passed_qc": 1
+    },
+    "failures": [],
+    "oom_like_failures": 0,
+    "per_structure_seconds": {
+      "all_p50": 1.9338850190397352,
+      "all_p90": 1.9338850190397352,
+      "steady_p50": null,
+      "steady_p90": null,
+      "steady_mean": null,
+      "first": 1.9338850190397352,
+      "warmup": null
+    },
+    "warmup": null,
+    "steady_definition": "production structures 2..N",
+    "production_seconds_sum_all_attempts": 1.9338850190397352,
+    "steady_phase_seconds": {
+      "scf": null,
+      "force": null
+    },
+    "steady_iterations_p50": null,
+    "labels_per_gpu_hour_end_to_end": 841.1566872981921,
+    "labels_per_gpu_hour_steady": null,
+    "peak_device_memory_mib_nvidia_smi": 2407,
+    "repeat_first": null
+  }
+}

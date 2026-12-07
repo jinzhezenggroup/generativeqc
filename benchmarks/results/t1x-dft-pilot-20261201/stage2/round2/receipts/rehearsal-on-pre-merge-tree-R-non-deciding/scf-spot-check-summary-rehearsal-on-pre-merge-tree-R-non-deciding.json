@@ -1,0 +1,1046 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "source_archive_sha256": "8107a6e1793f6a901aa57882fb9f40210bdab6a6986f457acc5c898d43c56c32",
+  "cases": {
+    "t1x:C6H8O/rxn6795:56": {
+      "reference_gpu4pyscf_df": {
+        "id": "t1x:C6H8O/rxn6795:56",
+        "energy": -308.39268765019324,
+        "cycles": 13,
+        "G1_converged": true,
+        "passed": true,
+        "production_index_1": 3
+      },
+      "original_gqc_df": {
+        "id": "t1x:C6H8O/rxn6795:56",
+        "energy": -308.2322741921615,
+        "iterations": 25,
+        "G1_converged": true,
+        "passed": true,
+        "initial_guess": {
+          "kind": "huckel",
+          "outcome": "used",
+          "work_counters_complete": true,
+          "preliminary_iterations": 15,
+          "preliminary_fock_builds": 15,
+          "target_attempts": 1,
+          "discarded_target_iterations": 0,
+          "discarded_target_fock_builds": 0,
+          "preparation_numeric_capacity": 18821720,
+          "preparation_seconds": 0.00945387
+        },
+        "range_exchange_route": "fitted",
+        "production_index_1": 3
+      },
+      "cold_calls": [
+        {
+          "arm": "df",
+          "attempt": 1,
+          "row": {
+            "id": "t1x:C6H8O/rxn6795:56",
+            "role": "production",
+            "wall_start_unix": 1796656413.6531625,
+            "seconds": 1.0393893809523433,
+            "wall_end_unix": 1796656414.6925533,
+            "status": "returned",
+            "energy": -308.2322741921615,
+            "forces_eh_per_bohr": [
+              [
+                -0.002851794054929968,
+                -0.002154185983923057,
+                -0.0014165266198904458
+              ],
+              [
+                0.004061389878895483,
+                0.07563662771279009,
+                -0.004070986596763193
+              ],
+              [
+                0.024747123526522197,
+                -0.020895045508964927,
+                -0.012581968740773775
+              ],
+              [
+                0.04222902333337686,
+                0.009124604103495138,
+                -0.08478409045401669
+              ],
+              [
+                -0.07801558657042129,
+                -0.022509227898842354,
+                0.03769570771506725
+              ],
+              [
+                -0.01021263900787317,
+                0.0063570970936979165,
+                0.024029313312894707
+              ],
+              [
+                0.017635571887493873,
+                -0.01333259092991712,
+                0.04863235182165049
+              ],
+              [
+                -0.0017804889453103545,
+                -0.00017226263021363764,
+                -0.0007243225798768682
+              ],
+              [
+                3.700818028340436e-05,
+                -0.00047276998898726497,
+                0.00014392790238382247
+              ],
+              [
+                0.0012235011065155899,
+                -0.0010810997120443977,
+                -0.0007047986191930367
+              ],
+              [
+                -0.014746629626574581,
+                0.0021682392182049703,
+                0.01130801259285455
+              ],
+              [
+                0.010942084310473277,
+                -0.023890749859843297,
+                -0.013889670092388895
+              ],
+              [
+                0.001927556278384479,
+                0.009354634587155929,
+                0.0020857126957767314
+              ],
+              [
+                -0.0064638166259938235,
+                -0.0016775421391548306,
+                -0.004101464392806231
+              ],
+              [
+                0.011267696328751908,
+                -0.016455728063598407,
+                -0.0016211979440088342
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 9.095779684997751e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.00041864698225831803,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 716,
+            "gpu_memory_used_mib_after": 725,
+            "iterations": 25,
+            "fock_builds": 25,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 25,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.643120311643861e-11,
+            "final_density_rms": 7.500656739779715e-08,
+            "final_physical_residual_rms": 4.4275798875283455e-08,
+            "final_physical_residual_max": 4.4275798875283455e-08,
+            "final_density_change_max": 7.500656739779715e-08,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 15,
+              "preliminary_fock_builds": 15,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 18821720,
+              "preparation_seconds": 0.010862093
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "fitted",
+            "native_ks_execution": {
+              "full_range_storage": 2,
+              "erf_storage": 2,
+              "full_range_packed_by_policy": true,
+              "erf_packed_by_policy": true,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 0,
+              "geometry_rys_actions": 0,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": 512,
+              "capacity_spectral_panel": true,
+              "scf_tile_points": 8192,
+              "force_tile_points": 8192,
+              "compact_xc_eligible": true,
+              "compact_xc_force_matched": true,
+              "compact_xc_descended": false,
+              "xc_builds": 25,
+              "indexed_xc_builds": 25,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": true
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 6.167071673786268
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn6795-df-1-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        },
+        {
+          "arm": "df",
+          "attempt": 2,
+          "row": {
+            "id": "t1x:C6H8O/rxn6795:56",
+            "role": "production",
+            "wall_start_unix": 1796656418.3684943,
+            "seconds": 1.042558804852888,
+            "wall_end_unix": 1796656419.411054,
+            "status": "returned",
+            "energy": -308.2322741921615,
+            "forces_eh_per_bohr": [
+              [
+                -0.0028517940549477316,
+                -0.002154185983922058,
+                -0.0014165266198888915
+              ],
+              [
+                0.004061389878907917,
+                0.07563662771280374,
+                -0.004070986596753423
+              ],
+              [
+                0.02474712352651398,
+                -0.020895045508941834,
+                -0.01258196874081996
+              ],
+              [
+                0.042229023333398175,
+                0.009124604103493361,
+                -0.08478409045401047
+              ],
+              [
+                -0.07801558657042484,
+                -0.02250922789885479,
+                0.03769570771508768
+              ],
+              [
+                -0.010212639007859181,
+                0.006357097093671271,
+                0.024029313312899647
+              ],
+              [
+                0.017635571887487878,
+                -0.013332590929903354,
+                0.04863235182161496
+              ],
+              [
+                -0.0017804889453139072,
+                -0.00017226263021719035,
+                -0.0007243225798745367
+              ],
+              [
+                3.7008180296282944e-05,
+                -0.00047276998899170586,
+                0.00014392790238382247
+              ],
+              [
+                0.001223501106511593,
+                -0.0010810997120430654,
+                -0.0007047986192039168
+              ],
+              [
+                -0.014746629626575913,
+                0.0021682392181916477,
+                0.011308012592858074
+              ],
+              [
+                0.010942084310488376,
+                -0.023890749859829974,
+                -0.013889670092389839
+              ],
+              [
+                0.0019275562783733768,
+                0.009354634587157094,
+                0.0020857126957816163
+              ],
+              [
+                -0.006463816625999597,
+                -0.0016775421391592715,
+                -0.0041014643928035666
+              ],
+              [
+                0.011267696328753685,
+                -0.01645572806359874,
+                -0.0016211979440212687
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 8.59923243723415e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.0004186469824749989,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 716,
+            "gpu_memory_used_mib_after": 725,
+            "iterations": 25,
+            "fock_builds": 25,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 25,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.643120311643861e-11,
+            "final_density_rms": 7.500656739779715e-08,
+            "final_physical_residual_rms": 4.4275798875283455e-08,
+            "final_physical_residual_max": 4.4275798875283455e-08,
+            "final_density_change_max": 7.500656739779715e-08,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 15,
+              "preliminary_fock_builds": 15,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 18821720,
+              "preparation_seconds": 0.010923155
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "fitted",
+            "native_ks_execution": {
+              "full_range_storage": 2,
+              "erf_storage": 2,
+              "full_range_packed_by_policy": true,
+              "erf_packed_by_policy": true,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 0,
+              "geometry_rys_actions": 0,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": 512,
+              "capacity_spectral_panel": true,
+              "scf_tile_points": 8192,
+              "force_tile_points": 8192,
+              "compact_xc_eligible": true,
+              "compact_xc_force_matched": true,
+              "compact_xc_descended": false,
+              "xc_builds": 25,
+              "indexed_xc_builds": 25,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": true
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 3.3161769609432667
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn6795-df-2-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "row": {
+            "id": "t1x:C6H8O/rxn6795:56",
+            "role": "production",
+            "wall_start_unix": 1796656422.9679694,
+            "seconds": 5.851438980083913,
+            "wall_end_unix": 1796656428.8194137,
+            "status": "returned",
+            "energy": -308.2321629432703,
+            "forces_eh_per_bohr": [
+              [
+                -0.0028889137930860898,
+                -0.002152862250427573,
+                -0.001417265140471663
+              ],
+              [
+                0.0040349206179106645,
+                0.07563928402928699,
+                -0.004069898905000091
+              ],
+              [
+                0.024763071930436698,
+                -0.020902792774380785,
+                -0.012578053017143986
+              ],
+              [
+                0.042221097656440776,
+                0.00913308505593946,
+                -0.08479409519034409
+              ],
+              [
+                -0.07799524452605766,
+                -0.022484041400723243,
+                0.03769636421284783
+              ],
+              [
+                -0.010209888748573537,
+                0.006350763342855004,
+                0.024027091722052696
+              ],
+              [
+                0.017639941910056578,
+                -0.013338239628543302,
+                0.048616837543143276
+              ],
+              [
+                -0.0017755359318893937,
+                -0.00015925520775383895,
+                -0.0007215024718063567
+              ],
+              [
+                4.8483292314882576e-05,
+                -0.00048507792730179133,
+                0.00015882308762393826
+              ],
+              [
+                0.0012300652316890037,
+                -0.0010856141118986695,
+                -0.0007180020709218748
+              ],
+              [
+                -0.01475546337708833,
+                0.002173675282752807,
+                0.01130868176936023
+              ],
+              [
+                0.01094151214533512,
+                -0.02389949909996636,
+                -0.013881244826381312
+              ],
+              [
+                0.0019228981232268794,
+                0.009354505527111402,
+                0.0020813877792043023
+              ],
+              [
+                -0.00645321775629315,
+                -0.0016886919082006457,
+                -0.004100541403007751
+              ],
+              [
+                0.011276273224766653,
+                -0.016455238929336424,
+                -0.0016085830893803887
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 8.109068971862143e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.000418792768611613,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 620,
+            "gpu_memory_used_mib_after": 629,
+            "iterations": 25,
+            "fock_builds": 25,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 25,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.704357975750356e-11,
+            "final_density_rms": 7.485691383349581e-08,
+            "final_physical_residual_rms": 4.439701983391228e-08,
+            "final_physical_residual_max": 4.439701983391228e-08,
+            "final_density_change_max": 7.485691383349581e-08,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 15,
+              "preliminary_fock_builds": 15,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 18821720,
+              "preparation_seconds": 0.010926595
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "exact",
+            "native_ks_execution": {
+              "full_range_storage": null,
+              "erf_storage": null,
+              "full_range_packed_by_policy": false,
+              "erf_packed_by_policy": false,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 25,
+              "geometry_rys_actions": 25,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": null,
+              "capacity_spectral_panel": false,
+              "scf_tile_points": 4096,
+              "force_tile_points": 1024,
+              "compact_xc_eligible": false,
+              "compact_xc_force_matched": false,
+              "compact_xc_descended": false,
+              "xc_builds": 25,
+              "indexed_xc_builds": 0,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": false
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 8.116500561125576
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn6795-direct-1-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        }
+      ],
+      "df_repeat": {
+        "energy_difference_Eh": 0.0,
+        "max_force_component_difference_Eh_per_Bohr": 4.618527782440651e-14,
+        "iterations_equal": true
+      },
+      "direct_minus_reference_df_Eh": 0.16052470692295628,
+      "direct_matches_reference_rounded_5_decimals": false
+    },
+    "t1x:C7H12/rxn9584:663": {
+      "reference_gpu4pyscf_df": {
+        "id": "t1x:C7H12/rxn9584:663",
+        "energy": -273.6813463762899,
+        "cycles": 12,
+        "G1_converged": true,
+        "passed": true,
+        "production_index_1": 7
+      },
+      "original_gqc_df": {
+        "id": "t1x:C7H12/rxn9584:663",
+        "energy": -273.43796111747685,
+        "iterations": 63,
+        "G1_converged": true,
+        "passed": true,
+        "initial_guess": {
+          "kind": "huckel",
+          "outcome": "used",
+          "work_counters_complete": true,
+          "preliminary_iterations": 8,
+          "preliminary_fock_builds": 8,
+          "target_attempts": 1,
+          "discarded_target_iterations": 0,
+          "discarded_target_fock_builds": 0,
+          "preparation_numeric_capacity": 19071576,
+          "preparation_seconds": 0.009448747
+        },
+        "range_exchange_route": "fitted",
+        "production_index_1": 7
+      },
+      "cold_calls": [
+        {
+          "arm": "df",
+          "attempt": 1,
+          "row": {
+            "id": "t1x:C7H12/rxn9584:663",
+            "role": "production",
+            "wall_start_unix": 1796656432.2780302,
+            "seconds": 1.9396421948913485,
+            "wall_end_unix": 1796656434.2176738,
+            "status": "returned",
+            "energy": -273.43796111747685,
+            "forces_eh_per_bohr": [
+              [
+                -0.0006274847587626198,
+                -0.006040518345572288,
+                0.0021383967873740417
+              ],
+              [
+                -0.045937534838789595,
+                0.017468781614975004,
+                0.007413206092256708
+              ],
+              [
+                0.0068224156752070275,
+                -0.0030241789872831326,
+                0.0035456601376449015
+              ],
+              [
+                -0.06199825550560867,
+                0.00024199352522868978,
+                0.002373234965534543
+              ],
+              [
+                -0.0013890157843583495,
+                0.0014350433527363649,
+                -0.010190179018533918
+              ],
+              [
+                0.3908035105712315,
+                -0.024752922558286095,
+                -0.02630461298897746
+              ],
+              [
+                -0.2723190989574924,
+                -3.0153796037879488e-06,
+                0.027463416271350738
+              ],
+              [
+                0.0005425665438424654,
+                -0.00016366431667003134,
+                -0.0009091150699398476
+              ],
+              [
+                -0.0005814469661260535,
+                0.00010115530466314748,
+                -0.002096613713274742
+              ],
+              [
+                -0.00023076370112273814,
+                0.000791534003705574,
+                4.320426188075821e-05
+              ],
+              [
+                -0.004417929263096365,
+                -0.0018811771240523356,
+                0.00713171140118507
+              ],
+              [
+                -0.0072253914761314375,
+                0.008524268483638402,
+                -0.005158348490502895
+              ],
+              [
+                -0.002367118015224434,
+                0.0030263629241535916,
+                -0.005638922082883302
+              ],
+              [
+                -0.0009022595591638982,
+                0.0023411453971271534,
+                -0.002840888413886633
+              ],
+              [
+                0.0009560814411198326,
+                -0.0003910974618401841,
+                -0.0001691661195195593
+              ],
+              [
+                -0.0019992689654214635,
+                0.0007247327023063299,
+                0.0013638671809568237
+              ],
+              [
+                -0.0006808857394049461,
+                0.0004302294179787114,
+                -0.0007667657020471452
+              ],
+              [
+                0.004545203626765193,
+                0.0004648840224656635,
+                0.00364860107898457
+              ],
+              [
+                -0.002993324327321023,
+                0.0007064434242367995,
+                -0.001046686577945044
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 3.423927807943983e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.00021714192907143492,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 716,
+            "gpu_memory_used_mib_after": 725,
+            "iterations": 63,
+            "fock_builds": 63,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 63,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.57295021343702e-11,
+            "final_density_rms": 2.860339330183625e-07,
+            "final_physical_residual_rms": 1.5227506790325488e-07,
+            "final_physical_residual_max": 1.5227506790325488e-07,
+            "final_density_change_max": 2.860339330183625e-07,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 8,
+              "preliminary_fock_builds": 8,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 19071576,
+              "preparation_seconds": 0.010823494
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "fitted",
+            "native_ks_execution": {
+              "full_range_storage": 2,
+              "erf_storage": 2,
+              "full_range_packed_by_policy": true,
+              "erf_packed_by_policy": true,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 0,
+              "geometry_rys_actions": 0,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": 512,
+              "capacity_spectral_panel": true,
+              "scf_tile_points": 8192,
+              "force_tile_points": 8192,
+              "compact_xc_eligible": true,
+              "compact_xc_force_matched": true,
+              "compact_xc_descended": false,
+              "xc_builds": 63,
+              "indexed_xc_builds": 63,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": true
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 4.140214464860037
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn9584-df-1-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        },
+        {
+          "arm": "df",
+          "attempt": 2,
+          "row": {
+            "id": "t1x:C7H12/rxn9584:663",
+            "role": "production",
+            "wall_start_unix": 1796656437.9428058,
+            "seconds": 1.9338850190397352,
+            "wall_end_unix": 1796656439.876692,
+            "status": "returned",
+            "energy": -273.43796111747685,
+            "forces_eh_per_bohr": [
+              [
+                -0.0006274847588025878,
+                -0.00604051834556385,
+                0.002138396787360497
+              ],
+              [
+                -0.045937534838775385,
+                0.01746878161495813,
+                0.007413206092246938
+              ],
+              [
+                0.0068224156752072496,
+                -0.0030241789872911262,
+                0.003545660137636908
+              ],
+              [
+                -0.06199825550559712,
+                0.00024199352522003004,
+                0.0023732349655207763
+              ],
+              [
+                -0.0013890157844169693,
+                0.0014350433527487994,
+                -0.010190179018531809
+              ],
+              [
+                0.39080351057125284,
+                -0.02475292255827588,
+                -0.026304612988970355
+              ],
+              [
+                -0.27231909895748707,
+                -3.0153796117815546e-06,
+                0.027463416271352514
+              ],
+              [
+                0.0005425665438433536,
+                -0.0001636643166693652,
+                -0.0009091150699356287
+              ],
+              [
+                -0.0005814469661242772,
+                0.00010115530465582001,
+                -0.002096613713280071
+              ],
+              [
+                -0.0002307637011289554,
+                0.0007915340037073504,
+                4.3204261878537764e-05
+              ],
+              [
+                -0.004417929263087039,
+                -0.0018811771240576647,
+                0.007131711401184182
+              ],
+              [
+                -0.007225391476130549,
+                0.008524268483639165,
+                -0.005158348490514886
+              ],
+              [
+                -0.002367118015225822,
+                0.0030263629241571444,
+                -0.005638922082884135
+              ],
+              [
+                -0.0009022595591603455,
+                0.002341145397125377,
+                -0.002840888413890852
+              ],
+              [
+                0.0009560814411201657,
+                -0.00039109746182242056,
+                -0.0001691661195271088
+              ],
+              [
+                -0.001999268965419243,
+                0.0007247327023043315,
+                0.0013638671809608205
+              ],
+              [
+                -0.0006808857394058343,
+                0.0004302294179796551,
+                -0.0007667657020491436
+              ],
+              [
+                0.004545203626769745,
+                0.0004648840224651986,
+                0.003648601078982794
+              ],
+              [
+                -0.002993324327315028,
+                0.0007064434242360224,
+                -0.001046686577934386
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 3.9440672949808686e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.0002171419292070799,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 716,
+            "gpu_memory_used_mib_after": 725,
+            "iterations": 63,
+            "fock_builds": 63,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 63,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.57295021343702e-11,
+            "final_density_rms": 2.860339330183625e-07,
+            "final_physical_residual_rms": 1.5227506790325488e-07,
+            "final_physical_residual_max": 1.5227506790325488e-07,
+            "final_density_change_max": 2.860339330183625e-07,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 8,
+              "preliminary_fock_builds": 8,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 19071576,
+              "preparation_seconds": 0.010821015
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "fitted",
+            "native_ks_execution": {
+              "full_range_storage": 2,
+              "erf_storage": 2,
+              "full_range_packed_by_policy": true,
+              "erf_packed_by_policy": true,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 0,
+              "geometry_rys_actions": 0,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": 512,
+              "capacity_spectral_panel": true,
+              "scf_tile_points": 8192,
+              "force_tile_points": 8192,
+              "compact_xc_eligible": true,
+              "compact_xc_force_matched": true,
+              "compact_xc_descended": false,
+              "xc_builds": 63,
+              "indexed_xc_builds": 63,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": true
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 4.279204342979938
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn9584-df-2-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "row": {
+            "id": "t1x:C7H12/rxn9584:663",
+            "role": "production",
+            "wall_start_unix": 1796656443.4878151,
+            "seconds": 11.207398327067494,
+            "wall_end_unix": 1796656454.6952145,
+            "status": "returned",
+            "energy": -273.437820951848,
+            "forces_eh_per_bohr": [
+              [
+                -0.0006046895123441587,
+                -0.006022945337049723,
+                0.0021508303571775578
+              ],
+              [
+                -0.04597240644475953,
+                0.01746376705685071,
+                0.007390633350811804
+              ],
+              [
+                0.0068382686071639665,
+                -0.002992218852127859,
+                0.00351830376695883
+              ],
+              [
+                -0.06199257277061232,
+                0.00022188456813898583,
+                0.0023494685333225185
+              ],
+              [
+                -0.0014141765297850384,
+                0.001458126773349555,
+                -0.010183468053101552
+              ],
+              [
+                0.3907856694457532,
+                -0.02473257349680713,
+                -0.02631770450293569
+              ],
+              [
+                -0.27227026741321314,
+                -4.9704786491133746e-05,
+                0.02750931856004435
+              ],
+              [
+                0.0005469816119627602,
+                -0.00017423856538778537,
+                -0.0009179935241170334
+              ],
+              [
+                -0.0005895258128583158,
+                9.331835739234684e-05,
+                -0.0020850741110731708
+              ],
+              [
+                -0.00024288422056994996,
+                0.0007989887883026459,
+                3.321465652872391e-05
+              ],
+              [
+                -0.004423200337220212,
+                -0.0018725075995373874,
+                0.007144037368469913
+              ],
+              [
+                -0.007231959904095975,
+                0.008521144957725088,
+                -0.005143515517866515
+              ],
+              [
+                -0.002369359469472865,
+                0.003013096210635169,
+                -0.005641270918627317
+              ],
+              [
+                -0.0009020263450341126,
+                0.002353144768469928,
+                -0.002835354929396461
+              ],
+              [
+                0.0009532510523077853,
+                -0.0004019396346632842,
+                -0.00017978577103172633
+              ],
+              [
+                -0.001996671542069395,
+                0.0007162880004647487,
+                0.001377112107228351
+              ],
+              [
+                -0.0006652892335892169,
+                0.00043493833093699585,
+                -0.0007724254897670813
+              ],
+              [
+                0.004588119984129724,
+                0.0004708306437708025,
+                0.0036830714804317877
+              ],
+              [
+                -0.003037261165901528,
+                0.0007005998164753696,
+                -0.0010793973623006714
+              ]
+            ],
+            "G1_converged": true,
+            "G2_finite": true,
+            "net_force_max": 7.566169912820442e-13,
+            "G3_net_force": true,
+            "net_torque_max": 0.00021921435507045103,
+            "G4_net_torque": true,
+            "passed": true,
+            "device_memory_mib_after": 620,
+            "gpu_memory_used_mib_after": 629,
+            "iterations": 55,
+            "fock_builds": 55,
+            "mixed_stage_fock_builds": 0,
+            "strict_stage_fock_builds": 55,
+            "post_scf_fock_builds": 0,
+            "executed_backend": "cuda",
+            "final_energy_change": 3.623795769432264e-10,
+            "final_density_rms": 1.1436355010824562e-06,
+            "final_physical_residual_rms": 3.606055447636647e-07,
+            "final_physical_residual_max": 3.606055447636647e-07,
+            "final_density_change_max": 1.1436355010824562e-06,
+            "initial_guess": {
+              "kind": "huckel",
+              "outcome": "used",
+              "work_counters_complete": true,
+              "preliminary_iterations": 8,
+              "preliminary_fock_builds": 8,
+              "target_attempts": 1,
+              "discarded_target_iterations": 0,
+              "discarded_target_fock_builds": 0,
+              "preparation_numeric_capacity": 19071576,
+              "preparation_seconds": 0.010874642
+            },
+            "incremental_direct_jk": null,
+            "range_exchange_route": "exact",
+            "native_ks_execution": {
+              "full_range_storage": null,
+              "erf_storage": null,
+              "full_range_packed_by_policy": false,
+              "erf_packed_by_policy": false,
+              "df_erf_response_refused": false,
+              "exact_erf_actions": 55,
+              "geometry_rys_actions": 55,
+              "gpu_replay_erf_actions": 0,
+              "erf_force_panel": null,
+              "capacity_spectral_panel": false,
+              "scf_tile_points": 4096,
+              "force_tile_points": 1024,
+              "compact_xc_eligible": false,
+              "compact_xc_force_matched": false,
+              "compact_xc_descended": false,
+              "xc_builds": 55,
+              "indexed_xc_builds": 0,
+              "occupied_xc_provisional_builds": 10,
+              "warm_energy_rebase_builds": 0,
+              "compact_range_df_eligible": false
+            },
+            "nonlocal_work": null,
+            "seconds_since_process_start": 13.430457810871303
+          },
+          "receipt": "nb1-scf-spot-check-rehearsal-on-pre-merge-tree-R-non-deciding/rxn9584-direct-1-result-rehearsal-on-pre-merge-tree-R-non-deciding.json",
+          "per_iteration_energy_trajectory": null
+        }
+      ],
+      "df_repeat": {
+        "energy_difference_Eh": 0.0,
+        "max_force_component_difference_Eh_per_Bohr": 5.861977570020827e-14,
+        "iterations_equal": true
+      },
+      "direct_minus_reference_df_Eh": 0.24352542444194114,
+      "direct_matches_reference_rounded_5_decimals": false
+    }
+  }
+}

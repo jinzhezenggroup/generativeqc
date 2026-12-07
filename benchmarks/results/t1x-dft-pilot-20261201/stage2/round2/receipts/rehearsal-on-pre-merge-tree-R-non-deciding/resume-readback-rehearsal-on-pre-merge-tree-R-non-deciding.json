@@ -1,0 +1,135 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "session_interruption": "Codex usage limit during the running development L5 grid",
+  "worktree": "pilot/dft-t1x-gate-20261207",
+  "checkout_at_resume": "0a9b4bea2",
+  "notebooks": {
+    "NB1": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "observed_utc": "2026-12-07T15:06:16.283757+00:00",
+      "notebook": "NB1",
+      "processes": {},
+      "ledgers": {
+        "tune-l3": {
+          "completed": 48,
+          "failures": 0,
+          "last": {
+            "stream": "C5H11NO/rxn6130",
+            "arm": "gqc:direct",
+            "returncode": 0,
+            "wall_seconds": 98.02646112442017,
+            "start_unix": 1796643498.622872,
+            "cache": "empty",
+            "arm_process_index": 11
+          },
+          "windows": [
+            "2026-12-07T10:30:37Z\t2026-12-07T11:39:56Z\tqb-prod-gpu146\ts2r1-gate-0e2395f-tune-l3\t0"
+          ]
+        },
+        "tune-l5": {
+          "completed": 48,
+          "failures": 0,
+          "last": {
+            "stream": "C5H11NO/rxn6130",
+            "arm": "gqc:direct",
+            "returncode": 0,
+            "wall_seconds": 112.36564302444458,
+            "start_unix": 1796648290.2384636,
+            "cache": "empty",
+            "arm_process_index": 11
+          },
+          "windows": [
+            "2026-12-07T11:39:56Z\t2026-12-07T13:00:02Z\tqb-prod-gpu146\ts2r1-gate-0e2395f-tune-l5\t0"
+          ]
+        }
+      },
+      "gpu_processes": [],
+      "archives": {
+        "tune-l3-records-rehearsal-on-pre-merge-tree-R-non-deciding.tar.gz": 778687,
+        "tune-l5-records-rehearsal-on-pre-merge-tree-R-non-deciding.tar.gz": 779177
+      },
+      "partial_archives": [],
+      "controller_exit": "0",
+      "controller_window": "2026-12-07T10:30:36Z\t2026-12-07T13:00:02Z\tqb-prod-gpu146\tNB1\tgate-tune-controller-rehearsal-on-pre-merge-tree-R-non-deciding\t0"
+    },
+    "NB2": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "observed_utc": "2026-12-07T15:06:15.769522+00:00",
+      "notebook": "NB2",
+      "processes": {
+        "687669": {
+          "entrypoints": [
+            "dispatch-gate-rehearsal-on-pre-merge-tree-R-non-deciding.py",
+            "gate_run.py"
+          ],
+          "gate_paths": [
+            "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/gate-dev-rehearsal-on-pre-merge-tree-R-non-deciding"
+          ]
+        },
+        "1957568": {
+          "entrypoints": [
+            "launch_streams_checked.py",
+            "run_streams.py"
+          ],
+          "gate_paths": [
+            "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/gate-dev-rehearsal-on-pre-merge-tree-R-non-deciding/gate-0e2395f-dev-l5.environment.jsonl",
+            "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/gate-dev-rehearsal-on-pre-merge-tree-R-non-deciding/dev-l5"
+          ]
+        },
+        "2904884": {
+          "entrypoints": [
+            "dft_stream.py"
+          ],
+          "gate_paths": [
+            "/tmp/gqc-rehearsal-on-pre-merge-tree-R-non-deciding-0e2395fcc/gate-dev-rehearsal-on-pre-merge-tree-R-non-deciding/dev-l5/C6H8O__rxn7715--gpu4pyscf-df"
+          ],
+          "stream": "C6H8O/rxn7715",
+          "engine": "gpu4pyscf",
+          "jk": "df",
+          "grid_level": "5"
+        }
+      },
+      "ledgers": {
+        "dev-l3": {
+          "completed": 360,
+          "failures": 0,
+          "last": {
+            "stream": "C5H11NO/rxn8670",
+            "arm": "gqc:df",
+            "returncode": 0,
+            "wall_seconds": 18.852741956710815,
+            "start_unix": 1796648804.1843274,
+            "cache": "empty",
+            "arm_process_index": 179
+          },
+          "windows": [
+            "2026-12-07T10:30:37Z\t2026-12-07T13:07:03Z\tqb-prod-gpu409\ts2r1-gate-0e2395f-dev-l3\t0"
+          ]
+        },
+        "dev-l5": {
+          "completed": 214,
+          "failures": 0,
+          "last": {
+            "stream": "C4H8O3/rxn8933",
+            "arm": "gpu4pyscf:df",
+            "returncode": 0,
+            "wall_seconds": 49.819580078125,
+            "start_unix": 1796655880.92514,
+            "cache": "empty",
+            "arm_process_index": 106
+          }
+        }
+      },
+      "gpu_processes": [
+        "2904884, /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python"
+      ],
+      "archives": {
+        "dev-l3-records-rehearsal-on-pre-merge-tree-R-non-deciding.tar.gz": 5058875
+      },
+      "partial_archives": [],
+      "controller_exit": null,
+      "controller_window": null
+    }
+  },
+  "operation_state": "The original NB2 development L5 controller and worker were still running. NB1 had closed both tune grids. No grid was restarted."
+}
