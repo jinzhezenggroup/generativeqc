@@ -232,6 +232,32 @@
       ],
       "supports_batch": true,
       "aliases": []
+    },
+    {
+      "name": "gqc-rxn-3c",
+      "family": "density_functional",
+      "identifier": "GQC-RXN-3C",
+      "spin": "unpolarized",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "supports_batch": true,
+      "aliases": [
+        "gqc-rxn-3c-rks"
+      ]
+    },
+    {
+      "name": "gqc-rxn-3c-uks",
+      "family": "density_functional",
+      "identifier": "GQC-RXN-3C",
+      "spin": "polarized",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "supports_batch": true,
+      "aliases": []
     }
   ]
 }

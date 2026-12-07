@@ -33,8 +33,12 @@ def test_public_builders_are_exact_and_fail_closed() -> None:
         range_omega="1/5",
         long_range_exchange="1/4",
     )
-    with pytest.raises(method.UnsupportedMethod, match="range-separated"):
-        method.compose("ranged", xc=ranged)
+    ranged_ir = method.compose("ranged", xc=ranged, short_range_exchange="3/20")
+    assert ranged_ir.spin == "unpolarized"
+    with pytest.raises(method.UnsupportedMethod, match="conflicts with XC range"):
+        method.compose("ranged-conflict", xc=ranged, range_omega="3/10")
+    with pytest.raises(method.UnsupportedMethod, match="conflicts with XC exchange"):
+        method.compose("lr-conflict", xc=ranged, long_range_exchange="1/2")
 
     inherited = xc.compose(
         "hybrid",

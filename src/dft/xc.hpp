@@ -276,6 +276,8 @@ R2scanPointValue evaluate_r2scan_point(const double rho[2], const double (&gradi
                                        const double tau[2]);
 Wb97mvPointValue evaluate_wb97mv_point(const double rho[2], const double (&gradient)[2][3],
                                        const double tau[2]);
+Wb97mvPointValue evaluate_gqc_rxn3c_point(const double rho[2], const double (&gradient)[2][3],
+                                          const double tau[2]);
 
 XcIntegral integrate_wb97mv_rks(const AoBasis& basis, const MolecularGrid& grid,
                                 const std::vector<double>& density, std::size_t tile_points = 256,
@@ -284,6 +286,14 @@ SpinXcIntegral integrate_wb97mv_uks(const AoBasis& basis, const MolecularGrid& g
                                     const std::vector<double>& alpha_density,
                                     const std::vector<double>& beta_density,
                                     std::size_t tile_points = 256);
+
+XcIntegral integrate_gqc_rxn3c_rks(const AoBasis& basis, const MolecularGrid& grid,
+                                   const std::vector<double>& density,
+                                   std::size_t tile_points = 256, XcDensitySource source = {});
+SpinXcIntegral integrate_gqc_rxn3c_uks(const AoBasis& basis, const MolecularGrid& grid,
+                                       const std::vector<double>& alpha_density,
+                                       const std::vector<double>& beta_density,
+                                       std::size_t tile_points = 256);
 
 /** r2SCAN meta-GGA using rho/sigma/tau and the generated vtau weak-form term. */
 XcIntegral integrate_r2scan_rks(const AoBasis& basis, const MolecularGrid& grid,

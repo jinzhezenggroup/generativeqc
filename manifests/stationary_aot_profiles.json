@@ -49,6 +49,13 @@
       "method": "WB97M-V",
       "legacy": false,
       "point_model": "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16"
+    },
+    {
+      "name": "gqc_rxn3c",
+      "family": "GqcRxn3c",
+      "method": "GQC-RXN-3C-ELEC",
+      "legacy": false,
+      "point_model": "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16"
     }
   ]
 }

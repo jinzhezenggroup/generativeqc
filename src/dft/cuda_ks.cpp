@@ -120,6 +120,8 @@ const auto kHostXcExecutors = [] {
                                                            integrate_b3lyp_uks};
   result[semilocal_family_code(SemilocalFamily::Wb97mv)] = {integrate_wb97mv_rks,
                                                             integrate_wb97mv_uks};
+  result[semilocal_family_code(SemilocalFamily::GqcRxn3c)] = {integrate_gqc_rxn3c_rks,
+                                                              integrate_gqc_rxn3c_uks};
   return result;
 }();
 

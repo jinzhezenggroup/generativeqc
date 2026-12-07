@@ -112,6 +112,41 @@ void require_wb97mv_composition(const ResolvedFockBuild& primary,
         "WB97M-V composition disagrees with the generated B97M/RSH/VV10 manifest");
 }
 
+void require_gqc_rxn3c_composition(const ResolvedFockBuild& primary,
+                                   const ResolvedFockBuild& correction) {
+  validate_resolved_fock_build(primary);
+  validate_resolved_fock_build(correction);
+  const auto spin = primary.spec.spin;
+  const auto backend = primary.backend;
+  if (backend != FockBackend::Cpu && backend != FockBackend::Cuda)
+    throw std::invalid_argument("GQC-Rxn-3c composition requires CPU or CUDA Fock execution");
+  auto expected_primary_spec =
+      make_rsh_primary_fock_spec(spin, dft::generated::kGqcRxn3cShortExchange);
+  const bool fitted_primary =
+      primary.spec.coulomb.approximation == FockApproximation::DensityFitted &&
+      primary.spec.exchange.approximation == FockApproximation::DensityFitted;
+  if (fitted_primary) {
+    expected_primary_spec.coulomb.approximation = FockApproximation::DensityFitted;
+    expected_primary_spec.exchange.approximation = FockApproximation::DensityFitted;
+  }
+  const auto expected_primary =
+      resolve_fock_build(expected_primary_spec, backend, primary.screening_tolerance,
+                         primary.metric_relative_threshold);
+  const auto expected_correction = resolve_fock_build(
+      make_rsh_correction_fock_spec(
+          spin, dft::generated::kGqcRxn3cShortExchange, dft::generated::kGqcRxn3cLongExchange,
+          dft::generated::kGqcRxn3cOmega, correction.spec.exchange.approximation),
+      backend, primary.screening_tolerance, correction.metric_relative_threshold);
+  if (correction.spec.exchange.approximation == FockApproximation::DensityFitted &&
+      (!fitted_primary ||
+       correction.metric_relative_threshold != primary.metric_relative_threshold))
+    throw std::invalid_argument("long-range DF requires a matching fitted primary and cutoff");
+  if (correction.backend != backend || primary != expected_primary ||
+      correction != expected_correction)
+    throw std::invalid_argument(
+        "GQC-Rxn-3c composition disagrees with the generated B97M-RSH manifest");
+}
+
 namespace {
 
 using initial_guess::prepare_initial_density;
@@ -505,6 +540,15 @@ dft::XcIntegral evaluate_wb97mv_xc_rks(const dft::AoBasis& basis, const dft::Mol
   if (exchange_scale != 1.0 || correlation_scale != 1.0)
     throw std::invalid_argument("scaled WB97M-V semilocal execution is not qualified");
   return dft::integrate_wb97mv_rks(basis, grid, density, tile, source);
+}
+
+dft::XcIntegral evaluate_gqc_rxn3c_xc_rks(const dft::AoBasis& basis, const dft::MolecularGrid& grid,
+                                          const Matrix& density, dft::XcDensitySource source,
+                                          std::size_t tile, double exchange_scale,
+                                          double correlation_scale) {
+  if (exchange_scale != 1.0 || correlation_scale != 1.0)
+    throw std::invalid_argument("scaled GQC-Rxn-3c semilocal execution is not qualified");
+  return dft::integrate_gqc_rxn3c_rks(basis, grid, density, tile, source);
 }
 
 dft::XcIntegral evaluate_cam_b3lyp_xc_rks(const dft::AoBasis& basis, const dft::MolecularGrid& grid,
@@ -1273,6 +1317,15 @@ ScfResult run_wb97mv_rks(const PreparedFockPlan& primary, const PreparedFockPlan
   return run_rks(primary, &correction, basis, grid, options, initial_density,
                  RksXcEvaluator(evaluate_wb97mv_xc_rks, dft::SemilocalFamily::Wb97mv), "WB97M-V",
                  &nonlocal, dft::nlc::Vv10DensityDomain::MolecularV1);
+}
+
+ScfResult run_gqc_rxn3c_rks(const PreparedFockPlan& primary, const PreparedFockPlan& correction,
+                            const dft::AoBasis& basis, const dft::MolecularGrid& grid,
+                            const ScfOptions& options, const std::vector<double>* initial_density) {
+  require_gqc_rxn3c_composition(primary.strategy(), correction.strategy());
+  return run_rks(primary, &correction, basis, grid, options, initial_density,
+                 RksXcEvaluator(evaluate_gqc_rxn3c_xc_rks, dft::SemilocalFamily::GqcRxn3c),
+                 "GQC-Rxn-3c", nullptr);
 }
 
 ScfResult run_cam_b3lyp_rks(const PreparedFockPlan& primary,

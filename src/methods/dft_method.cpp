@@ -23,6 +23,7 @@
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
+#include "dft/dispersion/srb_gqc_rxn3c.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_cuda_selection.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
@@ -552,9 +553,10 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       !options.resolved_fock_build ||
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
+  const bool gqc_rxn3c = execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c;
   if (composite &&
       ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
-                            !execution_plan.nonlocal_correlation)) ||
+                            (!execution_plan.nonlocal_correlation && !gqc_rxn3c))) ||
        (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
@@ -1122,7 +1124,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         (execution_plan_.nonlocal_correlation && !nonlocal_) ||
         (composite && !host_range && !direct_pbe_nonlocal &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
-           execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
+           execution_plan_.range_exchange && execution_plan_.nonlocal_correlation) &&
+         !(execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+           execution_plan_.range_exchange && !execution_plan_.nonlocal_correlation)))
       return false;
     // Auto is not itself a derivative provider. Match the actual CPU fit and
     // the existing stationary profile before sharing the explicit fit owner.
@@ -3307,6 +3311,38 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
   }
 
+  void apply_gqc_rxn3c_srb(Result& result) const {
+    if (execution_plan_.semilocal_family != dft::SemilocalFamily::GqcRxn3c) return;
+    std::vector<std::int32_t> numbers;
+    std::vector<std::int32_t> ecp_cores;
+    std::vector<double> coordinates;
+    numbers.reserve(system_.atoms.size());
+    ecp_cores.reserve(system_.atoms.size());
+    coordinates.reserve(3 * system_.atoms.size());
+    for (const auto& atom : system_.atoms) {
+      numbers.push_back(atom.atomic_number);
+      ecp_cores.push_back(atom.ecp_core);
+      coordinates.insert(coordinates.end(), atom.position.begin(), atom.position.end());
+    }
+    const bool want_gradient = !result.forces.empty();
+    double srb_energy = 0.0;
+    std::vector<double> srb_gradient;
+    if (want_gradient) srb_gradient.resize(coordinates.size());
+    const auto srb_status = dft::dispersion::evaluate_gqc_rxn3c_srb(
+        numbers.size(), numbers.data(), coordinates.data(), &srb_energy,
+        want_gradient ? srb_gradient.data() : nullptr, nullptr, ecp_cores.data());
+    if (srb_status == dft::dispersion::SRBStatus::unsupported_element)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "GQC-Rxn-3c supports only elements H-Rn (Z = 1..86)");
+    if (srb_status != dft::dispersion::SRBStatus::success || !std::isfinite(srb_energy))
+      throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, "native GQC-Rxn-3c 1-SRB failed");
+    result.energy += srb_energy;
+    if (want_gradient) {
+      for (std::size_t index = 0; index < result.forces.size(); ++index)
+        result.forces[index] -= srb_gradient[index];
+    }
+  }
+
   void apply_dispersion(Result& result) {
     if (!result.convergence.converged) return;
     if (execution_plan_.dispersion.kind == 4) {
@@ -3314,6 +3350,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return;
     }
     if (!d4_ && !d3_) return;
+    apply_gqc_rxn3c_srb(result);
     std::vector<double> coordinates;
     coordinates.reserve(3 * system_.atoms.size());
     for (const auto& atom : system_.atoms)
@@ -3513,6 +3550,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                          execution_options, *nonlocal_, seed)
                    : scf::run_wb97mv_rks(fock_, *range_correction_, basis_, grid_,
                                          execution_options, *nonlocal_, seed);
+    } else if (execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c) {
+      if (!range_correction_)
+        throw std::runtime_error("GQC-Rxn-3c requires a range-exchange correction owner");
+      native = ks_is_unrestricted(execution_plan_)
+                   ? scf::run_gqc_rxn3c_uks(fock_, *range_correction_, basis_, grid_,
+                                            execution_options, seed)
+                   : scf::run_gqc_rxn3c_rks(fock_, *range_correction_, basis_, grid_,
+                                            execution_options, seed);
     } else if (execution_plan_.range_exchange) {
       if (!range_correction_)
         throw std::runtime_error("KS range-exchange correction owner is missing");
@@ -4968,11 +5013,12 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto bytes = wb97x ? options.density_fitting_memory_budget_bytes
                            : ks_fitted_provider_budget(options, plan, false);
   if (wb97x && bytes == 1) throw std::bad_alloc();
-  const auto policy =
-      wb97x ? KsRangeExchangePolicy::Automatic
-            : ks_range_exchange_policy(true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv
-                                                 ? KsRangeExchangePolicy::Automatic
-                                                 : KsRangeExchangePolicy::Exact);
+  const auto policy = wb97x ? KsRangeExchangePolicy::Automatic
+                            : ks_range_exchange_policy(
+                                  true, (plan.semilocal_family == dft::SemilocalFamily::Wb97mv ||
+                                         plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c)
+                                            ? KsRangeExchangePolicy::Automatic
+                                            : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
   if (policy != KsRangeExchangePolicy::Fitted)
     host_bytes = runtime::size_add(full_df_host(bytes), exact_host());
@@ -5366,9 +5412,10 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
                           "r2SCAN+rVV10 ECP requires the linked CUDA variational domain");
     }
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
-        execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv && !cuda_canonical_df_ecp &&
-        !cuda_range_pbe_df_ecp && !revised_nonlocal && !split_hybrid_df_ecp &&
-        !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
+        execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv &&
+        execution_plan.semilocal_family != dft::SemilocalFamily::GqcRxn3c &&
+        !cuda_canonical_df_ecp && !cuda_range_pbe_df_ecp && !revised_nonlocal &&
+        !split_hybrid_df_ecp && !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
     // Check the incremental ECP builder before constructing any prepared Fock

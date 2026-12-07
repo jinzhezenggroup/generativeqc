@@ -672,6 +672,23 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         return False
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
+        if record["name"] == "GQC-RXN-3C":
+            return (
+                record["native_range_exchange"]
+                and (
+                    record["cuda_ks"]
+                    if backend == "cuda"
+                    else record["stationary_ecp_gradient"]
+                )
+                and execution.semilocal.functional.range_omega
+                == Fraction(record["range_omega"])
+                and float(execution.semilocal.functional.range_omega) == omega
+                and len(execution.exchange) == 2
+                and omega > 0
+                and short != long
+                and gradient.external_source_names
+                == ("exchange_short_range", "exchange_long_range")
+            )
         # Range-only forces use the ordinary compiled CUDA geometry owner and
         # the native five-row mixed integral bridge. A VV10 feature lease is
         # neither needed nor meaningful for this independent source inventory.
@@ -811,6 +828,9 @@ def cpu_stationary_all_electron_force_eligible(
     nonlocal_range = plan.nonlocal_correlation is not None and {
         term.operator for term in plan.exchange
     } == {"short-range", "long-range"}
+    canonical_rsh = record["name"] == "GQC-RXN-3C" and {
+        term.operator for term in plan.exchange
+    } == {"short-range", "long-range"}
     # This is a candidate capability only. The native prepared owner still
     # authenticates the actual basis, integral work bound and final-state token.
     exchange, correlation, exact = ks_coefficients(electronic_method_ir(method_ir))
@@ -829,7 +849,7 @@ def cpu_stationary_all_electron_force_eligible(
     )
     return native_profile or (
         bool(record["stationary_ecp_gradient"])
-        and (has_dispersion or full_range or nonlocal_range)
+        and (has_dispersion or full_range or nonlocal_range or canonical_rsh)
     )
 
 

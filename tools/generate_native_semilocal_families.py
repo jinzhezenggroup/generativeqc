@@ -97,7 +97,14 @@ def load_manifest(path: Path = MANIFEST) -> tuple[dict[str, Any], ...]:
         raise ValueError("native semilocal family names must be unique")
     allowed_coefficients = {"exact", "native-scales"}
     allowed_exchange = {"none", "any", "canonical"}
-    allowed_stationary_kernels = {"lda", "pbe", "r2scan", "composed", "wb97mv"}
+    allowed_stationary_kernels = {
+        "lda",
+        "pbe",
+        "r2scan",
+        "composed",
+        "wb97mv",
+        "gqc_rxn3c",
+    }
     response_slots: set[int] = set()
     for item in families:
         response_slot = item.get("legacy_cpu_point_response_slot")

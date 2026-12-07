@@ -1322,6 +1322,62 @@ Wb97mvPointValue evaluate_wb97mv_point(const double rho[2], const double (&gradi
   return out;
 }
 
+Wb97mvPointValue evaluate_gqc_rxn3c_point(const double rho[2], const double (&gradient)[2][3],
+                                          const double tau[2]) {
+  for (unsigned spin = 0; spin < 2; ++spin) {
+    if (!std::isfinite(rho[spin]) || !std::isfinite(tau[spin]) || rho[spin] < 0.0 ||
+        tau[spin] < 0.0)
+      throw std::domain_error("GQC-Rxn-3c requires finite nonnegative rho/tau");
+    for (double component : gradient[spin])
+      if (!std::isfinite(component))
+        throw std::domain_error("GQC-Rxn-3c requires finite density gradients");
+  }
+  const double total_density = rho[0] + rho[1];
+  if (total_density < generated::kGqcRxn3cDensityThreshold) return {};
+
+  double sigma[3]{};
+  generated::sigma(gradient, sigma);
+  double work_rho[2]{
+      std::max(generated::kGqcRxn3cDensityThreshold, rho[0]),
+      std::max(generated::kGqcRxn3cDensityThreshold, rho[1]),
+  };
+  const double sigma_floor =
+      generated::kGqcRxn3cSigmaThreshold * generated::kGqcRxn3cSigmaThreshold;
+  double work_sigma[3]{
+      std::max(sigma_floor, sigma[0]),
+      sigma[1],
+      std::max(sigma_floor, sigma[2]),
+  };
+  const double sigma_average = 0.5 * (work_sigma[0] + work_sigma[2]);
+  work_sigma[1] = std::clamp(work_sigma[1], -sigma_average, sigma_average);
+  double work_tau[2]{
+      std::max(generated::kGqcRxn3cTauThreshold, tau[0]),
+      std::max(generated::kGqcRxn3cTauThreshold, tau[1]),
+  };
+  const auto raw =
+      generated::gqc_rxn3c_polarized(work_rho[0], work_rho[1], work_sigma[0], work_sigma[1],
+                                     work_sigma[2], work_tau[0], work_tau[1]);
+  if (!std::isfinite(raw.energy_density))
+    throw std::domain_error("GQC-Rxn-3c production semilocal energy is nonfinite");
+  for (double derivative : raw.feature_derivative)
+    if (!std::isfinite(derivative))
+      throw std::domain_error("GQC-Rxn-3c production semilocal derivative is nonfinite");
+
+  Wb97mvPointValue out;
+  out.energy = raw.energy_density;
+  out.rho[0] = raw.feature_derivative[0];
+  out.rho[1] = raw.feature_derivative[1];
+  for (unsigned k = 0; k < 3; ++k) {
+    out.gradient[0][k] = 2.0 * raw.feature_derivative[2] * gradient[0][k] +
+                         raw.feature_derivative[3] * gradient[1][k];
+    out.gradient[1][k] = raw.feature_derivative[3] * gradient[0][k] +
+                         2.0 * raw.feature_derivative[4] * gradient[1][k];
+  }
+  out.kinetic[0] = 0.5 * raw.feature_derivative[5];
+  out.kinetic[1] = 0.5 * raw.feature_derivative[6];
+  return out;
+}
+
 R2scanPointValue evaluate_r2scan_point(const double rho[2], const double (&gradient)[2][3],
                                        const double tau[2]) {
   for (unsigned spin = 0; spin < 2; ++spin) {
@@ -1391,6 +1447,21 @@ SpinXcIntegral integrate_wb97mv_uks(const AoBasis& basis, const MolecularGrid& g
                                     std::size_t tile_points) {
   return integrate_semilocal_uks(basis, grid, alpha_density, beta_density, tile_points, 15U,
                                  evaluate_wb97mv_point, "omegaB97M-V");
+}
+
+XcIntegral integrate_gqc_rxn3c_rks(const AoBasis& basis, const MolecularGrid& grid,
+                                   const std::vector<double>& density, std::size_t tile_points,
+                                   XcDensitySource source) {
+  return integrate_semilocal_rks(basis, grid, density, tile_points, source, 15U,
+                                 evaluate_gqc_rxn3c_point, "GQC-Rxn-3c");
+}
+
+SpinXcIntegral integrate_gqc_rxn3c_uks(const AoBasis& basis, const MolecularGrid& grid,
+                                       const std::vector<double>& alpha_density,
+                                       const std::vector<double>& beta_density,
+                                       std::size_t tile_points) {
+  return integrate_semilocal_uks(basis, grid, alpha_density, beta_density, tile_points, 15U,
+                                 evaluate_gqc_rxn3c_point, "GQC-Rxn-3c");
 }
 
 XcIntegral integrate_r2scan_rks(const AoBasis& basis, const MolecularGrid& grid,
@@ -2204,6 +2275,8 @@ constexpr auto kStationaryXcKernels = [] {
       bound_meta_stationary_xc<evaluate_r2scan_point>;
   kernels[semilocal_family_code(SemilocalFamily::Wb97mv)] =
       bound_meta_stationary_xc<evaluate_wb97mv_point>;
+  kernels[semilocal_family_code(SemilocalFamily::GqcRxn3c)] =
+      bound_meta_stationary_xc<evaluate_gqc_rxn3c_point>;
   return kernels;
 }();
 }  // namespace

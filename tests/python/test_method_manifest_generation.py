@@ -63,6 +63,9 @@ def test_public_composite_selectors_are_generated_from_manifest() -> None:
         "r2scan-3c": ("R2SCAN-3c", "unpolarized"),
         "r2scan-3c-rks": ("R2SCAN-3c", "unpolarized"),
         "r2scan-3c-uks": ("R2SCAN-3c", "polarized"),
+        "gqc-rxn-3c": ("GQC-RXN-3C", "unpolarized"),
+        "gqc-rxn-3c-rks": ("GQC-RXN-3C", "unpolarized"),
+        "gqc-rxn-3c-uks": ("GQC-RXN-3C", "polarized"),
     }
 
 

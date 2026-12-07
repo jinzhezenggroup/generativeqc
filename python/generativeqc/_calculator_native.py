@@ -96,6 +96,18 @@ class _CalculatorNativeMixin:
             cpu_auto_semilocal_ecp = (
                 self._ks_options.method_ir.identity in semilocal_identities
             )
+        method_ir = getattr(self, "_dispersion_method_ir", None) or getattr(
+            self._ks_options, "method_ir", None
+        )
+        cuda_gqc_rxn3c_ecp = (
+            self._device_name == "cuda"
+            and self._capabilities.family == "density_functional"
+            and method_ir is not None
+            and getattr(method_ir, "identifier", None) == "GQC-RXN-3C"
+            and self._precision_mode in (_native.PRECISION_AUTO, _native.PRECISION_FP64)
+            and self._density_fitting_mode
+            in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
+        )
         return (
             (
                 self._device_name == "cpu"
@@ -103,6 +115,7 @@ class _CalculatorNativeMixin:
                 and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
             )
             or cpu_auto_semilocal_ecp
+            or cuda_gqc_rxn3c_ecp
             or self._composite_rks_second_order
             or (
                 self._cuda_rks_second_order

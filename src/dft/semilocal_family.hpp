@@ -22,6 +22,7 @@ enum class SemilocalFamily : std::uint32_t {
   R2scan = 2,
   B3lyp = 3,
   Wb97mv = 4,
+  GqcRxn3c = 5,
 };
 
 struct CpuStationaryForceProfile {
@@ -58,7 +59,7 @@ struct SemilocalFamilyMetadata {
 };
 
 // clang-format off
-inline constexpr std::array<SemilocalFamilyMetadata, 5> kSemilocalFamilyMetadata{{
+inline constexpr std::array<SemilocalFamilyMetadata, 6> kSemilocalFamilyMetadata{{
     {SemilocalFamily::Lda,
      "LDA",
      "semilocal-scaled-v1/pbe-spin-c2-1e-18",
@@ -174,6 +175,29 @@ inline constexpr std::array<SemilocalFamilyMetadata, 5> kSemilocalFamilyMetadata
      2U,
      0.3,
      false},
+    {SemilocalFamily::GqcRxn3c,
+     "GQC-RXN-3C",
+     "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16",
+     3U,
+     true,
+     true,
+     true,
+     true,
+     -1.0,
+     true,
+     false,
+     false,
+     false,
+     false,
+     false,
+     {{{3U, 0.1, 1.0, 1.0}, {0U, 0.0, 0.0, 0.0}, {0U, 0.0, 0.0, 0.0}}},
+     1U,
+     {CudaXcCapability::Unavailable, CudaXcCapability::QualificationRequired, CudaXcCapability::QualificationRequired, CudaXcCapability::Unavailable, CudaXcCapability::QualificationRequired},
+     {"MGGA_X_GQC_RXN_3C", "MGGA_C_GQC_RXN_3C", nullptr, nullptr},
+     {1.0, 1.0, 0.0, 0.0},
+     2U,
+     0.3,
+     false},
 }};
 // clang-format on
 
@@ -275,7 +299,7 @@ inline SemilocalFamily semilocal_family_from_code(std::uint32_t code) {
 }
 
 static_assert(semilocal_family_code(SemilocalFamily::Lda) == 0U);
-static_assert(semilocal_family_code(SemilocalFamily::Wb97mv) + 1U ==
+static_assert(semilocal_family_code(SemilocalFamily::GqcRxn3c) + 1U ==
               kSemilocalFamilyMetadata.size());
 
 }  // namespace generativeqc::dft

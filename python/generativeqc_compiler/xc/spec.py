@@ -14,6 +14,7 @@ from . import _generated_split_hybrids, libxc_bulk
 from ._generated_libxc_methods import LIBXC_METHODS
 from ._generated_split_hybrids import SPLIT_HYBRID_COMPONENTS, SPLIT_HYBRIDS
 from .b88_vwn_maple import b88_vwn_maple_provenance
+from .gqc_rxn3c import GQC_RXN3C_COMPONENTS, gqc_rxn3c_provenance
 from .ityh_maple import ityh_maple_provenance
 from .libxc_bulk_capabilities import claimable_components, functional_capability
 from .p86_pz_maple import p86_pz_maple_provenance
@@ -88,7 +89,10 @@ SOURCE_METHOD_COMPONENTS = tuple(
 )
 SPECIAL_EXPRESSION_COMPONENTS = RSH_COMPONENTS + PW91_COMPONENTS + P86_COMPONENTS
 CURATED_COMPONENTS = (
-    PUBLIC_COMPONENTS + SPECIAL_EXPRESSION_COMPONENTS + WB97MV_COMPONENTS
+    PUBLIC_COMPONENTS
+    + SPECIAL_EXPRESSION_COMPONENTS
+    + WB97MV_COMPONENTS
+    + GQC_RXN3C_COMPONENTS
 )
 POINTWISE_BULK_COMPONENTS = claimable_components(
     families=("lda", "gga", "mgga"),
@@ -175,7 +179,8 @@ class FunctionalSpec:
                     "exchange metadata requires nonnegative exact fractions"
                 )
         has_range_semilocal = any(
-            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V") and coefficient
+            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
+            and coefficient
             for name, coefficient in self.components
         )
         if has_range_semilocal and not self.range_omega:
@@ -337,7 +342,14 @@ class FunctionalSpec:
             name in WB97MV_COMPONENTS and coefficient
             for name, coefficient in self.components
         )
-        if wb97mv:
+        gqc_rxn3c = any(
+            name in GQC_RXN3C_COMPONENTS and coefficient
+            for name, coefficient in self.components
+        )
+        if gqc_rxn3c:
+            manifest = "wb97mv-manifest.json"
+            expression_source = "gqc_rxn3c.py"
+        elif wb97mv:
             manifest = "wb97mv-manifest.json"
             expression_source = "wb97mv_maple.py"
         else:
@@ -357,6 +369,7 @@ class FunctionalSpec:
                 rsh_maple_provenance(self.components),
                 scan_maple_provenance(self.components),
                 wb97mv_maple_provenance(self.components, self.range_omega),
+                gqc_rxn3c_provenance(self.components, self.range_omega),
             )
             if record is not None
         )
@@ -396,14 +409,19 @@ class FunctionalSpec:
                 else {}
             ),
             "domain": (
-                "wb97mv-interior-v1: Libxc-7.0 B97M polynomial plus direct "
+                "gqc-rxn-3c-interior-v1: exact rational bounded mGGA (i+j<=2) plus direct "
                 "erf attenuation branch a<1.35; no clipping"
-                if wb97mv
+                if gqc_rxn3c
                 else (
-                    "rsh-interior-v1: interior-v1 plus explicit ITYH attenuation "
-                    "branch support; no clipping"
-                    if self.range_omega
-                    else "interior-v1: no clipping; see docs/xc_expressions.md"
+                    "wb97mv-interior-v1: Libxc-7.0 B97M polynomial plus direct "
+                    "erf attenuation branch a<1.35; no clipping"
+                    if wb97mv
+                    else (
+                        "rsh-interior-v1: interior-v1 plus explicit ITYH attenuation "
+                        "branch support; no clipping"
+                        if self.range_omega
+                        else "interior-v1: no clipping; see docs/xc_expressions.md"
+                    )
                 )
             ),
         }

@@ -138,6 +138,18 @@ ScfResult run_wb97mv_uks(const PreparedFockPlan& primary, const PreparedFockPlan
                          const ScfOptions& options, dft::nlc::Vv10Plan& nonlocal,
                          const std::vector<double>* initial_density = nullptr);
 
+/** Canonical generated GQC-Rxn-3c (B97M-RSH, no VV10) contract. */
+void require_gqc_rxn3c_composition(const ResolvedFockBuild& primary,
+                                   const ResolvedFockBuild& correction);
+ScfResult run_gqc_rxn3c_rks(const PreparedFockPlan& primary, const PreparedFockPlan& correction,
+                            const dft::AoBasis& basis, const dft::MolecularGrid& grid,
+                            const ScfOptions& options,
+                            const std::vector<double>* initial_density = nullptr);
+ScfResult run_gqc_rxn3c_uks(const PreparedFockPlan& primary, const PreparedFockPlan& correction,
+                            const dft::AoBasis& basis, const dft::MolecularGrid& grid,
+                            const ScfOptions& options,
+                            const std::vector<double>* initial_density = nullptr);
+
 ScfResult run_cam_b3lyp_rks(const PreparedFockPlan& primary,
                             const PreparedFockPlan& long_range_correction,
                             const dft::AoBasis& basis, const dft::MolecularGrid& grid,

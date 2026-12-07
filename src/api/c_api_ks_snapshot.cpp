@@ -2235,6 +2235,10 @@ generativeqc_status generativeqc_xc_point_batch_v3(std::uint32_t functional, dou
           publish_mgga(
               generativeqc::dft::evaluate_wb97mv_point(local_rho, local_gradient, local_tau));
           break;
+        case generativeqc::dft::SemilocalFamily::GqcRxn3c:
+          publish_mgga(
+              generativeqc::dft::evaluate_gqc_rxn3c_point(local_rho, local_gradient, local_tau));
+          break;
       }
     }
     return GENERATIVEQC_STATUS_SUCCESS;

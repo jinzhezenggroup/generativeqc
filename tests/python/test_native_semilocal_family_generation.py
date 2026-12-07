@@ -101,6 +101,13 @@ CUDA_FAST_PATH_CENSUS = {
         "response": "unavailable",
         "graph_replay": "qualification-required",
     },
+    "GQC-RXN-3C": {
+        "component_scaling": "unavailable",
+        "mixed_ao_precision": "qualification-required",
+        "mixed_density_precision": "qualification-required",
+        "response": "unavailable",
+        "graph_replay": "qualification-required",
+    },
 }
 
 

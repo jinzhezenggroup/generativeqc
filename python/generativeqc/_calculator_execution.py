@@ -890,10 +890,21 @@ class _CalculatorExecutionMixin:
         graph = self._dispersion_method_ir
         if graph is None:
             return True
-        if graph.identifier != "R2SCAN-3c":
+        if graph.identifier not in ("R2SCAN-3c", "GQC-RXN-3C"):
             return False
-        from ._named_ks import matches_bound_catalog_manifest
+        from ._named_ks import matches_bound_catalog_manifest, matches_catalog_method
 
+        if graph.identifier == "GQC-RXN-3C":
+            selector = (
+                "gqc-rxn-3c-uks" if graph.spin == "polarized" else "gqc-rxn-3c-rks"
+            )
+            return matches_catalog_method(
+                self._library,
+                graph,
+                selector,
+                self._backend,
+                legacy_identifier="GQC-RXN-3C",
+            )
         selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
         return matches_bound_catalog_manifest(
             self._library, graph, selector, self._backend, legacy_identifier="R2SCAN-3c"

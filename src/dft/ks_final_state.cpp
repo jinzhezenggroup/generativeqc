@@ -144,6 +144,7 @@ bool valid_model(const KsFinalStateIdentity& identity) {
   const bool scalable_semilocal =
       family_metadata && family_metadata->component_coefficients_are_native_scales;
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;
+  const bool gqc_rxn3c = family_metadata && family == SemilocalFamily::GqcRxn3c;
   const bool revised =
       family_metadata && model.nonlocal_correlation &&
       r2scan_rvv10_model_matches(family, *model.nonlocal_correlation,
@@ -193,7 +194,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
     const auto primary = fock.spec.coulomb.approximation;
     const auto range = correction.spec.exchange.approximation;
     const bool fitted_range =
-        family == SemilocalFamily::Pbe && primary == scf::FockApproximation::DensityFitted &&
+        (family == SemilocalFamily::Pbe || family == SemilocalFamily::GqcRxn3c) &&
+        primary == scf::FockApproximation::DensityFitted &&
         range == scf::FockApproximation::DensityFitted &&
         correction.metric_relative_threshold == fock.metric_relative_threshold;
     return (primary == scf::FockApproximation::Exact ||
@@ -254,7 +256,7 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1 ||
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
-      (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
+      (!canonical_global_hybrid && !host_split && !wb97mv && !gqc_rxn3c && !host_range &&
        (!scalable_semilocal ||
         (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&
          !cuda_range_exchange && !cuda_global_hybrid_cosx)) &&
@@ -278,6 +280,12 @@ bool valid_model(const KsFinalStateIdentity& identity) {
           model.semilocal_exchange_scale != 1.0 || model.semilocal_correlation_scale != 1.0)
         return false;
       scf::require_wb97mv_composition(fock, *model.range_correction, *model.nonlocal_correlation);
+    }
+    if (gqc_rxn3c) {
+      if (!model.range_correction || model.nonlocal_correlation ||
+          model.semilocal_exchange_scale != 1.0 || model.semilocal_correlation_scale != 1.0)
+        return false;
+      scf::require_gqc_rxn3c_composition(fock, *model.range_correction);
     }
     validate_grid_spec(model.grid);
     if (model.nonlocal_grid) {

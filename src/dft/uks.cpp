@@ -116,6 +116,15 @@ dft::SpinXcIntegral evaluate_wb97mv_xc_uks(const dft::AoBasis& basis,
   return dft::integrate_wb97mv_uks(basis, grid, alpha, beta, tile);
 }
 
+dft::SpinXcIntegral evaluate_gqc_rxn3c_xc_uks(const dft::AoBasis& basis,
+                                              const dft::MolecularGrid& grid, const Matrix& alpha,
+                                              const Matrix& beta, std::size_t tile,
+                                              double exchange_scale, double correlation_scale) {
+  if (exchange_scale != 1.0 || correlation_scale != 1.0)
+    throw std::invalid_argument("scaled GQC-Rxn-3c semilocal execution is not qualified");
+  return dft::integrate_gqc_rxn3c_uks(basis, grid, alpha, beta, tile);
+}
+
 dft::SpinXcIntegral evaluate_cam_b3lyp_xc_uks(const dft::AoBasis& basis,
                                               const dft::MolecularGrid& grid, const Matrix& alpha,
                                               const Matrix& beta, std::size_t tile,
@@ -771,6 +780,15 @@ ScfResult run_wb97mv_uks(const PreparedFockPlan& primary, const PreparedFockPlan
                       SpinXcEvaluator(evaluate_wb97mv_xc_uks, dft::SemilocalFamily::Wb97mv),
                       "WB97M-V", initial_density, &nonlocal,
                       dft::nlc::Vv10DensityDomain::MolecularV1);
+}
+
+ScfResult run_gqc_rxn3c_uks(const PreparedFockPlan& primary, const PreparedFockPlan& correction,
+                            const dft::AoBasis& basis, const dft::MolecularGrid& grid,
+                            const ScfOptions& options, const std::vector<double>* initial_density) {
+  require_gqc_rxn3c_composition(primary.strategy(), correction.strategy());
+  return run_uks_impl(primary, &correction, basis, grid, options,
+                      SpinXcEvaluator(evaluate_gqc_rxn3c_xc_uks, dft::SemilocalFamily::GqcRxn3c),
+                      "GQC-Rxn-3c", initial_density, nullptr);
 }
 
 ScfResult run_cam_b3lyp_uks(const PreparedFockPlan& primary,

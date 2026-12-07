@@ -1598,6 +1598,19 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/spec.py"
     ARGS --output "${GENERATIVEQC_WB97MV_CUDA_HEADER}")
 
+  set(GENERATIVEQC_GQC_RXN3C_CUDA_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gqc_rxn3c_device.cuh")
+  generativeqc_register_generated_sources(
+    TARGET ${target}
+    ADD_TO_TARGET
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_xc_gqc_rxn3c_cuda.py"
+    OUTPUTS "${GENERATIVEQC_GQC_RXN3C_CUDA_HEADER}"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/semilocal_codegen.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/spec.py"
+    ARGS --output "${GENERATIVEQC_GQC_RXN3C_CUDA_HEADER}")
+
   set(GENERATIVEQC_SPLIT_HYBRID_CUDA_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_split_hybrid_registry.cuh")
   generativeqc_register_generated_sources(
