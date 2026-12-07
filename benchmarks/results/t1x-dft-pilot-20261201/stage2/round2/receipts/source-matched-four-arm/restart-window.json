@@ -1,0 +1,11 @@
+{
+  "old_paused_at": "2026-12-07T01:00:26Z",
+  "old_stopped_at": "2026-12-07T01:48:10Z",
+  "new_container_started_at": "2026-12-07T02:01:46Z",
+  "new_ready_at": "2026-12-07T02:02:24Z",
+  "new_node": "qb-prod-gpu526",
+  "priority": "4",
+  "priority_level": "NORMAL",
+  "gpu_cutoff_utc": "2026-12-07T19:01:46Z",
+  "platform_18h_at": "2026-12-07T20:01:46Z"
+}
