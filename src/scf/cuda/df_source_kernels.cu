@@ -53,31 +53,65 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
   if constexpr (!Metric) {
     factors[1] = {basis, base + second};
     factors[2] = {basis, base + auxiliary};
-    // Exact FP64 shell-pair bra-overlap screening: if the minimum reduced
-    // exponent of the orbital shell pair satisfies mu_min * R^2 > 58, every
-    // primitive pair has overlap < exp(-58) = 6.5e-26 (exact FP64 zero).
+    // Bounded negligible-overlap shell-pair bra screening: account for orbital
+    // and auxiliary primitive coefficients, exponents, and angular/derivative
+    // prefactors so only pairs whose complete bounded contribution is
+    // < exp(-58) (~6.5e-26) are skipped. Same-atom pairs always survive.
     const auto s0 = basis.ao_shells[base + first];
     const auto s1 = basis.ao_shells[base + second];
+    const auto s2 = basis.ao_shells[base + auxiliary];
     const auto a0 = basis.shell_atoms[s0];
     const auto a1 = basis.shell_atoms[s1];
     const auto p0_begin = basis.primitive_offsets[s0], p0_end = basis.primitive_offsets[s0 + 1];
     const auto p1_begin = basis.primitive_offsets[s1], p1_end = basis.primitive_offsets[s1 + 1];
-    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end) {
+    const auto p2_begin = basis.primitive_offsets[s2], p2_end = basis.primitive_offsets[s2 + 1];
+    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end && p2_begin < p2_end) {
       const double dx = batch.positions[3 * a0 + 0] - batch.positions[3 * a1 + 0];
       const double dy = batch.positions[3 * a0 + 1] - batch.positions[3 * a1 + 1];
       const double dz = batch.positions[3 * a0 + 2] - batch.positions[3 * a1 + 2];
       const double r2 = dx * dx + dy * dy + dz * dz;
-      double e0_min = basis.exponents[p0_begin];
-      for (auto idx = p0_begin + 1; idx < p0_end; ++idx)
+      double e0_min = basis.exponents[p0_begin], e0_max = e0_min,
+             c0_max = fabs(basis.coefficients[p0_begin]);
+      for (auto idx = p0_begin + 1; idx < p0_end; ++idx) {
         e0_min = fmin(e0_min, basis.exponents[idx]);
-      double e1_min = basis.exponents[p1_begin];
-      for (auto idx = p1_begin + 1; idx < p1_end; ++idx)
+        e0_max = fmax(e0_max, basis.exponents[idx]);
+        c0_max = fmax(c0_max, fabs(basis.coefficients[idx]));
+      }
+      double e1_min = basis.exponents[p1_begin], e1_max = e1_min,
+             c1_max = fabs(basis.coefficients[p1_begin]);
+      for (auto idx = p1_begin + 1; idx < p1_end; ++idx) {
         e1_min = fmin(e1_min, basis.exponents[idx]);
-      if (e0_min > 0.0 && e1_min > 0.0 && (e0_min * e1_min / (e0_min + e1_min)) * r2 > 58.0) {
-        if constexpr (Derivative)
-          return 0.0;
-        else
-          return typename ValuePolicy::Accumulator(0.0);
+        e1_max = fmax(e1_max, basis.exponents[idx]);
+        c1_max = fmax(c1_max, fabs(basis.coefficients[idx]));
+      }
+      double aux_log = 0.0;
+      bool aux_ok = true;
+      for (auto idx = p2_begin; idx < p2_end; ++idx) {
+        const double ea = basis.exponents[idx];
+        const double ca = fabs(basis.coefficients[idx]);
+        if (!(ea > 0.0)) {
+          aux_ok = false;
+          break;
+        }
+        if (ca > 0.0) {
+          double ls = log(ca) - log(ea);
+          if (2.0 * ea < 1.0) ls -= 2.0 * log(2.0 * ea);
+          if (ls > aux_log) aux_log = ls;
+        }
+      }
+      const double sum_min = e0_min + e1_min;
+      if (aux_ok && e0_min > 0.0 && e1_min > 0.0 && c0_max > 0.0 && c1_max > 0.0) {
+        const double r = sqrt(r2);
+        const double deriv_scale =
+            Derivative ? fmax(1.0, 2.0 * fmax(e0_max, e1_max) * (1.0 + r)) : 1.0;
+        const double log_bound = log(35.0) + log(c0_max) + log(c1_max) - 1.5 * log(sum_min) +
+                                 6.0 * log(1.0 + r) + log(deriv_scale) + aux_log;
+        if (isfinite(log_bound) && (e0_min * e1_min / sum_min) * r2 - fmax(0.0, log_bound) > 58.0) {
+          if constexpr (Derivative)
+            return 0.0;
+          else
+            return typename ValuePolicy::Accumulator(0.0);
+        }
       }
     }
   }
@@ -216,34 +250,70 @@ __global__ void build_cuda_df_transformed_tile_kernel(
   const auto& second_expansion = orbital_to_cartesian[system * public_nbf + public_second];
   const auto* system_auxiliary_to_cartesian = auxiliary_to_cartesian + system * public_naux;
   Value value = 0.0;
-  // Exact FP64 shell-pair bra-overlap screening before iterating over auxiliary
-  // sources and Cartesian expansion terms. All Cartesian terms in a spherical
-  // AO share one shell, so checking term 0 screens the entire pair uniformly
-  // across all cooperative warp lanes before the final shuffle reduction.
+  // Bounded negligible-overlap shell-pair bra screening for raw single-auxiliary
+  // tiles before iterating over Cartesian expansion terms (transformed tiles
+  // apply the exact per-auxiliary-shell bound inside contracted_df).
   bool pair_screened_zero = false;
-  if (first_expansion.count > 0 && second_expansion.count > 0) {
-    const std::int64_t base = static_cast<std::int64_t>(system) * batch.nbf;
-    const auto s0 = batch.ao_shells[base + first_expansion.cartesian[0]];
-    const auto s1 = batch.ao_shells[base + second_expansion.cartesian[0]];
-    const auto a0 = batch.shell_atoms[s0];
-    const auto a1 = batch.shell_atoms[s1];
-    const auto p0_begin = batch.shell_primitive_offsets[s0];
-    const auto p0_end = batch.shell_primitive_offsets[s0 + 1];
-    const auto p1_begin = batch.shell_primitive_offsets[s1];
-    const auto p1_end = batch.shell_primitive_offsets[s1 + 1];
-    if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end) {
-      const double dx = batch.positions[3 * a0 + 0] - batch.positions[3 * a1 + 0];
-      const double dy = batch.positions[3 * a0 + 1] - batch.positions[3 * a1 + 1];
-      const double dz = batch.positions[3 * a0 + 2] - batch.positions[3 * a1 + 2];
-      const double r2 = dx * dx + dy * dy + dz * dz;
-      double e0_min = batch.primitive_exponents[p0_begin];
-      for (auto idx = p0_begin + 1; idx < p0_end; ++idx)
-        e0_min = fmin(e0_min, batch.primitive_exponents[idx]);
-      double e1_min = batch.primitive_exponents[p1_begin];
-      for (auto idx = p1_begin + 1; idx < p1_end; ++idx)
-        e1_min = fmin(e1_min, batch.primitive_exponents[idx]);
-      pair_screened_zero =
-          e0_min > 0.0 && e1_min > 0.0 && (e0_min * e1_min / (e0_min + e1_min)) * r2 > 58.0;
+  if (!apply_metric_transform && first_expansion.count > 0 && second_expansion.count > 0) {
+    const auto& aux_expansion = system_auxiliary_to_cartesian[auxiliary];
+    if (aux_expansion.count > 0) {
+      const std::int64_t base = static_cast<std::int64_t>(system) * batch.nbf;
+      const auto s0 = batch.ao_shells[base + first_expansion.cartesian[0]];
+      const auto s1 = batch.ao_shells[base + second_expansion.cartesian[0]];
+      const auto s2 = batch.ao_shells[base + cartesian_orbital_count + aux_expansion.cartesian[0]];
+      const auto a0 = batch.shell_atoms[s0];
+      const auto a1 = batch.shell_atoms[s1];
+      const auto p0_begin = batch.shell_primitive_offsets[s0];
+      const auto p0_end = batch.shell_primitive_offsets[s0 + 1];
+      const auto p1_begin = batch.shell_primitive_offsets[s1];
+      const auto p1_end = batch.shell_primitive_offsets[s1 + 1];
+      const auto p2_begin = batch.shell_primitive_offsets[s2];
+      const auto p2_end = batch.shell_primitive_offsets[s2 + 1];
+      if (a0 != a1 && p0_begin < p0_end && p1_begin < p1_end && p2_begin < p2_end) {
+        const double dx = batch.positions[3 * a0 + 0] - batch.positions[3 * a1 + 0];
+        const double dy = batch.positions[3 * a0 + 1] - batch.positions[3 * a1 + 1];
+        const double dz = batch.positions[3 * a0 + 2] - batch.positions[3 * a1 + 2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        double e0_min = batch.primitive_exponents[p0_begin], e0_max = e0_min,
+               c0_max = fabs(batch.primitive_coefficients[p0_begin]);
+        for (auto idx = p0_begin + 1; idx < p0_end; ++idx) {
+          e0_min = fmin(e0_min, batch.primitive_exponents[idx]);
+          e0_max = fmax(e0_max, batch.primitive_exponents[idx]);
+          c0_max = fmax(c0_max, fabs(batch.primitive_coefficients[idx]));
+        }
+        double e1_min = batch.primitive_exponents[p1_begin], e1_max = e1_min,
+               c1_max = fabs(batch.primitive_coefficients[p1_begin]);
+        for (auto idx = p1_begin + 1; idx < p1_end; ++idx) {
+          e1_min = fmin(e1_min, batch.primitive_exponents[idx]);
+          e1_max = fmax(e1_max, batch.primitive_exponents[idx]);
+          c1_max = fmax(c1_max, fabs(batch.primitive_coefficients[idx]));
+        }
+        double aux_log = 0.0;
+        bool aux_ok = true;
+        for (auto idx = p2_begin; idx < p2_end; ++idx) {
+          const double ea = batch.primitive_exponents[idx];
+          const double ca = fabs(batch.primitive_coefficients[idx]);
+          if (!(ea > 0.0)) {
+            aux_ok = false;
+            break;
+          }
+          if (ca > 0.0) {
+            double ls = log(ca) - log(ea);
+            if (2.0 * ea < 1.0) ls -= 2.0 * log(2.0 * ea);
+            if (ls > aux_log) aux_log = ls;
+          }
+        }
+        const double sum_min = e0_min + e1_min;
+        if (aux_ok && e0_min > 0.0 && e1_min > 0.0 && c0_max > 0.0 && c1_max > 0.0) {
+          const double r = sqrt(r2);
+          const double deriv_scale =
+              Derivative ? fmax(1.0, 2.0 * fmax(e0_max, e1_max) * (1.0 + r)) : 1.0;
+          const double log_bound = log(35.0) + log(c0_max) + log(c1_max) - 1.5 * log(sum_min) +
+                                   6.0 * log(1.0 + r) + log(deriv_scale) + aux_log;
+          pair_screened_zero =
+              isfinite(log_bound) && (e0_min * e1_min / sum_min) * r2 - fmax(0.0, log_bound) > 58.0;
+        }
+      }
     }
   }
   const std::size_t source_begin = apply_metric_transform ? 0U : auxiliary;

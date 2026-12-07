@@ -88,7 +88,7 @@ def test_invalid_metadata_fails_before_device_preparation(
 def test_transforms_only_screens_distant_pairs_with_exact_component_census(
     layout_probe: Any, angular: int, spherical: bool
 ) -> None:
-    """Exact exp(-58) bra-overlap screening drops only distant transforms_only pairs."""
+    """Prefactor-bounded bra-overlap screening drops only distant transforms_only pairs."""
     near = np.zeros(8, dtype=np.uint64)
     far_unscreened = np.zeros(8, dtype=np.uint64)
     far_screened = np.zeros(8, dtype=np.uint64)
@@ -123,6 +123,19 @@ def test_transforms_only_screens_distant_pairs_with_exact_component_census(
     assert int(far_screened[0]) < int(near[0])
 
 
+def test_bra_screening_preserves_pair_under_ultra_diffuse_auxiliary_prefactor(
+    layout_probe: Any,
+) -> None:
+    """An ultra-diffuse auxiliary primitive (gamma=1e-80) prevents premature screening."""
+    result = np.zeros(8, dtype=np.uint64)
+    # mutation=10 sets normalized s orbitals with alpha=beta=1 at R^2=118 (mu*R^2=59)
+    # paired with an auxiliary s primitive of exponent 1e-80 (Coulomb prefactor ~1e20).
+    assert layout_probe.layout(0, True, False, 10, UNLIMITED, UNLIMITED, result) == 0
+    # Cross-atom primitive pair must NOT be screened out (total primitives == 1 + 1 + 1 = 3).
+    assert int(result[2]) == 3
+    assert int(result[6]) == int(result[0])
+
+
 _PROBE = r"""
 #include <limits>
 #include "scf/cuda/df_md_layout.hpp"
@@ -140,6 +153,7 @@ extern "C" int layout(unsigned angular, unsigned spherical, unsigned auxiliary, 
     std::string detail;
     if (molecule::validate_and_normalize(system,detail)!=GENERATIVEQC_STATUS_SUCCESS) return 3;
     bool transforms_only = false;
+    double aux_log_bound = 0.0;
     switch(mutation) {
       case 1: system.shells.clear(); break;
       case 2: system.shells[0].atom_index=system.atoms.size(); break;
@@ -150,9 +164,24 @@ extern "C" int layout(unsigned angular, unsigned spherical, unsigned auxiliary, 
       case 7: system.shells[0].primitives[0].coefficient=1e308; break;
       case 8: system.atoms[1].position={25.0,0.0,0.0}; break;
       case 9: system.atoms[1].position={25.0,0.0,0.0}; transforms_only=true; break;
+      case 10: {
+        system.atoms = {{1, {0.0, 0.0, 0.0}}, {1, {std::sqrt(118.0), 0.0, 0.0}}};
+        system.shells = {{0, 0, {{1.0, 1.0}}}, {1, 0, {{1.0, 1.0}}}};
+        if (molecule::validate_and_normalize(system, detail) != GENERATIVEQC_STATUS_SUCCESS)
+          return 3;
+        core::System aux_sys;
+        aux_sys.atoms = {{1, {0.5 * std::sqrt(118.0), 0.0, 0.0}}};
+        aux_sys.shells = {{0, 0, {{1.0e-80, 1.0}}}};
+        aux_sys.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+        if (molecule::validate_and_normalize(aux_sys, detail) != GENERATIVEQC_STATUS_SUCCESS)
+          return 3;
+        aux_log_bound = df_md_layout_detail::auxiliary_log_prefactor_bound(aux_sys);
+        transforms_only = true;
+        break;
+      }
     }
-    output[6]=df_md_layout_detail::layout(system,auxiliary,device,host,false,transforms_only).device_bytes;
-    const auto prepared=df_md_layout_detail::layout(system,auxiliary,device,host,true,transforms_only);
+    output[6]=df_md_layout_detail::layout(system,auxiliary,device,host,false,transforms_only,aux_log_bound).device_bytes;
+    const auto prepared=df_md_layout_detail::layout(system,auxiliary,device,host,true,transforms_only,aux_log_bound);
     output[0]=prepared.device_bytes; output[1]=prepared.host_peak_bytes;
     output[2]=prepared.primitives.size(); output[3]=prepared.aos.size();
     output[4]=prepared.transform_elements; output[5]=prepared.hermite_elements;

@@ -69,14 +69,12 @@ __global__ void raw_tile(DfMdView pairs, DfMdView auxiliary, const Component* pa
   for (unsigned i = 0; i < pc.count; ++i) {
     const auto pair = pairs.primitives[pc.begin + i];
     const auto* e = pairs.transforms + pair.transform_offset + pc.component * df_md_count(P);
-    // Exact FP64 overlap screening: pair.transforms already contains the
-    // Gaussian radial overlap exp(-mu * R_AB^2) and normalization factors.
-    // When max|e[h]| <= 1e-22, the primitive pair contributes strictly below
-    // FP64 rounding error even for diffuse exponents, so skip the entire
-    // auxiliary Boys/MD recurrence loop.
+    // Exact zero skip: if every Hermite transfer coefficient e[h] is identically
+    // zero, skip the entire auxiliary Boys/MD recurrence loop without any
+    // numerical tolerance cutoff.
     bool pair_nonzero = false;
     for (unsigned h = 0; h < df_md_count(P); ++h) {
-      if (fabs(e[h]) > 1e-22) {
+      if (e[h] != 0.0) {
         pair_nonzero = true;
         break;
       }
@@ -191,8 +189,9 @@ RawHermiteLayouts raw_hermite_layouts(const core::System& orbital, const core::S
   const auto nbf = molecule::ao_count(orbital), naux = molecule::ao_count(auxiliary);
   if (host_budget < sizeof(CudaDfMdRaw))
     throw std::length_error("DF raw Hermite owner exceeds host budget");
-  auto pairs =
-      layout(orbital, false, device_budget, host_budget - sizeof(CudaDfMdRaw), materialize, true);
+  const double aux_log_bound = auxiliary_log_prefactor_bound(auxiliary);
+  auto pairs = layout(orbital, false, device_budget, host_budget - sizeof(CudaDfMdRaw), materialize,
+                      true, aux_log_bound);
   auto auxiliaries =
       layout(auxiliary, true, device_budget - pairs.device_bytes,
              host_budget - sizeof(CudaDfMdRaw) - pairs.host_peak_bytes, materialize, true);
