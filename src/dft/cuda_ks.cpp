@@ -2722,10 +2722,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
         }
         const bool resident_ao_workload =
             strict_anchor_fp64 && !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
-            xc_layout.local_ao && xc_layout.jets == 4 && xc_layout.nao > 0 &&
-            xc_layout.nao <= 256 && xc_layout.npoint >= (1U << 16) &&
-            !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
-            options.max_iterations >= 4;
+            xc_layout.jets == 4 && xc_layout.nao > 0 && xc_layout.nao <= 256 &&
+            xc_layout.npoint >= (1U << 16) && !runtime::active_device_resource_ledger &&
+            !options.reference_memory_budget_bytes && options.max_iterations >= 4;
         if (resident_ao_workload) {
           xc->prepare_resident_ao(std::size_t{6} << 30);
           resource.xc_device_bytes = sum(resource.xc_device_bytes, xc->resident_ao_bytes());
