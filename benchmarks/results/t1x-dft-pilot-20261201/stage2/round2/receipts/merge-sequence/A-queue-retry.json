@@ -1,0 +1,230 @@
+{
+  "bot": {
+    "author": {
+      "login": "njzjz-bot"
+    },
+    "state": "APPROVED",
+    "submittedAt": "2026-12-07T08:42:28Z",
+    "url": "https://github.com/jinzhezenggroup/generativeqc/pull/3580#pullrequestreview-6218026221",
+    "commit": {
+      "oid": "78472ee77614173123b50880c1c7c6722385a1de"
+    }
+  },
+  "first_queue": {
+    "parents": [
+      "a0db0526fecd6c9bab2a9299e3a4987081f16b7e"
+    ],
+    "published": "2026-12-07T08:42:31Z",
+    "sha": "1265a0246a8133b1741e31feb0932a9155044205",
+    "tree": "41284b0ca197e722a3049f34dd8e30e19a4c4c45"
+  },
+  "pr_job": {
+    "completed_at": "2026-12-07T08:08:51Z",
+    "conclusion": "success",
+    "name": "cpu (gcc)",
+    "started_at": "2026-12-07T07:48:18Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-07T07:51:50Z",
+        "conclusion": "success",
+        "name": "Build",
+        "started_at": "2026-12-07T07:49:02Z"
+      },
+      {
+        "completed_at": "2026-12-07T07:51:50Z",
+        "conclusion": "success",
+        "name": "Summarize compiler cache",
+        "started_at": "2026-12-07T07:51:50Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:08:44Z",
+        "conclusion": "success",
+        "name": "Test",
+        "started_at": "2026-12-07T07:51:50Z"
+      }
+    ]
+  },
+  "queue_job": {
+    "completed_at": "2026-12-07T09:13:16Z",
+    "conclusion": "cancelled",
+    "name": "cpu (gcc)",
+    "started_at": "2026-12-07T08:43:00Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-07T08:43:02Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "started_at": "2026-12-07T08:43:01Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:15Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "started_at": "2026-12-07T08:43:02Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:15Z",
+        "conclusion": "success",
+        "name": "Select README-only CI scope",
+        "started_at": "2026-12-07T08:43:15Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:16Z",
+        "conclusion": "success",
+        "name": "Audit generated CUDA ABI call coverage",
+        "started_at": "2026-12-07T08:43:15Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:16Z",
+        "conclusion": "success",
+        "name": "Install ccache 4.14",
+        "started_at": "2026-12-07T08:43:16Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:21Z",
+        "conclusion": "success",
+        "name": "Restore shared Linux CPU ccache (CPU CTest)",
+        "started_at": "2026-12-07T08:43:16Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:21Z",
+        "conclusion": "skipped",
+        "name": "Restore trusted CPU snapshot after primary miss",
+        "started_at": "2026-12-07T08:43:21Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:21Z",
+        "conclusion": "success",
+        "name": "Reset ccache statistics",
+        "started_at": "2026-12-07T08:43:21Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:34Z",
+        "conclusion": "success",
+        "name": "Install native CLI dependencies",
+        "started_at": "2026-12-07T08:43:21Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:38Z",
+        "conclusion": "success",
+        "name": "Install uv and Python 3.11 for compiler-extension tests",
+        "started_at": "2026-12-07T08:43:34Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:39Z",
+        "conclusion": "success",
+        "name": "Prepare Python 3.11 environment",
+        "started_at": "2026-12-07T08:43:38Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:41Z",
+        "conclusion": "success",
+        "name": "Prepare CPU CLI compiler-extension interpreter",
+        "started_at": "2026-12-07T08:43:39Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:53Z",
+        "conclusion": "success",
+        "name": "Test native CLI archive/metadata contracts",
+        "started_at": "2026-12-07T08:43:41Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:43:56Z",
+        "conclusion": "success",
+        "name": "Configure",
+        "started_at": "2026-12-07T08:43:53Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:48:37Z",
+        "conclusion": "success",
+        "name": "Build",
+        "started_at": "2026-12-07T08:43:56Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:48:37Z",
+        "conclusion": "success",
+        "name": "Show ccache statistics",
+        "started_at": "2026-12-07T08:48:37Z"
+      },
+      {
+        "completed_at": "2026-12-07T08:48:37Z",
+        "conclusion": "success",
+        "name": "Summarize compiler cache",
+        "started_at": "2026-12-07T08:48:37Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "cancelled",
+        "name": "Test",
+        "started_at": "2026-12-07T08:48:37Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "skipped",
+        "name": "Generate current CUDA ownership report",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "skipped",
+        "name": "Preserve current CUDA ownership report",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "skipped",
+        "name": "Collect C++ coverage",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "skipped",
+        "name": "Preserve C++ coverage for the upload-only job",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:12Z",
+        "conclusion": "skipped",
+        "name": "Post Install uv and Python 3.11 for compiler-extension tests",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:13Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "started_at": "2026-12-07T09:13:12Z"
+      },
+      {
+        "completed_at": "2026-12-07T09:13:13Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "started_at": "2026-12-07T09:13:13Z"
+      }
+    ]
+  },
+  "retry": {
+    "headRefOid": "78472ee77614173123b50880c1c7c6722385a1de",
+    "mergeQueueEntry": {
+      "baseCommit": {
+        "oid": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e"
+      },
+      "enqueuedAt": "2026-12-07T09:14:57Z",
+      "headCommit": {
+        "oid": "3b8432d65537aaefea3e825a826fd68dd48c36d5"
+      },
+      "id": "MQE_lQDOUFEw6s8AAAABUtbDxM4ABFKwzgSlF6Q",
+      "position": 1,
+      "state": "AWAITING_CHECKS"
+    },
+    "state": "OPEN"
+  },
+  "retry_source": {
+    "parents": [
+      "a0db0526fecd6c9bab2a9299e3a4987081f16b7e"
+    ],
+    "sha": "3b8432d65537aaefea3e825a826fd68dd48c36d5",
+    "tree": "41284b0ca197e722a3049f34dd8e30e19a4c4c45"
+  }
+}

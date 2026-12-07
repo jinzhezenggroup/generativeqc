@@ -133,3 +133,21 @@ includes the checked scope from [the ownership receipt](A-ownership-readback.jso
 The two inventoried readback headers add four runtime lines and
 remove two. Scientific source and manifest ownership are unchanged.
 The follow-up edit changed only the PR description.
+
+## First merge-queue attempt
+
+The bot approved the fixed head at 08:42:28Z and queued it. The
+first queue commit `1265a0246` carried the same tree as the fixed A
+head. Its [GCC job](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47782912834/job/146506021534)
+reported 28 of 174 CTest cases passed before the job-level 30-minute
+limit. The exact final error was `The operation was canceled.`
+The [aggregate check](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47782912834/job/146522034882)
+then reported `cpu → ⬜ cancelled [required to succeed]`.
+The same tree's [pre-queue GCC job](https://github.com/jinzhezenggroup/generativeqc/actions/runs/47774801260/job/146479460123)
+completed CTest successfully.
+
+The approved head and all required PR checks were unchanged. A was
+requeued at 09:14:57Z via the ordinary squash queue with the head
+pinned. The new queue commit `3b8432d6` has the same parent and tree
+as the first. See the [queue receipt](A-queue-retry.json).
+A CPU-only GCC reproduction was started on qz while the retry runs.
