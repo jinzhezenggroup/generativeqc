@@ -1,0 +1,1 @@
+{"name": "gqc-dft-t1x-wb97x-1203", "status": "RUNNING", "node": {"name": "qb-prod-gpu526", "status": "READY"}, "resource": {"gpu_count": 1, "gpu_type": "H100", "cpu_count": 20, "memory_gib": 200}, "priority": "4", "uptime_seconds": "2791"}
