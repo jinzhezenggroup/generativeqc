@@ -127,7 +127,8 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend,
   native.dft_diagnostic.fock_builds = native.fock_builds;
   native.dft_diagnostic.initial_density_used = native.initial_density_used;
   if (native.dft_diagnostic.execution_selection)
-    native.dft_diagnostic.execution_selection->compact_range_df_eligible = compact_range_df_eligible;
+    native.dft_diagnostic.execution_selection->compact_range_df_eligible =
+        compact_range_df_eligible;
   // Move the snapshot instead of retaining another max-iteration history.
   result.ks_diagnostic = std::move(native.dft_diagnostic);
   return result;
@@ -4316,7 +4317,7 @@ class KsPreparedBatch final : public PreparedBatch,
             running[i] = false;
             if (cuda->failed()) {
               results[i].calculation = adapt_result(cuda->result(false), backend_,
-                                                   items_[i].plan->compact_range_df_eligible());
+                                                    items_[i].plan->compact_range_df_eligible());
               throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, cuda->failure_detail());
             }
             finish(i, cuda->result(false));
