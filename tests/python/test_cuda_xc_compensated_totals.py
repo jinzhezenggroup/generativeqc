@@ -39,8 +39,8 @@ def totals_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
         "  return value;\n}\n"
         + emit_compensated_xc_totals()
         + '\nextern "C" int reduce_batch(const double* points, I count, I tile_points,\n'
-        "    double* totals, int* error, cudaStream_t stream) {\n"
-        "  accumulate_compensated_xc_totals<<<1,32,0,stream>>>(\n"
+        "    int grid_x, int block_x, double* totals, int* error, cudaStream_t stream) {\n"
+        "  accumulate_compensated_xc_totals<<<grid_x,block_x,0,stream>>>(\n"
         "      points,count,tile_points,totals,error);\n"
         "  return cudaGetLastError();\n}\n"
         'extern "C" int fold_totals(double* totals, int* error, cudaStream_t stream) {\n'
@@ -72,6 +72,8 @@ def totals_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
         ctypes.c_void_p,
         ctypes.c_longlong,
         ctypes.c_longlong,
+        ctypes.c_int,
+        ctypes.c_int,
         ctypes.c_void_p,
         ctypes.c_void_p,
         ctypes.c_void_p,
@@ -83,7 +85,12 @@ def totals_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
 
 
 def reduce_channels(
-    probe: Any, values: np.ndarray, *, tile_points: int, batch_tiles: int
+    probe: Any,
+    values: np.ndarray,
+    *,
+    tile_points: int,
+    batch_tiles: int,
+    launch: tuple[int, int] = (3, 256),
 ) -> tuple[np.ndarray, int]:
     """Retain low words across independently packed, partial final batches."""
     cupy, library = probe
@@ -102,6 +109,8 @@ def reduce_channels(
             device_points.data.ptr,
             batch.shape[1],
             tile_points,
+            launch[0],
+            launch[1],
             totals.data.ptr,
             error.data.ptr,
             cupy.cuda.Stream.null.ptr,
@@ -116,10 +125,11 @@ def reduce_channels(
     return totals.get()[:3], int(error.get()[0])
 
 
+@pytest.mark.parametrize("launch", ((1, 32), (3, 256)))
 @pytest.mark.parametrize("count", (0, 1, 31, 32, 33, 255, 256, 257, 4097))
 @pytest.mark.parametrize("batch_tiles", (1, 7))
 def test_compensated_totals_match_independent_fsum(
-    totals_probe: Any, count: int, batch_tiles: int
+    totals_probe: Any, launch: tuple[int, int], count: int, batch_tiles: int
 ) -> None:
     """Every channel, tile tail and batch boundary retains its mathematical sum."""
     random = np.random.default_rng(2507 + count)
@@ -127,20 +137,21 @@ def test_compensated_totals_match_independent_fsum(
     values[0] *= -1
     expected = np.asarray([math.fsum(channel) for channel in values])
     actual, error = reduce_channels(
-        totals_probe, values, tile_points=32, batch_tiles=batch_tiles
+        totals_probe, values, tile_points=32, batch_tiles=batch_tiles, launch=launch
     )
     assert error == 0
     np.testing.assert_array_max_ulp(actual, expected, maxulp=2)
 
 
+@pytest.mark.parametrize("launch", ((1, 32), (3, 256)))
 def test_low_words_survive_cross_tile_and_cross_batch_cancellation(
-    totals_probe: Any,
+    totals_probe: Any, launch: tuple[int, int]
 ) -> None:
     """A closed-form dyadic answer cannot be obtained by discarding tile tails."""
     values = np.tile(np.asarray([2.0**60, 1.0, -(2.0**60), 0.25]), 1025)
     channels = np.stack((values, -values, values / 2))
     actual, error = reduce_channels(
-        totals_probe, channels, tile_points=31, batch_tiles=3
+        totals_probe, channels, tile_points=31, batch_tiles=3, launch=launch
     )
     assert error == 0
     np.testing.assert_array_equal(actual, [1281.25, -1281.25, 640.625])
