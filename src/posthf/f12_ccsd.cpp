@@ -1868,6 +1868,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           : options.triples_model;
   double e_t_conv = 0.0;
   double e_triples = 0.0;
+  double kohn_vir_energy = 0.0;
+  double kohn_cabs_energy = 0.0;
+  std::string kohn_truncation;
+  std::vector<double> tplus_triples_occ_out;
+  std::vector<double> tplus_scales_out;
   std::vector<double> grad_t1_t;
   std::vector<double> grad_t2_t;
   std::optional<MolecularF12RiCotangents> triples_cot;
@@ -1906,50 +1911,205 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
 
     if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
-      std::vector<double> f_virt_cabs(n_occ * vv * n_cabs, 0.0);
-      std::vector<double> c_tilde(oo * n_cabs * n_vir, 0.0);
-      if (options.enable_f12 && n_cabs > 0) {
+      // Truncated RHF singlet Köhn (T)-F12 (#3202, #3588 1.3a):
+      // Canonicalize the CABS-CABS Fock block so CABS triples denominators are invariant under
+      // arbitrary CABS orbital rotations and rigid 3D motions, then assemble both:
+      //  (1) virtual-triples F12 coupling (f_virt_cabs * c_tilde -> Delta W_ijk^abc), and
+      //  (2) 1-CABS-index excited triples (w_cabs, v_cabs -> E_cabs_ijk using v_vvvo * c_tilde,
+      //      v_oooc * t2, v_ooov * c_tilde, and disconnected CABS/OBS singles).
+      // Truncation note: omits (xd|ai)*t2, multi-CABS excitations, and X/B/Bh/Z2 intermediates of
+      // Köhn's full 33-term extended-SP CCPT-R12; reported explicitly via kohn_tf12_truncation.
+      const std::size_t n_cabs_eff = options.enable_f12 ? n_cabs : 0;
+      std::vector<double> eps_cabs_canon(n_cabs_eff, 0.0);
+      std::vector<double> f_virt_cabs;
+      std::vector<double> c_tilde;
+      std::vector<double> v_oooc;
+      std::vector<double> v_ovoc;
+      std::vector<double> t1_cabs;
+      KohnTf12CabsTripleProvider cabs_triple_provider;
+      if (n_cabs_eff > 0) {
+        std::vector<double> f_cc(n_cabs_eff * n_cabs_eff, 0.0);
+        for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+          for (std::size_t y = 0; y < n_cabs_eff; ++y) {
+            f_cc[x * n_cabs_eff + y] = 0.5 * (fock_ri[(n_mo_full + x) * n_ri + (n_mo_full + y)] +
+                                              fock_ri[(n_mo_full + y) * n_ri + (n_mo_full + x)]);
+          }
+        }
+        const auto eig_cabs = tensor::cpu_symmetric_eigen(std::move(f_cc), n_cabs_eff, plan);
+        eps_cabs_canon = eig_cabs.values;
+        const auto& u_c = eig_cabs.vectors;  // [raw_x, canon_x]
+
+        // Build raw CABS intermediates then rotate CABS axis x -> x' by u_c.
+        std::vector<double> f_virt_cabs_raw(n_occ * vv * n_cabs_eff, 0.0);
+        std::vector<double> c_tilde_raw(oo * n_cabs_eff * n_vir, 0.0);
+        std::vector<double> v_oooc_raw(oo * n_occ * n_cabs_eff, 0.0);
+        std::vector<double> v_ovoc_raw(ov * n_occ * n_cabs_eff, 0.0);
         for (std::size_t i = 0; i < n_occ; ++i) {
           const std::size_t i_full = active_occ[i];
           for (std::size_t a = 0; a < n_vir; ++a) {
             for (std::size_t b = 0; b < n_vir; ++b) {
-              for (std::size_t x = 0; x < n_cabs; ++x) {
+              for (std::size_t x = 0; x < n_cabs_eff; ++x) {
                 double acc = 0.0;
                 for (std::size_t p = 0; p < n_aux; ++p) {
                   acc += raw_coul_obs[(p * n_mo_full + (n_occ_full + a)) * n_mo_full +
                                       (n_occ_full + b)] *
                          state.fit_by_occ[i_full][p * n_ri + (n_mo_full + x)];
                 }
-                f_virt_cabs[((i * n_vir + a) * n_vir + b) * n_cabs + x] = acc;
+                f_virt_cabs_raw[((i * n_vir + a) * n_vir + b) * n_cabs_eff + x] = acc;
               }
             }
           }
           for (std::size_t j = 0; j < n_occ; ++j) {
             const std::size_t j_full = active_occ[j];
             const auto f_xv = build_robust_df_pair_matrix(
-                n_aux, n_ri, n_cabs, n_mo_full, n_vir, n_occ_full, state.fit_by_occ[i_full],
+                n_aux, n_ri, n_cabs_eff, n_mo_full, n_vir, n_occ_full, state.fit_by_occ[i_full],
                 state.fit_by_occ[j_full], state.raw_f12_by_occ[i_full],
                 state.raw_f12_by_occ[j_full], state.metric_f12, plan);
             const auto f_vx = build_robust_df_pair_matrix(
-                n_aux, n_ri, n_vir, n_occ_full, n_cabs, n_mo_full, state.fit_by_occ[i_full],
+                n_aux, n_ri, n_vir, n_occ_full, n_cabs_eff, n_mo_full, state.fit_by_occ[i_full],
                 state.fit_by_occ[j_full], state.raw_f12_by_occ[i_full],
                 state.raw_f12_by_occ[j_full], state.metric_f12, plan);
-            for (std::size_t x = 0; x < n_cabs; ++x) {
+            for (std::size_t x = 0; x < n_cabs_eff; ++x) {
               for (std::size_t a = 0; a < n_vir; ++a) {
                 const double val =
                     (i == j) ? (0.5 * f_xv[x * n_vir + a])
-                             : (0.375 * f_xv[x * n_vir + a] + 0.125 * f_vx[a * n_cabs + x]);
-                c_tilde[((i * n_occ + j) * n_cabs + x) * n_vir + a] = val;
+                             : (0.375 * f_xv[x * n_vir + a] + 0.125 * f_vx[a * n_cabs_eff + x]);
+                c_tilde_raw[((i * n_occ + j) * n_cabs_eff + x) * n_vir + a] = val;
+              }
+            }
+            for (std::size_t k = 0; k < n_occ; ++k) {
+              const std::size_t k_full = active_occ[k];
+              for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+                double acc = 0.0;
+                for (std::size_t p = 0; p < n_aux; ++p) {
+                  acc += raw_coul_obs[(p * n_mo_full + i_full) * n_mo_full + j_full] *
+                         state.fit_by_occ[k_full][p * n_ri + (n_mo_full + x)];
+                }
+                v_oooc_raw[((i * n_occ + j) * n_occ + k) * n_cabs_eff + x] = acc;
+              }
+            }
+          }
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t k = 0; k < n_occ; ++k) {
+              const std::size_t k_full = active_occ[k];
+              for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+                double acc = 0.0;
+                for (std::size_t p = 0; p < n_aux; ++p) {
+                  acc += raw_coul_obs[(p * n_mo_full + i_full) * n_mo_full + (n_occ_full + a)] *
+                         state.fit_by_occ[k_full][p * n_ri + (n_mo_full + x)];
+                }
+                v_ovoc_raw[((i * n_vir + a) * n_occ + k) * n_cabs_eff + x] = acc;
               }
             }
           }
         }
+
+        // Rotate CABS index into canonical CABS eigenframe.
+        f_virt_cabs.assign(n_occ * vv * n_cabs_eff, 0.0);
+        c_tilde.assign(oo * n_cabs_eff * n_vir, 0.0);
+        v_oooc.assign(oo * n_occ * n_cabs_eff, 0.0);
+        v_ovoc.assign(ov * n_occ * n_cabs_eff, 0.0);
+        t1_cabs.assign(n_occ * n_cabs_eff, 0.0);
+        const std::size_t n_ext_cabs = n_vir + n_cabs_eff;
+        for (std::size_t row = 0; row < n_occ * vv; ++row) {
+          for (std::size_t xc = 0; xc < n_cabs_eff; ++xc) {
+            double s = 0.0;
+            for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+              s += f_virt_cabs_raw[row * n_cabs_eff + x] * u_c[x * n_cabs_eff + xc];
+            }
+            f_virt_cabs[row * n_cabs_eff + xc] = s;
+          }
+        }
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+          for (std::size_t xc = 0; xc < n_cabs_eff; ++xc) {
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              double s = 0.0;
+              for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+                s += c_tilde_raw[(ij * n_cabs_eff + x) * n_vir + a] * u_c[x * n_cabs_eff + xc];
+              }
+              c_tilde[(ij * n_cabs_eff + xc) * n_vir + a] = s;
+            }
+          }
+        }
+        for (std::size_t row = 0; row < oo * n_occ; ++row) {
+          for (std::size_t xc = 0; xc < n_cabs_eff; ++xc) {
+            double s = 0.0;
+            for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+              s += v_oooc_raw[row * n_cabs_eff + x] * u_c[x * n_cabs_eff + xc];
+            }
+            v_oooc[row * n_cabs_eff + xc] = s;
+          }
+        }
+        for (std::size_t row = 0; row < ov * n_occ; ++row) {
+          for (std::size_t xc = 0; xc < n_cabs_eff; ++xc) {
+            double s = 0.0;
+            for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+              s += v_ovoc_raw[row * n_cabs_eff + x] * u_c[x * n_cabs_eff + xc];
+            }
+            v_ovoc[row * n_cabs_eff + xc] = s;
+          }
+        }
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          const std::size_t i_full = active_occ[i];
+          for (std::size_t xc = 0; xc < n_cabs_eff; ++xc) {
+            double s = 0.0;
+            for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+              s += cabs.amplitudes[i_full * n_ext_cabs + (n_vir + x)] * u_c[x * n_cabs_eff + xc];
+            }
+            t1_cabs[i * n_cabs_eff + xc] = s;
+          }
+        }
+
+        // Stream 1-CABS-index excited triples one occupied triple (i, j, k) at a time with
+        // O(n_vir^2 * n_cabs_eff) scratch instead of allocating full O(n_occ^3 * n_vir^2 * n_cabs):
+        //   W_{ijk}^{abx} = sum_d [ (bd|ai) c_tilde[jk,x,d] + (ad|bj) c_tilde[ik,x,d] ]
+        //                 - sum_l [ (lj|kx) t2[il,a,b] + (li|kx) t2[jl,b,a]
+        //                         + (lj|kb) c_tilde[il,x,a] + (li|ka) c_tilde[jl,x,b] ]
+        //   V_{ijk}^{abx} = W_{ijk}^{abx} + (ia|jb) t1_cabs[k,x]
+        //                 + (ia|kx) t1[j,b] + (jb|kx) t1[i,a].
+        cabs_triple_provider = [&](std::size_t i, std::size_t j, std::size_t k,
+                                   std::span<double> w_slice, std::span<double> v_slice) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double g_iajb = bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
+              for (std::size_t x = 0; x < n_cabs_eff; ++x) {
+                double wv = 0.0;
+                for (std::size_t d = 0; d < n_vir; ++d) {
+                  wv += v_vvvo[((b * n_vir + d) * n_vir + a) * n_occ + i] *
+                        c_tilde[((j * n_occ + k) * n_cabs_eff + x) * n_vir + d];
+                  wv += v_vvvo[((a * n_vir + d) * n_vir + b) * n_occ + j] *
+                        c_tilde[((i * n_occ + k) * n_cabs_eff + x) * n_vir + d];
+                }
+                for (std::size_t l = 0; l < n_occ; ++l) {
+                  wv -= v_oooc[((l * n_occ + j) * n_occ + k) * n_cabs_eff + x] *
+                        t2[(i * n_occ + l) * vv + a * n_vir + b];
+                  wv -= v_oooc[((l * n_occ + i) * n_occ + k) * n_cabs_eff + x] *
+                        t2[(j * n_occ + l) * vv + b * n_vir + a];
+                  wv -= v_ooov_raw[(l * n_occ + j) * ov + (k * n_vir + b)] *
+                        c_tilde[((i * n_occ + l) * n_cabs_eff + x) * n_vir + a];
+                  wv -= v_ooov_raw[(l * n_occ + i) * ov + (k * n_vir + a)] *
+                        c_tilde[((j * n_occ + l) * n_cabs_eff + x) * n_vir + b];
+                }
+                const double disc =
+                    g_iajb * t1_cabs[k * n_cabs_eff + x] +
+                    v_ovoc[((i * n_vir + a) * n_occ + k) * n_cabs_eff + x] * t1[j * n_vir + b] +
+                    v_ovoc[((j * n_vir + b) * n_occ + k) * n_cabs_eff + x] * t1[i * n_vir + a];
+                const std::size_t idx = (a * n_vir + b) * n_cabs_eff + x;
+                w_slice[idx] = wv;
+                v_slice[idx] = wv + disc;
+              }
+            }
+          }
+        };
       }
       const auto kohn = compute_kohn_tf12_energy_cpu(
-          n_occ, n_vir, options.enable_f12 ? n_cabs : 0, eps_occ, eps_vir, eps_cabs, t1, t2,
-          bare_ovov, v_vvvo, v_ooov_raw, f_virt_cabs, c_tilde, {}, {}, true, false, plan);
+          n_occ, n_vir, n_cabs_eff, eps_occ, eps_vir, eps_cabs_canon, t1, t2, bare_ovov, v_vvvo,
+          v_ooov_raw, f_virt_cabs, c_tilde, {}, {}, true, false, plan, cabs_triple_provider);
       e_t_conv = kohn.conventional_triples_energy;
       e_triples = kohn.total_tf12_energy;
+      kohn_vir_energy = kohn.f12_virtual_coupling_energy;
+      kohn_cabs_energy = kohn.f12_cabs_triples_energy;
+      kohn_truncation = kohn.truncation_name;
       total_work += kohn.contraction_work;
     } else {
       constexpr std::array<std::array<std::size_t, 3>, 6> kPerms{{
@@ -2040,12 +2200,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
 
       TPlusResult tplus_res{};
+      tplus_triples_occ_out = e_t_occ;
       if (effective_triples_model == F12TriplesModel::TPlus) {
         tplus_res = compute_tplus_correction_cpu(e_mp2_occ, e_f12_occ, e_t_occ);
         e_triples = tplus_res.energy;
+        tplus_scales_out = tplus_res.triples_cotangent;
         total_work += tplus_res.contraction_work;
       } else {
         e_triples = e_t_conv;
+        tplus_scales_out.assign(n_occ, 1.0);
       }
 
       if (compute_forces) {
@@ -2397,6 +2560,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.delta_ccsd_f12b_energy = e_cc_f12b - e_mp2_ref;
   res.conventional_triples_energy = e_t_conv;
   res.triples_energy = e_triples;
+  res.kohn_tf12_vir_coupling_energy = kohn_vir_energy;
+  res.kohn_tf12_cabs_triples_energy = kohn_cabs_energy;
+  res.kohn_tf12_truncation = std::move(kohn_truncation);
+  if (!tplus_triples_occ_out.empty()) {
+    res.tplus_mp2_occ = e_mp2_occ;
+    res.tplus_f12_occ = options.enable_f12 ? e_f12_occ : std::vector<double>(n_occ, 0.0);
+    res.tplus_triples_occ = std::move(tplus_triples_occ_out);
+    res.tplus_scale_factors = std::move(tplus_scales_out);
+  }
   res.total_energy =
       res.hf_energy + res.cabs_singles_energy + res.ccsd_f12b_corr_energy + res.triples_energy;
   res.n_occ = n_occ_full;

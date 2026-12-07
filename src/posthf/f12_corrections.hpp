@@ -2,7 +2,9 @@
 #define GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
 
 #include <cstddef>
+#include <functional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "core/types.hpp"
@@ -166,7 +168,14 @@ struct KohnTf12EnergyResult {
   double f12_cabs_triples_energy{0.0};
   double total_tf12_energy{0.0};
   std::size_t contraction_work{0};
+  /** Explicit name of the retained (T)-F12 term subset (#3588 1.3a). */
+  std::string truncation_name;
 };
+
+/** Streaming callback filling single-triple `[nv, nv, nx]` slices (`w_cabs`, `v_cabs`)
+ * for occupied triple `(i, j, k)` without materializing full `[no, no, no, nv, nv, nx]` tensors. */
+using KohnTf12CabsTripleProvider = std::function<void(std::size_t, std::size_t, std::size_t,
+                                                      std::span<double>, std::span<double>)>;
 
 /** Evaluate #3202 energy-only closed-shell RHF singlet Köhn extended-SP (T)-F12.
  *
@@ -175,7 +184,8 @@ struct KohnTf12EnergyResult {
  * - Energy-only (`request_forces = false`); rejects explicit (T)-F12 force requests.
  * - Reduces identically to conventional closed-shell RCCSD(T) when both the virtual geminal
  *   coupling intermediates (`f_virt_cabs`, `c_tilde`) and the CABS triples block (`w_cabs`,
- *   `v_cabs`) vanish (or `n_cabs == 0`). Both F12 blocks are independently optional.
+ *   `v_cabs`, or streaming `cabs_triple_provider`) vanish (or `n_cabs == 0`). Both F12 blocks
+ *   are independently optional.
  *
  * Input layouts (row-major FP64, active occupied `no`, virtual `nv`, CABS `nx`):
  * - `eps_occ`: `[no]`, `eps_vir`: `[nv]`, `eps_cabs`: `[nx]`
@@ -185,7 +195,10 @@ struct KohnTf12EnergyResult {
  * - `v_ooov`: `[no, no, no, nv]` representing `(ij|ka)`
  * - `f_virt_cabs`: `[no, nv, nv, nx]` (optional empty -> zero geminal coupling)
  * - `c_tilde`: `[no, no, nx, nv]` (optional empty -> zero geminal coupling)
- * - `w_cabs`, `v_cabs`: `[no, no, no, nv, nv, nx]` (optional empty -> zero CABS triples block)
+ * - `w_cabs`, `v_cabs`: `[no, no, no, nv, nv, nx]` (optional empty; mutually exclusive with
+ *   `cabs_triple_provider`)
+ * - `cabs_triple_provider`: optional streaming callback filling `[nv, nv, nx]` slices per
+ *   `(i, j, k)` triple with `O(nv^2 * nx)` working memory (#3588 1.3a)
  */
 [[nodiscard]] KohnTf12EnergyResult compute_kohn_tf12_energy_cpu(
     std::size_t n_occ, std::size_t n_vir, std::size_t n_cabs, std::span<const double> eps_occ,
@@ -194,7 +207,8 @@ struct KohnTf12EnergyResult {
     std::span<const double> v_ooov, std::span<const double> f_virt_cabs = {},
     std::span<const double> c_tilde = {}, std::span<const double> w_cabs = {},
     std::span<const double> v_cabs = {}, bool is_closed_shell_singlet = true,
-    bool request_forces = false, const tensor::CpuLinalgPlan& linalg_plan = {});
+    bool request_forces = false, const tensor::CpuLinalgPlan& linalg_plan = {},
+    const KohnTf12CabsTripleProvider& cabs_triple_provider = {});
 
 }  // namespace generativeqc::f12
 
