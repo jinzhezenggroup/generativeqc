@@ -171,6 +171,10 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_f12_3588_part3_track_d.cpp
                        LIBRARIES CUDA::cudart)
     set_tests_properties(generativeqc_f12_3588_part3_track_d_tests PROPERTIES TIMEOUT 300)
+    generativeqc_native_test(generativeqc_f12_3588_part4_focal_tests
+                       tests/native/test_f12_3588_part4_focal.cpp
+                       LIBRARIES CUDA::cudart)
+    set_tests_properties(generativeqc_f12_3588_part4_focal_tests PROPERTIES TIMEOUT 300)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
@@ -255,6 +259,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3588_part3_track_d_tests
                        tests/native/test_f12_3588_part3_track_d.cpp)
     set_tests_properties(generativeqc_f12_3588_part3_track_d_tests PROPERTIES TIMEOUT 300)
+    generativeqc_native_test(generativeqc_f12_3588_part4_focal_tests
+                       tests/native/test_f12_3588_part4_focal.cpp)
+    set_tests_properties(generativeqc_f12_3588_part4_focal_tests PROPERTIES TIMEOUT 300)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_phase1_tests PROPERTIES TIMEOUT 900)
