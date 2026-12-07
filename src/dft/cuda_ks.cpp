@@ -45,6 +45,7 @@
 #include "molecule/basis.hpp"
 #include "runtime/compiled_execution_region.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_facts.hpp"
 #include "runtime/cuda_resources.cuh"
 #include "runtime/host_cache_budget.hpp"
 #include "runtime/host_component_trace.hpp"
@@ -586,9 +587,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
   }
 
   void prepare_geometry_lr(bool cold) {
-    if (!cold || geometry_lr || !has_range_correction || !range_correction || range_provider ||
-        fitted_coulomb || fitted_exchange || spins != 1 || nonlocal_correlation ||
-        incremental_direct_jk || precision_schedule.any_lower_precision() ||
+    if (!cold || geometry_lr || range_source_active() || !has_range_correction ||
+        !range_correction || range_provider || fitted_coulomb || fitted_exchange || spins != 1 ||
+        nonlocal_correlation || incremental_direct_jk || precision_schedule.any_lower_precision() ||
         runtime::active_device_resource_ledger || options.reference_memory_budget_bytes ||
         options.density_fitting_memory_budget_bytes)
       return;
@@ -651,20 +652,35 @@ struct CudaKsPlan::Impl : KsStateStorage {
     for (const auto& shell : system.shells)
       maximum_angular = std::max(maximum_angular, shell.angular_momentum);
     // Only the independent exact correction on a cold, response-refused fit
-    // owns this cache. Ordinary Direct keeps its own route and storage policy.
-    const bool cache_fitted_lr =
-        fitted_lr_response_refused && range_provider && fitted_coulomb && fitted_exchange &&
+    // or a low-FP64 exact Direct RSH solve owns this cache. Full-rate FP64
+    // ordinary Direct keeps its geometry-only Rys recomputation policy.
+    const bool strict_lr_envelope =
         source_strategy.spec.exchange.op == scf::FockOperator::LongRange &&
         source_strategy.spec.exchange.approximation == scf::FockApproximation::Exact &&
         source_strategy.spec.exchange.omega > 0.0 && cold && !frozen_warm && !mixed_source &&
         spins == 1 && !nonlocal_correlation && !precision_schedule.any_lower_precision() &&
-        following_force_requested && following_force_device_bytes &&
         !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
         !options.density_fitting_memory_budget_bytes &&
         system.basis_representation == core::kSphericalBasis && system.ecp_terms.empty() &&
         std::none_of(system.atoms.begin(), system.atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; }) &&
         maximum_angular <= 2 && direct_nbf <= 256 && xc_layout.npoint >= (1U << 16);
+    const bool cache_fitted_lr = fitted_lr_response_refused && range_provider && fitted_coulomb &&
+                                 fitted_exchange && following_force_requested &&
+                                 following_force_device_bytes && strict_lr_envelope;
+    bool cache_direct_lr = false;
+    if (!cache_fitted_lr && has_range_correction && !range_provider && !fitted_coulomb &&
+        !fitted_exchange && !incremental_direct_jk && strict_lr_envelope) {
+      runtime::CudaTargetInfo target_info;
+      char device_name[256]{};
+      if (runtime::cuda_device_facts(device, target_info, device_name) == cudaSuccess) {
+        cache_direct_lr =
+            target_info.compute_capability_major >= 8 && target_info.fp32_fp64_ratio > 2;
+      } else {
+        (void)cudaGetLastError();
+      }
+    }
+    const bool cache_lr_replay = cache_fitted_lr || cache_direct_lr;
     const auto* selection =
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_RESIDENT_VALUES"
                                          : "GENERATIVEQC_KS_RESIDENT_VALUES");
@@ -676,12 +692,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (requested == DirectJkSourceSelection::disabled) return;
     if (has_range_correction &&
         (frozen_warm || spins != 1 || configured_chunk_width() != 1 ||
-         (!cache_fitted_lr &&
+         (!cache_lr_replay &&
           (!device_nonlocal || !nonlocal_correlation ||
            nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10)) ||
          (precision_schedule.any_lower_precision() && !mixed_source && !strict_refinement)))
       return;
-    const auto effective_selection = cache_fitted_lr ? DirectJkSourceSelection::forced : requested;
+    const auto effective_selection = cache_lr_replay ? DirectJkSourceSelection::forced : requested;
     // The cold Hessian owner can attempt exact value residency only from
     // unpromised capacity. The screened census and complete cache quote below
     // determine whether larger sources fit; Cartesian AO count is not a cap.
@@ -749,7 +765,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_MAX_BYTES"
                                          : "GENERATIVEQC_KS_HOST_MAX_BYTES");
     const auto automatic_host =
-        !cache_fitted_lr && has_exchange && source_cold_phase && !mixed_source && !host_limit
+        !cache_lr_replay && has_exchange && source_cold_phase && !mixed_source && !host_limit
             ? runtime::automatic_host_cache_bytes()
             : 0;
     const auto host = direct_jk_resident_bucket_policy(
@@ -776,7 +792,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // local NVMe replay. Keep its automatic Direct fallback; explicit full-range
     // disk ceilings remain available for controlled qualification. LR exchange
     // has a separately measured reuse benefit when RAM cannot hold the source.
-    const auto automatic_disk = !cache_fitted_lr && has_range_correction && has_exchange &&
+    const auto automatic_disk = !cache_lr_replay && has_range_correction && has_exchange &&
                                         source_cold_phase && !mixed_source && !disk_limit
                                     ? runtime::TemporaryCacheFile::allowance(disk_directory)
                                     : 0;
@@ -845,7 +861,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     }
     required = sum(required, runtime::vector_capacities(basis.packed, grid.points(), grid.weights(),
                                                         grid.owners()));
-    if (cache_fitted_lr) {
+    if (cache_lr_replay) {
       std::size_t free{}, total{};
       check(cudaMemGetInfo(&free, &total));
       // Quote the complete optional source against the available memory after
@@ -875,8 +891,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
             spins == 1 && maximum_angular <= 2 && configured_chunk_width() == 1,
         source_strategy.screening_tolerance);
     const char* combined_source = std::getenv("GENERATIVEQC_KS_COMBINED_RANGE_SOURCE");
-    const bool combine_source_requested =
-        combined_source ? std::strcmp(combined_source, "1") == 0 : automatic_range;
+    const bool combine_source_requested = combined_source ? std::strcmp(combined_source, "1") == 0
+                                                          : (automatic_range || cache_direct_lr);
     const bool combine_source_eligible =
         combine_source_requested && has_range_correction && has_exchange && !mixed_source &&
         !fitted_coulomb && !fitted_exchange && spins == 1 && !incremental_direct_jk &&
@@ -888,17 +904,17 @@ struct CudaKsPlan::Impl : KsStateStorage {
     check(
         phase_source->prepare(
             device, {system}, options.max_iterations, direct_nbf, required, source_budget,
-            cache_fitted_lr ? "1" : selection,
+            cache_lr_replay ? "1" : selection,
             has_range_correction ? "cuda_ks_range_resident_values_prepare"
                                  : "cuda_ks_resident_values_prepare",
             source_cold_phase, generic_fock, phase_source_screening, buckets.ceiling, false,
             auto_policy, buckets.mask, spins,
-            !cache_fitted_lr &&
+            !cache_lr_replay &&
                 (automatic_range || separate_direct_range ||
                  (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
                 !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-            !cache_fitted_lr && has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
-            host_tile.ceiling, !cache_fitted_lr && has_exchange && !mixed_source ? disk.ceiling : 0,
+            !cache_lr_replay && has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+            host_tile.ceiling, !cache_lr_replay && has_exchange && !mixed_source ? disk.ceiling : 0,
             disk.mask, disk_directory, combination ? &*combination : nullptr, cache_fitted_lr),
         phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
@@ -3097,8 +3113,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // Native cold guesses arrive as a density too. Preserve their provenance
       // instead of treating every non-null pointer as a warm or external seed.
       phase_source_cold = (!input || seed_origin == CudaKsSeedOrigin::NativeColdGuess) && !use_warm;
-      prepare_geometry_lr(phase_source_cold);
       if (!retain_range_source) prepare_phase_source(phase_source_cold, use_warm);
+      prepare_geometry_lr(phase_source_cold);
       // The bounded device-control prototype is qualified only for strict-FP64
       // direct all-electron RKS. AUTO must stay on the legacy host-controlled
       // path so its FP32 mixed-J stage and independent FP64 refinement cannot be
