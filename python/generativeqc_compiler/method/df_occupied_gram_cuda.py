@@ -26,6 +26,37 @@ def occupied_gram_splits(n: int, reduction: int, capacity: int) -> int:
     return splits if splits <= MAX_SPLITS and splits <= capacity // (n * n) else 0
 
 
+def occupied_gram_compact_schedule(
+    n: int, reduction: int, capacity: int
+) -> tuple[int, int]:
+    """Return (splits, chunk) for low-FP64 triangular Gram, or (0, 0) for BLAS.
+
+    Large AO bases keep the incumbent 32768-wide reduction chunk. Compact bases
+    (32 <= n < 384) use smaller 32-aligned reduction chunks so high-SM low-FP64
+    GPUs saturate all SMs instead of running a handful of output tiles in cuBLAS.
+    """
+    splits = occupied_gram_splits(n, reduction, capacity)
+    if splits:
+        return splits, GRAM_CHUNK
+    limit = (1 << 31) - 1
+    if n < 32 or n >= 384 or n > limit // n or reduction < 1024 or reduction > limit:
+        return 0, 0
+    max_splits = min(MAX_SPLITS, capacity // (n * n), reduction // 512)
+    if max_splits < 2:
+        return 0, 0
+    tiles = (n + GRAM_TILE - 1) // GRAM_TILE
+    lower_tiles = tiles * (tiles + 1) // 2
+    desired = max(2, (192 + lower_tiles - 1) // lower_tiles)
+    splits = min(desired, max_splits)
+    chunk = (
+        ((reduction + splits - 1) // splits + GRAM_TILE - 1) // GRAM_TILE
+    ) * GRAM_TILE
+    actual = (reduction + chunk - 1) // chunk
+    if actual < 2 or actual > MAX_SPLITS or actual > capacity // (n * n):
+        return 0, 0
+    return actual, chunk
+
+
 def emit_occupied_gram() -> str:
     """Emit the host gate and allocation-free CUDA implementation together."""
     return r"""
@@ -40,6 +71,41 @@ inline std::size_t df_occupied_gram_splits(
   const auto splits = 1 + (reduction - 1) / df_occupied_gram_chunk;
   return splits <= 64 && splits <= capacity / (n * n) ? splits : 0;
 }
+inline std::size_t df_occupied_gram_compact_schedule(
+    std::size_t n, std::size_t reduction, std::size_t capacity,
+    std::size_t& chunk_out) noexcept {
+  if (const auto splits = df_occupied_gram_splits(n, reduction, capacity)) {
+    chunk_out = df_occupied_gram_chunk;
+    return splits;
+  }
+  constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  if (n < 32 || n >= 384 || n > limit / n || reduction < 1024 || reduction > limit) {
+    chunk_out = 0;
+    return 0;
+  }
+  auto max_splits = capacity / (n * n);
+  if (max_splits > 64) max_splits = 64;
+  if (max_splits > reduction / 512) max_splits = reduction / 512;
+  if (max_splits < 2) {
+    chunk_out = 0;
+    return 0;
+  }
+  const auto tiles = (n + df_occupied_gram_tile - 1) / df_occupied_gram_tile;
+  const auto lower_tiles = tiles * (tiles + 1) / 2;
+  auto desired = (192 + lower_tiles - 1) / lower_tiles;
+  if (desired < 2) desired = 2;
+  const auto splits = desired < max_splits ? desired : max_splits;
+  const auto chunk =
+      (((reduction + splits - 1) / splits + df_occupied_gram_tile - 1) / df_occupied_gram_tile) *
+      df_occupied_gram_tile;
+  const auto actual = (reduction + chunk - 1) / chunk;
+  if (actual < 2 || actual > 64 || actual > capacity / (n * n)) {
+    chunk_out = 0;
+    return 0;
+  }
+  chunk_out = chunk;
+  return actual;
+}
 #if defined(__CUDACC__)
 /** Each lower output tile owns all its partials. The 32x32 shared panels
  * reuse contiguous reduction values for four FP64 accumulators per thread.
@@ -47,23 +113,27 @@ inline std::size_t df_occupied_gram_splits(
  * No atomics or stream-global state: graph replay has the same reduction order.
  */
 __global__ void df_occupied_gram_partials(
-    int n, int reduction, const double* input, double* partials) {
-  constexpr int tile = 32, panel = 32, chunk = 32768;
+    int n, int reduction, const double* input, double* partials, int chunk = 32768) {
+  constexpr int tile = 32, panel = 32;
   const int tile_i = blockIdx.x, tile_j = blockIdx.y;
   if (tile_i < tile_j) return;
   const int x = threadIdx.x, y = threadIdx.y, lane = y * 16 + x;
-  const int begin = blockIdx.z * chunk;
-  const int end = min(reduction, begin + chunk);
+  const std::size_t reduction_size = static_cast<std::size_t>(reduction);
+  const std::size_t chunk_size = static_cast<std::size_t>(chunk);
+  const std::size_t begin = static_cast<std::size_t>(blockIdx.z) * chunk_size;
+  const std::size_t remaining = begin < reduction_size ? reduction_size - begin : 0;
+  const std::size_t end = begin + (remaining < chunk_size ? remaining : chunk_size);
   __shared__ double a[tile][panel + 1], b[tile][panel + 1];
   double c00 = 0, c01 = 0, c10 = 0, c11 = 0;
-  for (int offset = begin; offset < end; offset += panel) {
+  for (std::size_t offset = begin; offset < end; offset += panel) {
     for (int element = lane; element < tile * panel; element += 256) {
       const int row = element / panel, column = element % panel;
       const int i = tile_i * tile + row, j = tile_j * tile + row;
-      a[row][column] = i < n && offset + column < end
-          ? input[static_cast<std::size_t>(i) * reduction + offset + column] : 0;
-      b[row][column] = j < n && offset + column < end
-          ? input[static_cast<std::size_t>(j) * reduction + offset + column] : 0;
+      const std::size_t col = offset + static_cast<std::size_t>(column);
+      a[row][column] = i < n && col < end
+          ? input[static_cast<std::size_t>(i) * reduction_size + col] : 0;
+      b[row][column] = j < n && col < end
+          ? input[static_cast<std::size_t>(j) * reduction_size + col] : 0;
     }
     __syncthreads();
 #pragma unroll
