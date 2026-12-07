@@ -576,8 +576,10 @@ __device__ void tiled_potential_body(const double* ao, const double* work, I n, 
           const I lo = row <= col ? row : col, hi = row <= col ? col : row;
           const I index = (spin*full_n+lo)*full_n+hi;
           const double contrib = finite(static_cast<double>(value), error, 3);
-          const double updated = atomicAdd(potential + index, contrib) + contrib;
-          finite(updated, error, 3);
+          if (isfinite(contrib)) {
+            const double updated = atomicAdd(potential + index, contrib) + contrib;
+            finite(updated, error, 3);
+          }
         }
       }
     } else {

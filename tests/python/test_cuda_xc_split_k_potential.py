@@ -199,14 +199,18 @@ extern "C" int run_split_k_potential(
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
     # Also test an indexed active-AO subset mapped into a larger full_n matrix:
-    # mapped pairs must match the oracle bit-exactly symmetrically while
-    # unmapped entries remain untouched.
+    # keep inactive transpose entries distinct (only the active submatrix is
+    # symmetric) so any unintended full-matrix mirror fails immediately.
     full_n = n + 19
     ao_ids = rng.permutation(full_n)[:n].astype(np.uintp)
     full_prior = rng.standard_normal((spins, full_n, full_n), dtype=np.float64)
-    full_prior = 0.5 * (full_prior + np.swapaxes(full_prior, -1, -2))
-    full_expected = full_prior.copy()
     idx = np.ix_(ao_ids, ao_ids)
+    mapped_mask = np.zeros((full_n, full_n), dtype=bool)
+    mapped_mask[idx] = True
+    for s in range(spins):
+        sub = full_prior[s][idx]
+        full_prior[s][idx] = 0.5 * (sub + sub.T)
+    full_expected = full_prior.copy()
     for s in range(spins):
         full_expected[s][idx] += cross[s] + cross[s].T
     d_ids = cupy.asarray(ao_ids)
@@ -229,14 +233,13 @@ extern "C" int run_split_k_potential(
     cupy.cuda.Stream.null.synchronize()
     assert int(d_err.get()[0]) == 0
     full_actual = d_full_pot.get()
-    np.testing.assert_array_equal(full_actual, np.swapaxes(full_actual, -1, -2))
-    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
-    unmapped = np.setdiff1d(np.arange(full_n), ao_ids)
     for s in range(spins):
+        active_actual = full_actual[s][idx]
+        np.testing.assert_array_equal(active_actual, active_actual.T)
         np.testing.assert_array_equal(
-            full_actual[s][np.ix_(unmapped, unmapped)],
-            full_prior[s][np.ix_(unmapped, unmapped)],
+            full_actual[s][~mapped_mask], full_prior[s][~mapped_mask]
         )
+    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.skipif(
@@ -291,6 +294,7 @@ def test_generated_potential_meta_gga_indexed_split_k_matches_dense_oracle(
         "#include <cstddef>\n"
         "#include <stdexcept>\n"
         "#include <type_traits>\n"
+        "#include <vector>\n"
         "using I = long long;\n"
         "namespace generativeqc_tensor {\n"
         "inline unsigned blocks(I n, unsigned threads) {\n"
@@ -322,6 +326,62 @@ extern "C" int run_generated_mgga_potential(
         nullptr, potential, nullptr, true, error, ao_ids, full_n);
     return cudaGetLastError();
   } catch (...) {
+    return static_cast<int>(cudaErrorUnknown);
+  }
+}
+
+extern "C" int capture_generated_mgga_max_grid_y(
+    const double* ao, const double* coefficients, const double* weights,
+    long long n, long long count, long long spins, double* work,
+    double* potential, int* error, const size_t* ao_ids, long long full_n,
+    unsigned* max_grid_y_out) {
+  cudaStream_t capture_stream = nullptr;
+  cudaGraph_t graph = nullptr;
+  try {
+    if (cudaStreamCreateWithFlags(&capture_stream, cudaStreamNonBlocking) != cudaSuccess)
+      return static_cast<int>(cudaGetLastError());
+    if (cudaStreamBeginCapture(capture_stream, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+      cudaStreamDestroy(capture_stream);
+      return static_cast<int>(cudaGetLastError());
+    }
+    generated_potential<double>(
+        capture_stream, ao, coefficients, weights, n, count, spins, 5, 4, work,
+        nullptr, potential, nullptr, true, error, ao_ids, full_n);
+    if (cudaStreamEndCapture(capture_stream, &graph) != cudaSuccess) {
+      cudaStreamDestroy(capture_stream);
+      return static_cast<int>(cudaGetLastError());
+    }
+    size_t node_count = 0;
+    if (cudaGraphGetNodes(graph, nullptr, &node_count) != cudaSuccess) {
+      cudaGraphDestroy(graph);
+      cudaStreamDestroy(capture_stream);
+      return static_cast<int>(cudaGetLastError());
+    }
+    std::vector<cudaGraphNode_t> nodes(node_count);
+    if (node_count && cudaGraphGetNodes(graph, nodes.data(), &node_count) != cudaSuccess) {
+      cudaGraphDestroy(graph);
+      cudaStreamDestroy(capture_stream);
+      return static_cast<int>(cudaGetLastError());
+    }
+    unsigned max_y = 0;
+    for (cudaGraphNode_t node : nodes) {
+      cudaGraphNodeType type{};
+      if (cudaGraphNodeGetType(node, &type) == cudaSuccess &&
+          type == cudaGraphNodeTypeKernel) {
+        cudaKernelNodeParams params{};
+        if (cudaGraphKernelNodeGetParams(node, &params) == cudaSuccess &&
+            params.gridDim.y > max_y) {
+          max_y = params.gridDim.y;
+        }
+      }
+    }
+    *max_grid_y_out = max_y;
+    cudaGraphDestroy(graph);
+    cudaStreamDestroy(capture_stream);
+    return static_cast<int>(cudaSuccess);
+  } catch (...) {
+    if (graph) cudaGraphDestroy(graph);
+    if (capture_stream) cudaStreamDestroy(capture_stream);
     return static_cast<int>(cudaErrorUnknown);
   }
 }
@@ -364,20 +424,44 @@ extern "C" int run_generated_mgga_potential(
         ctypes.c_void_p,
     ]
     lib.run_generated_mgga_potential.restype = ctypes.c_int
+    lib.capture_generated_mgga_max_grid_y.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_longlong,
+        ctypes.c_longlong,
+        ctypes.c_longlong,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_longlong,
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    lib.capture_generated_mgga_max_grid_y.restype = ctypes.c_int
 
     n, full_n, count = 60, 83, 1025
     tiles = (n + 15) // 16
     tile_pairs = tiles * (tiles + 1) // 2
-    # Confirm production split-K policy selects multiple splits for this shape.
-    assert tiled_potential_split_k(tile_pairs, count, tile=16, accumulate=True) > 1
+    expected_splits = tiled_potential_split_k(
+        tile_pairs, count, tile=16, accumulate=True
+    )
+    assert expected_splits > 1
 
     rng = np.random.default_rng(20261208 + spins)
     ao = rng.standard_normal((4, count, n), dtype=np.float64)
     coefficients = rng.standard_normal((spins, 5, count), dtype=np.float64)
     weights = rng.uniform(0.1, 1.5, size=(count,)).astype(np.float64)
     ao_ids = rng.permutation(full_n)[:n].astype(np.uintp)
+    # Keep inactive transpose entries distinct (only the active submatrix is
+    # symmetric) so any out-of-subset mirror would corrupt unmapped pairs.
     full_prior = rng.standard_normal((spins, full_n, full_n), dtype=np.float64)
-    full_prior = 0.5 * (full_prior + np.swapaxes(full_prior, -1, -2))
+    mapped_mask = np.zeros((full_n, full_n), dtype=bool)
+    idx = np.ix_(ao_ids, ao_ids)
+    mapped_mask[idx] = True
+    for s in range(spins):
+        sub = full_prior[s][idx]
+        full_prior[s][idx] = 0.5 * (sub + sub.T)
 
     # Independent dense FP64 meta-GGA bilinear oracle:
     # V[s, mu, nu] = sum_p w[p] * (c0*phi_mu*phi_nu
@@ -399,9 +483,6 @@ extern "C" int run_generated_mgga_potential(
             local_delta[s] += np.einsum("p,pm,pn->mn", wc4, grad[j], grad[j])
 
     full_expected = full_prior.copy()
-    mapped_mask = np.zeros((full_n, full_n), dtype=bool)
-    idx = np.ix_(ao_ids, ao_ids)
-    mapped_mask[idx] = True
     for s in range(spins):
         full_expected[s][idx] += local_delta[s]
 
@@ -412,6 +493,26 @@ extern "C" int run_generated_mgga_potential(
     d_ids = cupy.asarray(ao_ids)
     d_pot = cupy.asarray(full_prior.copy())
     d_err = cupy.zeros(1, dtype=cupy.int32)
+
+    # Verify via stream capture that generated_potential actually launches
+    # tiled_diagonal_potential with gridDim.y == expected_splits (> 1).
+    captured_grid_y = ctypes.c_uint(0)
+    cap_rc = lib.capture_generated_mgga_max_grid_y(
+        d_ao.data.ptr,
+        d_coeff.data.ptr,
+        d_weights.data.ptr,
+        n,
+        count,
+        spins,
+        d_work.data.ptr,
+        d_pot.data.ptr,
+        d_err.data.ptr,
+        d_ids.data.ptr,
+        full_n,
+        ctypes.byref(captured_grid_y),
+    )
+    assert cap_rc == 0
+    assert captured_grid_y.value == expected_splits
 
     rc = lib.run_generated_mgga_potential(
         d_ao.data.ptr,
@@ -431,9 +532,10 @@ extern "C" int run_generated_mgga_potential(
     cupy.cuda.Stream.null.synchronize()
     assert int(d_err.get()[0]) == 0
     full_actual = d_pot.get()
-    np.testing.assert_array_equal(full_actual, np.swapaxes(full_actual, -1, -2))
-    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
     for s in range(spins):
+        active_actual = full_actual[s][idx]
+        np.testing.assert_array_equal(active_actual, active_actual.T)
         np.testing.assert_array_equal(
             full_actual[s][~mapped_mask], full_prior[s][~mapped_mask]
         )
+    np.testing.assert_allclose(full_actual, full_expected, rtol=1e-12, atol=1e-12)
