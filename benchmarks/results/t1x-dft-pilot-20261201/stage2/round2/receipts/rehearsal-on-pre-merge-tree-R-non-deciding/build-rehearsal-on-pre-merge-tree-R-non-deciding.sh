@@ -55,10 +55,11 @@ test "$("$launcher" --version)" = 'sccache 0.16.0'
     cd "$archived"
     awk '$2 ~ /^base-source\// || $2 ~ /^(prior-master.patch|source-lock\/M.json|stage_master_remote.py|make_campaign_config_v2.py|arm_exec.py|verify_build.py)$/' SHA256SUMS | sha256sum --check
 ) >> "$saved/bundle-check-$label.txt"
-lock=$bundle/source-lock/r-deployment-$label.json
-patch=$bundle/patches/r-deployment-$label.patch
+source_label=${label/pre-merge-tree-R/pre-merge-tree-r}
+lock=$bundle/source-lock/r-deployment-$source_label.json
+patch=$bundle/patches/r-deployment-$source_label.patch
 cp "$lock" "$saved/source-$label.json"
-base_sha=$("$python" -I -B -c 'import json, sys; print(json.load(open(sys.argv[1]))["base_revision"])' "$lock")
+base_sha=$("$python" -I -B -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' "$archived/base-source/master-source.json")
 revision=$("$python" -I -B -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' "$lock")
 seed=$work/seed/build-${base_sha:0:7}
 "$python" -I -B "$archived/stage_master_remote.py" "$archived/base-source" "$project/build-589b5c1" "$seed" > "$saved/stage-readback-$label.txt"

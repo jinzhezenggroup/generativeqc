@@ -1,0 +1,4 @@
+build-rehearsal-on-pre-merge-tree-R-non-deciding.sh: OK
+reference-environment-rehearsal-on-pre-merge-tree-R-non-deciding.py: OK
+source-lock/r-deployment-rehearsal-on-pre-merge-tree-R-non-deciding.json: FAILED open or read
+patches/r-deployment-rehearsal-on-pre-merge-tree-R-non-deciding.patch: FAILED open or read
