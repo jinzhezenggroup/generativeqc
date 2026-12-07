@@ -120,3 +120,16 @@ A was pushed at the head and time in [the review readback](A-follow-up.json).
 Both inline threads have replies and are resolved. The early reset
 finding has its own reply and the PR body records the review changes
 and CPU counts. The protected checks have restarted on the fixed head.
+
+## Hosted checks and ownership description
+
+[All three required checks](A-hosted-first-green.json) were green on
+the fixed head at the 08:17:08Z readback. The requested reviewer
+`njzjz-bot` was still pending.
+
+CodeRabbit's [follow-up review](https://github.com/jinzhezenggroup/generativeqc/pull/3580#pullrequestreview-6217527263)
+asked for the standard CUDA ownership description. The PR body now
+includes the checked scope from [the ownership receipt](A-ownership-readback.json).
+The two inventoried readback headers add four runtime lines and
+remove two. Scientific source and manifest ownership are unchanged.
+The follow-up edit changed only the PR description.

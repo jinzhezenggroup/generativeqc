@@ -1,0 +1,30 @@
+{
+  "base": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "head": "78472ee77614173123b50880c1c7c6722385a1de",
+  "inventory_files": 472,
+  "ledger_delta": {
+    "added_files": [],
+    "maintained_code_lines": {
+      "fallback": 0,
+      "oracle": 0,
+      "performance_exception": 0,
+      "runtime": 2,
+      "scientific": 0
+    },
+    "reclassified_files": [],
+    "removed_files": []
+  },
+  "generated_families_unchanged": true,
+  "runtime_diff": [
+    [
+      "2",
+      "1",
+      "src/scf/cuda_direct_jk_device.hpp"
+    ],
+    [
+      "2",
+      "1",
+      "src/scf/cuda_fock_execution.hpp"
+    ]
+  ]
+}
