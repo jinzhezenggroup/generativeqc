@@ -13,7 +13,7 @@ namespace generativeqc::scf::cuda_df {
  */
 cudaError_t launch_split_occupied_gram(cudaStream_t stream, std::size_t n, std::size_t reduction,
                                        std::size_t splits, double weight, const double* input,
-                                       double* partials, double* output);
+                                       double* partials, double* output, std::size_t chunk = 0);
 
 /** Mirror the computed column-major lower triangle; never average with the
  * uninitialized upper triangle of a BLAS symmetric rank-k result. */

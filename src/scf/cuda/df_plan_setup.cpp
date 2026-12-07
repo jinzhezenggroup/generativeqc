@@ -529,9 +529,10 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   runtime::CudaTargetInfo lowering_target;
   bool gram_library_capable = false;
   bool target_facts_queried = false;
+  std::size_t unused_gram_chunk = 0;
   const bool gram_capability_needed =
-      packed &&
-      generated::df_occupied_gram_splits(nbf, naux * storage.rank_capacity, tile_elements);
+      packed && generated::df_occupied_gram_compact_schedule(nbf, naux * storage.rank_capacity,
+                                                             tile_elements, unused_gram_chunk);
   if (packed &&
       (gram_capability_needed ||
        (df_packed_projection_auto_requested() &&
