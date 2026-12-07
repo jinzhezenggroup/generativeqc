@@ -309,6 +309,8 @@ class CudaXcPlan {
   /** Store selected FP64 AO panels on this immutable basis and quadrature.
    * The supplied optional capacity covers the complete table. */
   void prepare_resident_ao(std::size_t device_budget);
+  /** Release optional resident AO panels after draining the stream. */
+  std::size_t retire_resident_ao();
   std::size_t resident_ao_bytes() const noexcept { return resident_ao_bytes_; }
   /** Setup-only provider preparation within an explicit additional allowance.
    * Zero retains the generated incumbent. The allowance is separate from the

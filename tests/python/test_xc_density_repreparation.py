@@ -69,6 +69,7 @@ int provider_error_kind{}, release_error_kind{}, synchronization_error{}, synchr
 bool stream_drained{};
 void (*provider_retirement_observer)(){};
 std::size_t live_contexts{}, peak_contexts{}, live_cache{}, peak_cache{}, live_host{}, peak_host{};
+std::size_t live_resident_ao{};
 std::size_t numeric_limit = std::numeric_limits<std::size_t>::max();
 void check(int status) {
   if (status) throw generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, "runtime failure");
@@ -238,10 +239,20 @@ struct CudaXcPlan {
   std::size_t* ao_ids_{};
   struct { std::size_t setup_h2d_bytes{}, synchronizations{}; } transfers_;
   CudaXcAoSelectionWork ao_selection_work_;
+  std::size_t resident_ao_bytes_{};
   void check_device() const { check(device_failure); }
   void prepare_density(PrecisionDirective, std::uint64_t = 1, std::size_t = 0, std::size_t = 0);
   void retire_density_provider();
   bool density_provider_retirement_pending() const noexcept;
+  std::size_t resident_ao_bytes() const noexcept { return resident_ao_bytes_; }
+  std::size_t retire_resident_ao() {
+    if (!resident_ao_bytes_) return 0;
+    if (provider_retirement_observer) provider_retirement_observer();
+    const auto released = resident_ao_bytes_;
+    resident_ao_bytes_ = 0;
+    live_resident_ao -= released;
+    return released;
+  }
   const tensor::Diagnostic* density_provider_diagnostic() const noexcept {
     return density_provider_ ? &density_provider_->diagnostic() : nullptr;
   }
@@ -546,7 +557,7 @@ bool lifetime_violation{};
 int cudaMemGetInfo(std::size_t* available, std::size_t* total) {
   if (++memory_queries == memory_failure_at) return 1;
   *total = 2ULL << 30;
-  *available = free_capacity - live_cache - live_contexts*provider_allowance - other_retained;
+  *available = free_capacity - live_cache - live_contexts*provider_allowance - live_resident_ao - other_retained;
   return 0;
 }
 struct CudaKsFinalStateToken {
@@ -617,12 +628,14 @@ FORCE_TESTS = r"""
 void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 constexpr std::size_t budget = provider_allowance + 2*3*3*sizeof(double);
 void prepare(CudaKsPlan& p, std::size_t anchors = 0, std::size_t phase = 0,
-             std::size_t geometry = 0) {
+             std::size_t geometry = 0, std::size_t resident_ao = 0) {
   auto& owner = *p.impl_;
   owner.xc->prepare_density(strict_fp64_precision(), 11, budget);
   owner.xc->evaluation_started_ = true;
+  owner.xc->resident_ao_bytes_ = resident_ao;
+  live_resident_ao = resident_ao;
   const auto& diag = *owner.xc->density_provider_diagnostic();
-  owner.resource.xc_device_bytes += diag.matrix_bytes;
+  owner.resource.xc_device_bytes += diag.matrix_bytes + resident_ao;
   owner.resource.provider_device_bytes += diag.provider_allowance + phase + geometry;
   owner.resource.retained_host_numeric_bytes += diag.host_bytes;
   owner.resource.state_device_bytes += anchors;
@@ -631,7 +644,7 @@ void prepare(CudaKsPlan& p, std::size_t anchors = 0, std::size_t phase = 0,
   if (geometry) owner.geometry_lr = std::make_unique<GeometryTopology>(geometry);
   owner.geometry_lr_device_bytes = geometry;
   other_retained = anchors + phase + geometry;
-  free_capacity = live_cache + live_contexts*provider_allowance + other_retained + 128;
+  free_capacity = live_cache + live_contexts*provider_allowance + live_resident_ao + other_retained + 128;
   retiring_owner = &owner;
   provider_retirement_observer = observe_retirement;
 }
@@ -689,6 +702,25 @@ void geometry_sufficient() {
           owner.resource.provider_device_bytes == before.provider_device_bytes - 96 &&
           owner.xc->density_provider_diagnostic() == density && owner.token() == token,
           "geometry retirement lost capacity, completion, or the final-state token");
+  provider_retirement_observer = nullptr;
+}
+void resident_ao_sufficient() {
+  CudaKsPlan p; prepare(p, 0, 0, 0, 112);
+  auto& owner = *p.impl_;
+  const auto* density = owner.xc->density_provider_diagnostic();
+  const auto before = owner.resource;
+  const auto token = owner.token();
+  std::array<std::uint64_t, 4> receipt;
+  std::string detail;
+  require(p.prepare_force_memory(token, 129, receipt, detail) == GENERATIVEQC_STATUS_SUCCESS,
+          "resident AO storage could not satisfy the additional force allowance");
+  require(receipt == std::array<std::uint64_t, 4>{129, 128, 240, 112} &&
+          !lifetime_violation && stream_drained && owner.xc->resident_ao_bytes() == 0 &&
+          live_resident_ao == 0 && synchronization_calls == 1 &&
+          !owner.device_chunk_region.live && !owner.solver_region_executor.live &&
+          owner.resource.xc_device_bytes == before.xc_device_bytes - 112 &&
+          owner.xc->density_provider_diagnostic() == density && owner.token() == token,
+          "resident AO retirement lost capacity, completion, or the final-state token");
   provider_retirement_observer = nullptr;
 }
 void retained(bool reclaim_anchor, bool disabled) {
@@ -797,6 +829,7 @@ int main(int argc, char** argv) {
     else if (name == "no_pressure") retained(false, false);
     else if (name == "anchor_sufficient") retained(true, false);
     else if (name == "geometry_sufficient") geometry_sufficient();
+    else if (name == "resident_ao_sufficient") resident_ao_sufficient();
     else if (name == "disabled") retained(false, true);
     else if (name == "refusals") refusals();
     else if (name == "release_allocation") release_failure(1);
@@ -854,6 +887,7 @@ def force_memory_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "no_pressure",
         "anchor_sufficient",
         "geometry_sufficient",
+        "resident_ao_sufficient",
         "disabled",
         "refusals",
         "release_allocation",

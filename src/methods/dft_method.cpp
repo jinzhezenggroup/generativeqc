@@ -963,16 +963,20 @@ class KsPreparedState final : public KsSingleOwnerPort {
             fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
             !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
             dft::compact_gga_grid(basis_.nao, grid_.point_count());
-        const bool compact_fitted =
-            fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
-            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(), metadata.requires_tau);
+        const bool compact_fitted = fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
+                                    (dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
+                                                                    metadata.requires_tau) ||
+                                     dft::compact_gradient_scf_low_fp64_grid(
+                                         basis_.nao, grid_.point_count(), metadata.requires_tau));
         // The public AO width bounds even the largest active-AO union.
         // Select exact Direct by workload independently of XC identity.
         const bool compact_direct =
             fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
             !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
-            dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
-                                           metadata.requires_tau) &&
+            (dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
+                                            metadata.requires_tau) ||
+             dft::compact_gradient_scf_low_fp64_grid(basis_.nao, grid_.point_count(),
+                                                     metadata.requires_tau)) &&
             system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
             system_.ecp_terms.empty() &&
             std::none_of(system_.atoms.begin(), system_.atoms.end(),
@@ -1007,6 +1011,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
                   target.compute_capability_major, target.fp32_fp64_ratio);
               enlarged_compact_scf = options_.xc_tile_points > 1024;
+              if (automatic_force && enlarged_compact_scf && target.fp32_fp64_ratio > 2) {
+                options_.xc_force_tile_points = options_.xc_tile_points;
+                automatic_force_tile_enlarged_ = true;
+              }
             } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
