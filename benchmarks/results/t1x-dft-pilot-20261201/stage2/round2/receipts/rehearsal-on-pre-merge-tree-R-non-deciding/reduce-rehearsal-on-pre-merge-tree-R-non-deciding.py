@@ -79,7 +79,7 @@ def report(root, frozen, reduced, output):
     build = read(root / 'build-identity.json')
     joined = read(root.parent / f'joined-window-identities-{SUFFIX}.json')
     gate = read(reduced / 'gate-result.json')
-    ratios, engagement = {}, {}
+    ratios, engagement, environments = {}, {}, {}
     for step in STEPS:
         block, level = step.split('-l')
         estimate = read(reduced / f'{step}-estimate.json')
@@ -90,6 +90,17 @@ def report(root, frozen, reduced, output):
             ratio = estimate['ratios'].get(f'gqc-{arm}_over_gpu4pyscf-{arm}__throughput')
             ratios[step][arm] = {**criterion, 'throughput_ratio': ratio, 'caps': caps[arm],
                                  'agreement': {key: agreement[arm][key] for key in ('n', 'energy_max_abs', 'force_component_max_abs')}}
+
+        environment_file, = root.glob(f'gate-*-{step}.environment.jsonl')
+        with environment_file.open() as stream:
+            baseline, *launched = (json.loads(line) for line in stream)
+        ledger = read(root / step / 'runs.json')
+        launches = [(row['stream'], row['arm']) for row in launched]
+        expected = [(row['stream'], row['arm'].replace(':', '-')) for row in ledger]
+        if launches != expected:
+            raise ValueError(f'{step} launch environment and process ledgers differ')
+        environments[step] = dict(sha256=digest(environment_file), processes=len(launches),
+                                  container_baseline=baseline['container_baseline'])
 
         rows = []
         reference = {}
@@ -123,7 +134,8 @@ def report(root, frozen, reduced, output):
         engagement[step].extend(dict(arm=arm, attempted=count, counts=None,
                                      reason='native GQC controls do not apply to this engine')
                                 for arm, count in sorted(reference.items()))
-    receipt = dict(label=LABEL, revision=build['revision'], ratios=ratios, gate=gate, engagement=engagement, **joined)
+    receipt = {**joined, 'label': LABEL, 'revision': build['revision'], 'ratios': ratios, 'gate': gate,
+               'engagement': engagement, 'launch_environments': environments}
     write(output, receipt)
 
 
