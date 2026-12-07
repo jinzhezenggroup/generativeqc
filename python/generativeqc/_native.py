@@ -2060,6 +2060,18 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         if route_query is not None:
             route_query.argtypes = [*prefix, ctypes.POINTER(ctypes.c_uint32)]
             route_query.restype = ctypes.c_int
+        selection_query = getattr(
+            library,
+            f"generativeqc_internal_{kind}_get_ks_execution_selection_v1",
+            None,
+        )
+        if selection_query is not None:
+            selection_query.argtypes = [
+                *prefix,
+                ctypes.POINTER(ctypes.c_uint64),
+                ctypes.c_size_t,
+            ]
+            selection_query.restype = ctypes.c_int
     for name in (
         "generativeqc_internal_batch_get_nonlocal_work_v1",
         "generativeqc_internal_batch_get_nonlocal_history_scopes_v1",

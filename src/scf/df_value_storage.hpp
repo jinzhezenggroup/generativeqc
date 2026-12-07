@@ -7,6 +7,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "scf/df_compact_ks_packing.hpp"
+
 namespace generativeqc::scf {
 
 /** Persistent value representation, independent of packed derivative weights.
@@ -93,6 +95,8 @@ struct DfValueStorageOptions {
   // Minimum live VRAM headroom (bytes) kept free beyond the promoted compressed
   // tensor so response gradient allowances are never displaced.
   std::size_t compressed_promotion_headroom_bytes{};
+  DfCompactKsPackedRank compact_ks_packed_rank{DfCompactKsPackedRank::Inactive};
+  bool* compact_ks_rank_refused{};
 };
 
 /** Checked capacities shared by the common planner and native allocator.

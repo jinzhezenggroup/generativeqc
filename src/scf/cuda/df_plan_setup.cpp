@@ -581,6 +581,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   candidate->matrix_elements = matrix_elements;
   candidate->tensor_elements_per_system = tensor_elements_per_system;
   candidate->value_storage = storage;
+  candidate->value_storage.compact_ks_rank_refused = nullptr;
   candidate->stored_pair_count = packed ? packed_capacity.pairs : matrix_elements;
   candidate->stored_tensor_elements_per_system =
       packed ? packed_capacity.tensor_per_system : tensor_elements_per_system;
@@ -927,6 +928,18 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     candidate->metric_effective_rank[system] = diagnostic.effective_rank;
     diagnostic.response_valid = candidate->metric_response_valid[system] != 0;
     diagnostic.condition_number = largest / smallest_retained;
+    if (metric_progress.enabled()) {
+      runtime::df_progress::number("diagnostic_metric_naux", naux);
+      runtime::df_progress::number("diagnostic_metric_rank", diagnostic.effective_rank);
+      runtime::df_progress::number("diagnostic_metric_full_rank",
+                                   candidate->metric_full_rank[system]);
+      runtime::df_progress::number("diagnostic_metric_response_valid", diagnostic.response_valid);
+      runtime::df_progress::number("diagnostic_metric_storage",
+                                   static_cast<unsigned>(storage.pairs));
+      runtime::df_progress::number(
+          "diagnostic_metric_erf_owner",
+          cuda_density_fitting_integral_source_range_omega(candidate->integral_source) > 0.0);
+    }
   }
 
   scale_transform.finish(cudaSuccess);
@@ -935,6 +948,14 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
                   [](auto valid) { return valid == 0; })) {
     *storage.stationary_response_refused = true;
     detail = "fitted metric refused stationary response before value preparation";
+    return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+  }
+  if (storage.compact_ks_rank_refused &&
+      (batch_size != 1 || !compact_ks_packing_rank_admitted(storage.compact_ks_packed_rank,
+                                                            diagnostics[0].response_valid,
+                                                            candidate->metric_full_rank[0] != 0))) {
+    *storage.compact_ks_rank_refused = true;
+    detail = "compact KS packed metric rank or response did not qualify";
     return fail_plan(candidate, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
   }
 

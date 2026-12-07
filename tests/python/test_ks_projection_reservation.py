@@ -61,15 +61,18 @@ def reservation_probe(
     )
     fock_start = method.index("        ordinary_fock_(")
     fock_end = method.index("\n        fock_(", fock_start)
-    call_start = prepared.index(
-        "      checked(create_cuda_density_fitting_jk_plan_from_source("
+    allocation_call = prepared.index("create_cuda_density_fitting_jk_plan_from_source(")
+    call_start = prepared.rindex("      bool compact_rank_refused", 0, allocation_call)
+    call_end = prepared.index(
+        "\n#if GENERATIVEQC_HAS_CUDA",
+        prepared.index("      cuda_df.reset", allocation_call),
     )
-    call_end = prepared.index("      cuda_df.reset", call_start)
     packing_start = prepared.index("      const bool coulomb_only_packing =")
     planning_start = prepared.index("      const auto plan_values =", packing_start)
     unit = r"""
 #include <cassert>
 #include <iostream>
+#include "api/ks_diagnostic.hpp"
 #include "src/scf/density_fitting.cpp"
 #include "src/molecule/basis.cpp"
 #include "scf/fock_prepared.hpp"
@@ -83,6 +86,12 @@ namespace generativeqc::scf::initial_guess {
     unit += "struct Capture { struct Impl; std::unique_ptr<Impl> impl_;\n"
     unit += ctor.replace("PreparedFockPlan(", "Capture(") + matches + "};\n"
     unit += r"""
+struct CompactKsPackingDeclined {};
+enum class PrimaryOutcome { Ordinary, RankRefusal, AllocationRefusal, StreamedPromotion };
+PrimaryOutcome primary_outcome = PrimaryOutcome::Ordinary;
+FockPreparationDiagnostic allocate(
+    DensityFittingTilePlan tiles, std::optional<std::size_t> metric_workspace = {},
+    DfCompactKsPackedRank compact_ks_packed_rank = DfCompactKsPackedRank::Inactive);
 struct Capture::Impl {
   core::System orbital;
   std::optional<core::System> auxiliary;
@@ -98,7 +107,23 @@ struct Capture::Impl {
     unit += prepared[initializer_start:initializer_end]
     unit += "(void)aux; (void)retained_direct_derivative_order;\n"
     unit += prepared[validation_start:validation_end]
-    unit += "diagnostic.strategy = strategy; }\n};\n"
+    unit += r"""
+    if (primary_outcome != PrimaryOutcome::Ordinary ||
+        compact_ks_packed_rank != DfCompactKsPackedRank::Inactive) {
+      const bool promotion = strategy.spec.exchange.op == FockOperator::FullRange &&
+                             primary_outcome == PrimaryOutcome::StreamedPromotion;
+      DensityFittingTilePlan tiles;
+      tiles.stores_full_three_center = !promotion;
+      tiles.value_storage.allow_compressed_promotion = promotion;
+      if (!promotion && compact_ks_packed_rank != DfCompactKsPackedRank::Inactive)
+        tiles.value_storage.pairs = DfPairStorage::SymmetricLowerSingle;
+      diagnostic = allocate(tiles, {}, promotion ? DfCompactKsPackedRank::Inactive
+                                                 : compact_ks_packed_rank);
+    }
+    diagnostic.strategy = strategy;
+  }
+};
+"""
     # These reservation probes never publish a CUDA owner. Preserve the real
     # matches() branch while keeping device policy queries outside this fixture.
     unit += r"""
@@ -131,6 +156,8 @@ DensityFittingTilePlan plan_values_for(FockOccupiedProjectionReservation reserva
       DfPairStorageRequest::SymmetricLowerSingle;
   // These probes supply an explicit value allowance. Automatic rebalancing
   // has separate live-resource coverage in test_df_preparation_budget.py.
+  const auto budget = plan_budget;
+  constexpr auto compact_ks_packed_rank = DfCompactKsPackedRank::Inactive;
   DfResolvedBudget resolved;
   resolved.requested_bytes = resolved.total_bytes = resolved.value_bytes = plan_budget;
 """
@@ -146,31 +173,48 @@ std::optional<std::size_t> allocated_metric_workspace;
 generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
     int, CudaDensityFittingIntegralSource**, std::size_t, std::size_t, std::size_t,
     const std::vector<double>&, double, std::size_t, std::size_t,
-    CudaDensityFittingJkPlan**, std::vector<CudaDensityFittingMetricDiagnostic>&,
+    CudaDensityFittingJkPlan**, std::vector<CudaDensityFittingMetricDiagnostic>& fitted,
     std::string&, bool retain, DfValueStorageOptions storage, std::size_t automatic_rank,
     std::optional<std::size_t> metric_workspace) {
   assert(automatic_rank == 0); // KS owns Cocc; this is not the RHF factor owner.
   allocated_storage = storage;
+  allocated_storage.compact_ks_rank_refused = nullptr;
   allocated_retained = retain;
   allocated_metric_workspace = metric_workspace;
+  if (storage.compact_ks_packed_rank == DfCompactKsPackedRank::Full) {
+    if (primary_outcome == PrimaryOutcome::AllocationRefusal)
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    const bool full_rank = primary_outcome != PrimaryOutcome::RankRefusal;
+    if (!compact_ks_packing_rank_admitted(storage.compact_ks_packed_rank, true, full_rank)) {
+      *storage.compact_ks_rank_refused = true;
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+  }
+  auto& metric = fitted.emplace_back();
+  metric.pair_storage = storage.allow_compressed_promotion
+                            ? DfPairStorage::SymmetricLowerSingle : storage.pairs;
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 void checked(generativeqc_status status, const std::string&) {
   assert(status == GENERATIVEQC_STATUS_SUCCESS);
 }
-void allocate(const DensityFittingTilePlan& tiles,
-              std::optional<std::size_t> metric_workspace = {}) {
+FockPreparationDiagnostic allocate(DensityFittingTilePlan tiles,
+                                   std::optional<std::size_t> metric_workspace,
+                                   DfCompactKsPackedRank compact_ks_packed_rank) {
   int device=0;
-  CudaDensityFittingIntegralSource* raw_source=nullptr;
-  CudaDensityFittingJkPlan* raw_plan=nullptr;
+  struct { CudaDensityFittingIntegralSource* release() { return nullptr; } } source;
+  CudaDensityFittingIntegralSource* raw_source{};
+  struct { void reset(CudaDensityFittingJkPlan*) {} } cuda_df;
   std::vector<double> metrics;
   std::size_t nbf=24, naux=24;
+  const bool compact_packed_selected = compact_ks_packed_rank != DfCompactKsPackedRank::Inactive;
   ResolvedFockBuild strategy;
+  DensityFittingScfData data;
   FockPreparationDiagnostic diagnostic;
   std::string detail;
 """
     unit += prepared[call_start:call_end]
-    unit += "}\n}\nusing namespace generativeqc;\n"
+    unit += "\nreturn diagnostic;\n}\n}\nusing namespace generativeqc;\n"
     unit += r"""
 struct NativeKsExecutionPlan {
   unsigned spin_channels=1;
@@ -203,6 +247,7 @@ scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan executio
   options_.resolved_fock_build = strategy;
   options_.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_AUTO;
   options_.density_fitting_memory_budget_bytes = 1U << 30;
+  constexpr bool compact_df_packing_ = false;
   const auto backend = GENERATIVEQC_BACKEND_CUDA;
   const int device = 0;
   std::optional<core::System> auxiliary;
@@ -236,7 +281,39 @@ int main(int argc, char** argv) {
   NativeKsExecutionPlan execution;
   const auto reserved=ks_fitted_projection_reservation(system,execution,strategy);
   assert(reserved.restricted_rank == 5);
-  if (mode == "authorization") {
+  if (mode == "primary_rank_refusal" || mode == "primary_allocation_refusal" ||
+      mode == "primary_streamed_promotion" || mode == "primary_admitted") {
+    if (mode == "primary_rank_refusal") primary_outcome = PrimaryOutcome::RankRefusal;
+    if (mode == "primary_allocation_refusal") primary_outcome = PrimaryOutcome::AllocationRefusal;
+    if (mode == "primary_streamed_promotion") primary_outcome = PrimaryOutcome::StreamedPromotion;
+    const bool admitted = mode == "primary_admitted";
+    const bool promoted = primary_outcome == PrimaryOutcome::StreamedPromotion;
+    const Capture primary(system,nullptr,strategy,0,0,0,1,reserved,{}, {},nullptr,
+                          DfCompactKsPackedRank::Full);
+    const auto& full = primary.impl_->diagnostic;
+    auto correction = strategy;
+    correction.spec.coulomb.present = false;
+    correction.spec.exchange.op = FockOperator::LongRange;
+    const Capture erf(system,nullptr,correction,0,0,0,1,reserved,{}, {},nullptr,
+                      compact_ks_erf_packing_request(true, full.compact_ks_packing_selected));
+    const auto& radial = erf.impl_->diagnostic;
+    std::optional<dft::ScfDiagnostic> result(std::in_place);
+    auto& selected = result->execution_selection.emplace();
+    selected.observe_fitted_storage(FockOperator::FullRange,
+                                   static_cast<std::uint64_t>(full.fitted.at(0).pair_storage),
+                                   full.compact_ks_packing_selected);
+    selected.observe_fitted_storage(FockOperator::LongRange,
+                                   static_cast<std::uint64_t>(radial.fitted.at(0).pair_storage),
+                                   radial.compact_ks_packing_selected);
+    auto payload = selected.values();
+    assert(api::copy_ks_execution_selection(result,payload.data(),payload.size()) ==
+           GENERATIVEQC_STATUS_SUCCESS);
+    const auto packed = static_cast<std::uint64_t>(DfPairStorage::SymmetricLowerSingle);
+    const auto dense = static_cast<std::uint64_t>(DfPairStorage::Dense);
+    assert(payload[0] == (admitted || promoted ? packed : dense));
+    assert(payload[1] == (admitted ? packed : dense));
+    assert(payload[2] == admitted && payload[3] == admitted);
+  } else if (mode == "authorization") {
     auto rsh=execution;
     rsh.range_exchange=true;
     assert(ks_fitted_projection_reservation(system,rsh,strategy) == reserved);
@@ -443,7 +520,18 @@ int main(int argc, char** argv) {
 
 
 @pytest.mark.parametrize(
-    "mode", ["authorization", "forwarding", "automatic", "planning", "coulomb_planning"]
+    "mode",
+    [
+        "authorization",
+        "forwarding",
+        "automatic",
+        "planning",
+        "coulomb_planning",
+        "primary_admitted",
+        "primary_rank_refusal",
+        "primary_allocation_refusal",
+        "primary_streamed_promotion",
+    ],
 )
 def test_method_owned_projection_reservation(
     reservation_probe: Path, mode: str

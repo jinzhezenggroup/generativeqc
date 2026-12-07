@@ -677,6 +677,15 @@ generativeqc_internal_calculation_get_ks_range_exchange_route_v1(
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+/** Copy an eager KS result's host-side selections without another device read. */
+extern "C" GENERATIVEQC_API generativeqc_status
+generativeqc_internal_calculation_get_ks_execution_selection_v1(
+    const generativeqc_calculation* calculation, uint64_t* out, size_t count) {
+  if (!calculation) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  return generativeqc::api::copy_ks_execution_selection(calculation->ks_diagnostic, out, count);
+}
+
 generativeqc_status generativeqc_calculation_get_ks_transport_diagnostic(
     const generativeqc_calculation* calculation, generativeqc_ks_transport_diagnostic* out) {
   if (!calculation) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

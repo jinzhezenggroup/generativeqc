@@ -97,6 +97,7 @@ class KsDiagnostic:
     range_exchange_route: str | None = None
     nonlocal_work: dict[str, int] | None = None
     nonlocal_history_scopes: tuple[str, ...] | None = None
+    execution_selection: dict[str, int | bool | None] | None = None
 
     def to_payload(self) -> typing.Any:
         """Copy every iteration; known unavailable stage baselines are null.
@@ -199,6 +200,69 @@ def _range_exchange_route(
     return {1: "fitted", 2: "exact"}[route.value]
 
 
+# The private v1 copy-out uses this fixed field order. A missing owner (unlike
+# dense storage) is null, and unavailable capture-mode observations stay null.
+_EXECUTION_SELECTION_FIELDS = (
+    "full_range_storage",
+    "erf_storage",
+    "full_range_packed_by_policy",
+    "erf_packed_by_policy",
+    "df_erf_response_refused",
+    "exact_erf_actions",
+    "geometry_rys_actions",
+    "gpu_replay_erf_actions",
+    "erf_force_panel",
+    "capacity_spectral_panel",
+    "scf_tile_points",
+    "force_tile_points",
+    "compact_xc_eligible",
+    "compact_xc_force_matched",
+    "compact_xc_descended",
+    "xc_builds",
+    "indexed_xc_builds",
+    "occupied_xc_provisional_builds",
+    "warm_energy_rebase_builds",
+    "compact_range_df_eligible",
+)
+_EXECUTION_SELECTION_FLAGS = frozenset(
+    {
+        "full_range_packed_by_policy",
+        "erf_packed_by_policy",
+        "df_erf_response_refused",
+        "capacity_spectral_panel",
+        "compact_xc_eligible",
+        "compact_xc_force_matched",
+        "compact_xc_descended",
+        "compact_range_df_eligible",
+    }
+)
+
+
+def _execution_selection(
+    library: typing.Any, handle: typing.Any, index: int | None
+) -> dict[str, int | bool | None] | None:
+    kind = "calculation" if index is None else "batch"
+    query = getattr(
+        library, f"generativeqc_internal_{kind}_get_ks_execution_selection_v1", None
+    )
+    if query is None:
+        return None
+    prefix = (handle,) if index is None else (handle, index)
+    values = (ctypes.c_uint64 * len(_EXECUTION_SELECTION_FIELDS))()
+    status = query(*prefix, values, len(values))
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        return None
+    _native.check(library, status)
+    return {
+        field: None
+        if value == (1 << 64) - 1
+        else bool(value)
+        if field in _EXECUTION_SELECTION_FLAGS
+        else value
+        for field, value in zip(_EXECUTION_SELECTION_FIELDS, values, strict=True)
+    }
+
+
 def read_ks_diagnostic(
     library: typing.Any,
     handle: typing.Any,
@@ -297,6 +361,7 @@ def read_ks_diagnostic(
         nonlocal_history_scopes=_nonlocal_history_scopes(
             library, handle, index, len(history)
         ),
+        execution_selection=_execution_selection(library, handle, index),
     )
 
 

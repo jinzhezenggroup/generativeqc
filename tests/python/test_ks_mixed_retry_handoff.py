@@ -92,7 +92,14 @@ def retry_probe(
         + MAIN
     )
     native_cxx.build_executable(
-        [cpp], binary, compile_args=["-std=c++20", "-O0", f"-I{ROOT / 'src'}"]
+        [cpp],
+        binary,
+        compile_args=[
+            "-std=c++20",
+            "-O0",
+            f"-I{ROOT / 'src'}",
+            f"-I{ROOT / 'include'}",
+        ],
     )
     return binary
 
@@ -178,8 +185,11 @@ PREFIX = r"""
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include "dft/ks_execution_selection.hpp"
 #include "scf/solver/occupation_policy.hpp"
 using cudaStream_t = void*;
 enum class CudaXcAoPrecision { Fp64 };
@@ -221,7 +231,10 @@ struct Xc {
   std::size_t resident_ao_bytes() const { return 0; }
   struct ProviderDiagnostic { std::size_t provider_allowance = 0, matrix_bytes = 0; };
   const ProviderDiagnostic* density_provider_diagnostic() const { return nullptr; }
-  ProviderDiagnostic potential_lowering() const { return {}; }
+  struct PotentialDiagnostic : ProviderDiagnostic {
+    struct { std::string_view algorithm{"incumbent"}; } candidate;
+  };
+  PotentialDiagnostic potential_lowering() const { return {}; }
   void enqueue(const double* density, std::size_t, std::uint64_t, Phase phase,
                CudaXcOccupiedDensity occupied = {}) {
     require(!occupied.provisional || phase == Phase::Admitted,
@@ -269,6 +282,9 @@ struct Owner {
   struct { struct { unsigned execution_retries{}; } precision;
     unsigned iterations = 5, fock_builds = 5;
     double physical_residual_rms = 1.0;
+    struct {
+      std::optional<generativeqc::dft::KsExecutionSelection> execution_selection{std::in_place};
+    } dft_diagnostic;
   } output;
   struct { scf::ScfOptions::XcExecutionSchedule xc_execution_schedule =
     scf::ScfOptions::XcExecutionSchedule::DeviceFused;
@@ -342,6 +358,10 @@ int main(int argc, char** argv) {
   require(p.density_value == 8.5 && p.output.iterations == 5 && p.output.fock_builds == 5,
           "retry changed density or invented completed work");
   p.stage_xc(2, Phase::StrictAudit);
+  const auto& selection = p.output.dft_diagnostic.execution_selection;
+  require(selection->xc_builds == 1 && !selection->occupied_xc_provisional_builds &&
+              !selection->indexed_xc_builds,
+          "strict retry published a provisional or indexed XC selection");
   require(domains == 1 && p.pairs == 1 && !p.last_pair_mixed, "retry did not evaluate fresh strict NLC");
   auto& target = independent ? *p.nonlocal_xc : *p.xc;
   require(p.xc->semilocal == int(independent) && target.features == 1 && target.potentials == 1 &&

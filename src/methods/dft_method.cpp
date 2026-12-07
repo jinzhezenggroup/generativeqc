@@ -15,6 +15,7 @@
 
 #include "dft/ao_grid.hpp"
 #include "dft/application_precision.hpp"
+#include "dft/compact_range_df_policy.hpp"
 #include "dft/cuda_hessian_semilocal_model.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
 #include "dft/cuda_spd_force_policy.hpp"
@@ -108,7 +109,8 @@ std::uint64_t next_cpu_ks_owner() {
   return value;
 }
 
-Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
+Result adapt_result(scf::ScfResult native, generativeqc_backend backend,
+                    bool compact_range_df_eligible = false) {
   Result result;
   result.preliminary_guess = native.preliminary_guess;
   result.energy = native.energy;
@@ -124,6 +126,9 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
   result.precision_work = std::move(native.precision_work);
   native.dft_diagnostic.fock_builds = native.fock_builds;
   native.dft_diagnostic.initial_density_used = native.initial_density_used;
+  if (native.dft_diagnostic.execution_selection)
+    native.dft_diagnostic.execution_selection->compact_range_df_eligible =
+        compact_range_df_eligible;
   // Move the snapshot instead of retaining another max-iteration history.
   result.ks_diagnostic = std::move(native.dft_diagnostic);
   return result;
@@ -739,6 +744,73 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
 #endif
 }
 
+bool compact_range_df_workload(const core::System& orbital, const core::System* auxiliary,
+                               const scf::ScfOptions& options, const NativeKsExecutionPlan& plan,
+                               generativeqc_backend backend,
+                               const runtime::DeviceCapacityReservation* capacity, bool singleton) {
+  if (!singleton || backend != GENERATIVEQC_BACKEND_CUDA ||
+      options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
+      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || plan.spin_channels != 1 ||
+      plan.cosx_v1 || !auxiliary || !options.resolved_fock_build || !plan.range_exchange ||
+      plan.range_omega <= 0.0 || !plan.density_fitted_range_exchange || plan.nonlocal_correlation)
+    return false;
+  const auto maximum_angular = [](const core::System& system) {
+    std::size_t maximum{};
+    for (const auto& shell : system.shells)
+      maximum = std::max(maximum, std::size_t{shell.angular_momentum});
+    return maximum;
+  };
+  const auto full_fit = [](const scf::FockTermSpec& term) {
+    return term.present && term.approximation == scf::FockApproximation::DensityFitted &&
+           term.op == scf::FockOperator::FullRange && term.omega == 0.0;
+  };
+  const auto& spec = options.resolved_fock_build->spec;
+  return dft::compact_range_df(
+      {spec.spin == scf::FockSpin::Restricted,
+       orbital.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+           auxiliary->basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
+           dft::compact_range_df_all_electron(orbital) &&
+           dft::compact_range_df_all_electron(*auxiliary),
+       full_fit(spec.coulomb) && full_fit(spec.exchange), false,
+       dft::compact_range_df_resource_contract(
+           scf::requested_df_pair_storage_request() != scf::DfPairStorageRequest::Automatic,
+           capacity || runtime::active_device_resource_ledger,
+           options.reference_memory_budget_bytes, options.density_fitting_memory_budget_bytes),
+       molecule::ao_count(orbital), molecule::ao_count(*auxiliary), maximum_angular(orbital),
+       maximum_angular(*auxiliary)});
+}
+
+#if GENERATIVEQC_HAS_CUDA
+bool compact_range_df_packing_fits(const core::System& orbital, const core::System* auxiliary,
+                                   const scf::ScfOptions& options,
+                                   const NativeKsExecutionPlan& plan, const dft::GridSpec& grid,
+                                   generativeqc_backend backend, int device) {
+  std::size_t maximum_angular{};
+  for (const auto& shell : orbital.shells)
+    maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+  if (!native_cuda_stationary_binding(plan, options, grid, true, maximum_angular,
+                                      molecule::ao_count(orbital), orbital.atoms.size(), false,
+                                      orbital.basis_representation))
+    return false;
+  const auto fitted = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
+  const auto df_peak = std::max(fitted.retained_response_bytes, fitted.setup_bytes);
+  const auto exact_peak = ks_provider_bytes(orbital, backend, 1U);
+  const auto live = scf::cuda_density_fitting_memory_info(device);
+  const auto reserve = std::max<std::size_t>(1ULL << 30, live.total_bytes / 8);
+  const auto correction_peak = std::max(df_peak, exact_peak);
+  const bool fits = live.available && scf::compact_ks_packing_quote(live.free_bytes, reserve,
+                                                                    df_peak, correction_peak);
+  runtime::df_progress::Scope quote("ks_packed_owner_group");
+  runtime::df_progress::number("owner_group_available_bytes", live.free_bytes);
+  runtime::df_progress::number("owner_group_reserve_bytes", reserve);
+  runtime::df_progress::number("owner_group_primary_bytes", df_peak);
+  runtime::df_progress::number("owner_group_correction_bytes", correction_peak);
+  runtime::df_progress::number("owner_group_admitted", fits);
+  quote.finish();
+  return fits;
+}
+#endif
+
 /** Retained scientific state for one item. Execution policy belongs to
  * KsPreparedBatch for both public single calculations and ragged batches. */
 class KsPreparedState final : public KsSingleOwnerPort {
@@ -749,7 +821,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   const std::optional<core::System>& auxiliary,
                   const runtime::DeviceCapacityReservation* capacity,
                   std::optional<scf::CpuPackedEriPreparation> packed_eri,
-                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry)
+                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry,
+                  bool singleton)
       : capabilities_(capabilities),
         system_(std::move(system)),
         execution_plan_(execution_plan),
@@ -763,6 +836,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
                         system_, auxiliary ? &*auxiliary : nullptr, *options_.resolved_fock_build,
                         16, device, options_.density_fitting_memory_budget_bytes)
                   : nullptr),
+#endif
+        compact_range_df_(compact_range_df_workload(system_, auxiliary ? &*auxiliary : nullptr,
+                                                    options_, execution_plan_, backend_, capacity,
+                                                    singleton)),
+#if GENERATIVEQC_HAS_CUDA
+        compact_df_packing_(compact_range_df_ && initial_geometry &&
+                            compact_range_df_packing_fits(system_, &*auxiliary, options_,
+                                                          execution_plan_, grid, backend_, device)),
 #endif
         ordinary_fock_(
             execution_plan.cosx_v1
@@ -790,7 +871,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
                                                        *options_.resolved_fock_build),
-                      packed_eri, shell_eri)),
+                      packed_eri, shell_eri, nullptr,
+                      compact_df_packing_ ? scf::DfCompactKsPackedRank::Full
+                                          : scf::DfCompactKsPackedRank::Inactive)),
         fock_(ordinary_fock_ ? *ordinary_fock_
 #if GENERATIVEQC_HAS_CUDA
               : cosx_ ? cosx_->coulomb_plan()
@@ -986,6 +1069,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   [[nodiscard]] bool density_fitted_range_exchange() const noexcept {
     return execution_plan_.density_fitted_range_exchange;
   }
+  [[nodiscard]] bool compact_range_df_eligible() const noexcept { return compact_range_df_; }
 
   // A NumericCap DF promise currently covers energy preparation/replay only.
   // Keep that fast path, but do not admit an unreserved stationary consumer.
@@ -3563,7 +3647,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
                 : 0U,
             execution_plan_.density_fitted_range_exchange ? 1U : 0U,
             ks_fitted_projection_reservation(system_, execution_plan_, *range_strategy_),
-            std::nullopt, std::nullopt, stationary_response_refused);
+            std::nullopt, std::nullopt, stationary_response_refused,
+            scf::compact_ks_erf_packing_request(execution_plan_.density_fitted_range_exchange,
+                                                fock_.diagnostic().compact_ks_packing_selected));
       }
     };
     if (ks_is_wb97x_rks(execution_plan_) && execution_plan_.density_fitted_range_exchange) {
@@ -3750,6 +3836,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<dft::PreparedCosxFockPlan> cosx_;
 #endif
+  bool compact_range_df_{};
+  bool compact_df_packing_{};
   std::unique_ptr<scf::PreparedFockPlan> ordinary_fock_;
   // COSX owns its RI-J plan; do not allocate a second fit or one-electron owner.
   const scf::PreparedFockPlan& fock_;
@@ -4102,7 +4190,8 @@ class KsPreparedBatch final : public PreparedBatch,
                                                          : dft::RangeExchangeRoute::Exact;
       if (preliminary_requested[i] && !native.preliminary_guess.requested_kind)
         native.preliminary_guess = preliminary_diagnostics[i];
-      result.calculation = adapt_result(std::move(native), backend_);
+      result.calculation =
+          adapt_result(std::move(native), backend_, items_[i].plan->compact_range_df_eligible());
       if (wants_forces(i) && result.calculation.convergence.converged)
         items_[i].plan->add_prepared_native_forces(result.calculation);
       items_[i].plan->apply_dispersion(result.calculation);
@@ -4226,7 +4315,8 @@ class KsPreparedBatch final : public PreparedBatch,
             if (cuda->finish_iteration()) continue;
             running[i] = false;
             if (cuda->failed()) {
-              results[i].calculation = adapt_result(cuda->result(false), backend_);
+              results[i].calculation = adapt_result(cuda->result(false), backend_,
+                                                    items_[i].plan->compact_range_df_eligible());
               throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, cuda->failure_detail());
             }
             finish(i, cuda->result(false));
@@ -4731,7 +4821,7 @@ class KsPreparedBatch final : public PreparedBatch,
       return std::make_unique<KsPreparedState>(
           capabilities_, system, execution_plan, options_, grid_spec_, backend_, device_,
           ks_auxiliary_for_system(system, auxiliary_), capacity_.get(), packed_eri_, shell_eri_,
-          initial_geometry);
+          initial_geometry, systems_.size() == 1);
     };
     std::unique_ptr<KsPreparedState> plan;
     try {

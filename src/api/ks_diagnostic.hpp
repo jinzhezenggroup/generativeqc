@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -8,6 +9,16 @@
 #include "dft/scf_diagnostic.hpp"
 
 namespace generativeqc::api {
+
+inline generativeqc_status copy_ks_execution_selection(
+    const std::optional<dft::ScfDiagnostic>& source, std::uint64_t* out, std::size_t count) {
+  if (!out || count != dft::KsExecutionSelection::field_count)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!source || !source->execution_selection) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  const auto values = source->execution_selection->values();
+  std::copy(values.begin(), values.end(), out);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
 
 /** Unavailable observations never expose their partial/default zeros as evidence. */
 inline generativeqc_status copy_ks_coulomb_exchange_work(

@@ -45,6 +45,7 @@ HARNESS = r"""
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "dft/ks_execution_selection.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "runtime/compiled_execution_region.hpp"
 #include "runtime/resource_ledger.hpp"
@@ -78,6 +79,7 @@ struct Diagnostic {
   std::uint64_t fock_builds{};
   bool initial_density_used{};
   RangeExchangeRoute range_exchange_route{RangeExchangeRoute::Absent};
+  std::optional<generativeqc::dft::KsExecutionSelection> execution_selection;
   // Sentinel follows the exported history through the real result adapter.
   std::shared_ptr<int> history;
 };
@@ -95,7 +97,7 @@ struct ScfResult {
   double energy{}, energy_change{}, density_rms{}, physical_residual_rms{};
   std::uint64_t fock_builds{};
   initial_guess::PreliminaryDiagnostic preliminary_guess;
-  dft::Diagnostic dft_diagnostic;
+  ::dft::Diagnostic dft_diagnostic;
 };
 struct HfWarmState {
   std::vector<double> coordinates, density;
@@ -278,6 +280,7 @@ struct Plan {
   Plan() { policy->kind = initial_guess::PreliminaryKind::Minao; }
   const System& system() const { return system_; }
   bool density_fitted_range_exchange() const noexcept { return false; }
+  bool compact_range_df_eligible() const noexcept { return false; }
   CudaKsPlan* cuda_plan() { return &cuda; }
   const auto& initial_guess_policy() const { return policy; }
   void invalidate_final_state() { cuda.invalidate_final_state(); }
