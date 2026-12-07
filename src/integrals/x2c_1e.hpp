@@ -52,7 +52,8 @@ enum class X2c1eVariant {
   FullX2c1e,
 };
 
-/** Configuration for spin-free one-electron X2C / DLU-X2C Hamiltonian construction (#3205, #3588). */
+/** Configuration for spin-free one-electron X2C / DLU-X2C Hamiltonian construction (#3205, #3588).
+ */
 struct X2c1eOptions {
   /** Speed of light in atomic units (CODATA / PySCF `lib.param.LIGHT_SPEED`). */
   double speed_of_light{137.03599967994};

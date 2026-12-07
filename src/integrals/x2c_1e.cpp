@@ -408,10 +408,9 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
     throw std::invalid_argument("X2C-1e requires finite non-negative eigenvalue_threshold");
   }
 
-  const bool has_any_ecp =
-      !system.ecp_terms.empty() ||
-      std::any_of(system.atoms.begin(), system.atoms.end(),
-                  [](const core::Atom& atom) { return atom.ecp_core > 0; });
+  const bool has_any_ecp = !system.ecp_terms.empty() ||
+                           std::any_of(system.atoms.begin(), system.atoms.end(),
+                                       [](const core::Atom& atom) { return atom.ecp_core > 0; });
   const bool is_dlu = (options.variant == X2c1eVariant::DluLocalR ||
                        options.variant == X2c1eVariant::DluMolecularR);
   if (options.variant == X2c1eVariant::FullX2c1e && has_any_ecp) {
@@ -556,11 +555,10 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
       auto eval_dlu_local = [&](const std::vector<double>& t_m, const std::vector<double>& v_m,
                                 const std::vector<double>& w_m) {
         const auto l_m = eval_h_nesc(t_m, v_m, w_m);
-        return symmetrize(
-            matmul(r_local_mol, n_u, n_u,
-                   matmul(l_m, n_u, n_u, r_local_mol, n_u, options.linalg_plan), n_u,
-                   options.linalg_plan, true, false),
-            n_u);
+        return symmetrize(matmul(r_local_mol, n_u, n_u,
+                                 matmul(l_m, n_u, n_u, r_local_mol, n_u, options.linalg_plan), n_u,
+                                 options.linalg_plan, true, false),
+                          n_u);
       };
       h_u = eval_dlu_local(rel_u.kinetic, rel_u.nuclear, rel_u.pvp);
       if (include_derivatives) {
@@ -595,9 +593,8 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
       const auto s_inv_sqrt = sym_power(s_eig, -0.5, p);
       const auto s_sqrt = sym_power(s_eig, 0.5, p);
 
-      const auto xw_t_xw = matmul(x_w_mol, n_u, n_u,
-                                  matmul(rel_u.kinetic, n_u, n_u, x_w_mol, n_u, p), n_u, p, true,
-                                  false);
+      const auto xw_t_xw = matmul(
+          x_w_mol, n_u, n_u, matmul(rel_u.kinetic, n_u, n_u, x_w_mol, n_u, p), n_u, p, true, false);
       std::vector<double> s_nesc(n_u_sq, 0.0);
       for (std::size_t i = 0; i < n_u_sq; ++i) {
         s_nesc[i] = rel_u.overlap[i] + inv_2c2 * xw_t_xw[i];
@@ -671,9 +668,8 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
           // dH_nesc (with dX/dR = 0) and dh_u = dR^T H_nesc R + R^T dH_nesc R + R^T H_nesc dR.
           const auto dh_nesc = eval_h_nesc(dt, dv, dw);
           const auto dr_hr = matmul(dr, n_u, n_u, h_nesc_r, n_u, p, true, false);
-          const auto r_dh_r =
-              matmul(r_mol, n_u, n_u, matmul(dh_nesc, n_u, n_u, r_mol, n_u, p), n_u, p, true,
-                     false);
+          const auto r_dh_r = matmul(r_mol, n_u, n_u, matmul(dh_nesc, n_u, n_u, r_mol, n_u, p), n_u,
+                                     p, true, false);
           for (std::size_t i = 0; i < n_u; ++i) {
             for (std::size_t j = 0; j < n_u; ++j) {
               dh_u[off + i * n_u + j] =

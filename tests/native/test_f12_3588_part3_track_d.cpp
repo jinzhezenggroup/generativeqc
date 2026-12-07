@@ -30,9 +30,9 @@ void require_near(double actual, double expected, double tol, const std::string&
   const double err = std::abs(actual - expected);
   if (!std::isfinite(actual) || !std::isfinite(expected) || err > tol) {
     std::ostringstream oss;
-    oss << std::scientific << std::setprecision(12)
-        << "test_f12_3588_part3_track_d mismatch for " << label << ": actual=" << actual
-        << " expected=" << expected << " err=" << err << " tol=" << tol;
+    oss << std::scientific << std::setprecision(12) << "test_f12_3588_part3_track_d mismatch for "
+        << label << ": actual=" << actual << " expected=" << expected << " err=" << err
+        << " tol=" << tol;
     throw std::runtime_error(oss.str());
   }
 }
@@ -100,8 +100,8 @@ void build_h2o_systems(generativeqc::core::System& obs, generativeqc::core::Syst
   aux = make_system(atoms, aux_shells, generativeqc::core::kSphericalBasis, charge, multiplicity);
 }
 
-void build_halide_fluoride_ecp(int heavy_z, double bond_bohr,
-                               generativeqc::core::System& obs, generativeqc::core::System& aux) {
+void build_halide_fluoride_ecp(int heavy_z, double bond_bohr, generativeqc::core::System& obs,
+                               generativeqc::core::System& aux) {
   // Compact mixed AE/ECP BrF (Z=35, ECP10MDF) or FI (Z=53, ECP28MDF) systems.
   const std::vector<generativeqc::core::Atom> atoms{
       {heavy_z, {0.0, 0.0, 0.0}, 0},
@@ -123,10 +123,10 @@ void build_halide_fluoride_ecp(int heavy_z, double bond_bohr,
       {1, 1, {{0.24, 1.0}}},
   };
   const std::vector<generativeqc::core::Shell> aux_shells{
-      {0, 0, {{24.0, 1.0}}}, {0, 0, {{7.0, 1.0}}},  {0, 0, {{2.0, 1.0}}},  {0, 0, {{0.5, 1.0}}},
-      {0, 1, {{10.0, 1.0}}}, {0, 1, {{2.6, 1.0}}},  {0, 1, {{0.7, 1.0}}},  {0, 2, {{4.0, 1.0}}},
+      {0, 0, {{24.0, 1.0}}}, {0, 0, {{7.0, 1.0}}},   {0, 0, {{2.0, 1.0}}},  {0, 0, {{0.5, 1.0}}},
+      {0, 1, {{10.0, 1.0}}}, {0, 1, {{2.6, 1.0}}},   {0, 1, {{0.7, 1.0}}},  {0, 2, {{4.0, 1.0}}},
       {0, 2, {{1.1, 1.0}}},  {1, 0, {{100.0, 1.0}}}, {1, 0, {{20.0, 1.0}}}, {1, 0, {{4.2, 1.0}}},
-      {1, 0, {{0.9, 1.0}}},  {1, 1, {{8.0, 1.0}}},  {1, 1, {{2.0, 1.0}}},  {1, 1, {{0.5, 1.0}}},
+      {1, 0, {{0.9, 1.0}}},  {1, 1, {{8.0, 1.0}}},   {1, 1, {{2.0, 1.0}}},  {1, 1, {{0.5, 1.0}}},
       {1, 2, {{3.0, 1.0}}},  {1, 2, {{0.85, 1.0}}},
   };
   obs = make_system(atoms, obs_shells, generativeqc::core::kSphericalBasis, 0, 1);
@@ -149,8 +149,10 @@ void verify_x2c_hcore_derivative_fd(const std::string& label, const generativeqc
   constexpr double kH = 1.0e-3;
   double max_err = 0.0;
   for (std::size_t c : coords) {
-    const auto sp1 = generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, kH), false, opts);
-    const auto sm1 = generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, -kH), false, opts);
+    const auto sp1 =
+        generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, kH), false, opts);
+    const auto sm1 =
+        generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, -kH), false, opts);
     const auto sp2 =
         generativeqc::integrals::build_x2c_1e_state(shift_coord(obs, c, 2.0 * kH), false, opts);
     const auto sm2 =
@@ -168,8 +170,8 @@ void verify_x2c_hcore_derivative_fd(const std::string& label, const generativeqc
         << ") dh/dR FD mismatch: " << max_err << " >= " << tol;
     throw std::runtime_error("test_f12_3588_part3_track_d failure: " + oss.str());
   }
-  std::cout << std::scientific << std::setprecision(2) << "[PASS] #3588 Track D " << label
-            << " (" << variant_name(variant) << ") dh/dR Richardson FD max_err=" << max_err << "\n";
+  std::cout << std::scientific << std::setprecision(2) << "[PASS] #3588 Track D " << label << " ("
+            << variant_name(variant) << ") dh/dR Richardson FD max_err=" << max_err << "\n";
 }
 
 void verify_delta_sr_forces_fd(const std::string& label, const generativeqc::core::System& obs,
@@ -200,12 +202,10 @@ void verify_delta_sr_forces_fd(const std::string& label, const generativeqc::cor
       const double f2 = -(fp1 - fm1) / kH;
       return (4.0 * f2 - fh) / 3.0;
     };
-    const double fd_hf =
-        rich(pm2.delta_sr_hf_energy, pm1.delta_sr_hf_energy, pp1.delta_sr_hf_energy,
-             pp2.delta_sr_hf_energy);
-    const double fd_tot =
-        rich(pm2.delta_sr_total_energy, pm1.delta_sr_total_energy, pp1.delta_sr_total_energy,
-             pp2.delta_sr_total_energy);
+    const double fd_hf = rich(pm2.delta_sr_hf_energy, pm1.delta_sr_hf_energy,
+                              pp1.delta_sr_hf_energy, pp2.delta_sr_hf_energy);
+    const double fd_tot = rich(pm2.delta_sr_total_energy, pm1.delta_sr_total_energy,
+                               pp1.delta_sr_total_energy, pp2.delta_sr_total_energy);
     max_hf_err = std::max(max_hf_err, std::abs(sr0.delta_sr_hf_forces[c] - fd_hf));
     max_tot_err = std::max(max_tot_err, std::abs(sr0.delta_sr_total_forces[c] - fd_tot));
   }
@@ -215,9 +215,8 @@ void verify_delta_sr_forces_fd(const std::string& label, const generativeqc::cor
   std::cout << std::setprecision(10) << "[PASS] #3588 Track D " << label << " ("
             << variant_name(variant) << "): dHF=" << sr0.delta_sr_hf_energy
             << " dMP2_corr=" << (sr0.delta_sr_total_energy - sr0.delta_sr_hf_energy)
-            << " dSR_tot=" << sr0.delta_sr_total_energy
-            << " Ha, FD err=" << std::scientific << std::setprecision(2) << max_tot_err
-            << " Eh/bohr\n";
+            << " dSR_tot=" << sr0.delta_sr_total_energy << " Ha, FD err=" << std::scientific
+            << std::setprecision(2) << max_tot_err << " Eh/bohr\n";
 }
 
 void test_all_electron_variants() {
@@ -269,8 +268,7 @@ void test_all_electron_variants() {
   if (cudaGetDeviceCount(&device_count) == cudaSuccess && device_count > 0) {
     o_mol.compute_forces = true;
     const auto cpu_mol = generativeqc::f12::compute_delta_sr_df_mp2_cpu(obs, aux, o_mol);
-    const auto gpu_mol =
-        generativeqc::f12::compute_delta_sr_df_mp2_cuda_device(obs, aux, 0, o_mol);
+    const auto gpu_mol = generativeqc::f12::compute_delta_sr_df_mp2_cuda_device(obs, aux, 0, o_mol);
     require_near(gpu_mol.delta_sr_hf_energy, cpu_mol.delta_sr_hf_energy, 1.0e-12,
                  "CUDA H2O dlu_molecular_r dHF");
     require_near(gpu_mol.delta_sr_total_energy, cpu_mol.delta_sr_total_energy, 1.0e-12,

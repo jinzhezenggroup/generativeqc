@@ -145,8 +145,8 @@ EcpData checked_ecp_grid_integrals(const core::System& system, bool derivatives)
   runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
       prev.local, prev.nonlocal, prev.local_derivative, prev.nonlocal_derivative));
   for (std::size_t step = 1; step < std::size(kGridLadder); ++step) {
-    auto next = ecp_integrals(system, kGridLadder[step].first, kGridLadder[step].second,
-                              derivatives);
+    auto next =
+        ecp_integrals(system, kGridLadder[step].first, kGridLadder[step].second, derivatives);
     if (ecp_grid_pair_all_accepted(prev, next)) return next;
     prev = std::move(next);
   }
