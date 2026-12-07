@@ -593,6 +593,7 @@ void test_cross_basis_warm_start_and_focal_diagnostics() {
       generativeqc::f12::F12BasisSlot{tz.obs, tz.cabs, tz.aux, std::nullopt, 3, 1.0};
   req.ccsd_slot = generativeqc::f12::F12BasisSlot{dz.obs, dz.cabs, dz.aux, std::nullopt, 2, 1.0};
   req.triples_model = generativeqc::f12::F12TriplesModel::ConventionalT;
+  req.n_frozen_core = 1;
   generativeqc::f12::F12AdditiveSlot cv_slot{};
   cv_slot.obs_system = dz.obs;
   cv_slot.df_aux_system = dz.aux;
