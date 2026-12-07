@@ -115,6 +115,13 @@ the XC portfolio selection independent.
 
 - At `abb036224`, pre-commit and all three workflow partitions passed on qz CPU. Core-a, core-b and core-c reported 21,869, 22,750 and 14,426 passing tests.
 
+The test-only follow-up `88e71e218` also runs the native potential
+preparation method with the emitted adapter. One 8,192-point layout
+uses the indexed provider without a batch launcher and the incumbent
+provider with a batch launcher. On qz, the targeted lowering and tile
+suite passed 98 tests. Temporarily bypassing the native guard made the
+batch case fail while the unbatched case still passed. Pre-commit passed.
+
 ## CUDA ownership
 
 ```text

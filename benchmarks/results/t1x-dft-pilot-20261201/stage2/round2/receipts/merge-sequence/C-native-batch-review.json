@@ -1,0 +1,27 @@
+{
+  "head": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+  "fixture_only_parent": "abb0362243ac2a88bffe6e45e3bd98e730d00a14",
+  "pushed_utc": "2026-12-07T11:09:19Z",
+  "reply": "https://github.com/jinzhezenggroup/generativeqc/pull/3582#issuecomment-7480122893",
+  "checks": {
+    "C-native-batch-review-test": {
+      "exit": 0,
+      "stdout_sha256": "adfeac69b9063889534f8f604aefbe0961993f068aa09bd600f3858ec289cc30",
+      "summary": [
+        "98 passed in 10.78s"
+      ]
+    },
+    "C-native-batch-bypass": {
+      "exit": 1,
+      "stdout_sha256": "cd294ea9f7c10c60bead010fa3728fef368a5378f53f047c05d37fa3cd8c07bd",
+      "summary": [
+        "1 failed, 1 passed, 90 deselected in 3.02s"
+      ]
+    },
+    "C-native-batch-review-hooks": {
+      "exit": 0,
+      "stdout_sha256": "63d3a96fea86345d3421c3fb95632f780737b026cc2d606d549165af17711ff8",
+      "summary": []
+    }
+  }
+}

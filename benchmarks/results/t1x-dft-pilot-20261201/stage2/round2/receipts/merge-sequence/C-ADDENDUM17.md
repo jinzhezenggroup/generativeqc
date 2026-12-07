@@ -45,3 +45,22 @@ The rebased ref was pushed with a lease on its old head. [#3582](https://github.
 opened at 10:50:57Z against the merged A base and requested
 `njzjz-bot`. See [the open readback](C-open.json) and the
 [published body](C-published-body.md).
+
+## Native batch exclusion review
+
+[CodeRabbit](https://github.com/jinzhezenggroup/generativeqc/pull/3582#pullrequestreview-6220025891)
+identified that the direct adapter's batch and unqualified cases
+supplied the same flag. The revised host test runs the native
+potential-preparation implementation with the emitted adapter. The
+same 8,192-point shape selects indexed GEMM with an unbatched point
+launcher and the incumbent provider when a batch launcher exists.
+The remaining adapter and resource cases stay covered.
+
+The [review test receipt](C-native-batch-review.json) records
+98 passing lowering and tile tests, a passing pre-commit check, and
+a deliberate guard-bypass fixture with one failure and one pass.
+Only the batched case failed in the bypass fixture. The diagnostic
+source was restored. Commit `88e71e218` changes only
+`test_cuda_lowering_profile.py`. Its production tree and CUDA
+ownership are identical to the already-qualified C′ head.
+The refreshed hosted checks and qz partitions are running.
