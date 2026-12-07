@@ -2593,12 +2593,14 @@ std::vector<double> MolecularF12ForceSession::hf_forces() const {
                                impl_->linalg_plan);
 }
 std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12RiCotangents& cot,
-                                                              std::size_t& work_acc) const {
+                                                              std::size_t& work_acc,
+                                                              bool* used_ozaki_out) const {
   if (!impl_->has_derivatives) {
     throw std::logic_error(
         "MolecularF12ForceSession::pullback_forces requires prepare(..., with_derivatives=true)");
   }
-  return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc);
+  return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc,
+                                          used_ozaki_out);
 }
 
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,

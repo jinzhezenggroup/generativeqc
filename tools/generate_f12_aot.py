@@ -17,7 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+from generativeqc_compiler.cc.df_lambda import emit_df_rccsd_core_aot_cpu
 from generativeqc_compiler.cc.f12_residual import (
+    emit_ccsd_f12_pair_aot_cpu,
+    emit_ccsd_f12_pair_aot_cuda,
     emit_ccsd_f12_v_tile_aot_cpu,
     emit_ccsd_f12_v_tile_aot_cuda,
 )
@@ -42,9 +45,16 @@ from generativeqc_compiler.cc.tf12_kohn import (
     emit_kohn_tf12_aot_cuda,
 )
 from generativeqc_compiler.cc.tplus import emit_tplus_aot_cpu, emit_tplus_aot_cuda
+from generativeqc_compiler.cc.uccsd_df_core import emit_df_uccsd_core_aot_cpu
 from generativeqc_compiler.cc.uccsd_df_virtual_ladder import (
     emit_uccsd_df_virtual_ladder_aot_cpu,
     emit_uccsd_df_virtual_ladder_aot_cuda,
+)
+from generativeqc_compiler.cc.uccsd_f12_residual import (
+    emit_uccsd_f12_ab_aot_cpu,
+    emit_uccsd_f12_ab_aot_cuda,
+    emit_uccsd_f12_ss_aot_cpu,
+    emit_uccsd_f12_ss_aot_cuda,
 )
 from generativeqc_compiler.method.f12_focal_extrapolation import (
     emit_focal_linear_combine_aot_cpu,
@@ -74,6 +84,12 @@ from generativeqc_compiler.mp2.ordinary_df_factors import (
     emit_ordinary_df_factors_aot_cpu,
     emit_ordinary_df_factors_aot_cuda,
 )
+from generativeqc_compiler.mp2.unrestricted_df_response import (
+    emit_df_ump2_opp_spin_aot_cpu,
+    emit_df_ump2_opp_spin_aot_cuda,
+    emit_df_ump2_same_spin_aot_cpu,
+    emit_df_ump2_same_spin_aot_cuda,
+)
 
 HeaderSpec = tuple[str, Callable[[], str]]
 
@@ -90,10 +106,17 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
         lambda: emit_opposite_spin_pair_aot_cpu(with_df=True),
     ),
     ("generated_f12_ccsd_v_tile_cpu.hpp", emit_ccsd_f12_v_tile_aot_cpu),
+    ("generated_f12_ccsd_pair_cpu.hpp", emit_ccsd_f12_pair_aot_cpu),
+    ("generated_f12_df_rccsd_core_cpu.hpp", emit_df_rccsd_core_aot_cpu),
+    ("generated_f12_df_uccsd_core_cpu.hpp", emit_df_uccsd_core_aot_cpu),
+    ("generated_f12_ucc_f12_ss_cpu.hpp", emit_uccsd_f12_ss_aot_cpu),
+    ("generated_f12_ucc_f12_ab_cpu.hpp", emit_uccsd_f12_ab_aot_cpu),
     ("generated_f12_ucc_df_ladder_cpu.hpp", emit_uccsd_df_virtual_ladder_aot_cpu),
     ("generated_f12_tplus_cpu.hpp", emit_tplus_aot_cpu),
     ("generated_f12_tf12_kohn_cpu.hpp", emit_kohn_tf12_aot_cpu),
     ("generated_f12_ordinary_df_factors_cpu.hpp", emit_ordinary_df_factors_aot_cpu),
+    ("generated_f12_df_ump2_same_cpu.hpp", emit_df_ump2_same_spin_aot_cpu),
+    ("generated_f12_df_ump2_opp_cpu.hpp", emit_df_ump2_opp_spin_aot_cpu),
     ("generated_f12_focal_combine_cpu.hpp", emit_focal_linear_combine_aot_cpu),
     ("generated_smooth_pno_cpu.hpp", emit_smooth_pno_aot_cpu),
     ("generated_smooth_spatial_cpu.hpp", emit_smooth_spatial_aot_cpu),
@@ -114,6 +137,9 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
         lambda: emit_opposite_spin_pair_aot_cuda(with_df=True),
     ),
     ("generated_f12_ccsd_v_tile_cuda.cuh", emit_ccsd_f12_v_tile_aot_cuda),
+    ("generated_f12_ccsd_pair_cuda.cuh", emit_ccsd_f12_pair_aot_cuda),
+    ("generated_f12_ucc_f12_ss_cuda.cuh", emit_uccsd_f12_ss_aot_cuda),
+    ("generated_f12_ucc_f12_ab_cuda.cuh", emit_uccsd_f12_ab_aot_cuda),
     ("generated_f12_ucc_df_ladder_cuda.cuh", emit_uccsd_df_virtual_ladder_aot_cuda),
     (
         "generated_f12_tplus_cuda.cuh",
@@ -121,6 +147,8 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ),
     ("generated_f12_tf12_kohn_cuda.cuh", emit_kohn_tf12_aot_cuda),
     ("generated_f12_ordinary_df_factors_cuda.cuh", emit_ordinary_df_factors_aot_cuda),
+    ("generated_f12_df_ump2_same_cuda.cuh", emit_df_ump2_same_spin_aot_cuda),
+    ("generated_f12_df_ump2_opp_cuda.cuh", emit_df_ump2_opp_spin_aot_cuda),
     ("generated_f12_focal_combine_cuda.cuh", emit_focal_linear_combine_aot_cuda),
     ("generated_smooth_pno_cuda.cuh", emit_smooth_pno_aot_cuda),
     ("generated_smooth_spatial_cuda.cuh", emit_smooth_spatial_aot_cuda),

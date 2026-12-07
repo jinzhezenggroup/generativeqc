@@ -2,15 +2,257 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "generativeqc/f12.h"
+#include "posthf/f12_focal.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
+
+namespace {
+
+generativeqc_f12_execution_backends_v1 to_c_backends(
+    const generativeqc::f12::F12ExecutionBackends& b) noexcept {
+  generativeqc_f12_execution_backends_v1 out{};
+  out.overall_backend = b.overall_backend;
+  out.energy_backend = b.energy_backend;
+  out.response_backend = b.response_backend;
+  out.force_backend = b.force_backend;
+  return out;
+}
+
+bool map_frozen_core_policy(generativeqc_f12_frozen_core_policy raw,
+                            std::optional<generativeqc::f12::F12FrozenCorePolicy>& out) {
+  switch (raw) {
+    case GENERATIVEQC_F12_FROZEN_CORE_COUNT:
+      out.reset();
+      return true;
+    case GENERATIVEQC_F12_FROZEN_CORE_ALL_ACTIVE:
+      out = generativeqc::f12::F12FrozenCorePolicy::AllActive;
+      return true;
+    case GENERATIVEQC_F12_FROZEN_CORE_VALENCE:
+      out = generativeqc::f12::F12FrozenCorePolicy::ValenceFrozenCore;
+      return true;
+    case GENERATIVEQC_F12_FROZEN_CORE_VALENCE_SPD:
+      out = generativeqc::f12::F12FrozenCorePolicy::ValenceFrozenCoreSpd;
+      return true;
+    case GENERATIVEQC_F12_FROZEN_CORE_CV_ACTIVE:
+      out = generativeqc::f12::F12FrozenCorePolicy::CoreValenceActive;
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool ranges_overlap(const void* a_ptr, std::size_t a_bytes, const void* b_ptr,
+                    std::size_t b_bytes) noexcept {
+  if (a_ptr == nullptr || b_ptr == nullptr || a_bytes == 0 || b_bytes == 0) {
+    return false;
+  }
+  const auto a_begin = reinterpret_cast<std::uintptr_t>(a_ptr);
+  const auto a_end = a_begin + static_cast<std::uintptr_t>(a_bytes);
+  const auto b_begin = reinterpret_cast<std::uintptr_t>(b_ptr);
+  const auto b_end = b_begin + static_cast<std::uintptr_t>(b_bytes);
+  return a_begin < b_end && b_begin < a_end;
+}
+
+bool build_v2_options(const generativeqc_df_mp2_f12_descriptor_v2* descriptor, bool compute_forces,
+                      generativeqc::f12::MolecularDfMp2F12Options& options, std::string& err) {
+  constexpr uint32_t kKnownFlags = GENERATIVEQC_F12_FLAG_UNRESTRICTED |
+                                   GENERATIVEQC_F12_FLAG_SHELL_CHARACTER_FROZEN_CORE |
+                                   GENERATIVEQC_F12_FLAG_DISABLE_INTERNAL_STABILITY |
+                                   GENERATIVEQC_F12_FLAG_CHECK_EXTERNAL_STABILITY |
+                                   GENERATIVEQC_F12_FLAG_DISABLE_SHELL_GAP_GUARD;
+  if ((descriptor->flags & ~kKnownFlags) != 0u) {
+    err = "DF-MP2-F12 v2 descriptor contains unknown flags";
+    return false;
+  }
+  if (!map_frozen_core_policy(descriptor->frozen_core_policy, options.frozen_core_policy)) {
+    err = "DF-MP2-F12 v2 descriptor contains invalid frozen_core_policy";
+    return false;
+  }
+  options.compute_forces = compute_forces;
+  options.unrestricted = (descriptor->flags & GENERATIVEQC_F12_FLAG_UNRESTRICTED) != 0u;
+  options.use_shell_character_frozen_core =
+      (descriptor->flags & GENERATIVEQC_F12_FLAG_SHELL_CHARACTER_FROZEN_CORE) != 0u;
+  options.enforce_internal_stability =
+      (descriptor->flags & GENERATIVEQC_F12_FLAG_DISABLE_INTERNAL_STABILITY) == 0u;
+  options.check_external_stability =
+      (descriptor->flags & GENERATIVEQC_F12_FLAG_CHECK_EXTERNAL_STABILITY) != 0u;
+  options.n_frozen_core = static_cast<std::size_t>(descriptor->n_frozen_core);
+  if (descriptor->jk_auxiliary_system != nullptr) {
+    options.df_jk_aux_system = &descriptor->jk_auxiliary_system->data;
+  }
+  if (!std::isfinite(descriptor->slater_beta) ||
+      !std::isfinite(descriptor->metric_relative_threshold) ||
+      !std::isfinite(descriptor->cabs_eigenvalue_threshold) ||
+      !std::isfinite(descriptor->frozen_core_min_shell_gap_eh) ||
+      descriptor->frozen_core_min_shell_gap_eh < 0.0) {
+    err = "DF-MP2-F12 v2 descriptor contains non-finite or invalid floating-point option";
+    return false;
+  }
+  if (descriptor->slater_beta != 0.0) {
+    options.slater_beta = descriptor->slater_beta;
+  }
+  if (descriptor->metric_relative_threshold != 0.0) {
+    options.metric_relative_threshold = descriptor->metric_relative_threshold;
+  }
+  if (descriptor->cabs_eigenvalue_threshold != 0.0) {
+    options.cabs_eigenvalue_threshold = descriptor->cabs_eigenvalue_threshold;
+  }
+  if ((descriptor->flags & GENERATIVEQC_F12_FLAG_DISABLE_SHELL_GAP_GUARD) != 0u) {
+    options.frozen_core_min_shell_gap_eh = 0.0;
+  } else if (descriptor->frozen_core_min_shell_gap_eh != 0.0) {
+    options.frozen_core_min_shell_gap_eh = descriptor->frozen_core_min_shell_gap_eh;
+  }
+  return true;
+}
+
+void write_v2_result(const generativeqc::f12::MolecularDfMp2F12Result& res,
+                     generativeqc_df_mp2_f12_result_v2* output) noexcept {
+  output->backends = to_c_backends(res.execution_backends);
+  output->is_unrestricted = res.is_unrestricted ? 1u : 0u;
+  output->scf_iterations = static_cast<uint32_t>(res.scf_iterations);
+  output->hf_energy = res.hf_energy;
+  output->cabs_singles_energy = res.cabs_singles_energy;
+  output->mp2_ordinary_energy = res.mp2_ordinary_energy;
+  output->f12_correction_energy = res.f12_correction_energy;
+  output->total_energy = res.total_energy;
+  output->cabs_max_residual = res.cabs_max_residual;
+  output->s_squared = res.s_squared;
+  output->spin_contamination = res.spin_contamination;
+  output->n_occ_alpha = static_cast<uint64_t>(res.is_unrestricted ? res.n_occ_alpha : res.n_occ);
+  output->n_occ_beta = static_cast<uint64_t>(res.is_unrestricted ? res.n_occ_beta : res.n_occ);
+  output->n_vir_alpha = static_cast<uint64_t>(res.is_unrestricted ? res.n_vir_alpha : res.n_vir);
+  output->n_vir_beta = static_cast<uint64_t>(res.is_unrestricted ? res.n_vir_beta : res.n_vir);
+  output->n_cabs = static_cast<uint64_t>(res.n_cabs);
+  output->n_aux = static_cast<uint64_t>(res.n_aux);
+  output->n_aux_jk = static_cast<uint64_t>(res.n_aux_jk);
+  output->n_obs_ao = static_cast<uint64_t>(res.n_obs_ao);
+  output->n_frozen_core = static_cast<uint64_t>(res.n_frozen_core);
+  output->contraction_work = static_cast<uint64_t>(res.contraction_work);
+}
+
+generativeqc_status convert_basis_slot(const generativeqc_f12_basis_slot_v1* c_slot,
+                                       const char* label, generativeqc::f12::F12BasisSlot& out,
+                                       std::string& detail) {
+  if (!generativeqc::api::valid_descriptor(c_slot)) {
+    detail = std::string("F12 focal ") + label + " ABI mismatch";
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (c_slot->orbital_system == nullptr || c_slot->cabs_system == nullptr ||
+      c_slot->auxiliary_system == nullptr) {
+    detail = std::string("F12 focal ") + label + " requires orbital, CABS, and auxiliary systems";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  out.obs_system = c_slot->orbital_system->data;
+  out.cabs_system = c_slot->cabs_system->data;
+  out.df_aux_system = c_slot->auxiliary_system->data;
+  if (c_slot->jk_auxiliary_system != nullptr) {
+    out.df_jk_aux_system = c_slot->jk_auxiliary_system->data;
+  } else {
+    out.df_jk_aux_system.reset();
+  }
+  if (c_slot->reserved != 0u) {
+    detail = std::string("F12 focal ") + label + " reserved field must be zero";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (c_slot->cardinal < 0 || !std::isfinite(c_slot->slater_beta)) {
+    detail = std::string("F12 focal ") + label + " has invalid cardinal or slater_beta";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  out.cardinal = (c_slot->cardinal != 0) ? static_cast<int>(c_slot->cardinal) : 3;
+  out.slater_beta = (c_slot->slater_beta != 0.0) ? c_slot->slater_beta : 1.0;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status convert_additive_slot(const generativeqc_f12_additive_slot_v1* c_slot,
+                                          const char* label,
+                                          generativeqc::f12::F12AdditiveSlot& out,
+                                          std::string& detail) {
+  if (!generativeqc::api::valid_descriptor(c_slot)) {
+    detail = std::string("F12 focal ") + label + " ABI mismatch";
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (c_slot->orbital_system == nullptr || c_slot->auxiliary_system == nullptr) {
+    detail = std::string("F12 focal ") + label + " requires orbital and auxiliary systems";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  out.obs_system = c_slot->orbital_system->data;
+  out.df_aux_system = c_slot->auxiliary_system->data;
+  if (c_slot->jk_auxiliary_system != nullptr) {
+    out.df_jk_aux_system = c_slot->jk_auxiliary_system->data;
+  } else {
+    out.df_jk_aux_system.reset();
+  }
+  out.options.n_frozen_valence = static_cast<std::size_t>(c_slot->n_frozen_valence);
+  out.options.n_frozen_cv = static_cast<std::size_t>(c_slot->n_frozen_cv);
+  if (!map_frozen_core_policy(c_slot->frozen_core_policy, out.options.frozen_core_policy) ||
+      !map_frozen_core_policy(c_slot->cv_frozen_core_policy, out.options.cv_frozen_core_policy)) {
+    detail = std::string("F12 focal ") + label + " has invalid frozen_core_policy";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  switch (c_slot->x2c_variant) {
+    case GENERATIVEQC_F12_X2C_DLU_LOCAL_R:
+      out.options.x2c.variant = generativeqc::integrals::X2c1eVariant::DluLocalR;
+      break;
+    case GENERATIVEQC_F12_X2C_DLU_MOLECULAR_R:
+      out.options.x2c.variant = generativeqc::integrals::X2c1eVariant::DluMolecularR;
+      break;
+    case GENERATIVEQC_F12_X2C_FULL_1E:
+      out.options.x2c.variant = generativeqc::integrals::X2c1eVariant::FullX2c1e;
+      break;
+    default:
+      detail = std::string("F12 focal ") + label + " has invalid x2c_variant";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (c_slot->reserved != 0u) {
+    detail = std::string("F12 focal ") + label + " reserved field must be zero";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!std::isfinite(c_slot->metric_relative_threshold) ||
+      !std::isfinite(c_slot->speed_of_light_au)) {
+    detail = std::string("F12 focal ") + label + " has non-finite threshold or speed_of_light_au";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (c_slot->metric_relative_threshold != 0.0) {
+    out.options.metric_relative_threshold = c_slot->metric_relative_threshold;
+  }
+  if (c_slot->speed_of_light_au != 0.0) {
+    out.options.x2c.speed_of_light = c_slot->speed_of_light_au;
+  }
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+std::size_t expected_focal_component_count(
+    const generativeqc_f12_focal_request_v1* request) noexcept {
+  std::size_t count = request->high_cardinal_slot != nullptr ? 4u : 2u;
+  if (request->ccsd_slot != nullptr) {
+    const std::size_t cc_endpoints = request->high_ccsd_slot != nullptr ? 2u : 1u;
+    count += cc_endpoints;
+    if (request->triples_slot == nullptr &&
+        request->triples_model != GENERATIVEQC_F12_TRIPLES_NONE) {
+      count += cc_endpoints;
+    }
+  }
+  if (request->triples_slot != nullptr) {
+    count += (request->high_triples_slot != nullptr) ? 2u : 1u;
+  }
+  if (request->delta_cv_slot != nullptr) count += 1u;
+  if (request->delta_sr_slot != nullptr) count += 1u;
+  return count;
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -62,13 +304,11 @@ generativeqc_status generativeqc_df_mp2_f12_energy_v1(
         context->state.requested_backend == generativeqc::core::kHybridCudaBackend;
 
     generativeqc::f12::MolecularDfMp2F12Result res{};
-    generativeqc_backend executed = GENERATIVEQC_BACKEND_CPU_REFERENCE;
     if (use_cuda) {
 #if GENERATIVEQC_HAS_CUDA
       res = generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(
           descriptor->orbital_system->data, descriptor->cabs_system->data,
           descriptor->auxiliary_system->data, context->state.device_id, options);
-      executed = GENERATIVEQC_BACKEND_CUDA;
 #else
       generativeqc::api::set_detail_nothrow(
           &context->last_detail, "CUDA DF-MP2-F12 requested on a CPU-only GenerativeQC build");
@@ -78,10 +318,9 @@ generativeqc_status generativeqc_df_mp2_f12_energy_v1(
       res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(
           descriptor->orbital_system->data, descriptor->cabs_system->data,
           descriptor->auxiliary_system->data, options);
-      executed = GENERATIVEQC_BACKEND_CPU_REFERENCE;
     }
 
-    output->executed_backend = executed;
+    output->executed_backend = res.execution_backends.overall_backend;
     output->scf_iterations = static_cast<uint32_t>(res.scf_iterations);
     output->hf_energy = res.hf_energy;
     output->cabs_singles_energy = res.cabs_singles_energy;
@@ -212,17 +451,10 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
   {
     const std::array<double*, 5> force_buffers{total_forces, hf_forces, cabs_singles_forces,
                                                mp2_ordinary_forces, f12_correction_forces};
-    const std::uintptr_t byte_len =
-        static_cast<std::uintptr_t>(expected_coords) * static_cast<std::uintptr_t>(sizeof(double));
+    const std::size_t byte_len = expected_coords * sizeof(double);
     for (std::size_t i = 0; i < force_buffers.size(); ++i) {
-      if (force_buffers[i] == nullptr) continue;
-      const auto a_begin = reinterpret_cast<std::uintptr_t>(force_buffers[i]);
-      const auto a_end = a_begin + byte_len;
       for (std::size_t j = i + 1; j < force_buffers.size(); ++j) {
-        if (force_buffers[j] == nullptr) continue;
-        const auto b_begin = reinterpret_cast<std::uintptr_t>(force_buffers[j]);
-        const auto b_end = b_begin + byte_len;
-        if (a_begin < b_end && b_begin < a_end) {
+        if (ranges_overlap(force_buffers[i], byte_len, force_buffers[j], byte_len)) {
           generativeqc::api::set_detail_nothrow(&context->last_detail,
                                                 "DF-MP2-F12 force output buffers must be disjoint");
           return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -248,13 +480,11 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
         context->state.requested_backend == generativeqc::core::kCudaBackend ||
         context->state.requested_backend == generativeqc::core::kHybridCudaBackend;
     generativeqc::f12::MolecularDfMp2F12Result res{};
-    generativeqc_backend executed = GENERATIVEQC_BACKEND_CPU_REFERENCE;
     if (use_cuda) {
 #if GENERATIVEQC_HAS_CUDA
       res = generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(
           descriptor->orbital_system->data, descriptor->cabs_system->data,
           descriptor->auxiliary_system->data, context->state.device_id, options);
-      executed = GENERATIVEQC_BACKEND_CUDA;
 #else
       generativeqc::api::set_detail_nothrow(
           &context->last_detail, "CUDA DF-MP2-F12 requested on a CPU-only GenerativeQC build");
@@ -264,10 +494,9 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
       res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(
           descriptor->orbital_system->data, descriptor->cabs_system->data,
           descriptor->auxiliary_system->data, options);
-      executed = GENERATIVEQC_BACKEND_CPU_REFERENCE;
     }
 
-    output->executed_backend = executed;
+    output->executed_backend = res.execution_backends.overall_backend;
     output->scf_iterations = static_cast<uint32_t>(res.scf_iterations);
     output->hf_energy = res.hf_energy;
     output->cabs_singles_energy = res.cabs_singles_energy;
@@ -292,6 +521,553 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
     }
     if (f12_correction_forces != nullptr) {
       std::copy_n(res.f12_correction_forces.data(), expected_coords, f12_correction_forces);
+    }
+    context->last_detail.clear();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_df_mp2_f12_energy_v2(
+    generativeqc_context* context, const generativeqc_df_mp2_f12_descriptor_v2* descriptor,
+    generativeqc_df_mp2_f12_result_v2* output) {
+  if (context == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (descriptor == nullptr || output == nullptr) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "DF-MP2-F12 v2 descriptor and output must be non-null");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(descriptor) ||
+      !generativeqc::api::valid_descriptor(output)) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "DF-MP2-F12 v2 descriptor or result ABI mismatch");
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (descriptor->orbital_system == nullptr || descriptor->cabs_system == nullptr ||
+      descriptor->auxiliary_system == nullptr) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 v2 requires orbital, CABS, and DF auxiliary systems");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  try {
+    generativeqc::f12::MolecularDfMp2F12Options options{};
+    std::string opt_err;
+    if (!build_v2_options(descriptor, false, options, opt_err)) {
+      generativeqc::api::set_detail_nothrow(&context->last_detail, opt_err.c_str());
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    const bool use_cuda =
+        context->state.requested_backend == generativeqc::core::kCudaBackend ||
+        context->state.requested_backend == generativeqc::core::kHybridCudaBackend;
+    generativeqc::f12::MolecularDfMp2F12Result res{};
+    if (use_cuda) {
+#if GENERATIVEQC_HAS_CUDA
+      res = generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(
+          descriptor->orbital_system->data, descriptor->cabs_system->data,
+          descriptor->auxiliary_system->data, context->state.device_id, options);
+#else
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail, "CUDA DF-MP2-F12 requested on a CPU-only GenerativeQC build");
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+    } else {
+      res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(
+          descriptor->orbital_system->data, descriptor->cabs_system->data,
+          descriptor->auxiliary_system->data, options);
+    }
+
+    write_v2_result(res, output);
+    context->last_detail.clear();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_df_mp2_f12_forces_v2(
+    generativeqc_context* context, const generativeqc_df_mp2_f12_descriptor_v2* descriptor,
+    size_t force_count, generativeqc_df_mp2_f12_result_v2* output, double* total_forces,
+    double* hf_forces, double* cabs_singles_forces, double* mp2_ordinary_forces,
+    double* f12_correction_forces) {
+  if (context == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (descriptor == nullptr || output == nullptr || total_forces == nullptr) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail,
+        "DF-MP2-F12 v2 forces descriptor, output, and total_forces required");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(descriptor) ||
+      !generativeqc::api::valid_descriptor(output)) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "DF-MP2-F12 v2 descriptor or result ABI mismatch");
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (descriptor->orbital_system == nullptr || descriptor->cabs_system == nullptr ||
+      descriptor->auxiliary_system == nullptr) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 v2 requires orbital, CABS, and DF auxiliary systems");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const std::size_t expected_coords = descriptor->orbital_system->data.atoms.size() * 3;
+  if (force_count != expected_coords || expected_coords == 0) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "DF-MP2-F12 v2 force_count must equal 3 * natoms");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  {
+    const std::array<double*, 5> force_buffers{total_forces, hf_forces, cabs_singles_forces,
+                                               mp2_ordinary_forces, f12_correction_forces};
+    const std::size_t byte_len = expected_coords * sizeof(double);
+    for (std::size_t i = 0; i < force_buffers.size(); ++i) {
+      for (std::size_t j = i + 1; j < force_buffers.size(); ++j) {
+        if (ranges_overlap(force_buffers[i], byte_len, force_buffers[j], byte_len)) {
+          generativeqc::api::set_detail_nothrow(
+              &context->last_detail, "DF-MP2-F12 v2 force output buffers must be disjoint");
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+      }
+    }
+  }
+
+  try {
+    generativeqc::f12::MolecularDfMp2F12Options options{};
+    std::string opt_err;
+    if (!build_v2_options(descriptor, true, options, opt_err)) {
+      generativeqc::api::set_detail_nothrow(&context->last_detail, opt_err.c_str());
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    const bool use_cuda =
+        context->state.requested_backend == generativeqc::core::kCudaBackend ||
+        context->state.requested_backend == generativeqc::core::kHybridCudaBackend;
+    generativeqc::f12::MolecularDfMp2F12Result res{};
+    if (use_cuda) {
+#if GENERATIVEQC_HAS_CUDA
+      res = generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(
+          descriptor->orbital_system->data, descriptor->cabs_system->data,
+          descriptor->auxiliary_system->data, context->state.device_id, options);
+#else
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail, "CUDA DF-MP2-F12 requested on a CPU-only GenerativeQC build");
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+    } else {
+      res = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(
+          descriptor->orbital_system->data, descriptor->cabs_system->data,
+          descriptor->auxiliary_system->data, options);
+    }
+
+    if (res.total_forces.size() != expected_coords ||
+        (hf_forces != nullptr && res.hf_forces.size() != expected_coords) ||
+        (cabs_singles_forces != nullptr && res.cabs_singles_forces.size() != expected_coords) ||
+        (mp2_ordinary_forces != nullptr && res.mp2_ordinary_forces.size() != expected_coords) ||
+        (f12_correction_forces != nullptr && res.f12_correction_forces.size() != expected_coords)) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail, "DF-MP2-F12 v2 returned unexpected force vector length");
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    }
+    write_v2_result(res, output);
+    std::copy_n(res.total_forces.data(), expected_coords, total_forces);
+    if (hf_forces != nullptr) {
+      std::copy_n(res.hf_forces.data(), expected_coords, hf_forces);
+    }
+    if (cabs_singles_forces != nullptr) {
+      std::copy_n(res.cabs_singles_forces.data(), expected_coords, cabs_singles_forces);
+    }
+    if (mp2_ordinary_forces != nullptr) {
+      std::copy_n(res.mp2_ordinary_forces.data(), expected_coords, mp2_ordinary_forces);
+    }
+    if (f12_correction_forces != nullptr) {
+      std::copy_n(res.f12_correction_forces.data(), expected_coords, f12_correction_forces);
+    }
+    context->last_detail.clear();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_f12_focal_execute_v1(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v1* request,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
+    double* component_forces) {
+  if (context == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (request == nullptr || output == nullptr) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal request and output must be non-null");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(request) ||
+      !generativeqc::api::valid_descriptor(output)) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal request or result ABI mismatch");
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (request->primary_slot == nullptr) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal request requires non-null primary_slot");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  constexpr uint32_t kKnownFocalFlags =
+      GENERATIVEQC_F12_FOCAL_COMPUTE_FORCES | GENERATIVEQC_F12_FOCAL_UNRESTRICTED |
+      GENERATIVEQC_F12_FOCAL_CCSD_DISABLE_F12 | GENERATIVEQC_F12_FOCAL_TRIPLES_ENABLE_F12 |
+      GENERATIVEQC_F12_FOCAL_SHELL_CHARACTER_FROZEN_CORE |
+      GENERATIVEQC_F12_FOCAL_DISABLE_WARM_START |
+      GENERATIVEQC_F12_FOCAL_DISABLE_INTERNAL_STABILITY |
+      GENERATIVEQC_F12_FOCAL_CHECK_EXTERNAL_STABILITY |
+      GENERATIVEQC_F12_FOCAL_DISABLE_SHELL_GAP_GUARD | GENERATIVEQC_F12_FOCAL_USE_HF_CBS_WEIGHTS |
+      GENERATIVEQC_F12_FOCAL_USE_CORR_CBS_WEIGHTS | GENERATIVEQC_F12_FOCAL_USE_CCSD_CBS_WEIGHTS |
+      GENERATIVEQC_F12_FOCAL_USE_TRIPLES_CBS_WEIGHTS;
+  if ((request->flags & ~kKnownFocalFlags) != 0u) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal request contains unknown flags");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  const bool compute_forces = (request->flags & GENERATIVEQC_F12_FOCAL_COMPUTE_FORCES) != 0u;
+  const std::size_t expected_components = expected_focal_component_count(request);
+  if ((components != nullptr || component_forces != nullptr) &&
+      component_capacity < expected_components) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail,
+        "F12 focal component_capacity is smaller than the number of emitted components");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (component_capacity > 0 && components == nullptr && component_forces == nullptr) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail,
+        "F12 focal component_capacity > 0 requires non-null components or component_forces");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  try {
+    generativeqc::f12::F12FocalRequest cpp_req{};
+    std::string slot_detail;
+    auto st = convert_basis_slot(request->primary_slot, "primary_slot", cpp_req.primary_slot,
+                                 slot_detail);
+    if (st != GENERATIVEQC_STATUS_SUCCESS) {
+      generativeqc::api::set_detail_nothrow(&context->last_detail, slot_detail.c_str());
+      return st;
+    }
+
+    const std::size_t expected_coords = cpp_req.primary_slot.obs_system.atoms.size() * 3;
+    if (compute_forces) {
+      if (total_forces == nullptr || force_count != expected_coords || expected_coords == 0) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal force request requires non-null "
+                                              "total_forces with force_count == 3 * natoms");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      if (component_forces != nullptr) {
+        if (expected_components > 0 &&
+            expected_coords >
+                std::numeric_limits<std::size_t>::max() / (expected_components * sizeof(double))) {
+          generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                                "F12 focal component_forces size overflow");
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+        const std::size_t total_bytes = expected_coords * sizeof(double);
+        const std::size_t comp_bytes = expected_components * expected_coords * sizeof(double);
+        if (ranges_overlap(total_forces, total_bytes, component_forces, comp_bytes)) {
+          generativeqc::api::set_detail_nothrow(
+              &context->last_detail,
+              "F12 focal total_forces and component_forces must be disjoint");
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+      }
+    } else if (total_forces != nullptr || component_forces != nullptr || force_count != 0) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail,
+          "F12 focal energy-only request requires NULL force buffers and force_count == 0");
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    auto load_opt_basis =
+        [&](const generativeqc_f12_basis_slot_v1* c_slot, const char* label,
+            std::optional<generativeqc::f12::F12BasisSlot>& dst) -> generativeqc_status {
+      if (c_slot == nullptr) return GENERATIVEQC_STATUS_SUCCESS;
+      generativeqc::f12::F12BasisSlot s{};
+      const auto s_st = convert_basis_slot(c_slot, label, s, slot_detail);
+      if (s_st != GENERATIVEQC_STATUS_SUCCESS) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail, slot_detail.c_str());
+        return s_st;
+      }
+      dst = std::move(s);
+      return GENERATIVEQC_STATUS_SUCCESS;
+    };
+    auto load_opt_additive =
+        [&](const generativeqc_f12_additive_slot_v1* c_slot, const char* label,
+            std::optional<generativeqc::f12::F12AdditiveSlot>& dst) -> generativeqc_status {
+      if (c_slot == nullptr) return GENERATIVEQC_STATUS_SUCCESS;
+      generativeqc::f12::F12AdditiveSlot s{};
+      const auto s_st = convert_additive_slot(c_slot, label, s, slot_detail);
+      if (s_st != GENERATIVEQC_STATUS_SUCCESS) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail, slot_detail.c_str());
+        return s_st;
+      }
+      dst = std::move(s);
+      return GENERATIVEQC_STATUS_SUCCESS;
+    };
+
+    if ((st = load_opt_basis(request->high_cardinal_slot, "high_cardinal_slot",
+                             cpp_req.high_cardinal_slot)) != GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_basis(request->ccsd_slot, "ccsd_slot", cpp_req.ccsd_slot)) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_basis(request->high_ccsd_slot, "high_ccsd_slot", cpp_req.high_ccsd_slot)) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_basis(request->triples_slot, "triples_slot", cpp_req.triples_slot)) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_basis(request->high_triples_slot, "high_triples_slot",
+                             cpp_req.high_triples_slot)) != GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_additive(request->delta_cv_slot, "delta_cv_slot", cpp_req.delta_cv_slot)) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+    if ((st = load_opt_additive(request->delta_sr_slot, "delta_sr_slot", cpp_req.delta_sr_slot)) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return st;
+    }
+
+    switch (request->hf_cbs_law) {
+      case GENERATIVEQC_F12_HF_EXTRAP_EXPONENTIAL:
+        cpp_req.hf_cbs_law = generativeqc::f12::F12HfExtrapolationLaw::Exponential;
+        break;
+      case GENERATIVEQC_F12_HF_EXTRAP_INVERSE_POWER:
+        cpp_req.hf_cbs_law = generativeqc::f12::F12HfExtrapolationLaw::InversePower;
+        break;
+      default:
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal request has invalid hf_cbs_law");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    switch (request->triples_model) {
+      case GENERATIVEQC_F12_TRIPLES_NONE:
+        cpp_req.triples_model = generativeqc::f12::F12TriplesModel::None;
+        break;
+      case GENERATIVEQC_F12_TRIPLES_CONVENTIONAL_T:
+        cpp_req.triples_model = generativeqc::f12::F12TriplesModel::ConventionalT;
+        break;
+      case GENERATIVEQC_F12_TRIPLES_TPLUS:
+        cpp_req.triples_model = generativeqc::f12::F12TriplesModel::TPlus;
+        break;
+      case GENERATIVEQC_F12_TRIPLES_KOHN_TF12_ENERGY_ONLY:
+        cpp_req.triples_model = generativeqc::f12::F12TriplesModel::KohnTf12EnergyOnly;
+        break;
+      default:
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal request has invalid triples_model");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (!map_frozen_core_policy(request->frozen_core_policy, cpp_req.frozen_core_policy)) {
+      generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                            "F12 focal request has invalid frozen_core_policy");
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    cpp_req.compute_forces = compute_forces;
+    cpp_req.unrestricted = (request->flags & GENERATIVEQC_F12_FOCAL_UNRESTRICTED) != 0u;
+    cpp_req.ccsd_enable_f12 = (request->flags & GENERATIVEQC_F12_FOCAL_CCSD_DISABLE_F12) == 0u;
+    cpp_req.triples_enable_f12 = (request->flags & GENERATIVEQC_F12_FOCAL_TRIPLES_ENABLE_F12) != 0u;
+    cpp_req.use_shell_character_frozen_core =
+        (request->flags & GENERATIVEQC_F12_FOCAL_SHELL_CHARACTER_FROZEN_CORE) != 0u;
+    cpp_req.cross_basis_warm_start =
+        (request->flags & GENERATIVEQC_F12_FOCAL_DISABLE_WARM_START) == 0u;
+    cpp_req.enforce_internal_stability =
+        (request->flags & GENERATIVEQC_F12_FOCAL_DISABLE_INTERNAL_STABILITY) == 0u;
+    cpp_req.check_external_stability =
+        (request->flags & GENERATIVEQC_F12_FOCAL_CHECK_EXTERNAL_STABILITY) != 0u;
+    cpp_req.n_frozen_core = static_cast<std::size_t>(request->n_frozen_core);
+
+    if (!std::isfinite(request->hf_cbs_alpha) || !std::isfinite(request->hf_cbs_exponent) ||
+        !std::isfinite(request->corr_cbs_exponent) || !std::isfinite(request->ccsd_cbs_exponent) ||
+        !std::isfinite(request->triples_cbs_exponent) ||
+        !std::isfinite(request->metric_relative_threshold) ||
+        !std::isfinite(request->cabs_eigenvalue_threshold) ||
+        !std::isfinite(request->frozen_core_min_shell_gap_eh) ||
+        request->frozen_core_min_shell_gap_eh < 0.0 ||
+        !std::isfinite(request->d1_quarantine_threshold) ||
+        request->d1_quarantine_threshold < 0.0) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail,
+          "F12 focal request contains non-finite or invalid floating-point option");
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (request->hf_cbs_alpha != 0.0) cpp_req.hf_cbs_alpha = request->hf_cbs_alpha;
+    if (request->hf_cbs_exponent != 0.0) cpp_req.hf_cbs_exponent = request->hf_cbs_exponent;
+    if (request->corr_cbs_exponent != 0.0) cpp_req.corr_cbs_exponent = request->corr_cbs_exponent;
+    if (request->ccsd_cbs_exponent != 0.0) cpp_req.ccsd_cbs_exponent = request->ccsd_cbs_exponent;
+    if (request->triples_cbs_exponent != 0.0) {
+      cpp_req.triples_cbs_exponent = request->triples_cbs_exponent;
+    }
+    if ((request->flags & GENERATIVEQC_F12_FOCAL_USE_HF_CBS_WEIGHTS) != 0u) {
+      if (!std::isfinite(request->hf_cbs_weights[0]) ||
+          !std::isfinite(request->hf_cbs_weights[1])) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal hf_cbs_weights must be finite");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      cpp_req.hf_cbs_weights =
+          std::array<double, 2>{request->hf_cbs_weights[0], request->hf_cbs_weights[1]};
+    }
+    if ((request->flags & GENERATIVEQC_F12_FOCAL_USE_CORR_CBS_WEIGHTS) != 0u) {
+      if (!std::isfinite(request->corr_cbs_weights[0]) ||
+          !std::isfinite(request->corr_cbs_weights[1])) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal corr_cbs_weights must be finite");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      cpp_req.corr_cbs_weights =
+          std::array<double, 2>{request->corr_cbs_weights[0], request->corr_cbs_weights[1]};
+    }
+    if ((request->flags & GENERATIVEQC_F12_FOCAL_USE_CCSD_CBS_WEIGHTS) != 0u) {
+      if (!std::isfinite(request->ccsd_cbs_weights[0]) ||
+          !std::isfinite(request->ccsd_cbs_weights[1])) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal ccsd_cbs_weights must be finite");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      cpp_req.ccsd_cbs_weights =
+          std::array<double, 2>{request->ccsd_cbs_weights[0], request->ccsd_cbs_weights[1]};
+    }
+    if ((request->flags & GENERATIVEQC_F12_FOCAL_USE_TRIPLES_CBS_WEIGHTS) != 0u) {
+      if (!std::isfinite(request->triples_cbs_weights[0]) ||
+          !std::isfinite(request->triples_cbs_weights[1])) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal triples_cbs_weights must be finite");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      cpp_req.triples_cbs_weights =
+          std::array<double, 2>{request->triples_cbs_weights[0], request->triples_cbs_weights[1]};
+    }
+    if (request->metric_relative_threshold != 0.0) {
+      cpp_req.metric_relative_threshold = request->metric_relative_threshold;
+    }
+    if (request->cabs_eigenvalue_threshold != 0.0) {
+      cpp_req.cabs_eigenvalue_threshold = request->cabs_eigenvalue_threshold;
+    }
+    if ((request->flags & GENERATIVEQC_F12_FOCAL_DISABLE_SHELL_GAP_GUARD) != 0u) {
+      cpp_req.frozen_core_min_shell_gap_eh = 0.0;
+    } else if (request->frozen_core_min_shell_gap_eh != 0.0) {
+      cpp_req.frozen_core_min_shell_gap_eh = request->frozen_core_min_shell_gap_eh;
+    }
+    if (request->d1_quarantine_threshold > 0.0) {
+      cpp_req.d1_quarantine_threshold = request->d1_quarantine_threshold;
+    }
+
+    const bool use_cuda =
+        context->state.requested_backend == generativeqc::core::kCudaBackend ||
+        context->state.requested_backend == generativeqc::core::kHybridCudaBackend;
+    generativeqc::f12::F12FocalResult res{};
+    if (use_cuda) {
+#if GENERATIVEQC_HAS_CUDA
+      res = generativeqc::f12::execute_f12_focal_cuda_device(cpp_req, context->state.device_id);
+#else
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail, "CUDA F12 focal requested on a CPU-only GenerativeQC build");
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+    } else {
+      res = generativeqc::f12::execute_f12_focal_cpu(cpp_req);
+    }
+
+    if ((components != nullptr || component_forces != nullptr) &&
+        component_capacity < res.components.size()) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail,
+          "F12 focal component_capacity insufficient for emitted components");
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    output->backends = to_c_backends(res.execution_backends);
+    output->is_unrestricted = res.is_unrestricted ? 1u : 0u;
+    output->sanity_passed = res.sanity_report.passed ? 1u : 0u;
+    output->sanity_quarantined = res.sanity_report.quarantined ? 1u : 0u;
+    output->has_ccsd_diagnostics = res.diagnostics.d1_diagnostic.has_value() ? 1u : 0u;
+    output->total_energy = res.total_energy;
+    output->hf_cabs_energy = res.hf_cabs_energy;
+    output->mp2_f12_corr_energy = res.mp2_f12_corr_energy;
+    output->delta_ccsd_f12b_energy = res.delta_ccsd_f12b_energy;
+    output->triples_energy = res.triples_energy;
+    output->delta_cv_energy = res.delta_cv_energy;
+    output->delta_sr_energy = res.delta_sr_energy;
+    output->homo_energy = res.diagnostics.homo_energy;
+    output->lumo_energy = res.diagnostics.lumo_energy;
+    output->s_squared = res.diagnostics.s_squared;
+    output->spin_contamination = res.diagnostics.spin_contamination;
+    output->t1_diagnostic = res.diagnostics.t1_diagnostic.value_or(0.0);
+    output->d1_diagnostic = res.diagnostics.d1_diagnostic.value_or(0.0);
+    output->max_abs_t1 = res.diagnostics.max_abs_t1.value_or(0.0);
+    output->max_abs_t2 = res.diagnostics.max_abs_t2.value_or(0.0);
+    output->primary_n_occ_alpha = static_cast<uint64_t>(res.primary_n_occ);
+    output->primary_n_occ_beta =
+        static_cast<uint64_t>(res.is_unrestricted ? res.primary_n_occ_beta : res.primary_n_occ);
+    output->primary_n_cabs = static_cast<uint64_t>(res.primary_n_cabs);
+    output->primary_n_obs_ao = static_cast<uint64_t>(res.primary_n_obs_ao);
+    output->contraction_work = static_cast<uint64_t>(res.contraction_work);
+    output->component_count = res.components.size();
+
+    if (components != nullptr) {
+      for (std::size_t k = 0; k < res.components.size(); ++k) {
+        const auto& src = res.components[k];
+        auto& dst = components[k];
+        std::memset(&dst, 0, sizeof(dst));
+        std::snprintf(dst.name, sizeof(dst.name), "%s", src.name.c_str());
+        dst.weight = src.weight;
+        dst.energy = src.energy;
+        dst.cardinal = static_cast<int32_t>(src.cardinal);
+        dst.n_obs_ao = static_cast<uint64_t>(src.n_obs_ao);
+        dst.n_cabs = static_cast<uint64_t>(src.n_cabs);
+        dst.n_aux = static_cast<uint64_t>(src.n_aux);
+        dst.n_aux_jk = static_cast<uint64_t>(src.n_aux_jk);
+        dst.backends = to_c_backends(src.execution_backends);
+      }
+    }
+    if (compute_forces) {
+      if (res.total_forces.size() != expected_coords) {
+        generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                              "F12 focal returned unexpected total_forces length");
+        return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+      }
+      if (component_forces != nullptr) {
+        for (std::size_t k = 0; k < res.components.size(); ++k) {
+          if (res.components[k].forces.size() != expected_coords) {
+            generativeqc::api::set_detail_nothrow(
+                &context->last_detail, "F12 focal returned unexpected component force length");
+            return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+          }
+        }
+      }
+      std::copy_n(res.total_forces.data(), expected_coords, total_forces);
+      if (component_forces != nullptr) {
+        for (std::size_t k = 0; k < res.components.size(); ++k) {
+          std::copy_n(res.components[k].forces.data(), expected_coords,
+                      component_forces + k * expected_coords);
+        }
+      }
     }
     context->last_detail.clear();
     return GENERATIVEQC_STATUS_SUCCESS;

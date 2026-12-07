@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "f12/generated_f12_df_ump2_opp_cpu.hpp"
+#include "f12/generated_f12_df_ump2_same_cpu.hpp"
 #include "f12/generated_f12_ordinary_df_factors_cpu.hpp"
 #include "f12/generated_f12_tf12_kohn_cpu.hpp"
 #include "f12/generated_f12_tplus_cpu.hpp"
@@ -1749,71 +1751,100 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
 
   const std::size_t av_a = act_a * va;
   const std::size_t av_b = act_b * vb;
-  std::vector<double> g_aa(av_a * av_a, 0.0), g_bb(av_b * av_b, 0.0), g_ab(av_a * av_b, 0.0);
-  if (av_a > 0) {
-    tensor::cpu_gemm('T', 'N', av_a, av_a, naux_corr, ba_ov.data(), ba_ov.data(), g_aa.data(), 1.0,
-                     0.0, plan);
-  }
-  if (av_b > 0) {
-    tensor::cpu_gemm('T', 'N', av_b, av_b, naux_corr, bb_ov.data(), bb_ov.data(), g_bb.data(), 1.0,
-                     0.0, plan);
-  }
-  if (av_a > 0 && av_b > 0) {
-    tensor::cpu_gemm('T', 'N', av_a, av_b, naux_corr, ba_ov.data(), bb_ov.data(), g_ab.data(), 1.0,
-                     0.0, plan);
+  std::vector<double> eo_a(act_a, 0.0), ev_a(va, 0.0), eo_b(act_b, 0.0), ev_b(vb, 0.0);
+  for (std::size_t i = 0; i < act_a; ++i) eo_a[i] = ref.eps_alpha[active_a[i]];
+  for (std::size_t a = 0; a < va; ++a) ev_a[a] = ref.eps_alpha[oa + a];
+  for (std::size_t i = 0; i < act_b; ++i) eo_b[i] = ref.eps_beta[active_b[i]];
+  for (std::size_t a = 0; a < vb; ++a) ev_b[a] = ref.eps_beta[ob + a];
+
+  // Evaluate spin-resolved DF-UMP2 energy, unrelaxed densities P^{(2)}_{oo/vv}, and
+  // non-separable 3-index gamma via build-time compiler AOT kernels
+  // (`mp2/unrestricted_df_response.py`: TensorIR primal + transpose_program AD).
+  namespace ss_aot = generativeqc::mp2::df_ump2_same_aot;
+  namespace ab_aot = generativeqc::mp2::df_ump2_opp_aot;
+  ScopedCorrLinalgPlan guard(plan);
+  const double bar_force_neg_one = -1.0;
+
+  double e_mp2 = 0.0;
+  std::vector<double> p2_a, p2_b, gamma_a, gamma_b;
+  if (compute_forces) {
+    p2_a.assign(n_mo * n_mo, 0.0);
+    p2_b.assign(n_mo * n_mo, 0.0);
+    gamma_a.assign(naux_corr * av_a, 0.0);
+    gamma_b.assign(naux_corr * av_b, 0.0);
   }
 
-  // Amplitudes t_aa[(ia),(jb)] = (<ij||ab>) / (ei+ej-ea-eb), t_bb, t_ab[(ia),(jb)] = (ia|jb)/denom.
-  std::vector<double> t_aa(av_a * av_a, 0.0), t_bb(av_b * av_b, 0.0), t_ab(av_a * av_b, 0.0);
-  double e_mp2 = 0.0;
-  for (std::size_t i = 0; i < act_a; ++i) {
-    const double ei = ref.eps_alpha[active_a[i]];
-    for (std::size_t j = 0; j < act_a; ++j) {
-      const double ej = ref.eps_alpha[active_a[j]];
-      for (std::size_t a = 0; a < va; ++a) {
-        const double ea = ref.eps_alpha[oa + a];
-        for (std::size_t b = 0; b < va; ++b) {
-          const double eb = ref.eps_alpha[oa + b];
-          const double anti =
-              g_aa[(i * va + a) * av_a + (j * va + b)] - g_aa[(i * va + b) * av_a + (j * va + a)];
-          const double t = (i == j || a == b) ? 0.0 : anti / (ei + ej - ea - eb);
-          t_aa[(i * va + a) * av_a + (j * va + b)] = t;
-          e_mp2 += 0.25 * t * anti;
-        }
-      }
+  if (act_a > 0 && va > 0 && naux_corr > 0) {
+    std::vector<double> arena(
+        ss_aot::df_ump2_same_spin_weights_arena_elements(naux_corr, act_a, va), 0.0);
+    ss_aot::df_ump2_same_spin_weights_Inputs inp{};
+    inp.B_alpha = ba_ov.data();
+    inp.bar_force = &bar_force_neg_one;
+    inp.eo_alpha = eo_a.data();
+    inp.ev_alpha = ev_a.data();
+    const auto out = ss_aot::run_df_ump2_same_spin_weights_cpu(
+        naux_corr, act_a, va, inp, arena.data(), arena.size(), dispatch_corr_gemm);
+    e_mp2 += *out.energy;
+    if (compute_forces) {
+      for (std::size_t i = 0; i < act_a; ++i)
+        for (std::size_t j = 0; j < act_a; ++j)
+          p2_a[active_a[i] * n_mo + active_a[j]] += out.bar_Fo_alpha[i * act_a + j];
+      for (std::size_t a = 0; a < va; ++a)
+        for (std::size_t b = 0; b < va; ++b)
+          p2_a[(oa + a) * n_mo + (oa + b)] += out.bar_Fv_alpha[a * va + b];
+      for (std::size_t k = 0; k < naux_corr * av_a; ++k) gamma_a[k] += 0.5 * out.bar_B_alpha[k];
     }
   }
-  for (std::size_t i = 0; i < act_b; ++i) {
-    const double ei = ref.eps_beta[active_b[i]];
-    for (std::size_t j = 0; j < act_b; ++j) {
-      const double ej = ref.eps_beta[active_b[j]];
-      for (std::size_t a = 0; a < vb; ++a) {
-        const double ea = ref.eps_beta[ob + a];
-        for (std::size_t b = 0; b < vb; ++b) {
-          const double eb = ref.eps_beta[ob + b];
-          const double anti =
-              g_bb[(i * vb + a) * av_b + (j * vb + b)] - g_bb[(i * vb + b) * av_b + (j * vb + a)];
-          const double t = (i == j || a == b) ? 0.0 : anti / (ei + ej - ea - eb);
-          t_bb[(i * vb + a) * av_b + (j * vb + b)] = t;
-          e_mp2 += 0.25 * t * anti;
-        }
-      }
+  if (act_b > 0 && vb > 0 && naux_corr > 0) {
+    std::vector<double> arena(
+        ss_aot::df_ump2_same_spin_weights_arena_elements(naux_corr, act_b, vb), 0.0);
+    ss_aot::df_ump2_same_spin_weights_Inputs inp{};
+    inp.B_alpha = bb_ov.data();
+    inp.bar_force = &bar_force_neg_one;
+    inp.eo_alpha = eo_b.data();
+    inp.ev_alpha = ev_b.data();
+    const auto out = ss_aot::run_df_ump2_same_spin_weights_cpu(
+        naux_corr, act_b, vb, inp, arena.data(), arena.size(), dispatch_corr_gemm);
+    e_mp2 += *out.energy;
+    if (compute_forces) {
+      for (std::size_t i = 0; i < act_b; ++i)
+        for (std::size_t j = 0; j < act_b; ++j)
+          p2_b[active_b[i] * n_mo + active_b[j]] += out.bar_Fo_alpha[i * act_b + j];
+      for (std::size_t a = 0; a < vb; ++a)
+        for (std::size_t b = 0; b < vb; ++b)
+          p2_b[(ob + a) * n_mo + (ob + b)] += out.bar_Fv_alpha[a * vb + b];
+      for (std::size_t k = 0; k < naux_corr * av_b; ++k) gamma_b[k] += 0.5 * out.bar_B_alpha[k];
     }
   }
-  for (std::size_t i = 0; i < act_a; ++i) {
-    const double ei = ref.eps_alpha[active_a[i]];
-    for (std::size_t j = 0; j < act_b; ++j) {
-      const double ej = ref.eps_beta[active_b[j]];
-      for (std::size_t a = 0; a < va; ++a) {
-        const double ea = ref.eps_alpha[oa + a];
-        for (std::size_t b = 0; b < vb; ++b) {
-          const double eb = ref.eps_beta[ob + b];
-          const double gv = g_ab[(i * va + a) * av_b + (j * vb + b)];
-          const double t = gv / (ei + ej - ea - eb);
-          t_ab[(i * va + a) * av_b + (j * vb + b)] = t;
-          e_mp2 += t * gv;
-        }
-      }
+  if (act_a > 0 && va > 0 && act_b > 0 && vb > 0 && naux_corr > 0) {
+    std::vector<double> arena(
+        ab_aot::df_ump2_opp_spin_weights_arena_elements(naux_corr, act_a, va, act_b, vb), 0.0);
+    ab_aot::df_ump2_opp_spin_weights_Inputs inp{};
+    inp.B_alpha = ba_ov.data();
+    inp.B_beta = bb_ov.data();
+    inp.bar_force = &bar_force_neg_one;
+    inp.eo_alpha = eo_a.data();
+    inp.eo_beta = eo_b.data();
+    inp.ev_alpha = ev_a.data();
+    inp.ev_beta = ev_b.data();
+    const auto out = ab_aot::run_df_ump2_opp_spin_weights_cpu(
+        naux_corr, act_a, va, act_b, vb, inp, arena.data(), arena.size(), dispatch_corr_gemm);
+    e_mp2 += *out.energy;
+    if (compute_forces) {
+      for (std::size_t i = 0; i < act_a; ++i)
+        for (std::size_t j = 0; j < act_a; ++j)
+          p2_a[active_a[i] * n_mo + active_a[j]] += out.bar_Fo_alpha[i * act_a + j];
+      for (std::size_t a = 0; a < va; ++a)
+        for (std::size_t b = 0; b < va; ++b)
+          p2_a[(oa + a) * n_mo + (oa + b)] += out.bar_Fv_alpha[a * va + b];
+      for (std::size_t i = 0; i < act_b; ++i)
+        for (std::size_t j = 0; j < act_b; ++j)
+          p2_b[active_b[i] * n_mo + active_b[j]] += out.bar_Fo_beta[i * act_b + j];
+      for (std::size_t a = 0; a < vb; ++a)
+        for (std::size_t b = 0; b < vb; ++b)
+          p2_b[(ob + a) * n_mo + (ob + b)] += out.bar_Fv_beta[a * vb + b];
+      for (std::size_t k = 0; k < naux_corr * av_a; ++k) gamma_a[k] += 0.5 * out.bar_B_alpha[k];
+      for (std::size_t k = 0; k < naux_corr * av_b; ++k) gamma_b[k] += 0.5 * out.bar_B_beta[k];
     }
   }
 
@@ -1821,72 +1852,6 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
   res.corr_energy = e_mp2;
   if (!compute_forces) {
     return res;
-  }
-
-  // 1. Unrelaxed spin-resolved MP2 densities p2_a, p2_b [n_mo, n_mo].
-  std::vector<double> p2_a(n_mo * n_mo, 0.0), p2_b(n_mo * n_mo, 0.0);
-  for (std::size_t i = 0; i < act_a; ++i)
-    for (std::size_t j = 0; j < act_a; ++j) {
-      double acc = 0.0;
-      for (std::size_t a = 0; a < va; ++a) {
-        for (std::size_t kb = 0; kb < av_a; ++kb)
-          acc += 0.5 * t_aa[(i * va + a) * av_a + kb] * t_aa[(j * va + a) * av_a + kb];
-        for (std::size_t kb = 0; kb < av_b; ++kb)
-          acc += t_ab[(i * va + a) * av_b + kb] * t_ab[(j * va + a) * av_b + kb];
-      }
-      p2_a[active_a[i] * n_mo + active_a[j]] = -acc;
-    }
-  for (std::size_t a = 0; a < va; ++a)
-    for (std::size_t b = 0; b < va; ++b) {
-      double acc = 0.0;
-      for (std::size_t i = 0; i < act_a; ++i) {
-        for (std::size_t jc = 0; jc < av_a; ++jc)
-          acc += 0.5 * t_aa[(i * va + a) * av_a + jc] * t_aa[(i * va + b) * av_a + jc];
-        for (std::size_t jc = 0; jc < av_b; ++jc)
-          acc += t_ab[(i * va + a) * av_b + jc] * t_ab[(i * va + b) * av_b + jc];
-      }
-      p2_a[(oa + a) * n_mo + (oa + b)] = acc;
-    }
-  for (std::size_t i = 0; i < act_b; ++i)
-    for (std::size_t j = 0; j < act_b; ++j) {
-      double acc = 0.0;
-      for (std::size_t a = 0; a < vb; ++a) {
-        for (std::size_t kb = 0; kb < av_b; ++kb)
-          acc += 0.5 * t_bb[(i * vb + a) * av_b + kb] * t_bb[(j * vb + a) * av_b + kb];
-        for (std::size_t kb = 0; kb < av_a; ++kb)
-          acc += t_ab[kb * av_b + (i * vb + a)] * t_ab[kb * av_b + (j * vb + a)];
-      }
-      p2_b[active_b[i] * n_mo + active_b[j]] = -acc;
-    }
-  for (std::size_t a = 0; a < vb; ++a)
-    for (std::size_t b = 0; b < vb; ++b) {
-      double acc = 0.0;
-      for (std::size_t i = 0; i < act_b; ++i) {
-        for (std::size_t jc = 0; jc < av_b; ++jc)
-          acc += 0.5 * t_bb[(i * vb + a) * av_b + jc] * t_bb[(i * vb + b) * av_b + jc];
-        for (std::size_t jc = 0; jc < av_a; ++jc)
-          acc += t_ab[jc * av_b + (i * vb + a)] * t_ab[jc * av_b + (i * vb + b)];
-      }
-      p2_b[(ob + a) * n_mo + (ob + b)] = acc;
-    }
-
-  // 2. Non-separable 3-index amplitude densities on correlation aux basis (`naux_corr`).
-  std::vector<double> gamma_a(naux_corr * av_a, 0.0), gamma_b(naux_corr * av_b, 0.0);
-  if (av_a > 0) {
-    tensor::cpu_gemm('N', 'T', naux_corr, av_a, av_a, ba_ov.data(), t_aa.data(), gamma_a.data(),
-                     1.0, 0.0, plan);
-  }
-  if (av_a > 0 && av_b > 0) {
-    tensor::cpu_gemm('N', 'T', naux_corr, av_a, av_b, bb_ov.data(), t_ab.data(), gamma_a.data(),
-                     1.0, 1.0, plan);
-  }
-  if (av_b > 0) {
-    tensor::cpu_gemm('N', 'T', naux_corr, av_b, av_b, bb_ov.data(), t_bb.data(), gamma_b.data(),
-                     1.0, 0.0, plan);
-  }
-  if (av_a > 0 && av_b > 0) {
-    tensor::cpu_gemm('N', 'N', naux_corr, av_b, av_a, ba_ov.data(), t_ab.data(), gamma_b.data(),
-                     1.0, 1.0, plan);
   }
 
   // Orbital rotation gradient contributions m_a, m_b [n_mo, n_mo] from correlation DF integrals.

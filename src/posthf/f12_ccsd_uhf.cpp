@@ -13,9 +13,12 @@
 
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
+#include "f12/generated_f12_df_uccsd_core_cpu.hpp"
 #include "f12/generated_f12_mp2_opp_spin_cpu.hpp"
 #include "f12/generated_f12_mp2_same_spin_cpu.hpp"
 #include "f12/generated_f12_ucc_df_ladder_cpu.hpp"
+#include "f12/generated_f12_ucc_f12_ab_cpu.hpp"
+#include "f12/generated_f12_ucc_f12_ss_cpu.hpp"
 #include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
@@ -961,585 +964,92 @@ void pullback_uccsd_integrals(const UccsdIntegrals& g, const UccsdIntegralCotang
   }
 }
 
-// Precomputed Stanton-Gauss UCCSD intermediates at amplitudes (t1a, t1b, t2aa, t2ab, t2bb).
-// Shared between the primal residual and exact reverse-mode VJP (ZERO O(V^4) allocation!).
-struct UccsdIntermediates {
-  std::vector<double> tau_aa, tau_bb, tau_ab;
-  std::vector<double> tauh_aa, tauh_bb, tauh_ab;
-  std::vector<double> Fvv_a, Fvv_b, Foo_a, Foo_b, Fov_a, Fov_b;
-  std::vector<double> Fvv_da, Fvv_db, Foo_da, Foo_db;
-  std::vector<double> Woooo_aa, Woooo_bb,
-      Woooo_ab;  // includes doubled quadratic tau*goovv from Wvvvv
-  // Wovvo[m,b,e,j] in all 6 spin-conserving blocks.
-  std::vector<double> Wovvo_aaaa, Wovvo_bbbb, Wovvo_abab, Wovvo_baba, Wovvo_abba, Wovvo_baab;
-  // O(O^3 V) intermediates from the linear-in-t1 part of 1/2 tau * Wvvvv:
-  // X_aa[i,j,m,b] = 1/2 sum_{ef} tau_aa[i,j,e,f] govvv_aa[m,b,e,f]
-  // X_bb[i,j,m,b] = 1/2 sum_{ef} tau_bb[i,j,e,f] govvv_bb[m,b,e,f]
-  // X_ab1[i,j,ma,bb] = sum_{ea,fb} tau_ab[i,j,ea,fb] govvv_ab[ma,bb,ea,fb]
-  // X_ab2[i,j,mb,aa] = sum_{ea,fb} tau_ab[i,j,ea,fb] govvv_ba[mb,aa,fb,ea]
-  std::vector<double> X_aa, X_bb, X_ab1, X_ab2;
-};
-
-UccsdIntermediates build_uccsd_intermediates(const UccsdIntegrals& g,
-                                             const std::vector<double>& t1a,
-                                             const std::vector<double>& t1b,
-                                             const std::vector<double>& t2aa,
-                                             const std::vector<double>& t2ab,
-                                             const std::vector<double>& t2bb) {
-  const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb;
-  UccsdIntermediates c;
-  c.tau_aa.assign(oa * oa * va * va, 0.0);
-  c.tauh_aa.assign(oa * oa * va * va, 0.0);
+// Evaluate Stanton-Gauss DF-UCCSD primal energy and residuals via compiler-owned AOT kernels:
+//   - `df_uccsd_core_primal` (Stanton-Gauss core without O(V^4) gvvvv, BLAS-backed), plus
+//   - `ucc_df_ladder_primal` (tiled bare 4-virtual DF ladder, ZERO O(V^4) allocation).
+void build_uhf_tau(std::size_t oa, std::size_t ob, std::size_t va, std::size_t vb,
+                   const std::vector<double>& t1a, const std::vector<double>& t1b,
+                   const std::vector<double>& t2aa, const std::vector<double>& t2ab,
+                   const std::vector<double>& t2bb, std::vector<double>& tau_aa,
+                   std::vector<double>& tau_ab, std::vector<double>& tau_bb) {
+  tau_aa = t2aa;
   for (std::size_t i = 0; i < oa; ++i)
     for (std::size_t j = 0; j < oa; ++j)
       for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < va; ++b) {
-          const std::size_t idx = ((i * oa + j) * va + a) * va + b;
-          const double d = t1a[i * va + a] * t1a[j * va + b] - t1a[i * va + b] * t1a[j * va + a];
-          c.tau_aa[idx] = t2aa[idx] + d;
-          c.tauh_aa[idx] = t2aa[idx] + 0.5 * d;
-        }
-  c.tau_bb.assign(ob * ob * vb * vb, 0.0);
-  c.tauh_bb.assign(ob * ob * vb * vb, 0.0);
+        for (std::size_t b = 0; b < va; ++b)
+          tau_aa[((i * oa + j) * va + a) * va + b] +=
+              t1a[i * va + a] * t1a[j * va + b] - t1a[i * va + b] * t1a[j * va + a];
+  tau_bb = t2bb;
   for (std::size_t i = 0; i < ob; ++i)
     for (std::size_t j = 0; j < ob; ++j)
       for (std::size_t a = 0; a < vb; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
-          const double d = t1b[i * vb + a] * t1b[j * vb + b] - t1b[i * vb + b] * t1b[j * vb + a];
-          c.tau_bb[idx] = t2bb[idx] + d;
-          c.tauh_bb[idx] = t2bb[idx] + 0.5 * d;
-        }
-  c.tau_ab.assign(oa * ob * va * vb, 0.0);
-  c.tauh_ab.assign(oa * ob * va * vb, 0.0);
+        for (std::size_t b = 0; b < vb; ++b)
+          tau_bb[((i * ob + j) * vb + a) * vb + b] +=
+              t1b[i * vb + a] * t1b[j * vb + b] - t1b[i * vb + b] * t1b[j * vb + a];
+  tau_ab = t2ab;
   for (std::size_t i = 0; i < oa; ++i)
     for (std::size_t j = 0; j < ob; ++j)
       for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
-          const double d = t1a[i * va + a] * t1b[j * vb + b];
-          c.tau_ab[idx] = t2ab[idx] + d;
-          c.tauh_ab[idx] = t2ab[idx] + 0.5 * d;
-        }
-
-  // Fvv[a,e] = fvv[a,e] - 1/2 fov[m,e] t1[m,a] + t1[m,f] govvv[m,a,f,e] - 1/2 tauh[m,n,a,f]
-  // goovv[m,n,e,f]
-  c.Fvv_a = g.fvv_a;
-  for (std::size_t a = 0; a < va; ++a) {
-    for (std::size_t e = 0; e < va; ++e) {
-      double acc = 0.0;
-      for (std::size_t m = 0; m < oa; ++m) {
-        acc -= 0.5 * g.fov_a[m * va + e] * t1a[m * va + a];
-        for (std::size_t f = 0; f < va; ++f) {
-          acc += t1a[m * va + f] * g.govvv_aa[((m * va + a) * va + f) * va + e];
-        }
-      }
-      for (std::size_t m = 0; m < ob; ++m) {
-        for (std::size_t f = 0; f < vb; ++f) {
-          acc += t1b[m * vb + f] * g.govvv_ba[((m * va + a) * vb + f) * va + e];
-        }
-      }
-      for (std::size_t m = 0; m < oa; ++m) {
-        for (std::size_t n = 0; n < oa; ++n) {
-          for (std::size_t f = 0; f < va; ++f) {
-            acc -= 0.5 * c.tauh_aa[((m * oa + n) * va + a) * va + f] *
-                   g.goovv_aa[((m * oa + n) * va + e) * va + f];
-          }
-        }
-        for (std::size_t n = 0; n < ob; ++n) {
-          for (std::size_t f = 0; f < vb; ++f) {
-            acc -= c.tauh_ab[((m * ob + n) * va + a) * vb + f] *
-                   g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-          }
-        }
-      }
-      c.Fvv_a[a * va + e] += acc;
-    }
-  }
-  c.Fvv_b = g.fvv_b;
-  for (std::size_t a = 0; a < vb; ++a) {
-    for (std::size_t e = 0; e < vb; ++e) {
-      double acc = 0.0;
-      for (std::size_t m = 0; m < ob; ++m) {
-        acc -= 0.5 * g.fov_b[m * vb + e] * t1b[m * vb + a];
-        for (std::size_t f = 0; f < vb; ++f) {
-          acc += t1b[m * vb + f] * g.govvv_bb[((m * vb + a) * vb + f) * vb + e];
-        }
-      }
-      for (std::size_t m = 0; m < oa; ++m) {
-        for (std::size_t f = 0; f < va; ++f) {
-          acc += t1a[m * va + f] * g.govvv_ab[((m * vb + a) * va + f) * vb + e];
-        }
-      }
-      for (std::size_t m = 0; m < ob; ++m) {
-        for (std::size_t n = 0; n < ob; ++n) {
-          for (std::size_t f = 0; f < vb; ++f) {
-            acc -= 0.5 * c.tauh_bb[((m * ob + n) * vb + a) * vb + f] *
-                   g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-          }
-        }
-        for (std::size_t n = 0; n < oa; ++n) {
-          for (std::size_t f = 0; f < va; ++f) {
-            acc -= c.tauh_ab[((n * ob + m) * va + f) * vb + a] *
-                   g.goovv_ab[((n * ob + m) * va + f) * vb + e];
-          }
-        }
-      }
-      c.Fvv_b[a * vb + e] += acc;
-    }
-  }
-
-  // Foo[m,i] = foo[m,i] + 1/2 fov[m,e] t1[i,e] + t1[n,e] gooov[m,n,i,e] + 1/2 tauh[i,n,e,f]
-  // goovv[m,n,e,f]
-  c.Foo_a = g.foo_a;
-  for (std::size_t m = 0; m < oa; ++m) {
-    for (std::size_t i = 0; i < oa; ++i) {
-      double acc = 0.0;
-      for (std::size_t e = 0; e < va; ++e) {
-        acc += 0.5 * g.fov_a[m * va + e] * t1a[i * va + e];
-        for (std::size_t n = 0; n < oa; ++n) {
-          acc += t1a[n * va + e] * g.gooov_aa[((m * oa + n) * oa + i) * va + e];
-        }
-      }
-      for (std::size_t n = 0; n < ob; ++n) {
-        for (std::size_t e = 0; e < vb; ++e) {
-          acc += t1b[n * vb + e] * g.gooov_ab[((m * ob + n) * oa + i) * vb + e];
-        }
-      }
-      for (std::size_t n = 0; n < oa; ++n) {
-        for (std::size_t e = 0; e < va; ++e) {
-          for (std::size_t f = 0; f < va; ++f) {
-            acc += 0.5 * c.tauh_aa[((i * oa + n) * va + e) * va + f] *
-                   g.goovv_aa[((m * oa + n) * va + e) * va + f];
-          }
-        }
-      }
-      for (std::size_t n = 0; n < ob; ++n) {
-        for (std::size_t e = 0; e < va; ++e) {
-          for (std::size_t f = 0; f < vb; ++f) {
-            acc += c.tauh_ab[((i * ob + n) * va + e) * vb + f] *
-                   g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-          }
-        }
-      }
-      c.Foo_a[m * oa + i] += acc;
-    }
-  }
-  c.Foo_b = g.foo_b;
-  for (std::size_t m = 0; m < ob; ++m) {
-    for (std::size_t i = 0; i < ob; ++i) {
-      double acc = 0.0;
-      for (std::size_t e = 0; e < vb; ++e) {
-        acc += 0.5 * g.fov_b[m * vb + e] * t1b[i * vb + e];
-        for (std::size_t n = 0; n < ob; ++n) {
-          acc += t1b[n * vb + e] * g.gooov_bb[((m * ob + n) * ob + i) * vb + e];
-        }
-      }
-      for (std::size_t n = 0; n < oa; ++n) {
-        for (std::size_t e = 0; e < va; ++e) {
-          acc += t1a[n * va + e] * g.gooov_ba[((m * oa + n) * ob + i) * va + e];
-        }
-      }
-      for (std::size_t n = 0; n < ob; ++n) {
-        for (std::size_t e = 0; e < vb; ++e) {
-          for (std::size_t f = 0; f < vb; ++f) {
-            acc += 0.5 * c.tauh_bb[((i * ob + n) * vb + e) * vb + f] *
-                   g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-          }
-        }
-      }
-      for (std::size_t n = 0; n < oa; ++n) {
-        for (std::size_t e = 0; e < va; ++e) {
-          for (std::size_t f = 0; f < vb; ++f) {
-            acc += c.tauh_ab[((n * ob + i) * va + e) * vb + f] *
-                   g.goovv_ab[((n * ob + m) * va + e) * vb + f];
-          }
-        }
-      }
-      c.Foo_b[m * ob + i] += acc;
-    }
-  }
-
-  // Fov[m,e] = fov[m,e] + sum_{nf} t1[n,f] goovv[m,n,e,f]
-  c.Fov_a = g.fov_a;
-  for (std::size_t m = 0; m < oa; ++m) {
-    for (std::size_t e = 0; e < va; ++e) {
-      double acc = 0.0;
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t f = 0; f < va; ++f)
-          acc += t1a[n * va + f] * g.goovv_aa[((m * oa + n) * va + e) * va + f];
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t f = 0; f < vb; ++f)
-          acc += t1b[n * vb + f] * g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-      c.Fov_a[m * va + e] += acc;
-    }
-  }
-  c.Fov_b = g.fov_b;
-  for (std::size_t m = 0; m < ob; ++m) {
-    for (std::size_t e = 0; e < vb; ++e) {
-      double acc = 0.0;
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t f = 0; f < vb; ++f)
-          acc += t1b[n * vb + f] * g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t f = 0; f < va; ++f)
-          acc += t1a[n * va + f] * g.goovv_ab[((n * ob + m) * va + f) * vb + e];
-      c.Fov_b[m * vb + e] += acc;
-    }
-  }
-
-  // Fvv_d[b,e] = Fvv[b,e] - 1/2 t1[m,b] Fov[m,e]; Foo_d[m,j] = Foo[m,j] + 1/2 t1[j,e] Fov[m,e].
-  c.Fvv_da = c.Fvv_a;
-  for (std::size_t b = 0; b < va; ++b)
-    for (std::size_t e = 0; e < va; ++e)
-      for (std::size_t m = 0; m < oa; ++m)
-        c.Fvv_da[b * va + e] -= 0.5 * t1a[m * va + b] * c.Fov_a[m * va + e];
-  c.Fvv_db = c.Fvv_b;
-  for (std::size_t b = 0; b < vb; ++b)
-    for (std::size_t e = 0; e < vb; ++e)
-      for (std::size_t m = 0; m < ob; ++m)
-        c.Fvv_db[b * vb + e] -= 0.5 * t1b[m * vb + b] * c.Fov_b[m * vb + e];
-
-  c.Foo_da = c.Foo_a;
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t j = 0; j < oa; ++j)
-      for (std::size_t e = 0; e < va; ++e)
-        c.Foo_da[m * oa + j] += 0.5 * t1a[j * va + e] * c.Fov_a[m * va + e];
-  c.Foo_db = c.Foo_b;
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t e = 0; e < vb; ++e)
-        c.Foo_db[m * ob + j] += 0.5 * t1b[j * vb + e] * c.Fov_b[m * vb + e];
-
-  // Woooo_eff (includes doubled tau*goovv quadratic term from Wvvvv, avoiding O(V^4)!):
-  // aa: goooo_aa + P(ij) t1a[j,e] gooov_aa[m,n,i,e] + 1/2 tau_aa[i,j,e,f] goovv_aa[m,n,e,f]
-  c.Woooo_aa = g.goooo_aa;
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t n = 0; n < oa; ++n)
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < oa; ++j) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < va; ++e) {
-            acc += t1a[j * va + e] * g.gooov_aa[((m * oa + n) * oa + i) * va + e] -
-                   t1a[i * va + e] * g.gooov_aa[((m * oa + n) * oa + j) * va + e];
-          }
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < va; ++f)
-              acc += 0.5 * c.tau_aa[((i * oa + j) * va + e) * va + f] *
-                     g.goovv_aa[((m * oa + n) * va + e) * va + f];
-          c.Woooo_aa[((m * oa + n) * oa + i) * oa + j] += acc;
-        }
-  c.Woooo_bb = g.goooo_bb;
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t n = 0; n < ob; ++n)
-      for (std::size_t i = 0; i < ob; ++i)
-        for (std::size_t j = 0; j < ob; ++j) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < vb; ++e) {
-            acc += t1b[j * vb + e] * g.gooov_bb[((m * ob + n) * ob + i) * vb + e] -
-                   t1b[i * vb + e] * g.gooov_bb[((m * ob + n) * ob + j) * vb + e];
-          }
-          for (std::size_t e = 0; e < vb; ++e)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += 0.5 * c.tau_bb[((i * ob + j) * vb + e) * vb + f] *
-                     g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-          c.Woooo_bb[((m * ob + n) * ob + i) * ob + j] += acc;
-        }
-  // ab: goooo_ab[m,n,i,j] + t1b[j,e] gooov_ab[m,n,i,e] + t1a[i,e] gooov_ba[n,m,j,e]
-  //     + 1.0 * tau_ab[i,j,e,f] goovv_ab[m,n,e,f] (0.5 from Woooo + 0.5 from Wvvvv).
-  c.Woooo_ab = g.goooo_ab;
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t n = 0; n < ob; ++n)
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < ob; ++j) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < vb; ++e)
-            acc += t1b[j * vb + e] * g.gooov_ab[((m * ob + n) * oa + i) * vb + e];
-          for (std::size_t e = 0; e < va; ++e)
-            acc += t1a[i * va + e] * g.gooov_ba[((n * oa + m) * ob + j) * va + e];
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += c.tau_ab[((i * ob + j) * va + e) * vb + f] *
-                     g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-          c.Woooo_ab[((m * ob + n) * oa + i) * ob + j] += acc;
-        }
-
-  // Wovvo[m,b,e,j] = -govov[m,b,j,e] + t1[j,f] govvv[m,b,e,f] + t1[n,b] gooov[m,n,j,e]
-  //                  - (1/2 t2[j,n,f,b] + t1[j,f] t1[n,b]) goovv[m,n,e,f]
-  // 1) aaaa: [oa, va, va, oa]
-  c.Wovvo_aaaa.assign(oa * va * va * oa, 0.0);
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          double acc = -g.govov_aa[((m * va + b) * oa + j) * va + e];
-          for (std::size_t f = 0; f < va; ++f)
-            acc += t1a[j * va + f] * g.govvv_aa[((m * va + b) * va + e) * va + f];
-          for (std::size_t n = 0; n < oa; ++n)
-            acc += t1a[n * va + b] * g.gooov_aa[((m * oa + n) * oa + j) * va + e];
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f)
-              acc -= (0.5 * t2aa[((j * oa + n) * va + f) * va + b] +
-                      t1a[j * va + f] * t1a[n * va + b]) *
-                     g.goovv_aa[((m * oa + n) * va + e) * va + f];
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += 0.5 * t2ab[((j * ob + n) * va + b) * vb + f] *
-                     g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-          c.Wovvo_aaaa[((m * va + b) * va + e) * oa + j] = acc;
-        }
-  // 2) bbbb: [ob, vb, vb, ob]
-  c.Wovvo_bbbb.assign(ob * vb * vb * ob, 0.0);
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          double acc = -g.govov_bb[((m * vb + b) * ob + j) * vb + e];
-          for (std::size_t f = 0; f < vb; ++f)
-            acc += t1b[j * vb + f] * g.govvv_bb[((m * vb + b) * vb + e) * vb + f];
-          for (std::size_t n = 0; n < ob; ++n)
-            acc += t1b[n * vb + b] * g.gooov_bb[((m * ob + n) * ob + j) * vb + e];
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc -= (0.5 * t2bb[((j * ob + n) * vb + f) * vb + b] +
-                      t1b[j * vb + f] * t1b[n * vb + b]) *
-                     g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f)
-              acc += 0.5 * t2ab[((n * ob + j) * va + f) * vb + b] *
-                     g.goovv_ab[((n * ob + m) * va + f) * vb + e];
-          c.Wovvo_bbbb[((m * vb + b) * vb + e) * ob + j] = acc;
-        }
-  // 3) abab: m=a, b=b, e=a, j=b -> -govov_abba(m,b,j,e) = +goovv_ab(m,j,e,b)
-  c.Wovvo_abab.assign(oa * vb * va * ob, 0.0);
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          double acc = g.goovv_ab[((m * ob + j) * va + e) * vb + b];
-          for (std::size_t f = 0; f < vb; ++f)
-            acc += t1b[j * vb + f] * g.govvv_ab[((m * vb + b) * va + e) * vb + f];
-          for (std::size_t n = 0; n < ob; ++n)
-            acc -= t1b[n * vb + b] * g.gooov_ba[((n * oa + m) * ob + j) * va + e];
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc -= (0.5 * t2bb[((j * ob + n) * vb + f) * vb + b] +
-                      t1b[j * vb + f] * t1b[n * vb + b]) *
-                     g.goovv_ab[((m * ob + n) * va + e) * vb + f];
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f)
-              acc += 0.5 * t2ab[((n * ob + j) * va + f) * vb + b] *
-                     g.goovv_aa[((m * oa + n) * va + e) * va + f];
-          c.Wovvo_abab[((m * vb + b) * va + e) * ob + j] = acc;
-        }
-  // 4) baba: m=b, b=a, e=b, j=a -> -govov_baab(m,b,j,e) = +goovv_ab(j,m,b,e)
-  c.Wovvo_baba.assign(ob * va * vb * oa, 0.0);
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          double acc = g.goovv_ab[((j * ob + m) * va + b) * vb + e];
-          for (std::size_t f = 0; f < va; ++f)
-            acc += t1a[j * va + f] * g.govvv_ba[((m * va + b) * vb + e) * va + f];
-          for (std::size_t n = 0; n < oa; ++n)
-            acc -= t1a[n * va + b] * g.gooov_ab[((n * ob + m) * oa + j) * vb + e];
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f)
-              acc -= (0.5 * t2aa[((j * oa + n) * va + f) * va + b] +
-                      t1a[j * va + f] * t1a[n * va + b]) *
-                     g.goovv_ab[((n * ob + m) * va + f) * vb + e];
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += 0.5 * t2ab[((j * ob + n) * va + b) * vb + f] *
-                     g.goovv_bb[((m * ob + n) * vb + e) * vb + f];
-          c.Wovvo_baba[((m * va + b) * vb + e) * oa + j] = acc;
-        }
-  // 5) abba: m=a, b=b, e=b, j=a -> -govov_ab(m,b,j,e)
-  c.Wovvo_abba.assign(oa * vb * vb * oa, 0.0);
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          double acc = -g.govov_ab[((m * vb + b) * oa + j) * vb + e];
-          for (std::size_t f = 0; f < va; ++f)
-            acc -= t1a[j * va + f] * g.govvv_ab[((m * vb + b) * va + f) * vb + e];
-          for (std::size_t n = 0; n < ob; ++n)
-            acc += t1b[n * vb + b] * g.gooov_ab[((m * ob + n) * oa + j) * vb + e];
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < va; ++f)
-              acc += (0.5 * t2ab[((j * ob + n) * va + f) * vb + b] +
-                      t1a[j * va + f] * t1b[n * vb + b]) *
-                     g.goovv_ab[((m * ob + n) * va + f) * vb + e];
-          c.Wovvo_abba[((m * vb + b) * vb + e) * oa + j] = acc;
-        }
-  // 6) baab: m=b, b=a, e=a, j=b -> -govov_ba(m,b,j,e)
-  c.Wovvo_baab.assign(ob * va * va * ob, 0.0);
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          double acc = -g.govov_ba[((m * va + b) * ob + j) * va + e];
-          for (std::size_t f = 0; f < vb; ++f)
-            acc -= t1b[j * vb + f] * g.govvv_ba[((m * va + b) * vb + f) * va + e];
-          for (std::size_t n = 0; n < oa; ++n)
-            acc += t1a[n * va + b] * g.gooov_ba[((m * oa + n) * ob + j) * va + e];
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += (0.5 * t2ab[((n * ob + j) * va + b) * vb + f] +
-                      t1b[j * vb + f] * t1a[n * va + b]) *
-                     g.goovv_ab[((n * ob + m) * va + e) * vb + f];
-          c.Wovvo_baab[((m * va + b) * va + e) * ob + j] = acc;
-        }
-
-  // O(O^3 V) intermediates from linear-in-t1 Wvvvv term.
-  c.X_aa.assign(oa * oa * oa * va, 0.0);
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < oa; ++j)
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t b = 0; b < va; ++b) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < va; ++f)
-              acc += 0.5 * c.tau_aa[((i * oa + j) * va + e) * va + f] *
-                     g.govvv_aa[((m * va + b) * va + e) * va + f];
-          c.X_aa[((i * oa + j) * oa + m) * va + b] = acc;
-        }
-  c.X_bb.assign(ob * ob * ob * vb, 0.0);
-  for (std::size_t i = 0; i < ob; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t b = 0; b < vb; ++b) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < vb; ++e)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += 0.5 * c.tau_bb[((i * ob + j) * vb + e) * vb + f] *
-                     g.govvv_bb[((m * vb + b) * vb + e) * vb + f];
-          c.X_bb[((i * ob + j) * ob + m) * vb + b] = acc;
-        }
-  c.X_ab1.assign(oa * ob * oa * vb, 0.0);
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t b = 0; b < vb; ++b) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += c.tau_ab[((i * ob + j) * va + e) * vb + f] *
-                     g.govvv_ab[((m * vb + b) * va + e) * vb + f];
-          c.X_ab1[((i * ob + j) * oa + m) * vb + b] = acc;
-        }
-  c.X_ab2.assign(oa * ob * ob * va, 0.0);
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t a = 0; a < va; ++a) {
-          double acc = 0.0;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f)
-              acc += c.tau_ab[((i * ob + j) * va + e) * vb + f] *
-                     g.govvv_ba[((m * va + a) * vb + f) * va + e];
-          c.X_ab2[((i * ob + j) * ob + m) * va + a] = acc;
-        }
-
-  return c;
+        for (std::size_t b = 0; b < vb; ++b)
+          tau_ab[((i * ob + j) * va + a) * vb + b] += t1a[i * va + a] * t1b[j * vb + b];
 }
 
-// Compute Stanton-Gauss UCCSD primal residuals (r1a, r1b, r2aa, r2ab, r2bb) using build-time AOT
-// `ucc_df_ladder_primal` for the bare 4-virtual ladder (ZERO dense O(V^4) ERI allocation!).
-void eval_uccsd_residuals(const UccsdIntegrals& g, const UccsdIntermediates& c,
-                          const std::vector<double>& t1a, const std::vector<double>& t1b,
-                          const std::vector<double>& t2aa, const std::vector<double>& t2ab,
-                          const std::vector<double>& t2bb, std::size_t aux_tile,
-                          std::vector<double>& r1a, std::vector<double>& r1b,
-                          std::vector<double>& r2aa, std::vector<double>& r2ab,
-                          std::vector<double>& r2bb, std::size_t& work_acc) {
+void eval_uccsd_residuals_aot(const UccsdIntegrals& g, const std::vector<double>& t1a,
+                              const std::vector<double>& t1b, const std::vector<double>& t2aa,
+                              const std::vector<double>& t2ab, const std::vector<double>& t2bb,
+                              std::size_t aux_tile, double& e_conv_out, std::vector<double>& r1a,
+                              std::vector<double>& r1b, std::vector<double>& r2aa,
+                              std::vector<double>& r2ab, std::vector<double>& r2bb,
+                              std::size_t& work_acc) {
+  namespace core_aot = generativeqc::cc::df_uccsd_core_aot;
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_aot;
   const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb, n_aux = g.n_aux;
 
-  // Singles residuals r1a, r1b.
-  r1a = g.fov_a;
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t a = 0; a < va; ++a) {
-      double acc = 0.0;
-      for (std::size_t e = 0; e < va; ++e) acc += t1a[i * va + e] * c.Fvv_a[a * va + e];
-      for (std::size_t m = 0; m < oa; ++m) acc -= t1a[m * va + a] * c.Foo_a[m * oa + i];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          acc += t2aa[((i * oa + m) * va + a) * va + e] * c.Fov_a[m * va + e] -
-                 t1a[m * va + e] * g.govov_aa[((m * va + a) * oa + i) * va + e];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e)
-          acc += t2ab[((i * ob + m) * va + a) * vb + e] * c.Fov_b[m * vb + e];
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t f = 0; f < vb; ++f)
-          acc += t1b[n * vb + f] * g.goovv_ab[((i * ob + n) * va + a) * vb + f];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < va; ++f)
-            acc -= 0.5 * t2aa[((i * oa + m) * va + e) * va + f] *
-                   g.govvv_aa[((m * va + a) * va + e) * va + f];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f)
-            acc += t2ab[((i * ob + m) * va + e) * vb + f] *
-                   g.govvv_ba[((m * va + a) * vb + f) * va + e];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t e = 0; e < va; ++e)
-            acc -= 0.5 * t2aa[((m * oa + n) * va + a) * va + e] *
-                   g.gooov_aa[((m * oa + n) * oa + i) * va + e];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t e = 0; e < vb; ++e)
-            acc -= t2ab[((m * ob + n) * va + a) * vb + e] *
-                   g.gooov_ab[((m * ob + n) * oa + i) * vb + e];
-      r1a[i * va + a] += acc;
-    }
-  }
+  std::vector<double> core_arena(core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb),
+                                 0.0);
+  core_aot::df_uccsd_core_primal_Inputs cin{};
+  cin.foo_a = g.foo_a.data();
+  cin.foo_b = g.foo_b.data();
+  cin.fov_a = g.fov_a.data();
+  cin.fov_b = g.fov_b.data();
+  cin.fvv_a = g.fvv_a.data();
+  cin.fvv_b = g.fvv_b.data();
+  cin.goooo_aa = g.goooo_aa.data();
+  cin.goooo_ab = g.goooo_ab.data();
+  cin.goooo_bb = g.goooo_bb.data();
+  cin.gooov_aa = g.gooov_aa.data();
+  cin.gooov_ab = g.gooov_ab.data();
+  cin.gooov_ba = g.gooov_ba.data();
+  cin.gooov_bb = g.gooov_bb.data();
+  cin.goovv_aa = g.goovv_aa.data();
+  cin.goovv_ab = g.goovv_ab.data();
+  cin.goovv_bb = g.goovv_bb.data();
+  cin.govov_aa = g.govov_aa.data();
+  cin.govov_ab = g.govov_ab.data();
+  cin.govov_ba = g.govov_ba.data();
+  cin.govov_bb = g.govov_bb.data();
+  cin.govvv_aa = g.govvv_aa.data();
+  cin.govvv_ab = g.govvv_ab.data();
+  cin.govvv_ba = g.govvv_ba.data();
+  cin.govvv_bb = g.govvv_bb.data();
+  cin.t1a = t1a.data();
+  cin.t1b = t1b.data();
+  cin.t2aa = t2aa.data();
+  cin.t2ab = t2ab.data();
+  cin.t2bb = t2bb.data();
+  const auto cout = core_aot::run_df_uccsd_core_primal_cpu(oa, ob, va, vb, cin, core_arena.data(),
+                                                           core_arena.size(), &dispatch_uccsd_gemm);
+  work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb);
+  e_conv_out = *cout.correlation_energy;
+  r1a.assign(cout.r1a, cout.r1a + oa * va);
+  r1b.assign(cout.r1b, cout.r1b + ob * vb);
+  r2aa.assign(cout.r2aa, cout.r2aa + oa * oa * va * va);
+  r2ab.assign(cout.r2ab, cout.r2ab + oa * ob * va * vb);
+  r2bb.assign(cout.r2bb, cout.r2bb + ob * ob * vb * vb);
 
-  r1b = g.fov_b;
-  for (std::size_t i = 0; i < ob; ++i) {
-    for (std::size_t a = 0; a < vb; ++a) {
-      double acc = 0.0;
-      for (std::size_t e = 0; e < vb; ++e) acc += t1b[i * vb + e] * c.Fvv_b[a * vb + e];
-      for (std::size_t m = 0; m < ob; ++m) acc -= t1b[m * vb + a] * c.Foo_b[m * ob + i];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e)
-          acc += t2bb[((i * ob + m) * vb + a) * vb + e] * c.Fov_b[m * vb + e] -
-                 t1b[m * vb + e] * g.govov_bb[((m * vb + a) * ob + i) * vb + e];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          acc += t2ab[((m * ob + i) * va + e) * vb + a] * c.Fov_a[m * va + e] +
-                 t1a[m * va + e] * g.goovv_ab[((m * ob + i) * va + e) * vb + a];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e)
-          for (std::size_t f = 0; f < vb; ++f)
-            acc -= 0.5 * t2bb[((i * ob + m) * vb + e) * vb + f] *
-                   g.govvv_bb[((m * vb + a) * vb + e) * vb + f];
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f)
-            acc += t2ab[((m * ob + i) * va + e) * vb + f] *
-                   g.govvv_ab[((m * vb + a) * va + e) * vb + f];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t e = 0; e < vb; ++e)
-            acc -= 0.5 * t2bb[((m * ob + n) * vb + a) * vb + e] *
-                   g.gooov_bb[((m * ob + n) * ob + i) * vb + e];
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t e = 0; e < va; ++e)
-            acc -= t2ab[((n * ob + m) * va + e) * vb + a] *
-                   g.gooov_ba[((m * oa + n) * ob + i) * va + e];
-      r1b[i * vb + a] += acc;
-    }
-  }
-
-  // Bare DF 4-virtual ladder via build-time AOT ucc_df_ladder_primal (ZERO O(V^4)!).
-  r2aa.assign(oa * oa * va * va, 0.0);
-  r2ab.assign(oa * ob * va * vb, 0.0);
-  r2bb.assign(ob * ob * vb * vb, 0.0);
   if (n_aux > 0) {
+    std::vector<double> tau_aa, tau_ab, tau_bb;
+    build_uhf_tau(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
     const std::size_t slice_max = std::min(aux_tile, n_aux);
     std::vector<double> arena(
         ladder_aot::ucc_df_ladder_primal_arena_elements(oa, ob, va, vb, slice_max), 0.0);
@@ -1550,9 +1060,9 @@ void eval_uccsd_residuals(const UccsdIntegrals& g, const UccsdIntermediates& c,
       lin.fit_left_beta = g.bb_vv.data() + p0 * vb * vb;
       lin.raw_right_alpha = g.ba_vv.data() + p0 * va * va;
       lin.raw_right_beta = g.bb_vv.data() + p0 * vb * vb;
-      lin.tau_aa = c.tau_aa.data();
-      lin.tau_ab = c.tau_ab.data();
-      lin.tau_bb = c.tau_bb.data();
+      lin.tau_aa = tau_aa.data();
+      lin.tau_ab = tau_ab.data();
+      lin.tau_bb = tau_bb.data();
       const auto lout = ladder_aot::run_ucc_df_ladder_primal_cpu(
           oa, ob, va, vb, ps, lin, arena.data(), arena.size(), &dispatch_uccsd_gemm);
       work_acc += ladder_aot::ucc_df_ladder_primal_contraction_work(oa, ob, va, vb, ps);
@@ -1561,304 +1071,137 @@ void eval_uccsd_residuals(const UccsdIntegrals& g, const UccsdIntermediates& c,
       for (std::size_t k = 0; k < r2bb.size(); ++k) r2bb[k] += lout.r2bb[k];
     }
   }
-
-  // Doubles residual r2aa.
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t j = 0; j < oa; ++j) {
-      for (std::size_t a = 0; a < va; ++a) {
-        for (std::size_t b = 0; b < va; ++b) {
-          const std::size_t ijab = ((i * oa + j) * va + a) * va + b;
-          double acc = g.goovv_aa[ijab];
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t n = 0; n < oa; ++n)
-              acc += 0.5 * c.tau_aa[((m * oa + n) * va + a) * va + b] *
-                     c.Woooo_aa[((m * oa + n) * oa + i) * oa + j];
-          for (std::size_t m = 0; m < oa; ++m) {
-            acc -= t1a[m * va + a] * c.X_aa[((i * oa + j) * oa + m) * va + b] -
-                   t1a[m * va + b] * c.X_aa[((i * oa + j) * oa + m) * va + a];
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            acc += t2aa[((i * oa + j) * va + a) * va + e] * c.Fvv_da[b * va + e] -
-                   t2aa[((i * oa + j) * va + b) * va + e] * c.Fvv_da[a * va + e];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            acc -= t2aa[((i * oa + m) * va + a) * va + b] * c.Foo_da[m * oa + j] -
-                   t2aa[((j * oa + m) * va + a) * va + b] * c.Foo_da[m * oa + i];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              const double w_mbej = c.Wovvo_aaaa[((m * va + b) * va + e) * oa + j];
-              const double w_mbei = c.Wovvo_aaaa[((m * va + b) * va + e) * oa + i];
-              const double w_maej = c.Wovvo_aaaa[((m * va + a) * va + e) * oa + j];
-              const double w_maei = c.Wovvo_aaaa[((m * va + a) * va + e) * oa + i];
-              acc += t2aa[((i * oa + m) * va + a) * va + e] * w_mbej -
-                     t2aa[((j * oa + m) * va + a) * va + e] * w_mbei -
-                     t2aa[((i * oa + m) * va + b) * va + e] * w_maej +
-                     t2aa[((j * oa + m) * va + b) * va + e] * w_maei;
-              acc +=
-                  t1a[i * va + e] * t1a[m * va + a] * g.govov_aa[((m * va + b) * oa + j) * va + e] -
-                  t1a[j * va + e] * t1a[m * va + a] * g.govov_aa[((m * va + b) * oa + i) * va + e] -
-                  t1a[i * va + e] * t1a[m * va + b] * g.govov_aa[((m * va + a) * oa + j) * va + e] +
-                  t1a[j * va + e] * t1a[m * va + b] * g.govov_aa[((m * va + a) * oa + i) * va + e];
-            }
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < vb; ++e) {
-              acc += t2ab[((i * ob + m) * va + a) * vb + e] *
-                         c.Wovvo_baba[((m * va + b) * vb + e) * oa + j] -
-                     t2ab[((j * ob + m) * va + a) * vb + e] *
-                         c.Wovvo_baba[((m * va + b) * vb + e) * oa + i] -
-                     t2ab[((i * ob + m) * va + b) * vb + e] *
-                         c.Wovvo_baba[((m * va + a) * vb + e) * oa + j] +
-                     t2ab[((j * ob + m) * va + b) * vb + e] *
-                         c.Wovvo_baba[((m * va + a) * vb + e) * oa + i];
-            }
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            acc += t1a[i * va + e] * g.govvv_aa[((j * va + e) * va + b) * va + a] -
-                   t1a[j * va + e] * g.govvv_aa[((i * va + e) * va + b) * va + a];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            acc -= t1a[m * va + a] * g.gooov_aa[((i * oa + j) * oa + m) * va + b] -
-                   t1a[m * va + b] * g.gooov_aa[((i * oa + j) * oa + m) * va + a];
-          }
-          r2aa[ijab] += acc;
-        }
-      }
-    }
-  }
-
-  // Doubles residual r2bb.
-  for (std::size_t i = 0; i < ob; ++i) {
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t a = 0; a < vb; ++a) {
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t ijab = ((i * ob + j) * vb + a) * vb + b;
-          double acc = g.goovv_bb[ijab];
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t n = 0; n < ob; ++n)
-              acc += 0.5 * c.tau_bb[((m * ob + n) * vb + a) * vb + b] *
-                     c.Woooo_bb[((m * ob + n) * ob + i) * ob + j];
-          for (std::size_t m = 0; m < ob; ++m) {
-            acc -= t1b[m * vb + a] * c.X_bb[((i * ob + j) * ob + m) * vb + b] -
-                   t1b[m * vb + b] * c.X_bb[((i * ob + j) * ob + m) * vb + a];
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            acc += t2bb[((i * ob + j) * vb + a) * vb + e] * c.Fvv_db[b * vb + e] -
-                   t2bb[((i * ob + j) * vb + b) * vb + e] * c.Fvv_db[a * vb + e];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            acc -= t2bb[((i * ob + m) * vb + a) * vb + b] * c.Foo_db[m * ob + j] -
-                   t2bb[((j * ob + m) * vb + a) * vb + b] * c.Foo_db[m * ob + i];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < vb; ++e) {
-              const double w_mbej = c.Wovvo_bbbb[((m * vb + b) * vb + e) * ob + j];
-              const double w_mbei = c.Wovvo_bbbb[((m * vb + b) * vb + e) * ob + i];
-              const double w_maej = c.Wovvo_bbbb[((m * vb + a) * vb + e) * ob + j];
-              const double w_maei = c.Wovvo_bbbb[((m * vb + a) * vb + e) * ob + i];
-              acc += t2bb[((i * ob + m) * vb + a) * vb + e] * w_mbej -
-                     t2bb[((j * ob + m) * vb + a) * vb + e] * w_mbei -
-                     t2bb[((i * ob + m) * vb + b) * vb + e] * w_maej +
-                     t2bb[((j * ob + m) * vb + b) * vb + e] * w_maei;
-              acc +=
-                  t1b[i * vb + e] * t1b[m * vb + a] * g.govov_bb[((m * vb + b) * ob + j) * vb + e] -
-                  t1b[j * vb + e] * t1b[m * vb + a] * g.govov_bb[((m * vb + b) * ob + i) * vb + e] -
-                  t1b[i * vb + e] * t1b[m * vb + b] * g.govov_bb[((m * vb + a) * ob + j) * vb + e] +
-                  t1b[j * vb + e] * t1b[m * vb + b] * g.govov_bb[((m * vb + a) * ob + i) * vb + e];
-            }
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              acc += t2ab[((m * ob + i) * va + e) * vb + a] *
-                         c.Wovvo_abab[((m * vb + b) * va + e) * ob + j] -
-                     t2ab[((m * ob + j) * va + e) * vb + a] *
-                         c.Wovvo_abab[((m * vb + b) * va + e) * ob + i] -
-                     t2ab[((m * ob + i) * va + e) * vb + b] *
-                         c.Wovvo_abab[((m * vb + a) * va + e) * ob + j] +
-                     t2ab[((m * ob + j) * va + e) * vb + b] *
-                         c.Wovvo_abab[((m * vb + a) * va + e) * ob + i];
-            }
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            acc += t1b[i * vb + e] * g.govvv_bb[((j * vb + e) * vb + b) * vb + a] -
-                   t1b[j * vb + e] * g.govvv_bb[((i * vb + e) * vb + b) * vb + a];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            acc -= t1b[m * vb + a] * g.gooov_bb[((i * ob + j) * ob + m) * vb + b] -
-                   t1b[m * vb + b] * g.gooov_bb[((i * ob + j) * ob + m) * vb + a];
-          }
-          r2bb[ijab] += acc;
-        }
-      }
-    }
-  }
-
-  // Doubles residual r2ab (i=a, j=b, a=a, b=b).
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t a = 0; a < va; ++a) {
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t ijab = ((i * ob + j) * va + a) * vb + b;
-          double acc = g.goovv_ab[ijab];
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t n = 0; n < ob; ++n)
-              acc += c.tau_ab[((m * ob + n) * va + a) * vb + b] *
-                     c.Woooo_ab[((m * ob + n) * oa + i) * ob + j];
-          for (std::size_t m = 0; m < oa; ++m)
-            acc -= t1a[m * va + a] * c.X_ab1[((i * ob + j) * oa + m) * vb + b];
-          for (std::size_t m = 0; m < ob; ++m)
-            acc -= t1b[m * vb + b] * c.X_ab2[((i * ob + j) * ob + m) * va + a];
-          for (std::size_t e = 0; e < vb; ++e)
-            acc += t2ab[((i * ob + j) * va + a) * vb + e] * c.Fvv_db[b * vb + e];
-          for (std::size_t e = 0; e < va; ++e)
-            acc += t2ab[((i * ob + j) * va + e) * vb + b] * c.Fvv_da[a * va + e];
-          for (std::size_t m = 0; m < ob; ++m)
-            acc -= t2ab[((i * ob + m) * va + a) * vb + b] * c.Foo_db[m * ob + j];
-          for (std::size_t m = 0; m < oa; ++m)
-            acc -= t2ab[((m * ob + j) * va + a) * vb + b] * c.Foo_da[m * oa + i];
-          // P(ij)P(ab) t2(i,m,a,e) Wovvo(m,b,e,j):
-          // (i,j,a,b): m=a,e=a -> t2aa(i,m,a,e) Wovvo_abab(m,b,e,j); m=b,e=b -> t2ab(i,m,a,e)
-          // Wovvo_bbbb(m,b,e,j)
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < va; ++e)
-              acc += t2aa[((i * oa + m) * va + a) * va + e] *
-                     c.Wovvo_abab[((m * vb + b) * va + e) * ob + j];
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < vb; ++e)
-              acc += t2ab[((i * ob + m) * va + a) * vb + e] *
-                     c.Wovvo_bbbb[((m * vb + b) * vb + e) * ob + j];
-          // -(j,i,a,b): -t2(j_b, m, a_a, e) Wovvo(m, b_b, e, i_a) -> m=a,e=b: t2(j_b,m_a,a_a,e_b) =
-          // -t2ab(m_a,j_b,a_a,e_b), so -(-) = +
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < vb; ++e)
-              acc += t2ab[((m * ob + j) * va + a) * vb + e] *
-                     c.Wovvo_abba[((m * vb + b) * vb + e) * oa + i];
-          // -(i,j,b,a): -t2(i_a, m, b_b, e) Wovvo(m, a_a, e, j_b) -> m=b,e=a: t2(i_a,m_b,b_b,e_a) =
-          // -t2ab(i_a,m_b,e_a,b_b), so -(-) = +
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < va; ++e)
-              acc += t2ab[((i * ob + m) * va + e) * vb + b] *
-                     c.Wovvo_baab[((m * va + a) * va + e) * ob + j];
-          // +(j,i,b,a): +t2(j_b, m, b_b, e) Wovvo(m, a_a, e, i_a):
-          //   m=b,e=b -> t2bb(j,m,b,e) Wovvo_baba(m,a,e,i); m=a,e=a -> t2ab(m,j,e,b)
-          //   Wovvo_aaaa(m,a,e,i)
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < vb; ++e)
-              acc += t2bb[((j * ob + m) * vb + b) * vb + e] *
-                     c.Wovvo_baba[((m * va + a) * vb + e) * oa + i];
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < va; ++e)
-              acc += t2ab[((m * ob + j) * va + e) * vb + b] *
-                     c.Wovvo_aaaa[((m * va + a) * va + e) * oa + i];
-
-          // P(ij)P(ab) t1(i,e) t1(m,a) govov(m,b,j,e):
-          // (i,j,a,b): e=a,m=a -> govov_abba(m,b,j,e) = -goovv_ab(m,j,e,b)
-          // -(j,i,a,b): e=b,m=a -> -t1b(j,e) t1a(m,a) govov_ab(m,b,i,e)
-          // -(i,j,b,a): e=a,m=b -> -t1a(i,e) t1b(m,b) govov_ba(m,a,j,e)
-          // +(j,i,b,a): e=b,m=b -> t1b(j,e) t1b(m,b) govov_baab(m,a,i,e) = -t1b(j,e) t1b(m,b)
-          // goovv_ab(i,m,a,e)
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              acc -=
-                  t1a[i * va + e] * t1a[m * va + a] * g.goovv_ab[((m * ob + j) * va + e) * vb + b];
-            }
-            for (std::size_t e = 0; e < vb; ++e) {
-              acc -=
-                  t1b[j * vb + e] * t1a[m * va + a] * g.govov_ab[((m * vb + b) * oa + i) * vb + e];
-            }
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              acc -=
-                  t1a[i * va + e] * t1b[m * vb + b] * g.govov_ba[((m * va + a) * ob + j) * va + e];
-            }
-            for (std::size_t e = 0; e < vb; ++e) {
-              acc -=
-                  t1b[j * vb + e] * t1b[m * vb + b] * g.goovv_ab[((i * ob + m) * va + a) * vb + e];
-            }
-          }
-          // P(ij) t1(i,e) govvv(j,e,b,a):
-          // +t1a(i,e) govvv_baab(j_b, e_a, b_b, a_a) = -t1a(i,e) govvv_ba(j_b, e_a, b_b, a_a)?
-          // Wait: <j_b e_a || b_b a_a> = (j_b b_b | e_a a_a) = +govvv_ba[j_b, e_a, b_b, a_a]!
-          // -t1b(j,e) govvv_abba(i_a, e_b, b_b, a_a) = -(-(i_a a_a | e_b b_b)) = +t1b(j,e)
-          // govvv_ab[i_a, e_b, a_a, b_b]!
-          for (std::size_t e = 0; e < va; ++e)
-            acc += t1a[i * va + e] * g.govvv_ba[((j * va + e) * vb + b) * va + a];
-          for (std::size_t e = 0; e < vb; ++e)
-            acc += t1b[j * vb + e] * g.govvv_ab[((i * vb + e) * va + a) * vb + b];
-          // -P(ab) t1(m,a) gooov(i,j,m,b):
-          // -t1a(m,a) gooov_ab(i,j,m,b) + t1b(m,b) gooov_abba(i_a,j_b,m_b,a_a)
-          //   where gooov_abba(i_a,j_b,m_b,a_a) = -gooov_ba(j_b,i_a,m_b,a_a) -> -t1b(m,b)
-          //   gooov_ba(j,i,m,a)!
-          for (std::size_t m = 0; m < oa; ++m)
-            acc -= t1a[m * va + a] * g.gooov_ab[((i * ob + j) * oa + m) * vb + b];
-          for (std::size_t m = 0; m < ob; ++m)
-            acc -= t1b[m * vb + b] * g.gooov_ba[((j * oa + i) * ob + m) * va + a];
-          r2ab[ijab] += acc;
-        }
-      }
-    }
-  }
 }
 
-// Exact reverse-mode VJP of eval_uccsd_residuals wrt amplitudes (t1a, t1b, t2aa, t2ab, t2bb)
-// and optionally wrt integrals (bg != nullptr). Uses build-time AOT `ucc_df_ladder_tau_vjp` and
-// `ucc_df_ladder_factor_vjp` (ZERO dense O(V^4) ERI allocation!).
-void uccsd_residual_vjp(const UccsdIntegrals& g, const UccsdIntermediates& c,
-                        const std::vector<double>& t1a, const std::vector<double>& t1b,
-                        const std::vector<double>& t2aa, const std::vector<double>& t2ab,
-                        const std::vector<double>& t2bb, const std::vector<double>& bar_r1a,
-                        const std::vector<double>& bar_r1b, const std::vector<double>& bar_r2aa,
-                        const std::vector<double>& bar_r2ab, const std::vector<double>& bar_r2bb,
-                        std::size_t aux_tile, std::vector<double>& bar_t1a,
-                        std::vector<double>& bar_t1b, std::vector<double>& bar_t2aa,
-                        std::vector<double>& bar_t2ab, std::vector<double>& bar_t2bb,
-                        UccsdIntegralCotangents* bg, std::size_t& work_acc) {
+// Exact compiler-derived reverse-mode VJP of DF-UCCSD energy and residuals wrt amplitudes
+// and optionally canonical integrals (`bg != nullptr`), using `df_uccsd_core_{amp,param}_vjp`
+// and `ucc_df_ladder_{tau,factor}_vjp` (ZERO hand-written adjoints, ZERO O(V^4)!).
+void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& t1a,
+                            const std::vector<double>& t1b, const std::vector<double>& t2aa,
+                            const std::vector<double>& t2ab, const std::vector<double>& t2bb,
+                            double bar_energy, const std::vector<double>& bar_r1a,
+                            const std::vector<double>& bar_r1b, const std::vector<double>& bar_r2aa,
+                            const std::vector<double>& bar_r2ab,
+                            const std::vector<double>& bar_r2bb, std::size_t aux_tile,
+                            std::vector<double>& bar_t1a, std::vector<double>& bar_t1b,
+                            std::vector<double>& bar_t2aa, std::vector<double>& bar_t2ab,
+                            std::vector<double>& bar_t2bb, UccsdIntegralCotangents* bg,
+                            std::size_t& work_acc) {
+  namespace core_aot = generativeqc::cc::df_uccsd_core_aot;
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_aot;
   const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb, n_aux = g.n_aux;
   const bool do_p = (bg != nullptr);
 
-  bar_t1a.assign(oa * va, 0.0);
-  bar_t1b.assign(ob * vb, 0.0);
-  bar_t2aa.assign(oa * oa * va * va, 0.0);
-  bar_t2ab.assign(oa * ob * va * vb, 0.0);
-  bar_t2bb.assign(ob * ob * vb * vb, 0.0);
+  {
+    std::vector<double> amp_arena(core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb),
+                                  0.0);
+    core_aot::df_uccsd_core_amp_vjp_Inputs ain{};
+    ain.bar_correlation_energy = &bar_energy;
+    ain.bar_r1a = bar_r1a.data();
+    ain.bar_r1b = bar_r1b.data();
+    ain.bar_r2aa = bar_r2aa.data();
+    ain.bar_r2ab = bar_r2ab.data();
+    ain.bar_r2bb = bar_r2bb.data();
+    ain.foo_a = g.foo_a.data();
+    ain.foo_b = g.foo_b.data();
+    ain.fov_a = g.fov_a.data();
+    ain.fov_b = g.fov_b.data();
+    ain.fvv_a = g.fvv_a.data();
+    ain.fvv_b = g.fvv_b.data();
+    ain.goooo_aa = g.goooo_aa.data();
+    ain.goooo_ab = g.goooo_ab.data();
+    ain.goooo_bb = g.goooo_bb.data();
+    ain.gooov_aa = g.gooov_aa.data();
+    ain.gooov_ab = g.gooov_ab.data();
+    ain.gooov_ba = g.gooov_ba.data();
+    ain.gooov_bb = g.gooov_bb.data();
+    ain.goovv_aa = g.goovv_aa.data();
+    ain.goovv_ab = g.goovv_ab.data();
+    ain.goovv_bb = g.goovv_bb.data();
+    ain.govov_aa = g.govov_aa.data();
+    ain.govov_ab = g.govov_ab.data();
+    ain.govov_ba = g.govov_ba.data();
+    ain.govov_bb = g.govov_bb.data();
+    ain.govvv_aa = g.govvv_aa.data();
+    ain.govvv_ab = g.govvv_ab.data();
+    ain.govvv_ba = g.govvv_ba.data();
+    ain.govvv_bb = g.govvv_bb.data();
+    ain.t1a = t1a.data();
+    ain.t1b = t1b.data();
+    ain.t2aa = t2aa.data();
+    ain.t2ab = t2ab.data();
+    ain.t2bb = t2bb.data();
+    const auto aout = core_aot::run_df_uccsd_core_amp_vjp_cpu(
+        oa, ob, va, vb, ain, amp_arena.data(), amp_arena.size(), &dispatch_uccsd_gemm);
+    work_acc += core_aot::df_uccsd_core_amp_vjp_contraction_work(oa, ob, va, vb);
+    bar_t1a.assign(aout.bar_t1a, aout.bar_t1a + oa * va);
+    bar_t1b.assign(aout.bar_t1b, aout.bar_t1b + ob * vb);
+    bar_t2aa.assign(aout.bar_t2aa, aout.bar_t2aa + oa * oa * va * va);
+    bar_t2ab.assign(aout.bar_t2ab, aout.bar_t2ab + oa * ob * va * vb);
+    bar_t2bb.assign(aout.bar_t2bb, aout.bar_t2bb + ob * ob * vb * vb);
+  }
 
-  std::vector<double> bar_tau_aa(oa * oa * va * va, 0.0);
-  std::vector<double> bar_tau_bb(ob * ob * vb * vb, 0.0);
-  std::vector<double> bar_tau_ab(oa * ob * va * vb, 0.0);
-  std::vector<double> bar_tauh_aa(oa * oa * va * va, 0.0);
-  std::vector<double> bar_tauh_bb(ob * ob * vb * vb, 0.0);
-  std::vector<double> bar_tauh_ab(oa * ob * va * vb, 0.0);
+  if (do_p) {
+    std::vector<double> param_arena(
+        core_aot::df_uccsd_core_param_vjp_arena_elements(oa, ob, va, vb), 0.0);
+    core_aot::df_uccsd_core_param_vjp_Inputs pin{};
+    pin.bar_correlation_energy = &bar_energy;
+    pin.bar_r1a = bar_r1a.data();
+    pin.bar_r1b = bar_r1b.data();
+    pin.bar_r2aa = bar_r2aa.data();
+    pin.bar_r2ab = bar_r2ab.data();
+    pin.bar_r2bb = bar_r2bb.data();
+    pin.t1a = t1a.data();
+    pin.t1b = t1b.data();
+    pin.t2aa = t2aa.data();
+    pin.t2ab = t2ab.data();
+    pin.t2bb = t2bb.data();
+    const auto pout = core_aot::run_df_uccsd_core_param_vjp_cpu(
+        oa, ob, va, vb, pin, param_arena.data(), param_arena.size(), &dispatch_uccsd_gemm);
+    work_acc += core_aot::df_uccsd_core_param_vjp_contraction_work(oa, ob, va, vb);
+    auto accum = [](std::vector<double>& dst, const double* src) {
+      for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += src[k];
+    };
+    accum(bg->bar_foo_a, pout.bar_foo_a);
+    accum(bg->bar_foo_b, pout.bar_foo_b);
+    accum(bg->bar_fov_a, pout.bar_fov_a);
+    accum(bg->bar_fov_b, pout.bar_fov_b);
+    accum(bg->bar_fvv_a, pout.bar_fvv_a);
+    accum(bg->bar_fvv_b, pout.bar_fvv_b);
+    accum(bg->bar_goooo_aa, pout.bar_goooo_aa);
+    accum(bg->bar_goooo_ab, pout.bar_goooo_ab);
+    accum(bg->bar_goooo_bb, pout.bar_goooo_bb);
+    accum(bg->bar_gooov_aa, pout.bar_gooov_aa);
+    accum(bg->bar_gooov_ab, pout.bar_gooov_ab);
+    accum(bg->bar_gooov_ba, pout.bar_gooov_ba);
+    accum(bg->bar_gooov_bb, pout.bar_gooov_bb);
+    accum(bg->bar_goovv_aa, pout.bar_goovv_aa);
+    accum(bg->bar_goovv_ab, pout.bar_goovv_ab);
+    accum(bg->bar_goovv_bb, pout.bar_goovv_bb);
+    accum(bg->bar_govov_aa, pout.bar_govov_aa);
+    accum(bg->bar_govov_ab, pout.bar_govov_ab);
+    accum(bg->bar_govov_ba, pout.bar_govov_ba);
+    accum(bg->bar_govov_bb, pout.bar_govov_bb);
+    accum(bg->bar_govvv_aa, pout.bar_govvv_aa);
+    accum(bg->bar_govvv_ab, pout.bar_govvv_ab);
+    accum(bg->bar_govvv_ba, pout.bar_govvv_ba);
+    accum(bg->bar_govvv_bb, pout.bar_govvv_bb);
+  }
 
-  std::vector<double> bar_Fvv_a(va * va, 0.0), bar_Fvv_b(vb * vb, 0.0);
-  std::vector<double> bar_Foo_a(oa * oa, 0.0), bar_Foo_b(ob * ob, 0.0);
-  std::vector<double> bar_Fov_a(oa * va, 0.0), bar_Fov_b(ob * vb, 0.0);
-  std::vector<double> bar_Fvv_da(va * va, 0.0), bar_Fvv_db(vb * vb, 0.0);
-  std::vector<double> bar_Foo_da(oa * oa, 0.0), bar_Foo_db(ob * ob, 0.0);
-  std::vector<double> bar_Woooo_aa(c.Woooo_aa.size(), 0.0);
-  std::vector<double> bar_Woooo_bb(c.Woooo_bb.size(), 0.0);
-  std::vector<double> bar_Woooo_ab(c.Woooo_ab.size(), 0.0);
-  std::vector<double> bar_Wovvo_aaaa(c.Wovvo_aaaa.size(), 0.0);
-  std::vector<double> bar_Wovvo_bbbb(c.Wovvo_bbbb.size(), 0.0);
-  std::vector<double> bar_Wovvo_abab(c.Wovvo_abab.size(), 0.0);
-  std::vector<double> bar_Wovvo_baba(c.Wovvo_baba.size(), 0.0);
-  std::vector<double> bar_Wovvo_abba(c.Wovvo_abba.size(), 0.0);
-  std::vector<double> bar_Wovvo_baab(c.Wovvo_baab.size(), 0.0);
-  std::vector<double> bar_X_aa(c.X_aa.size(), 0.0);
-  std::vector<double> bar_X_bb(c.X_bb.size(), 0.0);
-  std::vector<double> bar_X_ab1(c.X_ab1.size(), 0.0);
-  std::vector<double> bar_X_ab2(c.X_ab2.size(), 0.0);
-
-  // 1. Bare DF virtual ladder VJP via build-time AOT kernels (ZERO O(V^4)!).
   if (n_aux > 0) {
+    std::vector<double> tau_aa, tau_ab, tau_bb;
+    if (do_p) {
+      build_uhf_tau(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
+    }
     const std::size_t slice_max = std::min(aux_tile, n_aux);
-    const std::size_t arena_tau_sz =
+    const std::size_t tau_arena_sz =
         ladder_aot::ucc_df_ladder_tau_vjp_arena_elements(oa, ob, va, vb, slice_max);
-    const std::size_t arena_fac_sz =
+    const std::size_t fac_arena_sz =
         do_p ? ladder_aot::ucc_df_ladder_factor_vjp_arena_elements(oa, ob, va, vb, slice_max) : 0;
-    std::vector<double> arena(std::max(arena_tau_sz, arena_fac_sz), 0.0);
+    std::vector<double> arena(std::max(tau_arena_sz, fac_arena_sz), 0.0);
+    std::vector<double> bar_tau_aa(oa * oa * va * va, 0.0);
+    std::vector<double> bar_tau_ab(oa * ob * va * vb, 0.0);
+    std::vector<double> bar_tau_bb(ob * ob * vb * vb, 0.0);
     for (std::size_t p0 = 0; p0 < n_aux; p0 += aux_tile) {
       const std::size_t ps = std::min(aux_tile, n_aux - p0);
       ladder_aot::ucc_df_ladder_tau_vjp_Inputs tin{};
@@ -1875,6 +1218,7 @@ void uccsd_residual_vjp(const UccsdIntegrals& g, const UccsdIntermediates& c,
       for (std::size_t k = 0; k < bar_tau_aa.size(); ++k) bar_tau_aa[k] += tout.bar_tau_aa[k];
       for (std::size_t k = 0; k < bar_tau_ab.size(); ++k) bar_tau_ab[k] += tout.bar_tau_ab[k];
       for (std::size_t k = 0; k < bar_tau_bb.size(); ++k) bar_tau_bb[k] += tout.bar_tau_bb[k];
+
       if (do_p) {
         ladder_aot::ucc_df_ladder_factor_vjp_Inputs fin{};
         fin.bar_r2aa = bar_r2aa.data();
@@ -1884,1158 +1228,62 @@ void uccsd_residual_vjp(const UccsdIntegrals& g, const UccsdIntermediates& c,
         fin.fit_left_beta = g.bb_vv.data() + p0 * vb * vb;
         fin.raw_right_alpha = g.ba_vv.data() + p0 * va * va;
         fin.raw_right_beta = g.bb_vv.data() + p0 * vb * vb;
-        fin.tau_aa = c.tau_aa.data();
-        fin.tau_ab = c.tau_ab.data();
-        fin.tau_bb = c.tau_bb.data();
+        fin.tau_aa = tau_aa.data();
+        fin.tau_ab = tau_ab.data();
+        fin.tau_bb = tau_bb.data();
         const auto fout = ladder_aot::run_ucc_df_ladder_factor_vjp_cpu(
             oa, ob, va, vb, ps, fin, arena.data(), arena.size(), &dispatch_uccsd_gemm);
         work_acc += ladder_aot::ucc_df_ladder_factor_vjp_contraction_work(oa, ob, va, vb, ps);
-        double* dsta = bg->bar_ba_vv.data() + p0 * va * va;
         for (std::size_t k = 0; k < ps * va * va; ++k) {
-          dsta[k] += fout.bar_fit_left_alpha[k] + fout.bar_raw_right_alpha[k];
+          bg->bar_ba_vv[p0 * va * va + k] +=
+              fout.bar_fit_left_alpha[k] + fout.bar_raw_right_alpha[k];
         }
-        double* dstb = bg->bar_bb_vv.data() + p0 * vb * vb;
         for (std::size_t k = 0; k < ps * vb * vb; ++k) {
-          dstb[k] += fout.bar_fit_left_beta[k] + fout.bar_raw_right_beta[k];
+          bg->bar_bb_vv[p0 * vb * vb + k] += fout.bar_fit_left_beta[k] + fout.bar_raw_right_beta[k];
         }
       }
     }
+    for (std::size_t i = 0; i < oa; ++i)
+      for (std::size_t j = 0; j < oa; ++j)
+        for (std::size_t a = 0; a < va; ++a)
+          for (std::size_t b = 0; b < va; ++b) {
+            const std::size_t idx = ((i * oa + j) * va + a) * va + b;
+            const double wt = bar_tau_aa[idx];
+            bar_t2aa[idx] += wt;
+            if (wt != 0.0) {
+              bar_t1a[i * va + a] += wt * t1a[j * va + b];
+              bar_t1a[j * va + b] += wt * t1a[i * va + a];
+              bar_t1a[i * va + b] -= wt * t1a[j * va + a];
+              bar_t1a[j * va + a] -= wt * t1a[i * va + b];
+            }
+          }
+    for (std::size_t i = 0; i < ob; ++i)
+      for (std::size_t j = 0; j < ob; ++j)
+        for (std::size_t a = 0; a < vb; ++a)
+          for (std::size_t b = 0; b < vb; ++b) {
+            const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
+            const double wt = bar_tau_bb[idx];
+            bar_t2bb[idx] += wt;
+            if (wt != 0.0) {
+              bar_t1b[i * vb + a] += wt * t1b[j * vb + b];
+              bar_t1b[j * vb + b] += wt * t1b[i * vb + a];
+              bar_t1b[i * vb + b] -= wt * t1b[j * vb + a];
+              bar_t1b[j * vb + a] -= wt * t1b[i * vb + b];
+            }
+          }
+    for (std::size_t i = 0; i < oa; ++i)
+      for (std::size_t j = 0; j < ob; ++j)
+        for (std::size_t a = 0; a < va; ++a)
+          for (std::size_t b = 0; b < vb; ++b) {
+            const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
+            const double wt = bar_tau_ab[idx];
+            bar_t2ab[idx] += wt;
+            if (wt != 0.0) {
+              bar_t1a[i * va + a] += wt * t1b[j * vb + b];
+              bar_t1b[j * vb + b] += wt * t1a[i * va + a];
+            }
+          }
   }
-
-  // 2. Backprop r2aa.
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t j = 0; j < oa; ++j) {
-      for (std::size_t a = 0; a < va; ++a) {
-        for (std::size_t b = 0; b < va; ++b) {
-          const std::size_t ijab = ((i * oa + j) * va + a) * va + b;
-          const double w = bar_r2aa[ijab];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goovv_aa[ijab] += w;
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t n = 0; n < oa; ++n) {
-              const std::size_t mnab = ((m * oa + n) * va + a) * va + b;
-              const std::size_t mnij = ((m * oa + n) * oa + i) * oa + j;
-              bar_tau_aa[mnab] += 0.5 * w * c.Woooo_aa[mnij];
-              bar_Woooo_aa[mnij] += 0.5 * w * c.tau_aa[mnab];
-            }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t ijmb = ((i * oa + j) * oa + m) * va + b;
-            const std::size_t ijma = ((i * oa + j) * oa + m) * va + a;
-            bar_t1a[m * va + a] -= w * c.X_aa[ijmb];
-            bar_X_aa[ijmb] -= w * t1a[m * va + a];
-            bar_t1a[m * va + b] += w * c.X_aa[ijma];
-            bar_X_aa[ijma] += w * t1a[m * va + b];
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t ijae = ((i * oa + j) * va + a) * va + e;
-            const std::size_t ijbe = ((i * oa + j) * va + b) * va + e;
-            bar_t2aa[ijae] += w * c.Fvv_da[b * va + e];
-            bar_Fvv_da[b * va + e] += w * t2aa[ijae];
-            bar_t2aa[ijbe] -= w * c.Fvv_da[a * va + e];
-            bar_Fvv_da[a * va + e] -= w * t2aa[ijbe];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t imab = ((i * oa + m) * va + a) * va + b;
-            const std::size_t jmab = ((j * oa + m) * va + a) * va + b;
-            bar_t2aa[imab] -= w * c.Foo_da[m * oa + j];
-            bar_Foo_da[m * oa + j] -= w * t2aa[imab];
-            bar_t2aa[jmab] += w * c.Foo_da[m * oa + i];
-            bar_Foo_da[m * oa + i] += w * t2aa[jmab];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t imae = ((i * oa + m) * va + a) * va + e;
-              const std::size_t jmae = ((j * oa + m) * va + a) * va + e;
-              const std::size_t imbe = ((i * oa + m) * va + b) * va + e;
-              const std::size_t jmbe = ((j * oa + m) * va + b) * va + e;
-              const std::size_t wmbej = ((m * va + b) * va + e) * oa + j;
-              const std::size_t wmbei = ((m * va + b) * va + e) * oa + i;
-              const std::size_t wmaej = ((m * va + a) * va + e) * oa + j;
-              const std::size_t wmaei = ((m * va + a) * va + e) * oa + i;
-              bar_t2aa[imae] += w * c.Wovvo_aaaa[wmbej];
-              bar_Wovvo_aaaa[wmbej] += w * t2aa[imae];
-              bar_t2aa[jmae] -= w * c.Wovvo_aaaa[wmbei];
-              bar_Wovvo_aaaa[wmbei] -= w * t2aa[jmae];
-              bar_t2aa[imbe] -= w * c.Wovvo_aaaa[wmaej];
-              bar_Wovvo_aaaa[wmaej] -= w * t2aa[imbe];
-              bar_t2aa[jmbe] += w * c.Wovvo_aaaa[wmaei];
-              bar_Wovvo_aaaa[wmaei] += w * t2aa[jmbe];
-
-              const std::size_t gmbje = ((m * va + b) * oa + j) * va + e;
-              const std::size_t gmbie = ((m * va + b) * oa + i) * va + e;
-              const std::size_t gmaje = ((m * va + a) * oa + j) * va + e;
-              const std::size_t gmaie = ((m * va + a) * oa + i) * va + e;
-              bar_t1a[i * va + e] +=
-                  w * t1a[m * va + a] * g.govov_aa[gmbje] - w * t1a[m * va + b] * g.govov_aa[gmaje];
-              bar_t1a[j * va + e] -=
-                  w * t1a[m * va + a] * g.govov_aa[gmbie] - w * t1a[m * va + b] * g.govov_aa[gmaie];
-              bar_t1a[m * va + a] +=
-                  w * t1a[i * va + e] * g.govov_aa[gmbje] - w * t1a[j * va + e] * g.govov_aa[gmbie];
-              bar_t1a[m * va + b] -=
-                  w * t1a[i * va + e] * g.govov_aa[gmaje] - w * t1a[j * va + e] * g.govov_aa[gmaie];
-              if (do_p) {
-                bg->bar_govov_aa[gmbje] += w * t1a[i * va + e] * t1a[m * va + a];
-                bg->bar_govov_aa[gmbie] -= w * t1a[j * va + e] * t1a[m * va + a];
-                bg->bar_govov_aa[gmaje] -= w * t1a[i * va + e] * t1a[m * va + b];
-                bg->bar_govov_aa[gmaie] += w * t1a[j * va + e] * t1a[m * va + b];
-              }
-            }
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t imae = ((i * ob + m) * va + a) * vb + e;
-              const std::size_t jmae = ((j * ob + m) * va + a) * vb + e;
-              const std::size_t imbe = ((i * ob + m) * va + b) * vb + e;
-              const std::size_t jmbe = ((j * ob + m) * va + b) * vb + e;
-              const std::size_t wmbej = ((m * va + b) * vb + e) * oa + j;
-              const std::size_t wmbei = ((m * va + b) * vb + e) * oa + i;
-              const std::size_t wmaej = ((m * va + a) * vb + e) * oa + j;
-              const std::size_t wmaei = ((m * va + a) * vb + e) * oa + i;
-              bar_t2ab[imae] += w * c.Wovvo_baba[wmbej];
-              bar_Wovvo_baba[wmbej] += w * t2ab[imae];
-              bar_t2ab[jmae] -= w * c.Wovvo_baba[wmbei];
-              bar_Wovvo_baba[wmbei] -= w * t2ab[jmae];
-              bar_t2ab[imbe] -= w * c.Wovvo_baba[wmaej];
-              bar_Wovvo_baba[wmaej] -= w * t2ab[imbe];
-              bar_t2ab[jmbe] += w * c.Wovvo_baba[wmaei];
-              bar_Wovvo_baba[wmaei] += w * t2ab[jmbe];
-            }
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t jeba = ((j * va + e) * va + b) * va + a;
-            const std::size_t ieba = ((i * va + e) * va + b) * va + a;
-            bar_t1a[i * va + e] += w * g.govvv_aa[jeba];
-            bar_t1a[j * va + e] -= w * g.govvv_aa[ieba];
-            if (do_p) {
-              bg->bar_govvv_aa[jeba] += w * t1a[i * va + e];
-              bg->bar_govvv_aa[ieba] -= w * t1a[j * va + e];
-            }
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t ijmb = ((i * oa + j) * oa + m) * va + b;
-            const std::size_t ijma = ((i * oa + j) * oa + m) * va + a;
-            bar_t1a[m * va + a] -= w * g.gooov_aa[ijmb];
-            bar_t1a[m * va + b] += w * g.gooov_aa[ijma];
-            if (do_p) {
-              bg->bar_gooov_aa[ijmb] -= w * t1a[m * va + a];
-              bg->bar_gooov_aa[ijma] += w * t1a[m * va + b];
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 3. Backprop r2bb.
-  for (std::size_t i = 0; i < ob; ++i) {
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t a = 0; a < vb; ++a) {
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t ijab = ((i * ob + j) * vb + a) * vb + b;
-          const double w = bar_r2bb[ijab];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goovv_bb[ijab] += w;
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t n = 0; n < ob; ++n) {
-              const std::size_t mnab = ((m * ob + n) * vb + a) * vb + b;
-              const std::size_t mnij = ((m * ob + n) * ob + i) * ob + j;
-              bar_tau_bb[mnab] += 0.5 * w * c.Woooo_bb[mnij];
-              bar_Woooo_bb[mnij] += 0.5 * w * c.tau_bb[mnab];
-            }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t ijmb = ((i * ob + j) * ob + m) * vb + b;
-            const std::size_t ijma = ((i * ob + j) * ob + m) * vb + a;
-            bar_t1b[m * vb + a] -= w * c.X_bb[ijmb];
-            bar_X_bb[ijmb] -= w * t1b[m * vb + a];
-            bar_t1b[m * vb + b] += w * c.X_bb[ijma];
-            bar_X_bb[ijma] += w * t1b[m * vb + b];
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t ijae = ((i * ob + j) * vb + a) * vb + e;
-            const std::size_t ijbe = ((i * ob + j) * vb + b) * vb + e;
-            bar_t2bb[ijae] += w * c.Fvv_db[b * vb + e];
-            bar_Fvv_db[b * vb + e] += w * t2bb[ijae];
-            bar_t2bb[ijbe] -= w * c.Fvv_db[a * vb + e];
-            bar_Fvv_db[a * vb + e] -= w * t2bb[ijbe];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t imab = ((i * ob + m) * vb + a) * vb + b;
-            const std::size_t jmab = ((j * ob + m) * vb + a) * vb + b;
-            bar_t2bb[imab] -= w * c.Foo_db[m * ob + j];
-            bar_Foo_db[m * ob + j] -= w * t2bb[imab];
-            bar_t2bb[jmab] += w * c.Foo_db[m * ob + i];
-            bar_Foo_db[m * ob + i] += w * t2bb[jmab];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t imae = ((i * ob + m) * vb + a) * vb + e;
-              const std::size_t jmae = ((j * ob + m) * vb + a) * vb + e;
-              const std::size_t imbe = ((i * ob + m) * vb + b) * vb + e;
-              const std::size_t jmbe = ((j * ob + m) * vb + b) * vb + e;
-              const std::size_t wmbej = ((m * vb + b) * vb + e) * ob + j;
-              const std::size_t wmbei = ((m * vb + b) * vb + e) * ob + i;
-              const std::size_t wmaej = ((m * vb + a) * vb + e) * ob + j;
-              const std::size_t wmaei = ((m * vb + a) * vb + e) * ob + i;
-              bar_t2bb[imae] += w * c.Wovvo_bbbb[wmbej];
-              bar_Wovvo_bbbb[wmbej] += w * t2bb[imae];
-              bar_t2bb[jmae] -= w * c.Wovvo_bbbb[wmbei];
-              bar_Wovvo_bbbb[wmbei] -= w * t2bb[jmae];
-              bar_t2bb[imbe] -= w * c.Wovvo_bbbb[wmaej];
-              bar_Wovvo_bbbb[wmaej] -= w * t2bb[imbe];
-              bar_t2bb[jmbe] += w * c.Wovvo_bbbb[wmaei];
-              bar_Wovvo_bbbb[wmaei] += w * t2bb[jmbe];
-
-              const std::size_t gmbje = ((m * vb + b) * ob + j) * vb + e;
-              const std::size_t gmbie = ((m * vb + b) * ob + i) * vb + e;
-              const std::size_t gmaje = ((m * vb + a) * ob + j) * vb + e;
-              const std::size_t gmaie = ((m * vb + a) * ob + i) * vb + e;
-              bar_t1b[i * vb + e] +=
-                  w * t1b[m * vb + a] * g.govov_bb[gmbje] - w * t1b[m * vb + b] * g.govov_bb[gmaje];
-              bar_t1b[j * vb + e] -=
-                  w * t1b[m * vb + a] * g.govov_bb[gmbie] - w * t1b[m * vb + b] * g.govov_bb[gmaie];
-              bar_t1b[m * vb + a] +=
-                  w * t1b[i * vb + e] * g.govov_bb[gmbje] - w * t1b[j * vb + e] * g.govov_bb[gmbie];
-              bar_t1b[m * vb + b] -=
-                  w * t1b[i * vb + e] * g.govov_bb[gmaje] - w * t1b[j * vb + e] * g.govov_bb[gmaie];
-              if (do_p) {
-                bg->bar_govov_bb[gmbje] += w * t1b[i * vb + e] * t1b[m * vb + a];
-                bg->bar_govov_bb[gmbie] -= w * t1b[j * vb + e] * t1b[m * vb + a];
-                bg->bar_govov_bb[gmaje] -= w * t1b[i * vb + e] * t1b[m * vb + b];
-                bg->bar_govov_bb[gmaie] += w * t1b[j * vb + e] * t1b[m * vb + b];
-              }
-            }
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t miae = ((m * ob + i) * va + e) * vb + a;
-              const std::size_t mjae = ((m * ob + j) * va + e) * vb + a;
-              const std::size_t mibe = ((m * ob + i) * va + e) * vb + b;
-              const std::size_t mjbe = ((m * ob + j) * va + e) * vb + b;
-              const std::size_t wmbej = ((m * vb + b) * va + e) * ob + j;
-              const std::size_t wmbei = ((m * vb + b) * va + e) * ob + i;
-              const std::size_t wmaej = ((m * vb + a) * va + e) * ob + j;
-              const std::size_t wmaei = ((m * vb + a) * va + e) * ob + i;
-              bar_t2ab[miae] += w * c.Wovvo_abab[wmbej];
-              bar_Wovvo_abab[wmbej] += w * t2ab[miae];
-              bar_t2ab[mjae] -= w * c.Wovvo_abab[wmbei];
-              bar_Wovvo_abab[wmbei] -= w * t2ab[mjae];
-              bar_t2ab[mibe] -= w * c.Wovvo_abab[wmaej];
-              bar_Wovvo_abab[wmaej] -= w * t2ab[mibe];
-              bar_t2ab[mjbe] += w * c.Wovvo_abab[wmaei];
-              bar_Wovvo_abab[wmaei] += w * t2ab[mjbe];
-            }
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t jeba = ((j * vb + e) * vb + b) * vb + a;
-            const std::size_t ieba = ((i * vb + e) * vb + b) * vb + a;
-            bar_t1b[i * vb + e] += w * g.govvv_bb[jeba];
-            bar_t1b[j * vb + e] -= w * g.govvv_bb[ieba];
-            if (do_p) {
-              bg->bar_govvv_bb[jeba] += w * t1b[i * vb + e];
-              bg->bar_govvv_bb[ieba] -= w * t1b[j * vb + e];
-            }
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t ijmb = ((i * ob + j) * ob + m) * vb + b;
-            const std::size_t ijma = ((i * ob + j) * ob + m) * vb + a;
-            bar_t1b[m * vb + a] -= w * g.gooov_bb[ijmb];
-            bar_t1b[m * vb + b] += w * g.gooov_bb[ijma];
-            if (do_p) {
-              bg->bar_gooov_bb[ijmb] -= w * t1b[m * vb + a];
-              bg->bar_gooov_bb[ijma] += w * t1b[m * vb + b];
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Backprop r2ab.
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t a = 0; a < va; ++a) {
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t ijab = ((i * ob + j) * va + a) * vb + b;
-          const double w = bar_r2ab[ijab];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goovv_ab[ijab] += w;
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t n = 0; n < ob; ++n) {
-              const std::size_t mnab = ((m * ob + n) * va + a) * vb + b;
-              const std::size_t mnij = ((m * ob + n) * oa + i) * ob + j;
-              bar_tau_ab[mnab] += w * c.Woooo_ab[mnij];
-              bar_Woooo_ab[mnij] += w * c.tau_ab[mnab];
-            }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t idx = ((i * ob + j) * oa + m) * vb + b;
-            bar_t1a[m * va + a] -= w * c.X_ab1[idx];
-            bar_X_ab1[idx] -= w * t1a[m * va + a];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t idx = ((i * ob + j) * ob + m) * va + a;
-            bar_t1b[m * vb + b] -= w * c.X_ab2[idx];
-            bar_X_ab2[idx] -= w * t1b[m * vb + b];
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t idx = ((i * ob + j) * va + a) * vb + e;
-            bar_t2ab[idx] += w * c.Fvv_db[b * vb + e];
-            bar_Fvv_db[b * vb + e] += w * t2ab[idx];
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t idx = ((i * ob + j) * va + e) * vb + b;
-            bar_t2ab[idx] += w * c.Fvv_da[a * va + e];
-            bar_Fvv_da[a * va + e] += w * t2ab[idx];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t idx = ((i * ob + m) * va + a) * vb + b;
-            bar_t2ab[idx] -= w * c.Foo_db[m * ob + j];
-            bar_Foo_db[m * ob + j] -= w * t2ab[idx];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t idx = ((m * ob + j) * va + a) * vb + b;
-            bar_t2ab[idx] -= w * c.Foo_da[m * oa + i];
-            bar_Foo_da[m * oa + i] -= w * t2ab[idx];
-          }
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t ti = ((i * oa + m) * va + a) * va + e;
-              const std::size_t wi = ((m * vb + b) * va + e) * ob + j;
-              bar_t2aa[ti] += w * c.Wovvo_abab[wi];
-              bar_Wovvo_abab[wi] += w * t2aa[ti];
-            }
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t ti = ((i * ob + m) * va + a) * vb + e;
-              const std::size_t wi = ((m * vb + b) * vb + e) * ob + j;
-              bar_t2ab[ti] += w * c.Wovvo_bbbb[wi];
-              bar_Wovvo_bbbb[wi] += w * t2ab[ti];
-            }
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t ti = ((m * ob + j) * va + a) * vb + e;
-              const std::size_t wi = ((m * vb + b) * vb + e) * oa + i;
-              bar_t2ab[ti] += w * c.Wovvo_abba[wi];
-              bar_Wovvo_abba[wi] += w * t2ab[ti];
-            }
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t ti = ((i * ob + m) * va + e) * vb + b;
-              const std::size_t wi = ((m * va + a) * va + e) * ob + j;
-              bar_t2ab[ti] += w * c.Wovvo_baab[wi];
-              bar_Wovvo_baab[wi] += w * t2ab[ti];
-            }
-          for (std::size_t m = 0; m < ob; ++m)
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t ti = ((j * ob + m) * vb + b) * vb + e;
-              const std::size_t wi = ((m * va + a) * vb + e) * oa + i;
-              bar_t2bb[ti] += w * c.Wovvo_baba[wi];
-              bar_Wovvo_baba[wi] += w * t2bb[ti];
-            }
-          for (std::size_t m = 0; m < oa; ++m)
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t ti = ((m * ob + j) * va + e) * vb + b;
-              const std::size_t wi = ((m * va + a) * va + e) * oa + i;
-              bar_t2ab[ti] += w * c.Wovvo_aaaa[wi];
-              bar_Wovvo_aaaa[wi] += w * t2ab[ti];
-            }
-          for (std::size_t m = 0; m < oa; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t gi = ((m * ob + j) * va + e) * vb + b;
-              bar_t1a[i * va + e] -= w * t1a[m * va + a] * g.goovv_ab[gi];
-              bar_t1a[m * va + a] -= w * t1a[i * va + e] * g.goovv_ab[gi];
-              if (do_p) bg->bar_goovv_ab[gi] -= w * t1a[i * va + e] * t1a[m * va + a];
-            }
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t gi = ((m * vb + b) * oa + i) * vb + e;
-              bar_t1b[j * vb + e] -= w * t1a[m * va + a] * g.govov_ab[gi];
-              bar_t1a[m * va + a] -= w * t1b[j * vb + e] * g.govov_ab[gi];
-              if (do_p) bg->bar_govov_ab[gi] -= w * t1b[j * vb + e] * t1a[m * va + a];
-            }
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            for (std::size_t e = 0; e < va; ++e) {
-              const std::size_t gi = ((m * va + a) * ob + j) * va + e;
-              bar_t1a[i * va + e] -= w * t1b[m * vb + b] * g.govov_ba[gi];
-              bar_t1b[m * vb + b] -= w * t1a[i * va + e] * g.govov_ba[gi];
-              if (do_p) bg->bar_govov_ba[gi] -= w * t1a[i * va + e] * t1b[m * vb + b];
-            }
-            for (std::size_t e = 0; e < vb; ++e) {
-              const std::size_t gi = ((i * ob + m) * va + a) * vb + e;
-              bar_t1b[j * vb + e] -= w * t1b[m * vb + b] * g.goovv_ab[gi];
-              bar_t1b[m * vb + b] -= w * t1b[j * vb + e] * g.goovv_ab[gi];
-              if (do_p) bg->bar_goovv_ab[gi] -= w * t1b[j * vb + e] * t1b[m * vb + b];
-            }
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t gi = ((j * va + e) * vb + b) * va + a;
-            bar_t1a[i * va + e] += w * g.govvv_ba[gi];
-            if (do_p) bg->bar_govvv_ba[gi] += w * t1a[i * va + e];
-          }
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t gi = ((i * vb + e) * va + a) * vb + b;
-            bar_t1b[j * vb + e] += w * g.govvv_ab[gi];
-            if (do_p) bg->bar_govvv_ab[gi] += w * t1b[j * vb + e];
-          }
-          for (std::size_t m = 0; m < oa; ++m) {
-            const std::size_t gi = ((i * ob + j) * oa + m) * vb + b;
-            bar_t1a[m * va + a] -= w * g.gooov_ab[gi];
-            if (do_p) bg->bar_gooov_ab[gi] -= w * t1a[m * va + a];
-          }
-          for (std::size_t m = 0; m < ob; ++m) {
-            const std::size_t gi = ((j * oa + i) * ob + m) * va + a;
-            bar_t1b[m * vb + b] -= w * g.gooov_ba[gi];
-            if (do_p) bg->bar_gooov_ba[gi] -= w * t1b[m * vb + b];
-          }
-        }
-      }
-    }
-  }
-
-  // 5. Backprop r1a and r1b.
-  for (std::size_t i = 0; i < oa; ++i) {
-    for (std::size_t a = 0; a < va; ++a) {
-      const double w = bar_r1a[i * va + a];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fov_a[i * va + a] += w;
-      for (std::size_t e = 0; e < va; ++e) {
-        bar_t1a[i * va + e] += w * c.Fvv_a[a * va + e];
-        bar_Fvv_a[a * va + e] += w * t1a[i * va + e];
-      }
-      for (std::size_t m = 0; m < oa; ++m) {
-        bar_t1a[m * va + a] -= w * c.Foo_a[m * oa + i];
-        bar_Foo_a[m * oa + i] -= w * t1a[m * va + a];
-      }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e) {
-          const std::size_t ti = ((i * oa + m) * va + a) * va + e;
-          const std::size_t gi = ((m * va + a) * oa + i) * va + e;
-          bar_t2aa[ti] += w * c.Fov_a[m * va + e];
-          bar_Fov_a[m * va + e] += w * t2aa[ti];
-          bar_t1a[m * va + e] -= w * g.govov_aa[gi];
-          if (do_p) bg->bar_govov_aa[gi] -= w * t1a[m * va + e];
-        }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e) {
-          const std::size_t ti = ((i * ob + m) * va + a) * vb + e;
-          bar_t2ab[ti] += w * c.Fov_b[m * vb + e];
-          bar_Fov_b[m * vb + e] += w * t2ab[ti];
-          bar_t1b[m * vb + e] += w * g.goovv_ab[ti];
-          if (do_p) bg->bar_goovv_ab[ti] += w * t1b[m * vb + e];
-        }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t ti = ((i * oa + m) * va + e) * va + f;
-            const std::size_t gi = ((m * va + a) * va + e) * va + f;
-            bar_t2aa[ti] -= 0.5 * w * g.govvv_aa[gi];
-            if (do_p) bg->bar_govvv_aa[gi] -= 0.5 * w * t2aa[ti];
-          }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((i * ob + m) * va + e) * vb + f;
-            const std::size_t gi = ((m * va + a) * vb + f) * va + e;
-            bar_t2ab[ti] += w * g.govvv_ba[gi];
-            if (do_p) bg->bar_govvv_ba[gi] += w * t2ab[ti];
-          }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t ti = ((m * oa + n) * va + a) * va + e;
-            const std::size_t gi = ((m * oa + n) * oa + i) * va + e;
-            bar_t2aa[ti] -= 0.5 * w * g.gooov_aa[gi];
-            if (do_p) bg->bar_gooov_aa[gi] -= 0.5 * w * t2aa[ti];
-          }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t ti = ((m * ob + n) * va + a) * vb + e;
-            const std::size_t gi = ((m * ob + n) * oa + i) * vb + e;
-            bar_t2ab[ti] -= w * g.gooov_ab[gi];
-            if (do_p) bg->bar_gooov_ab[gi] -= w * t2ab[ti];
-          }
-    }
-  }
-
-  for (std::size_t i = 0; i < ob; ++i) {
-    for (std::size_t a = 0; a < vb; ++a) {
-      const double w = bar_r1b[i * vb + a];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fov_b[i * vb + a] += w;
-      for (std::size_t e = 0; e < vb; ++e) {
-        bar_t1b[i * vb + e] += w * c.Fvv_b[a * vb + e];
-        bar_Fvv_b[a * vb + e] += w * t1b[i * vb + e];
-      }
-      for (std::size_t m = 0; m < ob; ++m) {
-        bar_t1b[m * vb + a] -= w * c.Foo_b[m * ob + i];
-        bar_Foo_b[m * ob + i] -= w * t1b[m * vb + a];
-      }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e) {
-          const std::size_t ti = ((i * ob + m) * vb + a) * vb + e;
-          const std::size_t gi = ((m * vb + a) * ob + i) * vb + e;
-          bar_t2bb[ti] += w * c.Fov_b[m * vb + e];
-          bar_Fov_b[m * vb + e] += w * t2bb[ti];
-          bar_t1b[m * vb + e] -= w * g.govov_bb[gi];
-          if (do_p) bg->bar_govov_bb[gi] -= w * t1b[m * vb + e];
-        }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e) {
-          const std::size_t ti = ((m * ob + i) * va + e) * vb + a;
-          bar_t2ab[ti] += w * c.Fov_a[m * va + e];
-          bar_Fov_a[m * va + e] += w * t2ab[ti];
-          bar_t1a[m * va + e] += w * g.goovv_ab[ti];
-          if (do_p) bg->bar_goovv_ab[ti] += w * t1a[m * va + e];
-        }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t e = 0; e < vb; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((i * ob + m) * vb + e) * vb + f;
-            const std::size_t gi = ((m * vb + a) * vb + e) * vb + f;
-            bar_t2bb[ti] -= 0.5 * w * g.govvv_bb[gi];
-            if (do_p) bg->bar_govvv_bb[gi] -= 0.5 * w * t2bb[ti];
-          }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((m * ob + i) * va + e) * vb + f;
-            const std::size_t gi = ((m * vb + a) * va + e) * vb + f;
-            bar_t2ab[ti] += w * g.govvv_ab[gi];
-            if (do_p) bg->bar_govvv_ab[gi] += w * t2ab[ti];
-          }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t ti = ((m * ob + n) * vb + a) * vb + e;
-            const std::size_t gi = ((m * ob + n) * ob + i) * vb + e;
-            bar_t2bb[ti] -= 0.5 * w * g.gooov_bb[gi];
-            if (do_p) bg->bar_gooov_bb[gi] -= 0.5 * w * t2bb[ti];
-          }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t ti = ((n * ob + m) * va + e) * vb + a;
-            const std::size_t gi = ((m * oa + n) * ob + i) * va + e;
-            bar_t2ab[ti] -= w * g.gooov_ba[gi];
-            if (do_p) bg->bar_gooov_ba[gi] -= w * t2ab[ti];
-          }
-    }
-  }
-
-  // 6. Backprop X_aa, X_bb, X_ab1, X_ab2.
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < oa; ++j)
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t b = 0; b < va; ++b) {
-          const double w = bar_X_aa[((i * oa + j) * oa + m) * va + b];
-          if (w == 0.0) continue;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t ti = ((i * oa + j) * va + e) * va + f;
-              const std::size_t gi = ((m * va + b) * va + e) * va + f;
-              bar_tau_aa[ti] += 0.5 * w * g.govvv_aa[gi];
-              if (do_p) bg->bar_govvv_aa[gi] += 0.5 * w * c.tau_aa[ti];
-            }
-        }
-  for (std::size_t i = 0; i < ob; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const double w = bar_X_bb[((i * ob + j) * ob + m) * vb + b];
-          if (w == 0.0) continue;
-          for (std::size_t e = 0; e < vb; ++e)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t ti = ((i * ob + j) * vb + e) * vb + f;
-              const std::size_t gi = ((m * vb + b) * vb + e) * vb + f;
-              bar_tau_bb[ti] += 0.5 * w * g.govvv_bb[gi];
-              if (do_p) bg->bar_govvv_bb[gi] += 0.5 * w * c.tau_bb[ti];
-            }
-        }
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const double w = bar_X_ab1[((i * ob + j) * oa + m) * vb + b];
-          if (w == 0.0) continue;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t ti = ((i * ob + j) * va + e) * vb + f;
-              const std::size_t gi = ((m * vb + b) * va + e) * vb + f;
-              bar_tau_ab[ti] += w * g.govvv_ab[gi];
-              if (do_p) bg->bar_govvv_ab[gi] += w * c.tau_ab[ti];
-            }
-        }
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t a = 0; a < va; ++a) {
-          const double w = bar_X_ab2[((i * ob + j) * ob + m) * va + a];
-          if (w == 0.0) continue;
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t ti = ((i * ob + j) * va + e) * vb + f;
-              const std::size_t gi = ((m * va + a) * vb + f) * va + e;
-              bar_tau_ab[ti] += w * g.govvv_ba[gi];
-              if (do_p) bg->bar_govvv_ba[gi] += w * c.tau_ab[ti];
-            }
-        }
-
-  // 7. Backprop Wovvo (all 6 spin blocks).
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          const double w = bar_Wovvo_aaaa[((m * va + b) * va + e) * oa + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_govov_aa[((m * va + b) * oa + j) * va + e] -= w;
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t gi = ((m * va + b) * va + e) * va + f;
-            bar_t1a[j * va + f] += w * g.govvv_aa[gi];
-            if (do_p) bg->bar_govvv_aa[gi] += w * t1a[j * va + f];
-          }
-          for (std::size_t n = 0; n < oa; ++n) {
-            const std::size_t gi = ((m * oa + n) * oa + j) * va + e;
-            bar_t1a[n * va + b] += w * g.gooov_aa[gi];
-            if (do_p) bg->bar_gooov_aa[gi] += w * t1a[n * va + b];
-          }
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-              const std::size_t ti = ((j * oa + n) * va + f) * va + b;
-              const double gv = g.goovv_aa[gi];
-              bar_t2aa[ti] -= 0.5 * w * gv;
-              bar_t1a[j * va + f] -= w * t1a[n * va + b] * gv;
-              bar_t1a[n * va + b] -= w * t1a[j * va + f] * gv;
-              if (do_p)
-                bg->bar_goovv_aa[gi] -= w * (0.5 * t2aa[ti] + t1a[j * va + f] * t1a[n * va + b]);
-            }
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-              const std::size_t ti = ((j * ob + n) * va + b) * vb + f;
-              bar_t2ab[ti] += 0.5 * w * g.goovv_ab[gi];
-              if (do_p) bg->bar_goovv_ab[gi] += 0.5 * w * t2ab[ti];
-            }
-        }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          const double w = bar_Wovvo_bbbb[((m * vb + b) * vb + e) * ob + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_govov_bb[((m * vb + b) * ob + j) * vb + e] -= w;
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t gi = ((m * vb + b) * vb + e) * vb + f;
-            bar_t1b[j * vb + f] += w * g.govvv_bb[gi];
-            if (do_p) bg->bar_govvv_bb[gi] += w * t1b[j * vb + f];
-          }
-          for (std::size_t n = 0; n < ob; ++n) {
-            const std::size_t gi = ((m * ob + n) * ob + j) * vb + e;
-            bar_t1b[n * vb + b] += w * g.gooov_bb[gi];
-            if (do_p) bg->bar_gooov_bb[gi] += w * t1b[n * vb + b];
-          }
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-              const std::size_t ti = ((j * ob + n) * vb + f) * vb + b;
-              const double gv = g.goovv_bb[gi];
-              bar_t2bb[ti] -= 0.5 * w * gv;
-              bar_t1b[j * vb + f] -= w * t1b[n * vb + b] * gv;
-              bar_t1b[n * vb + b] -= w * t1b[j * vb + f] * gv;
-              if (do_p)
-                bg->bar_goovv_bb[gi] -= w * (0.5 * t2bb[ti] + t1b[j * vb + f] * t1b[n * vb + b]);
-            }
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t gi = ((n * ob + m) * va + f) * vb + e;
-              const std::size_t ti = ((n * ob + j) * va + f) * vb + b;
-              bar_t2ab[ti] += 0.5 * w * g.goovv_ab[gi];
-              if (do_p) bg->bar_goovv_ab[gi] += 0.5 * w * t2ab[ti];
-            }
-        }
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          const double w = bar_Wovvo_abab[((m * vb + b) * va + e) * ob + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goovv_ab[((m * ob + j) * va + e) * vb + b] += w;
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t gi = ((m * vb + b) * va + e) * vb + f;
-            bar_t1b[j * vb + f] += w * g.govvv_ab[gi];
-            if (do_p) bg->bar_govvv_ab[gi] += w * t1b[j * vb + f];
-          }
-          for (std::size_t n = 0; n < ob; ++n) {
-            const std::size_t gi = ((n * oa + m) * ob + j) * va + e;
-            bar_t1b[n * vb + b] -= w * g.gooov_ba[gi];
-            if (do_p) bg->bar_gooov_ba[gi] -= w * t1b[n * vb + b];
-          }
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-              const std::size_t ti = ((j * ob + n) * vb + f) * vb + b;
-              const double gv = g.goovv_ab[gi];
-              bar_t2bb[ti] -= 0.5 * w * gv;
-              bar_t1b[j * vb + f] -= w * t1b[n * vb + b] * gv;
-              bar_t1b[n * vb + b] -= w * t1b[j * vb + f] * gv;
-              if (do_p)
-                bg->bar_goovv_ab[gi] -= w * (0.5 * t2bb[ti] + t1b[j * vb + f] * t1b[n * vb + b]);
-            }
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-              const std::size_t ti = ((n * ob + j) * va + f) * vb + b;
-              bar_t2ab[ti] += 0.5 * w * g.goovv_aa[gi];
-              if (do_p) bg->bar_goovv_aa[gi] += 0.5 * w * t2ab[ti];
-            }
-        }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          const double w = bar_Wovvo_baba[((m * va + b) * vb + e) * oa + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goovv_ab[((j * ob + m) * va + b) * vb + e] += w;
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t gi = ((m * va + b) * vb + e) * va + f;
-            bar_t1a[j * va + f] += w * g.govvv_ba[gi];
-            if (do_p) bg->bar_govvv_ba[gi] += w * t1a[j * va + f];
-          }
-          for (std::size_t n = 0; n < oa; ++n) {
-            const std::size_t gi = ((n * ob + m) * oa + j) * vb + e;
-            bar_t1a[n * va + b] -= w * g.gooov_ab[gi];
-            if (do_p) bg->bar_gooov_ab[gi] -= w * t1a[n * va + b];
-          }
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t gi = ((n * ob + m) * va + f) * vb + e;
-              const std::size_t ti = ((j * oa + n) * va + f) * va + b;
-              const double gv = g.goovv_ab[gi];
-              bar_t2aa[ti] -= 0.5 * w * gv;
-              bar_t1a[j * va + f] -= w * t1a[n * va + b] * gv;
-              bar_t1a[n * va + b] -= w * t1a[j * va + f] * gv;
-              if (do_p)
-                bg->bar_goovv_ab[gi] -= w * (0.5 * t2aa[ti] + t1a[j * va + f] * t1a[n * va + b]);
-            }
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-              const std::size_t ti = ((j * ob + n) * va + b) * vb + f;
-              bar_t2ab[ti] += 0.5 * w * g.goovv_bb[gi];
-              if (do_p) bg->bar_goovv_bb[gi] += 0.5 * w * t2ab[ti];
-            }
-        }
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t j = 0; j < oa; ++j) {
-          const double w = bar_Wovvo_abba[((m * vb + b) * vb + e) * oa + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_govov_ab[((m * vb + b) * oa + j) * vb + e] -= w;
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t gi = ((m * vb + b) * va + f) * vb + e;
-            bar_t1a[j * va + f] -= w * g.govvv_ab[gi];
-            if (do_p) bg->bar_govvv_ab[gi] -= w * t1a[j * va + f];
-          }
-          for (std::size_t n = 0; n < ob; ++n) {
-            const std::size_t gi = ((m * ob + n) * oa + j) * vb + e;
-            bar_t1b[n * vb + b] += w * g.gooov_ab[gi];
-            if (do_p) bg->bar_gooov_ab[gi] += w * t1b[n * vb + b];
-          }
-          for (std::size_t n = 0; n < ob; ++n)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t gi = ((m * ob + n) * va + f) * vb + e;
-              const std::size_t ti = ((j * ob + n) * va + f) * vb + b;
-              const double gv = g.goovv_ab[gi];
-              bar_t2ab[ti] += 0.5 * w * gv;
-              bar_t1a[j * va + f] += w * t1b[n * vb + b] * gv;
-              bar_t1b[n * vb + b] += w * t1a[j * va + f] * gv;
-              if (do_p)
-                bg->bar_goovv_ab[gi] += w * (0.5 * t2ab[ti] + t1a[j * va + f] * t1b[n * vb + b]);
-            }
-        }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t j = 0; j < ob; ++j) {
-          const double w = bar_Wovvo_baab[((m * va + b) * va + e) * ob + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_govov_ba[((m * va + b) * ob + j) * va + e] -= w;
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t gi = ((m * va + b) * vb + f) * va + e;
-            bar_t1b[j * vb + f] -= w * g.govvv_ba[gi];
-            if (do_p) bg->bar_govvv_ba[gi] -= w * t1b[j * vb + f];
-          }
-          for (std::size_t n = 0; n < oa; ++n) {
-            const std::size_t gi = ((m * oa + n) * ob + j) * va + e;
-            bar_t1a[n * va + b] += w * g.gooov_ba[gi];
-            if (do_p) bg->bar_gooov_ba[gi] += w * t1a[n * va + b];
-          }
-          for (std::size_t n = 0; n < oa; ++n)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t gi = ((n * ob + m) * va + e) * vb + f;
-              const std::size_t ti = ((n * ob + j) * va + b) * vb + f;
-              const double gv = g.goovv_ab[gi];
-              bar_t2ab[ti] += 0.5 * w * gv;
-              bar_t1b[j * vb + f] += w * t1a[n * va + b] * gv;
-              bar_t1a[n * va + b] += w * t1b[j * vb + f] * gv;
-              if (do_p)
-                bg->bar_goovv_ab[gi] += w * (0.5 * t2ab[ti] + t1b[j * vb + f] * t1a[n * va + b]);
-            }
-        }
-
-  // 8. Backprop Woooo_aa, Woooo_bb, Woooo_ab.
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t n = 0; n < oa; ++n)
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < oa; ++j) {
-          const double w = bar_Woooo_aa[((m * oa + n) * oa + i) * oa + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goooo_aa[((m * oa + n) * oa + i) * oa + j] += w;
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t g_i = ((m * oa + n) * oa + i) * va + e;
-            const std::size_t g_j = ((m * oa + n) * oa + j) * va + e;
-            bar_t1a[j * va + e] += w * g.gooov_aa[g_i];
-            bar_t1a[i * va + e] -= w * g.gooov_aa[g_j];
-            if (do_p) {
-              bg->bar_gooov_aa[g_i] += w * t1a[j * va + e];
-              bg->bar_gooov_aa[g_j] -= w * t1a[i * va + e];
-            }
-          }
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < va; ++f) {
-              const std::size_t ti = ((i * oa + j) * va + e) * va + f;
-              const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-              bar_tau_aa[ti] += 0.5 * w * g.goovv_aa[gi];
-              if (do_p) bg->bar_goovv_aa[gi] += 0.5 * w * c.tau_aa[ti];
-            }
-        }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t n = 0; n < ob; ++n)
-      for (std::size_t i = 0; i < ob; ++i)
-        for (std::size_t j = 0; j < ob; ++j) {
-          const double w = bar_Woooo_bb[((m * ob + n) * ob + i) * ob + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goooo_bb[((m * ob + n) * ob + i) * ob + j] += w;
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t g_i = ((m * ob + n) * ob + i) * vb + e;
-            const std::size_t g_j = ((m * ob + n) * ob + j) * vb + e;
-            bar_t1b[j * vb + e] += w * g.gooov_bb[g_i];
-            bar_t1b[i * vb + e] -= w * g.gooov_bb[g_j];
-            if (do_p) {
-              bg->bar_gooov_bb[g_i] += w * t1b[j * vb + e];
-              bg->bar_gooov_bb[g_j] -= w * t1b[i * vb + e];
-            }
-          }
-          for (std::size_t e = 0; e < vb; ++e)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t ti = ((i * ob + j) * vb + e) * vb + f;
-              const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-              bar_tau_bb[ti] += 0.5 * w * g.goovv_bb[gi];
-              if (do_p) bg->bar_goovv_bb[gi] += 0.5 * w * c.tau_bb[ti];
-            }
-        }
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t n = 0; n < ob; ++n)
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < ob; ++j) {
-          const double w = bar_Woooo_ab[((m * ob + n) * oa + i) * ob + j];
-          if (w == 0.0) continue;
-          if (do_p) bg->bar_goooo_ab[((m * ob + n) * oa + i) * ob + j] += w;
-          for (std::size_t e = 0; e < vb; ++e) {
-            const std::size_t gi = ((m * ob + n) * oa + i) * vb + e;
-            bar_t1b[j * vb + e] += w * g.gooov_ab[gi];
-            if (do_p) bg->bar_gooov_ab[gi] += w * t1b[j * vb + e];
-          }
-          for (std::size_t e = 0; e < va; ++e) {
-            const std::size_t gi = ((n * oa + m) * ob + j) * va + e;
-            bar_t1a[i * va + e] += w * g.gooov_ba[gi];
-            if (do_p) bg->bar_gooov_ba[gi] += w * t1a[i * va + e];
-          }
-          for (std::size_t e = 0; e < va; ++e)
-            for (std::size_t f = 0; f < vb; ++f) {
-              const std::size_t ti = ((i * ob + j) * va + e) * vb + f;
-              const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-              bar_tau_ab[ti] += w * g.goovv_ab[gi];
-              if (do_p) bg->bar_goovv_ab[gi] += w * c.tau_ab[ti];
-            }
-        }
-
-  // 9. Backprop Fvv_d, Foo_d -> Fvv, Foo, Fov, t1.
-  for (std::size_t b = 0; b < va; ++b)
-    for (std::size_t e = 0; e < va; ++e) {
-      const double w = bar_Fvv_da[b * va + e];
-      bar_Fvv_a[b * va + e] += w;
-      for (std::size_t m = 0; m < oa; ++m) {
-        bar_t1a[m * va + b] -= 0.5 * w * c.Fov_a[m * va + e];
-        bar_Fov_a[m * va + e] -= 0.5 * w * t1a[m * va + b];
-      }
-    }
-  for (std::size_t b = 0; b < vb; ++b)
-    for (std::size_t e = 0; e < vb; ++e) {
-      const double w = bar_Fvv_db[b * vb + e];
-      bar_Fvv_b[b * vb + e] += w;
-      for (std::size_t m = 0; m < ob; ++m) {
-        bar_t1b[m * vb + b] -= 0.5 * w * c.Fov_b[m * vb + e];
-        bar_Fov_b[m * vb + e] -= 0.5 * w * t1b[m * vb + b];
-      }
-    }
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t j = 0; j < oa; ++j) {
-      const double w = bar_Foo_da[m * oa + j];
-      bar_Foo_a[m * oa + j] += w;
-      for (std::size_t e = 0; e < va; ++e) {
-        bar_t1a[j * va + e] += 0.5 * w * c.Fov_a[m * va + e];
-        bar_Fov_a[m * va + e] += 0.5 * w * t1a[j * va + e];
-      }
-    }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t j = 0; j < ob; ++j) {
-      const double w = bar_Foo_db[m * ob + j];
-      bar_Foo_b[m * ob + j] += w;
-      for (std::size_t e = 0; e < vb; ++e) {
-        bar_t1b[j * vb + e] += 0.5 * w * c.Fov_b[m * vb + e];
-        bar_Fov_b[m * vb + e] += 0.5 * w * t1b[j * vb + e];
-      }
-    }
-
-  // 10. Backprop Fov_a, Fov_b.
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t e = 0; e < va; ++e) {
-      const double w = bar_Fov_a[m * va + e];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fov_a[m * va + e] += w;
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t f = 0; f < va; ++f) {
-          const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-          bar_t1a[n * va + f] += w * g.goovv_aa[gi];
-          if (do_p) bg->bar_goovv_aa[gi] += w * t1a[n * va + f];
-        }
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t f = 0; f < vb; ++f) {
-          const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-          bar_t1b[n * vb + f] += w * g.goovv_ab[gi];
-          if (do_p) bg->bar_goovv_ab[gi] += w * t1b[n * vb + f];
-        }
-    }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t e = 0; e < vb; ++e) {
-      const double w = bar_Fov_b[m * vb + e];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fov_b[m * vb + e] += w;
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t f = 0; f < vb; ++f) {
-          const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-          bar_t1b[n * vb + f] += w * g.goovv_bb[gi];
-          if (do_p) bg->bar_goovv_bb[gi] += w * t1b[n * vb + f];
-        }
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t f = 0; f < va; ++f) {
-          const std::size_t gi = ((n * ob + m) * va + f) * vb + e;
-          bar_t1a[n * va + f] += w * g.goovv_ab[gi];
-          if (do_p) bg->bar_goovv_ab[gi] += w * t1a[n * va + f];
-        }
-    }
-
-  // 11. Backprop Foo_a, Foo_b.
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t i = 0; i < oa; ++i) {
-      const double w = bar_Foo_a[m * oa + i];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_foo_a[m * oa + i] += w;
-      for (std::size_t e = 0; e < va; ++e) {
-        bar_t1a[i * va + e] += 0.5 * w * g.fov_a[m * va + e];
-        if (do_p) bg->bar_fov_a[m * va + e] += 0.5 * w * t1a[i * va + e];
-        for (std::size_t n = 0; n < oa; ++n) {
-          const std::size_t gi = ((m * oa + n) * oa + i) * va + e;
-          bar_t1a[n * va + e] += w * g.gooov_aa[gi];
-          if (do_p) bg->bar_gooov_aa[gi] += w * t1a[n * va + e];
-        }
-      }
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t e = 0; e < vb; ++e) {
-          const std::size_t gi = ((m * ob + n) * oa + i) * vb + e;
-          bar_t1b[n * vb + e] += w * g.gooov_ab[gi];
-          if (do_p) bg->bar_gooov_ab[gi] += w * t1b[n * vb + e];
-        }
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t ti = ((i * oa + n) * va + e) * va + f;
-            const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-            bar_tauh_aa[ti] += 0.5 * w * g.goovv_aa[gi];
-            if (do_p) bg->bar_goovv_aa[gi] += 0.5 * w * c.tauh_aa[ti];
-          }
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((i * ob + n) * va + e) * vb + f;
-            const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-            bar_tauh_ab[ti] += w * g.goovv_ab[gi];
-            if (do_p) bg->bar_goovv_ab[gi] += w * c.tauh_ab[ti];
-          }
-    }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t i = 0; i < ob; ++i) {
-      const double w = bar_Foo_b[m * ob + i];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_foo_b[m * ob + i] += w;
-      for (std::size_t e = 0; e < vb; ++e) {
-        bar_t1b[i * vb + e] += 0.5 * w * g.fov_b[m * vb + e];
-        if (do_p) bg->bar_fov_b[m * vb + e] += 0.5 * w * t1b[i * vb + e];
-        for (std::size_t n = 0; n < ob; ++n) {
-          const std::size_t gi = ((m * ob + n) * ob + i) * vb + e;
-          bar_t1b[n * vb + e] += w * g.gooov_bb[gi];
-          if (do_p) bg->bar_gooov_bb[gi] += w * t1b[n * vb + e];
-        }
-      }
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t e = 0; e < va; ++e) {
-          const std::size_t gi = ((m * oa + n) * ob + i) * va + e;
-          bar_t1a[n * va + e] += w * g.gooov_ba[gi];
-          if (do_p) bg->bar_gooov_ba[gi] += w * t1a[n * va + e];
-        }
-      for (std::size_t n = 0; n < ob; ++n)
-        for (std::size_t e = 0; e < vb; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((i * ob + n) * vb + e) * vb + f;
-            const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-            bar_tauh_bb[ti] += 0.5 * w * g.goovv_bb[gi];
-            if (do_p) bg->bar_goovv_bb[gi] += 0.5 * w * c.tauh_bb[ti];
-          }
-      for (std::size_t n = 0; n < oa; ++n)
-        for (std::size_t e = 0; e < va; ++e)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((n * ob + i) * va + e) * vb + f;
-            const std::size_t gi = ((n * ob + m) * va + e) * vb + f;
-            bar_tauh_ab[ti] += w * g.goovv_ab[gi];
-            if (do_p) bg->bar_goovv_ab[gi] += w * c.tauh_ab[ti];
-          }
-    }
-
-  // 12. Backprop Fvv_a, Fvv_b.
-  for (std::size_t a = 0; a < va; ++a)
-    for (std::size_t e = 0; e < va; ++e) {
-      const double w = bar_Fvv_a[a * va + e];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fvv_a[a * va + e] += w;
-      for (std::size_t m = 0; m < oa; ++m) {
-        bar_t1a[m * va + a] -= 0.5 * w * g.fov_a[m * va + e];
-        if (do_p) bg->bar_fov_a[m * va + e] -= 0.5 * w * t1a[m * va + a];
-        for (std::size_t f = 0; f < va; ++f) {
-          const std::size_t gi = ((m * va + a) * va + f) * va + e;
-          bar_t1a[m * va + f] += w * g.govvv_aa[gi];
-          if (do_p) bg->bar_govvv_aa[gi] += w * t1a[m * va + f];
-        }
-      }
-      for (std::size_t m = 0; m < ob; ++m)
-        for (std::size_t f = 0; f < vb; ++f) {
-          const std::size_t gi = ((m * va + a) * vb + f) * va + e;
-          bar_t1b[m * vb + f] += w * g.govvv_ba[gi];
-          if (do_p) bg->bar_govvv_ba[gi] += w * t1b[m * vb + f];
-        }
-      for (std::size_t m = 0; m < oa; ++m) {
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t ti = ((m * oa + n) * va + a) * va + f;
-            const std::size_t gi = ((m * oa + n) * va + e) * va + f;
-            bar_tauh_aa[ti] -= 0.5 * w * g.goovv_aa[gi];
-            if (do_p) bg->bar_goovv_aa[gi] -= 0.5 * w * c.tauh_aa[ti];
-          }
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((m * ob + n) * va + a) * vb + f;
-            const std::size_t gi = ((m * ob + n) * va + e) * vb + f;
-            bar_tauh_ab[ti] -= w * g.goovv_ab[gi];
-            if (do_p) bg->bar_goovv_ab[gi] -= w * c.tauh_ab[ti];
-          }
-      }
-    }
-  for (std::size_t a = 0; a < vb; ++a)
-    for (std::size_t e = 0; e < vb; ++e) {
-      const double w = bar_Fvv_b[a * vb + e];
-      if (w == 0.0) continue;
-      if (do_p) bg->bar_fvv_b[a * vb + e] += w;
-      for (std::size_t m = 0; m < ob; ++m) {
-        bar_t1b[m * vb + a] -= 0.5 * w * g.fov_b[m * vb + e];
-        if (do_p) bg->bar_fov_b[m * vb + e] -= 0.5 * w * t1b[m * vb + a];
-        for (std::size_t f = 0; f < vb; ++f) {
-          const std::size_t gi = ((m * vb + a) * vb + f) * vb + e;
-          bar_t1b[m * vb + f] += w * g.govvv_bb[gi];
-          if (do_p) bg->bar_govvv_bb[gi] += w * t1b[m * vb + f];
-        }
-      }
-      for (std::size_t m = 0; m < oa; ++m)
-        for (std::size_t f = 0; f < va; ++f) {
-          const std::size_t gi = ((m * vb + a) * va + f) * vb + e;
-          bar_t1a[m * va + f] += w * g.govvv_ab[gi];
-          if (do_p) bg->bar_govvv_ab[gi] += w * t1a[m * va + f];
-        }
-      for (std::size_t m = 0; m < ob; ++m) {
-        for (std::size_t n = 0; n < ob; ++n)
-          for (std::size_t f = 0; f < vb; ++f) {
-            const std::size_t ti = ((m * ob + n) * vb + a) * vb + f;
-            const std::size_t gi = ((m * ob + n) * vb + e) * vb + f;
-            bar_tauh_bb[ti] -= 0.5 * w * g.goovv_bb[gi];
-            if (do_p) bg->bar_goovv_bb[gi] -= 0.5 * w * c.tauh_bb[ti];
-          }
-        for (std::size_t n = 0; n < oa; ++n)
-          for (std::size_t f = 0; f < va; ++f) {
-            const std::size_t ti = ((n * ob + m) * va + f) * vb + a;
-            const std::size_t gi = ((n * ob + m) * va + f) * vb + e;
-            bar_tauh_ab[ti] -= w * g.goovv_ab[gi];
-            if (do_p) bg->bar_goovv_ab[gi] -= w * c.tauh_ab[ti];
-          }
-      }
-    }
-
-  // 13. Backprop tau and tauh -> t2 and t1.
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < oa; ++j)
-      for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < va; ++b) {
-          const std::size_t idx = ((i * oa + j) * va + a) * va + b;
-          const double wt = bar_tau_aa[idx];
-          const double wh = bar_tauh_aa[idx];
-          bar_t2aa[idx] += wt + wh;
-          const double wd = wt + 0.5 * wh;
-          if (wd != 0.0) {
-            bar_t1a[i * va + a] += wd * t1a[j * va + b];
-            bar_t1a[j * va + b] += wd * t1a[i * va + a];
-            bar_t1a[i * va + b] -= wd * t1a[j * va + a];
-            bar_t1a[j * va + a] -= wd * t1a[i * va + b];
-          }
-        }
-  for (std::size_t i = 0; i < ob; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t a = 0; a < vb; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
-          const double wt = bar_tau_bb[idx];
-          const double wh = bar_tauh_bb[idx];
-          bar_t2bb[idx] += wt + wh;
-          const double wd = wt + 0.5 * wh;
-          if (wd != 0.0) {
-            bar_t1b[i * vb + a] += wd * t1b[j * vb + b];
-            bar_t1b[j * vb + b] += wd * t1b[i * vb + a];
-            bar_t1b[i * vb + b] -= wd * t1b[j * vb + a];
-            bar_t1b[j * vb + a] -= wd * t1b[i * vb + b];
-          }
-        }
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
-          const double wt = bar_tau_ab[idx];
-          const double wh = bar_tauh_ab[idx];
-          bar_t2ab[idx] += wt + wh;
-          const double wd = wt + 0.5 * wh;
-          if (wd != 0.0) {
-            bar_t1a[i * va + a] += wd * t1b[j * vb + b];
-            bar_t1b[j * vb + b] += wd * t1a[i * va + a];
-          }
-        }
 }
 
 // Spin-blocked UHF (T) evaluator + exact reverse-mode VJP (aaa, bbb, aab, abb).
@@ -4032,30 +2280,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     }
   }
 
-  // Build spin-resolved fixed-cusp singles F12 sources matching uccsd_f12_sources.py (#3588 1.1b):
-  //   r1a_f12[i, a] = sum_j v_vo_aa[i, j, a, j] + sum_j v_vo_ab[i, j, a, j]
-  //   r1b_f12[j, b] = sum_i v_vo_bb[j, i, b, i] + sum_i v_ov_ab[i, j, i, b]
-  std::vector<double> r1a_f12(oa * va, 0.0);
-  std::vector<double> r1b_f12(ob * vb, 0.0);
-  if (options.enable_f12) {
-    for (std::size_t i = 0; i < oa; ++i) {
-      for (std::size_t a = 0; a < va; ++a) {
-        double acc = 0.0;
-        for (std::size_t j = 0; j < oa; ++j) acc += v_vo_aa[((i * oa + j) * va + a) * oa + j];
-        for (std::size_t j = 0; j < ob; ++j) acc += v_vo_ab[((i * ob + j) * va + a) * ob + j];
-        r1a_f12[i * va + a] = acc;
-      }
-    }
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t b = 0; b < vb; ++b) {
-        double acc = 0.0;
-        for (std::size_t i = 0; i < ob; ++i) acc += v_vo_bb[((j * ob + i) * vb + b) * ob + i];
-        for (std::size_t i = 0; i < oa; ++i) acc += v_ov_ab[((i * ob + j) * oa + i) * vb + b];
-        r1b_f12[j * vb + b] = acc;
-      }
-    }
-  }
-
   // 5. Evaluate UHF MP2-F12/3C(FIX) pair energies, per-occ partitions, and MP2-F12 cotangents.
   double mp2_ord_energy = 0.0;
   double mp2_f12_energy = 0.0;
@@ -4509,56 +2733,82 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<std::vector<double>> diis_errs;
   double prev_e = std::numeric_limits<double>::quiet_NaN();
   double final_res_norm = 0.0;
+  double e_cc_conv = 0.0;
   std::size_t iters_done = 0;
   bool converged = false;
-  UccsdIntermediates final_inter;
+
+  namespace f12_ss_aot = generativeqc::f12::ucc_f12_ss_aot;
+  namespace f12_ab_aot = generativeqc::f12::ucc_f12_ab_aot;
+  std::vector<double> f12_ss_a_arena(
+      options.enable_f12 && oa > 0 && va > 0
+          ? std::max({f12_ss_aot::ucc_f12_ss_res_arena_elements(oa, va),
+                      f12_ss_aot::ucc_f12_ss_res_vjp_arena_elements(oa, va),
+                      f12_ss_aot::ucc_f12_ss_ene_arena_elements(oa, va),
+                      f12_ss_aot::ucc_f12_ss_ene_vjp_arena_elements(oa, va)})
+          : 0,
+      0.0);
+  std::vector<double> f12_ss_b_arena(
+      options.enable_f12 && ob > 0 && vb > 0
+          ? std::max({f12_ss_aot::ucc_f12_ss_res_arena_elements(ob, vb),
+                      f12_ss_aot::ucc_f12_ss_res_vjp_arena_elements(ob, vb),
+                      f12_ss_aot::ucc_f12_ss_ene_arena_elements(ob, vb),
+                      f12_ss_aot::ucc_f12_ss_ene_vjp_arena_elements(ob, vb)})
+          : 0,
+      0.0);
+  std::vector<double> f12_ab_arena(
+      options.enable_f12 && oa > 0 && ob > 0 && va > 0 && vb > 0
+          ? std::max({f12_ab_aot::ucc_f12_ab_res_arena_elements(oa, ob, va, vb),
+                      f12_ab_aot::ucc_f12_ab_res_vjp_arena_elements(oa, ob, va, vb),
+                      f12_ab_aot::ucc_f12_ab_ene_arena_elements(oa, ob, va, vb),
+                      f12_ab_aot::ucc_f12_ab_ene_vjp_arena_elements(oa, ob, va, vb)})
+          : 0,
+      0.0);
 
   std::vector<double> r1a, r1b, r2aa, r2ab, r2bb;
   for (std::size_t iter = 1; iter <= options.max_iterations; ++iter) {
-    auto inter = build_uccsd_intermediates(g, t1a, t1b, t2aa, t2ab, t2bb);
-    eval_uccsd_residuals(g, inter, t1a, t1b, t2aa, t2ab, t2bb, aux_tile, r1a, r1b, r2aa, r2ab, r2bb,
-                         total_work);
+    double e_conv = 0.0;
+    eval_uccsd_residuals_aot(g, t1a, t1b, t2aa, t2ab, t2bb, aux_tile, e_conv, r1a, r1b, r2aa, r2ab,
+                             r2bb, total_work);
     if (options.enable_f12) {
-      for (std::size_t k = 0; k < s_t1a; ++k) r1a[k] += r1a_f12[k];
-      for (std::size_t k = 0; k < s_t1b; ++k) r1b[k] += r1b_f12[k];
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < oa; ++j)
-          for (std::size_t a = 0; a < va; ++a)
-            for (std::size_t b = 0; b < va; ++b) {
-              const std::size_t idx = ((i * oa + j) * va + a) * va + b;
-              double add = c_aa[idx] + v_aa[idx];
-              for (std::size_t k = 0; k < oa; ++k) {
-                add -= v_vo_aa[((i * oa + j) * va + a) * oa + k] * t1a[k * va + b];
-                add += v_vo_aa[((i * oa + j) * va + b) * oa + k] * t1a[k * va + a];
-              }
-              r2aa[idx] += add;
-            }
-      for (std::size_t i = 0; i < ob; ++i)
-        for (std::size_t j = 0; j < ob; ++j)
-          for (std::size_t a = 0; a < vb; ++a)
-            for (std::size_t b = 0; b < vb; ++b) {
-              const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
-              double add = c_bb[idx] + v_bb[idx];
-              for (std::size_t k = 0; k < ob; ++k) {
-                add -= v_vo_bb[((i * ob + j) * vb + a) * ob + k] * t1b[k * vb + b];
-                add += v_vo_bb[((i * ob + j) * vb + b) * ob + k] * t1b[k * vb + a];
-              }
-              r2bb[idx] += add;
-            }
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < ob; ++j)
-          for (std::size_t a = 0; a < va; ++a)
-            for (std::size_t b = 0; b < vb; ++b) {
-              const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
-              double add = c_ab[idx] + v_ab[idx];
-              for (std::size_t k = 0; k < ob; ++k) {
-                add -= v_vo_ab[((i * ob + j) * va + a) * ob + k] * t1b[k * vb + b];
-              }
-              for (std::size_t k = 0; k < oa; ++k) {
-                add -= v_ov_ab[((i * ob + j) * oa + k) * vb + b] * t1a[k * va + a];
-              }
-              r2ab[idx] += add;
-            }
+      if (oa > 0 && va > 0) {
+        f12_ss_aot::ucc_f12_ss_res_Inputs in{};
+        in.c_ss = c_aa.data();
+        in.t1 = t1a.data();
+        in.v_ss = v_aa.data();
+        in.v_vo_ss = v_vo_aa.data();
+        const auto out = f12_ss_aot::run_ucc_f12_ss_res_cpu(
+            oa, va, in, f12_ss_a_arena.data(), f12_ss_a_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_res_contraction_work(oa, va);
+        for (std::size_t k = 0; k < s_t1a; ++k) r1a[k] += out.r1_f12[k];
+        for (std::size_t k = 0; k < s_t2aa; ++k) r2aa[k] += out.r2_f12[k];
+      }
+      if (ob > 0 && vb > 0) {
+        f12_ss_aot::ucc_f12_ss_res_Inputs in{};
+        in.c_ss = c_bb.data();
+        in.t1 = t1b.data();
+        in.v_ss = v_bb.data();
+        in.v_vo_ss = v_vo_bb.data();
+        const auto out = f12_ss_aot::run_ucc_f12_ss_res_cpu(
+            ob, vb, in, f12_ss_b_arena.data(), f12_ss_b_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_res_contraction_work(ob, vb);
+        for (std::size_t k = 0; k < s_t1b; ++k) r1b[k] += out.r1_f12[k];
+        for (std::size_t k = 0; k < s_t2bb; ++k) r2bb[k] += out.r2_f12[k];
+      }
+      if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+        f12_ab_aot::ucc_f12_ab_res_Inputs in{};
+        in.c_ab = c_ab.data();
+        in.t1a = t1a.data();
+        in.t1b = t1b.data();
+        in.v_ab = v_ab.data();
+        in.v_ov_ab = v_ov_ab.data();
+        in.v_vo_ab = v_vo_ab.data();
+        const auto out = f12_ab_aot::run_ucc_f12_ab_res_cpu(
+            oa, ob, va, vb, in, f12_ab_arena.data(), f12_ab_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ab_aot::ucc_f12_ab_res_contraction_work(oa, ob, va, vb);
+        for (std::size_t k = 0; k < s_t1a; ++k) r1a[k] += out.r1a_f12[k];
+        for (std::size_t k = 0; k < s_t1b; ++k) r1b[k] += out.r1b_f12[k];
+        for (std::size_t k = 0; k < s_t2ab; ++k) r2ab[k] += out.r2ab_f12[k];
+      }
     }
 
     double res_sq = 0.0;
@@ -4569,20 +2819,13 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     for (double v : r2bb) res_sq += v * v;
     final_res_norm = full_amp_sz > 0 ? std::sqrt(res_sq / static_cast<double>(full_amp_sz)) : 0.0;
 
-    double e_conv = 0.0;
-    for (std::size_t k = 0; k < s_t1a; ++k) e_conv += g.fov_a[k] * t1a[k];
-    for (std::size_t k = 0; k < s_t1b; ++k) e_conv += g.fov_b[k] * t1b[k];
-    for (std::size_t k = 0; k < s_t2aa; ++k) e_conv += 0.25 * inter.tau_aa[k] * g.goovv_aa[k];
-    for (std::size_t k = 0; k < s_t2bb; ++k) e_conv += 0.25 * inter.tau_bb[k] * g.goovv_bb[k];
-    for (std::size_t k = 0; k < s_t2ab; ++k) e_conv += inter.tau_ab[k] * g.goovv_ab[k];
-
     const double de = std::isfinite(prev_e) ? std::abs(e_conv - prev_e) : 1.0;
     prev_e = e_conv;
+    e_cc_conv = e_conv;
     iters_done = iter;
 
     if (final_res_norm < amp_tol && de < eng_tol) {
       converged = true;
-      if (compute_forces) final_inter = std::move(inter);
       break;
     }
 
@@ -4695,16 +2938,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   if (!converged) {
     throw std::runtime_error("open-shell DF-UCCSD-F12b failed to converge within max_iterations");
   }
-  if (!compute_forces) {
-    final_inter = build_uccsd_intermediates(g, t1a, t1b, t2aa, t2ab, t2bb);
-  }
 
-  // 7. Final UCCSD-F12b correlation energy and direct amplitude/integral gradients (#3588 1.1a-b).
-  // Exact spin-orbital equations matching uccsd_f12_sources.py:
-  //   E_c_couple = 1/4 sum C_aa t2aa + 1/4 sum C_bb t2bb + sum C_ab t2ab   (connected t2 only!)
-  //   E_v_couple = 1/4 sum V_aa tau_aa + 1/4 sum V_bb tau_bb + sum V_ab tau_ab
-  //   E_s_couple = sum r1a_f12 * t1a + sum r1b_f12 * t1b
-  double e_cc_conv = 0.0;
+  // 7. Final UCCSD-F12b correlation energy and direct amplitude/integral gradients via compiler
+  // AOT kernels (`df_uccsd_core_{amp,param}_vjp`, `ucc_f12_ss_ene[_vjp]`, `ucc_f12_ab_ene[_vjp]`).
   double e_c_couple = 0.0;
   double e_v_couple = 0.0;
   double e_s_couple = 0.0;
@@ -4720,133 +2956,131 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<double> bar_v_vo_ab_cc(f12_force_cot ? oa * ob * va * ob : 0, 0.0);
   std::vector<double> bar_v_ov_ab_cc(f12_force_cot ? oa * ob * oa * vb : 0, 0.0);
 
-  for (std::size_t k = 0; k < s_t1a; ++k) {
-    e_cc_conv += g.fov_a[k] * t1a[k];
-    if (compute_forces) {
-      grad_t1a[k] += g.fov_a[k];
-      bg_delta_cc.bar_fov_a[k] += t1a[k];
-    }
+  if (compute_forces) {
+    const std::vector<double> z1a(s_t1a, 0.0), z1b(s_t1b, 0.0), z2aa(s_t2aa, 0.0),
+        z2ab(s_t2ab, 0.0), z2bb(s_t2bb, 0.0);
+    uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 1.0, z1a, z1b, z2aa, z2ab, z2bb, aux_tile,
+                           grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, &bg_delta_cc,
+                           total_work);
   }
-  for (std::size_t k = 0; k < s_t1b; ++k) {
-    e_cc_conv += g.fov_b[k] * t1b[k];
-    if (compute_forces) {
-      grad_t1b[k] += g.fov_b[k];
-      bg_delta_cc.bar_fov_b[k] += t1b[k];
-    }
-  }
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < oa; ++j)
-      for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < va; ++b) {
-          const std::size_t idx = ((i * oa + j) * va + a) * va + b;
-          const double tv = final_inter.tau_aa[idx];
-          const double t2v = t2aa[idx];
-          e_cc_conv += 0.25 * tv * g.goovv_aa[idx];
-          double w_tau = 0.25 * g.goovv_aa[idx];
-          double w_t2_only = 0.0;
-          if (options.enable_f12) {
-            e_c_couple += 0.25 * t2v * c_aa[idx];
-            e_v_couple += 0.25 * tv * v_aa[idx];
-            w_tau += 0.25 * v_aa[idx];
-            w_t2_only += 0.25 * c_aa[idx];
-          }
-          if (compute_forces) {
-            bg_delta_cc.bar_goovv_aa[idx] += 0.25 * tv;
-            if (options.enable_f12) {
-              bar_c_aa_cc[idx] += 0.25 * t2v;
-              bar_v_aa_cc[idx] += 0.25 * tv;
-            }
-            grad_t2aa[idx] += w_tau + w_t2_only;
-            grad_t1a[i * va + a] += w_tau * t1a[j * va + b];
-            grad_t1a[j * va + b] += w_tau * t1a[i * va + a];
-            grad_t1a[i * va + b] -= w_tau * t1a[j * va + a];
-            grad_t1a[j * va + a] -= w_tau * t1a[i * va + b];
-          }
-        }
-  for (std::size_t i = 0; i < ob; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t a = 0; a < vb; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
-          const double tv = final_inter.tau_bb[idx];
-          const double t2v = t2bb[idx];
-          e_cc_conv += 0.25 * tv * g.goovv_bb[idx];
-          double w_tau = 0.25 * g.goovv_bb[idx];
-          double w_t2_only = 0.0;
-          if (options.enable_f12) {
-            e_c_couple += 0.25 * t2v * c_bb[idx];
-            e_v_couple += 0.25 * tv * v_bb[idx];
-            w_tau += 0.25 * v_bb[idx];
-            w_t2_only += 0.25 * c_bb[idx];
-          }
-          if (compute_forces) {
-            bg_delta_cc.bar_goovv_bb[idx] += 0.25 * tv;
-            if (options.enable_f12) {
-              bar_c_bb_cc[idx] += 0.25 * t2v;
-              bar_v_bb_cc[idx] += 0.25 * tv;
-            }
-            grad_t2bb[idx] += w_tau + w_t2_only;
-            grad_t1b[i * vb + a] += w_tau * t1b[j * vb + b];
-            grad_t1b[j * vb + b] += w_tau * t1b[i * vb + a];
-            grad_t1b[i * vb + b] -= w_tau * t1b[j * vb + a];
-            grad_t1b[j * vb + a] -= w_tau * t1b[i * vb + b];
-          }
-        }
-  for (std::size_t i = 0; i < oa; ++i)
-    for (std::size_t j = 0; j < ob; ++j)
-      for (std::size_t a = 0; a < va; ++a)
-        for (std::size_t b = 0; b < vb; ++b) {
-          const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
-          const double tv = final_inter.tau_ab[idx];
-          const double t2v = t2ab[idx];
-          e_cc_conv += tv * g.goovv_ab[idx];
-          double w_tau = g.goovv_ab[idx];
-          double w_t2_only = 0.0;
-          if (options.enable_f12) {
-            e_c_couple += t2v * c_ab[idx];
-            e_v_couple += tv * v_ab[idx];
-            w_tau += v_ab[idx];
-            w_t2_only += c_ab[idx];
-          }
-          if (compute_forces) {
-            bg_delta_cc.bar_goovv_ab[idx] += tv;
-            if (options.enable_f12) {
-              bar_c_ab_cc[idx] += t2v;
-              bar_v_ab_cc[idx] += tv;
-            }
-            grad_t2ab[idx] += w_tau + w_t2_only;
-            grad_t1a[i * va + a] += w_tau * t1b[j * vb + b];
-            grad_t1b[j * vb + b] += w_tau * t1a[i * va + a];
-          }
-        }
   if (options.enable_f12) {
-    for (std::size_t i = 0; i < oa; ++i) {
-      for (std::size_t a = 0; a < va; ++a) {
-        const std::size_t ia = i * va + a;
-        e_s_couple += r1a_f12[ia] * t1a[ia];
-        if (compute_forces) {
-          grad_t1a[ia] += r1a_f12[ia];
-          for (std::size_t j = 0; j < oa; ++j) {
-            bar_v_vo_aa_cc[((i * oa + j) * va + a) * oa + j] += t1a[ia];
-          }
-          for (std::size_t j = 0; j < ob; ++j) {
-            bar_v_vo_ab_cc[((i * ob + j) * va + a) * ob + j] += t1a[ia];
-          }
+    const double one = 1.0;
+    if (oa > 0 && va > 0) {
+      f12_ss_aot::ucc_f12_ss_ene_Inputs ein{};
+      ein.c_ss = c_aa.data();
+      ein.t1 = t1a.data();
+      ein.t2 = t2aa.data();
+      ein.v_ss = v_aa.data();
+      ein.v_vo_ss = v_vo_aa.data();
+      const auto eout = f12_ss_aot::run_ucc_f12_ss_ene_cpu(
+          oa, va, ein, f12_ss_a_arena.data(), f12_ss_a_arena.size(), &dispatch_uccsd_gemm);
+      total_work += f12_ss_aot::ucc_f12_ss_ene_contraction_work(oa, va);
+      e_c_couple += *eout.e_c;
+      e_v_couple += *eout.e_v;
+      e_s_couple += *eout.e_s;
+      if (compute_forces) {
+        f12_ss_aot::ucc_f12_ss_ene_vjp_Inputs vin{};
+        vin.bar_e_c = &one;
+        vin.bar_e_s = &one;
+        vin.bar_e_v = &one;
+        vin.c_ss = c_aa.data();
+        vin.t1 = t1a.data();
+        vin.t2 = t2aa.data();
+        vin.v_ss = v_aa.data();
+        vin.v_vo_ss = v_vo_aa.data();
+        const auto vout = f12_ss_aot::run_ucc_f12_ss_ene_vjp_cpu(
+            oa, va, vin, f12_ss_a_arena.data(), f12_ss_a_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_ene_vjp_contraction_work(oa, va);
+        for (std::size_t k = 0; k < s_t1a; ++k) grad_t1a[k] += vout.bar_t1[k];
+        for (std::size_t k = 0; k < s_t2aa; ++k) {
+          grad_t2aa[k] += vout.bar_t2[k];
+          bar_c_aa_cc[k] += vout.bar_c_ss[k];
+          bar_v_aa_cc[k] += vout.bar_v_ss[k];
+        }
+        for (std::size_t k = 0; k < bar_v_vo_aa_cc.size(); ++k) {
+          bar_v_vo_aa_cc[k] += vout.bar_v_vo_ss[k];
         }
       }
     }
-    for (std::size_t j = 0; j < ob; ++j) {
-      for (std::size_t b = 0; b < vb; ++b) {
-        const std::size_t jb = j * vb + b;
-        e_s_couple += r1b_f12[jb] * t1b[jb];
-        if (compute_forces) {
-          grad_t1b[jb] += r1b_f12[jb];
-          for (std::size_t i = 0; i < ob; ++i) {
-            bar_v_vo_bb_cc[((j * ob + i) * vb + b) * ob + i] += t1b[jb];
-          }
-          for (std::size_t i = 0; i < oa; ++i) {
-            bar_v_ov_ab_cc[((i * ob + j) * oa + i) * vb + b] += t1b[jb];
-          }
+    if (ob > 0 && vb > 0) {
+      f12_ss_aot::ucc_f12_ss_ene_Inputs ein{};
+      ein.c_ss = c_bb.data();
+      ein.t1 = t1b.data();
+      ein.t2 = t2bb.data();
+      ein.v_ss = v_bb.data();
+      ein.v_vo_ss = v_vo_bb.data();
+      const auto eout = f12_ss_aot::run_ucc_f12_ss_ene_cpu(
+          ob, vb, ein, f12_ss_b_arena.data(), f12_ss_b_arena.size(), &dispatch_uccsd_gemm);
+      total_work += f12_ss_aot::ucc_f12_ss_ene_contraction_work(ob, vb);
+      e_c_couple += *eout.e_c;
+      e_v_couple += *eout.e_v;
+      e_s_couple += *eout.e_s;
+      if (compute_forces) {
+        f12_ss_aot::ucc_f12_ss_ene_vjp_Inputs vin{};
+        vin.bar_e_c = &one;
+        vin.bar_e_s = &one;
+        vin.bar_e_v = &one;
+        vin.c_ss = c_bb.data();
+        vin.t1 = t1b.data();
+        vin.t2 = t2bb.data();
+        vin.v_ss = v_bb.data();
+        vin.v_vo_ss = v_vo_bb.data();
+        const auto vout = f12_ss_aot::run_ucc_f12_ss_ene_vjp_cpu(
+            ob, vb, vin, f12_ss_b_arena.data(), f12_ss_b_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_ene_vjp_contraction_work(ob, vb);
+        for (std::size_t k = 0; k < s_t1b; ++k) grad_t1b[k] += vout.bar_t1[k];
+        for (std::size_t k = 0; k < s_t2bb; ++k) {
+          grad_t2bb[k] += vout.bar_t2[k];
+          bar_c_bb_cc[k] += vout.bar_c_ss[k];
+          bar_v_bb_cc[k] += vout.bar_v_ss[k];
+        }
+        for (std::size_t k = 0; k < bar_v_vo_bb_cc.size(); ++k) {
+          bar_v_vo_bb_cc[k] += vout.bar_v_vo_ss[k];
+        }
+      }
+    }
+    if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+      f12_ab_aot::ucc_f12_ab_ene_Inputs ein{};
+      ein.c_ab = c_ab.data();
+      ein.t1a = t1a.data();
+      ein.t1b = t1b.data();
+      ein.t2ab = t2ab.data();
+      ein.v_ab = v_ab.data();
+      ein.v_ov_ab = v_ov_ab.data();
+      ein.v_vo_ab = v_vo_ab.data();
+      const auto eout = f12_ab_aot::run_ucc_f12_ab_ene_cpu(
+          oa, ob, va, vb, ein, f12_ab_arena.data(), f12_ab_arena.size(), &dispatch_uccsd_gemm);
+      total_work += f12_ab_aot::ucc_f12_ab_ene_contraction_work(oa, ob, va, vb);
+      e_c_couple += *eout.e_c;
+      e_v_couple += *eout.e_v;
+      e_s_couple += *eout.e_s;
+      if (compute_forces) {
+        f12_ab_aot::ucc_f12_ab_ene_vjp_Inputs vin{};
+        vin.bar_e_c = &one;
+        vin.bar_e_s = &one;
+        vin.bar_e_v = &one;
+        vin.c_ab = c_ab.data();
+        vin.t1a = t1a.data();
+        vin.t1b = t1b.data();
+        vin.t2ab = t2ab.data();
+        vin.v_ab = v_ab.data();
+        vin.v_ov_ab = v_ov_ab.data();
+        vin.v_vo_ab = v_vo_ab.data();
+        const auto vout = f12_ab_aot::run_ucc_f12_ab_ene_vjp_cpu(
+            oa, ob, va, vb, vin, f12_ab_arena.data(), f12_ab_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ab_aot::ucc_f12_ab_ene_vjp_contraction_work(oa, ob, va, vb);
+        for (std::size_t k = 0; k < s_t1a; ++k) grad_t1a[k] += vout.bar_t1a[k];
+        for (std::size_t k = 0; k < s_t1b; ++k) grad_t1b[k] += vout.bar_t1b[k];
+        for (std::size_t k = 0; k < s_t2ab; ++k) {
+          grad_t2ab[k] += vout.bar_t2ab[k];
+          bar_c_ab_cc[k] += vout.bar_c_ab[k];
+          bar_v_ab_cc[k] += vout.bar_v_ab[k];
+        }
+        for (std::size_t k = 0; k < bar_v_vo_ab_cc.size(); ++k) {
+          bar_v_vo_ab_cc[k] += vout.bar_v_vo_ab[k];
+        }
+        for (std::size_t k = 0; k < bar_v_ov_ab_cc.size(); ++k) {
+          bar_v_ov_ab_cc[k] += vout.bar_v_ov_ab[k];
         }
       }
     }
@@ -5316,51 +3550,89 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                   std::max(std::abs(eps_vb[a] + eps_vb[b] - eps_ob[i] - eps_ob[j]), 1.0e-2);
     }
 
+    // Compiler-derived F12 residual VJP helper (`ucc_f12_{ss,ab}_res_vjp`).
+    auto apply_f12_res_vjp = [&](const std::vector<double>& l1a, const std::vector<double>& l1b,
+                                 const std::vector<double>& l2aa, const std::vector<double>& l2ab,
+                                 const std::vector<double>& l2bb, std::vector<double>* bt1a,
+                                 std::vector<double>* bt1b, std::vector<double>* bc_aa,
+                                 std::vector<double>* bc_bb, std::vector<double>* bc_ab,
+                                 std::vector<double>* bv_aa, std::vector<double>* bv_bb,
+                                 std::vector<double>* bv_ab, std::vector<double>* bv_vo_aa,
+                                 std::vector<double>* bv_vo_bb, std::vector<double>* bv_vo_ab,
+                                 std::vector<double>* bv_ov_ab) {
+      if (!options.enable_f12) return;
+      if (oa > 0 && va > 0) {
+        f12_ss_aot::ucc_f12_ss_res_vjp_Inputs vin{};
+        vin.bar_r1_f12 = l1a.data();
+        vin.bar_r2_f12 = l2aa.data();
+        vin.t1 = t1a.data();
+        vin.v_vo_ss = v_vo_aa.data();
+        const auto vout = f12_ss_aot::run_ucc_f12_ss_res_vjp_cpu(
+            oa, va, vin, f12_ss_a_arena.data(), f12_ss_a_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_res_vjp_contraction_work(oa, va);
+        if (bt1a)
+          for (std::size_t k = 0; k < s_t1a; ++k) (*bt1a)[k] += vout.bar_t1[k];
+        if (bc_aa)
+          for (std::size_t k = 0; k < s_t2aa; ++k) (*bc_aa)[k] += vout.bar_c_ss[k];
+        if (bv_aa)
+          for (std::size_t k = 0; k < s_t2aa; ++k) (*bv_aa)[k] += vout.bar_v_ss[k];
+        if (bv_vo_aa)
+          for (std::size_t k = 0; k < bv_vo_aa->size(); ++k) (*bv_vo_aa)[k] += vout.bar_v_vo_ss[k];
+      }
+      if (ob > 0 && vb > 0) {
+        f12_ss_aot::ucc_f12_ss_res_vjp_Inputs vin{};
+        vin.bar_r1_f12 = l1b.data();
+        vin.bar_r2_f12 = l2bb.data();
+        vin.t1 = t1b.data();
+        vin.v_vo_ss = v_vo_bb.data();
+        const auto vout = f12_ss_aot::run_ucc_f12_ss_res_vjp_cpu(
+            ob, vb, vin, f12_ss_b_arena.data(), f12_ss_b_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ss_aot::ucc_f12_ss_res_vjp_contraction_work(ob, vb);
+        if (bt1b)
+          for (std::size_t k = 0; k < s_t1b; ++k) (*bt1b)[k] += vout.bar_t1[k];
+        if (bc_bb)
+          for (std::size_t k = 0; k < s_t2bb; ++k) (*bc_bb)[k] += vout.bar_c_ss[k];
+        if (bv_bb)
+          for (std::size_t k = 0; k < s_t2bb; ++k) (*bv_bb)[k] += vout.bar_v_ss[k];
+        if (bv_vo_bb)
+          for (std::size_t k = 0; k < bv_vo_bb->size(); ++k) (*bv_vo_bb)[k] += vout.bar_v_vo_ss[k];
+      }
+      if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+        f12_ab_aot::ucc_f12_ab_res_vjp_Inputs vin{};
+        vin.bar_r1a_f12 = l1a.data();
+        vin.bar_r1b_f12 = l1b.data();
+        vin.bar_r2ab_f12 = l2ab.data();
+        vin.t1a = t1a.data();
+        vin.t1b = t1b.data();
+        vin.v_ov_ab = v_ov_ab.data();
+        vin.v_vo_ab = v_vo_ab.data();
+        const auto vout = f12_ab_aot::run_ucc_f12_ab_res_vjp_cpu(
+            oa, ob, va, vb, vin, f12_ab_arena.data(), f12_ab_arena.size(), &dispatch_uccsd_gemm);
+        total_work += f12_ab_aot::ucc_f12_ab_res_vjp_contraction_work(oa, ob, va, vb);
+        if (bt1a)
+          for (std::size_t k = 0; k < s_t1a; ++k) (*bt1a)[k] += vout.bar_t1a[k];
+        if (bt1b)
+          for (std::size_t k = 0; k < s_t1b; ++k) (*bt1b)[k] += vout.bar_t1b[k];
+        if (bc_ab)
+          for (std::size_t k = 0; k < s_t2ab; ++k) (*bc_ab)[k] += vout.bar_c_ab[k];
+        if (bv_ab)
+          for (std::size_t k = 0; k < s_t2ab; ++k) (*bv_ab)[k] += vout.bar_v_ab[k];
+        if (bv_vo_ab)
+          for (std::size_t k = 0; k < bv_vo_ab->size(); ++k) (*bv_vo_ab)[k] += vout.bar_v_vo_ab[k];
+        if (bv_ov_ab)
+          for (std::size_t k = 0; k < bv_ov_ab->size(); ++k) (*bv_ov_ab)[k] += vout.bar_v_ov_ab[k];
+      }
+    };
+
     const response::LinearResponseProblem lambda_problem(
         pack_dim, [&](std::span<const double> x, std::span<double> y) {
           std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
           unpack_lambda(x, l1a, l1b, l2aa, l2ab, l2bb);
           std::vector<double> bt1a, bt1b, bt2aa, bt2ab, bt2bb;
-          uccsd_residual_vjp(g, final_inter, t1a, t1b, t2aa, t2ab, t2bb, l1a, l1b, l2aa, l2ab, l2bb,
-                             aux_tile, bt1a, bt1b, bt2aa, bt2ab, bt2bb, nullptr, total_work);
-          if (options.enable_f12) {
-            // Exact t1-transpose contribution from F12b doubles residuals (#3588 Part 1.1b).
-            for (std::size_t i = 0; i < oa; ++i)
-              for (std::size_t j = 0; j < oa; ++j)
-                for (std::size_t a = 0; a < va; ++a)
-                  for (std::size_t b = 0; b < va; ++b) {
-                    const double lv = l2aa[((i * oa + j) * va + a) * va + b];
-                    if (lv == 0.0) continue;
-                    for (std::size_t k = 0; k < oa; ++k) {
-                      bt1a[k * va + b] -= lv * v_vo_aa[((i * oa + j) * va + a) * oa + k];
-                      bt1a[k * va + a] += lv * v_vo_aa[((i * oa + j) * va + b) * oa + k];
-                    }
-                  }
-            for (std::size_t i = 0; i < ob; ++i)
-              for (std::size_t j = 0; j < ob; ++j)
-                for (std::size_t a = 0; a < vb; ++a)
-                  for (std::size_t b = 0; b < vb; ++b) {
-                    const double lv = l2bb[((i * ob + j) * vb + a) * vb + b];
-                    if (lv == 0.0) continue;
-                    for (std::size_t k = 0; k < ob; ++k) {
-                      bt1b[k * vb + b] -= lv * v_vo_bb[((i * ob + j) * vb + a) * ob + k];
-                      bt1b[k * vb + a] += lv * v_vo_bb[((i * ob + j) * vb + b) * ob + k];
-                    }
-                  }
-            for (std::size_t i = 0; i < oa; ++i)
-              for (std::size_t j = 0; j < ob; ++j)
-                for (std::size_t a = 0; a < va; ++a)
-                  for (std::size_t b = 0; b < vb; ++b) {
-                    const double lv = l2ab[((i * ob + j) * va + a) * vb + b];
-                    if (lv == 0.0) continue;
-                    for (std::size_t k = 0; k < ob; ++k) {
-                      bt1b[k * vb + b] -= lv * v_vo_ab[((i * ob + j) * va + a) * ob + k];
-                    }
-                    for (std::size_t k = 0; k < oa; ++k) {
-                      bt1a[k * va + a] -= lv * v_ov_ab[((i * ob + j) * oa + k) * vb + b];
-                    }
-                  }
-          }
+          uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
+                                 aux_tile, bt1a, bt1b, bt2aa, bt2ab, bt2bb, nullptr, total_work);
+          apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, &bt1a, &bt1b, nullptr, nullptr, nullptr,
+                            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
           pack_grad(bt1a, bt1b, bt2aa, bt2ab, bt2bb, y, 1.0);
         });
     response::GmresOptions gmres_opts{};
@@ -5706,64 +3978,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       }
     };
 
-    // Helper: accumulate lambda * d(R1_f12, R2_f12)/d(v_vo, v_ov) into cotangents.
-    auto accum_lambda_v_vo_uhf = [&](const std::vector<double>& l1a, const std::vector<double>& l1b,
-                                     const std::vector<double>& l2aa,
-                                     const std::vector<double>& l2ab,
-                                     const std::vector<double>& l2bb, std::vector<double>& bv_vo_aa,
-                                     std::vector<double>& bv_vo_bb, std::vector<double>& bv_vo_ab,
-                                     std::vector<double>& bv_ov_ab) {
-      for (std::size_t i = 0; i < oa; ++i) {
-        for (std::size_t a = 0; a < va; ++a) {
-          const double la = l1a[i * va + a];
-          for (std::size_t j = 0; j < oa; ++j) bv_vo_aa[((i * oa + j) * va + a) * oa + j] += la;
-          for (std::size_t j = 0; j < ob; ++j) bv_vo_ab[((i * ob + j) * va + a) * ob + j] += la;
-        }
-      }
-      for (std::size_t j = 0; j < ob; ++j) {
-        for (std::size_t b = 0; b < vb; ++b) {
-          const double lb = l1b[j * vb + b];
-          for (std::size_t i = 0; i < ob; ++i) bv_vo_bb[((j * ob + i) * vb + b) * ob + i] += lb;
-          for (std::size_t i = 0; i < oa; ++i) bv_ov_ab[((i * ob + j) * oa + i) * vb + b] += lb;
-        }
-      }
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < oa; ++j)
-          for (std::size_t a = 0; a < va; ++a)
-            for (std::size_t b = 0; b < va; ++b) {
-              const double lv = l2aa[((i * oa + j) * va + a) * va + b];
-              if (lv == 0.0) continue;
-              for (std::size_t k = 0; k < oa; ++k) {
-                bv_vo_aa[((i * oa + j) * va + a) * oa + k] -= lv * t1a[k * va + b];
-                bv_vo_aa[((i * oa + j) * va + b) * oa + k] += lv * t1a[k * va + a];
-              }
-            }
-      for (std::size_t i = 0; i < ob; ++i)
-        for (std::size_t j = 0; j < ob; ++j)
-          for (std::size_t a = 0; a < vb; ++a)
-            for (std::size_t b = 0; b < vb; ++b) {
-              const double lv = l2bb[((i * ob + j) * vb + a) * vb + b];
-              if (lv == 0.0) continue;
-              for (std::size_t k = 0; k < ob; ++k) {
-                bv_vo_bb[((i * ob + j) * vb + a) * ob + k] -= lv * t1b[k * vb + b];
-                bv_vo_bb[((i * ob + j) * vb + b) * ob + k] += lv * t1b[k * vb + a];
-              }
-            }
-      for (std::size_t i = 0; i < oa; ++i)
-        for (std::size_t j = 0; j < ob; ++j)
-          for (std::size_t a = 0; a < va; ++a)
-            for (std::size_t b = 0; b < vb; ++b) {
-              const double lv = l2ab[((i * ob + j) * va + a) * vb + b];
-              if (lv == 0.0) continue;
-              for (std::size_t k = 0; k < ob; ++k) {
-                bv_vo_ab[((i * ob + j) * va + a) * ob + k] -= lv * t1b[k * vb + b];
-              }
-              for (std::size_t k = 0; k < oa; ++k) {
-                bv_ov_ab[((i * ob + j) * oa + k) * vb + b] -= lv * t1a[k * va + a];
-              }
-            }
-    };
-
     // 10a. Solve delta_ccsd_f12b Lambda-equations: A^T lambda_cc = -grad_t_cc.
     if (pack_dim > 0) {
       std::vector<double> rhs_cc(pack_dim, 0.0);
@@ -5778,24 +3992,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
       unpack_lambda(lam_cc_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
       std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
-      uccsd_residual_vjp(g, final_inter, t1a, t1b, t2aa, t2ab, t2bb, l1a, l1b, l2aa, l2ab, l2bb,
-                         aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_delta_cc, total_work);
-      if (options.enable_f12) {
-        for (std::size_t k = 0; k < s_t2aa; ++k) {
-          bar_c_aa_cc[k] += l2aa[k];
-          bar_v_aa_cc[k] += l2aa[k];
-        }
-        for (std::size_t k = 0; k < s_t2ab; ++k) {
-          bar_c_ab_cc[k] += l2ab[k];
-          bar_v_ab_cc[k] += l2ab[k];
-        }
-        for (std::size_t k = 0; k < s_t2bb; ++k) {
-          bar_c_bb_cc[k] += l2bb[k];
-          bar_v_bb_cc[k] += l2bb[k];
-        }
-        accum_lambda_v_vo_uhf(l1a, l1b, l2aa, l2ab, l2bb, bar_v_vo_aa_cc, bar_v_vo_bb_cc,
-                              bar_v_vo_ab_cc, bar_v_ov_ab_cc);
-      }
+      uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
+                             aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_delta_cc, total_work);
+      apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, nullptr, nullptr, &bar_c_aa_cc, &bar_c_bb_cc,
+                        &bar_c_ab_cc, &bar_v_aa_cc, &bar_v_bb_cc, &bar_v_ab_cc, &bar_v_vo_aa_cc,
+                        &bar_v_vo_bb_cc, &bar_v_vo_ab_cc, &bar_v_ov_ab_cc);
     }
     pullback_uccsd_integrals(g, bg_delta_cc, n_ri, *delta_cc_cot, plan);
     if (options.enable_f12) {
@@ -5819,18 +4020,21 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       unpack_lambda(lam_t_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
       std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
       UccsdIntegralCotangents bg_t_lam(g);
-      uccsd_residual_vjp(g, final_inter, t1a, t1b, t2aa, t2ab, t2bb, l1a, l1b, l2aa, l2ab, l2bb,
-                         aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_t_lam, total_work);
+      uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
+                             aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_t_lam, total_work);
       pullback_uccsd_integrals(g, bg_t_lam, n_ri, *triples_cot, plan);
       if (options.enable_f12) {
+        std::vector<double> bc_aa_t(s_t2aa, 0.0), bc_bb_t(s_t2bb, 0.0), bc_ab_t(s_t2ab, 0.0);
+        std::vector<double> bv_aa_t(s_t2aa, 0.0), bv_bb_t(s_t2bb, 0.0), bv_ab_t(s_t2ab, 0.0);
         std::vector<double> bv_vo_aa_t(oa * oa * va * oa, 0.0);
         std::vector<double> bv_vo_bb_t(ob * ob * vb * ob, 0.0);
         std::vector<double> bv_vo_ab_t(oa * ob * va * ob, 0.0);
         std::vector<double> bv_ov_ab_t(oa * ob * oa * vb, 0.0);
-        accum_lambda_v_vo_uhf(l1a, l1b, l2aa, l2ab, l2bb, bv_vo_aa_t, bv_vo_bb_t, bv_vo_ab_t,
-                              bv_ov_ab_t);
-        pullback_c_uhf(l2aa, l2bb, l2ab, *triples_cot);
-        pullback_v_uhf(l2aa, l2bb, l2ab, bv_vo_aa_t, bv_vo_bb_t, bv_vo_ab_t, bv_ov_ab_t,
+        apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, nullptr, nullptr, &bc_aa_t, &bc_bb_t,
+                          &bc_ab_t, &bv_aa_t, &bv_bb_t, &bv_ab_t, &bv_vo_aa_t, &bv_vo_bb_t,
+                          &bv_vo_ab_t, &bv_ov_ab_t);
+        pullback_c_uhf(bc_aa_t, bc_bb_t, bc_ab_t, *triples_cot);
+        pullback_v_uhf(bv_aa_t, bv_bb_t, bv_ab_t, bv_vo_aa_t, bv_vo_bb_t, bv_vo_ab_t, bv_ov_ab_t,
                        *triples_cot);
       }
     }
