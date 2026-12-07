@@ -179,10 +179,43 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
     if (!plan.packed_raw && !pair_capacity) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     if (!plan.packed_raw)
       runtime::cuda_trace::trace_counter("resident_single_staging_pair_capacity", pair_capacity);
+    // Optional setup-only index scratch for exact zero-column compaction during
+    // whitening on extended molecules (where distant orbital pairs produce exact
+    // zero columns in raw A). Both exchange_contributions and exchange_intermediate
+    // are idle during packed single-factor setup when Cholesky/spectral/truncated
+    // whitening is used. Freed unconditionally before returning.
+    struct ActiveColumnScratch {
+      std::uint32_t* device{};
+      std::size_t capacity{};
+      ~ActiveColumnScratch() {
+        if (device) (void)runtime::resource_cuda_free(device);
+      }
+    } active_scratch;
+    const bool can_compact_whitening = !plan.packed_raw && !plan.resident_raw_coulomb &&
+                                       !runtime::active_device_resource_ledger &&
+                                       pair_capacity >= 256 && pair_capacity <= (1U << 24) &&
+                                       plan.panel_capacity >= pair_capacity * plan.naux &&
+                                       plan.exchange_contributions && plan.exchange_intermediate;
+    if (can_compact_whitening) {
+      bool host_oom = false;
+      const auto alloc_err =
+          runtime::resource_cuda_malloc(reinterpret_cast<void**>(&active_scratch.device),
+                                        (pair_capacity + 1) * sizeof(std::uint32_t), &host_oom);
+      if (alloc_err == cudaSuccess && active_scratch.device != nullptr) {
+        active_scratch.capacity = pair_capacity;
+      } else {
+        active_scratch.device = nullptr;
+        (void)cudaGetLastError();
+      }
+    }
     for (std::size_t system = 0; system < plan.batch_size; ++system) {
       auto* raw_owner = plan.resident_raw_coulomb ? plan.three_center : plan.packed_raw;
       auto* raw = raw_owner ? raw_owner + system * plan.stored_tensor_elements_per_system : nullptr;
       const auto source_tile = raw ? std::max(plan.nbf, pair_capacity) : pair_capacity;
+      const bool compact_system =
+          active_scratch.device != nullptr && !raw &&
+          (plan.resident_cholesky_factors || plan.resident_spectral_factors ||
+           !plan.metric_full_rank[system]);
       for (std::size_t pair = 0; pair < plan.stored_pair_count; pair += source_tile) {
         const auto count = std::min(source_tile, plan.stored_pair_count - pair);
         auto* panel = raw ? raw + pair * plan.naux : plan.auxiliary_tile_values;
@@ -195,10 +228,47 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
         const bool compressed = !plan.metric_full_rank[system] && plan.stored_naux < plan.naux;
         const auto output_naux = compressed ? plan.stored_naux : plan.naux;
         auto* output = plan.three_center + (system * plan.stored_pair_count + pair) * output_naux;
+        const double* whiten_in = panel;
+        double* whiten_out = output;
+        std::size_t whiten_count = count;
+        bool compacted = false;
+        if (compact_system && count >= 256 && count <= active_scratch.capacity) {
+          std::uint32_t* active_count_dev = active_scratch.device + active_scratch.capacity;
+          auto err = cudaMemsetAsync(active_count_dev, 0, sizeof(std::uint32_t), plan.stream);
+          if (err != cudaSuccess)
+            return cuda_failure(err, "clear active whitening column count", detail);
+          launch_find_nonzero_columns(plan.stream, plan.naux, count, panel, active_scratch.device,
+                                      active_count_dev);
+          err = cudaPeekAtLastError();
+          if (err != cudaSuccess)
+            return cuda_failure(err, "find nonzero whitening columns", detail);
+          std::uint32_t active_count = 0;
+          err = cudaMemcpyAsync(&active_count, active_count_dev, sizeof(std::uint32_t),
+                                cudaMemcpyDeviceToHost, plan.stream);
+          if (err == cudaSuccess) err = cudaStreamSynchronize(plan.stream);
+          if (err != cudaSuccess)
+            return cuda_failure(err, "read active whitening column count", detail);
+          if (active_count == 0) {
+            err = cudaMemsetAsync(output, 0, count * output_naux * sizeof(double), plan.stream);
+            if (err != cudaSuccess)
+              return cuda_failure(err, "zero empty whitened DF panel", detail);
+            continue;
+          }
+          if (active_count < (count * 85) / 100) {
+            launch_gather_columns(plan.stream, plan.naux, active_count, active_scratch.device,
+                                  panel, plan.exchange_contributions);
+            err = cudaPeekAtLastError();
+            if (err != cudaSuccess) return cuda_failure(err, "gather active DF columns", detail);
+            whiten_in = plan.exchange_contributions;
+            whiten_out = plan.exchange_intermediate;
+            whiten_count = active_count;
+            compacted = true;
+          }
+        }
         const auto transform =
             plan.metric_full_rank[system]
-                ? whiten_factor_panel(plan, system, count, panel, output, eigenvectors,
-                                      scaled_eigenvectors, eigenvalues, detail)
+                ? whiten_factor_panel(plan, system, whiten_count, whiten_in, whiten_out,
+                                      eigenvectors, scaled_eigenvectors, eigenvalues, detail)
                 : GENERATIVEQC_STATUS_SUCCESS;
         if (transform != GENERATIVEQC_STATUS_SUCCESS) return transform;
         if (!plan.metric_full_rank[system]) {
@@ -211,17 +281,26 @@ generativeqc_status materialize_generated_tensor(CudaDensityFittingJkPlan& plan,
                   // satisfies E_eff^T E_eff == A^T M^+ A identically.
                   const auto drop = plan.naux - output_naux;
                   return scf_matrix_product_view(
-                      plan, true, false, output_naux, count, plan.naux,
+                      plan, true, false, output_naux, whiten_count, plan.naux,
                       scaled_eigenvectors + (system * plan.naux + drop) * plan.naux, plan.naux,
-                      panel, plan.naux, output, output_naux, 1.0, 0.0,
+                      whiten_in, plan.naux, whiten_out, output_naux, 1.0, 0.0,
                       "whiten compressed single packed DF values", detail);
                 }
-                return scf_matrix_product_view(plan, false, false, plan.naux, count, plan.naux,
-                                               inverse + system * plan.naux * plan.naux, plan.naux,
-                                               panel, plan.naux, output, plan.naux, 1.0, 0.0,
-                                               "whiten single packed DF values", detail);
+                return scf_matrix_product_view(
+                    plan, false, false, plan.naux, whiten_count, plan.naux,
+                    inverse + system * plan.naux * plan.naux, plan.naux, whiten_in, plan.naux,
+                    whiten_out, plan.naux, 1.0, 0.0, "whiten single packed DF values", detail);
               });
           if (product != GENERATIVEQC_STATUS_SUCCESS) return product;
+        }
+        if (compacted) {
+          auto err = cudaMemsetAsync(output, 0, count * output_naux * sizeof(double), plan.stream);
+          if (err == cudaSuccess) {
+            launch_scatter_columns(plan.stream, output_naux, whiten_count, active_scratch.device,
+                                   whiten_out, output);
+            err = cudaPeekAtLastError();
+          }
+          if (err != cudaSuccess) return cuda_failure(err, "scatter whitened DF columns", detail);
         }
       }
       if (!raw || plan.resident_raw_coulomb) continue;

@@ -211,4 +211,67 @@ void launch_scale_metric_projection(cudaStream_t stream, std::size_t dimension, 
   launch_scale_metric_projection_to(stream, dimension, pairs, eigenvalues, square_root, projected,
                                     projected);
 }
+
+namespace {
+__global__ void find_nonzero_columns_kernel(std::size_t rows, std::size_t cols, const double* panel,
+                                            std::uint32_t* active_indices,
+                                            std::uint32_t* active_count) {
+  const std::size_t col = blockIdx.x;
+  if (col >= cols) return;
+  const double* column = panel + col * rows;
+  int found = 0;
+  for (std::size_t row = threadIdx.x; row < rows; row += blockDim.x) {
+    if (column[row] != 0.0) {
+      found = 1;
+      break;
+    }
+  }
+  if (__syncthreads_or(found) && threadIdx.x == 0) {
+    const std::uint32_t slot = atomicAdd(active_count, 1U);
+    active_indices[slot] = static_cast<std::uint32_t>(col);
+  }
+}
+
+__global__ void gather_columns_kernel(std::size_t rows, std::size_t active_count,
+                                      const std::uint32_t* active_indices, const double* src,
+                                      double* dst) {
+  const std::size_t j = blockIdx.x;
+  if (j >= active_count) return;
+  const double* in = src + static_cast<std::size_t>(active_indices[j]) * rows;
+  double* out = dst + j * rows;
+  for (std::size_t row = threadIdx.x; row < rows; row += blockDim.x) out[row] = in[row];
+}
+
+__global__ void scatter_columns_kernel(std::size_t rows, std::size_t active_count,
+                                       const std::uint32_t* active_indices, const double* src,
+                                       double* dst) {
+  const std::size_t j = blockIdx.x;
+  if (j >= active_count) return;
+  const double* in = src + j * rows;
+  double* out = dst + static_cast<std::size_t>(active_indices[j]) * rows;
+  for (std::size_t row = threadIdx.x; row < rows; row += blockDim.x) out[row] = in[row];
+}
+}  // namespace
+
+void launch_find_nonzero_columns(cudaStream_t stream, std::size_t rows, std::size_t cols,
+                                 const double* panel, std::uint32_t* active_indices,
+                                 std::uint32_t* active_count) {
+  if (!rows || !cols) return;
+  find_nonzero_columns_kernel<<<static_cast<unsigned>(cols), 128, 0, stream>>>(
+      rows, cols, panel, active_indices, active_count);
+}
+
+void launch_gather_columns(cudaStream_t stream, std::size_t rows, std::size_t active_count,
+                           const std::uint32_t* active_indices, const double* src, double* dst) {
+  if (!rows || !active_count) return;
+  gather_columns_kernel<<<static_cast<unsigned>(active_count), 128, 0, stream>>>(
+      rows, active_count, active_indices, src, dst);
+}
+
+void launch_scatter_columns(cudaStream_t stream, std::size_t rows, std::size_t active_count,
+                            const std::uint32_t* active_indices, const double* src, double* dst) {
+  if (!rows || !active_count) return;
+  scatter_columns_kernel<<<static_cast<unsigned>(active_count), 128, 0, stream>>>(
+      rows, active_count, active_indices, src, dst);
+}
 }  // namespace generativeqc::scf::cuda_df
