@@ -1,0 +1,102 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "live_pr_read_utc": "2026-12-07T09:23:10Z",
+  "pr": {
+    "baseRefOid": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+    "headRefOid": "78472ee77614173123b50880c1c7c6722385a1de",
+    "mergeCommit": null,
+    "mergedAt": null,
+    "state": "OPEN"
+  },
+  "base": "78472ee77614173123b50880c1c7c6722385a1de",
+  "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+  "tree": "7992d53ffb6d07754fdbcbd2b53496251ca96a07",
+  "comparisons": {
+    "C-prime": {
+      "qualified_range": [
+        "0207d7211c2e1918263050710f56992399609a5d",
+        "112707e0f471ba31ba9bec8dfbc260f7a1fca780"
+      ],
+      "replayed_range": [
+        "78472ee77614173123b50880c1c7c6722385a1de",
+        "d0afa648cc42200b9e4f9b0a27bf00789a3f2131"
+      ],
+      "diff_paths": [
+        ".agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md",
+        "python/generativeqc_compiler/dft/xc_lowering_profile.py",
+        "python/generativeqc_compiler/dft/xc_potential_lowering.py",
+        "src/dft/compact_range_df_policy.hpp",
+        "src/dft/cuda_ks.cpp",
+        "src/dft/cuda_ks.hpp",
+        "src/dft/cuda_stationary_controller.cpp",
+        "src/dft/cuda_stationary_controller.hpp",
+        "src/dft/cuda_xc.cpp",
+        "src/dft/cuda_xc.hpp",
+        "src/dft/ks_tile_policy.hpp",
+        "src/methods/dft_method.cpp",
+        "tests/python/test_cuda_ks_local_ao_capability.py",
+        "tests/python/test_cuda_lowering_profile.py",
+        "tests/python/test_ks_tile_policy.py"
+      ],
+      "exact_edits_match": true,
+      "qualified_zero_context_patch_id": "cb9dea1a7067608425807d91425029e94c570246",
+      "replayed_zero_context_patch_id": "cb9dea1a7067608425807d91425029e94c570246",
+      "archived_patch_sha256": "aafc734b3d14916708498705dd33b186272578c94f796084475ad8bffe8d66ba"
+    },
+    "B-prime": {
+      "qualified_range": [
+        "112707e0f471ba31ba9bec8dfbc260f7a1fca780",
+        "3e8dc193c59c39d3f68d8c5031890c04e51269ee"
+      ],
+      "replayed_range": [
+        "d0afa648cc42200b9e4f9b0a27bf00789a3f2131",
+        "0e2395fcc0a7dc6568fb234cf1530a972fa4c101"
+      ],
+      "diff_paths": [
+        ".agents/notes/implemented/performance/2026-12-06-compact-erf-spectral-force-panel.md",
+        "src/dft/cuda_stationary_controller.cpp",
+        "src/dft/cuda_stationary_controller.hpp",
+        "src/methods/dft_method.cpp",
+        "src/scf/cuda/df_gradient_bridge.cu",
+        "src/scf/cuda_density_fitting.hpp",
+        "src/scf/cuda_df_gradient.hpp",
+        "src/scf/df_response_tile_budget.hpp",
+        "src/scf/df_spectral_panel_policy.hpp",
+        "src/scf/fock_prepared.cpp",
+        "src/scf/fock_prepared.hpp",
+        "tests/native/compact_erf_panel_probe.cpp",
+        "tests/python/test_df_response_tile_budget.py"
+      ],
+      "exact_edits_match": true,
+      "qualified_zero_context_patch_id": "48392be7def01068b3f7184246d321f72666f92c",
+      "replayed_zero_context_patch_id": "48392be7def01068b3f7184246d321f72666f92c",
+      "archived_patch_sha256": "9c34b03459bfc77ab3480f36ca8c139a0e5304d5d067fa63b7741ad2afd80754"
+    },
+    "A-review": {
+      "qualified_range": [
+        "0207d7211c2e1918263050710f56992399609a5d",
+        "78472ee77614173123b50880c1c7c6722385a1de"
+      ],
+      "replayed_range": [
+        "3e8dc193c59c39d3f68d8c5031890c04e51269ee",
+        "0e2395fcc0a7dc6568fb234cf1530a972fa4c101"
+      ],
+      "diff_paths": [
+        "src/dft/cuda_ks.cpp",
+        "src/dft/ks_execution_selection.hpp",
+        "src/methods/dft_method.cpp",
+        "src/scf/df_compact_ks_packing.hpp",
+        "tests/native/compact_range_df_storage_probe.cpp",
+        "tests/python/test_ks_fixed_density_profile.py",
+        "tests/python/test_ks_mixed_retry_handoff.py",
+        "tests/python/test_ks_projection_reservation.py",
+        "tests/python/test_lr_df_admission_failures.py",
+        "tests/python/test_preliminary_cuda_control.py"
+      ],
+      "exact_edits_match": true,
+      "qualified_zero_context_patch_id": "e59e1c1e70bfcde58842fe3fd709ad7f713fd8d6",
+      "replayed_zero_context_patch_id": "e59e1c1e70bfcde58842fe3fd709ad7f713fd8d6",
+      "archived_patch_sha256": null
+    }
+  }
+}
