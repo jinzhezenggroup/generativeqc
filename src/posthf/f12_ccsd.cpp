@@ -1929,9 +1929,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         std::vector<double> f_cc(n_cabs_eff * n_cabs_eff, 0.0);
         for (std::size_t x = 0; x < n_cabs_eff; ++x) {
           for (std::size_t y = 0; y < n_cabs_eff; ++y) {
-            f_cc[x * n_cabs_eff + y] =
-                0.5 * (fock_ri[(n_mo_full + x) * n_ri + (n_mo_full + y)] +
-                       fock_ri[(n_mo_full + y) * n_ri + (n_mo_full + x)]);
+            f_cc[x * n_cabs_eff + y] = 0.5 * (fock_ri[(n_mo_full + x) * n_ri + (n_mo_full + y)] +
+                                              fock_ri[(n_mo_full + y) * n_ri + (n_mo_full + x)]);
           }
         }
         const auto eig_cabs = tensor::cpu_symmetric_eigen(std::move(f_cc), n_cabs_eff, plan);

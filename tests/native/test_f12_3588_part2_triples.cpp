@@ -65,8 +65,7 @@ generativeqc::core::System transform_rigid(const generativeqc::core::System& sys
   for (auto& atom : out.atoms) {
     const auto p = atom.position;
     for (std::size_t r = 0; r < 3; ++r) {
-      atom.position[r] =
-          rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2] + trans[r];
+      atom.position[r] = rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2] + trans[r];
     }
   }
   return out;
@@ -90,14 +89,11 @@ void build_bh_systems(generativeqc::core::System& obs, generativeqc::core::Syste
       {1, 0, {{0.16885540, 1.0}}},
   };
   const std::vector<generativeqc::core::Shell> cabs_shells{
-      {0, 0, {{1.1, 1.0}}},
-      {0, 1, {{1.1, 1.0}}},
-      {0, 2, {{0.65, 1.0}}},
-      {1, 0, {{0.8, 1.0}}},
-      {1, 1, {{0.9, 1.0}}},
+      {0, 0, {{1.1, 1.0}}}, {0, 1, {{1.1, 1.0}}}, {0, 2, {{0.65, 1.0}}},
+      {1, 0, {{0.8, 1.0}}}, {1, 1, {{0.9, 1.0}}},
   };
   const std::vector<generativeqc::core::Shell> aux_shells{
-      {0, 0, {{19.0, 1.0}}}, {0, 0, {{4.8, 1.0}}}, {0, 0, {{1.2, 1.0}}}, {0, 0, {{0.32, 1.0}}},
+      {0, 0, {{19.0, 1.0}}}, {0, 0, {{4.8, 1.0}}},  {0, 0, {{1.2, 1.0}}}, {0, 0, {{0.32, 1.0}}},
       {0, 1, {{2.7, 1.0}}},  {0, 1, {{0.68, 1.0}}}, {0, 2, {{1.0, 1.0}}}, {1, 0, {{5.2, 1.0}}},
       {1, 0, {{1.2, 1.0}}},  {1, 0, {{0.32, 1.0}}}, {1, 1, {{1.2, 1.0}}},
   };
@@ -257,10 +253,9 @@ void verify_tplus_partitions_and_scale_derivative_forces(
     sum_mp2 += res.tplus_mp2_occ[i];
     sum_f12 += res.tplus_f12_occ[i];
     sum_t += res.tplus_triples_occ[i];
-    const double expected_s =
-        (std::abs(res.tplus_mp2_occ[i]) > 0.0)
-            ? (1.0 + res.tplus_f12_occ[i] / res.tplus_mp2_occ[i])
-            : 1.0;
+    const double expected_s = (std::abs(res.tplus_mp2_occ[i]) > 0.0)
+                                  ? (1.0 + res.tplus_f12_occ[i] / res.tplus_mp2_occ[i])
+                                  : 1.0;
     require_near(res.tplus_scale_factors[i], expected_s, 1.0e-12, label + " scale factor s_i");
     sum_tp += res.tplus_scale_factors[i] * res.tplus_triples_occ[i];
   }
@@ -270,7 +265,8 @@ void verify_tplus_partitions_and_scale_derivative_forces(
   require_near(sum_tp, res.triples_energy, 1.0e-12, label + " sum s_i * e_t_occ");
 
   // 2. Decompose two-step Richardson FD triples force into:
-  //      F_total_(T+) = F_fixed_scale(-sum s_i(R0) d e_i^(T)/dR) + F_scale_deriv(-sum e_i^(T)(R0) d s_i/dR)
+  //      F_total_(T+) = F_fixed_scale(-sum s_i(R0) d e_i^(T)/dR) + F_scale_deriv(-sum e_i^(T)(R0) d
+  //      s_i/dR)
   //    and verify BOTH total (T+) force and non-trivial scale-derivative contribution!
   auto e_opts = opts;
   e_opts.mp2_f12.compute_forces = false;
@@ -307,8 +303,8 @@ void verify_tplus_partitions_and_scale_derivative_forces(
       f_scale_deriv += res.tplus_triples_occ[i] * ds_i;
     }
     max_tot_err = std::max(max_tot_err, std::abs(res.triples_forces[coord] - f_tp_fd));
-    max_decomp_err = std::max(max_decomp_err,
-                              std::abs(res.triples_forces[coord] - (f_fixed_scale + f_scale_deriv)));
+    max_decomp_err = std::max(
+        max_decomp_err, std::abs(res.triples_forces[coord] - (f_fixed_scale + f_scale_deriv)));
     max_scale_force = std::max(max_scale_force, std::abs(f_scale_deriv));
   }
   require(max_tot_err < 1.0e-8 && max_decomp_err < 1.0e-8,
@@ -378,6 +374,7 @@ void test_track_b_kallay_tplus_rhf_and_uhf() {
 int main() {
   test_track_c_kohn_tf12_nonzero_cabs_and_invariance();
   test_track_b_kallay_tplus_rhf_and_uhf();
-  std::cout << "All #3588 Part 2 (1.3a Track C & 1.3b Track B) triples verification tests passed!\n";
+  std::cout
+      << "All #3588 Part 2 (1.3a Track C & 1.3b Track B) triples verification tests passed!\n";
   return 0;
 }
