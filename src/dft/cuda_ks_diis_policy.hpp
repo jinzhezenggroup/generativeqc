@@ -35,7 +35,10 @@ inline bool cuda_ks_incremental_diis_gram_requested(std::size_t aos, unsigned hi
   if (history < 2) return false;
   if (std::getenv("GENERATIVEQC_SCF_INCREMENTAL_DIIS_GRAM"))
     return scf::cuda_execution::incremental_diis_gram_requested();
-  if (aos < 512) return false;
+  // Compact and large KS residuals (>= 32 AOs, >= 1024 elements) benefit from
+  // one-row staged ordered Gram accumulation instead of single-warp full-Gram
+  // recomputation while preserving the exact scalar FP64 reduction order.
+  if (aos < 32) return false;
   // An automatically admitted cache also makes the subordinate selector active.
   // Validate it during capacity queries, before any owner can be allocated.
   (void)scf::cuda_execution::ordered_incremental_diis_gram_requested();

@@ -498,9 +498,10 @@ void launch_update_diis_cached_gram(
       grid, block, batch_size, nbf, matrices_per_system, history_capacity, fock, residual, active,
       fock_history, residual_history, linear_system, coefficients, history_count, history_head,
       effective_fock, gram_cache);
-  if (nbf >= 512 && history_capacity >= 2) {
-    // Coalesce large residual loads without changing the generated scalar dot
-    // order. The same cache and update/retirement owner consume the staged row.
+  if (nbf >= 32 && history_capacity >= 2) {
+    // Coalesce residual loads with a full CTA without changing the generated
+    // scalar dot order. The same cache and update/retirement owner consume the
+    // staged row.
     tensor::pending_ordered_ring_gram<<<dim3(batch_size, history_capacity + 1), 256, 0, stream>>>(
         static_cast<std::size_t>(nbf) * nbf * matrices_per_system, history_capacity, residual,
         residual_history, active, history_count, history_head, normalize_metric, gram_cache, work);
