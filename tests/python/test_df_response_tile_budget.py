@@ -13,6 +13,19 @@ if TYPE_CHECKING:
     from conftest import NativeCxx
 
 
+def test_compact_erf_panel_selection_and_retry(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
+    """Run packed-owner admission and host allocation refusal through the policy."""
+    root = Path(__file__).resolve().parents[2]
+    exe = required_native_cxx.build_executable(
+        [root / "tests/native/compact_erf_panel_probe.cpp"],
+        tmp_path / "compact_erf_panel",
+        compile_args=("-std=c++20", f"-I{root / 'src'}", f"-I{root / 'include'}"),
+    )
+    subprocess.run([str(exe)], check=True, timeout=15)
+
+
 def test_screening_headroom_preserves_bounded_response(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:

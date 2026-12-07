@@ -21,6 +21,8 @@ struct CudaStationaryResources {
   std::size_t minimum_device_bytes{};
   std::size_t ao_map_host_bytes{};
   std::size_t force_tile_points{};
+  std::size_t erf_spectral_panel{};
+  bool erf_capacity_spectral_panel{};
   /** Optional center/phase geometry cache selected from the same fleet budget. */
   bool cached_geometry{};
   std::array<std::uint64_t, 24> stationary_work{};
@@ -56,7 +58,8 @@ class CudaStationaryController {
       const CudaKsResidentNonlocalFeaturesBinding* nonlocal = nullptr,
       const scf::PreparedFockPlan* range_provider = nullptr,
       const CudaKsResidentFittedProjectionBinding* fitted_projection = nullptr,
-      const CudaKsResidentOccupiedFactorBinding* occupied_factor = nullptr);
+      const CudaKsResidentOccupiedFactorBinding* occupied_factor = nullptr,
+      bool compact_range_df = false);
   const CudaStationaryResources& resources() const noexcept { return resources_; }
   /** Attach the optional FP64 geometry cache to the identical live primary
    * grid binding. Both private owners must remain exclusively borrowed. */

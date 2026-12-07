@@ -2955,7 +2955,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
           range_strategy_ ? &*range_strategy_ : nullptr, nonlocal_ ? &features : nullptr,
           range_derivative_correction_ ? range_derivative_correction_.get()
                                        : range_correction_.get(),
-          projection ? &projection : nullptr, factor ? &factor : nullptr);
+          projection ? &projection : nullptr, factor ? &factor : nullptr, compact_range_df_);
       if (status == GENERATIVEQC_STATUS_NUMERICAL_FAILURE && precision &&
           (precision->mixed_geometry || precision->mixed_grid)) {
         // Failed geometry never publishes a partial result. Reset every source
@@ -2969,7 +2969,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
             nullptr, range_strategy_ ? &*range_strategy_ : nullptr, nonlocal_ ? &features : nullptr,
             range_derivative_correction_ ? range_derivative_correction_.get()
                                          : range_correction_.get(),
-            nullptr, factor ? &factor : nullptr);
+            nullptr, factor ? &factor : nullptr, compact_range_df_);
       }
       if (status == GENERATIVEQC_STATUS_SUCCESS) {
         resources = stationary_controller_->resources();
@@ -3260,6 +3260,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
         selection.force_tile_points = resources.force_tile_points;
         selection.compact_xc_force_matched =
             compact_force_tile_matched_ && resources.force_tile_points == selection.scf_tile_points;
+        if (resources.erf_spectral_panel) {
+          selection.erf_force_panel = resources.erf_spectral_panel;
+          selection.capacity_spectral_panel = resources.erf_capacity_spectral_panel;
+        }
       }
       if (application) {
         result.precision_work.gradient = {1, precision.mixed_weighted, precision.geometry_points,

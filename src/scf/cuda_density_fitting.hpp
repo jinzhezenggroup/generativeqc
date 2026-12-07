@@ -131,6 +131,7 @@ struct CudaDfResidentForceRequest {
   std::array<const double*, 2> densities{};
   CudaDerivativeSourceKind kind{};
   CudaDerivativeSourceConsumer consume;
+  bool capacity_spectral_panel{};
 };
 
 /** Optional immutable application allowance authorizes only qualified shell

@@ -218,6 +218,8 @@ struct DfGradientResources {
   std::size_t host_bytes{}, device_bytes{}, host_to_device_bytes{}, device_to_host_bytes{};
   std::size_t weight_tile_elements{}, tiles{}, uploads{}, stream_synchronizations{};
   std::size_t value_slices{}, auxiliary_weight_tile{};
+  std::size_t spectral_panel{};
+  bool capacity_spectral_panel{};
   /** Bulk tensors and response weights, separately from metadata/density/final results. */
   std::size_t tensor_host_to_device_bytes{}, tensor_device_to_host_bytes{};
   std::size_t response_host_to_device_bytes{}, density_host_to_device_bytes{};
