@@ -1,0 +1,300 @@
+{
+  "source": "addendum-12 existing control traces",
+  "count": 42,
+  "rows": [
+    {
+      "level": 3,
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H3N/rxn9167:548",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "role": "fitted",
+      "executed_erf_panel": 376,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 13
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H7N/rxn1604:431",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 13
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C7H8/rxn5020:3216",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 14
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H10O/rxn0031:207",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H10O/rxn6500:542",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 12
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H13N/rxn6888:741",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 3,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 3,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 14
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H2N2O2/rxn5112:1116",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H3N/rxn9167:548",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C2H4O2/rxn1312:1065",
+      "role": "fitted",
+      "executed_erf_panel": 376,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H4N2O/rxn9095:29",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H4O/rxn9997:1396",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C2H4N2O2/rxn0874:1015",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 13
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H5NO2/rxn9917:710",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H7N/rxn1604:431",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H6N2O/rxn2011:1051",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 13
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H7N3/rxn5259:914",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C7H8/rxn5020:3216",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C3H7N3O/rxn6577:110",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 14
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H10O/rxn0031:207",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H10O/rxn6500:542",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C4H10O2/rxn1024:1019",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 12
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H11NO/rxn8670:2683",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H13N/rxn6888:741",
+      "role": "exact",
+      "executed_erf_panel": null,
+      "indexed_physical_builds": 0
+    },
+    {
+      "level": 5,
+      "id": "t1x:C5H12O2/rxn6065:103",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:0",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 11
+    },
+    {
+      "level": 5,
+      "id": "t1x:C6H12O/rxn5941:9",
+      "role": "fitted",
+      "executed_erf_panel": 512,
+      "indexed_physical_builds": 14
+    }
+  ]
+}
