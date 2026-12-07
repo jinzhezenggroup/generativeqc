@@ -109,7 +109,8 @@ std::uint64_t next_cpu_ks_owner() {
   return value;
 }
 
-Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
+Result adapt_result(scf::ScfResult native, generativeqc_backend backend,
+                    bool compact_range_df_eligible = false) {
   Result result;
   result.preliminary_guess = native.preliminary_guess;
   result.energy = native.energy;
@@ -125,6 +126,8 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
   result.precision_work = std::move(native.precision_work);
   native.dft_diagnostic.fock_builds = native.fock_builds;
   native.dft_diagnostic.initial_density_used = native.initial_density_used;
+  if (native.dft_diagnostic.execution_selection)
+    native.dft_diagnostic.execution_selection->compact_range_df_eligible = compact_range_df_eligible;
   // Move the snapshot instead of retaining another max-iteration history.
   result.ks_diagnostic = std::move(native.dft_diagnostic);
   return result;
@@ -1065,6 +1068,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   [[nodiscard]] bool density_fitted_range_exchange() const noexcept {
     return execution_plan_.density_fitted_range_exchange;
   }
+  [[nodiscard]] bool compact_range_df_eligible() const noexcept { return compact_range_df_; }
 
   // A NumericCap DF promise currently covers energy preparation/replay only.
   // Keep that fast path, but do not admit an unreserved stationary consumer.
@@ -4186,7 +4190,8 @@ class KsPreparedBatch final : public PreparedBatch,
                                                          : dft::RangeExchangeRoute::Exact;
       if (preliminary_requested[i] && !native.preliminary_guess.requested_kind)
         native.preliminary_guess = preliminary_diagnostics[i];
-      result.calculation = adapt_result(std::move(native), backend_);
+      result.calculation =
+          adapt_result(std::move(native), backend_, items_[i].plan->compact_range_df_eligible());
       if (wants_forces(i) && result.calculation.convergence.converged)
         items_[i].plan->add_prepared_native_forces(result.calculation);
       items_[i].plan->apply_dispersion(result.calculation);
@@ -4310,7 +4315,8 @@ class KsPreparedBatch final : public PreparedBatch,
             if (cuda->finish_iteration()) continue;
             running[i] = false;
             if (cuda->failed()) {
-              results[i].calculation = adapt_result(cuda->result(false), backend_);
+              results[i].calculation = adapt_result(cuda->result(false), backend_,
+                                                   items_[i].plan->compact_range_df_eligible());
               throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, cuda->failure_detail());
             }
             finish(i, cuda->result(false));

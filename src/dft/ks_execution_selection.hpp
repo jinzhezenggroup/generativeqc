@@ -12,7 +12,7 @@ namespace generativeqc::dft {
  */
 struct KsExecutionSelection {
   static constexpr auto unavailable = std::numeric_limits<std::uint64_t>::max();
-  static constexpr std::size_t field_count = 19;
+  static constexpr std::size_t field_count = 20;
 
   std::uint64_t full_range_storage{unavailable}, erf_storage{unavailable};
   bool full_range_packed_by_policy{}, erf_packed_by_policy{}, df_erf_response_refused{};
@@ -23,6 +23,7 @@ struct KsExecutionSelection {
   bool compact_xc_eligible{}, compact_xc_force_matched{}, compact_xc_descended{};
   std::uint64_t xc_builds{}, indexed_xc_builds{}, occupied_xc_provisional_builds{};
   std::uint64_t warm_energy_rebase_builds{};
+  bool compact_range_df_eligible{};
 
   /** Report actual submitted operators, not eligibility or a planned source. */
   constexpr void observe_erf(bool geometry_rys, bool gpu_replay) noexcept {
@@ -51,7 +52,8 @@ struct KsExecutionSelection {
             xc_builds,
             indexed_xc_builds,
             occupied_xc_provisional_builds,
-            warm_energy_rebase_builds};
+            warm_energy_rebase_builds,
+            compact_range_df_eligible};
   }
 };
 

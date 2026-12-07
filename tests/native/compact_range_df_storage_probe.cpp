@@ -75,6 +75,7 @@ int main() {
   observed.full_range_storage = 2;  // Published packed-single storage enum.
   observed.full_range_packed_by_policy = true;
   observed.df_erf_response_refused = true;
+  observed.compact_range_df_eligible = true;
   observed.observe_erf(false, true);
   observed.observe_erf(false, false);
   assert(api::copy_ks_execution_selection(result, payload.data(), payload.size() - 1) ==
@@ -84,4 +85,5 @@ int main() {
   assert(payload[0] == 2 && payload[1] == KsExecutionSelection::unavailable);
   assert(payload[2] == 1 && payload[4] == 1);
   assert(payload[5] == 2 && payload[6] == 0 && payload[7] == 1);
+  assert(payload.back() == 1);
 }

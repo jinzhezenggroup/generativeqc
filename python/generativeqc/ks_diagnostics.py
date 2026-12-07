@@ -222,6 +222,7 @@ _EXECUTION_SELECTION_FIELDS = (
     "indexed_xc_builds",
     "occupied_xc_provisional_builds",
     "warm_energy_rebase_builds",
+    "compact_range_df_eligible",
 )
 _EXECUTION_SELECTION_FLAGS = frozenset(
     {
@@ -232,6 +233,7 @@ _EXECUTION_SELECTION_FLAGS = frozenset(
         "compact_xc_eligible",
         "compact_xc_force_matched",
         "compact_xc_descended",
+        "compact_range_df_eligible",
     }
 )
 

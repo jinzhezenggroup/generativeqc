@@ -28,8 +28,9 @@ def test_compact_range_df_boundaries_and_observed_storage(
 
 
 @pytest.mark.parametrize("index", [None, 0])
+@pytest.mark.parametrize("eligible", [True, False])
 def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
-    index: int | None,
+    index: int | None, eligible: bool
 ) -> None:
     """Dense, absent and replayed owners retain distinct meanings in Python."""
 
@@ -61,6 +62,7 @@ def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
                 0,
                 3,
                 0,
+                int(eligible),
             )
             return 0
 
@@ -77,5 +79,6 @@ def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
     assert result["geometry_rys_actions"] == 0
     assert result["gpu_replay_erf_actions"] == 1
     assert result["occupied_xc_provisional_builds"] == 3
+    assert result["compact_range_df_eligible"] is eligible
     library.available = False
     assert _execution_selection(library, None, index) is None
