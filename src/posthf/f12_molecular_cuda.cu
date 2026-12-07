@@ -737,8 +737,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
     sync_guard.disarm();
   }
-  validate_and_symmetrize_extended_df_fock_cpu(fock_ri_host, n_ri, n_occ,
-                                               state.orbital_energies_obs);
+  validate_and_symmetrize_extended_df_fock_cpu(
+      fock_ri_host, n_ri, n_occ, state.orbital_energies_obs, state.jk_metric_condition_number);
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 

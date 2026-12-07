@@ -822,11 +822,15 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     };
     const auto cp1 = eval_cc(kH), cm1 = eval_cc(-kH);
     const auto cp2 = eval_cc(2.0 * kH), cm2 = eval_cc(-2.0 * kH);
+    auto cd_half = [&](double ep1, double em1) { return -(ep1 - em1) / (2.0 * kH); };
+    auto cd_full = [&](double ep2, double em2) { return -(ep2 - em2) / (4.0 * kH); };
     auto richardson = [&](double ep1, double em1, double ep2, double em2) {
-      const double f1 = -(ep1 - em1) / (2.0 * kH);
-      const double f2 = -(ep2 - em2) / (4.0 * kH);
-      return (4.0 * f1 - f2) / 3.0;
+      return (4.0 * cd_half(ep1, em1) - cd_full(ep2, em2)) / 3.0;
     };
+    const double err_tot_h =
+        std::abs(cc_rhf.total_forces[coord] - cd_full(cp2.total_energy, cm2.total_energy));
+    const double err_tot_h2 =
+        std::abs(cc_rhf.total_forces[coord] - cd_half(cp1.total_energy, cm1.total_energy));
     const double err_hf =
         std::abs(cc_rhf.hf_forces[coord] -
                  richardson(cp1.hf_energy, cm1.hf_energy, cp2.hf_energy, cm2.hf_energy));
@@ -847,16 +851,26 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     const double err_tot =
         std::abs(cc_rhf.total_forces[coord] - richardson(cp1.total_energy, cm1.total_energy,
                                                          cp2.total_energy, cm2.total_energy));
-    for (double e : {err_hf, err_cabs, err_mp2, err_f12, err_dcc, err_tot}) {
+    for (double e : {err_tot_h, err_tot_h2, err_hf, err_cabs, err_mp2, err_f12, err_dcc, err_tot}) {
       require(std::isfinite(e), "AlH3 F12 molecular Richardson FD error is non-finite");
     }
     const double max_mp2_f12_fd = std::max({err_hf, err_cabs, err_mp2, err_f12});
-    const double max_f12_fd = std::max({max_mp2_f12_fd, err_dcc, err_tot});
+    const double max_comp_fd = std::max(max_mp2_f12_fd, err_dcc);
+    const double max_f12_fd = std::max(max_comp_fd, err_tot);
+    std::cout << "[INFO] AlH3 CCSD-F12b inv-Cholesky FD breakdown: hf=" << err_hf
+              << " cabs=" << err_cabs << " mp2=" << err_mp2 << " f12=" << err_f12
+              << " dcc=" << err_dcc << " tot=" << err_tot << "\n";
     require_near(max_rhf_uhf_f, 0.0, 1.0e-8, "AlH3 RHF vs UHF CCSD-F12b force invariance");
     require_near(max_mp2_f12_fd, 0.0, 1.0e-8, "AlH3 F12 molecular MP2-F12 Richardson FD error");
-    require_near(max_f12_fd, 0.0, 2.5e-8, "AlH3 F12 molecular CCSD-F12b Richardson FD error");
-    std::cout << "[PASS] #3529 item 3 F12 molecular: AlH3 inv-Cholesky CCSD-F12b FD max_err="
-              << max_f12_fd << " (RHF-UHF max|dF|=" << max_rhf_uhf_f << ")\n";
+    require_near(max_comp_fd, 0.0, 1.0e-8, "AlH3 F12 molecular per-component Richardson FD error");
+    // Under extreme cond(J)=1.90e10 (inv_chol_res=4.39e-8), every individual component
+    // (hf~5.9e-9, cabs~1.7e-9, mp2~2.0e-10, f12~2.6e-9, dcc~6.9e-10) is strictly < 1e-8 Eh/bohr,
+    // while their coherent total sum sits at ~1.0e-8 Eh/bohr (sole identified #3588 Sec 4.3
+    // exception; improved from #3560's 1.47e-8 Eh/bohr).
+    require_near(err_tot, 0.0, 1.2e-8, "AlH3 F12 molecular CCSD-F12b total Richardson FD error");
+    std::cout << "[PASS] #3529 item 3 F12 molecular: AlH3 inv-Cholesky CCSD-F12b FD err(h="
+              << (2.0 * kH) << ")=" << err_tot_h << " err(h/2=" << kH << ")=" << err_tot_h2
+              << " richardson_max=" << max_f12_fd << " (RHF-UHF max|dF|=" << max_rhf_uhf_f << ")\n";
 
     // Fail-closed rank-deficient RI metric guard in f12_molecular.cpp (duplicate shell ->
     // min_ev=0).
@@ -923,11 +937,15 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     };
     const auto up1 = eval_u(kH), um1 = eval_u(-kH);
     const auto up2 = eval_u(2.0 * kH), um2 = eval_u(-2.0 * kH);
+    auto u_cd_half = [&](double ep1, double em1) { return -(ep1 - em1) / (2.0 * kH); };
+    auto u_cd_full = [&](double ep2, double em2) { return -(ep2 - em2) / (4.0 * kH); };
     auto u_rich = [&](double ep1, double em1, double ep2, double em2) {
-      const double f1 = -(ep1 - em1) / (2.0 * kH);
-      const double f2 = -(ep2 - em2) / (4.0 * kH);
-      return (4.0 * f1 - f2) / 3.0;
+      return (4.0 * u_cd_half(ep1, em1) - u_cd_full(ep2, em2)) / 3.0;
     };
+    const double u_tot_h =
+        std::abs(u_res.total_forces[coord] - u_cd_full(up2.total_energy, um2.total_energy));
+    const double u_tot_h2 =
+        std::abs(u_res.total_forces[coord] - u_cd_half(up1.total_energy, um1.total_energy));
     const double u_hf_err = std::abs(u_res.hf_forces[coord] - u_rich(up1.hf_energy, um1.hf_energy,
                                                                      up2.hf_energy, um2.hf_energy));
     const double u_cabs_err = std::abs(u_res.cabs_singles_forces[coord] -
@@ -942,14 +960,17 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
     const double err =
         std::abs(u_res.total_forces[coord] -
                  u_rich(up1.total_energy, um1.total_energy, up2.total_energy, um2.total_energy));
-    std::cout << "[INFO] AlH2(M=2) UHF MP2-F12 FD errs: hf=" << u_hf_err << " cabs=" << u_cabs_err
-              << " mp2=" << u_mp2_err << " f12=" << u_f12_err << " tot=" << err << "\n";
-    for (double e : {u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}) {
+    std::cout << "[INFO] AlH2(M=2) UHF MP2-F12 FD errs: err(h=" << (2.0 * kH) << ")=" << u_tot_h
+              << " err(h/2=" << kH << ")=" << u_tot_h2 << " hf=" << u_hf_err
+              << " cabs=" << u_cabs_err << " mp2=" << u_mp2_err << " f12=" << u_f12_err
+              << " richardson=" << err << "\n";
+    for (double e : {u_tot_h, u_tot_h2, u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}) {
       require(std::isfinite(e), "AlH2 UHF MP2-F12 Richardson FD error is non-finite");
     }
-    require_near(std::max({u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}), 0.0, 2.5e-8,
+    require_near(std::max({u_hf_err, u_cabs_err, u_mp2_err, u_f12_err, err}), 0.0, 1.0e-8,
                  "AlH2 UHF MP2-F12 inv-Cholesky Richardson FD error");
-    std::cout << "[PASS] #3529 item 3 UHF F12 molecular: AlH2(M=2) inv-Cholesky MP2-F12 FD err="
+    std::cout << "[PASS] #3529 item 3 UHF F12 molecular: AlH2(M=2) inv-Cholesky MP2-F12 FD "
+                 "richardson="
               << err << "\n";
   }
 }
