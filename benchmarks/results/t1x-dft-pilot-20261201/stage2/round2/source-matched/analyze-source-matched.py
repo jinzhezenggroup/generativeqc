@@ -71,7 +71,8 @@ def stats(cases):
 
 
 def read_rounds(path, plan):
-    with path.open() as stream:
+    stream = gzip.open(path, "rt") if path.suffix == ".gz" else path.open()
+    with stream:
         cases = [json.loads(line) for line in stream]
     wanted = [(level, row["id"]) for level in (3, 5) for row in plan["controls"]]
     if [(row["level"], row["id"]) for row in cases] != wanted:

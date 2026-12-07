@@ -1,25 +1,30 @@
 # perf(cuda-df): size the compact packed erf force panel from capacity
 
+## Complete-call evidence
+
+Cold, untraced complete energy-and-force calls on packed-single H100
+controls compared `3e8dc193c` (ACB) with its parent `112707e0f` (AC),
+both built on master `a0db0526f`. The panel saved a mean 38.362 ms at L3
+and 38.449 ms at L5 across paired medians. The mean repeat spreads were
+31.402 and 20.472 ms. Five and six of eight fitted controls exceeded
+their own spread, respectively. Energies matched in every timed pair.
+The largest force-component difference was 1.563194e-13 Eh/Bohr.
+The independent oracle maxima were 6.239731e-9 Eh and 4.796854e-6
+Eh/Bohr. The stationary route and physical Fock counts stayed the same.
+
+Earlier packed timing in `receipts/both-packed-stack/` saved 34.147
+and 35.030 ms on `de081a8dd`, based on `562716ab8` with #3575, before
+#3577 and #3579. Seven of eight controls exceeded repeat spread at each
+level. The dense runs supply supplementary layout evidence and resolved
+a gain on three and two of eight controls, respectively. #3579 changed
+the fitted erf force kernel through bounded shell screening and the
+Hermite metric derivative. That historical timing predates the change.
+The earlier combined build `2dd4c24db` verified panel selection and
+oracle accuracy. The source-matched timing above includes #3579.
+
 Use a larger auxiliary panel in the occupied spectral force response
 when the existing force workspace can hold it. The contraction
 continues to differentiate the original retained auxiliary subspace.
-
-## Complete-call evidence
-
-On packed-single H100 controls, alternating complete energy-and-force
-calls saved mean paired 34.147 ms and 35.030 ms at the two grid levels.
-Seven of eight fitted controls at each level exceeded their own repeat
-spread. The stationary route, physical work counts and independent
-energy and force comparisons passed. The dense runs are supplementary
-layout evidence. They resolved a gain in three and two of eight controls,
-respectively.
-
-The packed timing comes from `receipts/both-packed-stack/` on
-`de081a8dd`, based on `562716ab8` with #3575, before #3577 and #3579.
-#3579 changed the fitted erf force kernel through bounded shell screening
-and the Hermite metric derivative. The panel timing predates that change.
-The rebased combined build `2dd4c24db` verified panel selection and
-independent oracle accuracy only.
 
 ## Scope
 
@@ -45,11 +50,11 @@ subspace. The panel is bounded from that response workspace.
 
 ## Validation
 
-The rebased Automatic H100 build used 376- or 512-column panels for the
-admitted packed erf controls and passed the independent energy and force
-checks. On a forced-dense fitted control, the device trace recorded the
-incumbent 64-column panel and no compact-panel admission. A host test
-also checks that upstream streamed promotion alone does not enable B.
+The final H100 build used a 376-column panel on one fitted control and
+512 columns on seven at each grid. Its AC parent used 64 columns
+throughout. The separate forced-dense check on `2dd4c24db` recorded the
+64-column panel with no compact-panel admission. A host test checks
+the upstream streamed promotion path separately.
 
 ## Tests
 
@@ -62,12 +67,14 @@ also checks that upstream streamed promotion alone does not enable B.
   The inherited optional-LR refusal probe uses the singleton and packing
   fixture from A.
   The qz pre-commit and pytest commands and results are in
-  `receipts/pr-tests/B/`.
+  `receipts/pr-tests/B/` and
+  `receipts/source-matched-four-arm/host-final/ACB-*.txt`.
 
 ## Refs
 
 #3520, #3575, #3579
 
+Compact paired-owner storage A is `0207d7211` in the qualification chain.
 <!-- Insert the merged compact paired-owner storage PR (A) here before opening. -->
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

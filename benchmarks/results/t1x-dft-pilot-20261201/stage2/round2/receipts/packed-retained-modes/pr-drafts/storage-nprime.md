@@ -1,5 +1,27 @@
 # perf(cuda-df): select packed-single storage for compact range-separated DF
 
+## Complete-call evidence
+
+Cold, untraced complete energy-and-force calls on H100 compared
+`0207d7211` with master `a0db0526f`. Packing saved a mean 217.967 ms
+at L3 and 215.347 ms at L5 across fitted paired medians. The mean
+repeat spreads were 24.212 and 48.936 ms, with all eight controls
+above their own spread at each level. On the exact-erf correction
+controls, the packed primary saved 94.404 and 85.004 ms, with 12 of
+13 controls above spread at each level. The same calls passed the
+independent operator-matched checks and preserved the route,
+convergence and physical Fock counts.
+
+The earlier diagnostic comparison in `receipts/both-packed-stack/`
+measured 215.185 and 217.088 ms for packing both radial owners. It
+used `de081a8dd` on base `562716ab8` with #3575, before #3577 and
+#3579.
+
+#3579 compresses the retained rows of a resident packed rank-deficient
+erf tensor and can promote an unbudgeted streamed fit. This rule
+selects packed-single for an otherwise dense resident fit. The two
+mechanisms share the existing metric eigensolve, cutoff and response.
+
 Keep the full-range J/K tensors and the admitted erf tensor in the existing
 packed-single storage when the two owners fit through SCF and stationary
 forces. The stored layout follows the prepared owner. A fitted erf response
@@ -26,23 +48,6 @@ and out-of-envelope shapes keep their existing selection. The metric uses
 the same eigendecomposition, 1e-10 × λmax cutoff and response
 decision.
 
-## Complete-call evidence
-
-On H100, alternating cold fitted energy-and-force calls measured
-215.185 ms at L3 and 217.088 ms at L5 of mean saving across paired
-medians when packing both radial owners. All eight fitted controls
-at each level exceeded repeat spread. Each comparison passed the
-independent operator-matched checks with the same route, convergence
-and physical Fock counts. These timings come from the Automatic
-versus both-packed comparison in `receipts/both-packed-stack/`.
-The diagnostic binary `de081a8dd` used base `562716ab8` with #3575,
-before #3577 and #3579.
-
-#3579 compresses the retained rows of a resident packed rank-deficient
-erf tensor and can promote an unbudgeted streamed fit. This rule
-selects packed-single for an otherwise dense resident fit. The two
-mechanisms share the existing metric eigensolve, cutoff and response.
-
 ## Validation
 
 The host probes cover the shell and size boundaries, the explicit contracts
@@ -52,12 +57,22 @@ off-block H100 controls. The existing packed-single centered-displacement
 regression on ωB97M-V water at 24 AOs with explicit storage covers the
 packed-single layout. That case sits outside this Automatic rule.
 
-The rebased combined Automatic H100 build `2dd4c24db` was used for
-selection and oracle checks only. It selected packed-single for both admitted
-radial owners and stored the erf retained modes. On response refusal, it
-materialized the fitted primary and used the established exact correction
-and force. The rank, route, physical work and independent energy and
-force checks passed on both grids.
+The earlier combined Automatic H100 build `2dd4c24db` used traced
+selection and oracle checks. It selected packed-single for both
+admitted radial owners and stored the erf retained modes. On response
+refusal, it materialized the fitted primary and used the established
+exact correction and force.
+
+The following maxima come from the plain timed energy and force
+records on master `a0db0526f`, A `0207d7211`, the tile and Vxc
+combination `112707e0f` (AC), and the complete combination
+`3e8dc193c` (ACB). Each oracle column covers both arms of its pair.
+
+| Comparison, both levels | Plain ΔE (Eh) | Plain ΔF (Eh/Bohr) | Oracle ΔE (Eh) | Oracle ΔF (Eh/Bohr) |
+| --- | ---: | ---: | ---: | ---: |
+| AC vs M, fitted | 7.617018e-11 | 8.171197e-11 | 6.245415e-9 | 4.796858e-6 |
+| ACB vs M, fitted | 7.617018e-11 | 8.170609e-11 | 6.245415e-9 | 4.796858e-6 |
+| A vs M, exact | 7.389644e-13 | 2.273204e-11 | 1.626290e-10 | 5.102476e-6 |
 
 ## Tests
 
@@ -72,7 +87,8 @@ force checks passed on both grids.
   The existing refusal, cap and cleanup assertions still execute.
 - The existing range-separated DF, compact-admission and storage
   regressions retain their current tolerances. The qz pre-commit and
-  pytest commands and results are in `receipts/pr-tests/A/`.
+  pytest receipts are in `receipts/pr-tests/A/` and
+  `receipts/source-matched-four-arm/host-final/A-*.txt`.
 
 ## Refs
 

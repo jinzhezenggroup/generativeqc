@@ -1,0 +1,10 @@
+Python 3.13.12 on qz CPU. The original command and its retry used the same archive.
+
+python -I -B /tmp/gqc-s2r2-pr-tests.td94VOQW/add14/analysis/stage2/round2/source-matched/analyze-source-matched.py /tmp/gqc-s2r2-pr-tests.td94VOQW/add14/analysis "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/add14-source-matched/bundle-v4/declared-timing.json" "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/add14-source-matched/receipts/timing/paired-records.jsonl.gz" /tmp/gqc-s2r2-pr-tests.td94VOQW/add14/analysis/stage2/round2/receipts/both-packed-stack/envelope.json.gz "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/add14-source-matched/analysis"
+
+Original exit 1.
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte
+The CPU reader used Path.open() for the gzip input.
+
+Retry exit 0.
+The reader accepts gzip and plain JSONL. The archive passed the original SHA-256 check before both invocations.

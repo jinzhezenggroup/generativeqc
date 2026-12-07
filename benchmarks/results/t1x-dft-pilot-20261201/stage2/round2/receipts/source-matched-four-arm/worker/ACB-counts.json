@@ -1,0 +1,238 @@
+[
+  {
+    "method": "wb97x",
+    "arm": "gqc-df",
+    "level": 3,
+    "library_sha256": "9793cddac3fda0adb4af29bfe4b6a4a37dc515130d901949abeadf9dd7f0d56d",
+    "native_source_identity": "06d95635862d24255a97b8ad1dbeae2aa53e6b72f5cc2a9db70e4ec3eb063f26",
+    "source_revision": "3e8dc193c59c39d3f68d8c5031890c04e51269ee",
+    "cohort": "source-matched-worker-smoke",
+    "attempted": 4,
+    "record_observed": 4,
+    "record_missing": [],
+    "non_returns": 0,
+    "counts": {
+      "a_erf_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "a_full_range_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "b_capacity_sized_panel": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_compact_eligible": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_descent_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_force_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_indexed_vxc": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_scf_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "df_erf_response_refused": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_exact_erf_fallback": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_mixed_exact_erf_replay": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_retained_exact_erf": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_mixed_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "erf_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "full_range_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      }
+    },
+    "not_engaged_by_envelope": {
+      "a_full_range_selected": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "a_erf_selected": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "b_capacity_sized_panel": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_scf_tile_8192": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_matched_force_tile_8192": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_indexed_vxc": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      }
+    },
+    "physical_fock_builds_observed": 49,
+    "physical_xc_builds_observed": 49,
+    "warm_energy_rebase_builds_observed": 0,
+    "indexed_xc_builds_observed": 49,
+    "occupied_xc_provisional_builds_observed": 25
+  },
+  {
+    "method": "wb97x",
+    "arm": "gqc-df",
+    "level": 5,
+    "library_sha256": "9793cddac3fda0adb4af29bfe4b6a4a37dc515130d901949abeadf9dd7f0d56d",
+    "native_source_identity": "06d95635862d24255a97b8ad1dbeae2aa53e6b72f5cc2a9db70e4ec3eb063f26",
+    "source_revision": "3e8dc193c59c39d3f68d8c5031890c04e51269ee",
+    "cohort": "source-matched-worker-smoke",
+    "attempted": 4,
+    "record_observed": 4,
+    "record_missing": [],
+    "non_returns": 0,
+    "counts": {
+      "a_erf_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "a_full_range_selected": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "b_capacity_sized_panel": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_compact_eligible": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_descent_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_force_below_8192": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "c_indexed_vxc": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_matched_force_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "c_scf_tile_8192": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "df_erf_response_refused": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_exact_erf_fallback": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_mixed_exact_erf_replay": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "df_retained_exact_erf": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "direct_mixed_geometry_rys": {
+        "engaged": 0,
+        "not_engaged": 4
+      },
+      "erf_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      },
+      "full_range_packed_single": {
+        "engaged": 4,
+        "not_engaged": 0
+      }
+    },
+    "not_engaged_by_envelope": {
+      "a_full_range_selected": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "a_erf_selected": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "b_capacity_sized_panel": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_scf_tile_8192": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_matched_force_tile_8192": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      },
+      "c_indexed_vxc": {
+        "outside_envelope": 0,
+        "inside_envelope_declined": 0
+      }
+    },
+    "physical_fock_builds_observed": 49,
+    "physical_xc_builds_observed": 49,
+    "warm_energy_rebase_builds_observed": 0,
+    "indexed_xc_builds_observed": 49,
+    "occupied_xc_provisional_builds_observed": 25
+  }
+]

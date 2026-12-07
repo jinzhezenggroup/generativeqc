@@ -67,7 +67,12 @@ centered-displacement regression in
 packed-single layout on ωB97M-V water at 24 AOs with explicit storage.
 That input is outside all three Automatic rules. The source-matched
 qualification records plain fitted AC and ACB versus M and plain exact
-A versus M together with their operator-matched oracle deviations.
+A versus M. The largest fitted energy difference was 7.617018e-11 Eh
+for each stack. The largest fitted force-component differences were
+8.171197e-11 Eh/Bohr for AC and 8.170609e-11 Eh/Bohr for ACB. On the
+exact-route controls, A versus M gave 7.389644e-13 Eh and
+2.273204e-11 Eh/Bohr. Independent oracle deviations are recorded
+alongside the plain agreement. [Source-matched results](../source-matched-four-arm/RESULTS.md#plain-numerical-agreement)
 
 #3579 compresses the value rows after the retained rank is known. Its
 streamed-to-resident promotion needs its own Automatic live-resource

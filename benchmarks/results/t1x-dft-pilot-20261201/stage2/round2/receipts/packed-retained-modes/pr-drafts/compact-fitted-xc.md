@@ -1,5 +1,18 @@
 # perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc
 
+## Complete-call evidence
+
+Cold, untraced complete energy-and-force calls on H100 compared
+`112707e0f` (AC) with its parent `0207d7211` (A), both built on
+master `a0db0526f`. The tile and potential combination saved a mean
+107.905 ms at L3 and 294.715 ms at L5 across paired medians. The mean
+repeat spreads were 23.556 and 34.486 ms. All eight fitted controls
+exceeded their own spread at each level. The largest paired energy
+and force-component differences were 4.547474e-13 Eh and
+6.932410e-11 Eh/Bohr. The independent oracle maxima were
+6.239787e-9 Eh and 4.796858e-6 Eh/Bohr. The routes, convergence and
+physical Fock counts were preserved.
+
 Select an 8,192-point automatic SCF XC tile for a compact paired fitted
 owner, and use the matching stationary XC tile when its force quote fits.
 Reuse the existing indexed strict-FP64 symmetric GEMM and scatter on an
@@ -54,9 +67,9 @@ The compact lowering exception is recorded in
 
 ## Validation
 
-On H100, the D10 attribution in `receipts/resident-four-jet/` used
+The historical attribution in `receipts/resident-four-jet/` used
 diagnostic revision `6c00bde76` on base `12b414de5`. Alternating
-complete fitted energy-and-force calls resolved mean endpoint savings
+complete fitted energy-and-force calls measured mean endpoint savings
 of 100.823 ms at L3 and 270.725 ms at L5 from the potential-enabled
 change. Both arms used 8,192-point tiles. Seven and eight of eight
 controls exceeded repeat spread, respectively. The separate tile
@@ -68,11 +81,13 @@ recorded provider-plus-matrix charge was 100,782,368 bytes. Physical Fock
 counts and the radial route matched, and the operator-matched energy and
 force oracle checks passed.
 
-The rebased combined Automatic H100 build `2dd4c24db` was used for
-selection and oracle checks only. Every fitted control used matching
-8,192-point SCF and force tiles. The indexed provider served all 198
-physical fitted Fock builds with the unbatched point launcher. Exact
-corrections kept the incumbent potential on every build.
+The final AC and ACB qualification confirmed matching 8,192-point
+SCF and force tiles for every fitted control. In each arm the indexed
+provider served all 198 physical fitted Fock builds with the unbatched
+point launcher. Exact corrections kept the incumbent potential on
+every build. The earlier combined Automatic build `2dd4c24db` supplied
+selection and oracle evidence. The source-matched timing above uses
+the final parent and PR trees.
 
 #3579 is in the base and owns the retained-mode compression. It leaves
 the XC portfolio selection independent.
@@ -89,11 +104,10 @@ the XC portfolio selection independent.
   potential-binding stub for the additional workload argument. It still
   checks that the prepared physical layout propagates to the KS owner.
   The existing potential-lowering regressions retain their tolerances.
-- `tests/python/test_lr_df_admission_failures.py` supplies the singleton
-  argument in the existing host factory fixture. Its refusal, budget
-  and cleanup checks are unchanged.
-  The qz pre-commit and pytest commands and results are in
-  `receipts/pr-tests/C/`.
+
+The qz pre-commit and pytest commands and results are in
+`receipts/pr-tests/C/` and
+`receipts/source-matched-four-arm/host-final/AC-*.txt`.
 
 ## Refs
 

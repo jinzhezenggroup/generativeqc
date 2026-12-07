@@ -1,0 +1,133 @@
+{
+  "controls": 42,
+  "calls": 444,
+  "first_engine_interval_utc": "2026-12-07T03:29:15.696+00:00",
+  "last_engine_interval_utc": "2026-12-07T04:00:17.972+00:00",
+  "prefix_repeat_stop_matches": true,
+  "switches_all_empty": true,
+  "complete_energy_and_forces": true,
+  "repeat_histogram": [
+    {
+      "level": 3,
+      "role": "exact",
+      "rounds": 3,
+      "controls": 12
+    },
+    {
+      "level": 3,
+      "role": "exact",
+      "rounds": 7,
+      "controls": 1
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "rounds": 3,
+      "controls": 5
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "rounds": 7,
+      "controls": 3
+    },
+    {
+      "level": 5,
+      "role": "exact",
+      "rounds": 3,
+      "controls": 12
+    },
+    {
+      "level": 5,
+      "role": "exact",
+      "rounds": 7,
+      "controls": 1
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "rounds": 3,
+      "controls": 6
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "rounds": 7,
+      "controls": 2
+    }
+  ],
+  "calls_by_arm": [
+    {
+      "level": 3,
+      "role": "exact",
+      "arm": "A",
+      "calls": 43
+    },
+    {
+      "level": 3,
+      "role": "exact",
+      "arm": "M",
+      "calls": 43
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "arm": "A",
+      "calls": 36
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "arm": "AC",
+      "calls": 36
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "arm": "ACB",
+      "calls": 36
+    },
+    {
+      "level": 3,
+      "role": "fitted",
+      "arm": "M",
+      "calls": 36
+    },
+    {
+      "level": 5,
+      "role": "exact",
+      "arm": "A",
+      "calls": 43
+    },
+    {
+      "level": 5,
+      "role": "exact",
+      "arm": "M",
+      "calls": 43
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "arm": "A",
+      "calls": 32
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "arm": "AC",
+      "calls": 32
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "arm": "ACB",
+      "calls": 32
+    },
+    {
+      "level": 5,
+      "role": "fitted",
+      "arm": "M",
+      "calls": 32
+    }
+  ]
+}
