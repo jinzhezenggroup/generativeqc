@@ -1,0 +1,27 @@
+Traceback (most recent call last):
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/validate-final-device.py", line 241, in <module>
+    main()
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/validate-final-device.py", line 237, in main
+    stages[stage](Path(project), Path(builds), Path(work))
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/validate-final-device.py", line 40, in direct
+    campaigns = matched.make_campaigns(project, builds, work, plan, ("M", "ACB"))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/source-matched.py", line 65, in make_campaigns
+    builds[label] = stack.Campaign(project, config, work / label, revision)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/both-packed-stack-campaign.py", line 103, in __init__
+    self.cases = cohort(project)
+                 ^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/paired_campaign.py", line 48, in cohort
+    cases = pairing.counted_cases(project, HERE / "devset-v1.json", HERE / "endpoint-cases.json")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/gqc-add15-launch.NZwgpZ/work/drivers/prototype_pairs.py", line 47, in counted_cases
+    dev = json.loads(development.read_text())
+                     ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/generativeqc-reuse/python/lib/python3.11/pathlib.py", line 1058, in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/generativeqc-reuse/python/lib/python3.11/pathlib.py", line 1044, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/tmp/gqc-add15-launch.NZwgpZ/work/drivers/devset-v1.json'

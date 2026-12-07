@@ -67,6 +67,7 @@ def job(project, root, fixture):
     if forces:
         saved["forces"] = [[float(x) for x in force] for force in result.forces]
     (root / "endpoint.json").write_text(json.dumps(saved, indent=2) + "\n")
+    return result
 
 
 def jsonlines(path):

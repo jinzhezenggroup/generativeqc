@@ -1,0 +1,6 @@
+PASS synthetic global-hybrid
+PASS synthetic nonlocal
+PASS synthetic gga
+PASS synthetic outside-shape
+PASS synthetic explicit-layout
+PASS synthetic caller-df-budget

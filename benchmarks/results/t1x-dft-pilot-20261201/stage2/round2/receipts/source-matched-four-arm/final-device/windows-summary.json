@@ -1,0 +1,44 @@
+{
+  "windows": [
+    {
+      "stage": "direct",
+      "start": "2026-12-07T04:21:20Z",
+      "end": "2026-12-07T04:21:20Z",
+      "node": "qb-prod-gpu526",
+      "exit": 1,
+      "wall_seconds": 0,
+      "h100_card_hours": 0.0
+    },
+    {
+      "stage": "negatives",
+      "start": "2026-12-07T04:21:21Z",
+      "end": "2026-12-07T04:21:55Z",
+      "node": "qb-prod-gpu526",
+      "exit": 0,
+      "wall_seconds": 34,
+      "h100_card_hours": 0.009444444444444445
+    },
+    {
+      "stage": "worker",
+      "start": "2026-12-07T04:21:55Z",
+      "end": "2026-12-07T04:22:54Z",
+      "node": "qb-prod-gpu526",
+      "exit": 0,
+      "wall_seconds": 59,
+      "h100_card_hours": 0.01638888888888889
+    },
+    {
+      "stage": "direct",
+      "start": "2026-12-07T04:23:18Z",
+      "end": "2026-12-07T04:25:28Z",
+      "node": "qb-prod-gpu526",
+      "exit": 0,
+      "wall_seconds": 130,
+      "h100_card_hours": 0.03611111111111111
+    }
+  ],
+  "addendum15_wall_seconds": 223,
+  "addendum15_card_hours": 0.06194444444444445,
+  "round2_window_count": 66,
+  "round2_card_hours": 15.83388888888889
+}

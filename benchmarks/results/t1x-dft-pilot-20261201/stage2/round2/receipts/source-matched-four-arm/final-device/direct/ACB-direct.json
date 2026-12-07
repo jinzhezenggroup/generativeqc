@@ -1,0 +1,629 @@
+{
+  "cases": [
+    {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "exact",
+      "natoms": 19,
+      "coord_sha256": "f8309938aba268422e5f414a34704fb1a54cb29d41fd6f0a6f877e829b4172f6",
+      "level": 3,
+      "baseline": {
+        "seconds": 5.654282932169735,
+        "route": "exact",
+        "iterations": 12,
+        "fock_builds": 12,
+        "delta": {
+          "energy_abs": 7.889866537880152e-11,
+          "force_component_abs": 5.676654311059792e-07
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "candidate": {
+        "seconds": 5.638438733294606,
+        "route": "exact",
+        "iterations": 12,
+        "fock_builds": 12,
+        "delta": {
+          "energy_abs": 7.867129170335829e-11,
+          "force_component_abs": 5.676654244446411e-07
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "comparison": {
+        "energy_abs": 2.2737367544323206e-13,
+        "force_component_abs": 1.8474111129762605e-13
+      },
+      "selections": {
+        "tile": [
+          4096,
+          1024
+        ],
+        "grid_points": 216486,
+        "xc_providers": [
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ],
+        "lr_recompute_regions": {
+          "cuda_lr_eri_action/lr_geometry_rys_recompute": 12
+        },
+        "force_operations": [
+          "direct_force_classes",
+          "direct_jk_force_resident",
+          "direct_rsh_force_resident",
+          "stationary_force"
+        ]
+      },
+      "master_point_binding": [],
+      "candidate_point_binding": [
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 0,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        },
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 134217728,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        }
+      ]
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "fitted",
+      "natoms": 19,
+      "coord_sha256": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147",
+      "level": 3,
+      "baseline": {
+        "seconds": 5.794429355300963,
+        "route": "exact",
+        "iterations": 14,
+        "fock_builds": 14,
+        "delta": {
+          "energy_abs": 1.43302258948097e-10,
+          "force_component_abs": 4.59252688767009e-06
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "candidate": {
+        "seconds": 5.813716076314449,
+        "route": "exact",
+        "iterations": 14,
+        "fock_builds": 14,
+        "delta": {
+          "energy_abs": 1.43302258948097e-10,
+          "force_component_abs": 4.592526877622571e-06
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "comparison": {
+        "energy_abs": 0.0,
+        "force_component_abs": 1.4033219031261979e-13
+      },
+      "selections": {
+        "tile": [
+          4096,
+          1024
+        ],
+        "grid_points": 216486,
+        "xc_providers": [
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ],
+        "lr_recompute_regions": {
+          "cuda_lr_eri_action/lr_geometry_rys_recompute": 14
+        },
+        "force_operations": [
+          "direct_force_classes",
+          "direct_jk_force_resident",
+          "direct_rsh_force_resident",
+          "stationary_force"
+        ]
+      },
+      "master_point_binding": [],
+      "candidate_point_binding": [
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 0,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        },
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 134217728,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        }
+      ]
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:1941",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "exact",
+      "natoms": 19,
+      "coord_sha256": "f8309938aba268422e5f414a34704fb1a54cb29d41fd6f0a6f877e829b4172f6",
+      "level": 5,
+      "baseline": {
+        "seconds": 6.474115572869778,
+        "route": "exact",
+        "iterations": 12,
+        "fock_builds": 12,
+        "delta": {
+          "energy_abs": 7.838707460905425e-11,
+          "force_component_abs": 5.667491072003372e-07
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "candidate": {
+        "seconds": 6.479810304939747,
+        "route": "exact",
+        "iterations": 12,
+        "fock_builds": 12,
+        "delta": {
+          "energy_abs": 7.827338777133264e-11,
+          "force_component_abs": 5.667491778105216e-07
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "comparison": {
+        "energy_abs": 1.1368683772161603e-13,
+        "force_component_abs": 9.769962616701378e-14
+      },
+      "selections": {
+        "tile": [
+          4096,
+          1024
+        ],
+        "grid_points": 583326,
+        "xc_providers": [
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ],
+        "lr_recompute_regions": {
+          "cuda_lr_eri_action/lr_geometry_rys_recompute": 12
+        },
+        "force_operations": [
+          "direct_force_classes",
+          "direct_jk_force_resident",
+          "direct_rsh_force_resident",
+          "stationary_force"
+        ]
+      },
+      "master_point_binding": [],
+      "candidate_point_binding": [
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 0,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        },
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 134217728,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        }
+      ]
+    },
+    {
+      "id": "t1x:C6H12O/rxn5941:9",
+      "stream": "C6H12O/rxn5941",
+      "bin": 5,
+      "role": "fitted",
+      "natoms": 19,
+      "coord_sha256": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147",
+      "level": 5,
+      "baseline": {
+        "seconds": 6.778945980593562,
+        "route": "exact",
+        "iterations": 14,
+        "fock_builds": 14,
+        "delta": {
+          "energy_abs": 1.502939994679764e-10,
+          "force_component_abs": 4.728340998905178e-06
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "candidate": {
+        "seconds": 6.701032410375774,
+        "route": "exact",
+        "iterations": 14,
+        "fock_builds": 14,
+        "delta": {
+          "energy_abs": 1.5023715604911558e-10,
+          "force_component_abs": 4.728341000681535e-06
+        },
+        "converged": true,
+        "bad_gates": []
+      },
+      "comparison": {
+        "energy_abs": 5.684341886080802e-14,
+        "force_component_abs": 1.438849039914203e-13
+      },
+      "selections": {
+        "tile": [
+          4096,
+          1024
+        ],
+        "grid_points": 583326,
+        "xc_providers": [
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ],
+        "lr_recompute_regions": {
+          "cuda_lr_eri_action/lr_geometry_rys_recompute": 14
+        },
+        "force_operations": [
+          "direct_force_classes",
+          "direct_jk_force_resident",
+          "direct_rsh_force_resident",
+          "stationary_force"
+        ]
+      },
+      "master_point_binding": [],
+      "candidate_point_binding": [
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 0,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        },
+        {
+          "algorithm": "symmetric-cross-generated",
+          "budget_bytes": 134217728,
+          "provider_allowance_bytes": 0,
+          "matrix_bytes": 0,
+          "tile_points": 4096,
+          "point_launcher_bound": 1,
+          "point_batch_launcher_bound": 0,
+          "automatic_point_program": "method-ir-semilocal"
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

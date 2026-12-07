@@ -1,0 +1,436 @@
+{
+  "cases": [
+    {
+      "case": "global-hybrid",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": null,
+        "iterations": 10,
+        "fock_builds": 10,
+        "scf_tile": 4096,
+        "packed_pairs": [
+          0
+        ],
+        "shape": [
+          [
+            72,
+            452
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ]
+        ],
+        "force_tiles": [
+          1024
+        ],
+        "spectral_panel": [],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": null,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": null,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 4096,
+        "force_tile_points": 1024,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 10,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 5,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    },
+    {
+      "case": "nonlocal",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": "fitted",
+        "iterations": 15,
+        "fock_builds": 15,
+        "scf_tile": 1024,
+        "packed_pairs": [
+          0,
+          0
+        ],
+        "shape": [
+          [
+            72,
+            452
+          ],
+          [
+            72,
+            452
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "force_tiles": [
+          256
+        ],
+        "spectral_panel": [
+          64
+        ],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": 0,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": 64,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 1024,
+        "force_tile_points": 256,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 15,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 0,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    },
+    {
+      "case": "gga",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": null,
+        "iterations": 10,
+        "fock_builds": 10,
+        "scf_tile": 4096,
+        "packed_pairs": [
+          0
+        ],
+        "shape": [
+          [
+            72,
+            452
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ]
+        ],
+        "force_tiles": [],
+        "spectral_panel": [],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": null,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": null,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 4096,
+        "force_tile_points": null,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 10,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 5,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    },
+    {
+      "case": "outside-shape",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": "fitted",
+        "iterations": 10,
+        "fock_builds": 10,
+        "scf_tile": 4096,
+        "packed_pairs": [
+          0,
+          0
+        ],
+        "shape": [
+          [
+            36,
+            226
+          ],
+          [
+            36,
+            226
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "force_tiles": [
+          1024
+        ],
+        "spectral_panel": [
+          64
+        ],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": 0,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": 64,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 4096,
+        "force_tile_points": 1024,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 10,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 5,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    },
+    {
+      "case": "explicit-layout",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": "fitted",
+        "iterations": 10,
+        "fock_builds": 10,
+        "scf_tile": 4096,
+        "packed_pairs": [
+          0,
+          0
+        ],
+        "shape": [
+          [
+            72,
+            452
+          ],
+          [
+            72,
+            452
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "force_tiles": [
+          1024
+        ],
+        "spectral_panel": [
+          64
+        ],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": 0,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": 64,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 4096,
+        "force_tile_points": 1024,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 10,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 5,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    },
+    {
+      "case": "caller-df-budget",
+      "eligibility": "outside_envelope",
+      "selection": {
+        "route": "fitted",
+        "iterations": 10,
+        "fock_builds": 10,
+        "scf_tile": 4096,
+        "packed_pairs": [
+          0,
+          0
+        ],
+        "shape": [
+          [
+            72,
+            452
+          ],
+          [
+            72,
+            452
+          ]
+        ],
+        "owner_storage": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "force_tiles": [
+          1024
+        ],
+        "spectral_panel": [
+          64
+        ],
+        "vxc_allowance": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "refusals": []
+      },
+      "native_ks_execution": {
+        "full_range_storage": 0,
+        "erf_storage": 0,
+        "full_range_packed_by_policy": false,
+        "erf_packed_by_policy": false,
+        "df_erf_response_refused": false,
+        "exact_erf_actions": 0,
+        "geometry_rys_actions": 0,
+        "gpu_replay_erf_actions": 0,
+        "erf_force_panel": 64,
+        "capacity_spectral_panel": false,
+        "scf_tile_points": 4096,
+        "force_tile_points": 1024,
+        "compact_xc_eligible": false,
+        "compact_xc_force_matched": false,
+        "compact_xc_descended": false,
+        "xc_builds": 10,
+        "indexed_xc_builds": 0,
+        "occupied_xc_provisional_builds": 5,
+        "warm_energy_rebase_builds": 0,
+        "compact_range_df_eligible": false
+      }
+    }
+  ],
+  "errors": []
+}

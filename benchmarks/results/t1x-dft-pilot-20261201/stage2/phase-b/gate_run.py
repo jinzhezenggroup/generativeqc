@@ -233,11 +233,42 @@ def pack(args: argparse.Namespace) -> None:
                     bundle.add(path, arcname=path.relative_to(args.results), recursive=False)
 
 
+def diagnostic_counts(records: list[dict], jk: str) -> tuple[dict, list[dict]]:
+    from ks_execution_readback import execution_observation
+
+    unavailable = []
+    for row in records:
+        try:
+            execution_observation(row, f"gqc-{jk}", require_shared_gate=True)
+        except ValueError as error:
+            unavailable.append({"id": row["id"], "reason": str(error)})
+    return {
+        "records": len(records),
+        "missing_stage_fock_builds": sum(
+            any(row.get(key) is None for key in (
+                "mixed_stage_fock_builds", "strict_stage_fock_builds", "post_scf_fock_builds"
+            ))
+            for row in records
+        ),
+        "missing_fock_builds": sum(row.get("fock_builds") is None for row in records),
+        "diagnostic_errors": sum("diagnostic_errors" in row for row in records),
+        "unavailable_execution_selections": len(unavailable),
+    }, unavailable
+
+
+def diagnostic_acceptance(diagnostics: dict) -> tuple[bool, dict]:
+    totals = {}
+    for arms in diagnostics.values():
+        for arm in arms.values():
+            for key, count in arm.items():
+                totals[key] = totals.get(key, 0) + count
+    return all(count == 0 for key, count in totals.items() if key != "records"), totals
+
+
 def analyze(args: argparse.Namespace) -> None:
     registry = manifests()
     sys.path.insert(0, str(HERE / "stream"))
     import engine_agreement
-    import ks_execution_readback
     import preliminary_estimate
     import stream_analyze
 
@@ -287,27 +318,8 @@ def analyze(args: argparse.Namespace) -> None:
             diagnostics[step] = {}
             for jk in treatments:
                 records = [row for stream in arms[f"gqc-{jk}"].values() for row in stream["records"]]
-                unavailable_selections = []
-                for row in records:
-                    try:
-                        ks_execution_readback.execution_observation(
-                            row, f"gqc-{jk}", require_shared_gate=True
-                        )
-                    except ValueError as error:
-                        unavailable_selections.append({"id": row["id"], "reason": str(error)})
+                diagnostics[step][jk], unavailable_selections = diagnostic_counts(records, jk)
                 write(args.out / f"{step}-gqc-{jk}-execution-missing.json", unavailable_selections)
-                diagnostics[step][jk] = {
-                    "records": len(records),
-                    "missing_stage_fock_builds": sum(
-                        any(row.get(key) is None for key in (
-                            "mixed_stage_fock_builds", "strict_stage_fock_builds", "post_scf_fock_builds"
-                        ))
-                        for row in records
-                    ),
-                    "missing_fock_builds": sum(row.get("fock_builds") is None for row in records),
-                    "diagnostic_errors": sum("diagnostic_errors" in row for row in records),
-                    "unavailable_execution_selections": len(unavailable_selections),
-                }
             for jk in treatments:
                 values = agreement[jk]["per_structure"]
                 incomplete = [
@@ -325,12 +337,7 @@ def analyze(args: argparse.Namespace) -> None:
                 }
     passed = all(row["passes_throughput"] and row["passes_caps"]
                  for step in outcomes.values() for row in step.values())
-    diagnostic_totals = {}
-    for arms in diagnostics.values():
-        for arm in arms.values():
-            for key, count in arm.items():
-                diagnostic_totals[key] = diagnostic_totals.get(key, 0) + count
-    diagnostics_pass = all(count == 0 for key, count in diagnostic_totals.items() if key != "records")
+    diagnostics_pass, diagnostic_totals = diagnostic_acceptance(diagnostics)
     passed = passed and diagnostics_pass
     write(args.out / "gate-result.json", {
         "pass": passed, "build": build, "criteria": outcomes,

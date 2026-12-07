@@ -1,0 +1,47 @@
+{
+  "stream": "C6H12O/rxn5941",
+  "ids": {
+    "direct": [
+      "t1x:C6H12O/rxn5941:0",
+      "t1x:C6H12O/rxn5941:9",
+      "t1x:C6H12O/rxn5941:127",
+      "t1x:C6H12O/rxn5941:292"
+    ],
+    "df": [
+      "t1x:C6H12O/rxn5941:0",
+      "t1x:C6H12O/rxn5941:9",
+      "t1x:C6H12O/rxn5941:1941",
+      "t1x:C6H12O/rxn5941:292"
+    ]
+  },
+  "refused": "t1x:C6H12O/rxn5941:1941",
+  "coordinate_sha256": {
+    "t1x:C6H12O/rxn5941:0": "3e64232ddfab586619fc2f9fa6632c3a3ef336878d07fe5906caeb63136b2876",
+    "t1x:C6H12O/rxn5941:127": "07b6449d79d82d6e01f9406d2b3d3dc1ea981bfb96dd339334ec24b884d68243",
+    "t1x:C6H12O/rxn5941:1941": "f8309938aba268422e5f414a34704fb1a54cb29d41fd6f0a6f877e829b4172f6",
+    "t1x:C6H12O/rxn5941:292": "323a3f6c1869c878878c84e8d2fde3637e7d30c7899cfa74ddb450c265254c07",
+    "t1x:C6H12O/rxn5941:9": "6443b601533be8930dee497f6185e4c2814150d48f6b9ee2a5b7a79223ebb147"
+  },
+  "checksums": {
+    "manifest-v3.json": "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf",
+    "gates-tune.json": "320a6ed68e92ff1ee5e11964fe0c2948bb641c6d938cc9c8d60a5e24a08ed2cd",
+    "dft_stream.py": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+  },
+  "tune_routes": {
+    "3": {
+      "counted": 275,
+      "all_exact_ids": [
+        "t1x:C6H12O/rxn5941:1941"
+      ],
+      "sidecar_sha256": "a71f75fb70f0ae726c57a05453f85fa1542fdb64616137417650cd609229c08b"
+    },
+    "5": {
+      "counted": 275,
+      "all_exact_ids": [
+        "t1x:C6H12O/rxn5941:1941"
+      ],
+      "sidecar_sha256": "aa98c6e25296550c55d78c9f7274f916f0e7e7c5d9e808c5118c05f38c25e087"
+    }
+  },
+  "measure_and_extension_overlap": 0
+}

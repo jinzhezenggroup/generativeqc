@@ -1,0 +1,52 @@
+rejected fixture df native_ks_execution 1
+rejected fixture df mixed_stage_fock_builds 1
+rejected fixture df fock_builds 1
+rejected fixture df diagnostic_errors 1
+rejected fixture direct native_ks_execution 1
+rejected fixture direct mixed_stage_fock_builds 1
+rejected fixture direct fock_builds 1
+rejected fixture direct diagnostic_errors 1
+{
+  "diagnostics_pass": true,
+  "totals": {
+    "records": 16,
+    "missing_stage_fock_builds": 0,
+    "missing_fock_builds": 0,
+    "diagnostic_errors": 0,
+    "unavailable_execution_selections": 0
+  },
+  "groups": {
+    "tune-l3": {
+      "df": {
+        "records": 4,
+        "missing_stage_fock_builds": 0,
+        "missing_fock_builds": 0,
+        "diagnostic_errors": 0,
+        "unavailable_execution_selections": 0
+      },
+      "direct": {
+        "records": 4,
+        "missing_stage_fock_builds": 0,
+        "missing_fock_builds": 0,
+        "diagnostic_errors": 0,
+        "unavailable_execution_selections": 0
+      }
+    },
+    "tune-l5": {
+      "df": {
+        "records": 4,
+        "missing_stage_fock_builds": 0,
+        "missing_fock_builds": 0,
+        "diagnostic_errors": 0,
+        "unavailable_execution_selections": 0
+      },
+      "direct": {
+        "records": 4,
+        "missing_stage_fock_builds": 0,
+        "missing_fock_builds": 0,
+        "diagnostic_errors": 0,
+        "unavailable_execution_selections": 0
+      }
+    }
+  }
+}
