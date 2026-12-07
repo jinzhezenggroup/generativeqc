@@ -1,0 +1,26 @@
+{
+  "base": "3b8432d65537aaefea3e825a826fd68dd48c36d5",
+  "head": "abb0362243ac2a88bffe6e45e3bd98e730d00a14",
+  "inventory_files": 472,
+  "ledger_delta": {
+    "added_files": [],
+    "maintained_code_lines": {
+      "fallback": 0,
+      "oracle": 0,
+      "performance_exception": 0,
+      "runtime": 1,
+      "scientific": 0
+    },
+    "reclassified_files": [],
+    "removed_files": []
+  },
+  "generated_families_unchanged": true,
+  "runtime_diff": [
+    [
+      "3",
+      "2",
+      "src/dft/cuda_xc.hpp"
+    ]
+  ],
+  "fixture_only_parent": "02cb8befd062ff5d15190a2854bf0810e6c6b6f6"
+}

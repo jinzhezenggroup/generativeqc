@@ -1,0 +1,17 @@
+{
+  "C-mixed-retry-failure": {
+    "exit": 1,
+    "sha256": "f94abae4c8afff0e7616bfcbfdd2691544bedbe87e13ecf82bdf286bf9f69f7e",
+    "output": [
+      "ks-mixed-retry0/retry.cpp:277:68: error: \u2018struct Xc\u2019 has no member named \u2018layout\u2019",
+      "1 error in 2.06s"
+    ]
+  },
+  "C-layout-fixed-targeted": {
+    "exit": 0,
+    "sha256": "e08726eeb6fb3504fe666964a5c91c15298adff674181aafb8c6d2225d426f15",
+    "output": [
+      "315 passed in 10.15s"
+    ]
+  }
+}
