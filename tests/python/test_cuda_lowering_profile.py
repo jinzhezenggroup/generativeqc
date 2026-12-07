@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from _cpp_source_support import cpp_function_definition
 from generativeqc_compiler.common.native_lowering import native_lowering_portfolio
 from generativeqc_compiler.dft.xc_density_lowering import density_portfolio
 from generativeqc_compiler.dft.xc_density_provider import emit_density_provider
@@ -53,6 +54,26 @@ struct CudaXcLayout {
 }
 """
 
+NATIVE_POTENTIAL = r"""
+#include "generativeqc/generativeqc.hpp"
+#include "runtime/df_progress_trace.hpp"
+namespace generativeqc::dft {
+struct CudaXcPlan {
+  CudaXcLayout layout_;
+  cudaStream_t stream_;
+  bool evaluation_started_{}, mixed_matrix_contractions_{}, mixed_pbe_ao_{};
+  struct PointProgram { const char* identifier; };
+  struct {
+    void (*launch)(){};
+    void (*launch_batch)(){};
+    const PointProgram* automatic_program{};
+  } point_binding_;
+  std::unique_ptr<tensor::PreparedSymmetricProduct> potential_binding_;
+  void check_device() const {}
+  void prepare_potential(std::size_t, std::uint64_t, bool);
+};
+"""
+
 DRIVER = r"""
 int main(int argc,char** argv) {
   assert(argc==2);
@@ -62,11 +83,47 @@ int main(int argc,char** argv) {
   using namespace generativeqc::dft::cuda_xc_detail;
   const std::string mode=argv[1];
   unsetenv("GENERATIVEQC_CUDA_XC_GGA_GEMM");
+  unsetenv("GENERATIVEQC_DF_PROGRESS_TRACE");
   CudaXcLayout layout;
   probed_target.compute_capability_major=8;
   probed_target.fp32_fp64_ratio=2;
   std::size_t budget=128ULL<<20;
   bool library=true;
+  if (mode.starts_with("compact-")) {
+    layout.nao = mode == "compact-outside-envelope" ? 125 : 96;
+    layout.npoint = 1U << 17;
+    layout.work_jets = 1;
+    layout.tile_points = mode == "compact-descent" ? 4096 :
+                         mode == "compact-above-tile" ? 16384 : 8192;
+    const bool compact = supports_compact_potential && mode != "compact-unqualified";
+    const bool low_fp64 = mode == "compact-low-fp64";
+    const bool joint_exact = mode == "compact-joint-exact";
+    const bool joint_short = mode == "compact-joint-short";
+    const bool native = mode == "compact-native-admitted" || mode == "compact-batch" ||
+                        low_fp64 || joint_exact || joint_short;
+    library = supports_compact_potential &&
+              (mode == "compact-admitted" || mode == "compact-native-admitted" || joint_exact);
+    forbid_probe = !(library || (supports_compact_potential && (low_fp64 || joint_short)));
+    if (low_fp64) {
+      probed_target.compute_capability_major = 12;
+      probed_target.fp32_fp64_ratio = 64;
+    }
+    if (joint_exact || joint_short) {
+      constexpr std::size_t resident = 256ULL << 20;
+      const auto provider = CudaContractionContext::kProviderAllowance +
+                            layout.nao * layout.nao * sizeof(double);
+      budget = compact_range_df_potential_budget(budget, resident + provider - joint_short,
+                                                 resident, provider);
+    }
+    auto binding = prepare_probe(layout, stream, budget, 40, compact, native,
+                                 mode == "compact-batch");
+    const auto& diagnostic = binding->diagnostic();
+    assert((diagnostic.candidate.provider == "cublas") == library);
+    assert(!library || diagnostic.candidate.algorithm == "indexed-symmetric-cross-gemm");
+    binding.reset();
+    assert(device == 1 && live_handles == 0 && device_allocation_owners.empty());
+    return 0;
+  }
   if(mode=="consumer") {probed_target.compute_capability_major=12;probed_target.fp32_fp64_ratio=64;library=false;}
   if(mode=="unknown") {probed_target.fp32_fp64_ratio=0;library=false;}
   if(mode=="old") {probed_target.compute_capability_major=7;library=false;}
@@ -191,10 +248,34 @@ def lowering_profile_probe(
         "bool library_prepared=false;\nint cublasCreate(void** h){library_prepared=true;",
     )
     if potential:
-        adapter = emit_potential_portfolio("profile-test")
+        native_preparation = cpp_function_definition(
+            (ROOT / "src/dft/cuda_xc.cpp").read_text(), "CudaXcPlan::prepare_potential"
+        )
+        adapter = (
+            emit_potential_portfolio("profile-test")
+            + NATIVE_POTENTIAL
+            + native_preparation
+            + r"""
+std::unique_ptr<tensor::PreparedSymmetricProduct> prepare_native_probe(
+    const CudaXcLayout& layout, cudaStream_t stream, std::size_t budget,
+    std::uint64_t replays, bool compact, bool batched) {
+  CudaXcPlan plan;
+  plan.layout_ = layout;
+  plan.stream_ = stream;
+  plan.point_binding_.launch = [] {};
+  if (batched) plan.point_binding_.launch_batch = [] {};
+  plan.prepare_potential(budget, replays, compact);
+  return std::move(plan.potential_binding_);
+}
+}
+"""
+        )
         prepared, owner = "PreparedSymmetricProduct", "CudaSymmetricProduct"
         metadata, alternative = "xc_potential", 3
-        prepare = "prepare_potential(l,s,budget,replays)"
+        prepare = (
+            "native ? prepare_native_probe(l,s,budget,replays,compact,batched) "
+            ": prepare_potential(l,s,budget,replays,compact)"
+        )
         arguments = "true,true,true,replays"
         algorithm = "indexed-symmetric-cross-gemm"
     else:
@@ -220,10 +301,12 @@ def lowering_profile_probe(
     probe = f"""
 using ProbePrepared=generativeqc::tensor::{prepared};
 constexpr std::string_view probe_algorithm="{algorithm}";
+constexpr bool supports_compact_potential={str(potential).lower()};
 using namespace generativeqc::dft;
 using namespace generativeqc::dft::cuda_xc_detail;
 std::unique_ptr<ProbePrepared> prepare_probe(
-    const CudaXcLayout& l,cudaStream_t s,std::size_t budget,std::uint64_t replays) {{
+    const CudaXcLayout& l,cudaStream_t s,std::size_t budget,std::uint64_t replays,
+    bool compact=false,bool native=false,bool batched=false) {{
   return {prepare};
 }}
 std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
@@ -263,6 +346,7 @@ std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
             "-pthread",
             "-I" + str(folder),
             "-I" + str(ROOT / "src"),
+            "-I" + str(ROOT / "include"),
         ),
         link_args=("-pthread",),
     )
@@ -286,6 +370,16 @@ std::unique_ptr<ProbePrepared> prepare_cost_probe(const CudaXcLayout& l,
         "gga-other",
         "gga-consumer",
         "gga-small",
+        "compact-admitted",
+        "compact-native-admitted",
+        "compact-unqualified",
+        "compact-batch",
+        "compact-low-fp64",
+        "compact-joint-exact",
+        "compact-joint-short",
+        "compact-descent",
+        "compact-above-tile",
+        "compact-outside-envelope",
         "gga-invalid",
         "meta-rollback",
         "dense",

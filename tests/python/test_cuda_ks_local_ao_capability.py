@@ -163,7 +163,7 @@ std::size_t product(std::size_t left, std::size_t right) {
 """
         + "namespace generativeqc::dft {\n"
         + "// Scalar layout facts supplied to the production capacity policy.\n"
-        + "struct CudaXcLayout { std::size_t jets, work_jets, nao, npoint; bool local_ao{}; };\n"
+        + "struct CudaXcLayout { std::size_t jets, work_jets, nao, npoint, tile_points = 1024; bool local_ao{}; };\n"
         + cpp_function_definition(source, "cuda_ks_point_batch_budget")
         + "\n}\n"
         + r"""
@@ -192,6 +192,9 @@ constexpr int cudaSuccess = 0, cudaErrorNotSupported = 801, cudaErrorInvalidValu
 int cudaGetDeviceProperties(cudaDeviceProp*, int) {
   throw std::logic_error("small density-only panels must not query optional matrix capability");
 }
+int cudaMemGetInfo(std::size_t*, std::size_t*) {
+  throw std::logic_error("ordinary density admission must not quote the compact potential");
+}
 int cudaGetLastError() { return cudaSuccess; }
 // Provider facts are stubbed; the extracted production block owns the choice
 // between strict generated J and admitted mixed arithmetic.
@@ -216,8 +219,9 @@ struct Xc {
   std::size_t reserved{};
   tensor::PanelProductDiagnostic diagnostic{};
   tensor::PanelProductDiagnostic potential_diagnostic{};
-  void prepare_potential(std::size_t, std::uint64_t replays) {
+  void prepare_potential(std::size_t, std::uint64_t replays, bool compact) {
     assert(replays == 50);
+    assert(!compact);
   }
   const tensor::PanelProductDiagnostic& potential_lowering() const { return potential_diagnostic; }
   struct BatchPlan { std::size_t device_bytes{}, tiles = 1; } batch;
@@ -231,6 +235,7 @@ struct Xc {
     batch.tiles = batch.device_bytes ? tiles : 1;
   }
   const BatchPlan& point_batch_plan() const { return batch; }
+  bool has_point_batch_launcher() const { return true; }
   std::size_t resident_ao_budget{};
   void prepare_resident_ao(std::size_t budget) { resident_ao_budget = budget; }
   std::size_t resident_ao_bytes() const { return resident_ao_budget && batch.device_bytes ? 128 : 0; }
@@ -301,6 +306,7 @@ int main() {
                                qualification == CudaXcCapability::Qualified;
     const bool strict_anchor_fp64 = !automatic && !precision_schedule.any_lower_precision();
     const bool fitted_coulomb = true, has_exchange = false, has_range_correction = false;
+    const bool compact_fitted_range_xc = false;
     const bool nonlocal_correlation = nonlocal;
     const unsigned spins = 1;
     Layout xc_layout{capable};
