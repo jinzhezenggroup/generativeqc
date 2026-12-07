@@ -163,7 +163,7 @@ std::size_t product(std::size_t left, std::size_t right) {
 """
         + "namespace generativeqc::dft {\n"
         + "// Scalar layout facts supplied to the production capacity policy.\n"
-        + "struct CudaXcLayout { std::size_t jets, work_jets, nao, npoint; bool local_ao{}; };\n"
+        + "struct CudaXcLayout { std::size_t jets, work_jets, nao, npoint, tile_points = 1024; bool local_ao{}; };\n"
         + cpp_function_definition(source, "cuda_ks_point_batch_budget")
         + "\n}\n"
         + r"""
@@ -191,6 +191,9 @@ struct cudaDeviceProp { int major{}, singleToDoublePrecisionPerfRatio{}; };
 constexpr int cudaSuccess = 0, cudaErrorNotSupported = 801, cudaErrorInvalidValue = 1;
 int cudaGetDeviceProperties(cudaDeviceProp*, int) {
   throw std::logic_error("small density-only panels must not query optional matrix capability");
+}
+int cudaMemGetInfo(std::size_t*, std::size_t*) {
+  throw std::logic_error("ordinary density admission must not quote the compact potential");
 }
 int cudaGetLastError() { return cudaSuccess; }
 // Provider facts are stubbed; the extracted production block owns the choice
@@ -232,6 +235,7 @@ struct Xc {
     batch.tiles = batch.device_bytes ? tiles : 1;
   }
   const BatchPlan& point_batch_plan() const { return batch; }
+  bool has_point_batch_launcher() const { return true; }
   std::size_t resident_ao_budget{};
   void prepare_resident_ao(std::size_t budget) { resident_ao_budget = budget; }
   std::size_t resident_ao_bytes() const { return resident_ao_budget && batch.device_bytes ? 128 : 0; }
