@@ -1,0 +1,35 @@
+{
+  "readback_utc": "2026-12-07T12:32:15Z",
+  "fetched_master": "60b7dbeab0381f0e1976b9970a03000199aa4d44",
+  "approvals_and_hosted_retries": "C-queue-overlap.json",
+  "pull_request": {
+    "headRefOid": "88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+    "mergeCommit": null,
+    "mergeQueueEntry": {
+      "baseCommit": {
+        "oid": "670cc909bf39ff64dc2a2b1402293cbda056081d"
+      },
+      "enqueuedAt": "2026-12-07T12:19:52Z",
+      "headCommit": null,
+      "position": 2,
+      "state": "UNMERGEABLE"
+    },
+    "mergeStateStatus": "UNKNOWN",
+    "mergeable": "UNKNOWN",
+    "mergedAt": null,
+    "state": "OPEN",
+    "url": "https://github.com/jinzhezenggroup/generativeqc/pull/3582"
+  },
+  "command": "git merge-tree --write-tree 60b7dbeab0381f0e1976b9970a03000199aa4d44 88e71e21874a1b77c2220064f2ca5aaeaec6181e",
+  "exit": 1,
+  "stdout": "0717139a5d31b7897dfe9f58b1d1614a2562922b\n100644 dfe781816e660a56d1bdbfee417d869307255d4f 1\tsrc/dft/cuda_xc.cpp\n100644 15b3df3db813d257bb9467ede4c69ba2e34e8bc1 2\tsrc/dft/cuda_xc.cpp\n100644 a7e36369cc90883fc6c7d78f9be053d54b3fd88f 3\tsrc/dft/cuda_xc.cpp\n100644 188566bd4b1fde9877135b5bf182baa858e2c665 1\tsrc/dft/ks_tile_policy.hpp\n100644 dfdc2f6d7fed396d1dbf465689a56e533b2a64f1 2\tsrc/dft/ks_tile_policy.hpp\n100644 80419001eb239e67052e6eb6662104623f94064b 3\tsrc/dft/ks_tile_policy.hpp\n\nAuto-merging src/dft/cuda_ks.cpp\nAuto-merging src/dft/cuda_xc.cpp\nCONFLICT (content): Merge conflict in src/dft/cuda_xc.cpp\nAuto-merging src/dft/cuda_xc.hpp\nAuto-merging src/dft/ks_tile_policy.hpp\nCONFLICT (content): Merge conflict in src/dft/ks_tile_policy.hpp\nAuto-merging src/methods/dft_method.cpp\nAuto-merging tests/python/test_ks_tile_policy.py\n",
+  "stderr": "",
+  "conflicts": [
+    "src/dft/cuda_xc.cpp",
+    "src/dft/ks_tile_policy.hpp"
+  ],
+  "merged_upstream_resident_ao": "b53bd946da09ed3ae877811b85751141a5cf0d80",
+  "merged_upstream_ordered_diis": "60b7dbeab0381f0e1976b9970a03000199aa4d44",
+  "stop_rule": "The conflict resolution would carry the C provider and tiles onto a changed timed AO and DIIS path for the qualified controls. No production conflict resolution or GPU test was run.",
+  "B_head_unchanged": "3e8dc193c59c39d3f68d8c5031890c04e51269ee"
+}
