@@ -165,3 +165,19 @@ Three qz failures were reproduced on the unchanged parent
 energy difference. The receipt gives the exact CTest failures and
 both head identities. No production or test change was made for
 those host differences. The queue retry still uses the approved tree.
+
+## A merged
+
+The unchanged retry's GCC job passed, as did its aggregate CI and
+CuMetal checks. [#3580 merged](https://github.com/jinzhezenggroup/generativeqc/pull/3580)
+at 09:45:14Z as `3b8432d65537aaefea3e825a826fd68dd48c36d5`.
+The fetched merge commit has an empty tree diff against the tested
+A head. See [the merge readback](A-merged.json).
+
+C′ was then rebased from `112707e0f` onto merged A. The qualified
+and rebased patches have the same paths, modes and added and removed
+lines. The full-context diff changes only blob IDs, hunk offsets and
+one context line in `src/dft/cuda_ks.cpp` from A's approved
+readback change. See [the rebase receipt](C-base.tsv) and
+[the increment check](C-increment.json). The CPU validation is
+running on `02cb8befd`.
