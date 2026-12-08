@@ -1,0 +1,119 @@
+{
+  "schema": "generativeqc.validation",
+  "schema_version": 1,
+  "tier": "endpoint",
+  "subject": "RTX 5090 ChemSci water-cluster cold3",
+  "inputs_hash": "0af4f6fd864abba07bb3aab529deaedf2541251844b5eb73273fd2cfdaf476c0",
+  "revision": "5062123380a6ac96b69aa4990183b7bef0a7f279",
+  "hashes": {
+    "equation": null,
+    "ir": null,
+    "source": "15b384d0af59f3a85d0f4002a2f285be8e94094303e217c4b12de828b81365b3",
+    "schedule": null
+  },
+  "hash_reasons": {
+    "equation": "Existing eight HF/DFT methods have separate mathematical owners.",
+    "ir": "This campaign measures complete endpoints across existing methods.",
+    "schedule": "The exact Release build configuration is retained in provenance."
+  },
+  "device": {
+    "backend": "cuda",
+    "device_id": 0,
+    "pci_bus_id": "0000:01:00.0",
+    "name": "NVIDIA GeForce RTX 5090",
+    "compute_capability": [
+      12,
+      0
+    ],
+    "total_global_memory_bytes": 33668988928,
+    "multiprocessor_count": 170,
+    "clock_rate_khz": 2550000,
+    "driver_version": 13000,
+    "runtime_version": 12090,
+    "nvidia_smi": {
+      "performance_state": "P0",
+      "power_draw_watts": 98.99,
+      "power_limit_watts": 600.0,
+      "sm_clock_mhz": 2925.0,
+      "memory_clock_mhz": 14001.0,
+      "temperature_celsius": 43.0,
+      "uuid": "GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d",
+      "sampling_point": "before benchmark measurements",
+      "timestamp_utc": "2026-12-08T10:24:12.930061+00:00"
+    }
+  },
+  "toolchain": {
+    "standard": {
+      "pyscf": "2.14.0",
+      "gpu4pyscf": "1.8.1",
+      "cupy": "13.6.0",
+      "numpy": "2.4.6"
+    },
+    "gpu4pyscf": {
+      "pyscf": "2.14.0",
+      "gpu4pyscf": "1.9.0",
+      "cupy": "13.6.0",
+      "numpy": "2.5.4"
+    }
+  },
+  "settings": {
+    "prewarm_processes": 128,
+    "processes_per_population": 3,
+    "warm_calls_per_process": 3
+  },
+  "backend_selected": "cuda",
+  "hardware": {
+    "status": "pass",
+    "reason": "Physical accelerator and allocation authenticated against the acquisition"
+  },
+  "stages": {
+    "representation": {
+      "status": "pass",
+      "reason": "Original formal receipt bytes and full force vectors replay"
+    },
+    "source": {
+      "status": "pass",
+      "reason": "Frozen public Git source and installed library bound"
+    },
+    "compilation": {
+      "status": "pass",
+      "reason": "Source-matched Release CUDA/AOT build"
+    },
+    "numerical": {
+      "status": "fail",
+      "reason": "Full independent-reference qualification and failed workloads in summary."
+    },
+    "endpoint": {
+      "status": "pass",
+      "reason": "384 formal processes and 1,536 complete energy-and-force endpoints"
+    },
+    "production": {
+      "status": "not-run",
+      "reason": "Descriptive endpoint cohort with no default promotion."
+    }
+  },
+  "timings": [],
+  "memory": {
+    "allocated_bytes": null,
+    "peak_bytes": null,
+    "reason": "not measured"
+  },
+  "compilation": {
+    "seconds": null,
+    "reason": "not measured"
+  },
+  "residuals": {},
+  "block_errors": {},
+  "solver_iterations": [],
+  "solver_trace_reason": "not exposed by executor",
+  "attachments": [
+    {
+      "path": "samples.json.xz",
+      "sha256": "c40ba52ef84ebf16332d35b41e495f9dcb20e7c22ebe4ba17b5547863cb632cd"
+    }
+  ],
+  "performance": {
+    "status": "not-run",
+    "reason": "Three-process descriptive comparisons with no default promotion."
+  }
+}

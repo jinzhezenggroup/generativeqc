@@ -1,0 +1,119 @@
+{
+  "schema": "generativeqc.validation",
+  "schema_version": 1,
+  "tier": "endpoint",
+  "subject": "H100 ChemSci water-cluster cold3",
+  "inputs_hash": "0af4f6fd864abba07bb3aab529deaedf2541251844b5eb73273fd2cfdaf476c0",
+  "revision": "5062123380a6ac96b69aa4990183b7bef0a7f279",
+  "hashes": {
+    "equation": null,
+    "ir": null,
+    "source": "15b384d0af59f3a85d0f4002a2f285be8e94094303e217c4b12de828b81365b3",
+    "schedule": null
+  },
+  "hash_reasons": {
+    "equation": "Existing eight HF/DFT methods have separate mathematical owners.",
+    "ir": "This campaign measures complete endpoints across existing methods.",
+    "schedule": "The exact Release build configuration is retained in provenance."
+  },
+  "device": {
+    "backend": "cuda",
+    "device_id": 0,
+    "pci_bus_id": "0000:1B:00.0",
+    "name": "NVIDIA H100 80GB HBM3",
+    "compute_capability": [
+      9,
+      0
+    ],
+    "total_global_memory_bytes": 85019590656,
+    "multiprocessor_count": 132,
+    "clock_rate_khz": 1980000,
+    "driver_version": 13020,
+    "runtime_version": 12090,
+    "nvidia_smi": {
+      "performance_state": "P0",
+      "power_draw_watts": 125.39,
+      "power_limit_watts": 700.0,
+      "sm_clock_mhz": 1980.0,
+      "memory_clock_mhz": 2619.0,
+      "temperature_celsius": 39.0,
+      "uuid": "GPU-70db976f-432f-011c-75cf-18041074e5fc",
+      "sampling_point": "before benchmark measurements",
+      "timestamp_utc": "2026-12-08T09:34:01.307260+00:00"
+    }
+  },
+  "toolchain": {
+    "standard": {
+      "pyscf": "2.14.0",
+      "gpu4pyscf": "1.8.1",
+      "cupy": "13.6.0",
+      "numpy": "2.2.6"
+    },
+    "gpu4pyscf": {
+      "pyscf": "2.14.0",
+      "gpu4pyscf": "1.9.0",
+      "cupy": "13.4.1",
+      "numpy": "2.2.6"
+    }
+  },
+  "settings": {
+    "prewarm_processes": 128,
+    "processes_per_population": 3,
+    "warm_calls_per_process": 3
+  },
+  "backend_selected": "cuda",
+  "hardware": {
+    "status": "pass",
+    "reason": "Physical accelerator and allocation authenticated against the acquisition"
+  },
+  "stages": {
+    "representation": {
+      "status": "pass",
+      "reason": "Original formal receipt bytes and full force vectors replay"
+    },
+    "source": {
+      "status": "pass",
+      "reason": "Frozen public Git source and installed library bound"
+    },
+    "compilation": {
+      "status": "pass",
+      "reason": "Source-matched Release CUDA/AOT build"
+    },
+    "numerical": {
+      "status": "fail",
+      "reason": "Full independent-reference qualification and failed workloads in summary."
+    },
+    "endpoint": {
+      "status": "pass",
+      "reason": "384 formal processes and 1,536 complete energy-and-force endpoints"
+    },
+    "production": {
+      "status": "not-run",
+      "reason": "Descriptive endpoint cohort with no default promotion."
+    }
+  },
+  "timings": [],
+  "memory": {
+    "allocated_bytes": null,
+    "peak_bytes": null,
+    "reason": "not measured"
+  },
+  "compilation": {
+    "seconds": null,
+    "reason": "not measured"
+  },
+  "residuals": {},
+  "block_errors": {},
+  "solver_iterations": [],
+  "solver_trace_reason": "not exposed by executor",
+  "attachments": [
+    {
+      "path": "samples.json.xz",
+      "sha256": "8b92284fbefcccd1589f039021f60d5fb8f4ad33a03372160fce81f4f13cbd92"
+    }
+  ],
+  "performance": {
+    "status": "not-run",
+    "reason": "Three-process descriptive comparisons with no default promotion."
+  }
+}

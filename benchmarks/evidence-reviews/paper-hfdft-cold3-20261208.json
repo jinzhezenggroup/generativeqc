@@ -1,0 +1,25 @@
+{
+  "schema": "generativeqc.legacy-large-evidence-family.v1",
+  "family": "paper-hfdft-cold3-20261208",
+  "owner": "ChemSci cited HF/DFT water-cluster cohort",
+  "reason": "Both device populations retain every original formal energy and Cartesian force, paired endpoint time, work count, recorder identity and the original receipt hash. The files enable the paper's independent offline replay and retain every numerical failure and timing loss.",
+  "review_document": "benchmarks/results/paper-hfdft-cold3-20261208/README.md",
+  "files": [
+    {
+      "path": "benchmarks/results/paper-hfdft-cold3-20261208/h100/samples.json.xz",
+      "family": "paper-hfdft-cold3-20261208",
+      "classification": "required-compact-accepted-evidence",
+      "role": "Full-precision endpoint records, original byte verification and process ownership",
+      "bytes": 979696,
+      "sha256": "8b92284fbefcccd1589f039021f60d5fb8f4ad33a03372160fce81f4f13cbd92"
+    },
+    {
+      "path": "benchmarks/results/paper-hfdft-cold3-20261208/rtx5090/samples.json.xz",
+      "family": "paper-hfdft-cold3-20261208",
+      "classification": "required-compact-accepted-evidence",
+      "role": "Full-precision endpoint records, original byte verification and process ownership",
+      "bytes": 979232,
+      "sha256": "c40ba52ef84ebf16332d35b41e495f9dcb20e7c22ebe4ba17b5547863cb632cd"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "archives": [],
+  "decision": {
+    "reason": "Descriptive three-process timing records with full independent numeric qualification and failure accounting.",
+    "scope": "performance",
+    "status": "inconclusive"
+  },
+  "files": [
+    {
+      "bytes": 979696,
+      "path": "samples.json.xz",
+      "role": "samples",
+      "sha256": "8b92284fbefcccd1589f039021f60d5fb8f4ad33a03372160fce81f4f13cbd92"
+    },
+    {
+      "bytes": 12110,
+      "path": "summary.json",
+      "role": "summary",
+      "sha256": "5589a8789300cefe6f44fe709ff9f569d3f6f9de157e11eeb070aad8e427ccaf"
+    },
+    {
+      "bytes": 15393,
+      "path": "provenance.json",
+      "role": "reproduction",
+      "sha256": "d449c7097786fd7e9131ec615d286747dbddfe3d29560e1c7839137dde1c49e4"
+    },
+    {
+      "bytes": 3391,
+      "path": "evidence.json",
+      "role": "evidence",
+      "sha256": "a02dbb22e5922f2e581483822ace26587cf734c3752b5651b007aa2e380b45ff"
+    }
+  ],
+  "reproduction": {
+    "command": [
+      "python",
+      "benchmarks/results/paper-hfdft-cold3-20261208/replay.py"
+    ]
+  },
+  "schema": "generativeqc.benchmark-publication.v1",
+  "source": {
+    "dirty": false,
+    "revision": "5062123380a6ac96b69aa4990183b7bef0a7f279"
+  }
+}

@@ -1,0 +1,272 @@
+{
+  "source_revision": "5062123380a6ac96b69aa4990183b7bef0a7f279",
+  "source_archive_sha256": "adc91edb91f886db99a1881f00774d709ec52e022bcb0a8f712537568a9d8dbf",
+  "protocol_sha256": "59e22632081bdc9573f2d339c28df1aa67f831a72467c09a5517e6b391046b46",
+  "runner_sha256": "ed46ab4bc173b9573fd36b2262cc601622b00c964f1a8d2c3c5d33c33ad28c4c",
+  "device_uuid": "GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d",
+  "native_build": {
+    "library_sha256": "28fc8b5d59f697721718e0f0c0bf494ea91f4fad6a09e71132ea95bba0a41f37",
+    "library_path": "/data/srxu/projects/gqc-chemsci-water-20261208/build/libgenerativeqc.so.0.1.0",
+    "source_identity": "15b384d0af59f3a85d0f4002a2f285be8e94094303e217c4b12de828b81365b3",
+    "native_library_mappings": [
+      {
+        "device": "8:0",
+        "inode": 706221817,
+        "paths": [
+          "/data/srxu/projects/gqc-chemsci-water-20261208/build/libgenerativeqc.so.0.1.0"
+        ]
+      }
+    ]
+  },
+  "build": {
+    "cmake_arguments": [
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DPython3_EXECUTABLE=/data/srxu/projects/cbs-dual-20261106-7109b3d2/env/bin/python",
+      "-DCMAKE_CXX_COMPILER=/usr/bin/g++-12",
+      "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12",
+      "-DCMAKE_CUDA_COMPILER=/group/software/cuda-12.9.1/bin/nvcc",
+      "-DCUDAToolkit_ROOT=/group/software/cuda-12.9.1",
+      "-DCMAKE_CXX_COMPILER_LAUNCHER=/data/srxu/projects/gqc-chemsci-water-20261208/local-ccache/usr/bin/ccache",
+      "-DCMAKE_CUDA_COMPILER_LAUNCHER=/data/srxu/projects/gqc-chemsci-water-20261208/local-ccache/usr/bin/ccache",
+      "-DGENERATIVEQC_COMPILER_CACHE=/data/srxu/projects/gqc-chemsci-water-20261208/local-ccache/usr/bin/ccache",
+      "-DGENERATIVEQC_CUDA_ARCHITECTURES=120",
+      "-DCMAKE_CUDA_ARCHITECTURES=120",
+      "-DGENERATIVEQC_AOT_PROFILE=auto",
+      "-DGENERATIVEQC_ENABLE_CUDA=ON",
+      "-DGENERATIVEQC_ENABLE_AOT_SHELLS=ON",
+      "-DGENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON",
+      "-DGENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=ON",
+      "-DGENERATIVEQC_STATIONARY_AOT_PROFILES=b3lyp_rks;m06_2x_rks;pbe0_rks;pbe_rks;r2scan_rks;wb97mv_rks",
+      "-DGENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT=OFF",
+      "-DGENERATIVEQC_BUILD_TESTS=OFF",
+      "-DGENERATIVEQC_BUILD_CLI=OFF",
+      "-DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas",
+      "-DGENERATIVEQC_CUDA_COMPILE_JOBS=4",
+      "-DGENERATIVEQC_AOT_COMPILE_JOBS=4"
+    ],
+    "cuda": [
+      "nvcc: NVIDIA (R) Cuda compiler driver",
+      "Copyright (c) 2005-2025 NVIDIA Corporation",
+      "Built on Tue_May_27_02:21:03_PDT_2025",
+      "Cuda compilation tools, release 12.9, V12.9.86",
+      "Build cuda_12.9.r12.9/compiler.36037853_0"
+    ],
+    "compiler_cache": [
+      "ccache version 4.9.1",
+      "Features: file-storage http-storage redis+unix-storage redis-storage",
+      "",
+      "Copyright (C) 2002-2007 Andrew Tridgell",
+      "Copyright (C) 2009-2024 Joel Rosdahl and other contributors",
+      "",
+      "See <https://ccache.dev/credits.html> for a complete list of contributors.",
+      "",
+      "This program is free software; you can redistribute it and/or modify it under",
+      "the terms of the GNU General Public License as published by the Free Software",
+      "Foundation; either version 3 of the License, or (at your option) any later",
+      "version."
+    ],
+    "compiler_cache_before": [
+      "Local storage:",
+      "  Cache size (GiB): 0.0 / 5.0 ( 0.00%)"
+    ],
+    "compiler_cache_after": [
+      "Cacheable calls:    548 / 548 (100.0%)",
+      "  Hits:               0 / 548 ( 0.00%)",
+      "    Direct:           0",
+      "    Preprocessed:     0",
+      "  Misses:           548 / 548 (100.0%)",
+      "Local storage:",
+      "  Cache size (GiB): 0.6 / 5.0 (11.10%)",
+      "  Hits:               0 / 548 ( 0.00%)",
+      "  Misses:           548 / 548 (100.0%)"
+    ]
+  },
+  "platform": {
+    "job_id": 25580,
+    "scheduler": "Slurm",
+    "node": "node1",
+    "partition": "main",
+    "observed_allocation_state": "RUNNING",
+    "allocated_cpus": 4,
+    "gpu_request": "gres/gpu:5090:1",
+    "started": "2026-12-08T17:20:45",
+    "terminal_job_state": null,
+    "terminal_state_note": "Slurm no longer retains the terminal job; the saved allocation receipt and completed collection remain."
+  },
+  "launcher": {
+    "schema": "generativeqc.readme-cold-repeats-config.v1",
+    "source": "/data/srxu/projects/gqc-chemsci-water-20261208/source-gitbytes",
+    "source_revision": "5062123380a6ac96b69aa4990183b7bef0a7f279",
+    "inputs": "/data/srxu/projects/gqc-chemsci-water-20261208/inputs",
+    "deadline_seconds": 36000,
+    "process_timeout_seconds": 1800,
+    "interpreters": {
+      "standard": "/data/srxu/projects/cbs-dual-20261106-7109b3d2/env/bin/python",
+      "gpu4pyscf": "/data/jzzeng/readme-rtx5090-20261110-805de425a/venv/bin/python"
+    },
+    "environment": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1",
+      "PATH": "/data/srxu/projects/cbs-dual-20261106-7109b3d2/env/bin:/data/srxu/projects/gqc-runtime-cache-state-20261023/runtime-env/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin",
+      "PYTHONPATH": "/data/srxu/projects/gqc-chemsci-water-20261208/source-gitbytes:/data/srxu/projects/gqc-chemsci-water-20261208/source-gitbytes/python",
+      "CUDA_HOME": "/group/software/cuda-12.9.1",
+      "CUPY_CACHE_DIR": "/data/srxu/projects/gqc-chemsci-water-20261208/cupy-cache",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONNOUSERSITE": "1",
+      "SCCACHE_DIR": "/data/srxu/projects/gqc-runtime-cache-state-20261023/compiler-cache"
+    },
+    "arm_environment": {
+      "standard": {
+        "GENERATIVEQC_LIBRARY": "/data/srxu/projects/gqc-chemsci-water-20261208/build/libgenerativeqc.so.0.1.0",
+        "GENERATIVEQC_PROFILE": "off",
+        "GENERATIVEQC_STATIONARY_CACHE": "/data/srxu/projects/gqc-chemsci-water-20261208/runtime-cache",
+        "GENERATIVEQC_JIT_SCCACHE_ROOT": "/data/srxu/projects/gqc-chemsci-water-20261208/jit-owners",
+        "LD_LIBRARY_PATH": "/data/srxu/projects/gqc-chemsci-water-20261208/build:/data/srxu/projects/cbs-dual-20261106-7109b3d2/env/lib/python3.12/site-packages/scipy_openblas32/lib:/group/software/cuda-12.9.1/lib64:/group/software/cuda-12.9.1/targets/x86_64-linux/lib"
+      },
+      "gpu4pyscf": {
+        "LD_LIBRARY_PATH": "/data/jzzeng/readme-rtx5090-20261110-805de425a/venv/lib/python3.12/site-packages/cutensor/lib:/data/jzzeng/readme-rtx5090-20261110-805de425a/venv/lib/python3.12/site-packages/gpu4pyscf/lib:/data/jzzeng/readme-rtx5090-20261110-805de425a/venv/lib/python3.12/site-packages/gpu4pyscf/lib/deps/lib:/group/software/cuda-12.9.1/lib64:/group/software/cuda-12.9.1/targets/x86_64-linux/lib"
+      }
+    }
+  },
+  "prewarm_successful": 128,
+  "device_probe": [
+    {
+      "workload": "probe-standard-hf-direct-3",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.363235615931141e-13,
+          "force_max_abs_hartree_per_bohr": 1.2532851211694007e-07,
+          "force_rms_hartree_per_bohr": 6.805455807515613e-08,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 3.363235615931141e-13,
+          "force_max_abs_hartree_per_bohr": 1.253285094524048e-07,
+          "force_rms_hartree_per_bohr": 6.805455739622606e-08,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "workload": "probe-gpu4pyscf-hf-direct-3",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.3348139065007367e-12,
+          "force_max_abs_hartree_per_bohr": 5.991969502794348e-07,
+          "force_rms_hartree_per_bohr": 3.906058609018317e-07,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 1.3452942463724564e-12,
+          "force_max_abs_hartree_per_bohr": 2.591925882811097e-07,
+          "force_rms_hartree_per_bohr": 1.4923574909701666e-07,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "workload": "probe-standard-pbe-df-48",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 7.315463458705078e-06,
+          "force_max_abs_hartree_per_bohr": 3.69776514427822e-05,
+          "force_rms_hartree_per_bohr": 1.5776557125619604e-05,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 7.315463458705078e-06,
+          "force_max_abs_hartree_per_bohr": 3.697765143606535e-05,
+          "force_rms_hartree_per_bohr": 1.577655712825794e-05,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "workload": "probe-gpu4pyscf-pbe-df-48",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 7.315462700792826e-06,
+          "force_max_abs_hartree_per_bohr": 3.680457051480346e-05,
+          "force_rms_hartree_per_bohr": 1.5772545944289126e-05,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 7.315462691318923e-06,
+          "force_max_abs_hartree_per_bohr": 3.689611117563274e-05,
+          "force_rms_hartree_per_bohr": 1.576707126995081e-05,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "workload": "probe-standard-m06-2x-direct-3",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.035751253340398e-07,
+          "force_max_abs_hartree_per_bohr": 4.752096612087309e-05,
+          "force_rms_hartree_per_bohr": 3.2808619891036914e-05,
+          "passed": false
+        },
+        {
+          "energy_abs_per_atom_hartree": 3.0357528639039327e-07,
+          "force_max_abs_hartree_per_bohr": 4.752096610183276e-05,
+          "force_rms_hartree_per_bohr": 3.280861986374318e-05,
+          "passed": false
+        }
+      ]
+    },
+    {
+      "workload": "probe-gpu4pyscf-m06-2x-direct-3",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.0358039756113914e-07,
+          "force_max_abs_hartree_per_bohr": 4.814691474880339e-05,
+          "force_rms_hartree_per_bohr": 3.322744896567777e-05,
+          "passed": false
+        },
+        {
+          "energy_abs_per_atom_hartree": 3.035815533773227e-07,
+          "force_max_abs_hartree_per_bohr": 4.724690399782183e-05,
+          "force_rms_hartree_per_bohr": 3.29398449963936e-05,
+          "passed": false
+        }
+      ]
+    },
+    {
+      "workload": "probe-standard-wb97m-v-df-96",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.0068855920717397e-06,
+          "force_max_abs_hartree_per_bohr": 2.001359943958579e-05,
+          "force_rms_hartree_per_bohr": 9.435535629868474e-06,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 3.0068855920717397e-06,
+          "force_max_abs_hartree_per_bohr": 2.0013599441306637e-05,
+          "force_rms_hartree_per_bohr": 9.435535630254064e-06,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "workload": "probe-gpu4pyscf-wb97m-v-df-96",
+      "deviations": [
+        {
+          "energy_abs_per_atom_hartree": 3.007715245454771e-06,
+          "force_max_abs_hartree_per_bohr": 2.0039541551497564e-05,
+          "force_rms_hartree_per_bohr": 9.40026823815605e-06,
+          "passed": true
+        },
+        {
+          "energy_abs_per_atom_hartree": 3.0077152833503837e-06,
+          "force_max_abs_hartree_per_bohr": 1.9990981906303773e-05,
+          "force_rms_hartree_per_bohr": 9.396173809872693e-06,
+          "passed": true
+        }
+      ]
+    }
+  ]
+}
