@@ -1,0 +1,256 @@
+{
+ "bin_weights": [
+  0.04197683559431182,
+  0.14615826911763757,
+  0.2464719031265111,
+  0.2924850648245526,
+  0.19040262893167234,
+  0.08250529840531455
+ ],
+ "published_configurations_per_bin": [
+  404010.0,
+  1406714.0,
+  2372192.0,
+  2815050.0,
+  1832548.0,
+  794080.0
+ ],
+ "published_reactions_per_bin": [
+  537.0,
+  1729.0,
+  2648.0,
+  2813.0,
+  1722.0,
+  624.0
+ ],
+ "streams_per_bin": [
+  2,
+  2,
+  2,
+  2,
+  2,
+  2
+ ],
+ "streams_missing_from_an_arm": [],
+ "bootstrap": {
+  "replicates": 10000,
+  "seed": 20261201,
+  "paired_by_stream": true
+ },
+ "arms": {
+  "gpu4pyscf-df": {
+   "seconds_per_attempted_label": 1.3715836230657166,
+   "pass_fraction": 1.0,
+   "labels_per_gpu_hour_steady": 2624.7032550253143,
+   "dataset_gpu_hours": 3696.6000549690602,
+   "dataset_gpu_hours_steady": 3666.926530293488,
+   "dataset_gpu_hours_startup": 29.67352467557205,
+   "bin_mean_seconds": [
+    1.1547557465891853,
+    1.278679549588229,
+    1.3109880747400562,
+    1.3820639198794114,
+    1.4666690967278555,
+    1.570912547144954
+   ],
+   "bin_pass_fraction": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "bin_startup_overhead_seconds": [
+    9.417211477411911,
+    10.625661332742311,
+    10.16137963021174,
+    10.489980748621747,
+    10.51095800648909,
+    14.231344600208104
+   ],
+   "seconds_per_attempted_label_ci95": [
+    1.334096492973189,
+    1.4091681409062942
+   ],
+   "labels_per_gpu_hour_steady_ci95": [
+    2554.698687471526,
+    2698.455485762489
+   ],
+   "dataset_gpu_hours_ci95": [
+    3596.202051859957,
+    3797.3907539611846
+   ]
+  },
+  "gpu4pyscf-direct": {
+   "seconds_per_attempted_label": 8.422874175301004,
+   "pass_fraction": 1.0,
+   "labels_per_gpu_hour_steady": 427.40754819257984,
+   "dataset_gpu_hours": 22571.176297502465,
+   "dataset_gpu_hours_steady": 22518.540069543604,
+   "dataset_gpu_hours_startup": 52.636227958861724,
+   "bin_mean_seconds": [
+    8.763853480672772,
+    8.93168242965211,
+    8.602978753359903,
+    8.058221833420578,
+    8.321119533338457,
+    8.33753700212004
+   ],
+   "bin_pass_fraction": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "bin_startup_overhead_seconds": [
+    17.86938768881373,
+    18.83138059056364,
+    18.99623716098722,
+    18.299012006260455,
+    19.202434006729163,
+    20.01819597184658
+   ],
+   "seconds_per_attempted_label_ci95": [
+    8.058022409720026,
+    8.78772594088198
+   ],
+   "labels_per_gpu_hour_steady_ci95": [
+    409.66229764314727,
+    446.75974041192586
+   ],
+   "dataset_gpu_hours_ci95": [
+    21594.761414705885,
+    23547.591180299056
+   ]
+  },
+  "gqc-df": {
+   "seconds_per_attempted_label": 0.4973362052494926,
+   "pass_fraction": 1.0,
+   "labels_per_gpu_hour_steady": 7238.564098091414,
+   "dataset_gpu_hours": 1346.7301091804545,
+   "dataset_gpu_hours_steady": 1329.6275158408432,
+   "dataset_gpu_hours_startup": 17.102593339611325,
+   "bin_mean_seconds": [
+    0.362251399093241,
+    0.4156593350820582,
+    0.46969665469474753,
+    0.4850336571901359,
+    0.5698741349571554,
+    0.6695367138758725
+   ],
+   "bin_pass_fraction": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "bin_startup_overhead_seconds": [
+    5.644451482803561,
+    6.053017816389911,
+    6.052727785659954,
+    6.098224197747186,
+    6.039803196443245,
+    7.195719267358072
+   ],
+   "seconds_per_attempted_label_ci95": [
+    0.4785146707105749,
+    0.5161577397884104
+   ],
+   "labels_per_gpu_hour_steady_ci95": [
+    6974.612066217888,
+    7523.280309575766
+   ],
+   "dataset_gpu_hours_ci95": [
+    1295.9992006149055,
+    1397.4610177460036
+   ]
+  },
+  "gqc-direct": {
+   "seconds_per_attempted_label": 3.1178777110924116,
+   "pass_fraction": 1.0,
+   "labels_per_gpu_hour_steady": 1154.6315582527022,
+   "dataset_gpu_hours": 8352.29932489476,
+   "dataset_gpu_hours_steady": 8335.64086414271,
+   "dataset_gpu_hours_startup": 16.65846075205113,
+   "bin_mean_seconds": [
+    2.3603637569613687,
+    2.5264904356233524,
+    3.079164911283773,
+    2.8585615343975155,
+    3.8291996493882667,
+    3.9443014646954406
+   ],
+   "bin_pass_fraction": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "bin_startup_overhead_seconds": [
+    5.834954153979197,
+    5.986030788742937,
+    6.019842667272314,
+    5.919839175301604,
+    5.900776966940612,
+    5.982455405173823
+   ],
+   "seconds_per_attempted_label_ci95": [
+    2.8931215970526267,
+    3.34315244372813
+   ],
+   "labels_per_gpu_hour_steady_ci95": [
+    1076.8279522382309,
+    1244.330692379991
+   ],
+   "dataset_gpu_hours_ci95": [
+    7751.279617837025,
+    8954.764245947625
+   ]
+  }
+ },
+ "ratios": {
+  "gqc-df_over_gpu4pyscf-df__throughput": {
+   "value": 2.7578599920704563,
+   "ci95": [
+    2.693150057090581,
+    2.82734561339981
+   ],
+   "ci95_relative_width": 0.04865930710589916,
+   "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+  },
+  "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+   "value": 2.7448707278243054,
+   "ci95": [
+    2.6807815550468206,
+    2.8134276656347494
+   ],
+   "ci95_relative_width": 0.04832508476385315,
+   "meaning": "gpu4pyscf-df dataset GPU hours divided by gqc-df"
+  },
+  "gqc-direct_over_gpu4pyscf-direct__throughput": {
+   "value": 2.701476759442845,
+   "ci95": [
+    2.54879169113525,
+    2.8711913888740694
+   ],
+   "ci95_relative_width": 0.11934202158574612,
+   "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+  },
+  "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+   "value": 2.7023907333190387,
+   "ci95": [
+    2.549996028787863,
+    2.8717611685662936
+   ],
+   "ci95_relative_width": 0.11906684544586313,
+   "meaning": "gpu4pyscf-direct dataset GPU hours divided by gqc-direct"
+  }
+ }
+}
