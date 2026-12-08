@@ -1,0 +1,102 @@
+{
+  "qualification": {
+    "controls_returned": 42,
+    "passed": 42,
+    "by_grid_and_route": {
+      "L3-exact": {
+        "passed": 13,
+        "attempted": 13,
+        "max_energy_error": 2.1097434910188895e-10,
+        "max_force_error": 6.9258635475577535e-06,
+        "delta_iterations": {
+          "-1": 1,
+          "0": 7,
+          "1": 4,
+          "2": 1
+        },
+        "delta_focks": {
+          "-1": 1,
+          "0": 7,
+          "1": 4,
+          "2": 1
+        }
+      },
+      "L3-fitted": {
+        "passed": 8,
+        "attempted": 8,
+        "max_energy_error": 6.267157459660666e-09,
+        "max_force_error": 5.147929779514282e-06,
+        "delta_iterations": {
+          "-1": 1,
+          "0": 2,
+          "1": 5
+        },
+        "delta_focks": {
+          "-1": 1,
+          "0": 2,
+          "1": 5
+        }
+      },
+      "L5-exact": {
+        "passed": 13,
+        "attempted": 13,
+        "max_energy_error": 2.0958168533979915e-10,
+        "max_force_error": 6.992772235037137e-06,
+        "delta_iterations": {
+          "-1": 1,
+          "0": 7,
+          "1": 4,
+          "2": 1
+        },
+        "delta_focks": {
+          "-1": 1,
+          "0": 7,
+          "1": 4,
+          "2": 1
+        }
+      },
+      "L5-fitted": {
+        "passed": 8,
+        "attempted": 8,
+        "max_energy_error": 6.266674290600349e-09,
+        "max_force_error": 5.281077059715589e-06,
+        "delta_iterations": {
+          "-1": 1,
+          "0": 2,
+          "1": 5
+        },
+        "delta_focks": {
+          "-1": 1,
+          "0": 2,
+          "1": 5
+        }
+      }
+    },
+    "errors": []
+  },
+  "development": {
+    "case_levels": 4,
+    "df_passes": 4,
+    "df_caps": [
+      {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      },
+      {
+        "energy_abs": 4e-08,
+        "force_component_abs": 5e-05
+      }
+    ],
+    "versions": [
+      "1.9.3"
+    ]
+  }
+}

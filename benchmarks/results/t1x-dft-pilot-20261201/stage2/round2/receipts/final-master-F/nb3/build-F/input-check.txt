@@ -1,0 +1,12 @@
+build-arm.sh: OK
+patches/f.patch: OK
+source-lock/f.json: OK
+arm_exec.py: OK
+base-source/master-inventory.json.gz: OK
+base-source/master-overlay.tar.gz: OK
+base-source/master-source.json: OK
+make_campaign_config_v2.py: OK
+prior-master.patch: OK
+source-lock/M.json: OK
+stage_master_remote.py: OK
+verify_build.py: OK

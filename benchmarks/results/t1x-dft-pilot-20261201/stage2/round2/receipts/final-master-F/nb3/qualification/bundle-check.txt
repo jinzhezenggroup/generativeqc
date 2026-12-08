@@ -1,0 +1,9 @@
+qualify-m2.py: OK
+qualify_F.py: OK
+read_qualified_C2.py: OK
+qualify-entry.sh: OK
+C2-plan.json: OK
+F-plan.json: OK
+qualified-C2-ranks.jsonl: OK
+oracles.json.gz: OK
+qualification.jsonl.gz: OK

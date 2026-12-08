@@ -1,0 +1,4 @@
+gqc-dft-t1x-wb97x-1207c
+qb-prod-gpu046
+gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg
+NVIDIA H100 80GB HBM3, GPU-862928df-8a4e-44ee-4349-2e91af55f10b, 81559 MiB, 595.58.03, 00000000:E4:00.0

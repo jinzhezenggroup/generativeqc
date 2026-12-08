@@ -1,0 +1,29 @@
+{
+  "windows": [
+    {
+      "node": "qb-prod-gpu046",
+      "start_utc": "2026-12-08T01:16:02Z",
+      "end_utc": "2026-12-08T02:03:46Z",
+      "label": "s2r1-round2-final-master-F-build-F",
+      "exit": 0,
+      "h100_card_hours": 0.7955555555555556
+    },
+    {
+      "node": "qb-prod-gpu046",
+      "start_utc": "2026-12-08T02:04:00Z",
+      "end_utc": "2026-12-08T02:07:43Z",
+      "label": "s2r1-round2-final-master-F-qualification",
+      "exit": 0,
+      "h100_card_hours": 0.06194444444444445
+    },
+    {
+      "node": "qb-prod-gpu046",
+      "start_utc": "2026-12-08T02:07:43Z",
+      "end_utc": "2026-12-08T02:10:17Z",
+      "label": "s2r1-round2-final-master-F-development-cases",
+      "exit": 0,
+      "h100_card_hours": 0.042777777777777776
+    }
+  ],
+  "h100_card_hours": 0.9002777777777778
+}

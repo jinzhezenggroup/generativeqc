@@ -1,0 +1,13 @@
+level	id	arm	energy	scf_iterations_or_cycles	physical_fock_builds	converged	QC	range_exchange_route	signed_energy_vs_gpu4pyscf_df	max_force_component_vs_gpu4pyscf_df	operator_matched_df_caps	gpu4pyscf_version
+3	t1x:C6H8O/rxn6795:56	gqc-df	-308.39268765030357	18	18	yes	yes	fitted	-1.0908252079389058e-10	2.136618089565445e-06	yes	-
+3	t1x:C6H8O/rxn6795:56	gqc-direct	-308.3925811571167	18	18	yes	yes	exact	0.00010649307779431183	3.645199755020201e-05	-	-
+3	t1x:C6H8O/rxn6795:56	gpu4pyscf-df	-308.3926876501945	13	-	yes	yes	-	-	-	-	1.9.3
+3	t1x:C7H12/rxn9584:663	gqc-df	-273.68134637596853	20	20	yes	yes	fitted	3.213926902390085e-10	1.3120233859353903e-06	yes	-
+3	t1x:C7H12/rxn9584:663	gqc-direct	-273.6812076973793	20	20	yes	yes	exact	0.00013867891061636328	4.538579205493054e-05	-	-
+3	t1x:C7H12/rxn9584:663	gpu4pyscf-df	-273.6813463762899	12	-	yes	yes	-	-	-	-	1.9.3
+5	t1x:C6H8O/rxn6795:56	gqc-df	-308.39268061766666	18	18	yes	yes	fitted	-1.0948042472591624e-10	2.1289738709739936e-06	yes	-
+5	t1x:C6H8O/rxn6795:56	gqc-direct	-308.3925741162805	18	18	yes	yes	exact	0.00010650127666167464	3.645394901852228e-05	-	-
+5	t1x:C6H8O/rxn6795:56	gpu4pyscf-df	-308.3926806175572	13	-	yes	yes	-	-	-	-	1.9.3
+5	t1x:C7H12/rxn9584:663	gqc-df	-273.6813687845052	20	20	yes	yes	fitted	3.185505192959681e-10	1.270436012390519e-06	yes	-
+5	t1x:C7H12/rxn9584:663	gqc-direct	-273.68123010305004	20	20	yes	yes	exact	0.00013868177370568446	4.538082190030934e-05	-	-
+5	t1x:C7H12/rxn9584:663	gpu4pyscf-df	-273.68136878482375	12	-	yes	yes	-	-	-	-	1.9.3
