@@ -45,3 +45,16 @@ Before it started any work, NB2's v1 chain was stopped at 02:15Z. The v2 chain, 
 NB3's library SHA-256 is `c33138d0…`, built at a different path. Its native source identity is the same. This meets addenda 16–17, which call for "a fresh build of final master".
 
 **Coordination.** [`coordination-entry-gate-on-F.json`](coordination-entry-gate-on-F.json), sha256 `11a760aa…`, was written at 02:17:27Z by [`make-coordination-entry-gate-on-F.py`](make-coordination-entry-gate-on-F.py), from the receipts only. Both chains started L3 at 02:17:38–42Z.
+
+**One build artifact, 2026-12-08 02:37Z (Claude, at the paper session's request).** The 42-call qualification was re-run on NB3 using the gate library itself: NB1's snapshot tar, extracted at the same absolute path and verified to `61fdb2c2…`.
+- **Inputs.** The PR session's `qual-input` was used unchanged, except for the ledger label in `qualify-entry.sh`; `SHA256SUMS` was updated for that one line. [Receipts](requal-gate-library/)
+- **Attempt 1** stopped before any device work. `qualify-entry.sh` could not create its drivers under the work root, which was missing. Its receipt is `qualification-attempt1-setup-failed/`.
+- **Attempt 2.** Run by [`requalify-gate-library-attempt2-entry-gate-on-F.sh`](requalify-gate-library-attempt2-entry-gate-on-F.sh) in the window 02:33:17–02:37:01Z. Its only change was creating that root.
+  - The native readback is byte-equal to NB1's.
+  - 42/42 PASS, with no selection difference and no trace issue.
+  - Maximum |ΔE| 6.27e-9 Eh and maximum force component 6.99e-6 Eh/Bohr.
+- **Comparison with the NB3 build `c33138d0…`.** Iterations and Fock builds are identical on all 42 calls (574 iterations in total). Energies differ by at most 2.8e-13 Eh.
+
+Qualification, entry gate, re-measurement and extension therefore name one build artifact: library `61fdb2c2936cf2ff7f23a28e120f142fd41f8effae27966f493dbe93ab32b6e4`, from snapshot tar sha256 in [`snapshot-entry-gate-on-F.tar.sha256`](snapshot-entry-gate-on-F.tar.sha256). The earlier NB3 qualification on `c33138d0…` counts only through equal native identity and is kept as supporting evidence.
+
+**Commitment for the paid Jobs.** If the gate passes, the re-measurement and the extension block will not compile. Each Job will adopt this snapshot at the same absolute path, as NB2 did, and will verify the library SHA-256 and the native readback before timing.
