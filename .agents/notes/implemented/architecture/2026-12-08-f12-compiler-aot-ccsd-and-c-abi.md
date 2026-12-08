@@ -19,29 +19,36 @@ CUDA force paths silently fell back to CPU while reporting `BACKEND_CUDA`.
 
 ## Decision
 
-1. **Compiler-owned CC/F12/DF-UMP2 residuals and adjoints** (leaving only
-   low-level robust-DF 3-center pair-matrix factorization helpers such as
-   `pullback_robust_df_pair_matrix` native):
-   - **RHF DF-CCSD-F12b**: `python/generativeqc_compiler/cc/df_lambda.py` emits
-     dynamic-shape BLAS-backed `generated_f12_df_rccsd_core_cpu.hpp`
+1. **Compiler-owned CC/F12/triples/robust-DF/DF-UMP2 residuals and adjoints**:
+   - **General `runtime_aot.py` CPU/CUDA codegen**: emits division-free nested
+     CPU loops (zero `flat % /`), exception-free SIMD-vectorizable elementwise
+     arithmetic with pre-loop domain and post-loop finiteness checks, and
+     BLAS/cuBLAS lowering for both GEMM and GEMV (`m=1`/`n=1`).
+   - **Dunlap robust-DF pair matrices**: `python/generativeqc_compiler/tensor/robust_density_fit.py`
+     emits dynamic-shape `generated_f12_robust_df_pair_{cpu.hpp,cuda.cuh}`
+     (`robust_df_pair_{primal,vjp}`) consumed by both `f12_ccsd.cpp` and
+     `f12_ccsd_uhf.cpp` (with compensated `tensor::cpu_gemm_compensated`
+     dispatched automatically under inverse-Cholesky metrics).
+   - **RHF DF-CCSD-F12b & `(T)`/`(T+)`**: `python/generativeqc_compiler/cc/df_lambda.py`
+     emits dynamic-shape BLAS-backed `generated_f12_df_rccsd_core_cpu.hpp`
      (`primal`, `rhs`, `transpose`, all 8 retained `parameter_*` VJPs, plus
      BLAS-backed `df_rccsd_virtual_{primal,amplitude_vjp,factor_vjp}` lowered
      from `df_equations.build_df_virtual_response_programs` with zero `O(V^4)`
      intermediates), composed with `generated_f12_ccsd_pair_cpu.hpp`
-     (`f12_pair_res_{diag,offdiag}{,_vjp}`, `f12b_back_coupling{,_vjp}`).
+     (`f12_pair_res_{diag,offdiag}{,_vjp}`, `f12b_back_coupling{,_vjp}`) and
+     S3-symmetric BLAS-backed RHF `(T)` per-triple
+     `generated_f12_rhf_triples_{cpu.hpp,cuda.cuh}` (`f12_triples_aot.py`).
      In `src/posthf/f12_ccsd.cpp`, each auxiliary slice runs one BLAS-backed
      virtual kernel using a single required per-slice scratch arena (instead of
      the legacy scalar-loop `generated_df_ccsd_cpu.hpp` multi-auxiliary batching
      path and its optional batch-buffer allocation fallback; the `aux_tile`
      parameter therefore no longer alters virtual-ladder evaluation). Because
      all 168 matrix contractions across primal and VJPs now lower to BLAS
-     `dgemm` via `runtime_aot.py` (with division-free nested CPU loops,
-     SIMD-vectorizable elementwise arithmetic, and `m=1`/`n=1` GEMV BLAS
-     lowering), per-slice runtime improves by 14.9x at `(o=5, v=24)` and 13.8x
-     at `(o=8, v=40)` while matching the legacy scalar output to `<= 3.1e-20`
-     and preserving full PySCF/FD endpoint parity (`H2O` DF-RCCSD vs PySCF
-     `4.86e-12 Ha`, all-9-coord focal FD `4.997e-10 Eh/bohr`).
-   - **UHF DF-CCSD-F12b**: `python/generativeqc_compiler/cc/uccsd_df_core.py`
+     `dgemm` via `runtime_aot.py`, per-slice runtime improves by 14.9x at
+     `(o=5, v=24)` and 13.8x at `(o=8, v=40)` while matching the legacy scalar
+     output to `<= 3.1e-20` and preserving full PySCF/FD endpoint parity (`H2O`
+     DF-RCCSD vs PySCF `4.86e-12 Ha`, all-9-coord focal FD `4.997e-10 Eh/bohr`).
+   - **UHF DF-CCSD-F12b & `(T)`/`(T+)`**: `python/generativeqc_compiler/cc/uccsd_df_core.py`
      derives memory-bounded DF-UCCSD core equations from
      `uccsd_equations._SpinLowering` (omitting bare `gvvvv` ladder, folding
      `1/4 tau * goovv` into `Woooo`, and reassociating `1/2 tau * (t1 * govvv)`
@@ -49,7 +56,10 @@ CUDA force paths silently fell back to CPU while reporting `BACKEND_CUDA`.
      transposes so `transpose_program` folds cotangents automatically).
      `python/generativeqc_compiler/cc/uccsd_f12_residual.py` lowers UHF
      same-spin (`aa`/`bb`) and opposite-spin (`ab`) F12b residuals, energy
-     couplings, and VJPs to CPU and CUDA AOT headers.
+     couplings, and VJPs to CPU and CUDA AOT headers, and
+     `python/generativeqc_compiler/cc/f12_triples_aot.py` lowers UHF spin-blocked
+     same-spin (`aaa`/`bbb`) and mixed-spin (`aab`, plus `abb` by exact
+     alpha/beta spin-flip) `(T)`/`(T+)` primal + VJP kernels to CPU and CUDA AOT.
    - **RHF/UHF DF-MP2 corrections**: `src/posthf/f12_corrections.cpp` and
      `src/posthf/f12_corrections_cuda.cu` both execute compiler-emitted
      `df_ump2_same_aot` and `df_ump2_opp_aot` (`mp2/unrestricted_df_response.py`).

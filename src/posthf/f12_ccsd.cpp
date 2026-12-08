@@ -17,6 +17,8 @@
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
 #include "f12/generated_f12_df_rccsd_core_cpu.hpp"
 #include "f12/generated_f12_mp2_molecular_pair_cpu.hpp"
+#include "f12/generated_f12_rhf_triples_cpu.hpp"
+#include "f12/generated_f12_robust_df_pair_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
@@ -144,13 +146,14 @@ bool solve_linear_system(std::vector<double> a, std::vector<double>& b, std::siz
 }
 
 // Evaluate Dunlap robust DF two-electron integral matrix M[p, q] = <p q | op | i j>
-// for a given occupied pair (i, j) from (fit_i, fit_j, raw_op_i, raw_op_j, metric_op).
+// via compiler-emitted TensorIR AOT kernel (`generated_f12_robust_df_pair_cpu.hpp`).
 std::vector<double> build_robust_df_pair_matrix(
     std::size_t n_aux, std::size_t n_ri, std::size_t n_rows, std::size_t row_off,
     std::size_t n_cols, std::size_t col_off, const std::vector<double>& fit_i,
     const std::vector<double>& fit_j, const std::vector<double>& raw_op_i,
     const std::vector<double>& raw_op_j, const std::vector<double>& metric_op,
     const tensor::CpuLinalgPlan& plan) {
+  (void)plan;
   std::vector<double> fit_i_sub(n_aux * n_rows, 0.0);
   std::vector<double> raw_i_sub(n_aux * n_rows, 0.0);
   std::vector<double> fit_j_sub(n_aux * n_cols, 0.0);
@@ -161,24 +164,22 @@ std::vector<double> build_robust_df_pair_matrix(
     std::copy_n(fit_j.data() + a * n_ri + col_off, n_cols, fit_j_sub.data() + a * n_cols);
     std::copy_n(raw_op_j.data() + a * n_ri + col_off, n_cols, raw_j_sub.data() + a * n_cols);
   }
-  std::vector<double> mf_j(n_aux * n_cols, 0.0);
-  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_aux, 1.0, metric_op.data(), n_aux,
-                          fit_j_sub.data(), n_cols, 0.0, mf_j.data(), n_cols);
-  // M = fit_i^T * (raw_j - metric * fit_j) + raw_i^T * fit_j.
-  for (std::size_t k = 0; k < n_aux * n_cols; ++k) {
-    mf_j[k] = raw_j_sub[k] - mf_j[k];
-  }
-  std::vector<double> out(n_rows * n_cols, 0.0);
-  dispatch_ccsd_pair_gemm(true, false, n_rows, n_cols, n_aux, 1.0, fit_i_sub.data(), n_rows,
-                          mf_j.data(), n_cols, 0.0, out.data(), n_cols);
-  dispatch_ccsd_pair_gemm(true, false, n_rows, n_cols, n_aux, 1.0, raw_i_sub.data(), n_rows,
-                          fit_j_sub.data(), n_cols, 1.0, out.data(), n_cols);
-  (void)plan;
-  return out;
+  namespace rdf_aot = generativeqc::f12::robust_df_pair_aot;
+  rdf_aot::robust_df_pair_primal_Inputs in{};
+  in.fit_left = fit_i_sub.data();
+  in.raw_left = raw_i_sub.data();
+  in.fit_right = fit_j_sub.data();
+  in.raw_right = raw_j_sub.data();
+  in.metric = metric_op.data();
+  std::vector<double> arena(rdf_aot::robust_df_pair_primal_arena_elements(n_aux, n_rows, n_cols),
+                            0.0);
+  const auto out = rdf_aot::run_robust_df_pair_primal_cpu(n_aux, n_rows, n_cols, in, arena.data(),
+                                                          arena.size(), &dispatch_ccsd_pair_gemm);
+  return std::vector<double>(out.matrix, out.matrix + n_rows * n_cols);
 }
 
-// Exact reverse-mode VJP of build_robust_df_pair_matrix: accumulates cotangents into
-// bar_fit_corr [n_aux, n_occ, n_ri], bar_raw_op [n_aux, n_occ, n_ri], and bar_metric [n_aux,
+// Exact compiler-derived reverse-mode VJP of build_robust_df_pair_matrix: accumulates cotangents
+// into bar_fit_corr [n_aux, n_occ, n_ri], bar_raw_op [n_aux, n_occ, n_ri], and bar_metric [n_aux,
 // n_aux].
 void pullback_robust_df_pair_matrix(
     std::size_t n_aux, std::size_t n_occ, std::size_t n_ri, std::size_t i_occ, std::size_t j_occ,
@@ -188,6 +189,7 @@ void pullback_robust_df_pair_matrix(
     const std::vector<double>& raw_op_j, const std::vector<double>& metric_op,
     std::vector<double>& bar_fit_corr, std::vector<double>& bar_raw_op,
     std::vector<double>& bar_metric_op, const tensor::CpuLinalgPlan& plan) {
+  (void)plan;
   std::vector<double> fit_i_sub(n_aux * n_rows, 0.0);
   std::vector<double> raw_i_sub(n_aux * n_rows, 0.0);
   std::vector<double> fit_j_sub(n_aux * n_cols, 0.0);
@@ -198,55 +200,40 @@ void pullback_robust_df_pair_matrix(
     std::copy_n(fit_j.data() + a * n_ri + col_off, n_cols, fit_j_sub.data() + a * n_cols);
     std::copy_n(raw_op_j.data() + a * n_ri + col_off, n_cols, raw_j_sub.data() + a * n_cols);
   }
-  std::vector<double> mf_j(n_aux * n_cols, 0.0);
-  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_aux, 1.0, metric_op.data(), n_aux,
-                          fit_j_sub.data(), n_cols, 0.0, mf_j.data(), n_cols);
-  for (std::size_t k = 0; k < n_aux * n_cols; ++k) {
-    mf_j[k] = raw_j_sub[k] - mf_j[k];
+  namespace rdf_aot = generativeqc::f12::robust_df_pair_aot;
+  rdf_aot::robust_df_pair_vjp_Inputs in{};
+  in.bar_matrix = bar_m.data();
+  in.fit_left = fit_i_sub.data();
+  in.raw_left = raw_i_sub.data();
+  in.fit_right = fit_j_sub.data();
+  in.raw_right = raw_j_sub.data();
+  in.metric = metric_op.data();
+  std::vector<double> arena(rdf_aot::robust_df_pair_vjp_arena_elements(n_aux, n_rows, n_cols), 0.0);
+  const auto out = rdf_aot::run_robust_df_pair_vjp_cpu(n_aux, n_rows, n_cols, in, arena.data(),
+                                                       arena.size(), &dispatch_ccsd_pair_gemm);
+  for (std::size_t k = 0; k < n_aux * n_aux; ++k) {
+    bar_metric_op[k] += out.bar_metric[k];
   }
-  // U = fit_i_sub * bar_m [n_aux, n_cols]
-  std::vector<double> u_mat(n_aux * n_cols, 0.0);
-  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_rows, 1.0, fit_i_sub.data(), n_rows,
-                          bar_m.data(), n_cols, 0.0, u_mat.data(), n_cols);
-  // bar_fit_i_sub = (raw_j - metric * fit_j) * bar_m^T
-  std::vector<double> bar_fi(n_aux * n_rows, 0.0);
-  dispatch_ccsd_pair_gemm(false, true, n_aux, n_rows, n_cols, 1.0, mf_j.data(), n_cols,
-                          bar_m.data(), n_cols, 0.0, bar_fi.data(), n_rows);
-  // bar_raw_i_sub = fit_j_sub * bar_m^T
-  std::vector<double> bar_ri(n_aux * n_rows, 0.0);
-  dispatch_ccsd_pair_gemm(false, true, n_aux, n_rows, n_cols, 1.0, fit_j_sub.data(), n_cols,
-                          bar_m.data(), n_cols, 0.0, bar_ri.data(), n_rows);
-  // bar_fit_j_sub = raw_i_sub * bar_m - metric_op^T * U
-  std::vector<double> bar_fj(n_aux * n_cols, 0.0);
-  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_rows, 1.0, raw_i_sub.data(), n_rows,
-                          bar_m.data(), n_cols, 0.0, bar_fj.data(), n_cols);
-  dispatch_ccsd_pair_gemm(true, false, n_aux, n_cols, n_aux, -1.0, metric_op.data(), n_aux,
-                          u_mat.data(), n_cols, 1.0, bar_fj.data(), n_cols);
-  // bar_metric_op -= U * fit_j_sub^T
-  dispatch_ccsd_pair_gemm(false, true, n_aux, n_aux, n_cols, -1.0, u_mat.data(), n_cols,
-                          fit_j_sub.data(), n_cols, 1.0, bar_metric_op.data(), n_aux);
-  (void)plan;
-  // Scatter into [n_aux, n_occ, n_ri].
   for (std::size_t a = 0; a < n_aux; ++a) {
     double* dst_fi = bar_fit_corr.data() + (a * n_occ + i_occ) * n_ri + row_off;
     double* dst_ri = bar_raw_op.data() + (a * n_occ + i_occ) * n_ri + row_off;
     for (std::size_t r = 0; r < n_rows; ++r) {
-      dst_fi[r] += bar_fi[a * n_rows + r];
-      dst_ri[r] += bar_ri[a * n_rows + r];
+      dst_fi[r] += out.bar_fit_left[a * n_rows + r];
+      dst_ri[r] += out.bar_raw_left[a * n_rows + r];
     }
     double* dst_fj = bar_fit_corr.data() + (a * n_occ + j_occ) * n_ri + col_off;
     double* dst_rj = bar_raw_op.data() + (a * n_occ + j_occ) * n_ri + col_off;
     for (std::size_t c = 0; c < n_cols; ++c) {
-      dst_fj[c] += bar_fj[a * n_cols + c];
-      dst_rj[c] += u_mat[a * n_cols + c];
+      dst_fj[c] += out.bar_fit_right[a * n_cols + c];
+      dst_rj[c] += out.bar_raw_right[a * n_cols + c];
     }
   }
 }
 
 // Retained active-MO DF-RCCSD integrals (chemists' notation, ZERO O(V^4) and ZERO O(O V^3)):
 // ovvv and vvvv are never formed; their exact contributions stream over auxiliary slices via
-// compiler-emitted `generated_df_ccsd_cpu.hpp` (`df::run_virtual_cpu`, `run_amplitude_vjp_cpu`,
-// `run_factor_vjp_cpu`).
+// compiler-emitted `generated_f12_df_rccsd_core_cpu.hpp` (`df_rccsd_virtual_{primal,amplitude_vjp,
+// factor_vjp}_cpu`).
 struct RccsdDfIntegrals {
   std::size_t n_occ{0};
   std::size_t n_vir{0};
@@ -1788,89 +1775,103 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       kohn_truncation = kohn.truncation_name;
       total_work += kohn.contraction_work;
     } else {
-      constexpr std::array<std::array<std::size_t, 3>, 6> kPerms{{
-          {0, 1, 2},
-          {0, 2, 1},
-          {1, 0, 2},
-          {1, 2, 0},
-          {2, 0, 1},
-          {2, 1, 0},
-      }};
+      // Compiler-emitted BLAS-backed S3-symmetric RHF (T)/(T+) per-triple primal + VJP
+      // (`generated_f12_rhf_triples_cpu.hpp`), evaluated over the ordered triangle i <= j <= k
+      // with exact 1/3/6 multiplicity.
+      namespace t_aot = generativeqc::cc::rhf_triples_aot;
       const std::size_t vvv = vv * n_vir;
-      std::vector<double> w_conv(vvv, 0.0);
-      std::vector<double> v_conv(vvv, 0.0);
-      std::vector<double> e_t_occ(n_occ, 0.0);
-
-      auto eval_ijk_wv = [&](std::size_t i, std::size_t j, std::size_t k) {
-        const std::array<std::size_t, 3> occ_idx{i, j, k};
-        std::fill(w_conv.begin(), w_conv.end(), 0.0);
-        for (const auto& perm : kPerms) {
-          const std::size_t pi = occ_idx[perm[0]];
-          const std::size_t pj = occ_idx[perm[1]];
-          const std::size_t pk = occ_idx[perm[2]];
-          for (std::size_t ap = 0; ap < n_vir; ++ap) {
-            for (std::size_t bp = 0; bp < n_vir; ++bp) {
-              for (std::size_t cp = 0; cp < n_vir; ++cp) {
-                double val = 0.0;
-                for (std::size_t d = 0; d < n_vir; ++d) {
-                  val += v_vvvo[((bp * n_vir + d) * n_vir + ap) * n_occ + pi] *
-                         t2[(pj * n_occ + pk) * vv + d * n_vir + cp];
-                }
-                for (std::size_t l = 0; l < n_occ; ++l) {
-                  val -= v_ooov_raw[(l * n_occ + pj) * ov + (pk * n_vir + cp)] *
-                         t2[(pi * n_occ + l) * vv + ap * n_vir + bp];
-                }
-                std::array<std::size_t, 3> dst{};
-                dst[perm[0]] = ap;
-                dst[perm[1]] = bp;
-                dst[perm[2]] = cp;
-                w_conv[(dst[0] * n_vir + dst[1]) * n_vir + dst[2]] += val;
-              }
+      std::vector<double> v_ovvv(n_occ * vvv, 0.0);
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        for (std::size_t d = 0; d < n_vir; ++d) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t p = 0; p < n_occ; ++p) {
+              v_ovvv[((p * n_vir + a) * n_vir + b) * n_vir + d] =
+                  v_vvvo[((b * n_vir + d) * n_vir + a) * n_occ + p];
             }
           }
         }
+      }
+      std::vector<double> vo_oov(oo * ov, 0.0);
+      for (std::size_t l = 0; l < n_occ; ++l) {
+        for (std::size_t p = 0; p < n_occ; ++p) {
+          for (std::size_t q = 0; q < n_occ; ++q) {
+            for (std::size_t c = 0; c < n_vir; ++c) {
+              vo_oov[((p * n_occ + q) * n_occ + l) * n_vir + c] =
+                  v_ooov_raw[(l * n_occ + p) * ov + (q * n_vir + c)];
+            }
+          }
+        }
+      }
+      std::vector<double> ovov_oo(oo * vv, 0.0);
+      for (std::size_t p = 0; p < n_occ; ++p) {
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t q = 0; q < n_occ; ++q) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              ovov_oo[((p * n_occ + q) * n_vir + a) * n_vir + b] =
+                  bare_ovov[(p * n_vir + a) * ov + (q * n_vir + b)];
+            }
+          }
+        }
+      }
+
+      auto check_rhf_triple_denom = [&](double e_ijk) {
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t b = 0; b < n_vir; ++b) {
-            for (std::size_t cc = 0; cc < n_vir; ++cc) {
-              const std::size_t idx = (a * n_vir + b) * n_vir + cc;
-              const double disc =
-                  bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] * t1[k * n_vir + cc] +
-                  bare_ovov[(i * n_vir + a) * ov + (k * n_vir + cc)] * t1[j * n_vir + b] +
-                  bare_ovov[(j * n_vir + b) * ov + (k * n_vir + cc)] * t1[i * n_vir + a];
-              v_conv[idx] = w_conv[idx] + disc;
+            for (std::size_t c = 0; c < n_vir; ++c) {
+              const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[c];
+              if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+                throw std::invalid_argument(
+                    "singular or non-finite virtual triples energy denominator in ConventionalT");
+              }
             }
           }
         }
       };
 
+      std::vector<double> e_t_occ(n_occ, 0.0);
+      std::vector<double> t_arena(t_aot::rhf_triple_primal_arena_elements(n_occ, n_vir), 0.0);
+      const std::size_t work_per_triple = t_aot::rhf_triple_primal_contraction_work(n_occ, n_vir);
       for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t j = 0; j < n_occ; ++j) {
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            eval_ijk_wv(i, j, k);
+        for (std::size_t j = i; j < n_occ; ++j) {
+          for (std::size_t k = j; k < n_occ; ++k) {
+            const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
             const double e_ijk = eps_occ[i] + eps_occ[j] + eps_occ[k];
-            double e_triple = 0.0;
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              for (std::size_t b = 0; b < n_vir; ++b) {
-                for (std::size_t cc = 0; cc < n_vir; ++cc) {
-                  const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
-                  if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
-                    throw std::invalid_argument(
-                        "singular or non-finite virtual triples energy denominator in "
-                        "ConventionalT");
-                  }
-                  const std::size_t abc = (a * n_vir + b) * n_vir + cc;
-                  const std::size_t bca = (b * n_vir + cc) * n_vir + a;
-                  const std::size_t cab = (cc * n_vir + a) * n_vir + b;
-                  const std::size_t cba = (cc * n_vir + b) * n_vir + a;
-                  const double z = 4.0 * w_conv[abc] + w_conv[bca] + w_conv[cab];
-                  e_triple += (1.0 / 3.0) * z * (v_conv[abc] - v_conv[cba]) / denom;
-                }
-              }
-            }
-            e_t_conv += e_triple;
-            e_t_occ[i] += e_triple / 3.0;
-            e_t_occ[j] += e_triple / 3.0;
-            e_t_occ[k] += e_triple / 3.0;
+            check_rhf_triple_denom(e_ijk);
+            t_aot::rhf_triple_primal_Inputs tin{};
+            tin.e_ijk = &e_ijk;
+            tin.eps_v = eps_vir.data();
+            tin.ovov_ij = ovov_oo.data() + (i * n_occ + j) * vv;
+            tin.ovov_ik = ovov_oo.data() + (i * n_occ + k) * vv;
+            tin.ovov_jk = ovov_oo.data() + (j * n_occ + k) * vv;
+            tin.t1_i = t1.data() + i * n_vir;
+            tin.t1_j = t1.data() + j * n_vir;
+            tin.t1_k = t1.data() + k * n_vir;
+            tin.t2_i = t2.data() + i * n_occ * vv;
+            tin.t2_j = t2.data() + j * n_occ * vv;
+            tin.t2_k = t2.data() + k * n_occ * vv;
+            tin.t2_ij = t2.data() + (i * n_occ + j) * vv;
+            tin.t2_ik = t2.data() + (i * n_occ + k) * vv;
+            tin.t2_ji = t2.data() + (j * n_occ + i) * vv;
+            tin.t2_jk = t2.data() + (j * n_occ + k) * vv;
+            tin.t2_ki = t2.data() + (k * n_occ + i) * vv;
+            tin.t2_kj = t2.data() + (k * n_occ + j) * vv;
+            tin.v_i = v_ovvv.data() + i * vvv;
+            tin.v_j = v_ovvv.data() + j * vvv;
+            tin.v_k = v_ovvv.data() + k * vvv;
+            tin.vo_ij = vo_oov.data() + (i * n_occ + j) * ov;
+            tin.vo_ik = vo_oov.data() + (i * n_occ + k) * ov;
+            tin.vo_ji = vo_oov.data() + (j * n_occ + i) * ov;
+            tin.vo_jk = vo_oov.data() + (j * n_occ + k) * ov;
+            tin.vo_ki = vo_oov.data() + (k * n_occ + i) * ov;
+            tin.vo_kj = vo_oov.data() + (k * n_occ + j) * ov;
+            const auto tout = t_aot::run_rhf_triple_primal_cpu(n_occ, n_vir, tin, t_arena.data(),
+                                                               t_arena.size(), &dispatch_ccsd_gemm);
+            total_work += work_per_triple;
+            const double contrib = mult * tout.e_triple[0];
+            e_t_conv += contrib;
+            e_t_occ[i] += contrib / 3.0;
+            e_t_occ[j] += contrib / 3.0;
+            e_t_occ[k] += contrib / 3.0;
           }
         }
       }
@@ -1897,107 +1898,140 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           triples_cot->bar_raw_coul_obs.assign(n_aux * n_mo_full * n_mo_full, 0.0);
         }
 
-        std::vector<double> bar_ovov_t(ov * ov, 0.0);
-        std::vector<double> bar_v_vvvo(vv * n_vir * n_occ, 0.0);
-        std::vector<double> bar_v_ooov(oo * ov, 0.0);
-        std::vector<double> bar_w(vvv, 0.0);
-        std::vector<double> bar_v(vvv, 0.0);
+        std::vector<double> bar_ovov_oo(oo * vv, 0.0);
+        std::vector<double> bar_v_ovvv(n_occ * vvv, 0.0);
+        std::vector<double> bar_vo_oov(oo * ov, 0.0);
+        std::vector<double> vjp_arena(t_aot::rhf_triple_vjp_arena_elements(n_occ, n_vir), 0.0);
+        const std::size_t vjp_work_per_triple =
+            t_aot::rhf_triple_vjp_contraction_work(n_occ, n_vir);
+        auto axpy = [](double* dst, const double* src, std::size_t n) {
+          for (std::size_t idx = 0; idx < n; ++idx) dst[idx] += src[idx];
+        };
 
         for (std::size_t i = 0; i < n_occ; ++i) {
-          for (std::size_t j = 0; j < n_occ; ++j) {
-            for (std::size_t k = 0; k < n_occ; ++k) {
+          for (std::size_t j = i; j < n_occ; ++j) {
+            for (std::size_t k = j; k < n_occ; ++k) {
+              const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
               const double w_ijk =
                   (effective_triples_model == F12TriplesModel::TPlus)
                       ? ((tplus_res.triples_cotangent[i] + tplus_res.triples_cotangent[j] +
                           tplus_res.triples_cotangent[k]) /
                          3.0)
                       : 1.0;
-              eval_ijk_wv(i, j, k);
-              std::fill(bar_w.begin(), bar_w.end(), 0.0);
-              std::fill(bar_v.begin(), bar_v.end(), 0.0);
+              const double bar_e = mult * w_ijk;
               const double e_ijk = eps_occ[i] + eps_occ[j] + eps_occ[k];
-              for (std::size_t a = 0; a < n_vir; ++a) {
-                for (std::size_t b = 0; b < n_vir; ++b) {
-                  for (std::size_t cc = 0; cc < n_vir; ++cc) {
-                    const double denom = e_ijk - eps_vir[a] - eps_vir[b] - eps_vir[cc];
-                    if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
-                      throw std::invalid_argument(
-                          "singular or non-finite virtual triples energy denominator in "
-                          "ConventionalT");
-                    }
-                    const std::size_t abc = (a * n_vir + b) * n_vir + cc;
-                    const std::size_t bca = (b * n_vir + cc) * n_vir + a;
-                    const std::size_t cab = (cc * n_vir + a) * n_vir + b;
-                    const std::size_t cba = (cc * n_vir + b) * n_vir + a;
-                    const double z = 4.0 * w_conv[abc] + w_conv[bca] + w_conv[cab];
-                    const double dv = v_conv[abc] - v_conv[cba];
-                    const double term = (1.0 / 3.0) * z * dv / denom;
-                    const double bar_denom = -w_ijk * term / denom;
-                    triples_cot->bar_fock[active_occ[i] * n_ri + active_occ[i]] += bar_denom;
-                    triples_cot->bar_fock[active_occ[j] * n_ri + active_occ[j]] += bar_denom;
-                    triples_cot->bar_fock[active_occ[k] * n_ri + active_occ[k]] += bar_denom;
-                    triples_cot->bar_fock[(n_occ_full + a) * n_ri + (n_occ_full + a)] -= bar_denom;
-                    triples_cot->bar_fock[(n_occ_full + b) * n_ri + (n_occ_full + b)] -= bar_denom;
-                    triples_cot->bar_fock[(n_occ_full + cc) * n_ri + (n_occ_full + cc)] -=
-                        bar_denom;
+              t_aot::rhf_triple_vjp_Inputs vin{};
+              vin.bar_e_triple = &bar_e;
+              vin.e_ijk = &e_ijk;
+              vin.eps_v = eps_vir.data();
+              vin.ovov_ij = ovov_oo.data() + (i * n_occ + j) * vv;
+              vin.ovov_ik = ovov_oo.data() + (i * n_occ + k) * vv;
+              vin.ovov_jk = ovov_oo.data() + (j * n_occ + k) * vv;
+              vin.t1_i = t1.data() + i * n_vir;
+              vin.t1_j = t1.data() + j * n_vir;
+              vin.t1_k = t1.data() + k * n_vir;
+              vin.t2_i = t2.data() + i * n_occ * vv;
+              vin.t2_j = t2.data() + j * n_occ * vv;
+              vin.t2_k = t2.data() + k * n_occ * vv;
+              vin.t2_ij = t2.data() + (i * n_occ + j) * vv;
+              vin.t2_ik = t2.data() + (i * n_occ + k) * vv;
+              vin.t2_ji = t2.data() + (j * n_occ + i) * vv;
+              vin.t2_jk = t2.data() + (j * n_occ + k) * vv;
+              vin.t2_ki = t2.data() + (k * n_occ + i) * vv;
+              vin.t2_kj = t2.data() + (k * n_occ + j) * vv;
+              vin.v_i = v_ovvv.data() + i * vvv;
+              vin.v_j = v_ovvv.data() + j * vvv;
+              vin.v_k = v_ovvv.data() + k * vvv;
+              vin.vo_ij = vo_oov.data() + (i * n_occ + j) * ov;
+              vin.vo_ik = vo_oov.data() + (i * n_occ + k) * ov;
+              vin.vo_ji = vo_oov.data() + (j * n_occ + i) * ov;
+              vin.vo_jk = vo_oov.data() + (j * n_occ + k) * ov;
+              vin.vo_ki = vo_oov.data() + (k * n_occ + i) * ov;
+              vin.vo_kj = vo_oov.data() + (k * n_occ + j) * ov;
+              const auto vout = t_aot::run_rhf_triple_vjp_cpu(
+                  n_occ, n_vir, vin, vjp_arena.data(), vjp_arena.size(), &dispatch_ccsd_gemm);
+              total_work += vjp_work_per_triple;
 
-                    const double bar_dv = w_ijk * (1.0 / 3.0) * z / denom;
-                    bar_v[abc] += bar_dv;
-                    bar_v[cba] -= bar_dv;
-                    const double bar_z = w_ijk * (1.0 / 3.0) * dv / denom;
-                    bar_w[abc] += 4.0 * bar_z;
-                    bar_w[bca] += bar_z;
-                    bar_w[cab] += bar_z;
-                  }
-                }
-              }
+              const double be = vout.bar_e_ijk[0];
+              triples_cot->bar_fock[active_occ[i] * n_ri + active_occ[i]] += be;
+              triples_cot->bar_fock[active_occ[j] * n_ri + active_occ[j]] += be;
+              triples_cot->bar_fock[active_occ[k] * n_ri + active_occ[k]] += be;
               for (std::size_t a = 0; a < n_vir; ++a) {
-                for (std::size_t b = 0; b < n_vir; ++b) {
-                  for (std::size_t cc = 0; cc < n_vir; ++cc) {
-                    const std::size_t idx = (a * n_vir + b) * n_vir + cc;
-                    const double bv = bar_v[idx];
-                    bar_w[idx] += bv;
-                    const std::size_t ia = i * n_vir + a;
-                    const std::size_t jb = j * n_vir + b;
-                    const std::size_t kc = k * n_vir + cc;
-                    bar_ovov_t[ia * ov + jb] += bv * t1[kc];
-                    grad_t1_t[kc] += bv * bare_ovov[ia * ov + jb];
-                    bar_ovov_t[ia * ov + kc] += bv * t1[jb];
-                    grad_t1_t[jb] += bv * bare_ovov[ia * ov + kc];
-                    bar_ovov_t[jb * ov + kc] += bv * t1[ia];
-                    grad_t1_t[ia] += bv * bare_ovov[jb * ov + kc];
-                  }
-                }
+                triples_cot->bar_fock[(n_occ_full + a) * n_ri + (n_occ_full + a)] +=
+                    vout.bar_eps_v[a];
               }
-              const std::array<std::size_t, 3> occ_idx{i, j, k};
-              for (const auto& perm : kPerms) {
-                const std::size_t pi = occ_idx[perm[0]];
-                const std::size_t pj = occ_idx[perm[1]];
-                const std::size_t pk = occ_idx[perm[2]];
-                for (std::size_t ap = 0; ap < n_vir; ++ap) {
-                  for (std::size_t bp = 0; bp < n_vir; ++bp) {
-                    for (std::size_t cp = 0; cp < n_vir; ++cp) {
-                      std::array<std::size_t, 3> dst{};
-                      dst[perm[0]] = ap;
-                      dst[perm[1]] = bp;
-                      dst[perm[2]] = cp;
-                      const double bw = bar_w[(dst[0] * n_vir + dst[1]) * n_vir + dst[2]];
-                      if (bw == 0.0) continue;
-                      for (std::size_t d = 0; d < n_vir; ++d) {
-                        const std::size_t v_idx = ((bp * n_vir + d) * n_vir + ap) * n_occ + pi;
-                        const std::size_t t_idx = (pj * n_occ + pk) * vv + d * n_vir + cp;
-                        bar_v_vvvo[v_idx] += bw * t2[t_idx];
-                        grad_t2_t[t_idx] += bw * v_vvvo[v_idx];
-                      }
-                      for (std::size_t l = 0; l < n_occ; ++l) {
-                        const std::size_t v_idx = (l * n_occ + pj) * ov + (pk * n_vir + cp);
-                        const std::size_t t_idx = (pi * n_occ + l) * vv + ap * n_vir + bp;
-                        bar_v_ooov[v_idx] -= bw * t2[t_idx];
-                        grad_t2_t[t_idx] -= bw * v_ooov_raw[v_idx];
-                      }
-                    }
-                  }
-                }
+              axpy(bar_ovov_oo.data() + (i * n_occ + j) * vv, vout.bar_ovov_ij, vv);
+              axpy(bar_ovov_oo.data() + (i * n_occ + k) * vv, vout.bar_ovov_ik, vv);
+              axpy(bar_ovov_oo.data() + (j * n_occ + k) * vv, vout.bar_ovov_jk, vv);
+              axpy(grad_t1_t.data() + i * n_vir, vout.bar_t1_i, n_vir);
+              axpy(grad_t1_t.data() + j * n_vir, vout.bar_t1_j, n_vir);
+              axpy(grad_t1_t.data() + k * n_vir, vout.bar_t1_k, n_vir);
+              axpy(grad_t2_t.data() + i * n_occ * vv, vout.bar_t2_i, n_occ * vv);
+              axpy(grad_t2_t.data() + j * n_occ * vv, vout.bar_t2_j, n_occ * vv);
+              axpy(grad_t2_t.data() + k * n_occ * vv, vout.bar_t2_k, n_occ * vv);
+              axpy(grad_t2_t.data() + (i * n_occ + j) * vv, vout.bar_t2_ij, vv);
+              axpy(grad_t2_t.data() + (i * n_occ + k) * vv, vout.bar_t2_ik, vv);
+              axpy(grad_t2_t.data() + (j * n_occ + i) * vv, vout.bar_t2_ji, vv);
+              axpy(grad_t2_t.data() + (j * n_occ + k) * vv, vout.bar_t2_jk, vv);
+              axpy(grad_t2_t.data() + (k * n_occ + i) * vv, vout.bar_t2_ki, vv);
+              axpy(grad_t2_t.data() + (k * n_occ + j) * vv, vout.bar_t2_kj, vv);
+              axpy(bar_v_ovvv.data() + i * vvv, vout.bar_v_i, vvv);
+              axpy(bar_v_ovvv.data() + j * vvv, vout.bar_v_j, vvv);
+              axpy(bar_v_ovvv.data() + k * vvv, vout.bar_v_k, vvv);
+              axpy(bar_vo_oov.data() + (i * n_occ + j) * ov, vout.bar_vo_ij, ov);
+              axpy(bar_vo_oov.data() + (i * n_occ + k) * ov, vout.bar_vo_ik, ov);
+              axpy(bar_vo_oov.data() + (j * n_occ + i) * ov, vout.bar_vo_ji, ov);
+              axpy(bar_vo_oov.data() + (j * n_occ + k) * ov, vout.bar_vo_jk, ov);
+              axpy(bar_vo_oov.data() + (k * n_occ + i) * ov, vout.bar_vo_ki, ov);
+              axpy(bar_vo_oov.data() + (k * n_occ + j) * ov, vout.bar_vo_kj, ov);
+            }
+          }
+        }
+
+        // Symmetrize grad_t2_t[i, j, a, b] under (i, a) <-> (j, b) to match RHF T2 symmetry.
+        std::vector<double> grad_t2_sym(oo * vv, 0.0);
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t j = 0; j < n_occ; ++j) {
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                grad_t2_sym[((i * n_occ + j) * n_vir + a) * n_vir + b] =
+                    0.5 * (grad_t2_t[((i * n_occ + j) * n_vir + a) * n_vir + b] +
+                           grad_t2_t[((j * n_occ + i) * n_vir + b) * n_vir + a]);
+              }
+            }
+          }
+        }
+        grad_t2_t.swap(grad_t2_sym);
+
+        std::vector<double> bar_ovov_t(ov * ov, 0.0);
+        for (std::size_t p = 0; p < n_occ; ++p) {
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t q = 0; q < n_occ; ++q) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                bar_ovov_t[(p * n_vir + a) * ov + (q * n_vir + b)] =
+                    bar_ovov_oo[((p * n_occ + q) * n_vir + a) * n_vir + b];
+              }
+            }
+          }
+        }
+        std::vector<double> bar_v_vvvo(vv * n_vir * n_occ, 0.0);
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          for (std::size_t d = 0; d < n_vir; ++d) {
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t p = 0; p < n_occ; ++p) {
+                bar_v_vvvo[((b * n_vir + d) * n_vir + a) * n_occ + p] =
+                    bar_v_ovvv[((p * n_vir + a) * n_vir + b) * n_vir + d];
+              }
+            }
+          }
+        }
+        std::vector<double> bar_v_ooov(oo * ov, 0.0);
+        for (std::size_t l = 0; l < n_occ; ++l) {
+          for (std::size_t p = 0; p < n_occ; ++p) {
+            for (std::size_t q = 0; q < n_occ; ++q) {
+              for (std::size_t c = 0; c < n_vir; ++c) {
+                bar_v_ooov[(l * n_occ + p) * ov + (q * n_vir + c)] =
+                    bar_vo_oov[((p * n_occ + q) * n_occ + l) * n_vir + c];
               }
             }
           }
