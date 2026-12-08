@@ -4285,7 +4285,7 @@ class KsPreparedBatch final : public PreparedBatch,
       selection.frontier_outcome = state.outcome;
     };
     // Returns true when a downhill restart has begun on the same owner.
-    const auto frontier_followup = [&](std::size_t i, dft::CudaKsPlan& cuda) -> bool {
+    const auto frontier_followup = [&](std::size_t i, auto& cuda) -> bool {
       if (!frontier_enabled) return false;
       auto& state = frontier[i];
       auto& result = results[i];

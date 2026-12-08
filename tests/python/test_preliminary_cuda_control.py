@@ -32,7 +32,9 @@ HARNESS = r"""
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <limits>
@@ -47,6 +49,7 @@ HARNESS = r"""
 #include <vector>
 #include "dft/ks_execution_selection.hpp"
 #include "generativeqc/generativeqc.hpp"
+#include "methods/ks_frontier_stability.hpp"
 #include "runtime/compiled_execution_region.hpp"
 #include "runtime/resource_ledger.hpp"
 #include "scf/coulomb_exchange_work.hpp"
@@ -70,8 +73,20 @@ struct ExecutionResourceSnapshot {};
 struct CpuRetainedCapacity { explicit CpuRetainedCapacity(std::size_t) {} };
 void sample_cpu_capacity(std::size_t) {}
 }
+using generativeqc::methods::classify_frontier_state;
+using generativeqc::methods::KsFrontierPolicy;
+using generativeqc::methods::KsFrontierState;
+using generativeqc::methods::KsFrontierVerdict;
+using generativeqc::methods::rank_frontier_angles;
 namespace dft {
 // CUDA_SEED_ORIGIN
+// The frontier probe (#3606) needs a final CUDA state; this scheduler double
+// reports it unavailable, so every item keeps its incumbent result.
+struct CudaKsFinalStateToken {};
+struct CudaKsFrontierRotationProbe {
+  double reference_energy{}, homo_lumo_gap{};
+  std::vector<double> angles, energy_changes;
+};
 bool semilocal_family_requires_tau(int) { return false; }
 enum class RangeExchangeRoute : std::uint32_t { Absent, Fitted, Exact };
 struct Diagnostic {
@@ -168,6 +183,19 @@ struct CudaKsPlan {
   void set_warm_start_updates(bool) noexcept;
   void clear_warm_start() noexcept;
   void invalidate_final_state() noexcept;
+  generativeqc_status final_state_token(dft::CudaKsFinalStateToken&, std::string& detail) const {
+    detail = "scheduler double has no final CUDA KS state";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  generativeqc_status probe_frontier_rotation(const dft::CudaKsFinalStateToken&,
+                                              const std::vector<double>&,
+                                              dft::CudaKsFrontierRotationProbe&, std::string&) {
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  generativeqc_status frontier_rotated_density(const dft::CudaKsFinalStateToken&, double,
+                                               std::vector<double>&, std::string&) {
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
   int transfers() const { return 0; }
   void fail_if_requested(const std::string& stage) {
     if (!failure_injection) return;
