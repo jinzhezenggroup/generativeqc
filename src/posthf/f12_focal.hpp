@@ -175,6 +175,9 @@ struct F12FocalRequest {
   /** Optional read-only RHF->UHF external stability diagnostic on the primary slot (#3528). */
   bool check_external_stability{false};
   scf::UhfStabilityOptions stability_options{};
+  /** Optional caller memory budgets in bytes (0 = auto-size to available RAM/VRAM, #3602 §5). */
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -205,23 +208,51 @@ struct F12FocalSlotContinuityState {
   std::vector<double> mo_coefficients_obs_beta;
 };
 
-/** Per-slot projection overlap and orbital-stability status record (#3588 2.2b). */
+/** Effective frozen-core selection method recorded per executed focal slot (#3602 §6). */
+enum class F12FrozenCoreSelectionMethod {
+  NumericCount = 0,
+  EnergyOrderedPolicy = 1,
+  ShellCharacterPolicy = 2,
+  ExplicitIndices = 3,
+};
+
+/** Per-slot projection overlap, orbital-stability, split HF, and frozen-core record (#3588, #3602).
+ *
+ * `projection_min_singular_value` and `projection_min_singular_value_beta` are strictly gated by
+ * `warm_started`: non-warm-started slots record `0.0` rather than a default `1.0`.
+ */
 struct F12FocalSlotStabilityRecord {
   std::string slot_name;
   int cardinal{0};
   bool is_unrestricted{false};
   bool warm_started{false};
-  double projection_min_singular_value{1.0};
-  double projection_min_singular_value_beta{1.0};
+  double projection_min_singular_value{0.0};
+  double projection_min_singular_value_beta{0.0};
   bool stability_checked{false};
   std::size_t stability_restarts{0};
   std::optional<scf::UhfStabilityResult> internal_stability;
+  /** Split DF-HF and HF+CABS energies recorded per slot (#3602 §6). */
+  bool has_df_hf_energy{false};
+  double df_hf_energy{0.0};
+  bool has_hf_cabs_energy{false};
+  double hf_cabs_energy{0.0};
+  /** Per-slot resolved frozen core indices, effective selection method, and boundary gap (#3602).
+   */
+  F12FrozenCoreSelectionMethod frozen_selection_method{F12FrozenCoreSelectionMethod::NumericCount};
+  std::vector<std::size_t> frozen_occupied_indices;
+  std::vector<std::size_t> frozen_occupied_indices_beta;
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
 };
 
 /** Zero-iteration reference and correlated diagnostics aggregated by the focal driver (#3528). */
 struct F12FocalDiagnostics {
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  /** Spin-resolved HOMO energies for UHF (`has_spin_resolved_homo == true`, #3602 §6). */
+  double homo_alpha{0.0};
+  double homo_beta{0.0};
+  bool has_spin_resolved_homo{false};
   double s_squared{0.0};
   double spin_contamination{0.0};
   std::optional<double> t1_diagnostic;
@@ -339,6 +370,18 @@ struct F12FocalResult {
   F12FocalSanityGateReport sanity_report;
   /** Aggregated per-stage executed backends across all evaluated focal components (#3588 2.3). */
   F12ExecutionBackends execution_backends{};
+  /** Effective executed triples model, Köhn truncation descriptor, and ordered (T+) vectors
+   * (#3602 §2/§3a/§6). */
+  F12EffectiveTriplesModel effective_triples_model{F12EffectiveTriplesModel::None};
+  std::string kohn_tf12_truncation;
+  std::vector<double> tplus_mp2_occ_alpha;
+  std::vector<double> tplus_f12_occ_alpha;
+  std::vector<double> tplus_triples_occ_alpha;
+  std::vector<double> tplus_scale_factors_alpha;
+  std::vector<double> tplus_mp2_occ_beta;
+  std::vector<double> tplus_f12_occ_beta;
+  std::vector<double> tplus_triples_occ_beta;
+  std::vector<double> tplus_scale_factors_beta;
 };
 
 /** Same-root continuity diagnostic between reference and displaced geometries (#3206). */

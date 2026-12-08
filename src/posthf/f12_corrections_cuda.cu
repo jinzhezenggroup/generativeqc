@@ -2288,6 +2288,27 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         out.frozen_valence_indices_beta = frz_val_b;
         out.frozen_cv_indices = frz_cv_a;
         out.frozen_cv_indices_beta = frz_cv_b;
+        const auto gap_a =
+            measure_frozen_core_boundary_gap_eh(ref.eps_alpha, ref.n_occ_alpha, frz_val_a);
+        const auto gap_b =
+            measure_frozen_core_boundary_gap_eh(ref.eps_beta, ref.n_occ_beta, frz_val_b);
+        if (gap_a.has_value() && gap_b.has_value()) {
+          out.has_boundary_shell_gap = true;
+          out.boundary_shell_gap_eh = std::min(*gap_a, *gap_b);
+        } else if (gap_a.has_value()) {
+          out.has_boundary_shell_gap = true;
+          out.boundary_shell_gap_eh = *gap_a;
+        } else if (gap_b.has_value()) {
+          out.has_boundary_shell_gap = true;
+          out.boundary_shell_gap_eh = *gap_b;
+        }
+        if (options.enforce_internal_stability) {
+          scf::UhfStabilityOptions stab_opts = options.stability_options;
+          stab_opts.linalg_plan = options.linalg_plan;
+          out.internal_stability = scf::check_df_uhf_internal_stability(
+              df_jk.naux, ref.n_mo, ref.n_occ_alpha, ref.n_occ_beta, ref.eps_alpha, ref.eps_beta,
+              ref.b_mo_alpha, ref.b_mo_beta, stab_opts);
+        }
         if (frz_cv_a == frz_val_a && frz_cv_b == frz_val_b) {
           const auto val = evaluate_frozen_core_df_ump2_cuda(
               ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk,
@@ -2393,6 +2414,17 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         out.mo_coefficients_obs = ref.c_mo;
         out.frozen_valence_indices = frz_val;
         out.frozen_cv_indices = frz_cv;
+        if (const auto gap = measure_frozen_core_boundary_gap_eh(ref.eps, ref.n_occ, frz_val);
+            gap.has_value()) {
+          out.has_boundary_shell_gap = true;
+          out.boundary_shell_gap_eh = *gap;
+        }
+        if (options.enforce_internal_stability) {
+          scf::UhfStabilityOptions stab_opts = options.stability_options;
+          stab_opts.linalg_plan = options.linalg_plan;
+          out.internal_stability = scf::check_df_rhf_internal_stability(
+              df_jk.naux, ref.n_mo, ref.n_occ, ref.eps, ref.b_mo, stab_opts);
+        }
         if (frz_cv == frz_val) {
           const auto val = evaluate_frozen_core_df_mp2_cuda(
               ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk,
@@ -2613,6 +2645,37 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         out.frozen_indices_nonrel_beta = frz_nr_b;
         out.frozen_indices_x2c = frz_x2c_a;
         out.frozen_indices_x2c_beta = frz_x2c_b;
+        auto combine_cuda_gaps = [](std::optional<double> a, std::optional<double> b, bool& has_out,
+                                    double& val_out) {
+          if (a.has_value() && b.has_value()) {
+            has_out = true;
+            val_out = std::min(*a, *b);
+          } else if (a.has_value()) {
+            has_out = true;
+            val_out = *a;
+          } else if (b.has_value()) {
+            has_out = true;
+            val_out = *b;
+          }
+        };
+        combine_cuda_gaps(
+            measure_frozen_core_boundary_gap_eh(ref_nr.eps_alpha, ref_nr.n_occ_alpha, frz_nr_a),
+            measure_frozen_core_boundary_gap_eh(ref_nr.eps_beta, ref_nr.n_occ_beta, frz_nr_b),
+            out.has_boundary_shell_gap_nonrel, out.boundary_shell_gap_eh_nonrel);
+        combine_cuda_gaps(
+            measure_frozen_core_boundary_gap_eh(ref_x2c.eps_alpha, ref_x2c.n_occ_alpha, frz_x2c_a),
+            measure_frozen_core_boundary_gap_eh(ref_x2c.eps_beta, ref_x2c.n_occ_beta, frz_x2c_b),
+            out.has_boundary_shell_gap_x2c, out.boundary_shell_gap_eh_x2c);
+        if (options.enforce_internal_stability) {
+          scf::UhfStabilityOptions stab_opts = options.stability_options;
+          stab_opts.linalg_plan = options.linalg_plan;
+          out.internal_stability_nonrel = scf::check_df_uhf_internal_stability(
+              df_jk.naux, ref_nr.n_mo, ref_nr.n_occ_alpha, ref_nr.n_occ_beta, ref_nr.eps_alpha,
+              ref_nr.eps_beta, ref_nr.b_mo_alpha, ref_nr.b_mo_beta, stab_opts);
+          out.internal_stability_x2c = scf::check_df_uhf_internal_stability(
+              df_jk.naux, ref_x2c.n_mo, ref_x2c.n_occ_alpha, ref_x2c.n_occ_beta, ref_x2c.eps_alpha,
+              ref_x2c.eps_beta, ref_x2c.b_mo_alpha, ref_x2c.b_mo_beta, stab_opts);
+        }
         out.hf_nonrel_energy = ref_nr.hf_energy;
         out.hf_x2c_energy = ref_x2c.hf_energy;
         out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
@@ -2718,6 +2781,25 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         out.mo_coefficients_obs_x2c = ref_x2c.c_mo;
         out.frozen_indices_nonrel = frz_nr;
         out.frozen_indices_x2c = frz_x2c;
+        if (const auto gap = measure_frozen_core_boundary_gap_eh(ref_nr.eps, ref_nr.n_occ, frz_nr);
+            gap.has_value()) {
+          out.has_boundary_shell_gap_nonrel = true;
+          out.boundary_shell_gap_eh_nonrel = *gap;
+        }
+        if (const auto gap =
+                measure_frozen_core_boundary_gap_eh(ref_x2c.eps, ref_x2c.n_occ, frz_x2c);
+            gap.has_value()) {
+          out.has_boundary_shell_gap_x2c = true;
+          out.boundary_shell_gap_eh_x2c = *gap;
+        }
+        if (options.enforce_internal_stability) {
+          scf::UhfStabilityOptions stab_opts = options.stability_options;
+          stab_opts.linalg_plan = options.linalg_plan;
+          out.internal_stability_nonrel = scf::check_df_rhf_internal_stability(
+              df_jk.naux, ref_nr.n_mo, ref_nr.n_occ, ref_nr.eps, ref_nr.b_mo, stab_opts);
+          out.internal_stability_x2c = scf::check_df_rhf_internal_stability(
+              df_jk.naux, ref_x2c.n_mo, ref_x2c.n_occ, ref_x2c.eps, ref_x2c.b_mo, stab_opts);
+        }
         out.hf_nonrel_energy = ref_nr.hf_energy;
         out.hf_x2c_energy = ref_x2c.hf_energy;
         out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;

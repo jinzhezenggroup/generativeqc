@@ -310,6 +310,9 @@ struct DfUhfResult {
   double metric_relative_threshold{1.0e-10};
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  double homo_energy_alpha{0.0};
+  double homo_energy_beta{0.0};
+  bool has_spin_resolved_homo{false};
   double s_squared{0.0};
   double spin_contamination{0.0};
   std::optional<scf::UhfStabilityResult> internal_stability;
@@ -435,6 +438,9 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   out.metric_relative_threshold = options.metric_relative_threshold;
   out.homo_energy = homo_e;
   out.lumo_energy = lumo_e;
+  out.homo_energy_alpha = n_occ_alpha > 0 ? solved.eps_alpha[n_occ_alpha - 1] : 0.0;
+  out.homo_energy_beta = n_occ_beta > 0 ? solved.eps_beta[n_occ_beta - 1] : 0.0;
+  out.has_spin_resolved_homo = true;
   out.s_squared = solved.s_squared;
   out.spin_contamination = solved.delta_s_squared;
   if (options.enforce_internal_stability) {
@@ -634,7 +640,7 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
 
   bundle.ri_one_e = integrals::build_integrals(ri_system, include_derivatives, false);
   const std::size_t n_ri_ao = bundle.ri_one_e.nbf;
-  if (n_ri_ao <= n_obs_ao) {
+  if (n_ri_ao <= n_obs_ao && !options.allow_empty_cabs) {
     throw std::invalid_argument("CABS system must contain at least one basis function");
   }
   const std::size_t n_cabs_ao = n_ri_ao - n_obs_ao;
@@ -643,58 +649,66 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
   bundle.n_ri_ao = n_ri_ao;
   bundle.n_mo_obs = n_mo_obs;
 
-  // Shared spin-independent CABS+ orthogonalization anchored to C_alpha.
-  bundle.s_ox.assign(n_obs_ao * n_cabs_ao, 0.0);
-  std::vector<double> s_xx(n_cabs_ao * n_cabs_ao, 0.0);
-  for (std::size_t i = 0; i < n_obs_ao; ++i) {
-    for (std::size_t j = 0; j < n_cabs_ao; ++j) {
-      bundle.s_ox[i * n_cabs_ao + j] = bundle.ri_one_e.overlap[i * n_ri_ao + (n_obs_ao + j)];
+  std::size_t n_cabs = 0;
+  std::size_t n_ri = n_mo_obs;
+  std::vector<double> c_cabs_top;
+  if (n_cabs_ao > 0) {
+    // Shared spin-independent CABS+ orthogonalization anchored to C_alpha.
+    bundle.s_ox.assign(n_obs_ao * n_cabs_ao, 0.0);
+    std::vector<double> s_xx(n_cabs_ao * n_cabs_ao, 0.0);
+    for (std::size_t i = 0; i < n_obs_ao; ++i) {
+      for (std::size_t j = 0; j < n_cabs_ao; ++j) {
+        bundle.s_ox[i * n_cabs_ao + j] = bundle.ri_one_e.overlap[i * n_ri_ao + (n_obs_ao + j)];
+      }
     }
-  }
-  for (std::size_t i = 0; i < n_cabs_ao; ++i) {
-    for (std::size_t j = 0; j < n_cabs_ao; ++j) {
-      s_xx[i * n_cabs_ao + j] = bundle.ri_one_e.overlap[(n_obs_ao + i) * n_ri_ao + (n_obs_ao + j)];
+    for (std::size_t i = 0; i < n_cabs_ao; ++i) {
+      for (std::size_t j = 0; j < n_cabs_ao; ++j) {
+        s_xx[i * n_cabs_ao + j] =
+            bundle.ri_one_e.overlap[(n_obs_ao + i) * n_ri_ao + (n_obs_ao + j)];
+      }
     }
-  }
-  bundle.m_proj.assign(n_mo_obs * n_cabs_ao, 0.0);
-  tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs_ao, n_obs_ao, bundle.uhf.mo_alpha.data(),
-                   bundle.s_ox.data(), bundle.m_proj.data(), 1.0, 0.0, options.linalg_plan);
-  std::vector<double> s_perp = s_xx;
-  tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs_ao, n_mo_obs, bundle.m_proj.data(),
-                   bundle.m_proj.data(), s_perp.data(), -1.0, 1.0, options.linalg_plan);
-  for (std::size_t i = 0; i < n_cabs_ao; ++i) {
-    for (std::size_t j = i + 1; j < n_cabs_ao; ++j) {
-      const double sym = 0.5 * (s_perp[i * n_cabs_ao + j] + s_perp[j * n_cabs_ao + i]);
-      s_perp[i * n_cabs_ao + j] = sym;
-      s_perp[j * n_cabs_ao + i] = sym;
+    bundle.m_proj.assign(n_mo_obs * n_cabs_ao, 0.0);
+    tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs_ao, n_obs_ao, bundle.uhf.mo_alpha.data(),
+                     bundle.s_ox.data(), bundle.m_proj.data(), 1.0, 0.0, options.linalg_plan);
+    std::vector<double> s_perp = s_xx;
+    tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs_ao, n_mo_obs, bundle.m_proj.data(),
+                     bundle.m_proj.data(), s_perp.data(), -1.0, 1.0, options.linalg_plan);
+    for (std::size_t i = 0; i < n_cabs_ao; ++i) {
+      for (std::size_t j = i + 1; j < n_cabs_ao; ++j) {
+        const double sym = 0.5 * (s_perp[i * n_cabs_ao + j] + s_perp[j * n_cabs_ao + i]);
+        s_perp[i * n_cabs_ao + j] = sym;
+        s_perp[j * n_cabs_ao + i] = sym;
+      }
     }
-  }
-  bundle.cabs_eig = symmetric_eigen_precise(std::move(s_perp), n_cabs_ao, options.linalg_plan);
-  for (std::size_t k = 0; k < n_cabs_ao; ++k) {
-    if (bundle.cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
-      bundle.kept_cabs.push_back(k);
+    bundle.cabs_eig = symmetric_eigen_precise(std::move(s_perp), n_cabs_ao, options.linalg_plan);
+    for (std::size_t k = 0; k < n_cabs_ao; ++k) {
+      if (bundle.cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
+        bundle.kept_cabs.push_back(k);
+      }
     }
+    n_cabs = bundle.kept_cabs.size();
+    if (n_cabs == 0 && !options.allow_empty_cabs) {
+      throw std::runtime_error("CABS+ complement has zero linearly independent functions");
+    }
+    n_ri = n_mo_obs + n_cabs;
   }
-  const std::size_t n_cabs = bundle.kept_cabs.size();
-  if (n_cabs == 0) {
-    throw std::runtime_error("CABS+ complement has zero linearly independent functions");
-  }
-  const std::size_t n_ri = n_mo_obs + n_cabs;
 
-  bundle.v_cabs.assign(n_cabs_ao * n_cabs, 0.0);
-  for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
-    for (std::size_t col = 0; col < n_cabs; ++col) {
-      const std::size_t k = bundle.kept_cabs[col];
-      bundle.v_cabs[mu * n_cabs + col] =
-          bundle.cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(bundle.cabs_eig.values[k]);
+  c_cabs_top.assign(n_obs_ao * n_cabs, 0.0);
+  if (n_cabs > 0) {
+    bundle.v_cabs.assign(n_cabs_ao * n_cabs, 0.0);
+    for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
+      for (std::size_t col = 0; col < n_cabs; ++col) {
+        const std::size_t k = bundle.kept_cabs[col];
+        bundle.v_cabs[mu * n_cabs + col] =
+            bundle.cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(bundle.cabs_eig.values[k]);
+      }
     }
+    bundle.mv.assign(n_mo_obs * n_cabs, 0.0);
+    tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs, n_cabs_ao, bundle.m_proj.data(),
+                     bundle.v_cabs.data(), bundle.mv.data(), 1.0, 0.0, options.linalg_plan);
+    tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs, n_mo_obs, bundle.uhf.mo_alpha.data(),
+                     bundle.mv.data(), c_cabs_top.data(), -1.0, 0.0, options.linalg_plan);
   }
-  bundle.mv.assign(n_mo_obs * n_cabs, 0.0);
-  tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs, n_cabs_ao, bundle.m_proj.data(),
-                   bundle.v_cabs.data(), bundle.mv.data(), 1.0, 0.0, options.linalg_plan);
-  std::vector<double> c_cabs_top(n_obs_ao * n_cabs, 0.0);
-  tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs, n_mo_obs, bundle.uhf.mo_alpha.data(),
-                   bundle.mv.data(), c_cabs_top.data(), -1.0, 0.0, options.linalg_plan);
 
   auto assemble_c_ri = [&](const std::vector<double>& c_obs, std::size_t n_occ_s,
                            std::vector<double>& c_ri_out, std::vector<double>& c_occ_out) {
@@ -885,16 +899,18 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
                                                       n_occ_b, n_ri, options.linalg_plan);
         metric_out = std::move(df_op.metric);
       };
-  build_geminal(integrals::GeminalProduct::factor, state.raw_f12_by_occ_alpha,
-                state.raw_f12_by_occ_beta, state.metric_f12);
-  build_geminal(integrals::GeminalProduct::product, state.raw_f12_squared_by_occ_alpha,
-                state.raw_f12_squared_by_occ_beta, state.metric_f12_squared);
-  build_geminal(integrals::GeminalProduct::factor_over_distance,
-                state.raw_f12_over_coulomb_by_occ_alpha, state.raw_f12_over_coulomb_by_occ_beta,
-                state.metric_f12_over_coulomb);
-  build_geminal(integrals::GeminalProduct::gradient_product,
-                state.raw_double_commutator_by_occ_alpha, state.raw_double_commutator_by_occ_beta,
-                state.metric_double_commutator);
+  if (!options.skip_f12_geminals) {
+    build_geminal(integrals::GeminalProduct::factor, state.raw_f12_by_occ_alpha,
+                  state.raw_f12_by_occ_beta, state.metric_f12);
+    build_geminal(integrals::GeminalProduct::product, state.raw_f12_squared_by_occ_alpha,
+                  state.raw_f12_squared_by_occ_beta, state.metric_f12_squared);
+    build_geminal(integrals::GeminalProduct::factor_over_distance,
+                  state.raw_f12_over_coulomb_by_occ_alpha, state.raw_f12_over_coulomb_by_occ_beta,
+                  state.metric_f12_over_coulomb);
+    build_geminal(integrals::GeminalProduct::gradient_product,
+                  state.raw_double_commutator_by_occ_alpha, state.raw_double_commutator_by_occ_beta,
+                  state.metric_double_commutator);
+  }
 
   state.hf_energy = bundle.uhf.total_energy;
   state.n_occ_alpha = n_occ_a;
@@ -910,6 +926,9 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
   state.scf_iterations = bundle.uhf.iterations;
   state.homo_energy = bundle.uhf.homo_energy;
   state.lumo_energy = bundle.uhf.lumo_energy;
+  state.homo_energy_alpha = bundle.uhf.homo_energy_alpha;
+  state.homo_energy_beta = bundle.uhf.homo_energy_beta;
+  state.has_spin_resolved_homo = bundle.uhf.has_spin_resolved_homo;
   state.s_squared = bundle.uhf.s_squared;
   state.spin_contamination = bundle.uhf.spin_contamination;
   state.stability_restarts = bundle.uhf.stability_restarts;
@@ -1746,86 +1765,90 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
   }
 
   // Pull back C_cabs_top = -C_alpha * (M * V), M = C_alpha^T S_ox, S_perp = S_xx - M^T M.
-  tensor::cpu_gemm('N', 'T', n_obs_ao, n_mo_obs, n_cabs, bar_c_top.data(), bundle.mv.data(),
-                   bar_c_obs_a.data(), -1.0, 1.0, plan);
-  std::vector<double> bar_mv(n_mo_obs * n_cabs, 0.0);
-  tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs, n_obs_ao, bundle.uhf.mo_alpha.data(),
-                   bar_c_top.data(), bar_mv.data(), -1.0, 0.0, plan);
-  std::vector<double> bar_m(n_mo_obs * n_cabs_ao, 0.0);
-  tensor::cpu_gemm('N', 'T', n_mo_obs, n_cabs_ao, n_cabs, bar_mv.data(), bundle.v_cabs.data(),
-                   bar_m.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs, n_mo_obs, bundle.m_proj.data(), bar_mv.data(),
-                   bar_v.data(), 1.0, 1.0, plan);
+  if (n_cabs > 0) {
+    tensor::cpu_gemm('N', 'T', n_obs_ao, n_mo_obs, n_cabs, bar_c_top.data(), bundle.mv.data(),
+                     bar_c_obs_a.data(), -1.0, 1.0, plan);
+    std::vector<double> bar_mv(n_mo_obs * n_cabs, 0.0);
+    tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs, n_obs_ao, bundle.uhf.mo_alpha.data(),
+                     bar_c_top.data(), bar_mv.data(), -1.0, 0.0, plan);
+    std::vector<double> bar_m(n_mo_obs * n_cabs_ao, 0.0);
+    tensor::cpu_gemm('N', 'T', n_mo_obs, n_cabs_ao, n_cabs, bar_mv.data(), bundle.v_cabs.data(),
+                     bar_m.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs, n_mo_obs, bundle.m_proj.data(), bar_mv.data(),
+                     bar_v.data(), 1.0, 1.0, plan);
 
-  std::vector<double> g_cabs(n_cabs_ao * n_cabs, 0.0);
-  tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs, n_cabs_ao, bundle.cabs_eig.vectors.data(),
-                   bar_v.data(), g_cabs.data(), 1.0, 0.0, plan);
-  std::vector<int> kept_slot(n_cabs_ao, -1);
-  for (std::size_t col = 0; col < n_cabs; ++col) {
-    kept_slot[bundle.kept_cabs[col]] = static_cast<int>(col);
-  }
-  std::vector<double> bar_s_perp_eig(n_cabs_ao * n_cabs_ao, 0.0);
-  for (std::size_t p = 0; p < n_cabs_ao; ++p) {
-    const int sp_idx = kept_slot[p];
-    const double lp = bundle.cabs_eig.values[p];
-    if (sp_idx >= 0) {
-      const double sqp = std::sqrt(lp);
-      bar_s_perp_eig[p * n_cabs_ao + p] =
-          -0.5 * g_cabs[p * n_cabs + static_cast<std::size_t>(sp_idx)] / (lp * sqp);
+    std::vector<double> g_cabs(n_cabs_ao * n_cabs, 0.0);
+    tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs, n_cabs_ao, bundle.cabs_eig.vectors.data(),
+                     bar_v.data(), g_cabs.data(), 1.0, 0.0, plan);
+    std::vector<int> kept_slot(n_cabs_ao, -1);
+    for (std::size_t col = 0; col < n_cabs; ++col) {
+      kept_slot[bundle.kept_cabs[col]] = static_cast<int>(col);
     }
-    for (std::size_t q = p + 1; q < n_cabs_ao; ++q) {
-      const int sq_idx = kept_slot[q];
-      const double lq = bundle.cabs_eig.values[q];
-      double coeff = 0.0;
-      if (sp_idx >= 0 && sq_idx >= 0) {
+    std::vector<double> bar_s_perp_eig(n_cabs_ao * n_cabs_ao, 0.0);
+    for (std::size_t p = 0; p < n_cabs_ao; ++p) {
+      const int sp_idx = kept_slot[p];
+      const double lp = bundle.cabs_eig.values[p];
+      if (sp_idx >= 0) {
         const double sqp = std::sqrt(lp);
-        const double sqq = std::sqrt(lq);
-        const double g_pq = g_cabs[p * n_cabs + static_cast<std::size_t>(sq_idx)];
-        const double g_qp = g_cabs[q * n_cabs + static_cast<std::size_t>(sp_idx)];
-        const double g_sym = 0.5 * (g_pq + g_qp);
-        const double g_anti = 0.5 * (g_pq - g_qp);
-        coeff = g_sym * (-1.0 / (sqp * sqq * (sqp + sqq)));
-        if (std::abs(lq - lp) > 1.0e-12) {
-          coeff += g_anti * (1.0 / sqq + 1.0 / sqp) / (lq - lp);
+        bar_s_perp_eig[p * n_cabs_ao + p] =
+            -0.5 * g_cabs[p * n_cabs + static_cast<std::size_t>(sp_idx)] / (lp * sqp);
+      }
+      for (std::size_t q = p + 1; q < n_cabs_ao; ++q) {
+        const int sq_idx = kept_slot[q];
+        const double lq = bundle.cabs_eig.values[q];
+        double coeff = 0.0;
+        if (sp_idx >= 0 && sq_idx >= 0) {
+          const double sqp = std::sqrt(lp);
+          const double sqq = std::sqrt(lq);
+          const double g_pq = g_cabs[p * n_cabs + static_cast<std::size_t>(sq_idx)];
+          const double g_qp = g_cabs[q * n_cabs + static_cast<std::size_t>(sp_idx)];
+          const double g_sym = 0.5 * (g_pq + g_qp);
+          const double g_anti = 0.5 * (g_pq - g_qp);
+          coeff = g_sym * (-1.0 / (sqp * sqq * (sqp + sqq)));
+          if (std::abs(lq - lp) > 1.0e-12) {
+            coeff += g_anti * (1.0 / sqq + 1.0 / sqp) / (lq - lp);
+          }
+        } else if (sq_idx >= 0) {
+          coeff =
+              (g_cabs[p * n_cabs + static_cast<std::size_t>(sq_idx)] / std::sqrt(lq)) / (lq - lp);
+        } else if (sp_idx >= 0) {
+          coeff =
+              (g_cabs[q * n_cabs + static_cast<std::size_t>(sp_idx)] / std::sqrt(lp)) / (lp - lq);
         }
-      } else if (sq_idx >= 0) {
-        coeff = (g_cabs[p * n_cabs + static_cast<std::size_t>(sq_idx)] / std::sqrt(lq)) / (lq - lp);
-      } else if (sp_idx >= 0) {
-        coeff = (g_cabs[q * n_cabs + static_cast<std::size_t>(sp_idx)] / std::sqrt(lp)) / (lp - lq);
+        bar_s_perp_eig[p * n_cabs_ao + q] = 0.5 * coeff;
+        bar_s_perp_eig[q * n_cabs_ao + p] = 0.5 * coeff;
       }
-      bar_s_perp_eig[p * n_cabs_ao + q] = 0.5 * coeff;
-      bar_s_perp_eig[q * n_cabs_ao + p] = 0.5 * coeff;
     }
-  }
-  std::vector<double> tmp_s(n_cabs_ao * n_cabs_ao, 0.0);
-  std::vector<double> bar_s_perp(n_cabs_ao * n_cabs_ao, 0.0);
-  tensor::cpu_gemm('N', 'N', n_cabs_ao, n_cabs_ao, n_cabs_ao, bundle.cabs_eig.vectors.data(),
-                   bar_s_perp_eig.data(), tmp_s.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('N', 'T', n_cabs_ao, n_cabs_ao, n_cabs_ao, tmp_s.data(),
-                   bundle.cabs_eig.vectors.data(), bar_s_perp.data(), 1.0, 0.0, plan);
+    std::vector<double> tmp_s(n_cabs_ao * n_cabs_ao, 0.0);
+    std::vector<double> bar_s_perp(n_cabs_ao * n_cabs_ao, 0.0);
+    tensor::cpu_gemm('N', 'N', n_cabs_ao, n_cabs_ao, n_cabs_ao, bundle.cabs_eig.vectors.data(),
+                     bar_s_perp_eig.data(), tmp_s.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_cabs_ao, n_cabs_ao, n_cabs_ao, tmp_s.data(),
+                     bundle.cabs_eig.vectors.data(), bar_s_perp.data(), 1.0, 0.0, plan);
 
-  tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs_ao, n_cabs_ao, bundle.m_proj.data(),
-                   bar_s_perp.data(), bar_m.data(), -2.0, 1.0, plan);
-  std::vector<double> bar_s_ox(n_obs_ao * n_cabs_ao, 0.0);
-  tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs_ao, n_mo_obs, bundle.uhf.mo_alpha.data(),
-                   bar_m.data(), bar_s_ox.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('N', 'T', n_obs_ao, n_mo_obs, n_cabs_ao, bundle.s_ox.data(), bar_m.data(),
-                   bar_c_obs_a.data(), 1.0, 1.0, plan);
+    tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs_ao, n_cabs_ao, bundle.m_proj.data(),
+                     bar_s_perp.data(), bar_m.data(), -2.0, 1.0, plan);
+    std::vector<double> bar_s_ox(n_obs_ao * n_cabs_ao, 0.0);
+    tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs_ao, n_mo_obs, bundle.uhf.mo_alpha.data(),
+                     bar_m.data(), bar_s_ox.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_obs_ao, n_mo_obs, n_cabs_ao, bundle.s_ox.data(), bar_m.data(),
+                     bar_c_obs_a.data(), 1.0, 1.0, plan);
 
-  for (std::size_t coord = 0; coord < ncoord; ++coord) {
-    const double* ds = bundle.ri_one_e.overlap_derivative.data() + coord * n_ri_ao_sq;
-    double acc = 0.0;
-    for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-      for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
-        acc += bar_s_ox[mu * n_cabs_ao + nu] * ds[mu * n_ri_ao + (n_obs_ao + nu)];
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* ds = bundle.ri_one_e.overlap_derivative.data() + coord * n_ri_ao_sq;
+      double acc = 0.0;
+      for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+        for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
+          acc += bar_s_ox[mu * n_cabs_ao + nu] * ds[mu * n_ri_ao + (n_obs_ao + nu)];
+        }
       }
-    }
-    for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
-      for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
-        acc += bar_s_perp[mu * n_cabs_ao + nu] * ds[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
+      for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
+        for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
+          acc += bar_s_perp[mu * n_cabs_ao + nu] * ds[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
+        }
       }
+      grad[coord] += acc;
     }
-    grad[coord] += acc;
   }
 
   // Step 5: Exact coupled DF-UHF canonical orbital & CPHF Z-vector pullback.
@@ -2443,11 +2466,25 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
   result.n_frozen_core = occ_space_a.frozen_indices.size();
   result.frozen_occupied_indices = occ_space_a.frozen_indices;
   result.frozen_occupied_indices_beta = occ_space_b.frozen_indices;
+  if (occ_space_a.has_boundary_shell_gap && occ_space_b.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh =
+        std::min(occ_space_a.boundary_shell_gap_eh, occ_space_b.boundary_shell_gap_eh);
+  } else if (occ_space_a.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh = occ_space_a.boundary_shell_gap_eh;
+  } else if (occ_space_b.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh = occ_space_b.boundary_shell_gap_eh;
+  }
   result.scf_iterations = st.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.orbital_energies_obs = st.orbital_energies_obs_alpha;
   result.homo_energy = st.homo_energy;
   result.lumo_energy = st.lumo_energy;
+  result.homo_energy_alpha = st.homo_energy_alpha;
+  result.homo_energy_beta = st.homo_energy_beta;
+  result.has_spin_resolved_homo = st.has_spin_resolved_homo;
   result.s_squared = st.s_squared;
   result.spin_contamination = st.spin_contamination;
   result.stability_restarts = st.stability_restarts;

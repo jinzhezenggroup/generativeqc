@@ -611,11 +611,25 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   result.n_frozen_core = occ_space_a.frozen_indices.size();
   result.frozen_occupied_indices = occ_space_a.frozen_indices;
   result.frozen_occupied_indices_beta = occ_space_b.frozen_indices;
+  if (occ_space_a.has_boundary_shell_gap && occ_space_b.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh =
+        std::min(occ_space_a.boundary_shell_gap_eh, occ_space_b.boundary_shell_gap_eh);
+  } else if (occ_space_a.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh = occ_space_a.boundary_shell_gap_eh;
+  } else if (occ_space_b.has_boundary_shell_gap) {
+    result.has_boundary_shell_gap = true;
+    result.boundary_shell_gap_eh = occ_space_b.boundary_shell_gap_eh;
+  }
   result.scf_iterations = st.scf_iterations;
   result.cabs_max_residual = cabs_max_res;
   result.orbital_energies_obs = st.orbital_energies_obs_alpha;
   result.homo_energy = st.homo_energy;
   result.lumo_energy = st.lumo_energy;
+  result.homo_energy_alpha = st.homo_energy_alpha;
+  result.homo_energy_beta = st.homo_energy_beta;
+  result.has_spin_resolved_homo = st.has_spin_resolved_homo;
   result.s_squared = st.s_squared;
   result.spin_contamination = st.spin_contamination;
   result.stability_restarts = st.stability_restarts;
@@ -1137,6 +1151,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.n_obs_ao = state.n_obs_ao;
   result.n_frozen_core = n_frz;
   result.frozen_occupied_indices = occ_space.frozen_indices;
+  result.has_boundary_shell_gap = occ_space.has_boundary_shell_gap;
+  result.boundary_shell_gap_eh = occ_space.boundary_shell_gap_eh;
   result.orbital_f12_energies = std::move(orbital_f12_energies);
   result.scf_iterations = state.scf_iterations;
   result.cabs_max_residual = cabs_max_res;

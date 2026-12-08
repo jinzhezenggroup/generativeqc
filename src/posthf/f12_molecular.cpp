@@ -971,7 +971,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   bundle.ri_one_e = integrals::build_integrals(ri_system, include_derivatives, false);
   const std::size_t n_ri_ao = bundle.ri_one_e.nbf;
   const std::size_t n_cabs_ao = n_ri_ao - n_obs_ao;
-  if (n_cabs_ao == 0) {
+  if (n_cabs_ao == 0 && !options.allow_empty_cabs) {
     throw std::invalid_argument("CABS system must provide at least one basis function");
   }
   bundle.n_obs_ao = n_obs_ao;
@@ -979,63 +979,69 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   bundle.n_ri_ao = n_ri_ao;
   bundle.n_mo_obs = n_mo_obs;
 
-  // Extract S_ox [n_obs_ao, n_cabs_ao] and S_xx [n_cabs_ao, n_cabs_ao].
-  bundle.s_ox.assign(n_obs_ao * n_cabs_ao, 0.0);
-  std::vector<double> s_xx(n_cabs_ao * n_cabs_ao, 0.0);
-  for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-    for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
-      bundle.s_ox[mu * n_cabs_ao + nu] = bundle.ri_one_e.overlap[mu * n_ri_ao + (n_obs_ao + nu)];
+  std::size_t n_cabs = 0;
+  std::size_t n_ri = n_mo_obs;
+  if (n_cabs_ao > 0) {
+    // Extract S_ox [n_obs_ao, n_cabs_ao] and S_xx [n_cabs_ao, n_cabs_ao].
+    bundle.s_ox.assign(n_obs_ao * n_cabs_ao, 0.0);
+    std::vector<double> s_xx(n_cabs_ao * n_cabs_ao, 0.0);
+    for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+      for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
+        bundle.s_ox[mu * n_cabs_ao + nu] = bundle.ri_one_e.overlap[mu * n_ri_ao + (n_obs_ao + nu)];
+      }
     }
-  }
-  for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
-    for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
-      s_xx[mu * n_cabs_ao + nu] =
-          bundle.ri_one_e.overlap[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
+    for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
+      for (std::size_t nu = 0; nu < n_cabs_ao; ++nu) {
+        s_xx[mu * n_cabs_ao + nu] =
+            bundle.ri_one_e.overlap[(n_obs_ao + mu) * n_ri_ao + (n_obs_ao + nu)];
+      }
     }
-  }
 
-  // Project out OBS span from CABS: M = C_OBS^T S_ox, S_perp = S_xx - M^T M.
-  bundle.m_proj.assign(n_mo_obs * n_cabs_ao, 0.0);
-  tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs_ao, n_obs_ao, bundle.rhf.mo_coefficients.data(),
-                   bundle.s_ox.data(), bundle.m_proj.data(), 1.0, 0.0, options.linalg_plan);
-  std::vector<double> s_perp = s_xx;
-  tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs_ao, n_mo_obs, bundle.m_proj.data(),
-                   bundle.m_proj.data(), s_perp.data(), -1.0, 1.0, options.linalg_plan);
-  for (std::size_t i = 0; i < n_cabs_ao; ++i) {
-    for (std::size_t j = i + 1; j < n_cabs_ao; ++j) {
-      const double sym = 0.5 * (s_perp[i * n_cabs_ao + j] + s_perp[j * n_cabs_ao + i]);
-      s_perp[i * n_cabs_ao + j] = sym;
-      s_perp[j * n_cabs_ao + i] = sym;
+    // Project out OBS span from CABS: M = C_OBS^T S_ox, S_perp = S_xx - M^T M.
+    bundle.m_proj.assign(n_mo_obs * n_cabs_ao, 0.0);
+    tensor::cpu_gemm('T', 'N', n_mo_obs, n_cabs_ao, n_obs_ao, bundle.rhf.mo_coefficients.data(),
+                     bundle.s_ox.data(), bundle.m_proj.data(), 1.0, 0.0, options.linalg_plan);
+    std::vector<double> s_perp = s_xx;
+    tensor::cpu_gemm('T', 'N', n_cabs_ao, n_cabs_ao, n_mo_obs, bundle.m_proj.data(),
+                     bundle.m_proj.data(), s_perp.data(), -1.0, 1.0, options.linalg_plan);
+    for (std::size_t i = 0; i < n_cabs_ao; ++i) {
+      for (std::size_t j = i + 1; j < n_cabs_ao; ++j) {
+        const double sym = 0.5 * (s_perp[i * n_cabs_ao + j] + s_perp[j * n_cabs_ao + i]);
+        s_perp[i * n_cabs_ao + j] = sym;
+        s_perp[j * n_cabs_ao + i] = sym;
+      }
     }
-  }
 
-  bundle.cabs_eig = symmetric_eigen_precise(std::move(s_perp), n_cabs_ao, options.linalg_plan);
-  for (std::size_t k = 0; k < n_cabs_ao; ++k) {
-    if (bundle.cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
-      bundle.kept_cabs.push_back(k);
+    bundle.cabs_eig = symmetric_eigen_precise(std::move(s_perp), n_cabs_ao, options.linalg_plan);
+    for (std::size_t k = 0; k < n_cabs_ao; ++k) {
+      if (bundle.cabs_eig.values[k] > options.cabs_eigenvalue_threshold) {
+        bundle.kept_cabs.push_back(k);
+      }
     }
+    n_cabs = bundle.kept_cabs.size();
+    if (n_cabs == 0 && !options.allow_empty_cabs) {
+      throw std::runtime_error("no linearly independent CABS functions survived threshold");
+    }
+    n_ri = n_mo_obs + n_cabs;
   }
-  const std::size_t n_cabs = bundle.kept_cabs.size();
-  if (n_cabs == 0) {
-    throw std::runtime_error("no linearly independent CABS functions survived threshold");
-  }
-  const std::size_t n_ri = n_mo_obs + n_cabs;
 
   // V [n_cabs_ao, n_cabs] = U_kept * Lambda_kept^{-1/2}, and top block = -C_OBS * M * V.
-  bundle.v_cabs.assign(n_cabs_ao * n_cabs, 0.0);
-  for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
-    for (std::size_t col = 0; col < n_cabs; ++col) {
-      const std::size_t k = bundle.kept_cabs[col];
-      bundle.v_cabs[mu * n_cabs + col] =
-          bundle.cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(bundle.cabs_eig.values[k]);
-    }
-  }
-  bundle.mv.assign(n_mo_obs * n_cabs, 0.0);
-  tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs, n_cabs_ao, bundle.m_proj.data(),
-                   bundle.v_cabs.data(), bundle.mv.data(), 1.0, 0.0, options.linalg_plan);
   std::vector<double> c_cabs_top(n_obs_ao * n_cabs, 0.0);
-  tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs, n_mo_obs, bundle.rhf.mo_coefficients.data(),
-                   bundle.mv.data(), c_cabs_top.data(), -1.0, 0.0, options.linalg_plan);
+  if (n_cabs > 0) {
+    bundle.v_cabs.assign(n_cabs_ao * n_cabs, 0.0);
+    for (std::size_t mu = 0; mu < n_cabs_ao; ++mu) {
+      for (std::size_t col = 0; col < n_cabs; ++col) {
+        const std::size_t k = bundle.kept_cabs[col];
+        bundle.v_cabs[mu * n_cabs + col] =
+            bundle.cabs_eig.vectors[mu * n_cabs_ao + k] / std::sqrt(bundle.cabs_eig.values[k]);
+      }
+    }
+    bundle.mv.assign(n_mo_obs * n_cabs, 0.0);
+    tensor::cpu_gemm('N', 'N', n_mo_obs, n_cabs, n_cabs_ao, bundle.m_proj.data(),
+                     bundle.v_cabs.data(), bundle.mv.data(), 1.0, 0.0, options.linalg_plan);
+    tensor::cpu_gemm('N', 'N', n_obs_ao, n_cabs, n_mo_obs, bundle.rhf.mo_coefficients.data(),
+                     bundle.mv.data(), c_cabs_top.data(), -1.0, 0.0, options.linalg_plan);
+  }
 
   // Assemble full orthonormal C_RI [n_ri_ao, n_ri] = [ C_OBS, -C_OBS*M*V ; 0, V ].
   bundle.c_ri.assign(n_ri_ao * n_ri, 0.0);
@@ -1279,14 +1285,16 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
       }
     }
   };
-  build_and_transform_geminal(integrals::GeminalProduct::factor, state.raw_f12_by_occ,
-                              state.metric_f12);
-  build_and_transform_geminal(integrals::GeminalProduct::product, state.raw_f12_squared_by_occ,
-                              state.metric_f12_squared);
-  build_and_transform_geminal(integrals::GeminalProduct::factor_over_distance,
-                              state.raw_f12_over_coulomb_by_occ, state.metric_f12_over_coulomb);
-  build_and_transform_geminal(integrals::GeminalProduct::gradient_product,
-                              state.raw_double_commutator_by_occ, state.metric_double_commutator);
+  if (!options.skip_f12_geminals) {
+    build_and_transform_geminal(integrals::GeminalProduct::factor, state.raw_f12_by_occ,
+                                state.metric_f12);
+    build_and_transform_geminal(integrals::GeminalProduct::product, state.raw_f12_squared_by_occ,
+                                state.metric_f12_squared);
+    build_and_transform_geminal(integrals::GeminalProduct::factor_over_distance,
+                                state.raw_f12_over_coulomb_by_occ, state.metric_f12_over_coulomb);
+    build_and_transform_geminal(integrals::GeminalProduct::gradient_product,
+                                state.raw_double_commutator_by_occ, state.metric_double_commutator);
+  }
 
   bundle.linalg_plan = options.linalg_plan;
   if (build_obs_corr_df) {
@@ -2142,8 +2150,8 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
     }
   }
 
-  bool used_direct_full_rank_cabs = false;
-  if (n_mo_obs == n_obs_ao && n_cabs == n_cabs_ao) {
+  bool used_direct_full_rank_cabs = (n_cabs == 0);
+  if (n_cabs > 0 && n_mo_obs == n_obs_ao && n_cabs == n_cabs_ao) {
     std::vector<double> cabs_frame(n_ri_ao * n_cabs, 0.0);
     std::vector<double> cabs_bar(n_ri_ao * n_cabs, 0.0);
     for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
@@ -3459,6 +3467,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   result.external_stability = state.external_stability;
   result.n_frozen_core = n_frz;
   result.frozen_occupied_indices = occ_space.frozen_indices;
+  result.has_boundary_shell_gap = occ_space.has_boundary_shell_gap;
+  result.boundary_shell_gap_eh = occ_space.boundary_shell_gap_eh;
   result.orbital_f12_energies = std::move(orbital_f12_energies);
   result.weighted_f12_forces = std::move(weighted_f12_forces);
   result.bar_active_occupied_rotation = std::move(bar_active_occ_rot);

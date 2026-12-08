@@ -1,8 +1,11 @@
 #ifndef GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
 #define GENERATIVEQC_POSTHF_F12_CORRECTIONS_HPP
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -11,6 +14,7 @@
 #include "core/types.hpp"
 #include "integrals/x2c_1e.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::f12 {
@@ -79,6 +83,34 @@ struct FrozenCoreShellSelectionResult {
 [[nodiscard]] std::size_t f12_frozen_core_orbitals_for_system(
     const core::System& system,
     F12FrozenCorePolicy policy = F12FrozenCorePolicy::ValenceFrozenCoreSpd);
+
+/** Measure the minimum orbital-energy gap |eps[active] - eps[frozen]| across a frozen/active
+ * occupied partition (`std::nullopt` when either side is empty or `orbital_energies` is empty). */
+[[nodiscard]] inline std::optional<double> measure_frozen_core_boundary_gap_eh(
+    std::span<const double> orbital_energies, std::size_t n_occ_full,
+    const std::vector<std::size_t>& frozen_indices) {
+  if (orbital_energies.size() < n_occ_full || frozen_indices.empty() ||
+      frozen_indices.size() >= n_occ_full) {
+    return std::nullopt;
+  }
+  std::vector<bool> is_frozen(n_occ_full, false);
+  for (std::size_t idx : frozen_indices) {
+    if (idx < n_occ_full) is_frozen[idx] = true;
+  }
+  double min_gap = std::numeric_limits<double>::infinity();
+  for (std::size_t f : frozen_indices) {
+    if (f >= n_occ_full) continue;
+    for (std::size_t a = 0; a < n_occ_full; ++a) {
+      if (is_frozen[a]) continue;
+      const double gap = std::abs(orbital_energies[a] - orbital_energies[f]);
+      if (std::isfinite(gap)) {
+        min_gap = std::min(min_gap, gap);
+      }
+    }
+  }
+  if (!std::isfinite(min_gap)) return std::nullopt;
+  return min_gap;
+}
 
 /** Check whether an energy-ordered frozen-core prefix `n_frozen` splits a near-degenerate
  * occupied shell (`eps[n_frozen] - eps[n_frozen - 1] < min_gap_eh`). When `strict` is true,
@@ -149,6 +181,16 @@ struct F12CorrectionOptions {
   const integrals::X2c1eState* retained_x2c_state{nullptr};
   /** Spin-free X2C-1e / DLU-X2C-1e configuration (used by ΔSR). */
   integrals::X2c1eOptions x2c{};
+  /** Enforce Seeger-Pople internal RHF->RHF or UHF->UHF stability check on ΔCV/ΔSR determinants
+   * (#3602 §6). Enabled by the focal driver whenever `request.enforce_internal_stability` is set.
+   */
+  bool enforce_internal_stability{false};
+  /** Tuning controls for Seeger-Pople internal stability checks on ΔCV/ΔSR determinants. */
+  scf::UhfStabilityOptions stability_options{};
+  /** Optional host memory budget in bytes for CPHF/auxiliary workspaces (0 = auto, #3602 §5). */
+  std::size_t host_memory_budget_bytes{0};
+  /** Optional device memory budget in bytes for CUDA ΔCV/ΔSR workspaces (0 = auto, #3602 §5). */
+  std::size_t device_memory_budget_bytes{0};
   /** Host linear algebra plan (OpenBLAS / scalar). */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -176,6 +218,12 @@ struct DeltaCvResult {
   std::vector<std::size_t> frozen_valence_indices_beta;
   std::vector<std::size_t> frozen_cv_indices;
   std::vector<std::size_t> frozen_cv_indices_beta;
+  /** Measured frozen-core boundary orbital-energy gap (Eh) for the valence space (#3602 §6). */
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
+  /** Internal SCF stability status and downhill restart count (#3602 §6). */
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔCV [3 * n_atoms]. */
   std::vector<double> delta_cv_forces;
   /** Exact analytic Cartesian nuclear forces of valence DF-MP2 correlation [3 * n_atoms]. */
@@ -213,6 +261,16 @@ struct DeltaSrResult {
   std::vector<std::size_t> frozen_indices_nonrel_beta;
   std::vector<std::size_t> frozen_indices_x2c;
   std::vector<std::size_t> frozen_indices_x2c_beta;
+  /** Measured frozen-core boundary orbital-energy gaps (Eh) for NR and X2C (#3602 §6). */
+  bool has_boundary_shell_gap_nonrel{false};
+  double boundary_shell_gap_eh_nonrel{0.0};
+  bool has_boundary_shell_gap_x2c{false};
+  double boundary_shell_gap_eh_x2c{0.0};
+  /** Internal SCF stability status and downhill restart counts for NR and X2C (#3602 §6). */
+  std::size_t stability_restarts_nonrel{0};
+  std::optional<scf::UhfStabilityResult> internal_stability_nonrel;
+  std::size_t stability_restarts_x2c{0};
+  std::optional<scf::UhfStabilityResult> internal_stability_x2c;
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at DF-HF [3 * n_atoms]. */
   std::vector<double> delta_sr_hf_forces;
   /** Exact analytic Cartesian nuclear forces (-dE/dR) of ΔSR at total DF-MP2 [3 * n_atoms]. */

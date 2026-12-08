@@ -606,12 +606,17 @@ void test_2_2b_uhf_warm_start_stability_spin_and_d1_quarantine() {
   require(res.sanity_report.n_valence_electrons == 7,
           "H2O+ frozen=1 must have 7 active valence electrons (5+4-2), got " +
               std::to_string(res.sanity_report.n_valence_electrons));
-  require(res.diagnostics.slot_stability_reports.size() == 3,
-          "expected 3 per-slot stability records (primary, high_cardinal, ccsd)");
+  require(res.diagnostics.slot_stability_reports.size() == 6,
+          "expected 6 per-slot stability records (primary, high_cardinal, ccsd, delta_cv, "
+          "delta_sr_nr, delta_sr_x2c)");
   for (const auto& sr : res.diagnostics.slot_stability_reports) {
     require(sr.stability_checked && sr.internal_stability.has_value(),
             "slot " + sr.slot_name + " must report actual UHF stability check");
-    if (sr.slot_name != "primary") {
+    if (sr.slot_name == "primary") {
+      require(!sr.warm_started && sr.projection_min_singular_value == 0.0 &&
+                  sr.projection_min_singular_value_beta == 0.0,
+              "primary non-warm-started slot must gate projection singular values to 0.0");
+    } else {
       require(sr.warm_started && sr.projection_min_singular_value > 0.9 &&
                   sr.projection_min_singular_value_beta > 0.9,
               "UHF secondary slot " + sr.slot_name + " must use alpha/beta warm-start projection");

@@ -669,6 +669,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   if (options.ladder_aux_tile == 0 || options.v_tile_size == 0) {
     throw std::invalid_argument("CCSD-F12b tile sizes must be strictly positive");
   }
+  if (options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !options.enable_f12) {
+    throw std::invalid_argument(
+        "F12TriplesModel::TPlusConventionalAmplitudes requires enable_f12=true for MP2-F12 "
+        "scaling weights (#3602)");
+  }
   if (options.mp2_f12.unrestricted || obs_system.multiplicity != 1) {
     return detail::compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
                                                           options);
@@ -678,12 +684,60 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     throw std::invalid_argument(
         "Köhn (T)-F12 is energy-only and cannot be paired with analytic forces (#3202)");
   }
+  // When Kállay (T+) with conventional amplitudes is requested alongside ΔCCSD-F12b on the same
+  // slot, solve F12b-coupled ΔCCSD-F12b and conventional-amplitude (T+) separately so neither
+  // model contaminates the other (#3602 §3a).
+  if (options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !options.skip_f12_ccsd_amplitudes) {
+    MolecularDfCcsdF12Options f12_opts = options;
+    f12_opts.triples_model = F12TriplesModel::None;
+    auto res = compute_molecular_df_ccsd_f12b_cpu(obs_system, cabs_system, df_aux_system, f12_opts);
+
+    MolecularDfCcsdF12Options tp_opts = options;
+    tp_opts.skip_f12_ccsd_amplitudes = true;
+    auto tp = compute_molecular_df_ccsd_f12b_cpu(obs_system, cabs_system, df_aux_system, tp_opts);
+
+    res.conventional_triples_energy = tp.conventional_triples_energy;
+    res.triples_energy = tp.triples_energy;
+    res.effective_triples_model = tp.effective_triples_model;
+    res.tplus_mp2_occ = std::move(tp.tplus_mp2_occ);
+    res.tplus_f12_occ = std::move(tp.tplus_f12_occ);
+    res.tplus_triples_occ = std::move(tp.tplus_triples_occ);
+    res.tplus_scale_factors = std::move(tp.tplus_scale_factors);
+    res.tplus_mp2_occ_alpha = std::move(tp.tplus_mp2_occ_alpha);
+    res.tplus_f12_occ_alpha = std::move(tp.tplus_f12_occ_alpha);
+    res.tplus_triples_occ_alpha = std::move(tp.tplus_triples_occ_alpha);
+    res.tplus_scale_factors_alpha = std::move(tp.tplus_scale_factors_alpha);
+    res.tplus_mp2_occ_beta = std::move(tp.tplus_mp2_occ_beta);
+    res.tplus_f12_occ_beta = std::move(tp.tplus_f12_occ_beta);
+    res.tplus_triples_occ_beta = std::move(tp.tplus_triples_occ_beta);
+    res.tplus_scale_factors_beta = std::move(tp.tplus_scale_factors_beta);
+    res.triples_telemetry = tp.triples_telemetry;
+    res.total_energy += res.triples_energy;
+    res.contraction_work += tp.contraction_work;
+    if (options.mp2_f12.compute_forces) {
+      res.triples_forces = std::move(tp.triples_forces);
+      for (std::size_t c = 0; c < res.total_forces.size(); ++c) {
+        res.total_forces[c] += res.triples_forces[c];
+      }
+    }
+    return res;
+  }
 
   const bool compute_forces = options.mp2_f12.compute_forces;
+  const bool ccsd_f12_coupling =
+      options.enable_f12 &&
+      !(options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+        options.skip_f12_ccsd_amplitudes);
 
   // 1. Prepare shared closed-shell DF-RHF, CABS+ RI frame, OBS correlation DF, and F12 DF tensors.
+  MolecularDfMp2F12Options mp2_opts = options.mp2_f12;
+  if (!options.enable_f12) {
+    mp2_opts.allow_empty_cabs = true;
+    mp2_opts.skip_f12_geminals = true;
+  }
   const auto session = MolecularF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
-                                                         compute_forces, options.mp2_f12);
+                                                         compute_forces, mp2_opts);
   const auto& state = session.state();
   const auto& raw_coul_obs = session.raw_coul_obs();
   const auto& b_mo = session.b_mo_corr();
@@ -740,8 +794,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
   total_work += cabs_aot::extended_df_fock_contraction_work(n_occ_full, n_ext, n_aux_jk);
 
-  const auto cabs = solve_cabs_singles_cpu(n_occ_full, n_ri, fock_ri, compute_forces, plan);
-  total_work += cabs.contraction_work;
+  CabsSinglesResult cabs{};
+  if (options.enable_f12 && n_cabs > 0) {
+    cabs = solve_cabs_singles_cpu(n_occ_full, n_ri, fock_ri, compute_forces, plan);
+    total_work += cabs.contraction_work;
+  }
 
   // Canonical active-occupied, virtual, and CABS orbital energies from diagonal of fock_ri.
   std::vector<double> eps_occ(n_occ, 0.0);
@@ -762,12 +819,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   namespace pair_aot = generativeqc::f12::mp2_pair_generated;
   namespace vtile_aot = generativeqc::f12::cc_v_tile_generated;
   const std::size_t diag_arena =
-      pair_aot::mp2_f12_diag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux);
+      (options.enable_f12 && n_cabs > 0)
+          ? pair_aot::mp2_f12_diag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux)
+          : 0;
   const std::size_t offdiag_arena =
-      (n_occ_full > 1) ? pair_aot::mp2_f12_offdiag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux)
-                       : 0;
+      (options.enable_f12 && n_cabs > 0 && n_occ_full > 1)
+          ? pair_aot::mp2_f12_offdiag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux)
+          : 0;
   std::size_t max_pair_arena = std::max(diag_arena, offdiag_arena);
-  if (compute_forces) {
+  if (compute_forces && options.enable_f12 && n_cabs > 0) {
     max_pair_arena = std::max(max_pair_arena, pair_aot::mp2_f12_diag_vjp_arena_elements(
                                                   n_occ_full, n_vir, n_cabs, n_aux));
     if (n_occ_full > 1) {
@@ -904,33 +964,69 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
   };
 
+  auto build_conv_pair_g = [&](std::size_t i_full, std::size_t j_full) -> std::vector<double> {
+    std::vector<double> fit_v(n_aux * n_vir, 0.0), raw_v(n_aux * n_vir, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      std::copy_n(state.fit_by_occ[i_full].data() + p * n_ri + n_occ_full, n_vir,
+                  fit_v.data() + p * n_vir);
+      std::copy_n(state.raw_coulomb_by_occ[j_full].data() + p * n_ri + n_occ_full, n_vir,
+                  raw_v.data() + p * n_vir);
+    }
+    std::vector<double> g_pair(vv, 0.0);
+    tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_aux, fit_v.data(), raw_v.data(), g_pair.data(), 1.0,
+                     0.0, plan);
+    return g_pair;
+  };
+
   for (std::size_t i = 0; i < n_occ; ++i) {
     const std::size_t i_full = active_occ[i];
     std::fill(select_i.begin(), select_i.end(), 0.0);
     select_i[i_full] = 1.0;
 
     pair_aot::mp2_f12_diag_Inputs din{};
-    din.exchange = exchange_ri.data();
-    din.fit_i = state.fit_by_occ[i_full].data();
-    din.fock = fock_ri.data();
-    din.metric_double_commutator = state.metric_double_commutator.data();
-    din.metric_f12 = state.metric_f12.data();
-    din.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
-    din.metric_f12_squared = state.metric_f12_squared.data();
-    din.raw_coulomb_i = state.raw_coulomb_by_occ[i_full].data();
-    din.raw_double_commutator_i = state.raw_double_commutator_by_occ[i_full].data();
-    din.raw_f12_i = state.raw_f12_by_occ[i_full].data();
-    din.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i_full].data();
-    din.raw_f12_squared_i = state.raw_f12_squared_by_occ[i_full].data();
-    din.select_i = select_i.data();
+    std::vector<double> g_diag_storage;
+    std::vector<double> inv_diag_storage;
+    std::vector<double> c_diag_zero;
+    const double* g_diag_ptr = nullptr;
+    const double* inv_diag_ptr = nullptr;
+    const double* c_diag_ptr = nullptr;
+    double e_f12_ii = 0.0;
+    if (options.enable_f12) {
+      din.exchange = exchange_ri.data();
+      din.fit_i = state.fit_by_occ[i_full].data();
+      din.fock = fock_ri.data();
+      din.metric_double_commutator = state.metric_double_commutator.data();
+      din.metric_f12 = state.metric_f12.data();
+      din.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
+      din.metric_f12_squared = state.metric_f12_squared.data();
+      din.raw_coulomb_i = state.raw_coulomb_by_occ[i_full].data();
+      din.raw_double_commutator_i = state.raw_double_commutator_by_occ[i_full].data();
+      din.raw_f12_i = state.raw_f12_by_occ[i_full].data();
+      din.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i_full].data();
+      din.raw_f12_squared_i = state.raw_f12_squared_by_occ[i_full].data();
+      din.select_i = select_i.data();
 
-    const auto dout =
-        pair_aot::run_mp2_f12_diag_cpu(n_occ_full, n_vir, n_cabs, n_aux, din, pair_arena.data(),
-                                       pair_arena.size(), &dispatch_ccsd_pair_gemm);
-    const double e_f12_ii = dout.pair_energy[0];
-    mp2_f12_energy += e_f12_ii;
-    e_f12_occ[i] += e_f12_ii;
-    total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+      const auto dout =
+          pair_aot::run_mp2_f12_diag_cpu(n_occ_full, n_vir, n_cabs, n_aux, din, pair_arena.data(),
+                                         pair_arena.size(), &dispatch_ccsd_pair_gemm);
+      e_f12_ii = dout.pair_energy[0];
+      mp2_f12_energy += e_f12_ii;
+      e_f12_occ[i] += e_f12_ii;
+      total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+      g_diag_ptr = dout.g;
+      inv_diag_ptr = dout.inverse_gap;
+      c_diag_ptr = dout.c_direct;
+    } else {
+      g_diag_storage = build_conv_pair_g(i_full, i_full);
+      inv_diag_storage.resize(vv);
+      for (std::size_t a = 0; a < n_vir; ++a)
+        for (std::size_t b = 0; b < n_vir; ++b)
+          inv_diag_storage[a * n_vir + b] = 1.0 / (eps_vir[a] + eps_vir[b] - 2.0 * eps_occ[i]);
+      c_diag_zero.assign(vv, 0.0);
+      g_diag_ptr = g_diag_storage.data();
+      inv_diag_ptr = inv_diag_storage.data();
+      c_diag_ptr = c_diag_zero.data();
+    }
 
     double e_mp2_ii = 0.0;
     double mp2_c_couple_ii = 0.0;
@@ -943,10 +1039,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     for (std::size_t a = 0; a < n_vir; ++a) {
       for (std::size_t b = 0; b < n_vir; ++b) {
         const std::size_t ab = a * n_vir + b;
-        const double gab = dout.g[ab];
-        const double inv_g = dout.inverse_gap[ab];
+        const double gab = g_diag_ptr[ab];
+        const double inv_g = inv_diag_ptr[ab];
         e_mp2_ii -= gab * gab * inv_g;
-        const double c_val = 0.5 * dout.c_direct[ab];
+        const double c_val = 0.5 * c_diag_ptr[ab];
         c_sp[(i * n_occ + i) * vv + ab] = c_val;
         mp2_c_couple_ii += -(2.0 * gab * c_val + c_val * c_val) * inv_g;
         if (compute_forces) {
@@ -958,10 +1054,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
           // Subtract E_MP2_ref = -(g + 1_f12 * c_sp)^2 * inv_g in delta_ccsd_f12b:
           // -E_MP2_ref = +(g + c_eff)^2 * inv_g.
-          const double c_eff = options.enable_f12 ? c_val : 0.0;
+          const double c_eff = ccsd_f12_coupling ? c_val : 0.0;
           const double gc = gab + c_eff;
           bar_g_sub[ab] = 2.0 * gc * inv_g;
-          if (options.enable_f12) {
+          if (ccsd_f12_coupling) {
             bar_c_raw_from_mp2[i * n_occ + i][ab] += gc * inv_g;
           }
           const double bar_gap_sub = -gc * gc * inv_g * inv_g;
@@ -975,8 +1071,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     e_mp2_occ[i] += e_mp2_ii;
     f12_uncoupled_energy += (e_f12_ii - mp2_c_couple_ii);
     // Copy raw c_direct out of pair_arena BEFORE mp2_f12_diag_vjp reuses pair_arena.
-    if (options.enable_f12) {
-      c_raw[i * n_occ + i].assign(dout.c_direct, dout.c_direct + vv);
+    if (ccsd_f12_coupling) {
+      c_raw[i * n_occ + i].assign(c_diag_ptr, c_diag_ptr + vv);
     }
 
     if (compute_forces) {
@@ -1017,7 +1113,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
     }
 
-    if (options.enable_f12) {
+    if (ccsd_f12_coupling) {
       const auto gem_obs = build_robust_df_pair_matrix(
           n_aux, n_ri, n_mo_full, 0, n_mo_full, 0, state.fit_by_occ[i_full],
           state.fit_by_occ[i_full], state.raw_f12_by_occ[i_full], state.raw_f12_by_occ[i_full],
@@ -1040,34 +1136,60 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       select_j[j_full] = 1.0;
 
       pair_aot::mp2_f12_offdiag_Inputs oin{};
-      oin.exchange = exchange_ri.data();
-      oin.fit_i = state.fit_by_occ[i_full].data();
-      oin.fit_j = state.fit_by_occ[j_full].data();
-      oin.fock = fock_ri.data();
-      oin.metric_double_commutator = state.metric_double_commutator.data();
-      oin.metric_f12 = state.metric_f12.data();
-      oin.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
-      oin.metric_f12_squared = state.metric_f12_squared.data();
-      oin.raw_coulomb_j = state.raw_coulomb_by_occ[j_full].data();
-      oin.raw_double_commutator_i = state.raw_double_commutator_by_occ[i_full].data();
-      oin.raw_double_commutator_j = state.raw_double_commutator_by_occ[j_full].data();
-      oin.raw_f12_i = state.raw_f12_by_occ[i_full].data();
-      oin.raw_f12_j = state.raw_f12_by_occ[j_full].data();
-      oin.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i_full].data();
-      oin.raw_f12_over_coulomb_j = state.raw_f12_over_coulomb_by_occ[j_full].data();
-      oin.raw_f12_squared_i = state.raw_f12_squared_by_occ[i_full].data();
-      oin.raw_f12_squared_j = state.raw_f12_squared_by_occ[j_full].data();
-      oin.select_i = select_i.data();
-      oin.select_j = select_j.data();
+      std::vector<double> g_off_storage;
+      std::vector<double> inv_off_storage;
+      std::vector<double> c_off_zero;
+      const double* g_off_ptr = nullptr;
+      const double* inv_off_ptr = nullptr;
+      const double* c_dir_ptr = nullptr;
+      const double* c_exc_ptr = nullptr;
+      double e_f12_ij = 0.0;
+      if (options.enable_f12) {
+        oin.exchange = exchange_ri.data();
+        oin.fit_i = state.fit_by_occ[i_full].data();
+        oin.fit_j = state.fit_by_occ[j_full].data();
+        oin.fock = fock_ri.data();
+        oin.metric_double_commutator = state.metric_double_commutator.data();
+        oin.metric_f12 = state.metric_f12.data();
+        oin.metric_f12_over_coulomb = state.metric_f12_over_coulomb.data();
+        oin.metric_f12_squared = state.metric_f12_squared.data();
+        oin.raw_coulomb_j = state.raw_coulomb_by_occ[j_full].data();
+        oin.raw_double_commutator_i = state.raw_double_commutator_by_occ[i_full].data();
+        oin.raw_double_commutator_j = state.raw_double_commutator_by_occ[j_full].data();
+        oin.raw_f12_i = state.raw_f12_by_occ[i_full].data();
+        oin.raw_f12_j = state.raw_f12_by_occ[j_full].data();
+        oin.raw_f12_over_coulomb_i = state.raw_f12_over_coulomb_by_occ[i_full].data();
+        oin.raw_f12_over_coulomb_j = state.raw_f12_over_coulomb_by_occ[j_full].data();
+        oin.raw_f12_squared_i = state.raw_f12_squared_by_occ[i_full].data();
+        oin.raw_f12_squared_j = state.raw_f12_squared_by_occ[j_full].data();
+        oin.select_i = select_i.data();
+        oin.select_j = select_j.data();
 
-      const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(n_occ_full, n_vir, n_cabs, n_aux, oin,
-                                                          pair_arena.data(), pair_arena.size(),
-                                                          &dispatch_ccsd_pair_gemm);
-      const double e_f12_ij = oout.pair_energy[0];
-      mp2_f12_energy += e_f12_ij;
-      e_f12_occ[i] += 0.5 * e_f12_ij;
-      e_f12_occ[j] += 0.5 * e_f12_ij;
-      total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+        const auto oout = pair_aot::run_mp2_f12_offdiag_cpu(n_occ_full, n_vir, n_cabs, n_aux, oin,
+                                                            pair_arena.data(), pair_arena.size(),
+                                                            &dispatch_ccsd_pair_gemm);
+        e_f12_ij = oout.pair_energy[0];
+        mp2_f12_energy += e_f12_ij;
+        e_f12_occ[i] += 0.5 * e_f12_ij;
+        e_f12_occ[j] += 0.5 * e_f12_ij;
+        total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+        g_off_ptr = oout.g;
+        inv_off_ptr = oout.inverse_gap;
+        c_dir_ptr = oout.c_direct;
+        c_exc_ptr = oout.c_exchange;
+      } else {
+        g_off_storage = build_conv_pair_g(i_full, j_full);
+        inv_off_storage.resize(vv);
+        for (std::size_t a = 0; a < n_vir; ++a)
+          for (std::size_t b = 0; b < n_vir; ++b)
+            inv_off_storage[a * n_vir + b] =
+                1.0 / (eps_vir[a] + eps_vir[b] - eps_occ[i] - eps_occ[j]);
+        c_off_zero.assign(vv, 0.0);
+        g_off_ptr = g_off_storage.data();
+        inv_off_ptr = inv_off_storage.data();
+        c_dir_ptr = c_off_zero.data();
+        c_exc_ptr = c_off_zero.data();
+      }
 
       double e_mp2_ij = 0.0;
       double mp2_c_couple_ij = 0.0;
@@ -1079,12 +1201,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         for (std::size_t b = 0; b < n_vir; ++b) {
           const std::size_t ab = a * n_vir + b;
           const std::size_t ba = b * n_vir + a;
-          const double gab = oout.g[ab];
-          const double gba = oout.g[ba];
-          const double inv_g = oout.inverse_gap[ab];
+          const double gab = g_off_ptr[ab];
+          const double gba = g_off_ptr[ba];
+          const double inv_g = inv_off_ptr[ab];
           e_mp2_ij -= 2.0 * (2.0 * gab - gba) * gab * inv_g;
-          const double cab = 0.375 * oout.c_direct[ab] + 0.125 * oout.c_exchange[ab];
-          const double cba = 0.375 * oout.c_direct[ba] + 0.125 * oout.c_exchange[ba];
+          const double cab = 0.375 * c_dir_ptr[ab] + 0.125 * c_exc_ptr[ab];
+          const double cba = 0.375 * c_dir_ptr[ba] + 0.125 * c_exc_ptr[ba];
           c_sp[(i * n_occ + j) * vv + ab] = cab;
           c_sp[(j * n_occ + i) * vv + ba] = cab;
           mp2_c_couple_ij -=
@@ -1099,11 +1221,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             mp2_ord_cot->bar_fock[j_full * n_ri + j_full] -= bar_gap_ord;
 
             // -E_MP2_ref_ij = +2 * (2 * m_ab - m_ba) * m_ab * inv_g where m = g + 1_f12 * c_sp.
-            const double mab = gab + (options.enable_f12 ? cab : 0.0);
-            const double mba = gba + (options.enable_f12 ? cba : 0.0);
+            const double mab = gab + (ccsd_f12_coupling ? cab : 0.0);
+            const double mba = gba + (ccsd_f12_coupling ? cba : 0.0);
             const double dm = 2.0 * (4.0 * mab - 2.0 * mba) * inv_g;
             bar_g_sub[ab] = dm;
-            if (options.enable_f12) {
+            if (ccsd_f12_coupling) {
               bar_c_raw_from_mp2[i * n_occ + j][ab] += 0.375 * dm;
               bar_c_raw_from_mp2[i * n_occ + j][ba] += 0.125 * dm;
             }
@@ -1120,8 +1242,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       e_mp2_occ[j] += 0.5 * e_mp2_ij;
       f12_uncoupled_energy += (e_f12_ij - mp2_c_couple_ij);
       // Copy raw c_direct out of pair_arena BEFORE mp2_f12_offdiag_vjp reuses pair_arena.
-      if (options.enable_f12) {
-        c_raw[i * n_occ + j].assign(oout.c_direct, oout.c_direct + vv);
+      if (ccsd_f12_coupling) {
+        c_raw[i * n_occ + j].assign(c_dir_ptr, c_dir_ptr + vv);
       }
 
       if (compute_forces) {
@@ -1174,7 +1296,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
       }
 
-      if (options.enable_f12) {
+      if (ccsd_f12_coupling) {
         const auto gem_obs = build_robust_df_pair_matrix(
             n_aux, n_ri, n_mo_full, 0, n_mo_full, 0, state.fit_by_occ[i_full],
             state.fit_by_occ[j_full], state.raw_f12_by_occ[i_full], state.raw_f12_by_occ[j_full],
@@ -1206,9 +1328,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t b = 0; b < n_vir; ++b) {
           const double denom = eps_occ[i] + eps_occ[j] - eps_vir[a] - eps_vir[b];
-          const double num =
-              bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] +
-              (options.enable_f12 ? c_sp[(i * n_occ + j) * vv + a * n_vir + b] : 0.0);
+          const double num = bare_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] +
+                             (ccsd_f12_coupling ? c_sp[(i * n_occ + j) * vv + a * n_vir + b] : 0.0);
           t2[(i * n_occ + j) * vv + a * n_vir + b] = num / denom;
         }
       }
@@ -1217,7 +1338,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
   namespace ccpair_aot = generativeqc::f12::cc_pair_generated;
   std::vector<double> cc_pair_arena(
-      options.enable_f12
+      ccsd_f12_coupling
           ? std::max({ccpair_aot::f12_pair_res_diag_arena_elements(n_occ, n_vir),
                       ccpair_aot::f12_pair_res_offdiag_arena_elements(n_occ, n_vir),
                       ccpair_aot::f12_pair_res_diag_vjp_arena_elements(n_occ, n_vir),
@@ -1247,7 +1368,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     std::vector<double> r1, r2;
     eval_rccsd_residuals_aot(df_g, t1, t2, options.ladder_aux_tile, e_cc_conv, r1, r2, total_work);
 
-    if (options.enable_f12) {
+    if (ccsd_f12_coupling) {
       for (std::size_t i = 0; i < n_occ; ++i) {
         std::fill(act_sel_m.begin(), act_sel_m.end(), 0.0);
         act_sel_m[i] = 1.0;
@@ -1399,7 +1520,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                            &(*delta_cc_cot), active_occ, n_occ_full, n_mo_full, n_ri, plan,
                            total_work);
   }
-  if (options.enable_f12) {
+  if (ccsd_f12_coupling) {
     // Evaluate pair-local F12b back-coupling with o_eff=1 (diagonal) / o_eff=2 (off-diagonal)
     // so both the forward energy and reverse-mode VJP/scatter scale as O(O^2 V^2) instead of
     // O(O^4 V^2) while reusing the exact compiler-owned ccpair_aot kernels.
@@ -1531,17 +1652,31 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       }
     }
   }
-  const double e_cc_f12b = options.enable_f12
+  const double e_cc_f12b = ccsd_f12_coupling
                                ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_s_couple)
                                : e_cc_conv;
-  const double e_mp2_ref = options.enable_f12 ? (mp2_energy + mp2_f12_energy) : mp2_energy;
+  const double e_mp2_ref = ccsd_f12_coupling ? (mp2_energy + mp2_f12_energy) : mp2_energy;
 
-  // 6. Optional perturbative triples: ConventionalT, TPlus, or energy-only Köhn (T)-F12 (#3202).
+  // 6. Optional perturbative triples: ConventionalT, TPlus (F12-coupled or conventional
+  // amplitudes), or energy-only Köhn (T)-F12 (#3202, #3602).
   // When F12 is disabled, TPlus reduces identically to ConventionalT (no MP2-F12 scaling).
   const F12TriplesModel effective_triples_model =
       (!options.enable_f12 && options.triples_model == F12TriplesModel::TPlus)
           ? F12TriplesModel::ConventionalT
           : options.triples_model;
+  const bool run_tplus_scaling =
+      (effective_triples_model == F12TriplesModel::TPlus ||
+       effective_triples_model == F12TriplesModel::TPlusConventionalAmplitudes);
+  F12EffectiveTriplesModel effective_triples_report = F12EffectiveTriplesModel::None;
+  if (effective_triples_model == F12TriplesModel::ConventionalT) {
+    effective_triples_report = F12EffectiveTriplesModel::ConventionalT;
+  } else if (effective_triples_model == F12TriplesModel::TPlus) {
+    effective_triples_report = F12EffectiveTriplesModel::TPlusF12CoupledAmplitudes;
+  } else if (effective_triples_model == F12TriplesModel::TPlusConventionalAmplitudes) {
+    effective_triples_report = F12EffectiveTriplesModel::TPlusConventionalAmplitudes;
+  } else if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+    effective_triples_report = F12EffectiveTriplesModel::KohnTf12EnergyOnly;
+  }
   double e_t_conv = 0.0;
   double e_triples = 0.0;
   double kohn_vir_energy = 0.0;
@@ -1894,7 +2029,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
 
       TPlusResult tplus_res{};
       tplus_triples_occ_out = e_t_occ;
-      if (effective_triples_model == F12TriplesModel::TPlus) {
+      if (run_tplus_scaling) {
         tplus_res = compute_tplus_correction_cpu(e_mp2_occ, e_f12_occ, e_t_occ);
         e_triples = tplus_res.energy;
         tplus_scales_out = tplus_res.triples_cotangent;
@@ -1962,7 +2097,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               double* bvk_ptr = (k == j) ? bvj_ptr : bar_v_k.data();
               const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
               const double w_ijk =
-                  (effective_triples_model == F12TriplesModel::TPlus)
+                  run_tplus_scaling
                       ? ((tplus_res.triples_cotangent[i] + tplus_res.triples_cotangent[j] +
                           tplus_res.triples_cotangent[k]) /
                          3.0)
@@ -2112,7 +2247,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
 
         // For (T+), add orbital-weighted MP2 and F12 pair cotangents via existing AOT pair VJPs!
-        if (effective_triples_model == F12TriplesModel::TPlus) {
+        if (run_tplus_scaling) {
           for (std::size_t i = 0; i < n_occ; ++i) {
             const std::size_t i_full = active_occ[i];
             std::fill(select_i.begin(), select_i.end(), 0.0);
@@ -2294,6 +2429,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.delta_ccsd_f12b_energy = e_cc_f12b - e_mp2_ref;
   res.conventional_triples_energy = e_t_conv;
   res.triples_energy = e_triples;
+  res.effective_triples_model = effective_triples_report;
   res.kohn_tf12_vir_coupling_energy = kohn_vir_energy;
   res.kohn_tf12_cabs_triples_energy = kohn_cabs_energy;
   res.kohn_tf12_truncation = std::move(kohn_truncation);
@@ -2302,6 +2438,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     res.tplus_f12_occ = options.enable_f12 ? e_f12_occ : std::vector<double>(n_occ, 0.0);
     res.tplus_triples_occ = std::move(tplus_triples_occ_out);
     res.tplus_scale_factors = std::move(tplus_scales_out);
+    res.tplus_mp2_occ_alpha = res.tplus_mp2_occ;
+    res.tplus_f12_occ_alpha = res.tplus_f12_occ;
+    res.tplus_triples_occ_alpha = res.tplus_triples_occ;
+    res.tplus_scale_factors_alpha = res.tplus_scale_factors;
   }
   res.total_energy =
       res.hf_energy + res.cabs_singles_energy + res.ccsd_f12b_corr_energy + res.triples_energy;
@@ -2338,6 +2478,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   res.internal_stability = state.internal_stability;
   res.external_stability = state.external_stability;
   res.frozen_occupied_indices = occ_space.frozen_indices;
+  res.has_boundary_shell_gap = occ_space.has_boundary_shell_gap;
+  res.boundary_shell_gap_eh = occ_space.boundary_shell_gap_eh;
 
   // 8. Analytic nuclear forces via F12b Lambda-equations, AOT ladder/V-tile pullbacks, and CPHF!
   // Solve the Lambda linear system in the unitary packed simultaneous-pair-symmetric subspace
@@ -2402,7 +2544,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                                       std::vector<std::vector<double>>* bar_v_vv_out,
                                       std::vector<std::vector<double>>* bar_v_vo_out,
                                       std::vector<std::vector<double>>* bar_v_ov_out) {
-      if (!options.enable_f12) return;
+      if (!ccsd_f12_coupling) return;
       std::vector<double> bar_d_off(vv, 0.0);
       for (std::size_t i = 0; i < n_occ; ++i) {
         std::fill(act_sel_m.begin(), act_sel_m.end(), 0.0);
@@ -2486,7 +2628,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     // bar_raw_f12 + bar_metric_f12.
     auto pullback_c_raw = [&](const std::vector<std::vector<double>>& bar_c_raw,
                               MolecularF12RiCotangents& cot) {
-      if (!options.enable_f12) return;
+      if (!ccsd_f12_coupling) return;
       std::vector<double> f_vc(n_vir * n_cabs, 0.0);
       for (std::size_t a = 0; a < n_vir; ++a) {
         for (std::size_t x = 0; x < n_cabs; ++x) {
@@ -2544,7 +2686,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
                               const std::vector<std::vector<double>>& bar_v_vo,
                               const std::vector<std::vector<double>>& bar_v_ov,
                               MolecularF12RiCotangents& cot) {
-      if (!options.enable_f12) return;
+      if (!ccsd_f12_coupling) return;
       auto pullback_v_block = [&](const std::vector<double>& gem_obs,
                                   const std::vector<std::size_t>& left_idx,
                                   const std::vector<std::size_t>& right_idx,
@@ -2690,7 +2832,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     rccsd_residual_vjp_aot(df_g, t1, t2, 0.0, lam_cc_1, lam_cc_2, dummy_t1, dummy_t2,
                            &(*delta_cc_cot), active_occ, n_occ_full, n_mo_full, n_ri, plan,
                            total_work);
-    if (options.enable_f12) {
+    if (ccsd_f12_coupling) {
       apply_f12_pair_res_vjp(lam_cc_1, lam_cc_2, nullptr, &bar_c_raw_cc, &bar_v_vv_raw_cc,
                              &bar_v_vo_raw_cc, &bar_v_ov_raw_cc);
       pullback_c_raw(bar_c_raw_cc, *delta_cc_cot);
@@ -2698,8 +2840,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     }
 
     // 8b. Solve (T)/(T+) Lambda-equations if triples requested: A^T lambda_t = -grad_t_t.
-    if (effective_triples_model == F12TriplesModel::ConventionalT ||
-        effective_triples_model == F12TriplesModel::TPlus) {
+    if (effective_triples_model == F12TriplesModel::ConventionalT || run_tplus_scaling) {
       std::vector<double> rhs_t(pack_dim, 0.0);
       pack_rhf_grad(grad_t1_t, grad_t2_t, rhs_t, -1.0);
       const auto lam_t_res = detail::solve_lambda_budgeted_diis_or_gmres(
@@ -2714,7 +2855,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       rccsd_residual_vjp_aot(df_g, t1, t2, 0.0, lam_t_1, lam_t_2, dummy_t1, dummy_t2,
                              &(*triples_cot), active_occ, n_occ_full, n_mo_full, n_ri, plan,
                              total_work);
-      if (options.enable_f12) {
+      if (ccsd_f12_coupling) {
         std::vector<std::vector<double>> bc_t(oo), bvv_t(oo), bvo_t(oo), bov_t(oo);
         for (std::size_t i = 0; i < n_occ; ++i)
           for (std::size_t j = i; j < n_occ; ++j) {
