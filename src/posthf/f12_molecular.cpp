@@ -21,6 +21,7 @@
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 namespace generativeqc::f12 {
 namespace {

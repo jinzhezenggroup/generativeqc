@@ -25,6 +25,7 @@
 #include "response/linear_problem.hpp"
 #include "response/native_gmres.hpp"
 #include "response/solve.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 namespace generativeqc::f12 {
 

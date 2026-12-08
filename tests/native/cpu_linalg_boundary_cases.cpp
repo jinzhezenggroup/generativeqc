@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "tensor/cpu_gemm_compensated.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 int main(int argc, char** argv) {

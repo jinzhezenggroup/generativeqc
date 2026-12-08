@@ -48,18 +48,6 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
               const double* a, const double* b, double* c, double alpha = 1.0, double beta = 0.0,
               const CpuLinalgPlan& plan = {});
 
-/** Compensated double-double row-major GEMM:
- *   C := alpha * op(A) * op(B) + beta * C
- *
- * Accumulates inner products in TwoProd/FMA + TwoSum double-double precision to
- * avoid catastrophic cancellation under ill-conditioned RI metrics (cond(J) ~ 1e10).
- * Uses bounded native-host row parallelism for large shapes (disabled under Emscripten;
- * bitwise-identical across thread counts).
- */
-void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
-                          double alpha, const double* a, std::size_t lda, const double* b,
-                          std::size_t ldb, double beta, double* c, std::size_t ldc);
-
 /** Square rank-2 congruence transform with row-major storage.
  * `coefficient_transpose == 'T'` computes result := C^T * A * C.
  * `coefficient_transpose == 'N'` computes result := C * A * C^T.

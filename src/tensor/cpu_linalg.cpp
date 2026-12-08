@@ -7,6 +7,8 @@
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+
+#include "tensor/cpu_gemm_compensated.hpp"
 #ifndef __EMSCRIPTEN__
 #include <system_error>
 #include <thread>
