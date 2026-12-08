@@ -9,7 +9,7 @@ via BLAS/cuBLAS ``dgemm`` rather than hand-written C++ loops.
 from __future__ import annotations
 
 from fractions import Fraction
-from itertools import permutations, product
+from itertools import product
 
 from generativeqc_compiler.tensor import (
     Index,
@@ -33,7 +33,14 @@ from generativeqc_compiler.tensor.runtime_aot import (
     prepare_runtime_program,
 )
 
-_RHF_PERMS: tuple[tuple[int, int, int], ...] = tuple(permutations((0, 1, 2)))
+_RHF_PERMS: tuple[tuple[int, int, int], ...] = (
+    (0, 1, 2),
+    (0, 2, 1),
+    (1, 0, 2),
+    (1, 2, 0),
+    (2, 0, 1),
+    (2, 1, 0),
+)
 _CYCLIC: tuple[tuple[int, int, int], ...] = ((0, 1, 2), (1, 2, 0), (2, 0, 1))
 _OCC_NAMES = ("i", "j", "k")
 
