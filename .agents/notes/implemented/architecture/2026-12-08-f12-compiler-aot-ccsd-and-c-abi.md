@@ -19,7 +19,9 @@ CUDA force paths silently fell back to CPU while reporting `BACKEND_CUDA`.
 
 ## Decision
 
-1. **Zero hand-written residuals or adjoints**:
+1. **Compiler-owned CC/F12/DF-UMP2 residuals and adjoints** (leaving only
+   low-level robust-DF 3-center pair-matrix factorization helpers such as
+   `pullback_robust_df_pair_matrix` native):
    - **RHF DF-CCSD-F12b**: `python/generativeqc_compiler/cc/df_lambda.py` emits
      dynamic-shape BLAS-backed `generated_f12_df_rccsd_core_cpu.hpp`
      (`primal`, `rhs`, `transpose`, and all 8 retained `parameter_*` VJPs with

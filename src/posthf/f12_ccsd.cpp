@@ -2526,12 +2526,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           apply_f12_pair_res_vjp(l1, l2, &bt1_span, nullptr, nullptr, nullptr, nullptr);
           pack_rhf_grad(bt1, bt2, y, 1.0);
         });
+    constexpr std::size_t kLambdaWorkspaceBudgetBytes = 1024ULL << 20;
     response::GmresOptions gmres_opts{};
     gmres_opts.relative_tolerance = 1.0e-12;
     gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.max_workspace_bytes = kLambdaWorkspaceBudgetBytes;
     gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * pack_dim);
-    const auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.restart = restart;
+    auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    while (lambda_plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 8) {
+      restart = std::max<std::size_t>(8, restart / 2);
+      gmres_opts.restart = restart;
+      lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    }
 
     // Helper: pull back raw pair bar_c_raw[i*n_occ+j] (i <= j) into bar_fock + bar_fit_corr +
     // bar_raw_f12 + bar_metric_f12.

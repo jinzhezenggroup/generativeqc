@@ -35,8 +35,10 @@ Date: 2026-12-08
      verified against two-step Richardson FD for both all-electron and mixed
      AE/ECP (`BrF`, `FI`) molecules.
    - Under `DluLocalR` and `DluMolecularR`, scalar-ECP centers are explicitly
-     skipped during relativistic decoupling (`X = 0`, `R_atom = I` on ECP blocks)
-     and their scalar ECP potential is added once without double-counting.
+     skipped during relativistic decoupling (`X = I` and `X_W = 0` on ECP
+     blocks, with `R_atom = I` under `DluLocalR` and global molecular `R`
+     computed across the full molecule under `DluMolecularR`) and their scalar
+     ECP potential is added once without double-counting.
 2. **Scoped power-2 ECP analytic/grid split**:
    - Restricted the linear `s`/`p`/`d` analytic split and adaptive grid ladder
      to physical pure power-2 MDF/Stuttgart ECPs (`all_power_two`), preserving
@@ -81,7 +83,9 @@ Date: 2026-12-08
   invariance to `< 1e-14 Ha`; incompatible `ΔCV` guard verified.
 - `generativeqc_f12_3588_part3_track_d_tests`: All three X2C variants
   (`full_x2c_1e`, `dlu_local_r`, `dlu_molecular_r`) verified on all-electron
-  and mixed AE/ECP (`BrF`, `FI`) energies and Richardson FD forces (`< 1e-8 Eh/bohr`).
+  energies and Richardson FD forces (`< 1e-8 Eh/bohr`); `dlu_local_r` and
+  `dlu_molecular_r` verified on mixed AE/ECP (`BrF`, `FI`) energies and forces
+  while `full_x2c_1e` explicitly rejects mixed AE/ECP systems.
 - `generativeqc_f12_3588_part4_focal_tests`: `NaI+` equilibrium and stretched
   `NaBr` shell-gap guard rejection + Löwdin shell-character recovery verified.
 - `pytest tests/python/test_native_ecp_direction.py`: passes with `all_power_two`

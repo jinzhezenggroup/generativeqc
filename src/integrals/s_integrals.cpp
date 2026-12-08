@@ -70,10 +70,13 @@ void run_df_host_parallel_workers(unsigned nthreads, Fn&& fn) {
     return;
   }
 #if !defined(__EMSCRIPTEN__)
+  std::exception_ptr first_exc;
+  std::mutex exc_mutex;
   std::vector<std::thread> workers;
   workers.reserve(nthreads - 1U);
-  // Join any started threads on scope exit so a thread-launch exception cannot
-  // leave a joinable std::thread and trigger std::terminate().
+  // Join any started threads on scope exit before destroying exc_mutex/first_exc
+  // so a worker exception or thread-launch failure cannot access destroyed state
+  // or trigger std::terminate().
   struct WorkerJoinGuard {
     std::vector<std::thread>& threads;
     ~WorkerJoinGuard() {
@@ -82,20 +85,29 @@ void run_df_host_parallel_workers(unsigned nthreads, Fn&& fn) {
       }
     }
   } join_guard{workers};
-  std::exception_ptr first_exc;
-  std::mutex exc_mutex;
+  unsigned launched_end = nthreads;
   for (unsigned tid = 1U; tid < nthreads; ++tid) {
-    workers.emplace_back([&, tid] {
-      try {
-        fn(tid, nthreads);
-      } catch (...) {
-        std::lock_guard<std::mutex> lock(exc_mutex);
-        if (!first_exc) first_exc = std::current_exception();
-      }
-    });
+    try {
+      workers.emplace_back([&, tid] {
+        try {
+          fn(tid, nthreads);
+        } catch (...) {
+          std::lock_guard<std::mutex> lock(exc_mutex);
+          if (!first_exc) first_exc = std::current_exception();
+        }
+      });
+    } catch (const std::system_error&) {
+      // Host refused additional threads; finish partition 0 and all unstarted
+      // partitions [tid, nthreads) on the calling thread with the same stride.
+      launched_end = tid;
+      break;
+    }
   }
   try {
     fn(0U, nthreads);
+    for (unsigned tid = launched_end; tid < nthreads; ++tid) {
+      fn(tid, nthreads);
+    }
   } catch (...) {
     std::lock_guard<std::mutex> lock(exc_mutex);
     if (!first_exc) first_exc = std::current_exception();
