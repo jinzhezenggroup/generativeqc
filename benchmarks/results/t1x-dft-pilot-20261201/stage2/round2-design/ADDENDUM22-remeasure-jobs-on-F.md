@@ -76,7 +76,7 @@ A 5–7 h Job is therefore at real risk of reclamation during timing, and the ru
 
 **Same platform settings as the Jobs.** The four notebooks run in 分布式训练空间 under CQ-NexChem, with the same settings as the 589b5c1 Jobs:
 - compute group `开发区-H100-cuda13.2版本-183核`;
-- image `generativeqc-science-py311-cuda129:20261015`;
+- base image `generativeqc-science-py311-cuda129:20261015`. A notebook that the idle rule has stopped is restarted from a stopsave image of its previous container. Such an image is the base image plus that container's later changes, including `/tmp`. The base image is what `notebook status` prints. The image a run actually used is the last "Successfully pulled image" event of its notebook, which is recorded in the launch receipts. NB4 and NB5 run the base image. NB2 runs `…:stopsave-gqc-dft-t1x-wb97x-1207b-dcede-20261208040026`. The entry gate's NB1 and NB2 runs also used stopsave containers. Each run's `container-baseline.json` records the CUDA and CuPy variables its container carries;
 - 1 GPU / 20 CPU / 200 GiB;
 - requested priority 4, read back as NORMAL.
 
@@ -116,7 +116,7 @@ On each notebook, the GPU work of a run begins within about 10 minutes of launch
 
 **Placement change for an earlier launch** (about 07:20Z). At about 07:17Z the user asked to start directly.
 - NB3's clock reaches 3 h at 08:27Z, so NB3 could not take a launch soon after the gate (about 08:20Z).
-- A fifth notebook, NB5 `gqc-dft-t1x-wb97x-1208e`, was therefore created. It reached RUNNING at 07:18:20Z on qb-prod-gpu027, in the same group with the same image, quota and priority (4, read back as NORMAL). Its 18 h window ends 12-09 01:18Z.
+- A fifth notebook, NB5 `gqc-dft-t1x-wb97x-1208e`, was therefore created. It reached RUNNING at 07:18:20Z on qb-prod-gpu027, in the same group with the same base image (pulled as `…:20261015`), quota and priority (4, read back as NORMAL). Its 18 h window ends 12-09 01:18Z.
 - `extension-l3` moves to NB5. NB3 becomes the spare and runs nothing during the measurement.
 - The other placements are unchanged:
   - `measure-l5` on NB4;
