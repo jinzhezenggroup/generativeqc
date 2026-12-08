@@ -684,3 +684,368 @@ void instantiate_triples_cuda(
         f"nvcc compile failed:\n{res.stderr or res.stdout}"
     )
     assert obj_out.exists()
+
+
+def test_robust_df_pair_and_rhf_uhf_triples_aot_oracles_and_vjp(tmp_path: Path) -> None:
+    """Verify robust-DF pair and RHF/UHF (T) AOT kernels vs oracles, FD VJP, and CPU compile."""
+    from generativeqc_compiler.cc.f12_triples_aot import (
+        build_rhf_triple_ijk_program,
+        build_uhf_triple_aab_program,
+        build_uhf_triple_same_spin_program,
+        emit_rhf_triples_aot_cpu,
+        emit_rhf_triples_aot_cuda,
+        emit_uhf_triples_aab_aot_cpu,
+        emit_uhf_triples_aab_aot_cuda,
+        emit_uhf_triples_ss_aot_cpu,
+        emit_uhf_triples_ss_aot_cuda,
+    )
+    from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
+    from generativeqc_compiler.cc.uccsd_triples import build_tile_program
+    from generativeqc_compiler.tensor.robust_density_fit import (
+        build_robust_df_pair_program,
+        emit_robust_df_pair_aot_cpu,
+        emit_robust_df_pair_aot_cuda,
+    )
+
+    rng = np.random.default_rng(3604)
+    eps = 1.0e-6
+
+    # 1. Dunlap robust-DF pair matrix + VJP FD + compiled C++ execution at dynamic shape.
+    rdf_prog = build_robust_df_pair_program(5, 3, 4)
+    rdf_vjp = transpose_program(rdf_prog, ("matrix",)).program
+    fl = rng.normal(size=(5, 3))
+    rl = rng.normal(size=(5, 3))
+    fr = rng.normal(size=(5, 4))
+    rr = rng.normal(size=(5, 4))
+    met = rng.normal(size=(5, 5))
+    met = 0.5 * (met + met.T)
+    bar_m = rng.normal(size=(3, 4))
+    ref_m = fl.T @ (rr - met @ fr) + rl.T @ fr
+    rdf_feed = {
+        "fit_left": fl,
+        "raw_left": rl,
+        "fit_right": fr,
+        "raw_right": rr,
+        "metric": met,
+    }
+    got_m = execute(rdf_prog, rdf_feed).outputs["matrix"]
+    np.testing.assert_allclose(got_m, ref_m, rtol=1e-13, atol=1e-13)
+    rdf_bars = execute(rdf_vjp, {**rdf_feed, "bar_matrix": bar_m}).outputs
+    for key, arr in rdf_feed.items():
+        d = rng.normal(size=arr.shape)
+        fp = float(
+            np.sum(
+                bar_m
+                * execute(rdf_prog, {**rdf_feed, key: arr + eps * d}).outputs["matrix"]
+            )
+        )
+        fm = float(
+            np.sum(
+                bar_m
+                * execute(rdf_prog, {**rdf_feed, key: arr - eps * d}).outputs["matrix"]
+            )
+        )
+        fd = (fp - fm) / (2.0 * eps)
+        ana = float(np.sum(rdf_bars["bar_" + key] * d))
+        assert abs(fd - ana) < 1.0e-9 * (1.0 + abs(fd))
+
+    # Compile and execute emitted CPU robust_df_pair header at a distinct runtime shape (6, 4, 5).
+    rdf_hdr = emit_robust_df_pair_aot_cpu(namespace="rdf_test")
+    assert "run_row_major_gemm(" in rdf_hdr and "flat %" not in rdf_hdr
+    assert "cublasDgemm" in emit_robust_df_pair_aot_cuda(namespace="rdf_cu")
+    rdf_driver = (
+        _HOST_GEMM_CPP
+        + r"""
+#include "rdf_aot.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int eval_rdf(
+    std::size_t n_aux, std::size_t n_rows, std::size_t n_cols,
+    const double* fl, const double* rl, const double* fr, const double* rr, const double* met,
+    const double* bar_m, double* m_out, double* bar_fl, double* bar_met) {
+  try {
+    rdf_test::robust_df_pair_primal_Inputs pin{};
+    pin.fit_left = fl; pin.raw_left = rl; pin.fit_right = fr; pin.raw_right = rr; pin.metric = met;
+    std::vector<double> pa(rdf_test::robust_df_pair_primal_arena_elements(n_aux, n_rows, n_cols));
+    auto pout = rdf_test::run_robust_df_pair_primal_cpu(n_aux, n_rows, n_cols, pin, pa.data(), pa.size(), ref_gemm);
+    std::memcpy(m_out, pout.matrix, n_rows * n_cols * sizeof(double));
+    rdf_test::robust_df_pair_vjp_Inputs vin{};
+    vin.bar_matrix = bar_m; vin.fit_left = fl; vin.raw_left = rl; vin.fit_right = fr; vin.raw_right = rr; vin.metric = met;
+    std::vector<double> va(rdf_test::robust_df_pair_vjp_arena_elements(n_aux, n_rows, n_cols));
+    auto vout = rdf_test::run_robust_df_pair_vjp_cpu(n_aux, n_rows, n_cols, vin, va.data(), va.size(), ref_gemm);
+    std::memcpy(bar_fl, vout.bar_fit_left, n_aux * n_rows * sizeof(double));
+    std::memcpy(bar_met, vout.bar_metric, n_aux * n_aux * sizeof(double));
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    lib = _compile_shared_lib(tmp_path, "rdf_aot", rdf_hdr, rdf_driver)
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.eval_rdf.argtypes = [ctypes.c_size_t] * 3 + [dp] * 9
+    lib.eval_rdf.restype = ctypes.c_int
+    fl2 = rng.normal(size=(6, 4))
+    rl2 = rng.normal(size=(6, 4))
+    fr2 = rng.normal(size=(6, 5))
+    rr2 = rng.normal(size=(6, 5))
+    met2 = rng.normal(size=(6, 6))
+    met2 = 0.5 * (met2 + met2.T)
+    bm2 = rng.normal(size=(4, 5))
+    m_out = np.zeros((4, 5))
+    bfl_out = np.zeros((6, 4))
+    bmet_out = np.zeros((6, 6))
+    assert (
+        lib.eval_rdf(
+            6,
+            4,
+            5,
+            _dptr(fl2),
+            _dptr(rl2),
+            _dptr(fr2),
+            _dptr(rr2),
+            _dptr(met2),
+            _dptr(bm2),
+            _dptr(m_out),
+            _dptr(bfl_out),
+            _dptr(bmet_out),
+        )
+        == 0
+    )
+    np.testing.assert_allclose(
+        m_out, fl2.T @ (rr2 - met2 @ fr2) + rl2.T @ fr2, rtol=1e-13, atol=1e-13
+    )
+    np.testing.assert_allclose(
+        bfl_out, (rr2 - met2 @ fr2) @ bm2.T, rtol=1e-13, atol=1e-13
+    )
+    np.testing.assert_allclose(bmet_out, -(fl2 @ bm2) @ fr2.T, rtol=1e-13, atol=1e-13)
+
+    # 2. S3-symmetric RHF (T) per-triple primal + VJP FD & ordered-triangle invariance.
+    o, v = 3, 3
+    v_ovvv = rng.normal(size=(o, v, v, v)) * 0.2
+    vo_oov = rng.normal(size=(o, o, o, v)) * 0.2
+    t2 = rng.normal(size=(o, o, v, v)) * 0.1
+    t2 = 0.5 * (t2 + t2.transpose(1, 0, 3, 2))
+    t1 = rng.normal(size=(o, v)) * 0.1
+    ovov_oo = rng.normal(size=(o, o, v, v)) * 0.2
+    ovov_oo = 0.5 * (ovov_oo + ovov_oo.transpose(1, 0, 3, 2))
+    eps_o = np.array([-0.9, -0.5, -0.25])
+    eps_v = np.array([0.2, 0.6, 1.1])
+    rhf_prog = build_rhf_triple_ijk_program(o, v)
+    rhf_vjp = transpose_program(rhf_prog, ("e_triple",)).program
+
+    def rhf_feed_for(i: int, j: int, k: int) -> dict[str, np.ndarray]:
+        return {
+            "v_i": v_ovvv[i],
+            "v_j": v_ovvv[j],
+            "v_k": v_ovvv[k],
+            "t2_i": t2[i],
+            "t2_j": t2[j],
+            "t2_k": t2[k],
+            "t2_ij": t2[i, j],
+            "t2_ik": t2[i, k],
+            "t2_ji": t2[j, i],
+            "t2_jk": t2[j, k],
+            "t2_ki": t2[k, i],
+            "t2_kj": t2[k, j],
+            "vo_ij": vo_oov[i, j],
+            "vo_ik": vo_oov[i, k],
+            "vo_ji": vo_oov[j, i],
+            "vo_jk": vo_oov[j, k],
+            "vo_ki": vo_oov[k, i],
+            "vo_kj": vo_oov[k, j],
+            "ovov_ij": ovov_oo[i, j],
+            "ovov_ik": ovov_oo[i, k],
+            "ovov_jk": ovov_oo[j, k],
+            "t1_i": t1[i],
+            "t1_j": t1[j],
+            "t1_k": t1[k],
+            "eps_v": eps_v,
+            "e_ijk": np.array(eps_o[i] + eps_o[j] + eps_o[k]),
+        }
+
+    e_012 = float(execute(rhf_prog, rhf_feed_for(0, 1, 2)).outputs["e_triple"])
+    e_120 = float(execute(rhf_prog, rhf_feed_for(1, 2, 0)).outputs["e_triple"])
+    e_210 = float(execute(rhf_prog, rhf_feed_for(2, 1, 0)).outputs["e_triple"])
+    assert abs(e_012 - e_120) < 1e-14 and abs(e_012 - e_210) < 1e-14
+    f012 = rhf_feed_for(0, 1, 2)
+    r_bars = execute(rhf_vjp, {**f012, "bar_e_triple": np.array(1.0)}).outputs
+    for key in ("v_i", "t2_jk", "t2_i", "vo_jk", "ovov_ij", "t1_k", "eps_v", "e_ijk"):
+        d = rng.normal(size=f012[key].shape)
+        fp = float(
+            execute(rhf_prog, {**f012, key: f012[key] + eps * d}).outputs["e_triple"]
+        )
+        fm = float(
+            execute(rhf_prog, {**f012, key: f012[key] - eps * d}).outputs["e_triple"]
+        )
+        fd = (fp - fm) / (2.0 * eps)
+        ana = float(np.sum(r_bars["bar_" + key] * d))
+        assert abs(fd - ana) < 1.0e-9 * (1.0 + abs(fd))
+
+    # 3. UHF same-spin (aaa) & mixed-spin (aab, abb) vs uccsd_triples.py oracle.
+    def asym_oovv(x: np.ndarray) -> np.ndarray:
+        x = 0.5 * (x - x.transpose(1, 0, 2, 3))
+        return 0.5 * (x - x.transpose(0, 1, 3, 2))
+
+    oa, ob, va, vb = 3, 2, 4, 3
+    layout = UCCSDLayout(oa, ob, va, vb)
+    t1a = rng.normal(size=(oa, va)) * 0.1
+    t1b = rng.normal(size=(ob, vb)) * 0.1
+    fov_a = rng.normal(size=(oa, va)) * 0.1
+    fov_b = rng.normal(size=(ob, vb)) * 0.1
+    t2aa = asym_oovv(rng.normal(size=(oa, oa, va, va)) * 0.1)
+    t2bb = asym_oovv(rng.normal(size=(ob, ob, vb, vb)) * 0.1)
+    t2ab = rng.normal(size=(oa, ob, va, vb)) * 0.1
+    goovv_aa = asym_oovv(rng.normal(size=(oa, oa, va, va)) * 0.2)
+    goovv_bb = asym_oovv(rng.normal(size=(ob, ob, vb, vb)) * 0.2)
+    goovv_ab = rng.normal(size=(oa, ob, va, vb)) * 0.2
+
+    def asym_oo(x: np.ndarray) -> np.ndarray:
+        return 0.5 * (x - x.transpose(1, 0, 2, 3))
+
+    def asym_vv(x: np.ndarray) -> np.ndarray:
+        return 0.5 * (x - x.transpose(0, 1, 3, 2))
+
+    gooov_aa = asym_oo(rng.normal(size=(oa, oa, oa, va)) * 0.2)
+    gooov_bb = asym_oo(rng.normal(size=(ob, ob, ob, vb)) * 0.2)
+    gooov_ab = rng.normal(size=(oa, ob, oa, vb)) * 0.2
+    gooov_ba = rng.normal(size=(ob, oa, ob, va)) * 0.2
+    govvv_aa = asym_vv(rng.normal(size=(oa, va, va, va)) * 0.2)
+    govvv_bb = asym_vv(rng.normal(size=(ob, vb, vb, vb)) * 0.2)
+    govvv_ab = rng.normal(size=(oa, vb, va, vb)) * 0.2
+    govvv_ba = rng.normal(size=(ob, va, vb, va)) * 0.2
+    eps_oa = np.array([-0.9, -0.6, -0.3])
+    eps_ob = np.array([-0.8, -0.4])
+    eps_va = np.array([0.2, 0.5, 0.9, 1.4])
+    eps_vb = np.array([0.3, 0.7, 1.2])
+    full_feeds = {
+        "t1a": t1a,
+        "t1b": t1b,
+        "fov_aa": fov_a,
+        "fov_bb": fov_b,
+        "t2aa": t2aa,
+        "t2bb": t2bb,
+        "t2ab": t2ab,
+        "goovv_aaaa": goovv_aa,
+        "goovv_bbbb": goovv_bb,
+        "goovv_abab": goovv_ab,
+        "goovv_abba": -goovv_ab.transpose(0, 1, 3, 2),
+        "goovv_baab": -goovv_ab.transpose(1, 0, 2, 3),
+        "goovv_baba": goovv_ab.transpose(1, 0, 3, 2),
+        "gooov_aaaa": gooov_aa,
+        "gooov_bbbb": gooov_bb,
+        "gooov_abab": gooov_ab,
+        "gooov_baab": -gooov_ab.transpose(1, 0, 2, 3),
+        "gooov_baba": gooov_ba,
+        "gooov_abba": -gooov_ba.transpose(1, 0, 2, 3),
+        "govvv_aaaa": govvv_aa,
+        "govvv_bbbb": govvv_bb,
+        "govvv_abab": govvv_ab,
+        "govvv_abba": -govvv_ab.transpose(0, 1, 3, 2),
+        "govvv_baba": govvv_ba,
+        "govvv_baab": -govvv_ba.transpose(0, 1, 3, 2),
+        "eps_o_a": eps_oa,
+        "eps_o_b": eps_ob,
+        "eps_v_a": eps_va,
+        "eps_v_b": eps_vb,
+    }
+
+    def oracle(ch: str) -> float:
+        shape = tuple((oa if s == "a" else ob) for s in ch) + tuple(
+            (va if s == "a" else vb) for s in ch
+        )
+        tile = build_tile_program(layout, ch, shape)
+        tf = {op.name: full_feeds[op.source].transpose(op.axes) for op in tile.operands}
+        return float(execute(tile.program, tf).outputs["triples_energy"])
+
+    p_ss = build_uhf_triple_same_spin_program(oa, va)
+    e_aaa = float(
+        execute(
+            p_ss,
+            {
+                "t2_jk": t2aa[1, 2],
+                "t2_ki": t2aa[2, 0],
+                "t2_ij": t2aa[0, 1],
+                "govvv_i": govvv_aa[0],
+                "govvv_j": govvv_aa[1],
+                "govvv_k": govvv_aa[2],
+                "gooov_jk": gooov_aa[1, 2],
+                "gooov_ki": gooov_aa[2, 0],
+                "gooov_ij": gooov_aa[0, 1],
+                "t2_i": t2aa[0],
+                "t2_j": t2aa[1],
+                "t2_k": t2aa[2],
+                "goovv_jk": goovv_aa[1, 2],
+                "goovv_ki": goovv_aa[2, 0],
+                "goovv_ij": goovv_aa[0, 1],
+                "t1_i": t1a[0],
+                "t1_j": t1a[1],
+                "t1_k": t1a[2],
+                "fov_i": fov_a[0],
+                "fov_j": fov_a[1],
+                "fov_k": fov_a[2],
+                "eps_v": eps_va,
+                "e_o_sum": np.array(eps_oa[0] + eps_oa[1] + eps_oa[2]),
+            },
+        ).outputs["e_triple"]
+    )
+    assert abs(e_aaa - oracle("aaa")) < 1e-14
+
+    p_aab = build_uhf_triple_aab_program(oa, ob, va, vb)
+    t2ab_k = t2ab.transpose(1, 0, 2, 3).copy()
+    e_aab = sum(
+        float(
+            execute(
+                p_aab,
+                {
+                    "t2aa_ij": t2aa[ii, jj],
+                    "t2ab_ik": t2ab[ii, kk],
+                    "t2ab_jk": t2ab[jj, kk],
+                    "t2aa_i": t2aa[ii],
+                    "t2aa_j": t2aa[jj],
+                    "t2ab_i": t2ab[ii],
+                    "t2ab_j": t2ab[jj],
+                    "t2ab_k": t2ab_k[kk],
+                    "govvv_aa_i": govvv_aa[ii],
+                    "govvv_aa_j": govvv_aa[jj],
+                    "govvv_ab_i": govvv_ab[ii],
+                    "govvv_ab_j": govvv_ab[jj],
+                    "govvv_ba_k": govvv_ba[kk],
+                    "gooov_aa_ij": gooov_aa[ii, jj],
+                    "gooov_ab_ik": gooov_ab[ii, kk],
+                    "gooov_ab_jk": gooov_ab[jj, kk],
+                    "gooov_ba_ki": gooov_ba[kk, ii],
+                    "gooov_ba_kj": gooov_ba[kk, jj],
+                    "goovv_aa_ij": goovv_aa[ii, jj],
+                    "goovv_ab_ik": goovv_ab[ii, kk],
+                    "goovv_ab_jk": goovv_ab[jj, kk],
+                    "t1a_i": t1a[ii],
+                    "t1a_j": t1a[jj],
+                    "t1b_k": t1b[kk],
+                    "fov_a_i": fov_a[ii],
+                    "fov_a_j": fov_a[jj],
+                    "fov_b_k": fov_b[kk],
+                    "eps_va": eps_va,
+                    "eps_vb": eps_vb,
+                    "e_o_sum": np.array(eps_oa[ii] + eps_oa[jj] + eps_ob[kk]),
+                },
+            ).outputs["e_triple"]
+        )
+        for ii in range(oa)
+        for jj in range(ii + 1, oa)
+        for kk in range(ob)
+    )
+    assert abs(e_aab - oracle("aab")) < 1e-14
+
+    # 4. Verify CPU/CUDA AOT emission invariants (BLAS/cuBLAS lowering, zero flat %).
+    for emit_cpu, emit_cuda in (
+        (emit_rhf_triples_aot_cpu, emit_rhf_triples_aot_cuda),
+        (emit_uhf_triples_ss_aot_cpu, emit_uhf_triples_ss_aot_cuda),
+        (emit_uhf_triples_aab_aot_cpu, emit_uhf_triples_aab_aot_cuda),
+    ):
+        cpu_h = emit_cpu()
+        cuda_h = emit_cuda()
+        assert "run_row_major_gemm(" in cpu_h and "flat %" not in cpu_h
+        assert "cublasDgemm" in cuda_h

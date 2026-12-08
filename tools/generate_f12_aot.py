@@ -24,6 +24,14 @@ from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_v_tile_aot_cpu,
     emit_ccsd_f12_v_tile_aot_cuda,
 )
+from generativeqc_compiler.cc.f12_triples_aot import (
+    emit_rhf_triples_aot_cpu,
+    emit_rhf_triples_aot_cuda,
+    emit_uhf_triples_aab_aot_cpu,
+    emit_uhf_triples_aab_aot_cuda,
+    emit_uhf_triples_ss_aot_cpu,
+    emit_uhf_triples_ss_aot_cuda,
+)
 from generativeqc_compiler.cc.smooth_local_triples import (
     emit_smooth_local_triples_aot_cpu,
     emit_smooth_local_triples_aot_cuda,
@@ -90,12 +98,17 @@ from generativeqc_compiler.mp2.unrestricted_df_response import (
     emit_df_ump2_same_spin_aot_cpu,
     emit_df_ump2_same_spin_aot_cuda,
 )
+from generativeqc_compiler.tensor.robust_density_fit import (
+    emit_robust_df_pair_aot_cpu,
+    emit_robust_df_pair_aot_cuda,
+)
 
 HeaderSpec = tuple[str, Callable[[], str]]
 
 CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_cabs_singles_cpu.hpp", emit_cabs_singles_aot_cpu),
     ("generated_f12_coulomb_fit_cpu.hpp", emit_coulomb_fit_response_aot_cpu),
+    ("generated_f12_robust_df_pair_cpu.hpp", emit_robust_df_pair_aot_cpu),
     ("generated_f12_mp2_molecular_pair_cpu.hpp", emit_molecular_pair_aot_cpu),
     (
         "generated_f12_mp2_same_spin_cpu.hpp",
@@ -114,6 +127,9 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_ucc_df_ladder_cpu.hpp", emit_uccsd_df_virtual_ladder_aot_cpu),
     ("generated_f12_tplus_cpu.hpp", emit_tplus_aot_cpu),
     ("generated_f12_tf12_kohn_cpu.hpp", emit_kohn_tf12_aot_cpu),
+    ("generated_f12_rhf_triples_cpu.hpp", emit_rhf_triples_aot_cpu),
+    ("generated_f12_uhf_triples_ss_cpu.hpp", emit_uhf_triples_ss_aot_cpu),
+    ("generated_f12_uhf_triples_aab_cpu.hpp", emit_uhf_triples_aab_aot_cpu),
     ("generated_f12_ordinary_df_factors_cpu.hpp", emit_ordinary_df_factors_aot_cpu),
     ("generated_f12_df_ump2_same_cpu.hpp", emit_df_ump2_same_spin_aot_cpu),
     ("generated_f12_df_ump2_opp_cpu.hpp", emit_df_ump2_opp_spin_aot_cpu),
@@ -127,6 +143,7 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
 CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_cabs_singles_cuda.cuh", emit_cabs_singles_aot_cuda),
     ("generated_f12_coulomb_fit_cuda.cuh", emit_coulomb_fit_response_aot_cuda),
+    ("generated_f12_robust_df_pair_cuda.cuh", emit_robust_df_pair_aot_cuda),
     ("generated_f12_mp2_molecular_pair_cuda.cuh", emit_molecular_pair_aot_cuda),
     (
         "generated_f12_mp2_same_spin_cuda.cuh",
@@ -146,6 +163,9 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
         lambda: emit_tplus_aot_cuda(namespace="generativeqc::cc::tplus_cuda_aot"),
     ),
     ("generated_f12_tf12_kohn_cuda.cuh", emit_kohn_tf12_aot_cuda),
+    ("generated_f12_rhf_triples_cuda.cuh", emit_rhf_triples_aot_cuda),
+    ("generated_f12_uhf_triples_ss_cuda.cuh", emit_uhf_triples_ss_aot_cuda),
+    ("generated_f12_uhf_triples_aab_cuda.cuh", emit_uhf_triples_aab_aot_cuda),
     ("generated_f12_ordinary_df_factors_cuda.cuh", emit_ordinary_df_factors_aot_cuda),
     ("generated_f12_df_ump2_same_cuda.cuh", emit_df_ump2_same_spin_aot_cuda),
     ("generated_f12_df_ump2_opp_cuda.cuh", emit_df_ump2_opp_spin_aot_cuda),
