@@ -1,0 +1,36 @@
+{
+  "label": "entry gate on F",
+  "identities": {
+    "dev-l5": {
+      "revision": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+      "native_source_identity": "50b5e8a04e177b0d93a8f0acf7f40d027be0c41ccd84a6689d6b410a7d9607c9",
+      "library_sha256": "61fdb2c2936cf2ff7f23a28e120f142fd41f8effae27966f493dbe93ab32b6e4",
+      "config_sha256": "c1bb808a20e4cb23b36350767a2161bab6f558c0c17170bc206d7020928a41a2",
+      "acceptance_sha256": "45d4cb48ff9d4a07652b878618c26b0a9326a13ca59ecccf622dc8d98774f260",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    }
+  },
+  "placements": {
+    "dev-l5": {
+      "label": "entry gate on F",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu139",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "gpu_uuid": "GPU-5a69b2f4-4d94-153d-11fc-25bc881071d5",
+      "gpu_memory": "81559 MiB",
+      "driver": "595.58.03",
+      "pci": "00000000:3A:00.0",
+      "utc": "2026-12-08T04:50:49Z"
+    }
+  },
+  "windows": {
+    "dev-l5": {
+      "start": "2026-12-08T04:50:49Z",
+      "end": "2026-12-08T08:07:24Z",
+      "exit": 0,
+      "seconds": 11795.0,
+      "h100_card_hours": 3.276388888888889,
+      "archive_sha256": "574bc8ff61476ed262d0db443ecfbadfd8ac0fadc06ac674750e89453ac80f63"
+    }
+  }
+}

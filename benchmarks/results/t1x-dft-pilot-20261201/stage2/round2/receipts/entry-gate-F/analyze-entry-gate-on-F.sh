@@ -28,7 +28,7 @@ exec "$GQC_ENTRY_GATE_F_PYTHON" "$@"
 SHIM
     chmod 700 "$analysis_python"
 fi
-"$python" -I -B "$here/reduce-$label.py" join "$out/raw" "${scope[@]}" "$@"
+"$python" -I -B "$here/reduce-$label.py" join "$out/raw" ${scope[@]+"${scope[@]}"} "$@"
 analysis_exit=0
 bash "$frozen/gate-run.sh" "$frozen" "$analysis_python" analyze --results "$out/raw" --out "$out/analysis" \
     --revision "$revision" > "$out/frozen-analysis-$label.log" 2>&1 || analysis_exit=$?
@@ -36,5 +36,5 @@ if [[ "$analysis_exit" != 0 && ! -f "$out/analysis/gate-result.json" ]]; then
     tail -n 50 "$out/frozen-analysis-$label.log"
     exit "$analysis_exit"
 fi
-"$python" -I -B "$here/reduce-$label.py" report "$out/raw" "$frozen" "$out/analysis" "$receipt" "${scope[@]}"
+"$python" -I -B "$here/reduce-$label.py" report "$out/raw" "$frozen" "$out/analysis" "$receipt" ${scope[@]+"${scope[@]}"}
 exit "$analysis_exit"
