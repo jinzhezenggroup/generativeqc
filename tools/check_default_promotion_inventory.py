@@ -756,7 +756,10 @@ def _discover_ks_phase_values(root: Path) -> dict[str, str]:
         owner = re.sub(
             r"//[^\n]*|/\*.*?\*/", " ", _read(root / method), flags=re.DOTALL
         )
-        for name in re.findall(r'"(GENERATIVEQC_KS_INTEGRAL_RESPONSE_REUSE)"', owner):
+        for name in re.findall(
+            r'"(GENERATIVEQC_KS_INTEGRAL_RESPONSE_REUSE|GENERATIVEQC_CUDA_KS_FRONTIER_PROBE)"',
+            owner,
+        ):
             controls[f"ks-runtime:{name}"] = method.as_posix()
     geometry = Path("python/generativeqc/_stationary_composite_cuda.py")
     if (root / geometry).is_file():

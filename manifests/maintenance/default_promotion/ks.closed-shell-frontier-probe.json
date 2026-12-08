@@ -1,0 +1,24 @@
+{
+  "id": "ks.closed-shell-frontier-probe",
+  "classification": "already-default",
+  "controls": [
+    "ks-runtime:GENERATIVEQC_CUDA_KS_FRONTIER_PROBE"
+  ],
+  "owner_issues": [
+    3606
+  ],
+  "sources": [
+    "src/methods/dft_method.cpp",
+    "src/methods/ks_frontier_stability.hpp",
+    "src/dft/cuda_ks.cpp"
+  ],
+  "rationale": "Unset or any value other than exact 0 probes every converged closed-shell device-fused CUDA KS state along its canonical HOMO->LUMO rotation after energy and forces are final. A downhill state is line searched and restarted on the same owner; only a strictly lower state that passes the same probe is published, otherwise the item fails closed. Stable states keep their energy, forces and final-state token. Explicit 0 restores the unprobed incumbent, including internal saddles. The probe is a frontier-pair saddle rejection, not a full orbital-Hessian stability proof.",
+  "revisit_condition": "Revisit when a full CUDA RKS orbital-Hessian stability analysis exists, when a measured saddle has a negative mode without a frontier-pair component, or when source-matched cold E+F timing shows the probe cost exceeds one Fock build per converged item.",
+  "evidence": [
+    "tests/python/test_ks_frontier_stability_policy.py",
+    "tests/python/test_ks_frontier_stability_cuda.py",
+    "tests/python/test_preliminary_cuda_control.py",
+    "note:.agents/notes/implemented/numerics/2026-12-08-cuda-rks-frontier-stability-probe.md",
+    "issue:#3606"
+  ]
+}
