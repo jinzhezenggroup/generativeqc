@@ -56,11 +56,11 @@ Four single-H100 Jobs share one batch label: `measure-l3`, `measure-l5`, `extens
 - **Platform settings:**
   - CQ-NexChem, 分布式训练空间;
   - the 589b5c1 compute group `开发区-H100-cuda13.2版本-183核` with 1 GPU / 20 CPU / 200 GiB;
-  - the same image;
-  - the highest allowed priority, read back after submission;
-  - `--no-auto-fault-tolerance`.
+  - the same image, `generativeqc-science-py311-cuda129:20261015`;
+  - the highest allowed priority. The 589b5c1 Jobs requested 4, and the platform read it back as 20 NORMAL. The value is read back again after submission;
+  - `--public-path-mount-mode 0`, `--no-auto-fault-tolerance` and `--no-enable-notification`, as in 589b5c1.
 
-  The CLI has no maximum-runtime option.
+  The command is `bash $K/run-remeasure-F.sh BLOCK LEVEL BATCH measure-l3,measure-l5,extension-l3,extension-l5`. 589b5c1 ran its launcher with `sh`; this launcher needs `bash`. The CLI has no maximum-runtime option.
 - **Cost estimate,** based on 589b5c1, the entry-gate ratios and the block sizes: about 5–7 H100 hours per measure Job and 4–6 per extension Job, roughly 20–26 H100 card-hours in total. Wall time is about 7 hours.
 
 ## Before submission
@@ -71,7 +71,7 @@ Four single-H100 Jobs share one batch label: `measure-l3`, `measure-l5`, `extens
    - The input checker then found 48 streams and 960 counted structures.
    - The file inventory is in `remeasure-F/prep/`.
    - No extension structure has been computed.
-3. **Launcher rehearsal on NB3, tune block only.**
+3. **Launcher rehearsal on NB3, tune block only: done** 05:15–05:27Z, see `remeasure-F/rehearsal-nb3/NOTE.md`.
    - First, NB3's existing snapshot directory, left from the requalification, is moved aside.
    - The rehearsal runs at L3 with `REHEARSAL_STREAMS` set to one tune stream, `REHEARSAL_SHORT_STREAMS` set to one short stream, and a one-name batch.
    - It must show adoption and identity, the environment receipt, the step archives, the ledger lines and the barrier.
