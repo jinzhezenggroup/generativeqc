@@ -2,10 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+
+#include "tensor/cpu_gemm_compensated.hpp"
+#ifndef __EMSCRIPTEN__
+#include <system_error>
+#include <thread>
+#endif
 
 #include "solver/cpu/symmetric_eigen.hpp"
 
@@ -1348,6 +1355,163 @@ CpuSymmetricEigenResult cpu_symmetric_eigen(std::vector<double> matrix, std::siz
       n, solver::cpu::SymmetricEigenFamily::scalar_owned_row_major,
       absolute_off_diagonal_tolerance);
   return solver::cpu::execute_symmetric_eigen(prepared, std::move(matrix));
+}
+
+void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
+                          double alpha, const double* a, std::size_t lda, const double* b,
+                          std::size_t ldb, double beta, double* c, std::size_t ldc) {
+  if (m == 0 || n == 0) return;
+  if (!c) throw std::invalid_argument("CPU compensated GEMM received null output storage");
+  auto check_strided_footprint = [](std::size_t stored_rows, std::size_t stored_cols,
+                                    std::size_t ld) {
+    if (ld < stored_cols) {
+      throw std::invalid_argument("CPU compensated GEMM received invalid leading dimension");
+    }
+    if (stored_rows == 0 || stored_cols == 0) return;
+    const std::size_t max_elems = std::numeric_limits<std::size_t>::max() / sizeof(double);
+    const std::size_t last_row = stored_rows - 1;
+    if (last_row > 0 && ld > max_elems / last_row) {
+      throw std::length_error("CPU compensated GEMM strided matrix footprint overflows size_t");
+    }
+    const std::size_t row_span = last_row * ld;
+    if (stored_cols > max_elems - row_span) {
+      throw std::length_error("CPU compensated GEMM strided matrix footprint overflows size_t");
+    }
+  };
+  check_strided_footprint(m, n, ldc);
+  if (k == 0 || alpha == 0.0) {
+    for (std::size_t i = 0; i < m; ++i) {
+      double* row = c + i * ldc;
+      if (beta == 0.0) {
+        std::fill_n(row, n, 0.0);
+      } else if (beta != 1.0) {
+        for (std::size_t j = 0; j < n; ++j) row[j] *= beta;
+      }
+    }
+    return;
+  }
+  if (!a || !b) throw std::invalid_argument("CPU compensated GEMM received null input storage");
+  check_strided_footprint(trans_a ? k : m, trans_a ? m : k, lda);
+  check_strided_footprint(trans_b ? n : k, trans_b ? k : n, ldb);
+  const std::size_t mk = checked_matrix_elements(m, k);
+  const std::size_t nk = checked_matrix_elements(n, k);
+  const std::size_t mn = checked_matrix_elements(m, n);
+
+  struct CompensatedDouble {
+    double hi{0.0};
+    double lo{0.0};
+  };
+  auto dd_add = [](CompensatedDouble& acc, double val) noexcept {
+    const double s = acc.hi + val;
+    const double v = s - acc.hi;
+    const double e = (acc.hi - (s - v)) + (val - v);
+    const double t = acc.lo + e;
+    const double hi = s + t;
+    acc.lo = (s - hi) + t;
+    acc.hi = hi;
+  };
+  auto dd_fma = [&](CompensatedDouble& acc, double x, double y) noexcept {
+    const double p = x * y;
+    const double err = std::fma(x, y, -p);
+    dd_add(acc, p);
+    dd_add(acc, err);
+  };
+
+  std::vector<double> a_buf;
+  const double* a_rows = a;
+  std::size_t a_stride = lda;
+  if (trans_a) {
+    a_buf.resize(mk);
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t p = 0; p < k; ++p) {
+        a_buf[i * k + p] = a[p * lda + i];
+      }
+    }
+    a_rows = a_buf.data();
+    a_stride = k;
+  }
+  std::vector<double> b_buf;
+  const double* b_rows = b;
+  std::size_t b_stride = ldb;
+  if (!trans_b) {
+    b_buf.resize(nk);
+    for (std::size_t j = 0; j < n; ++j) {
+      for (std::size_t p = 0; p < k; ++p) {
+        b_buf[j * k + p] = b[p * ldb + j];
+      }
+    }
+    b_rows = b_buf.data();
+    b_stride = k;
+  }
+
+  auto compute_rows = [&](std::size_t row_begin, std::size_t row_end) {
+    for (std::size_t i = row_begin; i < row_end; ++i) {
+      const double* ar = a_rows + i * a_stride;
+      for (std::size_t j = 0; j < n; ++j) {
+        const double* br = b_rows + j * b_stride;
+        CompensatedDouble acc{};
+        for (std::size_t p = 0; p < k; ++p) {
+          dd_fma(acc, ar[p], br[p]);
+        }
+        const double sum = acc.hi + acc.lo;
+        c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * sum;
+      }
+    }
+  };
+
+#ifndef __EMSCRIPTEN__
+  const unsigned hw = std::thread::hardware_concurrency();
+  const bool large_work = m >= 8 && mn >= 1024 && k >= 16 && (mn >= 262144 / k);
+  const std::size_t n_threads =
+      (hw > 1 && large_work) ? std::min<std::size_t>({m, static_cast<std::size_t>(hw), 16}) : 1;
+  if (n_threads > 1) {
+    std::exception_ptr first_exc;
+    std::mutex exc_mutex;
+    std::vector<std::thread> workers;
+    workers.reserve(n_threads - 1);
+    struct WorkerJoinGuard {
+      std::vector<std::thread>& threads;
+      ~WorkerJoinGuard() {
+        for (auto& w : threads) {
+          if (w.joinable()) w.join();
+        }
+      }
+    } join_guard{workers};
+    const std::size_t chunk = (m + n_threads - 1) / n_threads;
+    std::size_t unstarted_row = m;
+    for (std::size_t t = 1; t < n_threads; ++t) {
+      const std::size_t r0 = t * chunk;
+      const std::size_t r1 = std::min(m, r0 + chunk);
+      if (r0 >= r1) continue;
+      try {
+        workers.emplace_back([&, r0, r1] {
+          try {
+            compute_rows(r0, r1);
+          } catch (...) {
+            std::lock_guard<std::mutex> lock(exc_mutex);
+            if (!first_exc) first_exc = std::current_exception();
+          }
+        });
+      } catch (const std::system_error&) {
+        unstarted_row = r0;
+        break;
+      }
+    }
+    try {
+      compute_rows(0, std::min(m, chunk));
+      if (unstarted_row < m) compute_rows(unstarted_row, m);
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(exc_mutex);
+      if (!first_exc) first_exc = std::current_exception();
+    }
+    for (auto& w : workers) {
+      if (w.joinable()) w.join();
+    }
+    if (first_exc) std::rethrow_exception(first_exc);
+    return;
+  }
+#endif
+  compute_rows(0, m);
 }
 
 }  // namespace generativeqc::tensor

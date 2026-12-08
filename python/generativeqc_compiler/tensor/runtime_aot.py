@@ -267,8 +267,7 @@ def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Pro
         if (
             contract is None
             or (contract.batch_labels and not allow_batch)
-            or not contract.m_labels
-            or not contract.n_labels
+            or not (contract.m_labels or contract.n_labels)
             or not contract.k_labels
         ):
             mapped[node] = current
@@ -386,8 +385,7 @@ def _packed_gemm_recipe(
     contract: GemmContract | None = gemm_contract(node)
     if (
         contract is None
-        or not contract.m_labels
-        or not contract.n_labels
+        or not (contract.m_labels or contract.n_labels)
         or not contract.k_labels
     ):
         return None
@@ -715,6 +713,48 @@ def _emit_arena_query(
     return lines
 
 
+def _emit_nested_loops(
+    dims: list[str],
+    vars_: list[str],
+    body_lines: list[str],
+    *,
+    base_indent: str = "  ",
+    track_flat: bool = False,
+) -> list[str]:
+    """Emit division-free nested loops over symbolic extents (no flat % /)."""
+    if not dims:
+        if track_flat:
+            return [
+                f"{base_indent}{{",
+                f"{base_indent}  const std::size_t flat = 0;",
+                *(f"{base_indent}  {line}" for line in body_lines),
+                f"{base_indent}}}",
+            ]
+        return [f"{base_indent}{line}" for line in body_lines]
+    lines: list[str] = []
+    indent = base_indent
+    if track_flat:
+        lines.append(f"{indent}{{")
+        indent += "  "
+        lines.append(f"{indent}std::size_t flat = 0;")
+    for var, dim in zip(vars_, dims, strict=True):
+        lines.append(
+            f"{indent}for (std::size_t {var} = 0; {var} < ({dim}); ++{var}) {{"
+        )
+        indent += "  "
+    for line in body_lines:
+        lines.append(f"{indent}{line}")
+    if track_flat:
+        lines.append(f"{indent}++flat;")
+    for _ in dims:
+        indent = indent[:-2]
+        lines.append(f"{indent}}}")
+    if track_flat:
+        indent = indent[:-2]
+        lines.append(f"{indent}}}")
+    return lines
+
+
 def _emit_cpu_node(
     node: Node,
     out_ptr: str,
@@ -741,31 +781,37 @@ def _emit_cpu_node(
             f"{_fraction_hex(coeff)} * {names[src]}[i]"
             for src, coeff in zip(node.inputs, node.attrs["coefficients"], strict=True)
         ]
+        # Keep the arithmetic loop exception-free so GCC/Clang auto-vectorize it,
+        # then audit finiteness in a separate pass preserving fail-closed semantics.
         lines += [
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    const double value = {' + '.join(terms)};",
-            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT add");',
-            f"    {out_ptr}[i] = value;",
+            f"    {out_ptr}[i] = {' + '.join(terms)};",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT add");',
             "  }",
         ]
     elif op == "multiply":
         a, b = names[node.inputs[0]], names[node.inputs[1]]
         lines += [
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    const double value = {a}[i] * {b}[i];",
-            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT multiply");',
-            f"    {out_ptr}[i] = value;",
+            f"    {out_ptr}[i] = {a}[i] * {b}[i];",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT multiply");',
             "  }",
         ]
     elif op == "divide":
         a, b = names[node.inputs[0]], names[node.inputs[1]]
         lines += [
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    const double denom = {b}[i];",
-            '    if (denom == 0.0) throw std::runtime_error("zero AOT denominator");',
-            f"    const double value = {a}[i] / denom;",
-            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT divide");',
-            f"    {out_ptr}[i] = value;",
+            f'    if ({b}[i] == 0.0) throw std::runtime_error("zero AOT denominator");',
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    {out_ptr}[i] = {a}[i] / {b}[i];",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT divide");',
             "  }",
         ]
     elif op == "power":
@@ -773,40 +819,46 @@ def _emit_cpu_node(
         exp_frac = Fraction(*node.attrs["exponent"])
         exp_hex = float(exp_frac).hex()
         if exp_frac == 2:
-            expr = "base * base"
+            expr = f"{a}[i] * {a}[i]"
         elif exp_frac == -1:
-            expr = "1.0 / base"
+            expr = f"1.0 / {a}[i]"
         elif exp_frac == Fraction(1, 2):
-            expr = "std::sqrt(base)"
+            expr = f"std::sqrt({a}[i])"
         elif exp_frac == Fraction(-1, 2):
-            expr = "1.0 / std::sqrt(base)"
+            expr = f"1.0 / std::sqrt({a}[i])"
         else:
-            expr = f"std::pow(base, {exp_hex})"
+            expr = f"std::pow({a}[i], {exp_hex})"
         lines += [
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    const double base = {a}[i];",
-            '    if (!(base > 0.0) || !std::isfinite(base)) throw std::runtime_error("nonpositive AOT power base");',
-            f"    const double value = {expr};",
-            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT power");',
-            f"    {out_ptr}[i] = value;",
+            f'    if (!({a}[i] > 0.0) || !std::isfinite({a}[i])) throw std::runtime_error("nonpositive AOT power base");',
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    {out_ptr}[i] = {expr};",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT power");',
             "  }",
         ]
     elif op in ("sqrt", "exp", "log"):
         a = names[node.inputs[0]]
-        guard = (
-            'if (!(x >= 0.0)) throw std::runtime_error("negative AOT sqrt");'
-            if op == "sqrt"
-            else 'if (!(x > 0.0)) throw std::runtime_error("nonpositive AOT log");'
-            if op == "log"
-            else ""
-        )
+        if op == "sqrt":
+            lines += [
+                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+                f'    if (!({a}[i] >= 0.0)) throw std::runtime_error("negative AOT sqrt");',
+                "  }",
+            ]
+        elif op == "log":
+            lines += [
+                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+                f'    if (!({a}[i] > 0.0)) throw std::runtime_error("nonpositive AOT log");',
+                "  }",
+            ]
         lines += [
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    const double x = {a}[i];",
-            *(["    " + guard] if guard else []),
-            f"    const double value = std::{op}(x);",
-            f'    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT {op}");',
-            f"    {out_ptr}[i] = value;",
+            f"    {out_ptr}[i] = std::{op}({a}[i]);",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT {op}");',
             "  }",
         ]
     elif op == "scaled_bilinear":
@@ -829,69 +881,47 @@ def _emit_cpu_node(
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
-        lines += [
-            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
-            "    std::size_t rem = flat;",
-        ]
-        out_coords = [""] * rank
-        for axis in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
-            out_coords[axis] = f"c{axis}"
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        out_coords = [f"c{axis}" for axis in range(rank)]
         src_coords = [""] * rank
         for out_axis, src_axis in enumerate(axes):
             src_coords[src_axis] = out_coords[out_axis]
         src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += [
-            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
-            "  }",
-        ]
+        lines += _emit_nested_loops(
+            dims,
+            out_coords,
+            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+            track_flat=True,
+        )
     elif op == "broadcast":
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
-        lines += [
-            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
-            "    std::size_t rem = flat;",
-        ]
-        coords = [""] * rank
-        used_axes = set(axes)
-        for axis in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            if axis in used_axes:
-                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
-            lines.append(f"    rem /= ({dim});")
-            coords[axis] = f"c{axis}"
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        coords = [f"c{axis}" for axis in range(rank)]
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
-        lines += [
-            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
-            "  }",
-        ]
+        lines += _emit_nested_loops(
+            dims,
+            coords,
+            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+            track_flat=True,
+        )
     elif op == "reduce":
         src = node.inputs[0]
         reduced = set(node.attrs["axes"])
-        src_size = _spec_size(src.spec, shape_spec, checked=True)
         src_rank = len(src.spec.indices)
-        lines += [
-            f"  std::fill_n({out_ptr}, {size}, 0.0);",
-            f"  for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
-            "    std::size_t rem = flat;",
-        ]
-        src_coords = [""] * src_rank
-        for axis in reversed(range(src_rank)):
-            dim = shape_spec.dimension_for_index(src.spec.indices[axis])
-            if axis not in reduced:
-                lines.append(f"    const std::size_t c{axis} = rem % ({dim});")
-            lines.append(f"    rem /= ({dim});")
-            src_coords[axis] = f"c{axis}"
+        dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        src_coords = [f"c{axis}" for axis in range(src_rank)]
         kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
         dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
+        lines.append(f"  std::fill_n({out_ptr}, {size}, 0.0);")
+        lines += _emit_nested_loops(
+            dims,
+            src_coords,
+            [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
+            track_flat=True,
+        )
         lines += [
-            f"    {out_ptr}[{dst_idx}] += {names[src]}[flat];",
-            "  }",
             f"  for (std::size_t i = 0; i < {size}; ++i) {{",
             f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT reduce");',
             "  }",
@@ -906,24 +936,21 @@ def _emit_cpu_node(
             shape_spec.offset_for_slice(src.spec.indices[ax], start, stop)
             for ax, (start, stop) in enumerate(ranges)
         ]
-        lines += [
-            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
-            "    std::size_t rem = flat;",
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        vars_ = [f"c{axis}" for axis in range(rank)]
+        src_coords = [
+            vars_[axis]
+            if offsets[axis] == "0"
+            else f"(({offsets[axis]}) + {vars_[axis]})"
+            for axis in range(rank)
         ]
-        src_coords = [""] * rank
-        for axis in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
-            off = offsets[axis]
-            src_coords[axis] = f"c{axis}" if off == "0" else f"(({off}) + c{axis})"
         src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += [
-            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
-            "  }",
-        ]
+        lines += _emit_nested_loops(
+            dims,
+            vars_,
+            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+            track_flat=True,
+        )
     elif op == "scatter_add":
         src = node.inputs[0]
         axis = node.attrs["axis"]
@@ -943,29 +970,23 @@ def _emit_cpu_node(
             offset = offset_fn(
                 node.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
-        src_size = _spec_size(src.spec, shape_spec, checked=True)
         rank = len(src.spec.indices)
-        lines += [
-            f"  std::fill_n({out_ptr}, {size}, 0.0);",
-            f"  for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
-            "    std::size_t rem = flat;",
+        dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        vars_ = [f"c{ax}" for ax in range(rank)]
+        dst_coords = [
+            f"(({offset}) + {vars_[ax]})"
+            if (ax == axis and offset != "0")
+            else vars_[ax]
+            for ax in range(rank)
         ]
-        dst_coords = [""] * rank
-        for ax in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(src.spec.indices[ax])
-            lines += [
-                f"    const std::size_t c{ax} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
-            if ax == axis and offset != "0":
-                dst_coords[ax] = f"(({offset}) + c{ax})"
-            else:
-                dst_coords[ax] = f"c{ax}"
         dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
-        lines += [
-            f"    {out_ptr}[{dst_idx}] += {names[src]}[flat];",
-            "  }",
-        ]
+        lines.append(f"  std::fill_n({out_ptr}, {size}, 0.0);")
+        lines += _emit_nested_loops(
+            dims,
+            vars_,
+            [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
+            track_flat=True,
+        )
     elif op == "indexed_gather":
         src = node.inputs[0]
         axis = node.attrs["axis"]
@@ -986,51 +1007,43 @@ def _emit_cpu_node(
                 src.spec.indices[axis], start, start + len(node.attrs["positions"])
             )
         rank = len(node.spec.indices)
-        lines += [
-            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
-            "    std::size_t rem = flat;",
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        vars_ = [f"c{ax}" for ax in range(rank)]
+        src_coords = [
+            f"(({offset}) + {vars_[ax]})"
+            if (ax == axis and offset != "0")
+            else vars_[ax]
+            for ax in range(rank)
         ]
-        src_coords = [""] * rank
-        for ax in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[ax])
-            lines += [
-                f"    const std::size_t c{ax} = rem % ({dim});",
-                f"    rem /= ({dim});",
-            ]
-            src_coords[ax] = (
-                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
-            )
         src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += [
-            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
-            "  }",
-        ]
+        lines += _emit_nested_loops(
+            dims,
+            vars_,
+            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+            track_flat=True,
+        )
     elif op == "concat":
         axis = node.attrs["axis"]
         rank = len(node.spec.indices)
         lines.append("  {")
         lines.append("    std::size_t axis_offset = 0;")
         for src in node.inputs:
-            src_size = _spec_size(src.spec, shape_spec, checked=True)
             src_axis_dim = shape_spec.dimension_for_index(src.spec.indices[axis])
-            lines += [
-                f"    for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
-                "      std::size_t rem = flat;",
+            dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+            vars_ = [f"c{ax}" for ax in range(rank)]
+            dst_coords = [
+                f"(axis_offset + {vars_[ax]})" if ax == axis else vars_[ax]
+                for ax in range(rank)
             ]
-            dst_coords = [""] * rank
-            for ax in reversed(range(rank)):
-                dim = shape_spec.dimension_for_index(src.spec.indices[ax])
-                lines += [
-                    f"      const std::size_t c{ax} = rem % ({dim});",
-                    f"      rem /= ({dim});",
-                ]
-                dst_coords[ax] = f"(axis_offset + c{ax})" if ax == axis else f"c{ax}"
             dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
-            lines += [
-                f"      {out_ptr}[{dst_idx}] = {names[src]}[flat];",
-                "    }",
-                f"    axis_offset = checked_add(axis_offset, {src_axis_dim});",
-            ]
+            lines += _emit_nested_loops(
+                dims,
+                vars_,
+                [f"{out_ptr}[{dst_idx}] = {names[src]}[flat];"],
+                base_indent="    ",
+                track_flat=True,
+            )
+            lines.append(f"    axis_offset = checked_add(axis_offset, {src_axis_dim});")
         lines.append("  }")
     elif op == "einsum":
         recipe = _packed_gemm_recipe(node, shape_spec)
@@ -1045,39 +1058,31 @@ def _emit_cpu_node(
         else:
             labels = node.attrs["labels"]
             output = tuple(node.attrs["output"])
-            dims = _label_dims(node, shape_spec)
-            reduced = [lbl for lbl in sorted(dims) if lbl not in output]
-            lines.append(f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{")
-            if output:
-                lines.append("    std::size_t rem = flat;")
-            for lbl in reversed(output):
-                dim = dims[lbl]
-                lines += [
-                    f"    const std::size_t l{lbl} = rem % ({dim});",
-                    f"    rem /= ({dim});",
-                ]
-            lines.append("    double sum = 0.0;")
-            indent = "    "
-            for lbl in reduced:
-                dim = dims[lbl]
-                lines.append(
-                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
-                )
-                indent += "  "
+            dims_map = _label_dims(node, shape_spec)
+            reduced = [lbl for lbl in sorted(dims_map) if lbl not in output]
+            out_dims = [dims_map[lbl] for lbl in output]
+            out_vars = [f"l{lbl}" for lbl in output]
             factors = []
             for src, src_labels in zip(node.inputs, labels, strict=True):
                 idx = _flat_coords_expr(
                     [f"l{lbl}" for lbl in src_labels], src.spec, shape_spec
                 )
                 factors.append(f"{names[src]}[{idx}]")
-            lines.append(f"{indent}sum += {' * '.join(factors)};")
-            for _ in reduced:
-                indent = indent[:-2]
-                lines.append(f"{indent}}}")
+            body: list[str] = ["double sum = 0.0;"]
+            body += _emit_nested_loops(
+                [dims_map[lbl] for lbl in reduced],
+                [f"l{lbl}" for lbl in reduced],
+                [f"sum += {' * '.join(factors)};"],
+                base_indent="",
+                track_flat=False,
+            )
+            body.append(
+                f"{out_ptr}[flat] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
+            )
+            lines += _emit_nested_loops(out_dims, out_vars, body, track_flat=True)
             lines += [
-                f"    const double value = {_fraction_hex(node.attrs['coefficient'])} * sum;",
-                '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT einsum");',
-                f"    {out_ptr}[flat] = value;",
+                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+                f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT einsum");',
                 "  }",
             ]
     else:

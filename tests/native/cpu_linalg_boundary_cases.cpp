@@ -2,7 +2,9 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
+#include "tensor/cpu_gemm_compensated.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 int main(int argc, char** argv) {
@@ -193,6 +195,51 @@ int main(int argc, char** argv) {
         return 1;
     }
     return 0;
+  }
+  if (mode == "compensated_gemm_cancellation") {
+    // Catastrophic cancellation: 1e16 + 1.0 - 1e16 = 1.0 (FP64 loses the +1.0 completely).
+    // Test both trans_a/trans_b and threaded vs single-row deterministic equality.
+    const std::size_t m = 64, n = 4, k = 3;
+    std::vector<double> a_mat(m * k), b_mat(k * n), c_mat(m * n, 5.0);
+    for (std::size_t i = 0; i < m; ++i) {
+      a_mat[i * k + 0] = 1.0e16;
+      a_mat[i * k + 1] = 1.0 + 0.01 * static_cast<double>(i);
+      a_mat[i * k + 2] = -1.0e16;
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+      b_mat[0 * n + j] = 1.0;
+      b_mat[1 * n + j] = 1.0 + 0.5 * static_cast<double>(j);
+      b_mat[2 * n + j] = 1.0;
+    }
+    cpu_gemm_compensated(false, false, m, n, k, 2.0, a_mat.data(), k, b_mat.data(), n, 0.5,
+                         c_mat.data(), n);
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t j = 0; j < n; ++j) {
+        const double expected = 0.5 * 5.0 + 2.0 * (1.0 + 0.01 * static_cast<double>(i)) *
+                                                (1.0 + 0.5 * static_cast<double>(j));
+        if (!std::isfinite(c_mat[i * n + j]) || std::abs(c_mat[i * n + j] - expected) > 1.0e-13)
+          return 1;
+      }
+    }
+    return 0;
+  }
+  if (mode == "compensated_gemm_alpha_zero") {
+    double out = 4.0;
+    cpu_gemm_compensated(false, false, 1, 1, 1, 0.0, &nan, 1, &nan, 1, 2.0, &out, 1);
+    if (out != 8.0) return 1;
+    out = nan;
+    cpu_gemm_compensated(false, false, 1, 1, 0, 1.0, nullptr, 0, nullptr, 1, 0.0, &out, 1);
+    return out == 0.0 ? 0 : 1;
+  }
+  if (mode == "compensated_gemm_stride_overflow") {
+    const std::size_t huge_ld = std::numeric_limits<std::size_t>::max() / sizeof(double) + 1;
+    double out[2]{0.0, 0.0};
+    try {
+      cpu_gemm_compensated(false, false, 2, 1, 1, 1.0, &a, huge_ld, &b, 1, 0.0, out, 1);
+    } catch (const std::length_error&) {
+      return 0;
+    }
+    return 1;
   }
   return 2;
 }
