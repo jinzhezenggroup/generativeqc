@@ -737,8 +737,18 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
     sync_guard.disarm();
   }
-  validate_and_symmetrize_extended_df_fock_cpu(fock_ri_host, n_ri, n_occ,
-                                               state.orbital_energies_obs);
+  validate_and_symmetrize_extended_df_fock_cpu(
+      fock_ri_host, n_ri, n_occ, state.orbital_energies_obs, state.jk_metric_condition_number);
+  // Upload the validated, symmetrized extended DF Fock matrix back to the device so
+  // downstream CUDA pair contractions and pullbacks consume the exact same Fock as CABS singles.
+  {
+    StreamSyncOnExit sync_guard(stream);
+    check_cuda(cudaMemcpyAsync(d_fock_ri.data(), fock_ri_host.data(), n_ri_sq * sizeof(double),
+                               cudaMemcpyHostToDevice, stream),
+               "cudaMemcpyAsync symmetrized fock H2D");
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize symmetrized fock H2D");
+    sync_guard.disarm();
+  }
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
 

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "integrals/density_fitting_metric.hpp"
+#include "integrals/minao_basis.hpp"
 #include "integrals/s_integrals.hpp"
 
 namespace generativeqc::scf {
@@ -1052,17 +1054,78 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
     }
   };
 
-  // Initial guess: optional warm-start AO spin densities or core Hamiltonian.
+  // Initial guess: optional warm-start AO spin densities, else native ANO MINAO
+  // atomic-density projection (PySCF-compatible SAD for all-electron H-Ar, so
+  // open-shell radicals like H2O+ (^2B1) and CN (^2Sigma+) start directly in
+  // the ground-state basin instead of bare-nucleus H_core excited roots),
+  // falling back cleanly to H_core for elements/ECPs outside MINAO coverage.
   std::vector<double> c_a, c_b, eps_a, eps_b;
+  std::vector<double> minao_da, minao_db;
+  const std::vector<double>* seed_da = nullptr;
+  const std::vector<double>* seed_db = nullptr;
   if (options.initial_density_alpha != nullptr && options.initial_density_beta != nullptr) {
     if (options.initial_density_alpha->size() != nbf_sq ||
         options.initial_density_beta->size() != nbf_sq) {
       throw std::invalid_argument("DF-UHF warm-start density size mismatch");
     }
-    // Build initial Fock matrices from the supplied warm-start AO spin densities.
+    seed_da = options.initial_density_alpha;
+    seed_db = options.initial_density_beta;
+  } else if (orbital_system.ecp_terms.empty()) {
+    std::optional<integrals::MinaoBasisSource> source_opt;
+    try {
+      // Project atomic ANO MINAO occupied densities into the target AO basis via
+      // P = S_tt^{-1} S_ts = X X^T S_ts using only integrals/ primitives so
+      // solver/ retains a strict downward dependency boundary.
+      source_opt = integrals::make_minao_basis_source(orbital_system);
+    } catch (const std::bad_alloc&) {
+      throw;
+    } catch (const std::exception&) {
+      // Elements/bases outside MINAO coverage fall back cleanly to H_core.
+    }
+    if (source_opt.has_value() && !source_opt->occupations.empty()) {
+      const auto& source = *source_opt;
+      const std::size_t ns = source.occupations.size();
+      std::vector<double> cross(nbf * ns, 0.0);
+      integrals::cross_overlap(orbital_system, source.system, cross);
+      std::vector<double> half(nbf * ns, 0.0), proj(nbf * ns, 0.0);
+      tensor::cpu_gemm('T', 'N', nbf, ns, nbf, sym_inv_sqrt.data(), cross.data(), half.data(), 1.0,
+                       0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, ns, nbf, sym_inv_sqrt.data(), half.data(), proj.data(), 1.0,
+                       0.0, options.linalg_plan);
+      std::vector<double> d_minao(nbf_sq, 0.0);
+      for (std::size_t s = 0; s < ns; ++s) {
+        const double occ = source.occupations[s];
+        if (occ == 0.0) continue;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double left = occ * proj[mu * ns + s];
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            d_minao[mu * nbf + nu] += left * proj[nu * ns + s];
+          }
+        }
+      }
+      double proj_elec = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        proj_elec += d_minao[k] * one_e.overlap[k];
+      }
+      if (std::isfinite(proj_elec) && proj_elec > 1.0e-8) {
+        const double fa_scale = static_cast<double>(n_occ_a) / proj_elec;
+        const double fb_scale = static_cast<double>(n_occ_b) / proj_elec;
+        minao_da.resize(nbf_sq);
+        minao_db.resize(nbf_sq);
+        for (std::size_t k = 0; k < nbf_sq; ++k) {
+          minao_da[k] = fa_scale * d_minao[k];
+          minao_db[k] = fb_scale * d_minao[k];
+        }
+        seed_da = &minao_da;
+        seed_db = &minao_db;
+      }
+    }
+  }
+  if (seed_da != nullptr && seed_db != nullptr) {
+    // Build initial Fock matrices from the supplied or MINAO AO spin densities.
     std::vector<double> d_tot(nbf_sq, 0.0), aux_q(naux, 0.0), jmat(nbf_sq, 0.0);
     for (std::size_t k = 0; k < nbf_sq; ++k) {
-      d_tot[k] = (*options.initial_density_alpha)[k] + (*options.initial_density_beta)[k];
+      d_tot[k] = (*seed_da)[k] + (*seed_db)[k];
     }
     tensor::cpu_gemv('N', naux, nbf_sq, b_ao.data(), d_tot.data(), aux_q.data(), 1.0, 0.0,
                      options.linalg_plan);
@@ -1071,12 +1134,12 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
     std::vector<double> ka(nbf_sq, 0.0), kb(nbf_sq, 0.0), tmp(nbf_sq, 0.0);
     for (std::size_t p = 0; p < naux; ++p) {
       const double* bp = b_ao.data() + p * nbf_sq;
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density_alpha->data(),
-                       tmp.data(), 1.0, 0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, seed_da->data(), tmp.data(), 1.0, 0.0,
+                       options.linalg_plan);
       tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp.data(), bp, ka.data(), 1.0, 1.0,
                        options.linalg_plan);
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, options.initial_density_beta->data(),
-                       tmp.data(), 1.0, 0.0, options.linalg_plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bp, seed_db->data(), tmp.data(), 1.0, 0.0,
+                       options.linalg_plan);
       tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp.data(), bp, kb.data(), 1.0, 1.0,
                        options.linalg_plan);
     }
