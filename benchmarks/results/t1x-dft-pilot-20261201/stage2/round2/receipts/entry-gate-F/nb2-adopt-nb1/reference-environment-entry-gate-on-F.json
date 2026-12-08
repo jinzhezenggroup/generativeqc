@@ -1,0 +1,21 @@
+{
+  "interpreter": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+  "label": "entry gate on F",
+  "modules": {
+    "cupy": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/cupy/__init__.py",
+    "gpu4pyscf": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/gpu4pyscf/__init__.py",
+    "gpu4pyscf.dft.libxc": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/gpu4pyscf/dft/libxc.py",
+    "numpy": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/numpy/__init__.py",
+    "pyscf": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/pyscf/__init__.py",
+    "pyscf.dft.libxc": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site/pyscf/dft/libxc.py"
+  },
+  "reference_site": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/site",
+  "versions": {
+    "cupy": "14.2.0",
+    "gpu4pyscf": "1.9.3",
+    "gpu4pyscf_libxc": "7.1.2 (CUDA)",
+    "numpy": "2.4.6",
+    "pyscf": "2.15.1",
+    "pyscf_libxc": "7.1.2"
+  }
+}

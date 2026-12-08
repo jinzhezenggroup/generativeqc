@@ -1,0 +1,7 @@
+Entry gate on F.
+NB2
+qb-prod-gpu139
+2026-12-08T01:14:42Z
+NVIDIA H100 80GB HBM3, GPU-5a69b2f4-4d94-153d-11fc-25bc881071d5, 81559 MiB, 595.58.03, 00000000:3A:00.0
+/      overlay
+container_hostname=gqc-dft-t1x-wb97x-1207b--9ff76fcf0f6e-5qal6h47so

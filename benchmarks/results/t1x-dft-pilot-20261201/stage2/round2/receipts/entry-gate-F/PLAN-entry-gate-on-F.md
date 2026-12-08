@@ -19,3 +19,29 @@ At 01:38Z Claude started `chain-gate-entry-gate-on-F.sh` on NB1 (tune) and on NB
 Claude writes the coordination receipt only after the final-master qualification on NB3 passes.
 
 The frozen reduction of L3 runs while L5 is being timed. It does not wait between the grids.
+
+**Builds and launch, 2026-12-08 (Claude).**
+
+| Notebook | Node | Build window | Library SHA-256 | AOT |
+| --- | --- | --- | --- | --- |
+| NB1 | `qb-prod-gpu547` | 01:30:28Z–02:13:11Z | `61fdb2c2936cf2ff7f23a28e120f142fd41f8effae27966f493dbe93ab32b6e4` | PASS |
+| NB2 | `qb-prod-gpu139` | 01:14:42Z–01:58:28Z | `4a232fae659118c1cabc2e4f3040e7d5b84a41fda23a0f6ce011a1f9452d4b0c` | PASS |
+
+Both builds have the same native source identity, `50b5e8a0…`. Independent CUDA compilations differ in their generated module ids, so the two library hashes differ.
+
+The rehearsal solved this by relinking NB2 from NB1's host archives. Here NB2 instead adopted the whole NB1 snapshot, using [`adopt-nb1-build-entry-gate-on-F.sh`](adopt-nb1-build-entry-gate-on-F.sh):
+- **Packing.** NB1 packed `snapshot/` into a tar on shared storage, sha in [`snapshot-entry-gate-on-F.tar.sha256`](snapshot-entry-gate-on-F.tar.sha256).
+- **Unpacking.** In the window 02:15:59Z–02:16:39Z, NB2 renamed its own snapshot to `snapshot-nb2-own` and unpacked NB1's.
+- **Checks.** The library SHA-256 equals NB1's. The regenerated campaign config is byte-equal to NB1's. The native readback is byte-equal to NB1's. The reference stack versions are equal.
+
+[NB2 adoption receipts](nb2-adopt-nb1/)
+
+Before it started any work, NB2's v1 chain was stopped at 02:15Z. The v2 chain, [`chain-gate-v2-entry-gate-on-F.sh`](chain-gate-v2-entry-gate-on-F.sh), differs only in taking the build-receipt directory as an argument. It runs with `NB2/adopt-nb1`.
+
+**Pre-launch qualification.** The 42-call qualification ran on NB3, on a fresh build of F from the PR session, in the window 02:04:00Z–02:07:43Z: 42/42 PASS.
+- No selection difference and no trace issue.
+- Maximum |ΔE| 6.27e-9 Eh and maximum force component 6.99e-6 Eh/Bohr, under the DF caps.
+
+NB3's library SHA-256 is `c33138d0…`, built at a different path. Its native source identity is the same. This meets addenda 16–17, which call for "a fresh build of final master".
+
+**Coordination.** [`coordination-entry-gate-on-F.json`](coordination-entry-gate-on-F.json), sha256 `11a760aa…`, was written at 02:17:27Z by [`make-coordination-entry-gate-on-F.py`](make-coordination-entry-gate-on-F.py), from the receipts only. Both chains started L3 at 02:17:38–42Z.

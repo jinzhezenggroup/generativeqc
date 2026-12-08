@@ -1,0 +1,62 @@
+{
+  "label": "entry gate on F",
+  "entry_gate_build": {
+    "status": "PASS",
+    "revision": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+    "library_sha256": "61fdb2c2936cf2ff7f23a28e120f142fd41f8effae27966f493dbe93ab32b6e4",
+    "native_source_identity": "50b5e8a04e177b0d93a8f0acf7f40d027be0c41ccd84a6689d6b410a7d9607c9",
+    "notebooks": [
+      "NB1",
+      "NB2"
+    ]
+  },
+  "qualification": {
+    "label": "entry gate on F",
+    "status": "PASS",
+    "revision": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+    "library_sha256": "c33138d0f729865dc920c6b95fba4c1ccd166dc0f9214bd4f71f69a2c18c37c2",
+    "native_source_identity": "50b5e8a04e177b0d93a8f0acf7f40d027be0c41ccd84a6689d6b410a7d9607c9",
+    "calls": 42,
+    "caps": {
+      "energy_abs": 4e-08,
+      "force_component_abs": 5e-05
+    },
+    "maxima": {
+      "energy_abs": 6.267157459660666e-09,
+      "force_component_abs": 6.992772235037137e-06
+    },
+    "notebook": "NB3",
+    "library_sha256_differs_from_gate_build": true
+  },
+  "placement": {
+    "tune": {
+      "notebook": "NB1",
+      "node": "qb-prod-gpu547",
+      "gpu_uuid": "GPU-cbc83ae2-7583-4b97-35f5-ae7c7f76e058"
+    },
+    "dev": {
+      "notebook": "NB2",
+      "node": "qb-prod-gpu139",
+      "gpu_uuid": "GPU-5a69b2f4-4d94-153d-11fc-25bc881071d5"
+    }
+  },
+  "reference_versions": {
+    "NB1": {
+      "cupy": "14.2.0",
+      "gpu4pyscf": "1.9.3",
+      "gpu4pyscf_libxc": "7.1.2 (CUDA)",
+      "numpy": "2.4.6",
+      "pyscf": "2.15.1",
+      "pyscf_libxc": "7.1.2"
+    },
+    "NB2": {
+      "cupy": "14.2.0",
+      "gpu4pyscf": "1.9.3",
+      "gpu4pyscf_libxc": "7.1.2 (CUDA)",
+      "numpy": "2.4.6",
+      "pyscf": "2.15.1",
+      "pyscf_libxc": "7.1.2"
+    }
+  },
+  "written_by": "Claude (Codex sessions at usage limit)"
+}
