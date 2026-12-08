@@ -22,6 +22,7 @@
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_linear_solver_utils.hpp"
 #include "response/resident_minres.hpp"
 #include "response/solve.hpp"
 
@@ -1032,104 +1033,15 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
       response::LinearResponseSymmetry::Symmetric};
 
   std::vector<double> z_solution(n_ov, 0.0);
-  if (use_minres_cphf && n_ov > 0) {
-    // Host resident backend for Paige-Saunders preconditioned MINRES (#3531) with
-    // gap_floor = 1e-2 preconditioner and explicit post-solve true residual check.
-    class HostCphfMinresBackend final : public response::ResidentKrylovBackend {
-     public:
-      HostCphfMinresBackend(
-          std::size_t dim, std::span<const double> diag,
-          std::function<void(std::span<const double>, std::span<double>)> apply_fn)
-          : dim_(dim),
-            slots_(response::kMinresVectorSlots, std::vector<double>(dim, 0.0)),
-            inv_diag_(dim, 0.0),
-            apply_fn_(std::move(apply_fn)) {
-        for (std::size_t i = 0; i < dim; ++i) {
-          inv_diag_[i] = 1.0 / std::max(std::abs(diag[i]), 1.0e-2);
-        }
-      }
-      std::size_t dimension() const noexcept override { return dim_; }
-      std::size_t vector_slots() const noexcept override { return slots_.size(); }
-      std::size_t owned_resident_bytes() const noexcept override {
-        return (slots_.size() + 1) * dim_ * sizeof(double);
-      }
-      void upload(std::size_t slot, std::span<const double> values) override {
-        std::copy(values.begin(), values.end(), slots_[slot].begin());
-      }
-      void download(std::size_t slot, std::span<double> values) override {
-        std::copy(slots_[slot].begin(), slots_[slot].end(), values.begin());
-      }
-      void zero(std::size_t slot) override {
-        std::fill(slots_[slot].begin(), slots_[slot].end(), 0.0);
-      }
-      void copy(std::size_t dst, std::size_t src) override { slots_[dst] = slots_[src]; }
-      void scale(std::size_t slot, double alpha) override {
-        for (double& v : slots_[slot]) v *= alpha;
-      }
-      void axpy(std::size_t dst, double alpha, std::size_t src) override {
-        for (std::size_t i = 0; i < dim_; ++i) slots_[dst][i] += alpha * slots_[src][i];
-      }
-      double dot(std::size_t left, std::size_t right) override {
-        return vec_dot(slots_[left], slots_[right]);
-      }
-      double norm(std::size_t slot) override {
-        return std::sqrt(vec_dot(slots_[slot], slots_[slot]));
-      }
-      void apply(std::size_t dst, std::size_t src) override { apply_fn_(slots_[src], slots_[dst]); }
-      bool has_right_preconditioner() const noexcept override { return true; }
-      void precondition(std::size_t dst, std::size_t src) override {
-        for (std::size_t i = 0; i < dim_; ++i) slots_[dst][i] = inv_diag_[i] * slots_[src][i];
-      }
-
-     private:
-      std::size_t dim_;
-      std::vector<std::vector<double>> slots_;
-      std::vector<double> inv_diag_;
-      std::function<void(std::span<const double>, std::span<double>)> apply_fn_;
-    };
-
-    HostCphfMinresBackend backend(n_ov, diag_precond, cphf_problem.apply());
-    response::MinresOptions minres_opts{};
-    minres_opts.rtol = 1.0e-12;
-    minres_opts.max_iterations = std::max<std::size_t>(128, 4 * n_ov);
-    const auto minres_res = response::solve_minres_resident(backend, rhs_z, minres_opts);
-    const double true_res = response::minres_true_residual(backend, 2);
-    const double rhs_norm = backend.norm(1);
-    if (minres_res.converged() && std::isfinite(true_res) &&
-        true_res <= 1.0e-9 * std::max(1.0, rhs_norm)) {
-      backend.download(0, z_solution);
-    } else {
-      // Bounded fallback to restarted GMRES if MINRES encounters severe indefiniteness.
-      response::GmresOptions gmres_options{};
-      gmres_options.relative_tolerance = 1.0e-12;
-      gmres_options.absolute_tolerance = 1.0e-14;
-      gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
-      gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
-      const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
-      const auto response_result =
-          response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
-      if (!response_result.converged()) {
-        throw std::runtime_error(
-            std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
-            response::gmres_status_name(response_result.status));
-      }
-      z_solution.assign(response_result.solution.begin(), response_result.solution.end());
-    }
-  } else {
-    response::GmresOptions gmres_options{};
-    gmres_options.relative_tolerance = 1.0e-12;
-    gmres_options.absolute_tolerance = 1.0e-14;
-    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(n_ov, 1), 64);
-    gmres_options.max_iterations = std::max<std::size_t>(200, 4 * n_ov);
-    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
-    const auto response_result =
-        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
-    if (!response_result.converged()) {
+  {
+    const auto cphf_res =
+        detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_z, 0, use_minres_cphf);
+    if (!cphf_res.converged) {
       throw std::runtime_error(
           std::string("RHF CPHF Z-vector solve did not converge in DF-MP2 gradient: ") +
-          response::gmres_status_name(response_result.status));
+          response::gmres_status_name(cphf_res.gmres_status));
     }
-    z_solution.assign(response_result.solution.begin(), response_result.solution.end());
+    z_solution.assign(cphf_res.solution.begin(), cphf_res.solution.end());
   }
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t a = 0; a < n_vir; ++a) {
@@ -1975,28 +1887,22 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
                   (ref.eps_beta[pa] - ref.eps_beta[i]) * x[ov_a + i * vb + a] + gb[pa * n_mo + i];
             }
         }};
-    response::GmresOptions gmres_options{};
-    gmres_options.relative_tolerance = 1.0e-12;
-    gmres_options.absolute_tolerance = 1.0e-14;
-    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(ov_tot, 1), 64);
-    gmres_options.max_iterations = std::max<std::size_t>(256, 4 * ov_tot);
-    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
-    const auto response_result =
-        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
-    if (!response_result.converged()) {
+    const auto cphf_res =
+        detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_z, 0, true);
+    if (!cphf_res.converged) {
       throw std::runtime_error(
           std::string("UHF CPHF Z-vector solve did not converge in DF-UMP2 gradient: ") +
-          response::gmres_status_name(response_result.status));
+          response::gmres_status_name(cphf_res.gmres_status));
     }
     for (std::size_t i = 0; i < oa; ++i)
       for (std::size_t a = 0; a < va; ++a) {
-        const double val = 0.5 * response_result.solution[i * va + a];
+        const double val = 0.5 * cphf_res.solution[i * va + a];
         p2_a[i * n_mo + (oa + a)] = val;
         p2_a[(oa + a) * n_mo + i] = val;
       }
     for (std::size_t i = 0; i < ob; ++i)
       for (std::size_t a = 0; a < vb; ++a) {
-        const double val = 0.5 * response_result.solution[ov_a + i * vb + a];
+        const double val = 0.5 * cphf_res.solution[ov_a + i * vb + a];
         p2_b[i * n_mo + (ob + a)] = val;
         p2_b[(ob + a) * n_mo + i] = val;
       }
