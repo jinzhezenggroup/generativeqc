@@ -1,0 +1,20 @@
+{
+  "net_force": 1e-08,
+  "net_torque": 0.002,
+  "note": "measure gates frozen from the tune block",
+  "provenance": {
+    "tune_root": "${R}/runs/retune-wb97x-589b5c1/tune-l3",
+    "method": "wb97x",
+    "level": 3,
+    "maxima": {
+      "net_torque": 0.000951150458732161,
+      "net_torque_by_arm": {
+        "gqc-df": 0.0009498409023257785,
+        "gqc-direct": 0.0009496366664934685,
+        "gpu4pyscf-df": 0.000951150458732161,
+        "gpu4pyscf-direct": 0.0009509477242294653
+      }
+    },
+    "rule": "G3 is fixed at 1e-8 Eh/Bohr. G4 is twice the largest net torque over all four tune arms, rounded up to one significant digit."
+  }
+}

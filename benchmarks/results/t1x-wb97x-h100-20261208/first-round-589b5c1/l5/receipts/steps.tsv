@@ -1,0 +1,4 @@
+step	started_utc	finished_utc	exit
+measure	2026-12-04T07:32:29Z	2026-12-04T15:04:40Z	0
+startup-empty	2026-12-04T15:04:40Z	2026-12-04T15:30:01Z	0
+startup-warm	2026-12-04T15:30:01Z	2026-12-04T15:50:57Z	0

@@ -1,0 +1,785 @@
+{
+ "l3": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.672083060750679,
+    "ci95": [
+     2.5387972789290663,
+     2.785881583438773
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.6810502642683405,
+    "ci95": [
+     2.5493774076222913,
+     2.7932578021237306
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.6867285137166697,
+    "ci95": [
+     2.5957562449145497,
+     2.783562386673606
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.6870029639666533,
+    "ci95": [
+     2.5962596947104677,
+     2.783645538009243
+    ]
+   }
+  },
+  "ratios_source": "l3/estimate.json.xz $.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gqc-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   }
+  },
+  "chains_source": "l3/stream_analyze.json.xz $.arms.*.chain",
+  "cap_exceedances": {
+   "df": [],
+   "direct": []
+  },
+  "cap_exceedances_source": "l3/engine_agreement.json.xz $.treatments.*.exceedances.ids",
+  "df_exact_lr_fallback_production": {
+   "fallback": 16,
+   "fitted": 1184,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.825789890787586,
+    "ci95": [
+     2.7132134307810314,
+     2.910225795688587
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.832177470532735,
+    "ci95": [
+     2.7214598384896287,
+     2.9151325955859106
+    ]
+   }
+  },
+  "fallback_source": "l3/fallback_accounting.json.xz",
+  "dataset_hours_warm_cache": {
+   "gpu4pyscf-df": 2323.5565296553923,
+   "gpu4pyscf-direct": 20346.509164804946,
+   "gqc-df": 874.6040224577034,
+   "gqc-direct": 7578.521920820989
+  },
+  "dataset_hours_source": "l3/dataset_hours.json.xz $.arms.*.dataset_gpu_hours"
+ },
+ "l5": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.6005738686882873,
+    "ci95": [
+     2.5082354859605833,
+     2.6772962483448235
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.6075397075300146,
+    "ci95": [
+     2.5158984005920995,
+     2.6835465047269067
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.53803879593448,
+    "ci95": [
+     2.4568252920158256,
+     2.6251359976144384
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.5387221056196103,
+    "ci95": [
+     2.4576328869613486,
+     2.625621383918543
+    ]
+   }
+  },
+  "ratios_source": "l5/estimate.json.xz $.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gqc-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   }
+  },
+  "chains_source": "l5/stream_analyze.json.xz $.arms.*.chain",
+  "cap_exceedances": {
+   "df": [
+    "t1x:C3H3NO3/rxn6966:201"
+   ],
+   "direct": [
+    "t1x:C3H3NO3/rxn6966:201"
+   ]
+  },
+  "cap_exceedances_source": "l5/engine_agreement.json.xz $.treatments.*.exceedances.ids",
+  "df_exact_lr_fallback_production": {
+   "fallback": 16,
+   "fitted": 1184,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.6947503443432406,
+    "ci95": [
+     2.617019276121564,
+     2.755475501859411
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.7007849586169725,
+    "ci95": [
+     2.62376523848432,
+     2.7609617962085653
+    ]
+   }
+  },
+  "fallback_source": "l5/fallback_accounting.json.xz",
+  "dataset_hours_warm_cache": {
+   "gpu4pyscf-df": 3619.465928765283,
+   "gpu4pyscf-direct": 20881.70213114582,
+   "gqc-df": 1396.6927965209297,
+   "gqc-direct": 8232.848154554486
+  },
+  "dataset_hours_source": "l5/dataset_hours.json.xz $.arms.*.dataset_gpu_hours",
+  "rxn6966_201_paired_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.60109402975953,
+    "ci95": [
+     2.508725988951868,
+     2.677583777262086
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.6080551383060775,
+    "ci95": [
+     2.5162806116290475,
+     2.6840049340434518
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.5391595809400265,
+    "ci95": [
+     2.458069635471929,
+     2.6260976005515615
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.5398398736887318,
+    "ci95": [
+     2.458861725620878,
+     2.6266081885140222
+    ]
+   }
+  }
+ },
+ "extension/l3": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.6293852566244316,
+    "ci95": [
+     2.507688284998239,
+     2.757701330864306
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.642244860862628,
+    "ci95": [
+     2.521948491232185,
+     2.768837917398034
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.877508090901276,
+    "ci95": [
+     2.7641220902371155,
+     2.997929938186448
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.8775125430041495,
+    "ci95": [
+     2.76438311991396,
+     2.997471399499148
+    ]
+   }
+  },
+  "ratios_source": "extension/l3/estimate.json.xz $.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gpu4pyscf-df": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gqc-direct": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   }
+  },
+  "chains_source": "extension/l3/stream_analyze.json.xz $.arms.*.chain",
+  "cap_exceedances": {
+   "df": [],
+   "direct": []
+  },
+  "cap_exceedances_source": "extension/l3/engine_agreement.json.xz $.treatments.*.exceedances.ids",
+  "df_exact_lr_fallback_production": {
+   "fallback": 10,
+   "fitted": 950,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.71626621981576,
+    "ci95": [
+     2.590312018511133,
+     2.84232294556922
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.727834267095743,
+    "ci95": [
+     2.6036622247833967,
+     2.8519929824102643
+    ]
+   }
+  },
+  "fallback_source": "extension/l3/fallback_accounting.json.xz"
+ },
+ "extension/l5": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.7333056126535866,
+    "ci95": [
+     2.641187858199637,
+     2.8266306940547
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.739495870725773,
+    "ci95": [
+     2.648128839140728,
+     2.8320817321321385
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.675316980690013,
+    "ci95": [
+     2.5631605785289375,
+     2.7948021059213204
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.675671922467905,
+    "ci95": [
+     2.563723444123969,
+     2.7948200241311283
+    ]
+   }
+  },
+  "ratios_source": "extension/l5/estimate.json.xz $.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gpu4pyscf-df": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gqc-direct": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 960,
+    "returned": 960,
+    "converged": 960,
+    "passed_qc": 960
+   }
+  },
+  "chains_source": "extension/l5/stream_analyze.json.xz $.arms.*.chain",
+  "cap_exceedances": {
+   "df": [],
+   "direct": []
+  },
+  "cap_exceedances_source": "extension/l5/engine_agreement.json.xz $.treatments.*.exceedances.ids",
+  "df_exact_lr_fallback_production": {
+   "fallback": 10,
+   "fitted": 950,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.7911982418529013,
+    "ci95": [
+     2.69693974374897,
+     2.884499467974713
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.7968013205002022,
+    "ci95": [
+     2.7031906800256436,
+     2.889152913125435
+    ]
+   }
+  },
+  "fallback_source": "extension/l5/fallback_accounting.json.xz"
+ },
+ "combined-108/l3": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.644567456740162,
+    "ci95": [
+     2.551810567061667,
+     2.732236278566015
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.6554588987306738,
+    "ci95": [
+     2.563851543621167,
+     2.741681317698119
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.7608601385556146,
+    "ci95": [
+     2.6815801809378454,
+     2.845323344309542
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.761039500097128,
+    "ci95": [
+     2.6818740984034584,
+     2.845393620838915
+    ]
+   }
+  },
+  "ratios_source": "combined-108/l3/estimate.json.xz $.ratios",
+  "streams_per_bin": [
+   13,
+   17,
+   21,
+   23,
+   19,
+   15
+  ],
+  "cap_exceedances": {
+   "df": [],
+   "direct": []
+  }
+ },
+ "combined-108/l5": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 2.6476128346253454,
+    "ci95": [
+     2.579326373070176,
+     2.711491182950264
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 2.654368397107499,
+    "ci95": [
+     2.5864326331845207,
+     2.717663208837907
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 2.5887527501893315,
+    "ci95": [
+     2.51792627465605,
+     2.6640496935553437
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 2.5893140389358775,
+    "ci95": [
+     2.518643963749024,
+     2.664436112652228
+    ]
+   }
+  },
+  "ratios_source": "combined-108/l5/estimate.json.xz $.ratios",
+  "streams_per_bin": [
+   13,
+   17,
+   21,
+   23,
+   19,
+   15
+  ],
+  "cap_exceedances": {
+   "df": [
+    "t1x:C3H3NO3/rxn6966:201"
+   ],
+   "direct": [
+    "t1x:C3H3NO3/rxn6966:201"
+   ]
+  }
+ },
+ "measure_block_vs_wb97mv": {
+  "manifest_sha256": {
+   "this": "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf",
+   "t1x-wb97mv-h100-20261203": "de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf"
+  },
+  "levels": {
+   "l3": {
+    "gpu4pyscf-df/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gpu4pyscf-df/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-df/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-direct/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gpu4pyscf-direct/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-direct/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-df/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gqc-df/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-df/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-direct/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gqc-direct/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-direct/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    }
+   },
+   "l5": {
+    "gpu4pyscf-df/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gpu4pyscf-df/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-df/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-direct/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gpu4pyscf-direct/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gpu4pyscf-direct/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-df/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gqc-df/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-df/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-direct/production": {
+     "this": 1200,
+     "t1x-wb97mv-h100-20261203": 1200,
+     "identical": true
+    },
+    "gqc-direct/repeat-first": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    },
+    "gqc-direct/warmup": {
+     "this": 60,
+     "t1x-wb97mv-h100-20261203": 60,
+     "identical": true
+    }
+   }
+  },
+  "identical": true
+ },
+ "first-round-589b5c1/l3": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 1.0174065324866433,
+    "ci95": [
+     0.9771059028224561,
+     1.058259343436499
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 1.0326189211848815,
+    "ci95": [
+     0.991926307010703,
+     1.0737645360119423
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 1.2581343223645103,
+    "ci95": [
+     1.2089250228872646,
+     1.3131583809696428
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 1.2598476912900132,
+    "ci95": [
+     1.2106173748687812,
+     1.314882710850983
+    ]
+   }
+  },
+  "ratios_source": "first-round-589b5c1/l3/stream_analyze.json.xz $.dataset_estimate.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gqc-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   }
+  },
+  "df_exact_lr_fallback_production": {
+   "fallback": 16,
+   "fitted": 1184,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 1.1000122463545092,
+    "ci95": [
+     1.0746974834667704,
+     1.1271714403203072
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 1.1157508888838759,
+    "ci95": [
+     1.090153520908524,
+     1.1432049918072147
+    ]
+   }
+  }
+ },
+ "first-round-589b5c1/l5": {
+  "ratios": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 1.0315555062270463,
+    "ci95": [
+     1.0032413773386468,
+     1.0602635111281327
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 1.0414705768449424,
+    "ci95": [
+     1.0130380831465997,
+     1.0703630527704244
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__throughput": {
+    "value": 1.2467840835409458,
+    "ci95": [
+     1.201112104021851,
+     1.296194400885609
+    ]
+   },
+   "gqc-direct_over_gpu4pyscf-direct__dataset_gpu_hours": {
+    "value": 1.2483286479959856,
+    "ci95": [
+     1.2026777009956875,
+     1.297716515660044
+    ]
+   }
+  },
+  "ratios_source": "first-round-589b5c1/l5/stream_analyze.json.xz $.dataset_estimate.ratios",
+  "chains": {
+   "gqc-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-df": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gqc-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   },
+   "gpu4pyscf-direct": {
+    "sampled": 1200,
+    "returned": 1200,
+    "converged": 1200,
+    "passed_qc": 1200
+   }
+  },
+  "df_exact_lr_fallback_production": {
+   "fallback": 16,
+   "fitted": 1184,
+   "unknown": 0
+  },
+  "df_after_paired_fallback_removal_post_hoc": {
+   "gqc-df_over_gpu4pyscf-df__throughput": {
+    "value": 1.0851392925821632,
+    "ci95": [
+     1.0667910341111178,
+     1.1048208877413181
+    ]
+   },
+   "gqc-df_over_gpu4pyscf-df__dataset_gpu_hours": {
+    "value": 1.095245005541912,
+    "ci95": [
+     1.0768161067256243,
+     1.1150808915533466
+    ]
+   }
+  }
+ }
+}

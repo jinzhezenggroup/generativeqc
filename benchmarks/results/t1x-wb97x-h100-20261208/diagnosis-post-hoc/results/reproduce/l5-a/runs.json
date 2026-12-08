@@ -1,0 +1,29 @@
+[
+ {
+  "stream": "C3H3NO3/rxn6966",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 17.136590003967285,
+  "start_unix": 1796742156.5429943,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C3H3NO3/rxn6966",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 17.491594791412354,
+  "start_unix": 1796742173.6801548,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C3H3NO3/rxn6966",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 46.127190589904785,
+  "start_unix": 1796742191.1723657,
+  "cache": "empty",
+  "arm_process_index": 0
+ }
+]

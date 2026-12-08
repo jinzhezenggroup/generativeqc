@@ -1,0 +1,40 @@
+utc=2026-12-04T07:32:25Z
+hostname=job-d7bb0c75-08b3-4374-9c88-fcd62932f1b3-worker-0
+gpu (name,uuid,pci.bus_id,driver_version,power.limit):
+NVIDIA H100 80GB HBM3, GPU-d38d2777-3fae-ac29-7449-ce8c31c3e2d8, 00000000:84:00.0, 595.58.03, 700.00 W
+nproc=192
+cpu.max=2000000 100000
+sha256:
+54f25a79c837180107c45e6968150988584e8855f09bd50e16077b94cac11d12  ${R}/work-wb97x-589b5c1/SCRIPT_COMMIT
+bd9b824b946c0b15558006b5ce084f87cd79d9981c0ae244b25ed03c7847fc08  ${R}/work-wb97x-589b5c1/remote/run_h100_retune_v2.sh
+ba75551ac5ebb43429a6011ca09d406890eb5f1705335f46cf963045608eefd5  ${R}/work-wb97x-589b5c1/remote/run_h100_measure_v2.sh
+2b19f96572a656248bb5e8f4fd5e3fc8089463c4322e828f6ecf22cf56c27207  ${R}/work-wb97x-589b5c1/remote/run_measure_analysis_v2.sh
+71d1929c9714dab8419627f37abad26692fa0ef312300607ef9ae546812c0045  ${R}/work-wb97x-589b5c1/remote/make_campaign_config_v2.py
+2aee6c1d465d529adc137a695295ae772b6c084a14c8f6d2c3f699cd63a12470  ${R}/work-wb97x-589b5c1/remote/freeze_v2.sh
+63ed6f0ff70fd368d684c265702aa6845a3e2535561f8aa5b7a27a5555f2715b  ${R}/work-wb97x-589b5c1/stream/dataset_hours.py
+dccfa94906ce40ee1ecd88732eef438059f2bf053504e011eead993e5b75cef4  ${R}/work-wb97x-589b5c1/stream/engine_agreement.py
+aeaaeb7c9b17944d25519a76674e780bc5034fe9e16f2a66179b88aa3283224f  ${R}/work-wb97x-589b5c1/stream/run_streams.py
+320a6ed68e92ff1ee5e11964fe0c2948bb641c6d938cc9c8d60a5e24a08ed2cd  ${R}/work-wb97x-589b5c1/stream/gates-tune.json
+6b4a3460d647eae481532d77b73f23e53b1c53ef7327ca56622d60e1281efedf  ${R}/work-wb97x-589b5c1/stream/residual_analyze.py
+5d52c28f48b15d01835456d5110e482387a8aed100606956ee2be54751f158fc  ${R}/work-wb97x-589b5c1/stream/trace_xc_compare.py
+aaf99caa897661bb14d864b1c5407ca093865faf4029a4d4d13503756ccf4568  ${R}/work-wb97x-589b5c1/stream/arm_exec.py
+2e67511c64d3beb28c47311028bf1cce302e654bf27b2175821d3e1cbb2447ac  ${R}/work-wb97x-589b5c1/stream/ab_compare.py
+74d4d69a66695fa9570b0988cb5b564e1fbd92bbb12ec5f629a1123f1eb62a71  ${R}/work-wb97x-589b5c1/stream/compare_runs.py
+2343ebe08aa7a2f53e72cd2e18bc318f95db7730d6a9f1446aed367fc86107f1  ${R}/work-wb97x-589b5c1/stream/stream_analyze.py
+4e9c79f1f61c730e3dc83be51bc0c4a786eb5de750e2034b7100faf6a9df1bbd  ${R}/work-wb97x-589b5c1/stream/caps-measure-wb97x-l3-589b5c1.json
+92c0a002be33dbe086c87e25ba327e9f24b8de418c37e690cafee080d88b9f28  ${R}/work-wb97x-589b5c1/stream/memory_by_structure.py
+26be517d3a1334001f319870114c013ac549945cdc079cb9e69d786d214eed7a  ${R}/work-wb97x-589b5c1/stream/dft_stream.py
+d642581cef268782020c5d817850e1fd05ae0a3010d8daf9f1d1f141d08f346a  ${R}/work-wb97x-589b5c1/stream/memory_peaks.py
+5f74d432bc4155a2f804eab7e0bfc7d4862d0d1a560495109b13f6731a42eec0  ${R}/work-wb97x-589b5c1/stream/bse_inputs.py
+3394a73ed546dab96c97a5e52ce01b3f62238a238dee5c23c43fb2a6abfa8522  ${R}/work-wb97x-589b5c1/stream/startup_analyze.py
+31aa599e3775608184098a22a1705a8a7e9643c303aeb802b63917edaccb2cb7  ${R}/work-wb97x-589b5c1/stream/preliminary_estimate.py
+c1c901bcec3ea8433ee954b8a9ac412394592a59c7b6b8ad4a7214cca2450735  ${R}/work-wb97x-589b5c1/stream/stall_sensitivity.py
+41a633f8977fbac500789476b390dbea64ed266e911c8757cdf2decb5a27297d  ${R}/work-wb97x-589b5c1/stream/gates-measure-wb97x-l5-589b5c1.json
+929bd003006f423329af6867fc9c2ab904b5916371cae29f504f057fd8f16e96  ${R}/work-wb97x-589b5c1/stream/gates-measure-wb97x-l3-589b5c1.json
+a0928383ac409602ebc512a46b115e48ed3fa965a57d275a3ddb437692c9d049  ${R}/work-wb97x-589b5c1/stream/freeze_thresholds.py
+25eb21cde18b2d108132bb845d9128eee4aa1a9a81350c50f18601b098fc0dde  ${R}/work-wb97x-589b5c1/stream/caps-measure-wb97x-l5-589b5c1.json
+9ef1f9e71106ec67881111b5c0d7ccdceef6f12990223a4ade60730112d39933  ${R}/work-wb97x-589b5c1/SHA256SUMS
+9cf394473252ce4d27bd5a6fce8964da279175b37d157880e8599ced270c78e3  ${R}/build-589b5c1/campaign-config-g4p-latest.json
+41a633f8977fbac500789476b390dbea64ed266e911c8757cdf2decb5a27297d  ${R}/work-wb97x-589b5c1/stream/gates-measure-wb97x-l5-589b5c1.json
+25eb21cde18b2d108132bb845d9128eee4aa1a9a81350c50f18601b098fc0dde  ${R}/work-wb97x-589b5c1/stream/caps-measure-wb97x-l5-589b5c1.json
+b70a24a65d62a04e2f431a44292282e366978bd10384281b4341e1d20b164ca0  ${R}/build-589b5c1/build/libgenerativeqc.so

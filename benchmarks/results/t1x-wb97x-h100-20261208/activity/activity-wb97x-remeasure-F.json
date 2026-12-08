@@ -1,0 +1,621 @@
+{
+ "batch": "20261208a",
+ "build": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+ "quiet_window_utc": {
+  "start": "2026-12-08T08:21:13Z",
+  "finish": "2026-12-08T14:40:33Z",
+  "rule": "from submission until all four runs end: no GPU work on the run notebooks besides the runs, no builds, no bulk shared-storage I/O by any session of this project"
+ },
+ "scan_sources": {
+  "window_ledger": "window-ledger-20261208.txt (wb97x-20261203, fix-memjump-20261203, diag-memjump-20261203 windows.txt, lines dated 2026-12-08)",
+  "platform_metrics": "inspire notebook metrics, 1-minute samples, all eight metrics, per step and per gap (activity-metrics.json)",
+  "notebook_events": "<notebook>-events.txt, <notebook>-lifecycle.txt (event times are PST, UTC-8)",
+  "account_snapshots": "account-at-start (08:28:07Z) and account-at-end: running rows only",
+  "session_log": "session-activity-dft-t1x.md"
+ },
+ "ledger_entries_20261208": [
+  {
+   "start": "2026-12-08T01:16:02Z",
+   "finish": "2026-12-08T02:03:46Z",
+   "host": "qb-prod-gpu046",
+   "label": "s2r1-round2-final-master-F-build-F",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T02:04:00Z",
+   "finish": "2026-12-08T02:07:43Z",
+   "host": "qb-prod-gpu046",
+   "label": "s2r1-round2-final-master-F-qualification",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T02:07:43Z",
+   "finish": "2026-12-08T02:10:17Z",
+   "host": "qb-prod-gpu046",
+   "label": "s2r1-round2-final-master-F-development-cases",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T02:33:17Z",
+   "finish": "2026-12-08T02:37:01Z",
+   "host": "qb-prod-gpu046",
+   "label": "s2r1-round2-entry-gate-library-61fdb2c2-requalification",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T05:15:32Z",
+   "finish": "2026-12-08T05:21:02Z",
+   "host": "gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg",
+   "label": "remeasure-F-rehearsal-nb3-tune",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T05:21:02Z",
+   "finish": "2026-12-08T05:22:41Z",
+   "host": "gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg",
+   "label": "remeasure-F-rehearsal-nb3-startup-empty",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T05:22:41Z",
+   "finish": "2026-12-08T05:24:10Z",
+   "host": "gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg",
+   "label": "remeasure-F-rehearsal-nb3-startup-warm",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T05:24:10Z",
+   "finish": "2026-12-08T05:25:40Z",
+   "host": "gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg",
+   "label": "remeasure-F-rehearsal-nb3-threads-1",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T05:25:40Z",
+   "finish": "2026-12-08T05:27:04Z",
+   "host": "gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg",
+   "label": "remeasure-F-rehearsal-nb3-threads-8",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T08:21:21Z",
+   "finish": "2026-12-08T12:33:27Z",
+   "host": "gqc-dft-t1x-wb97x-1208e--a38ddd05b92e-uaucxh6iwj",
+   "label": "remeasure-F-extension-l3-extension",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T08:21:22Z",
+   "finish": "2026-12-08T12:48:34Z",
+   "host": "gqc-dft-t1x-wb97x-1207b--9ff76fcf0f6e-5qal6h47so",
+   "label": "remeasure-F-extension-l5-extension",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T08:21:13Z",
+   "finish": "2026-12-08T13:26:59Z",
+   "host": "gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm",
+   "label": "remeasure-F-measure-l3-measure",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T13:27:00Z",
+   "finish": "2026-12-08T13:46:26Z",
+   "host": "gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm",
+   "label": "remeasure-F-measure-l3-startup-empty",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T08:21:18Z",
+   "finish": "2026-12-08T13:51:31Z",
+   "host": "gqc-dft-t1x-wb97x-1208d--060844cc78c0-hlo3cibqee",
+   "label": "remeasure-F-measure-l5-measure",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T13:46:26Z",
+   "finish": "2026-12-08T14:01:42Z",
+   "host": "gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm",
+   "label": "remeasure-F-measure-l3-startup-warm",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T13:51:32Z",
+   "finish": "2026-12-08T14:11:55Z",
+   "host": "gqc-dft-t1x-wb97x-1208d--060844cc78c0-hlo3cibqee",
+   "label": "remeasure-F-measure-l5-startup-empty",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T14:01:42Z",
+   "finish": "2026-12-08T14:21:12Z",
+   "host": "gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm",
+   "label": "remeasure-F-measure-l3-threads-1",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T14:11:55Z",
+   "finish": "2026-12-08T14:28:06Z",
+   "host": "gqc-dft-t1x-wb97x-1208d--060844cc78c0-hlo3cibqee",
+   "label": "remeasure-F-measure-l5-startup-warm",
+   "exit": "0"
+  },
+  {
+   "start": "2026-12-08T14:21:12Z",
+   "finish": "2026-12-08T14:40:33Z",
+   "host": "gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm",
+   "label": "remeasure-F-measure-l3-threads-8",
+   "exit": "0"
+  }
+ ],
+ "runs_per_node": [
+  {
+   "run": "measure-l3",
+   "notebook": "gqc-dft-t1x-wb97x-1208f",
+   "node": "qb-prod-gpu547",
+   "steps_utc": {
+    "measure": [
+     "2026-12-08T08:21:13Z",
+     "2026-12-08T13:26:59Z"
+    ],
+    "startup-empty": [
+     "2026-12-08T13:27:00Z",
+     "2026-12-08T13:46:26Z"
+    ],
+    "startup-warm": [
+     "2026-12-08T13:46:26Z",
+     "2026-12-08T14:01:42Z"
+    ],
+    "threads-1": [
+     "2026-12-08T14:01:42Z",
+     "2026-12-08T14:21:12Z"
+    ],
+    "threads-8": [
+     "2026-12-08T14:21:12Z",
+     "2026-12-08T14:40:33Z"
+    ]
+   },
+   "step_metrics_1m": {
+    "measure": {
+     "gpu_usage_rate": {
+      "avg": 0.312,
+      "max": 1.0,
+      "count": 306
+     },
+     "cpu_usage_rate_avg": 0.0533,
+     "disk_read_bytes_per_s": {
+      "avg": 8362409,
+      "max": 69069615
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 560738,
+      "max": 23653901
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 119
+    },
+    "startup-empty": {
+     "gpu_usage_rate": {
+      "avg": 0.3489,
+      "max": 0.825,
+      "count": 20
+     },
+     "cpu_usage_rate_avg": 0.054,
+     "disk_read_bytes_per_s": {
+      "avg": 23307046,
+      "max": 32887054
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 2408519,
+      "max": 3300368
+     },
+     "net_read_bytes_per_s_avg": 58,
+     "net_write_bytes_per_s_avg": 111
+    },
+    "startup-warm": {
+     "gpu_usage_rate": {
+      "avg": 0.2034,
+      "max": 0.615,
+      "count": 16
+     },
+     "cpu_usage_rate_avg": 0.0534,
+     "disk_read_bytes_per_s": {
+      "avg": 23710975,
+      "max": 32563655
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 713595,
+      "max": 3322562
+     },
+     "net_read_bytes_per_s_avg": 58,
+     "net_write_bytes_per_s_avg": 111
+    },
+    "threads-1": {
+     "gpu_usage_rate": {
+      "avg": 0.2118,
+      "max": 0.5725,
+      "count": 20
+     },
+     "cpu_usage_rate_avg": 0.0541,
+     "disk_read_bytes_per_s": {
+      "avg": 25281432,
+      "max": 33882564
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 2692963,
+      "max": 3803012
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 112
+    },
+    "threads-8": {
+     "gpu_usage_rate": {
+      "avg": 0.1688,
+      "max": 0.57,
+      "count": 20
+     },
+     "cpu_usage_rate_avg": 0.0589,
+     "disk_read_bytes_per_s": {
+      "avg": 26648341,
+      "max": 38922721
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 3497723,
+      "max": 4458074
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 112
+    }
+   },
+   "gaps_metrics_1m": {
+    "2026-12-08T13:26:59Z..2026-12-08T13:27:00Z": {
+     "gpu_usage_rate": {
+      "avg": 0.65,
+      "max": 0.65,
+      "count": 1
+     },
+     "cpu_usage_rate_avg": 0.0542,
+     "disk_read_bytes_per_s": {
+      "avg": 10974236,
+      "max": 10974236
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 998646,
+      "max": 998646
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 111
+    }
+   }
+  },
+  {
+   "run": "measure-l5",
+   "notebook": "gqc-dft-t1x-wb97x-1208d",
+   "node": "qb-prod-gpu096",
+   "steps_utc": {
+    "measure": [
+     "2026-12-08T08:21:18Z",
+     "2026-12-08T13:51:31Z"
+    ],
+    "startup-empty": [
+     "2026-12-08T13:51:32Z",
+     "2026-12-08T14:11:55Z"
+    ],
+    "startup-warm": [
+     "2026-12-08T14:11:55Z",
+     "2026-12-08T14:28:06Z"
+    ]
+   },
+   "step_metrics_1m": {
+    "measure": {
+     "gpu_usage_rate": {
+      "avg": 0.3397,
+      "max": 1.0,
+      "count": 331
+     },
+     "cpu_usage_rate_avg": 0.0539,
+     "disk_read_bytes_per_s": {
+      "avg": 7443823,
+      "max": 17012427
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 370042,
+      "max": 1743563
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 116
+    },
+    "startup-empty": {
+     "gpu_usage_rate": {
+      "avg": 0.2512,
+      "max": 1.0,
+      "count": 21
+     },
+     "cpu_usage_rate_avg": 0.0546,
+     "disk_read_bytes_per_s": {
+      "avg": 22196297,
+      "max": 30082722
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 2281603,
+      "max": 3141883
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 112
+    },
+    "startup-warm": {
+     "gpu_usage_rate": {
+      "avg": 0.3166,
+      "max": 0.74,
+      "count": 17
+     },
+     "cpu_usage_rate_avg": 0.0541,
+     "disk_read_bytes_per_s": {
+      "avg": 22257688,
+      "max": 32376701
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 655447,
+      "max": 3008728
+     },
+     "net_read_bytes_per_s_avg": 58,
+     "net_write_bytes_per_s_avg": 110
+    }
+   },
+   "gaps_metrics_1m": {
+    "2026-12-08T08:21:13Z..2026-12-08T08:21:18Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0,
+      "max": 0.0,
+      "count": 1
+     },
+     "cpu_usage_rate_avg": 0.0047,
+     "disk_read_bytes_per_s": {
+      "avg": 702223,
+      "max": 702223
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 1184,
+      "max": 1184
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 115
+    },
+    "2026-12-08T13:51:31Z..2026-12-08T13:51:32Z": {
+     "gpu_usage_rate": {
+      "avg": 1.0,
+      "max": 1.0,
+      "count": 1
+     },
+     "cpu_usage_rate_avg": 0.0547,
+     "disk_read_bytes_per_s": {
+      "avg": 8916230,
+      "max": 8916230
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 856407,
+      "max": 856407
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 114
+    },
+    "2026-12-08T14:28:06Z..2026-12-08T14:40:33Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0569,
+      "max": 0.5,
+      "count": 13
+     },
+     "cpu_usage_rate_avg": 0.0102,
+     "disk_read_bytes_per_s": {
+      "avg": 4891918,
+      "max": 22011154
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 3590,
+      "max": 15843
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 111
+    }
+   }
+  },
+  {
+   "run": "extension-l3",
+   "notebook": "gqc-dft-t1x-wb97x-1208e",
+   "node": "qb-prod-gpu027",
+   "steps_utc": {
+    "extension": [
+     "2026-12-08T08:21:21Z",
+     "2026-12-08T12:33:27Z"
+    ]
+   },
+   "step_metrics_1m": {
+    "extension": {
+     "gpu_usage_rate": {
+      "avg": 0.3184,
+      "max": 1.0,
+      "count": 253
+     },
+     "cpu_usage_rate_avg": 0.0536,
+     "disk_read_bytes_per_s": {
+      "avg": 7586735,
+      "max": 17308707
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 315275,
+      "max": 1528510
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 117
+    }
+   },
+   "gaps_metrics_1m": {
+    "2026-12-08T08:21:13Z..2026-12-08T08:21:21Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0,
+      "max": 0.0,
+      "count": 1
+     },
+     "cpu_usage_rate_avg": 0.0055,
+     "disk_read_bytes_per_s": {
+      "avg": 648261,
+      "max": 648261
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 1100,
+      "max": 1100
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 111
+    },
+    "2026-12-08T12:33:27Z..2026-12-08T14:40:33Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0097,
+      "max": 0.87,
+      "count": 128
+     },
+     "cpu_usage_rate_avg": 0.0059,
+     "disk_read_bytes_per_s": {
+      "avg": 898876,
+      "max": 10745973
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 15645,
+      "max": 819850
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 110
+    }
+   }
+  },
+  {
+   "run": "extension-l5",
+   "notebook": "gqc-dft-t1x-wb97x-1207b",
+   "node": "qb-prod-gpu139",
+   "steps_utc": {
+    "extension": [
+     "2026-12-08T08:21:22Z",
+     "2026-12-08T12:48:34Z"
+    ]
+   },
+   "step_metrics_1m": {
+    "extension": {
+     "gpu_usage_rate": {
+      "avg": 0.3338,
+      "max": 1.0,
+      "count": 268
+     },
+     "cpu_usage_rate_avg": 0.0533,
+     "disk_read_bytes_per_s": {
+      "avg": 9225873,
+      "max": 21032214
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 1307869,
+      "max": 4254357
+     },
+     "net_read_bytes_per_s_avg": 61,
+     "net_write_bytes_per_s_avg": 116
+    }
+   },
+   "gaps_metrics_1m": {
+    "2026-12-08T08:21:13Z..2026-12-08T08:21:22Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0,
+      "max": 0.0,
+      "count": 1
+     },
+     "cpu_usage_rate_avg": 0.0051,
+     "disk_read_bytes_per_s": {
+      "avg": 651753,
+      "max": 651753
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 1101,
+      "max": 1101
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 111
+    },
+    "2026-12-08T12:48:34Z..2026-12-08T14:40:33Z": {
+     "gpu_usage_rate": {
+      "avg": 0.0148,
+      "max": 1.0,
+      "count": 112
+     },
+     "cpu_usage_rate_avg": 0.0057,
+     "disk_read_bytes_per_s": {
+      "avg": 963965,
+      "max": 13056209
+     },
+     "disk_write_bytes_per_s": {
+      "avg": 32933,
+      "max": 1926705
+     },
+     "net_read_bytes_per_s_avg": 59,
+     "net_write_bytes_per_s_avg": 111
+    }
+   }
+  }
+ ],
+ "notebooks_held_stopped": [
+  {
+   "notebook": "gqc-dft-t1x-wb97x-1203",
+   "node": "qb-prod-gpu547",
+   "note": "idle auto-recycle: stopsave 08:12:01Z, image committed 08:18:30Z, stopped and pushed 08:19:34Z, before the window. Not restarted (keeper hold). measure-l3 then ran on gqc-dft-t1x-wb97x-1208f on the same node."
+  },
+  {
+   "notebook": "gqc-dft-t1x-wb97x-1207c",
+   "node": "qb-prod-gpu046",
+   "note": "idle auto-recycle inside the window on a node that ran no timed step: stopsave 08:36:42Z, image committed 08:48:02Z, stopped and pushed 08:50:36Z. Not restarted (keeper hold).",
+   "window_metrics_1m": {
+    "gpu_usage_rate": {
+     "avg": 0.0,
+     "max": 0.0,
+     "count": 32
+    },
+    "cpu_usage_rate_avg": 0.0031,
+    "disk_read_bytes_per_s": {
+     "avg": 681497,
+     "max": 848446
+    },
+    "disk_write_bytes_per_s": {
+     "avg": 912,
+     "max": 1136
+    },
+    "net_read_bytes_per_s_avg": 59,
+    "net_write_bytes_per_s_avg": 112
+   }
+  }
+ ],
+ "account_running_at_start": [
+  "dtap | RUNNING | 原子级化学反应基座模型2.0 | CPU临时测试空间 | - | 40 CPU | 2026-11-25 18:28:08",
+  "gqc-dft-t1x-wb97x-1208f | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:56:21",
+  "gqc-dft-t1x-wb97x-1208e | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:17:55",
+  "gqc-dft-t1x-wb97x-1208d | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:05:10",
+  "gqc-dft-t1x-wb97x-1207c | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 04:34:03",
+  "gqc-dft-t1x-wb97x-1207b | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 01:20:56",
+  "cpu-notebook | RUNNING | CQ-NexChem | CPU资源空间 | - | 54 CPU | 2026-11-11 07:03:47",
+  "ssh-dev-cpu | RUNNING | 原子级化学反应基座模型2.0 | CPU资源空间 | - | 4 CPU | 2026-10-19 03:20:07"
+ ],
+ "account_running_at_end": [
+  "dtap | RUNNING | 原子级化学反应基座模型2.0 | CPU临时测试空间 | - | 40 CPU | 2026-11-25 18:28:08",
+  "gqc-dft-t1x-wb97x-1208f | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:56:21",
+  "gqc-dft-t1x-wb97x-1208e | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:17:55",
+  "gqc-dft-t1x-wb97x-1208d | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 23:05:10",
+  "gqc-dft-t1x-wb97x-1207b | RUNNING | CQ-NexChem | 分布式训练空间 | 1x H100 | 20 CPU | 2026-12-07 01:20:56",
+  "cpu-notebook | RUNNING | CQ-NexChem | CPU资源空间 | - | 54 CPU | 2026-11-11 07:03:47",
+  "ssh-dev-cpu | RUNNING | 原子级化学反应基座模型2.0 | CPU资源空间 | - | 4 CPU | 2026-10-19 03:20:07"
+ ],
+ "gpu_jobs_or_hpc_jobs_active": "none at 08:28:07Z or at the end snapshot",
+ "this_session_activity": "session-activity-dft-t1x.md: small reads through the CPU notebook (largest 6.1 MB, rsync --bwlimit 2000 KB/s), local analyses on a Mac, platform API reads, progress checks by notebook exec inside the timed containers (09:07, 11:07, 11:42 on all four; 13:07 on NB6 and NB4), a GitHub push of scripts at 12:46:28Z",
+ "known_compute_or_bulk_shared_io_overlaps": [],
+ "unknown_activity": [
+  "the user's own Codex sessions",
+  "njzjz-bot",
+  "other tenants on the four nodes",
+  "CPU notebooks dtap (原子级化学反应基座模型2.0, CPU临时测试空间) and ssh-dev-cpu were running; their activity is not known to this session"
+ ],
+ "reported_by_paper_session": "platform-metric cross-checks only (reads)",
+ "window_check_needed": false
+}

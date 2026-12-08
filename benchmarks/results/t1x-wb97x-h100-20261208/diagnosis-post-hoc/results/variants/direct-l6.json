@@ -1,0 +1,27 @@
+{
+ "id": "t1x:C3H3NO3/rxn6966:201",
+ "jk": "direct",
+ "level": 6,
+ "guess": "auto",
+ "env": {
+  "GENERATIVEQC_PROFILE": "off"
+ },
+ "status": "returned",
+ "seconds": 4.510368675924838,
+ "energy": -396.32301979442883,
+ "iterations": 24,
+ "converged": true,
+ "initial_guess": {
+  "kind": "huckel",
+  "outcome": "used",
+  "work_counters_complete": true,
+  "preliminary_iterations": 23,
+  "preliminary_fock_builds": 23,
+  "target_attempts": 1,
+  "discarded_target_iterations": 0,
+  "discarded_target_fock_builds": 0,
+  "preparation_numeric_capacity": 18532440,
+  "preparation_seconds": 0.010424137
+ },
+ "occupied_xc_provisional_builds": 10
+}

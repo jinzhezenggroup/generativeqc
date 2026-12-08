@@ -1,0 +1,28 @@
+{
+ "id": "t1x:C3H3NO3/rxn6966:201",
+ "jk": "df",
+ "level": 5,
+ "guess": "auto",
+ "env": {
+  "GENERATIVEQC_PROFILE": "off",
+  "GENERATIVEQC_CUDA_KS_OCCUPIED_XC": "0"
+ },
+ "status": "returned",
+ "seconds": 1.0519452886655927,
+ "energy": -396.21321445055816,
+ "iterations": 32,
+ "converged": true,
+ "initial_guess": {
+  "kind": "huckel",
+  "outcome": "used",
+  "work_counters_complete": true,
+  "preliminary_iterations": 23,
+  "preliminary_fock_builds": 23,
+  "target_attempts": 1,
+  "discarded_target_iterations": 0,
+  "discarded_target_fock_builds": 0,
+  "preparation_numeric_capacity": 18532440,
+  "preparation_seconds": 0.009779903
+ },
+ "occupied_xc_provisional_builds": 0
+}
