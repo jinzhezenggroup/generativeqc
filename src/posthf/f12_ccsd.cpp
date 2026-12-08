@@ -431,8 +431,12 @@ void eval_rccsd_residuals_aot(const RccsdDfIntegrals& g, const std::vector<doubl
       din.bvv = g.b_vv.data() + q0 * v * v;
       const auto dout =
           df_aot::run_virtual_batch_cpu(o, v, q_len, din, df_arena.data(), df_arena.size());
-      for (std::size_t k = 0; k < ov; ++k) df_s[k] += dout.singles[k];
-      for (std::size_t k = 0; k < oovv_sz; ++k) df_d[k] += dout.doubles[k];
+      for (std::size_t dq = 0; dq < q_len; ++dq) {
+        const double* s_slice = dout.singles + dq * ov;
+        const double* d_slice = dout.doubles + dq * oovv_sz;
+        for (std::size_t k = 0; k < ov; ++k) df_s[k] += s_slice[k];
+        for (std::size_t k = 0; k < oovv_sz; ++k) df_d[k] += d_slice[k];
+      }
     } else {
       for (std::size_t dq = 0; dq < q_len; ++dq) {
         din.bov = g.b_ov.data() + (q0 + dq) * ov;
