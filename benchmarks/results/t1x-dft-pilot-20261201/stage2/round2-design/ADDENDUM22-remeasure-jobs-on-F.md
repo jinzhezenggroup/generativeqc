@@ -123,6 +123,20 @@ On each notebook, the GPU work of a run begins within about 10 minutes of launch
   - `measure-l3` on NB1, after the rule has recycled it and the keeper has restarted it, or if it otherwise meets the 45-minute rule;
   - `extension-l5` on NB2, after dev L5.
 
+**Launch (2026-12-08).**
+- **Gate:** passed at 08:10:10Z, gate branch `959276ed9`.
+- **Batch `20261208a`, first three runs, launched 08:10:41–08:10:46Z:**
+
+  | Run | Notebook | Node | Image |
+  | --- | --- | --- | --- |
+  | `measure-l5` | NB4 | gpu096 | base |
+  | `extension-l3` | NB5 | gpu027 | base |
+  | `extension-l5` | NB2 | gpu139 | stopsave `…-1207b-dcede-20261208040026` |
+
+- **`measure-l3` moves to NB6.** The paper session's per-minute metrics put the recycle about 210 minutes after a notebook's last sample at or above 15%. For NB1 that is about 08:17Z, inside the launch window. So `measure-l3` moves to a sixth notebook, NB6 `gqc-dft-t1x-wb97x-1208f` (base image), created at about 07:56Z.
+- **NB6 was queued.** It stayed PENDING under the platform's limit of 5 running notebooks per user. NB1 began its stopsave commit at about 08:12Z.
+- **Keeper restarts held for the spares.** From 08:12:37Z the keeper restarts only NB2, NB4, NB5 and NB6. NB1 and NB3 are not restarted, so they cannot take NB6's slot. Restarts are allowed, not required.
+
 **Cost.** The notebooks stay open regardless, so the only extra card time is NB4's.
 
 ## Before submission
