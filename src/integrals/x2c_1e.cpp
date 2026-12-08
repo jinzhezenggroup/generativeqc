@@ -285,7 +285,8 @@ std::size_t shell_ao_count_for(unsigned l, core::BasisRepresentation rep) {
   return (static_cast<std::size_t>(l) + 1) * (static_cast<std::size_t>(l) + 2) / 2;
 }
 
-DecontractedBasis build_decontracted_basis(const core::System& system, bool uncontract) {
+DecontractedBasis build_decontracted_basis(const core::System& system, bool uncontract,
+                                           bool keep_ecp_contracted) {
   DecontractedBasis out;
   out.n_contracted = molecule::ao_count(system);
   out.system = system;
@@ -303,7 +304,23 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
     return out;
   }
 
-  // Group and deduplicate primitive exponents per (atom_index, angular_momentum).
+  // Precompute public AO offsets for each input shell so contracted ECP shells and decontracted
+  // all-electron shells both map cleanly into `contr_matrix` regardless of input shell ordering.
+  std::vector<std::size_t> public_shell_offsets(system.shells.size(), 0);
+  {
+    std::size_t contr_cursor = 0;
+    for (std::size_t s_idx = 0; s_idx < system.shells.size(); ++s_idx) {
+      public_shell_offsets[s_idx] = contr_cursor;
+      contr_cursor +=
+          shell_ao_count_for(system.shells[s_idx].angular_momentum, system.basis_representation);
+    }
+  }
+
+  // Group and deduplicate primitive exponents per (atom_index, angular_momentum) on all-electron
+  // atoms; in DLU modes (`keep_ecp_contracted == true`), scalar-ECP atoms stay contracted
+  // identically (1-to-1 identity block in contraction) because ECP centers are nonrelativistic
+  // (`X_A = I, X_W,A = 0`) and must not inject decontracted pseudopotential primitives into the
+  // molecular overlap inverse S^{-1/2} inside `DluMolecularR` renormalization (#3602 §3b).
   struct UniquePrimShell {
     unsigned atom_index{0};
     unsigned l{0};
@@ -312,18 +329,46 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
     std::size_t ao_offset{0};
     std::size_t n_ao{0};
   };
+  struct IdentityContractedEntry {
+    std::size_t work_ao_offset{0};
+    std::size_t public_ao_offset{0};
+    std::size_t n_ao{0};
+  };
 
   std::vector<UniquePrimShell> unique_shells;
   std::vector<std::vector<std::pair<std::size_t, double>>> shell_to_unique(system.shells.size());
+  std::vector<IdentityContractedEntry> identity_entries;
 
-  // First collect by atom so each atom owns a contiguous AO block in the uncontracted basis!
+  out.system.shells.clear();
+  out.atom_ao_ranges.assign(system.atoms.size(), {0, 0});
+  std::size_t ao_cursor = 0;
+
+  // Assemble atom-by-atom so every atom owns a contiguous AO block in the working basis.
   for (std::size_t atom_idx = 0; atom_idx < system.atoms.size(); ++atom_idx) {
+    const std::size_t begin = ao_cursor;
+    const bool keep_contracted = keep_ecp_contracted && system.atoms[atom_idx].ecp_core > 0;
+    if (keep_contracted) {
+      for (std::size_t s_idx = 0; s_idx < system.shells.size(); ++s_idx) {
+        const auto& shell = system.shells[s_idx];
+        if (shell.atom_index != atom_idx) continue;
+        const std::size_t n_ao =
+            shell_ao_count_for(shell.angular_momentum, system.basis_representation);
+        out.system.shells.push_back(shell);
+        identity_entries.push_back(
+            IdentityContractedEntry{ao_cursor, public_shell_offsets[s_idx], n_ao});
+        ao_cursor += n_ao;
+      }
+      out.atom_ao_ranges[atom_idx] = {begin, ao_cursor};
+      continue;
+    }
+
+    const std::size_t atom_unique_start = unique_shells.size();
     for (std::size_t s_idx = 0; s_idx < system.shells.size(); ++s_idx) {
       const auto& shell = system.shells[s_idx];
       if (shell.atom_index != atom_idx) continue;
       for (const auto& prim : shell.primitives) {
         std::size_t found = unique_shells.size();
-        for (std::size_t u = 0; u < unique_shells.size(); ++u) {
+        for (std::size_t u = atom_unique_start; u < unique_shells.size(); ++u) {
           if (unique_shells[u].atom_index == shell.atom_index &&
               unique_shells[u].l == shell.angular_momentum &&
               unique_shells[u].exponent == prim.exponent) {
@@ -341,16 +386,8 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
         shell_to_unique[s_idx].push_back({found, prim.coefficient});
       }
     }
-  }
-
-  out.system.shells.clear();
-  out.system.shells.reserve(unique_shells.size());
-  out.atom_ao_ranges.assign(system.atoms.size(), {0, 0});
-  std::size_t ao_cursor = 0;
-  for (std::size_t atom_idx = 0; atom_idx < system.atoms.size(); ++atom_idx) {
-    const std::size_t begin = ao_cursor;
-    for (auto& us : unique_shells) {
-      if (us.atom_index != atom_idx) continue;
+    for (std::size_t u = atom_unique_start; u < unique_shells.size(); ++u) {
+      auto& us = unique_shells[u];
       us.ao_offset = ao_cursor;
       ao_cursor += us.n_ao;
       // Preserve public primitive radial normalization on the working primitive so high-l
@@ -360,13 +397,21 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
     }
     out.atom_ao_ranges[atom_idx] = {begin, ao_cursor};
   }
+
   out.n_uncontracted = ao_cursor;
   out.contr_matrix.assign(out.n_uncontracted * out.n_contracted, 0.0);
 
-  std::size_t contr_offset = 0;
+  for (const auto& id : identity_entries) {
+    for (std::size_t comp = 0; comp < id.n_ao; ++comp) {
+      out.contr_matrix[(id.work_ao_offset + comp) * out.n_contracted +
+                       (id.public_ao_offset + comp)] = 1.0;
+    }
+  }
   for (std::size_t s_idx = 0; s_idx < system.shells.size(); ++s_idx) {
+    if (shell_to_unique[s_idx].empty()) continue;
     const std::size_t n_ao =
         shell_ao_count_for(system.shells[s_idx].angular_momentum, system.basis_representation);
+    const std::size_t contr_offset = public_shell_offsets[s_idx];
     for (const auto& [u_idx, coeff] : shell_to_unique[s_idx]) {
       const std::size_t u_off = unique_shells[u_idx].ao_offset;
       const double scaled_coeff = coeff / unique_shells[u_idx].radial_norm;
@@ -374,7 +419,6 @@ DecontractedBasis build_decontracted_basis(const core::System& system, bool unco
         out.contr_matrix[(u_off + comp) * out.n_contracted + (contr_offset + comp)] += scaled_coeff;
       }
     }
-    contr_offset += n_ao;
   }
   return out;
 }
@@ -472,8 +516,10 @@ X2c1eState build_x2c_1e_state(const core::System& system, bool include_derivativ
     return state;
   }
 
-  // Build the working (uncontracted or contracted) basis for decoupling.
-  const auto work = build_decontracted_basis(system, options.uncontract);
+  // Build the working (uncontracted or contracted) basis for decoupling; DLU modes retain
+  // scalar-ECP atoms in their contracted basis (#3602 §3b).
+  const auto work =
+      build_decontracted_basis(system, options.uncontract, /*keep_ecp_contracted=*/is_dlu);
   const std::size_t n_u = work.n_uncontracted;
   const std::size_t n_u_sq = n_u * n_u;
   state.nbf_decoupled = n_u;

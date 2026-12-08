@@ -99,7 +99,7 @@ struct SmoothDlpnoFocalRequest {
   bool cross_basis_warm_start{true};
   /** Shared F12 metric and CABS+ thresholds. */
   double metric_relative_threshold{1.0e-10};
-  double cabs_eigenvalue_threshold{1.0e-6};
+  double cabs_eigenvalue_threshold{1.0e-8};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 

@@ -166,7 +166,7 @@ struct F12FocalRequest {
   std::optional<double> d1_quarantine_threshold;
   /** Shared numerical/linalg options. */
   double metric_relative_threshold{1.0e-10};
-  double cabs_eigenvalue_threshold{1.0e-6};
+  double cabs_eigenvalue_threshold{1.0e-8};
   /** Project the converged primary-slot occupied subspace onto higher-cardinal, CCSD,
    * ΔCV, and ΔSR slots to lock all slots onto the same electronic root (#3528). */
   bool cross_basis_warm_start{true};

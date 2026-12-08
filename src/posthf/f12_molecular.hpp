@@ -59,7 +59,7 @@ struct MolecularDfMp2F12Options {
   /** Relative eigenvalue threshold for Coulomb DF metric whitening J^{-1/2}. */
   double metric_relative_threshold{1.0e-10};
   /** Eigenvalue cutoff for canonical orthogonalization of the CABS+ complement. */
-  double cabs_eigenvalue_threshold{1.0e-6};
+  double cabs_eigenvalue_threshold{1.0e-8};
   /** Closed-shell DF-RHF SCF energy convergence tolerance (Hartree). */
   double scf_energy_tolerance{1.0e-12};
   /** Closed-shell DF-RHF SCF density RMS convergence tolerance. */
