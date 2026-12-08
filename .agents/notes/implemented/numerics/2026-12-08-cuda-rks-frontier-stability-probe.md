@@ -36,7 +36,8 @@ reaches the ground state.
    the XC potential/totals/error are saved and restored, the resident J/K
    source census is advanced as in `profile_fixed_density_components`, and the
    final DF occupied-projection lease is revoked so its consumers take their
-   fallback. A stable state therefore keeps its energy, forces and token.
+   fallback. Energy and forces are final before the probe runs, so a stable
+   state keeps its energy, forces and token.
 3. `methods/ks_frontier_stability.hpp` holds the policy: probe 0.1 rad,
    threshold 1e-6 Eh; a downhill state is line searched at {0.3, 0.6, 0.9}
    rad, the two lowest rotated densities seed restarts (at most three), and
@@ -69,8 +70,11 @@ and the DIIS policy are unchanged.
 
 ## Invariants
 
-- A stable state is published bit-for-bit as without the probe (energy,
-  forces, iterations, final-state token and repeat requests).
+- A stable state is published as without the probe: energy and forces are
+  computed before it, the token is unchanged, and later requests on the same
+  owner agree with probe-off runs within the solver's run-to-run
+  reproducibility (separate cold solves already differ by up to ~2e-13 Eh and
+  ~5e-11 Eh/Bohr, so bitwise equality across processes is not a usable check).
 - A restarted state replaces the original only when strictly lower and itself
   not downhill along its own frontier rotation; never publish the higher state.
 - The probe never publishes a density generation or touches staged D/W leases.

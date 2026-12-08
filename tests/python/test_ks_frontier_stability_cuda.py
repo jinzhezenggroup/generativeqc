@@ -154,8 +154,15 @@ def test_frontier_saddle_restarts_to_the_stable_ground_state(
     np.testing.assert_allclose(np.asarray(result.forces), forces, atol=5e-5, rtol=0.0)
 
 
-def test_stable_state_is_published_bit_for_bit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stable minimum keeps the exact unprobed energy and forces."""
+def test_stable_state_is_unchanged_by_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stable minimum keeps its unprobed energy, forces and later requests.
+
+    Energy and forces are final before the probe runs. Separate cold solves of
+    the same input differ at the solver's run-to-run reproducibility (measured
+    up to 2e-13 Eh and 5e-11 Eh/Bohr on H100), so the comparison allows ten times that.
+    """
     if os.environ.get("GENERATIVEQC_KS_FRONTIER_CUDA_TEST") != "1":
         pytest.skip("opt-in CUDA closed-shell frontier stability gate")
     atoms = _atoms_bohr()
@@ -167,7 +174,7 @@ def test_stable_state_is_published_bit_for_bit(monkeypatch: pytest.MonkeyPatch) 
         result = calculator.singlepoint(
             atoms, charge=0, multiplicity=1, properties=("energy", "forces")
         )
-        # The same owner must still serve a later same-geometry request.
+        # The probed owner must still serve a later same-geometry request.
         repeat = calculator.singlepoint(
             atoms, charge=0, multiplicity=1, properties=("energy", "forces")
         )
@@ -177,10 +184,13 @@ def test_stable_state_is_published_bit_for_bit(monkeypatch: pytest.MonkeyPatch) 
     assert selection["frontier_outcome"] == 1
     assert selection["frontier_probe_energies"] == 1
     assert selection["frontier_restarts"] == 0
-    assert float(probed.energy) == float(plain.energy)
-    assert np.array_equal(np.asarray(probed.forces), np.asarray(plain.forces))
     assert probed.iterations == plain.iterations
-    assert float(probed_repeat.energy) == float(plain_repeat.energy)
-    assert np.array_equal(
-        np.asarray(probed_repeat.forces), np.asarray(plain_repeat.forces)
-    )
+    assert probed_repeat.ks_diagnostic.execution_selection["frontier_outcome"] == 1
+    for checked, reference in ((probed, plain), (probed_repeat, plain_repeat)):
+        assert abs(float(checked.energy) - float(reference.energy)) <= 2e-12
+        np.testing.assert_allclose(
+            np.asarray(checked.forces),
+            np.asarray(reference.forces),
+            atol=5e-10,
+            rtol=0.0,
+        )
