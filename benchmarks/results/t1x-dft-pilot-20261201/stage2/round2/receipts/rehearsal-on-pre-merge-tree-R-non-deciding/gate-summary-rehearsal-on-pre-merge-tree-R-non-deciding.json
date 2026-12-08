@@ -1,0 +1,1633 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "identities": {
+    "tune-l3": {
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "2f1732ecc26043be2ef04a6e58e497e5afd64365e3d1d2b087cc795ad3fbb88a",
+      "acceptance_sha256": "9ad9b0f93199d152ab35fa97c57e4f844a0e1576924b3f9b7b0c32b85572b036",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    },
+    "tune-l5": {
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "2f1732ecc26043be2ef04a6e58e497e5afd64365e3d1d2b087cc795ad3fbb88a",
+      "acceptance_sha256": "9ad9b0f93199d152ab35fa97c57e4f844a0e1576924b3f9b7b0c32b85572b036",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    },
+    "dev-l3": {
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "e145249c081537fa497da1e997db67c3a97a622d14bd419329d0b3477f8bfbf6",
+      "acceptance_sha256": "7bd8b19c03a8a8ed20308f64bb978b1ade754acc51d61d8bc9eabfb2d8835130",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    },
+    "dev-l5": {
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "e145249c081537fa497da1e997db67c3a97a622d14bd419329d0b3477f8bfbf6",
+      "acceptance_sha256": "7bd8b19c03a8a8ed20308f64bb978b1ade754acc51d61d8bc9eabfb2d8835130",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    }
+  },
+  "placements": {
+    "tune-l3": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "gpu_uuid": "GPU-b1218279-58e0-0c5c-04a3-94aa5e1b9f40",
+      "gpu_memory": "81559 MiB",
+      "driver": "595.58.03",
+      "pci": "00000000:8B:00.0",
+      "utc": "2026-12-07T10:30:37Z"
+    },
+    "tune-l5": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "gpu_uuid": "GPU-b1218279-58e0-0c5c-04a3-94aa5e1b9f40",
+      "gpu_memory": "81559 MiB",
+      "driver": "595.58.03",
+      "pci": "00000000:8B:00.0",
+      "utc": "2026-12-07T11:39:56Z"
+    },
+    "dev-l3": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "gpu_uuid": "GPU-132fd495-9e7d-ef53-78e8-5144fa659e4b",
+      "gpu_memory": "81559 MiB",
+      "driver": "595.58.03",
+      "pci": "00000000:19:00.0",
+      "utc": "2026-12-07T10:30:37Z"
+    },
+    "dev-l5": {
+      "label": "rehearsal on pre-merge tree R; non-deciding",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "gpu_uuid": "GPU-132fd495-9e7d-ef53-78e8-5144fa659e4b",
+      "gpu_memory": "81559 MiB",
+      "driver": "595.58.03",
+      "pci": "00000000:19:00.0",
+      "utc": "2026-12-07T13:07:03Z"
+    }
+  },
+  "windows": {
+    "tune-l3": {
+      "start": "2026-12-07T10:30:37Z",
+      "end": "2026-12-07T11:39:56Z",
+      "exit": 0,
+      "seconds": 4159.0,
+      "h100_card_hours": 1.1552777777777778,
+      "archive_sha256": "e70f1781a34ee3de1c71cbd0e4042eb29a9f121a473981f166b89bce3ae24f08"
+    },
+    "tune-l5": {
+      "start": "2026-12-07T11:39:56Z",
+      "end": "2026-12-07T13:00:02Z",
+      "exit": 0,
+      "seconds": 4806.0,
+      "h100_card_hours": 1.335,
+      "archive_sha256": "0ecd3b24c2bd6e5b56d26a390a48ea8b085da2ce1be7f4c9e6b3c2c74d9579ad"
+    },
+    "dev-l3": {
+      "start": "2026-12-07T10:30:37Z",
+      "end": "2026-12-07T13:07:03Z",
+      "exit": 0,
+      "seconds": 9386.0,
+      "h100_card_hours": 2.607222222222222,
+      "archive_sha256": "8107a6e1793f6a901aa57882fb9f40210bdab6a6986f457acc5c898d43c56c32"
+    },
+    "dev-l5": {
+      "start": "2026-12-07T13:07:03Z",
+      "end": "2026-12-07T16:35:58Z",
+      "exit": 0,
+      "seconds": 12535.0,
+      "h100_card_hours": 3.4819444444444443,
+      "archive_sha256": "de3479b946cb41bb7329872d352f3cca97076d066ef6d46831107d5af3fc3600"
+    }
+  },
+  "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+  "ratios": {
+    "tune-l3": {
+      "df": {
+        "lower": 2.0605417952775493,
+        "passes_throughput": true,
+        "passes_caps": true,
+        "unavailable": [],
+        "exceedances": [],
+        "throughput_ratio": {
+          "value": 2.1432279391912914,
+          "ci95": [
+            2.0605417952775493,
+            2.2321744217614388
+          ],
+          "ci95_relative_width": 0.0800813685494656,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 275,
+          "energy_max_abs": 1.687055828369921e-08,
+          "force_component_max_abs": 2.0838066883133166e-05
+        }
+      },
+      "direct": {
+        "lower": 2.352255518761468,
+        "passes_throughput": true,
+        "passes_caps": true,
+        "unavailable": [],
+        "exceedances": [],
+        "throughput_ratio": {
+          "value": 2.5577494961352527,
+          "ci95": [
+            2.352255518761468,
+            2.7957981677544264
+          ],
+          "ci95_relative_width": 0.17341129366388272,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "caps": {
+          "energy_abs": 5e-09,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 275,
+          "energy_max_abs": 2.244632923975587e-09,
+          "force_component_max_abs": 2.082708024220281e-05
+        }
+      }
+    },
+    "tune-l5": {
+      "df": {
+        "lower": 2.0128558098001554,
+        "passes_throughput": true,
+        "passes_caps": true,
+        "unavailable": [],
+        "exceedances": [],
+        "throughput_ratio": {
+          "value": 2.071488657139811,
+          "ci95": [
+            2.0128558098001554,
+            2.133476853430988
+          ],
+          "ci95_relative_width": 0.05822915960224421,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 275,
+          "energy_max_abs": 1.6871524621819844e-08,
+          "force_component_max_abs": 2.0812452037777263e-05
+        }
+      },
+      "direct": {
+        "lower": 2.3449870144475664,
+        "passes_throughput": true,
+        "passes_caps": true,
+        "unavailable": [],
+        "exceedances": [],
+        "throughput_ratio": {
+          "value": 2.4788974750435298,
+          "ci95": [
+            2.3449870144475664,
+            2.6333829197942618
+          ],
+          "ci95_relative_width": 0.1163403925536013,
+          "meaning": "gqc-direct labels per GPU hour divided by gpu4pyscf-direct"
+        },
+        "caps": {
+          "energy_abs": 5e-09,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 275,
+          "energy_max_abs": 2.2204176275408827e-09,
+          "force_component_max_abs": 2.0801676933190905e-05
+        }
+      }
+    },
+    "dev-l3": {
+      "df": {
+        "lower": 1.927258686681627,
+        "passes_throughput": true,
+        "passes_caps": false,
+        "unavailable": [],
+        "exceedances": [
+          "t1x:C6H8O/rxn6795:56",
+          "t1x:C7H12/rxn9584:663"
+        ],
+        "throughput_ratio": {
+          "value": 1.9619806716499035,
+          "ci95": [
+            1.927258686681627,
+            1.9962729948129112
+          ],
+          "ci95_relative_width": 0.035175834873667454,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 3600,
+          "energy_max_abs": 0.2433852588130776,
+          "force_component_max_abs": 0.3911935826183779
+        }
+      }
+    },
+    "dev-l5": {
+      "df": {
+        "lower": 1.877258650283361,
+        "passes_throughput": true,
+        "passes_caps": false,
+        "unavailable": [],
+        "exceedances": [
+          "t1x:C6H8O/rxn6795:56",
+          "t1x:C7H12/rxn9584:663"
+        ],
+        "throughput_ratio": {
+          "value": 1.9034763190607906,
+          "ci95": [
+            1.877258650283361,
+            1.9296901760395613
+          ],
+          "ci95_relative_width": 0.027545142133457642,
+          "meaning": "gqc-df labels per GPU hour divided by gpu4pyscf-df"
+        },
+        "caps": {
+          "energy_abs": 4e-08,
+          "force_component_abs": 5e-05
+        },
+        "agreement": {
+          "n": 3600,
+          "energy_max_abs": 0.24339415973452105,
+          "force_component_max_abs": 0.3911379705137401
+        }
+      }
+    }
+  },
+  "gate": {
+    "pass": false,
+    "build": {
+      "revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+      "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+      "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+      "config_sha256": "2f1732ecc26043be2ef04a6e58e497e5afd64365e3d1d2b087cc795ad3fbb88a",
+      "acceptance_sha256": "9ad9b0f93199d152ab35fa97c57e4f844a0e1576924b3f9b7b0c32b85572b036",
+      "worker_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2"
+    },
+    "criteria": {
+      "tune-l3": {
+        "df": {
+          "lower": 2.0605417952775493,
+          "passes_throughput": true,
+          "passes_caps": true,
+          "unavailable": [],
+          "exceedances": []
+        },
+        "direct": {
+          "lower": 2.352255518761468,
+          "passes_throughput": true,
+          "passes_caps": true,
+          "unavailable": [],
+          "exceedances": []
+        }
+      },
+      "tune-l5": {
+        "df": {
+          "lower": 2.0128558098001554,
+          "passes_throughput": true,
+          "passes_caps": true,
+          "unavailable": [],
+          "exceedances": []
+        },
+        "direct": {
+          "lower": 2.3449870144475664,
+          "passes_throughput": true,
+          "passes_caps": true,
+          "unavailable": [],
+          "exceedances": []
+        }
+      },
+      "dev-l3": {
+        "df": {
+          "lower": 1.927258686681627,
+          "passes_throughput": true,
+          "passes_caps": false,
+          "unavailable": [],
+          "exceedances": [
+            "t1x:C6H8O/rxn6795:56",
+            "t1x:C7H12/rxn9584:663"
+          ]
+        }
+      },
+      "dev-l5": {
+        "df": {
+          "lower": 1.877258650283361,
+          "passes_throughput": true,
+          "passes_caps": false,
+          "unavailable": [],
+          "exceedances": [
+            "t1x:C6H8O/rxn6795:56",
+            "t1x:C7H12/rxn9584:663"
+          ]
+        }
+      }
+    },
+    "diagnostics_pass": true,
+    "diagnostic_totals": {
+      "records": 8708,
+      "missing_stage_fock_builds": 0,
+      "missing_fock_builds": 0,
+      "diagnostic_errors": 0,
+      "unavailable_execution_selections": 0
+    },
+    "diagnostics": {
+      "tune-l3": {
+        "df": {
+          "records": 287,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        },
+        "direct": {
+          "records": 287,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        }
+      },
+      "tune-l5": {
+        "df": {
+          "records": 287,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        },
+        "direct": {
+          "records": 287,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        }
+      },
+      "dev-l3": {
+        "df": {
+          "records": 3780,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        }
+      },
+      "dev-l5": {
+        "df": {
+          "records": 3780,
+          "missing_stage_fock_builds": 0,
+          "missing_fock_builds": 0,
+          "diagnostic_errors": 0,
+          "unavailable_execution_selections": 0
+        }
+      }
+    }
+  },
+  "engagement": {
+    "tune-l3": [
+      {
+        "method": "wb97x",
+        "arm": "gqc-df",
+        "level": 3,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "tune-l3",
+        "attempted": 275,
+        "record_observed": 275,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "a_full_range_selected": {
+            "engaged": 275,
+            "not_engaged": 0
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 270,
+            "not_engaged": 5
+          },
+          "c_compact_eligible": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_indexed_vxc": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_matched_force_tile": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_scf_tile_8192": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "df_erf_response_refused": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_retained_exact_erf": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "direct_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "erf_packed_single": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "full_range_packed_single": {
+            "engaged": 275,
+            "not_engaged": 0
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 5
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          }
+        },
+        "physical_fock_builds_observed": 3775,
+        "physical_xc_builds_observed": 3775,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 3763,
+        "occupied_xc_provisional_builds_observed": 1923,
+        "inside_envelope_observed": 275,
+        "outside_envelope_observed": 0,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 275,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 270,
+              "not_engaged": 5
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 275
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          }
+        }
+      },
+      {
+        "method": "wb97x",
+        "arm": "gqc-direct",
+        "level": 3,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "tune-l3",
+        "attempted": 275,
+        "record_observed": 275,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "a_full_range_selected": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_compact_eligible": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_indexed_vxc": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_matched_force_tile": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_scf_tile_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_erf_response_refused": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_retained_exact_erf": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "direct_geometry_rys": {
+            "engaged": 275,
+            "not_engaged": 0
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "erf_packed_single": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "full_range_packed_single": {
+            "engaged": 0,
+            "not_engaged": 275
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          }
+        },
+        "physical_fock_builds_observed": 3775,
+        "physical_xc_builds_observed": 3775,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 0,
+        "occupied_xc_provisional_builds_observed": 1923,
+        "inside_envelope_observed": 0,
+        "outside_envelope_observed": 275,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          }
+        }
+      },
+      {
+        "arm": "gpu4pyscf-df",
+        "attempted": 275,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      },
+      {
+        "arm": "gpu4pyscf-direct",
+        "attempted": 275,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      }
+    ],
+    "tune-l5": [
+      {
+        "method": "wb97x",
+        "arm": "gqc-df",
+        "level": 5,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "tune-l5",
+        "attempted": 275,
+        "record_observed": 275,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "a_full_range_selected": {
+            "engaged": 275,
+            "not_engaged": 0
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 270,
+            "not_engaged": 5
+          },
+          "c_compact_eligible": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_indexed_vxc": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_matched_force_tile": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "c_scf_tile_8192": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "df_erf_response_refused": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_retained_exact_erf": {
+            "engaged": 1,
+            "not_engaged": 274
+          },
+          "direct_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "erf_packed_single": {
+            "engaged": 274,
+            "not_engaged": 1
+          },
+          "full_range_packed_single": {
+            "engaged": 275,
+            "not_engaged": 0
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 5
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 1
+          }
+        },
+        "physical_fock_builds_observed": 3777,
+        "physical_xc_builds_observed": 3777,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 3765,
+        "occupied_xc_provisional_builds_observed": 1923,
+        "inside_envelope_observed": 275,
+        "outside_envelope_observed": 0,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 275,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 270,
+              "not_engaged": 5
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 274,
+              "not_engaged": 1
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 275
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          }
+        }
+      },
+      {
+        "method": "wb97x",
+        "arm": "gqc-direct",
+        "level": 5,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "tune-l5",
+        "attempted": 275,
+        "record_observed": 275,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "a_full_range_selected": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_compact_eligible": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_indexed_vxc": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_matched_force_tile": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "c_scf_tile_8192": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_erf_response_refused": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "df_retained_exact_erf": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "direct_geometry_rys": {
+            "engaged": 275,
+            "not_engaged": 0
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "erf_packed_single": {
+            "engaged": 0,
+            "not_engaged": 275
+          },
+          "full_range_packed_single": {
+            "engaged": 0,
+            "not_engaged": 275
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 275,
+            "inside_envelope_declined": 0
+          }
+        },
+        "physical_fock_builds_observed": 3778,
+        "physical_xc_builds_observed": 3778,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 0,
+        "occupied_xc_provisional_builds_observed": 1923,
+        "inside_envelope_observed": 0,
+        "outside_envelope_observed": 275,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 275
+            }
+          }
+        }
+      },
+      {
+        "arm": "gpu4pyscf-df",
+        "attempted": 275,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      },
+      {
+        "arm": "gpu4pyscf-direct",
+        "attempted": 275,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      }
+    ],
+    "dev-l3": [
+      {
+        "method": "wb97x",
+        "arm": "gqc-df",
+        "level": 3,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "dev-l3",
+        "attempted": 3600,
+        "record_observed": 3600,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "a_full_range_selected": {
+            "engaged": 3600,
+            "not_engaged": 0
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 3513,
+            "not_engaged": 87
+          },
+          "c_compact_eligible": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "c_indexed_vxc": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_matched_force_tile": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_scf_tile_8192": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "df_erf_response_refused": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "df_retained_exact_erf": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "direct_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "erf_packed_single": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "full_range_packed_single": {
+            "engaged": 3600,
+            "not_engaged": 0
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 87
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          }
+        },
+        "physical_fock_builds_observed": 48679,
+        "physical_xc_builds_observed": 48679,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 47948,
+        "occupied_xc_provisional_builds_observed": 24540,
+        "inside_envelope_observed": 3600,
+        "outside_envelope_observed": 0,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 3600,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 3513,
+              "not_engaged": 87
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 3600
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          }
+        }
+      },
+      {
+        "arm": "gpu4pyscf-df",
+        "attempted": 3600,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      }
+    ],
+    "dev-l5": [
+      {
+        "method": "wb97x",
+        "arm": "gqc-df",
+        "level": 5,
+        "library_sha256": "e5e31614f3704db2eb97dcae78b58e2d973bd8c9ec30e763973715a4c9d9fc4d",
+        "native_source_identity": "68257412d00e371f388c7c0c60880d4cb3a8730399d388c9a91a6bc405ca7339",
+        "source_revision": "0e2395fcc0a7dc6568fb234cf1530a972fa4c101",
+        "cohort": "dev-l5",
+        "attempted": 3600,
+        "record_observed": 3600,
+        "record_missing": [],
+        "non_returns": 0,
+        "counts": {
+          "a_erf_selected": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "a_full_range_selected": {
+            "engaged": 3600,
+            "not_engaged": 0
+          },
+          "b_capacity_sized_panel": {
+            "engaged": 3512,
+            "not_engaged": 88
+          },
+          "c_compact_eligible": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_descent_below_8192": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "c_force_below_8192": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "c_indexed_vxc": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_matched_force_tile": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_matched_force_tile_8192": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "c_scf_tile_8192": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "df_erf_response_refused": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "df_exact_erf_fallback": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "df_mixed_exact_erf_replay": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "df_retained_exact_erf": {
+            "engaged": 55,
+            "not_engaged": 3545
+          },
+          "direct_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "direct_mixed_geometry_rys": {
+            "engaged": 0,
+            "not_engaged": 3600
+          },
+          "erf_packed_single": {
+            "engaged": 3545,
+            "not_engaged": 55
+          },
+          "full_range_packed_single": {
+            "engaged": 3600,
+            "not_engaged": 0
+          }
+        },
+        "not_engaged_by_envelope": {
+          "a_full_range_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 0
+          },
+          "a_erf_selected": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "b_capacity_sized_panel": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 88
+          },
+          "c_scf_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "c_matched_force_tile_8192": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          },
+          "c_indexed_vxc": {
+            "outside_envelope": 0,
+            "inside_envelope_declined": 55
+          }
+        },
+        "physical_fock_builds_observed": 48693,
+        "physical_xc_builds_observed": 48693,
+        "warm_energy_rebase_builds_observed": 0,
+        "indexed_xc_builds_observed": 47962,
+        "occupied_xc_provisional_builds_observed": 24540,
+        "inside_envelope_observed": 3600,
+        "outside_envelope_observed": 0,
+        "engagement_by_envelope": {
+          "a_full_range_selected": {
+            "inside": {
+              "engaged": 3600,
+              "not_engaged": 0
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "a_erf_selected": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "b_capacity_sized_panel": {
+            "inside": {
+              "engaged": 3512,
+              "not_engaged": 88
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_scf_tile_8192": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_matched_force_tile_8192": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_indexed_vxc": {
+            "inside": {
+              "engaged": 3545,
+              "not_engaged": 55
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          },
+          "c_descent_below_8192": {
+            "inside": {
+              "engaged": 0,
+              "not_engaged": 3600
+            },
+            "outside": {
+              "engaged": 0,
+              "not_engaged": 0
+            }
+          }
+        }
+      },
+      {
+        "arm": "gpu4pyscf-df",
+        "attempted": 3600,
+        "counts": null,
+        "reason": "native GQC controls do not apply to this engine"
+      }
+    ]
+  },
+  "launch_environments": {
+    "tune-l3": {
+      "sha256": "21d0ff682932460db71b99a9cdec15a465da2a57b665c73d5a5cdad0fdde6900",
+      "processes": 48,
+      "container_baseline": {}
+    },
+    "tune-l5": {
+      "sha256": "532ec31ed8bd1b4a890f0a96b82affa9bf3b6253718e117e5aa5e0e999dfa96e",
+      "processes": 48,
+      "container_baseline": {}
+    },
+    "dev-l3": {
+      "sha256": "b14122bfc9cba0279a52f667570dde75b146e74342cd05aec3f4b7ccb8ac8376",
+      "processes": 360,
+      "container_baseline": {}
+    },
+    "dev-l5": {
+      "sha256": "25a8c32a10508526934d45777e92d9463a9dcaac25cb062d48010b4bcc54b82b",
+      "processes": 360,
+      "container_baseline": {}
+    }
+  }
+}

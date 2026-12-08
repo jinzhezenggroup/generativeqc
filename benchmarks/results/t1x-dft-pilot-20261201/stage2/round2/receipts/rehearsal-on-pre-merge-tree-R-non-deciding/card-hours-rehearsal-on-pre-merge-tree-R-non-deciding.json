@@ -1,0 +1,118 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "windows": [
+    {
+      "name": "build",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "start": "2026-12-07T09:34:44Z",
+      "end": "2026-12-07T10:17:33Z",
+      "exit": 0,
+      "h100_card_hours": 0.7136111111111111
+    },
+    {
+      "name": "build",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T09:30:23Z",
+      "end": "2026-12-07T10:14:13Z",
+      "exit": 0,
+      "h100_card_hours": 0.7305555555555555
+    },
+    {
+      "name": "relink",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T10:23:07Z",
+      "end": "2026-12-07T10:23:27Z",
+      "exit": 0,
+      "h100_card_hours": 0.005555555555555556
+    },
+    {
+      "name": "qualification",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "start": "2026-12-07T10:19:40Z",
+      "end": "2026-12-07T10:29:37Z",
+      "exit": 0,
+      "h100_card_hours": 0.16583333333333333
+    },
+    {
+      "name": "scf-spot-check",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "start": "2026-12-07T15:13:27Z",
+      "end": "2026-12-07T15:14:16Z",
+      "exit": 0,
+      "h100_card_hours": 0.01361111111111111
+    },
+    {
+      "name": "Staging attempt 1",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T09:25:59Z",
+      "end": "2026-12-07T09:25:59Z",
+      "exit": 1,
+      "h100_card_hours": 0.0
+    },
+    {
+      "name": "Staging attempt 2",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T09:27:14Z",
+      "end": "2026-12-07T09:27:15Z",
+      "exit": 1,
+      "h100_card_hours": 0.0002777777777777778
+    },
+    {
+      "name": "Staging attempt 3",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T09:29:08Z",
+      "end": "2026-12-07T09:29:09Z",
+      "exit": 1,
+      "h100_card_hours": 0.0002777777777777778
+    },
+    {
+      "name": "tune-l3",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "start": "2026-12-07T10:30:37Z",
+      "end": "2026-12-07T11:39:56Z",
+      "exit": 0,
+      "h100_card_hours": 1.1552777777777778
+    },
+    {
+      "name": "tune-l5",
+      "notebook": "NB1",
+      "node": "qb-prod-gpu146",
+      "start": "2026-12-07T11:39:56Z",
+      "end": "2026-12-07T13:00:02Z",
+      "exit": 0,
+      "h100_card_hours": 1.335
+    },
+    {
+      "name": "dev-l3",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T10:30:37Z",
+      "end": "2026-12-07T13:07:03Z",
+      "exit": 0,
+      "h100_card_hours": 2.607222222222222
+    },
+    {
+      "name": "dev-l5",
+      "notebook": "NB2",
+      "node": "qb-prod-gpu409",
+      "start": "2026-12-07T13:07:03Z",
+      "end": "2026-12-07T16:35:58Z",
+      "exit": 0,
+      "h100_card_hours": 3.4819444444444443
+    }
+  ],
+  "per_notebook": {
+    "NB1": 3.3833333333333333,
+    "NB2": 6.825833333333334
+  },
+  "total": 10.209166666666667
+}

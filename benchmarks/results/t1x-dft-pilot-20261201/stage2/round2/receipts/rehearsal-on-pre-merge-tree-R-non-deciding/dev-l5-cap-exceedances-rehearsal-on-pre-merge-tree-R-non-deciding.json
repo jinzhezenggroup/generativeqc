@@ -1,0 +1,108 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "archive_sha256": "de3479b946cb41bb7329872d352f3cca97076d066ef6d46831107d5af3fc3600",
+  "cases": [
+    {
+      "id": "t1x:C6H8O/rxn6795:56",
+      "arm": "df",
+      "delta": {
+        "energy_abs": 0.16042489726805798,
+        "force_component_max_abs": 0.09560897074339625
+      },
+      "gqc": {
+        "status": "returned",
+        "energy": -308.2322557202891,
+        "iterations": 25,
+        "fock_builds": 25,
+        "range_exchange_route": "fitted",
+        "passed": true
+      },
+      "reference": {
+        "status": "returned",
+        "energy": -308.3926806175572,
+        "cycles": 13,
+        "passed": true
+      },
+      "selection": {
+        "shared_gate_eligible": true,
+        "engaged": {
+          "a_full_range_selected": true,
+          "a_erf_selected": true,
+          "full_range_packed_single": true,
+          "erf_packed_single": true,
+          "b_capacity_sized_panel": true,
+          "c_compact_eligible": true,
+          "c_scf_tile_8192": true,
+          "c_matched_force_tile": true,
+          "c_matched_force_tile_8192": true,
+          "c_indexed_vxc": true,
+          "c_descent_below_8192": false,
+          "c_force_below_8192": false,
+          "df_exact_erf_fallback": false,
+          "df_erf_response_refused": false,
+          "df_retained_exact_erf": false,
+          "df_mixed_exact_erf_replay": false,
+          "direct_geometry_rys": false,
+          "direct_mixed_geometry_rys": false
+        },
+        "execution": {
+          "physical_xc_builds": 25,
+          "warm_energy_rebase_builds": 0,
+          "indexed_physical_builds": 25,
+          "occupied_xc_provisional": 10
+        }
+      }
+    },
+    {
+      "id": "t1x:C7H12/rxn9584:663",
+      "arm": "df",
+      "delta": {
+        "energy_abs": 0.24339415973452105,
+        "force_component_max_abs": 0.3911379705137401
+      },
+      "gqc": {
+        "status": "returned",
+        "energy": -273.4379746250891,
+        "iterations": 74,
+        "fock_builds": 74,
+        "range_exchange_route": "fitted",
+        "passed": true
+      },
+      "reference": {
+        "status": "returned",
+        "energy": -273.68136878482363,
+        "cycles": 12,
+        "passed": true
+      },
+      "selection": {
+        "shared_gate_eligible": true,
+        "engaged": {
+          "a_full_range_selected": true,
+          "a_erf_selected": true,
+          "full_range_packed_single": true,
+          "erf_packed_single": true,
+          "b_capacity_sized_panel": true,
+          "c_compact_eligible": true,
+          "c_scf_tile_8192": true,
+          "c_matched_force_tile": true,
+          "c_matched_force_tile_8192": true,
+          "c_indexed_vxc": true,
+          "c_descent_below_8192": false,
+          "c_force_below_8192": false,
+          "df_exact_erf_fallback": false,
+          "df_erf_response_refused": false,
+          "df_retained_exact_erf": false,
+          "df_mixed_exact_erf_replay": false,
+          "direct_geometry_rys": false,
+          "direct_mixed_geometry_rys": false
+        },
+        "execution": {
+          "physical_xc_builds": 74,
+          "warm_energy_rebase_builds": 0,
+          "indexed_physical_builds": 74,
+          "occupied_xc_provisional": 10
+        }
+      }
+    }
+  ]
+}

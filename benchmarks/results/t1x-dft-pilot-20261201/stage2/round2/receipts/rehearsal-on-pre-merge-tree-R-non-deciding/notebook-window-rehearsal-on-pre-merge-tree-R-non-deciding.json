@@ -1,0 +1,16 @@
+{
+  "label": "rehearsal on pre-merge tree R; non-deciding",
+  "basis": "The original R notebook windows ended at the reported idle reclaim before the 2026-12-08 restart.",
+  "NB1": {
+    "name": "gqc-dft-t1x-wb97x-1203",
+    "status": "Original R window closed",
+    "observed_utc": "2026-12-08T01:15:22.601892+00:00",
+    "R_window_remaining_seconds": 0
+  },
+  "NB2": {
+    "name": "gqc-dft-t1x-wb97x-1207b",
+    "status": "Original R window closed",
+    "observed_utc": "2026-12-08T01:15:22.601892+00:00",
+    "R_window_remaining_seconds": 0
+  }
+}

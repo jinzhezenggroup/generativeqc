@@ -1,0 +1,4 @@
+run-gate-rehearsal-on-pre-merge-tree-R-non-deciding.sh: OK
+dispatch-gate-rehearsal-on-pre-merge-tree-R-non-deciding.py: OK
+gate-bundle-rehearsal-on-pre-merge-tree-R-non-deciding/gate-inputs.sha256: OK
+gate-bundle-rehearsal-on-pre-merge-tree-R-non-deciding/gate-run.sh: OK
