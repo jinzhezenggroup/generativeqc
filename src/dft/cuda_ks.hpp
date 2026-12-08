@@ -237,6 +237,15 @@ struct CudaKsFixedDensityProfile {
   std::uint32_t present_mask{};
 };
 
+/** Energies E[D(angle)] - E[D] of the accepted closed-shell final density D
+ * rotated along its canonical HOMO->LUMO pair (#3606). Each entry is one
+ * complete strict-FP64 J/K/XC evaluation with the SCF's own operators. */
+struct CudaKsFrontierRotationProbe {
+  double reference_energy{};
+  double homo_lumo_gap{};
+  std::vector<double> angles, energy_changes;
+};
+
 /** The native initial-guess owner attests cold guesses. The batch owner
  * attests moved seeds materialized from its last converged resident density.
  * Restored and caller-supplied densities have external provenance. */
@@ -393,6 +402,21 @@ class CudaKsPlan {
   generativeqc_status profile_fixed_density_components(const CudaKsFinalStateToken& expected,
                                                        CudaKsFixedDensityProfile& profile,
                                                        std::string& detail);
+  /** Evaluate the final closed-shell energy along its canonical HOMO->LUMO
+   * rotation at each angle (radians) without changing the published state.
+   * Probe densities and saved J/K/XC outputs borrow the idle DIIS history;
+   * J/K/XC outputs are restored bit for bit before return. Provider scratch
+   * leases (the retained DF occupied projection) are revoked, so dependent
+   * consumers take their ordinary bounded fallback. NOT_IMPLEMENTED means
+   * the owner cannot run the probe (open shell, no virtual orbital, nonlocal
+   * or host XC, or insufficient idle history storage). */
+  generativeqc_status probe_frontier_rotation(const CudaKsFinalStateToken& expected,
+                                              const std::vector<double>& angles,
+                                              CudaKsFrontierRotationProbe& probe,
+                                              std::string& detail);
+  /** Export D(angle) of the same rotation as a host restricted density seed. */
+  generativeqc_status frontier_rotated_density(const CudaKsFinalStateToken& expected, double angle,
+                                               std::vector<double>& density, std::string& detail);
   /** Export a detached, strictly validated current physical state. Exact-token
    * comparison
    * precedes transfer; eligibility is rechecked before publication.

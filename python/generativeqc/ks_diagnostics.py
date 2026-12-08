@@ -223,6 +223,11 @@ _EXECUTION_SELECTION_FIELDS = (
     "occupied_xc_provisional_builds",
     "warm_energy_rebase_builds",
     "compact_range_df_eligible",
+    "frontier_probe_energies",
+    "frontier_restarts",
+    "frontier_discarded_iterations",
+    "frontier_discarded_fock_builds",
+    "frontier_outcome",
 )
 _EXECUTION_SELECTION_FLAGS = frozenset(
     {

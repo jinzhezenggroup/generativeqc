@@ -84,6 +84,22 @@ __global__ void fock_kernel(std::size_t matrix, unsigned spins, const double* hc
   }
 }
 
+__global__ void frontier_rotation_density_kernel(std::size_t dimension, const double* density,
+                                                 const double* homo, const double* lumo,
+                                                 double sine, double cosine, double* output) {
+  const auto matrix = dimension * dimension;
+  for (std::size_t element = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; element < matrix;
+       element += std::size_t(blockDim.x) * gridDim.x) {
+    const auto row = element / dimension, column = element % dimension;
+    const double h_row = homo[row], h_column = homo[column];
+    const double l_row = lumo[row], l_column = lumo[column];
+    // 2(c'c'^T - hh^T) with c' = cos h + sin l; the S-trace change is zero.
+    const double change = sine * sine * (l_row * l_column - h_row * h_column) +
+                          sine * cosine * (h_row * l_column + l_row * h_column);
+    output[element] = density[element] + 2.0 * change;
+  }
+}
+
 __global__ void cold_start_fock_kernel(std::size_t elements, const double* physical_fock,
                                        double* previous_proposal, double* proposal, bool damp) {
   for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elements;
@@ -389,6 +405,14 @@ void break_core_guess_ties(cudaStream_t stream, std::size_t dimension, double* c
 void orient_core_guess_orbitals(cudaStream_t stream, std::size_t dimension, double* coefficients) {
   orient_core_guess_orbitals_kernel<<<static_cast<unsigned>((dimension + 127) / 128), 128, 0,
                                       stream>>>(dimension, coefficients);
+}
+
+void frontier_rotation_density(cudaStream_t stream, std::size_t dimension, const double* density,
+                               const double* homo, const double* lumo, double angle,
+                               double* output) {
+  const auto blocks = std::min<std::size_t>((dimension * dimension + 127) / 128, 65535);
+  frontier_rotation_density_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+      dimension, density, homo, lumo, std::sin(angle), std::cos(angle), output);
 }
 
 void cold_start_fock(cudaStream_t stream, std::size_t elements, const double* physical_fock,
