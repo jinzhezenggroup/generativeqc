@@ -1,4 +1,4 @@
-**Addendum 22 (Claude): the re-measurement and extension Jobs on the entry-gate library.** First draft 2026-12-08 at about 05:00Z. Revised at about 05:40Z after an independent review of the launcher. Both versions were written before the entry gate ended. Nothing in this addendum is submitted until the gate passes and the user confirms the paid Jobs.
+**Addendum 22 (Claude): the re-measurement and extension Jobs on the entry-gate library.** First draft committed 2026-12-08 04:56:47Z (`0a40e007e`). Revised after an independent review of the launcher, in commits `caee8cac6` (05:14:28Z) through `0ae851042` (05:29:53Z); "about 05:40Z", written here first, was later than those commits and has been corrected. Both versions were written before the entry gate ended. Nothing in this addendum is submitted until the gate passes and the user confirms the paid Jobs.
 
 ## What is timed, and how
 
@@ -63,7 +63,7 @@ Four single-H100 Jobs share one batch label: `measure-l3`, `measure-l5`, `extens
   The command is `bash $K/run-remeasure-F.sh BLOCK LEVEL BATCH measure-l3,measure-l5,extension-l3,extension-l5`. 589b5c1 ran its launcher with `sh`; this launcher needs `bash`. The CLI has no maximum-runtime option.
 - **Cost estimate,** based on 589b5c1, the entry-gate ratios and the block sizes: about 5–7 H100 hours per measure Job and 4–6 per extension Job, roughly 20–26 H100 card-hours in total. Wall time is about 7 hours.
 
-### Amendment (2026-12-08 about 07:10Z, after the user allowed the formal measurement): run on dedicated notebooks, not Jobs
+### Amendment (committed 2026-12-08 07:06:24Z as `77a0d4466`, after the user's go-ahead at 07:00:47Z; "about 07:10Z", written here first, was later than the commit): run on dedicated notebooks, not Jobs
 
 **Why.** The live `resources policy` of 分布式训练空间 reclaims a Job whose GPU utilization stays below 40% for 3 h. The rule for notebooks is below 15% for 3 h, or a runtime above 18 h. The platform does not document how utilization is averaged.
 
@@ -94,6 +94,25 @@ Each notebook runs the same launcher, command and batch barrier, started with `n
 NB1–NB3 last started at 01:13–01:27Z. NB4 was created at 07:05Z. All runs are expected to end at least 3 h before their window closes.
 
 **Before launch.** On NB1–NB3, the existing `/tmp/gqc-entry-gate-on-F-5f8269e5c` is renamed aside, so that each run extracts the snapshot afresh, as a Job would. During the runs, the notebooks run nothing else. The notebook keeper only queries status every 5 minutes, and restarts a notebook only if it is STOPPED or FAILED.
+
+**Idle clocks at launch** (added after the paper session's check, about 07:20Z). The notebook rule really stops notebooks. NB2, NB3 and NB1 were stopped by it on 12-07 at 20:08Z, 20:51Z and 22:04Z, and the keeper restarted them at 01:13–01:27Z. The record so far argues against a trailing 3 h mean:
+- NB3 was idle from 02:37Z to 05:15Z.
+- It then ran the 12-minute rehearsal, and has been idle since 05:27Z.
+- It was still RUNNING at 07:13Z.
+
+Under a trailing 3 h mean it would have been recycled at about 05:37Z. The rule therefore behaves like a below-15% clock that GPU activity resets. Each notebook's clock runs from its last GPU work or container start:
+
+| Notebook | Clock started | 3 h reached at |
+| --- | --- | --- |
+| NB1 | 04:47Z | 07:47Z |
+| NB3 | 05:27Z | 08:27Z |
+| NB4 | 07:05Z | 10:05Z |
+| NB2 | end of dev L5 | +3 h |
+
+On each notebook, the GPU work of a run begins within about 10 minutes of launch, after the checks and the barrier. Launch rules:
+- No run starts on a notebook with less than 45 minutes left on its clock. A notebook that the rule recycles is restarted by the keeper, as before. The launch then waits until that notebook is RUNNING again.
+- No notebook is stopped on purpose. That would need the user's permission.
+- Immediately before launch, each notebook's status, node, container start and last stop event are read and recorded with the run receipts. The table above is updated if a node or window changes.
 
 **Cost.** The notebooks stay open regardless, so the only extra card time is NB4's.
 

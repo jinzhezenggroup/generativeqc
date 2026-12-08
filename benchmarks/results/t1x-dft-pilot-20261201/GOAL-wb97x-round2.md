@@ -121,6 +121,10 @@ Answers given in this session on 2026-12-04/05:
   - The remote pilot branch is not deleted.
 - On re-measurement: "测速块只重测一次 (Recommended)".
 - On the extension block: "加测扩展块 (Recommended)". The paid Jobs are still confirmed by the user before submission.
+- **Go-ahead for the formal measurement, 2026-12-08 07:00:47Z.**
+  - Context: Claude's preceding report described the planned four single-H100 Jobs (measure L3/L5 and extension L3/L5, about 20–26 H100 card-hours, about 7 h wall), to be submitted after the entry gate passes on all four grids.
+  - The user wrote: "允许启动正式的测试".
+  - After that, the vehicle changed from Jobs to four dedicated notebooks with the same compute group, image, quota and priority, because of the Job idle-reclaim rule (ADDENDUM22 amendment, `77a0d4466`). The paper session reports this change to the user.
 
 The user's words in the paper session, relayed by claude-fix-paper: "可公开，多修两轮优化至全面超越gpu4pyscf". The two-round limit and the all-four-conditions target come from this. Where it differs from an answer in this session (publication timing), the answer in this session holds.
 
