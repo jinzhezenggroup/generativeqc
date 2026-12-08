@@ -8,7 +8,9 @@
 #include <string>
 #include <vector>
 
+#include "generativeqc/electronic_properties.h"
 #include "generativeqc/f12.h"
+#include "generativeqc/fock.h"
 #include "generativeqc/generativeqc.h"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/ecp.hpp"
@@ -1194,6 +1196,23 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
     require(generativeqc_df_mp2_f12_energy_v2(ctx, &fdesc, &fres) ==
                 GENERATIVEQC_STATUS_INVALID_ARGUMENT,
             "f12_auxiliary handle must be rejected in orbital_system slot");
+    // Passing f12_auxiliary to non-F12 C API endpoints must also be rejected!
+    double dummy_buf[4]{};
+    require(generativeqc_system_ecp_integrals(ctx, aux_i, 32, 16, 0, dummy_buf, 4) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "f12_auxiliary handle must be rejected by generativeqc_system_ecp_integrals");
+    require(
+        generativeqc_system_position_integrals_cpu_v1(ctx, aux_i, dummy_buf, 4) ==
+            GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+        "f12_auxiliary handle must be rejected by generativeqc_system_position_integrals_cpu_v1");
+    generativeqc_fock_spec fock_spec{};
+    fock_spec.struct_size = sizeof(fock_spec);
+    fock_spec.abi_version = GENERATIVEQC_ABI_VERSION;
+    generativeqc_fock_plan* fock_plan = nullptr;
+    require(generativeqc_fock_plan_create(ctx, aux_i, nullptr, &fock_spec, nullptr, &fock_plan) ==
+                    GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+                fock_plan == nullptr,
+            "f12_auxiliary handle must be rejected by generativeqc_fock_plan_create");
     generativeqc_system_destroy(aux_i);
     generativeqc_context_destroy(ctx);
 

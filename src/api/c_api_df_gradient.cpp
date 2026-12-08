@@ -13,7 +13,8 @@ extern "C" generativeqc_status generativeqc_system_df_gradient_cuda(
     const generativeqc_system* auxiliary, const double* bar_a, size_t count_a, const double* bar_m,
     size_t count_m, unsigned schedule, size_t maximum_bytes, size_t maximum_tile_elements,
     double* gradient, size_t gradient_count, generativeqc_df_gradient_resources* resources) {
-  if (!context || !orbital || !auxiliary || !gradient || schedule > 1 || !maximum_bytes)
+  if (!context || !orbital || !auxiliary || !gradient || schedule > 1 || !maximum_bytes ||
+      orbital->f12_auxiliary || auxiliary->f12_auxiliary)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (resources && !generativeqc::api::valid_descriptor(resources))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;

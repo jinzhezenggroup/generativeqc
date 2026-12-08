@@ -68,15 +68,17 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
       probe.atoms.push_back({atom.atomic_number, {atom.x, atom.y, atom.z}, core_electrons[a]});
     }
     probe.ecp_terms = owned;
+    // Orbital ECP handles stay bounded at l<=4 (g) to match generativeqc_system_create;
+    // l<=6 (h/i) small-core Br/I ECP quadrature is admitted internally on RI-space (OBS+CABS).
     const unsigned max_orbital_angular =
         generativeqc::integrals::is_qualified_small_core_mdf_ecp_system(probe)
-            ? std::min(6U, generativeqc::generated::ecp_max_orbital_angular)
+            ? std::min(4U, generativeqc::generated::ecp_max_orbital_angular)
             : std::min(3U, generativeqc::generated::ecp_max_orbital_angular);
     for (unsigned s = 0; s < descriptor->shell_count; ++s)
       if (descriptor->shells[s].angular_momentum > max_orbital_angular)
         throw std::invalid_argument(
-            max_orbital_angular == 6U
-                ? "scalar ECP execution supports orbital s/p/d/f/g/h/i shells for spherical "
+            max_orbital_angular == 4U
+                ? "scalar ECP execution supports orbital s/p/d/f/g shells for spherical "
                   "small-core Br/I ECPs"
                 : "scalar ECP execution currently supports orbital s/p/d/f shells");
     const auto adjusted_charge = static_cast<std::int64_t>(descriptor->charge) + removed;
@@ -105,7 +107,8 @@ generativeqc_status generativeqc_system_ecp_integrals(generativeqc_context* cont
                                                       uint32_t radial_points, uint32_t polar_points,
                                                       int32_t derivatives, double* output,
                                                       size_t output_count) {
-  if (!context || !system || !output || (derivatives != 0 && derivatives != 1))
+  if (!context || !system || !output || (derivatives != 0 && derivatives != 1) ||
+      system->f12_auxiliary)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
   try {
