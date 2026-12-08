@@ -1,0 +1,44 @@
+qualified_tree	path	F_diff	qualified_to_merge_commits	post_merge_commits	F_numstat
+A	.agents/notes/implemented/performance/2026-12-06-compact-range-df-storage.md	same	-	-	-
+A	python/generativeqc/_native.py	same	-	-	-
+A	python/generativeqc/ks_diagnostics.py	same	-	-	-
+A	src/api/c_api_batch.cpp	same	-	-	-
+A	src/api/c_api_calculation.cpp	same	-	-	-
+A	src/api/ks_diagnostic.hpp	same	-	-	-
+A	src/dft/compact_range_df_policy.hpp	changed	-	524e423b6 perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc (#3582)	29/0
+A	src/dft/cuda_ks.cpp	changed	-	7189b4ac5 perf(cuda-direct): retain exact combined full/LR canonical exchange on low-FP64 GPUs (#3587) | b53bd946d perf(cuda-xc): retain single-tile 4-jet FP64 AO panels and enlarge low-FP64 XC tiles (#3584) | 7ec5f4c87 perf(cuda-xc): add 2x2 register-blocked compact XC kernels, single-pass FP64 occupied density, and AO probe preservation (#3595) | 524e423b6 perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc (#3582) | a9a55cf95 fix(cuda-ks): use orthonormal Pulay DIIS and skip iter-0 cold-seed Fock for strict-FP64 RKS (#3599)	136/48
+A	src/dft/ks_execution_selection.hpp	same	-	-	-
+A	src/dft/scf_diagnostic.hpp	same	-	-	-
+A	src/methods/dft_method.cpp	changed	-	b53bd946d perf(cuda-xc): retain single-tile 4-jet FP64 AO panels and enlarge low-FP64 XC tiles (#3584) | 524e423b6 perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc (#3582)	55/7
+A	src/scf/cuda/df_plan_setup.cpp	changed	-	423ef3152 perf(cuda-df): add compact split-K occupied DF Gram schedule for low-FP64 GPUs (#3585) | 83b76aa99 perf(cuda-df): add exact FP64 bra-overlap screening and zero-column whitening compaction (#3596)	90/10
+A	src/scf/cuda/direct_jk.cpp	same	-	-	-
+A	src/scf/cuda_direct_jk_device.hpp	same	-	-	-
+A	src/scf/cuda_fock_execution.cpp	same	-	-	-
+A	src/scf/cuda_fock_execution.hpp	same	-	-	-
+A	src/scf/df_compact_ks_packing.hpp	same	-	-	-
+A	src/scf/df_value_storage.hpp	same	-	-	-
+A	src/scf/fock_prepared.cpp	same	-	-	-
+A	src/scf/fock_prepared.hpp	same	-	-	-
+A	tests/native/compact_range_df_storage_probe.cpp	same	-	-	-
+A	tests/python/test_compact_range_df_storage.py	same	-	-	-
+A	tests/python/test_ks_fixed_density_profile.py	same	-	-	-
+A	tests/python/test_ks_mixed_retry_handoff.py	changed	-	524e423b6 perf(dft): pair an 8,192-point fitted XC tile with indexed FP64 Vxc (#3582)	2/0
+A	tests/python/test_ks_projection_reservation.py	same	-	-	-
+A	tests/python/test_lr_df_admission_failures.py	same	-	-	-
+A	tests/python/test_preliminary_cuda_control.py	same	-	-	-
+C2	.agents/notes/implemented/performance/2026-12-06-compact-fitted-range-xc-potential.md	same	-	-	-
+C2	python/generativeqc_compiler/dft/xc_lowering_profile.py	same	-	-	-
+C2	python/generativeqc_compiler/dft/xc_potential_lowering.py	same	-	-	-
+C2	src/dft/compact_range_df_policy.hpp	same	-	-	-
+C2	src/dft/cuda_ks.cpp	changed	7ec5f4c87 perf(cuda-xc): add 2x2 register-blocked compact XC kernels, single-pass FP64 occupied density, and AO probe preservation (#3595)	a9a55cf95 fix(cuda-ks): use orthonormal Pulay DIIS and skip iter-0 cold-seed Fock for strict-FP64 RKS (#3599)	50/15
+C2	src/dft/cuda_ks.hpp	same	-	-	-
+C2	src/dft/cuda_stationary_controller.cpp	same	-	-	-
+C2	src/dft/cuda_stationary_controller.hpp	same	-	-	-
+C2	src/dft/cuda_xc.cpp	same	-	-	-
+C2	src/dft/cuda_xc.hpp	same	-	-	-
+C2	src/dft/ks_tile_policy.hpp	same	-	-	-
+C2	src/methods/dft_method.cpp	same	-	-	-
+C2	tests/python/test_cuda_ks_local_ao_capability.py	same	-	-	-
+C2	tests/python/test_cuda_lowering_profile.py	same	-	-	-
+C2	tests/python/test_ks_mixed_retry_handoff.py	same	-	-	-
+C2	tests/python/test_ks_tile_policy.py	same	-	-	-

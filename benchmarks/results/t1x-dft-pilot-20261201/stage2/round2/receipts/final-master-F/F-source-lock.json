@@ -1,0 +1,19 @@
+{
+  "revision": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+  "tree": "532cd3be297dcb6682fefec09e168d6336acb1d4",
+  "fetch_utc": "2026-12-08T01:14:22Z",
+  "source_archive_sha256": "ff9adfe11821ae99d607b2d6e336bde5130095f195be59b7c94bec8879b57491",
+  "native_source_identity": "50b5e8a04e177b0d93a8f0acf7f40d027be0c41ccd84a6689d6b410a7d9607c9",
+  "task_files": {
+    "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+  },
+  "base_archive_sha256": "fd01df5821e55512b8fa6210913512ced94d78da969a33147cb025f2680fec7d",
+  "overlay_sha256": "b625ad6e7d3967f9f8a7629b5b44236cb534965dfadd8f1005e40589b4bfc246",
+  "inventory_sha256": "09724bc575d9fe08b2222925fb6cc93a434d583e4397a371f37cc237519813c8",
+  "changed_files": 123,
+  "removed_files": 0,
+  "base_revision": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+  "protocol": {
+    "use": "Addendum 21 final master F qualification on NB3"
+  }
+}

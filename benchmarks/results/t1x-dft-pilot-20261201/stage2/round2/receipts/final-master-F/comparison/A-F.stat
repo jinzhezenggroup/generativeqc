@@ -1,0 +1,6 @@
+ src/dft/compact_range_df_policy.hpp         |  29 +++++
+ src/dft/cuda_ks.cpp                         | 184 ++++++++++++++++++++--------
+ src/methods/dft_method.cpp                  |  62 ++++++++--
+ src/scf/cuda/df_plan_setup.cpp              | 100 +++++++++++++--
+ tests/python/test_ks_mixed_retry_handoff.py |   2 +
+ 5 files changed, 312 insertions(+), 65 deletions(-)
