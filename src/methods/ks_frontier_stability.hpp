@@ -68,6 +68,8 @@ struct KsFrontierState {
   std::uint64_t probe_energies{}, discarded_iterations{}, discarded_fock_builds{};
   /** 0 not probed, 1 stable, 2 lower stable state after a restart, 3 unavailable. */
   std::uint64_t outcome{};
+  /** True once a probe error or saddle-recovery failure has terminated the item. */
+  bool terminal_failure{};
   std::string record;
 };
 

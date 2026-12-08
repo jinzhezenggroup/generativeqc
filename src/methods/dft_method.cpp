@@ -4320,19 +4320,25 @@ class KsPreparedBatch final : public PreparedBatch,
         return true;
       };
       // Never publish the saddle, its warm seed or its final-state leases.
-      const auto failure = [&](const std::string& why) {
+      const auto invalidate_and_fail = [&](generativeqc_status status, const std::string& why,
+                                           const std::string& message) {
         note(why);
         state.seeds.clear();
+        state.terminal_failure = true;
         cuda.invalidate_final_state();
         cuda.clear_warm_start();
         items_[i].warm.reset();
         items_[i].resident_warm = false;
         result.calculation.convergence.converged = false;
         frontier_publish(i);
-        return MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
-                           "converged closed-shell KS state is an internal saddle along its "
-                           "HOMO->LUMO rotation and no lower stable state was reached (" +
-                               state.record + ")");
+        return MethodError(status, message);
+      };
+      const auto failure = [&](const std::string& why) {
+        return invalidate_and_fail(
+            GENERATIVEQC_STATUS_NUMERICAL_FAILURE, why,
+            "converged closed-shell KS state is an internal saddle along its "
+            "HOMO->LUMO rotation and no lower stable state was reached (" +
+                state.record + (state.record.empty() ? "" : "; ") + why + ")");
       };
       if (result.status != GENERATIVEQC_STATUS_SUCCESS ||
           !result.calculation.convergence.converged) {
@@ -4345,14 +4351,38 @@ class KsPreparedBatch final : public PreparedBatch,
       dft::CudaKsFinalStateToken token;
       dft::CudaKsFrontierRotationProbe probe;
       std::string detail;
-      if (cuda.final_state_token(token, detail) != GENERATIVEQC_STATUS_SUCCESS ||
-          cuda.probe_frontier_rotation(token, {frontier_policy.probe_angle}, probe, detail) !=
-              GENERATIVEQC_STATUS_SUCCESS) {
-        // Owners outside the probe domain keep the incumbent unchecked state.
+      const auto token_status = cuda.final_state_token(token, detail);
+      if (token_status != GENERATIVEQC_STATUS_SUCCESS) {
+        if (token_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
+          // Owners outside the probe domain keep the incumbent unchecked state.
+          state.outcome = 3;
+          frontier_publish(i);
+          return false;
+        }
         if (restarted) throw failure("restarted state could not be probed: " + detail);
-        state.outcome = 3;
-        frontier_publish(i);
-        return false;
+        throw invalidate_and_fail(token_status, "final state token unavailable: " + detail,
+                                  "CUDA KS frontier stability probe failed to obtain final-state "
+                                  "token: " +
+                                      detail);
+      }
+      const auto probe_status =
+          cuda.probe_frontier_rotation(token, {frontier_policy.probe_angle}, probe, detail);
+      if (probe_status != GENERATIVEQC_STATUS_SUCCESS) {
+        if (probe_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
+          // Owners outside the probe domain keep the incumbent unchecked state.
+          state.outcome = 3;
+          frontier_publish(i);
+          return false;
+        }
+        if (restarted) throw failure("restarted state could not be probed: " + detail);
+        throw invalidate_and_fail(probe_status, "frontier probe failed: " + detail,
+                                  "CUDA KS frontier stability probe failed: " + detail);
+      }
+      if (probe.energy_changes.empty()) {
+        if (restarted) throw failure("restarted state probe returned no energy change");
+        throw invalidate_and_fail(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                                  "frontier probe returned no energy change",
+                                  "CUDA KS frontier stability probe returned no energy change");
       }
       ++state.probe_energies;
       const auto energy = probe.reference_energy;
@@ -4374,7 +4404,9 @@ class KsPreparedBatch final : public PreparedBatch,
         if (restart_next()) return true;
         throw failure("no further downhill seed");
       }
-      // A strictly lower internal saddle: search downhill from this state.
+      // A strictly lower internal saddle: record the ceiling before any fallible
+      // line-search or seed-export work so no later recovery can publish a higher state.
+      state.ceiling = std::min(state.ceiling, energy);
       note("E=" + number(energy) + " dE(" + number(frontier_policy.probe_angle) +
            ")=" + number(change) + " gap=" + number(probe.homo_lumo_gap));
       dft::CudaKsFrontierRotationProbe search;
@@ -4397,7 +4429,6 @@ class KsPreparedBatch final : public PreparedBatch,
           throw failure("rotated seed export failed: " + detail);
         state.seeds.push_back(std::move(seed));
       }
-      state.ceiling = energy;
       discard();
       if (restart_next()) return true;
       throw failure("no downhill seed");
@@ -4410,12 +4441,20 @@ class KsPreparedBatch final : public PreparedBatch,
       std::vector<bool> running(size(), false);
       for (std::size_t i = 0; i < size(); ++i) {
         auto& result = results[i];
-        // Retry only seed-related failures. Resource/driver failures preserve
-        // their first status and leave the last-good seed for explicit replay.
+        // Retry only seed-related failures. Resource/driver failures and terminal
+        // frontier-stability failures preserve their status and never fall back
+        // into ordinary cold seed recovery.
         const bool seed_failure = retryable_seed_failure(result.status, items_[i].failure);
         const bool preliminary_seeded = preliminary_seeds[i].has_value();
         const bool first_seeded = result.warm_start_used || preliminary_seeded;
-        if (!ready[i] || (attempt && (!first_seeded || !seed_failure))) continue;
+        const bool frontier_terminal =
+#if GENERATIVEQC_HAS_CUDA
+            frontier[i].terminal_failure || frontier[i].restarts != 0;
+#else
+            false;
+#endif
+        if (!ready[i] || (attempt && (!first_seeded || !seed_failure || frontier_terminal)))
+          continue;
         if (attempt) {
           result.warm_start_fallback = true;
           // Release the failed attempt's exported history before starting another

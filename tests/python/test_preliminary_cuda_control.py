@@ -184,12 +184,35 @@ struct CudaKsPlan {
   void clear_warm_start() noexcept;
   void invalidate_final_state() noexcept;
   generativeqc_status final_state_token(dft::CudaKsFinalStateToken&, std::string& detail) const {
+    if (scenario.starts_with("frontier-")) {
+      return GENERATIVEQC_STATUS_SUCCESS;
+    }
     detail = "scheduler double has no final CUDA KS state";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   generativeqc_status probe_frontier_rotation(const dft::CudaKsFinalStateToken&,
-                                              const std::vector<double>&,
-                                              dft::CudaKsFrontierRotationProbe&, std::string&) {
+                                              const std::vector<double>& angles,
+                                              dft::CudaKsFrontierRotationProbe& probe,
+                                              std::string& detail) {
+    if (scenario == "frontier-probe-numerical") {
+      detail = "injected probe physical check failure";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
+    if (scenario == "frontier-probe-oom") {
+      detail = "injected probe host allocation failure";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
+    if (scenario == "frontier-saddle-linesearch-fail") {
+      if (angles.size() == 1U) {
+        probe.reference_energy = calls.size() == 1U ? -10.0 : -9.0;
+        probe.homo_lumo_gap = 0.2;
+        probe.angles = angles;
+        probe.energy_changes = {calls.size() == 1U ? -1.0e-2 : 1.0e-2};
+        return GENERATIVEQC_STATUS_SUCCESS;
+      }
+      detail = "injected frontier line-search failure";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   generativeqc_status frontier_rotated_density(const dft::CudaKsFinalStateToken&, double,
@@ -430,7 +453,10 @@ int main(int argc, char** argv) {
       result = owner.execute_single(false);
       status = "returned";
     } catch (const generativeqc::Error& error) {
-      status = error.status() == GENERATIVEQC_STATUS_NUMERICAL_FAILURE ? "numerical" : "device";
+      status = error.status() == GENERATIVEQC_STATUS_NUMERICAL_FAILURE
+                   ? "numerical"
+                   : (error.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY ? "allocation"
+                                                                          : "device");
     } catch (const std::bad_alloc&) { status = "allocation";
     } catch (const std::invalid_argument&) { status = "invalid";
     } catch (const std::overflow_error&) { status = "overflow";
@@ -896,3 +922,30 @@ def test_failed_attempt_does_not_poison_a_neighbor_census(
     assert result["neighbor_complete"]
     assert result["neighbor_j"] == (1 << 33) + 11
     assert result["neighbor_k"] == (1 << 34) + 22
+
+
+@pytest.mark.parametrize(
+    "scenario,expected_status",
+    [
+        ("frontier-probe-numerical", "numerical"),
+        ("frontier-probe-oom", "allocation"),
+    ],
+)
+def test_supported_frontier_probe_error_invalidates_and_propagates(
+    cuda_control_probe: Path, scenario: str, expected_status: str
+) -> None:
+    result = probe(cuda_control_probe, "warm", scenario)
+    assert result["status"] == expected_status
+    assert result["calls"] == 1
+    assert not result["final_ready"]
+    assert not result["warm_ready"]
+
+
+def test_warm_saddle_linesearch_failure_does_not_fallback_to_higher_cold_state(
+    cuda_control_probe: Path,
+) -> None:
+    result = probe(cuda_control_probe, "warm", "frontier-saddle-linesearch-fail")
+    assert result["status"] == "numerical"
+    assert result["calls"] == 1
+    assert not result["final_ready"]
+    assert not result["warm_ready"]

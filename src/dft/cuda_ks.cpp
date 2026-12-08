@@ -5586,6 +5586,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
         cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
                                                   storage.density);
         check(cudaGetLastError());
+        // Dense J/K and range builds rewrite provider scratch. Revoke the final
+        // occupied DF projection lease before enqueueing so even a failing probe
+        // leaves consumers on their bounded fallback.
+        final_fitted_projection_ready = false;
         // The SCF's own strict operators at D(angle): the ordinary J/K facade
         // (or the combined resident source), the range correction and the
         // device-fused XC body. Nothing here publishes a density generation.
@@ -5632,7 +5636,15 @@ struct CudaKsPlan::Impl : KsStateStorage {
       }
       throw;
     }
-    restore();
+    try {
+      restore();
+    } catch (...) {
+      // Revoke the published final-state token whenever J/K/XC buffer
+      // restoration does not complete cleanly.
+      (void)cudaStreamSynchronize(stream);
+      final_state_ready = false;
+      throw;
+    }
     probe.homo_lumo_gap = frontier[1] - frontier[0];
     // Dense J/K and range builds rewrite provider scratch. Never lend the
     // final occupied DF projection after that; consumers take the fallback.
