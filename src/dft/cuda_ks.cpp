@@ -5474,6 +5474,184 @@ struct CudaKsPlan::Impl : KsStateStorage {
     return accepted;
   }
 
+  /** Idle-history layout of the closed-shell frontier-rotation probe (#3606).
+   * fock_history holds D(angle) and the saved J/K; residual_history holds the
+   * saved K_lr and XC potential followed by one scalar record, the saved XC
+   * totals and error. Every begin() discards DIIS history before submitting
+   * work (see seed_eigen), so both buffers are dead while the owner is idle;
+   * tmp1/tmp2/effective/proposal can back live final-state leases instead. */
+  struct FrontierProbeStorage {
+    double *density{}, *coulomb{}, *exchange{}, *range_exchange{}, *potential{}, *totals{};
+    int* xc_error{};
+    cuda_ks_detail::Scalars* scalars{};
+  };
+
+  FrontierProbeStorage frontier_probe_storage() const noexcept {
+    constexpr std::size_t record_doubles =
+        (sizeof(cuda_ks_detail::Scalars) + sizeof(double) - 1) / sizeof(double);
+    static_assert(alignof(cuda_ks_detail::Scalars) <= alignof(double));
+    FrontierProbeStorage storage;
+    if (spins != 1 || history < 3 || !fock_history || !residual_history ||
+        matrix < record_doubles + 4)
+      return storage;
+    storage.density = fock_history;
+    storage.coulomb = fock_history + matrix;
+    storage.exchange = fock_history + 2 * matrix;
+    storage.range_exchange = residual_history;
+    storage.potential = residual_history + matrix;
+    auto* tail = residual_history + 2 * matrix;
+    storage.scalars = reinterpret_cast<cuda_ks_detail::Scalars*>(tail);
+    storage.totals = tail + record_doubles;
+    storage.xc_error = reinterpret_cast<int*>(storage.totals + 3);
+    return storage;
+  }
+
+  bool frontier_probe_supported() const noexcept {
+    return spins == 1 && occupations[0] > 0 && occupations[0] < n && xc && !nonlocal_xc &&
+           !nonlocal_correlation && !device_nonlocal &&
+           options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
+           frontier_probe_storage().density;
+  }
+
+  /** Canonical HOMO/LUMO columns of the accepted F[D]. A frame left by the
+   * force proof is reused; otherwise it is rebuilt from the unchanged F[D]
+   * without claiming a validated frame or touching staged D/W leases. */
+  std::pair<const double*, const double*> frontier_columns() {
+    if (!final_frame_ready) {
+      if (final_stationary_weights_ready)
+        throw std::logic_error("CUDA KS staged weights lack their canonical frame");
+      prepare_final_frame();
+    }
+    const auto* homo = final_coefficients + (occupations[0] - 1) * n;
+    return {homo, homo + n};
+  }
+
+  void evaluate_frontier_rotation(const std::vector<double>& angles,
+                                  CudaKsFrontierRotationProbe& probe) {
+    runtime::cuda_trace::TraceRegion trace("ks_frontier_rotation_probe", stream);
+    const auto storage = frontier_probe_storage();
+    const auto bytes = matrix * sizeof(double);
+    const auto [homo, lumo] = frontier_columns();
+    // The final F[D] generation owns the plan XC outputs; save them before the
+    // probe replays overwrite them (as profile_fixed_density_components does).
+    const auto final_xc = xc->view(generation);
+    if (!final_xc.potential || !final_xc.totals || !final_xc.error)
+      throw std::logic_error("CUDA KS frontier probe lost the final XC outputs");
+    // Resident J/K/range sources keep an exact application census, as in
+    // profile_fixed_density_components; mirror the routes selected below.
+    const bool resident_primary = !combined_range_source_active() && !phase_source_range &&
+                                  phase_source && phase_source->active() &&
+                                  !phase_source->mixed_recurrence();
+    const bool resident_range =
+        has_range_correction && range_source_active() && !phase_source->mixed_recurrence();
+    const auto resident_applications =
+        static_cast<unsigned>(resident_primary) + static_cast<unsigned>(resident_range);
+    std::array<double, 2> frontier{};
+    check(cudaMemcpyAsync(storage.coulomb, j, bytes, cudaMemcpyDeviceToDevice, stream));
+    if (exchange)
+      check(cudaMemcpyAsync(storage.exchange, exchange, bytes, cudaMemcpyDeviceToDevice, stream));
+    if (range_exchange)
+      check(cudaMemcpyAsync(storage.range_exchange, range_exchange, bytes,
+                            cudaMemcpyDeviceToDevice, stream));
+    check(cudaMemcpyAsync(storage.potential, final_xc.potential, bytes, cudaMemcpyDeviceToDevice,
+                          stream));
+    check(cudaMemcpyAsync(storage.totals, final_xc.totals, 3 * sizeof(double),
+                          cudaMemcpyDeviceToDevice, stream));
+    check(cudaMemcpyAsync(storage.xc_error, final_xc.error, sizeof(int), cudaMemcpyDeviceToDevice,
+                          stream));
+    check(cudaMemcpyAsync(frontier.data(), final_eigenvalues + (occupations[0] - 1),
+                          sizeof(frontier), cudaMemcpyDeviceToHost, stream));
+    const auto restore = [&]() {
+      check(cudaMemcpyAsync(j, storage.coulomb, bytes, cudaMemcpyDeviceToDevice, stream));
+      if (exchange)
+        check(
+            cudaMemcpyAsync(exchange, storage.exchange, bytes, cudaMemcpyDeviceToDevice, stream));
+      if (range_exchange)
+        check(cudaMemcpyAsync(range_exchange, storage.range_exchange, bytes,
+                              cudaMemcpyDeviceToDevice, stream));
+      check(cudaMemcpyAsync(const_cast<double*>(final_xc.potential), storage.potential, bytes,
+                            cudaMemcpyDeviceToDevice, stream));
+      check(cudaMemcpyAsync(const_cast<double*>(final_xc.totals), storage.totals,
+                            3 * sizeof(double), cudaMemcpyDeviceToDevice, stream));
+      check(cudaMemcpyAsync(const_cast<int*>(final_xc.error), storage.xc_error, sizeof(int),
+                            cudaMemcpyDeviceToDevice, stream));
+      check(cudaStreamSynchronize(stream));
+      ++movement.synchronizations;
+    };
+    probe = {};
+    probe.reference_energy = output.dft_diagnostic.components.total();
+    try {
+      for (const double angle : angles) {
+        if (!std::isfinite(angle))
+          throw std::invalid_argument("CUDA KS frontier probe angle must be finite");
+        cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
+                                                  storage.density);
+        check(cudaGetLastError());
+        // The SCF's own strict operators at D(angle): the ordinary J/K facade
+        // (or the combined resident source), the range correction and the
+        // device-fused XC body. Nothing here publishes a density generation.
+        std::string detail;
+        check(enqueue_primary_jk(storage.density, nullptr, false, detail), detail);
+        if (has_range_correction)
+          enqueue_range_correction(storage.density, nullptr, detail, true, false, false);
+        const auto rotated_xc = xc->enqueue_replay_body(
+            storage.density, elements, generativeqc::runtime::PrecisionPhase::StrictAudit);
+        cuda_ks_detail::diagnostics(stream, n, spins, storage.density, storage.density, residual,
+                                    hcore, overlap, j, exchange, exchange_coefficient,
+                                    range_exchange, range_exchange_coefficient, rotated_xc.totals,
+                                    rotated_xc.error, jk_error, range_jk_error, nullptr, nullptr,
+                                    final_solver_info, final_enabled, storage.scalars);
+        check(cudaGetLastError());
+        cuda_ks_detail::Scalars scalars{};
+        check(cudaMemcpyAsync(&scalars, storage.scalars, sizeof(scalars), cudaMemcpyDeviceToHost,
+                              stream));
+        check(cudaStreamSynchronize(stream));
+        ++movement.synchronizations;
+        movement.scalar_d2h_bytes += sizeof(scalars);
+        if (resident_applications) {
+          check(phase_source->audit(), "frontier-probe resident J/K audit failed");
+          phase_source->observe_completed(resident_applications);
+        }
+        auto components = output.dft_diagnostic.components;
+        components.one_electron = scalars.one_electron;
+        components.hartree = scalars.hartree;
+        components.xc = scalars.xc;
+        components.exact_exchange = scalars.exact_exchange;
+        const double energy = components.total();
+        if (scalars.failure || !std::isfinite(energy) ||
+            std::abs(scalars.electrons[0] - static_cast<double>(occupations[0])) > 1e-8)
+          throw std::runtime_error("CUDA KS frontier rotation probe failed its physical checks");
+        probe.angles.push_back(angle);
+        probe.energy_changes.push_back(energy - probe.reference_energy);
+      }
+    } catch (...) {
+      try {
+        restore();
+      } catch (...) {
+        (void)cudaStreamSynchronize(stream);
+        final_state_ready = false;
+      }
+      throw;
+    }
+    restore();
+    probe.homo_lumo_gap = frontier[1] - frontier[0];
+    // Dense J/K and range builds rewrite provider scratch. Never lend the
+    // final occupied DF projection after that; consumers take the fallback.
+    final_fitted_projection_ready = false;
+    runtime::cuda_trace::trace_counter("frontier_rotation_energies", probe.angles.size());
+  }
+
+  std::vector<double> frontier_rotated_density(double angle) {
+    if (!std::isfinite(angle))
+      throw std::invalid_argument("CUDA KS frontier rotation angle must be finite");
+    const auto storage = frontier_probe_storage();
+    const auto [homo, lumo] = frontier_columns();
+    cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
+                                              storage.density);
+    check(cudaGetLastError());
+    return download(storage.density);
+  }
+
   void stage_stationary_weights() {
     constexpr unsigned threads = 128;
     build_density(final_coefficients, final_eigenvalues, final_enabled, tmp1);
@@ -6439,6 +6617,69 @@ generativeqc_status CudaKsPlan::profile_fixed_density_components(
     if (detail.empty()) detail = error.what();
     return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
   }
+}
+
+namespace {
+// Owner is the private CudaKsPlan::Impl, deduced at the member call sites.
+template <class Owner, class Operation>
+generativeqc_status frontier_operation(Owner& impl, const CudaKsFinalStateToken& expected,
+                                       std::string& detail, Operation&& operation) {
+  detail.clear();
+  try {
+    if (expected.version != 1 || expected != impl.token())
+      throw std::invalid_argument(
+          "CUDA KS frontier probe token has stale owner, epoch, generation or model");
+    if (!impl.frontier_probe_supported()) {
+      detail = "CUDA KS frontier probe requires an idle closed-shell device-fused owner with a "
+               "virtual orbital and at least three DIIS history slots";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    impl.current_device();
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    check(cudaStreamIsCapturing(impl.stream, &capture));
+    if (capture != cudaStreamCaptureStatusNone)
+      throw std::invalid_argument("CUDA KS frontier probe requires an ordinary stream");
+    operation();
+    if (impl.token() != expected)
+      throw std::runtime_error("CUDA KS final state changed during the frontier probe");
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const std::bad_alloc&) {
+    detail = "CUDA KS frontier probe exceeded its host resource budget";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  } catch (const generativeqc::Error& error) {
+    detail = error.what();
+    return error.status();
+  } catch (const std::invalid_argument& error) {
+    detail = error.what();
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  } catch (const std::exception& error) {
+    if (detail.empty()) detail = error.what();
+    return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  }
+}
+}  // namespace
+
+generativeqc_status CudaKsPlan::probe_frontier_rotation(const CudaKsFinalStateToken& expected,
+                                                        const std::vector<double>& angles,
+                                                        CudaKsFrontierRotationProbe& probe,
+                                                        std::string& detail) {
+  probe = {};
+  const auto status = frontier_operation(
+      *impl_, expected, detail, [&] { impl_->evaluate_frontier_rotation(angles, probe); });
+  if (status != GENERATIVEQC_STATUS_SUCCESS) probe = {};
+  return status;
+}
+
+generativeqc_status CudaKsPlan::frontier_rotated_density(const CudaKsFinalStateToken& expected,
+                                                         double angle,
+                                                         std::vector<double>& density,
+                                                         std::string& detail) {
+  density.clear();
+  const auto status = frontier_operation(*impl_, expected, detail, [&] {
+    density = impl_->frontier_rotated_density(angle);
+  });
+  if (status != GENERATIVEQC_STATUS_SUCCESS) density.clear();
+  return status;
 }
 
 generativeqc_status CudaKsPlan::read_final_state(const CudaKsFinalStateToken& expected,

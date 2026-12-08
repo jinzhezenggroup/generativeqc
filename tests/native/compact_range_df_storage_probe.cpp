@@ -95,5 +95,6 @@ int main() {
   assert(payload[0] == 2 && payload[1] == KsExecutionSelection::unavailable);
   assert(payload[2] == 1 && payload[4] == 1);
   assert(payload[5] == 3 && payload[6] == 0 && payload[7] == 1);
-  assert(payload.back() == 1);
+  assert(payload[19] == 1);
+  assert(payload[20] == 0 && payload.back() == 0);
 }

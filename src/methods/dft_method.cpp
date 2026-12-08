@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -48,6 +50,7 @@
 #include "methods/exact_density_response_cache.hpp"
 #include "methods/execution_failure.hpp"
 #include "methods/geometry.hpp"
+#include "methods/ks_frontier_stability.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -4168,6 +4171,9 @@ class KsPreparedBatch final : public PreparedBatch,
 #endif
     std::vector<std::optional<std::vector<double>>> preliminary_seeds(size());
     std::vector<scf::initial_guess::PreliminaryDiagnostic> preliminary_diagnostics(size());
+#if GENERATIVEQC_HAS_CUDA
+    std::vector<KsFrontierState> frontier(size());
+#endif
     std::vector<bool> preliminary_requested(size(), false);
     // Allocate source-geometry metadata before launching any item. The success
     // path can then publish its last-good identity without a coordinate copy.
@@ -4257,6 +4263,146 @@ class KsPreparedBatch final : public PreparedBatch,
         items_[i].resident_warm = true;
       }
     };
+
+#if GENERATIVEQC_HAS_CUDA
+    // Closed-shell frontier stability (#3606). The probe runs after the
+    // attempt's energy/forces are final, borrows only idle DIIS storage and
+    // restores the published J/K/XC outputs, so a stable state keeps its
+    // exact energy, forces and final-state token. An unstable (saddle) state
+    // is replaced only by a strictly lower state that passes the same probe.
+    const KsFrontierPolicy frontier_policy;
+    const char* frontier_switch = std::getenv("GENERATIVEQC_CUDA_KS_FRONTIER_PROBE");
+    const bool frontier_enabled = !(frontier_switch && std::strcmp(frontier_switch, "0") == 0);
+    const auto frontier_publish = [&](std::size_t i) {
+      auto& state = frontier[i];
+      auto& diagnostic = results[i].calculation.ks_diagnostic;
+      if (!diagnostic || !diagnostic->execution_selection) return;
+      auto& selection = *diagnostic->execution_selection;
+      selection.frontier_probe_energies = state.probe_energies;
+      selection.frontier_restarts = state.restarts;
+      selection.frontier_discarded_iterations = state.discarded_iterations;
+      selection.frontier_discarded_fock_builds = state.discarded_fock_builds;
+      selection.frontier_outcome = state.outcome;
+    };
+    // Returns true when a downhill restart has begun on the same owner.
+    const auto frontier_followup = [&](std::size_t i, dft::CudaKsPlan& cuda) -> bool {
+      if (!frontier_enabled) return false;
+      auto& state = frontier[i];
+      auto& result = results[i];
+      const bool restarted = state.restarts != 0;
+      const auto number = [](double value) {
+        char text[32]{};
+        std::snprintf(text, sizeof(text), "%.10g", value);
+        return std::string(text);
+      };
+      const auto note = [&](const std::string& text) {
+        if (!state.record.empty()) state.record += "; ";
+        state.record += text;
+      };
+      const auto discard = [&] {
+        state.discarded_iterations += result.calculation.convergence.iterations;
+        state.discarded_fock_builds += result.calculation.fock_builds;
+      };
+      const auto restart_next = [&]() -> bool {
+        if (state.seeds.empty() || state.restarts >= frontier_policy.max_restarts) return false;
+        state.active_seed = std::move(state.seeds.front());
+        state.seeds.pop_front();
+        ++state.restarts;
+        // finish() moved this geometry's warm candidate into the discarded
+        // state's warm record. Return it so only the accepted state publishes.
+        if (warm_enabled_ && warm_updates_ && items_[i].warm) {
+          candidates[i] = std::move(*items_[i].warm);
+          items_[i].warm.reset();
+          items_[i].resident_warm = false;
+        }
+        result.target_fock_work->begin_attempt();
+        cuda.begin(&state.active_seed, false, dft::CudaKsSeedOrigin::External);
+        return true;
+      };
+      // Never publish the saddle, its warm seed or its final-state leases.
+      const auto failure = [&](const std::string& why) {
+        note(why);
+        state.seeds.clear();
+        cuda.invalidate_final_state();
+        cuda.clear_warm_start();
+        items_[i].warm.reset();
+        items_[i].resident_warm = false;
+        result.calculation.convergence.converged = false;
+        frontier_publish(i);
+        return MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                           "converged closed-shell KS state is an internal saddle along its "
+                           "HOMO->LUMO rotation and no lower stable state was reached (" +
+                               state.record + ")");
+      };
+      if (result.status != GENERATIVEQC_STATUS_SUCCESS ||
+          !result.calculation.convergence.converged) {
+        if (!restarted) return false;
+        note("restart " + std::to_string(state.restarts) + " did not converge");
+        discard();
+        if (restart_next()) return true;
+        throw failure("no further downhill seed");
+      }
+      dft::CudaKsFinalStateToken token;
+      dft::CudaKsFrontierRotationProbe probe;
+      std::string detail;
+      if (cuda.final_state_token(token, detail) != GENERATIVEQC_STATUS_SUCCESS ||
+          cuda.probe_frontier_rotation(token, {frontier_policy.probe_angle}, probe, detail) !=
+              GENERATIVEQC_STATUS_SUCCESS) {
+        // Owners outside the probe domain keep the incumbent unchecked state.
+        if (restarted) throw failure("restarted state could not be probed: " + detail);
+        state.outcome = 3;
+        frontier_publish(i);
+        return false;
+      }
+      ++state.probe_energies;
+      const auto energy = probe.reference_energy;
+      const auto change = probe.energy_changes.front();
+      const auto verdict =
+          classify_frontier_state(energy, change, state.ceiling, frontier_policy.threshold);
+      if (verdict == KsFrontierVerdict::Accept) {
+        state.outcome = restarted ? 2 : 1;
+        if (restarted) {
+          note("accepted stable E=" + number(energy));
+          result.detail = state.record;
+        }
+        frontier_publish(i);
+        return false;
+      }
+      if (verdict == KsFrontierVerdict::Retry) {
+        note("restart " + std::to_string(state.restarts) + " reached E=" + number(energy));
+        discard();
+        if (restart_next()) return true;
+        throw failure("no further downhill seed");
+      }
+      // A strictly lower internal saddle: search downhill from this state.
+      note("E=" + number(energy) + " dE(" + number(frontier_policy.probe_angle) +
+           ")=" + number(change) + " gap=" + number(probe.homo_lumo_gap));
+      dft::CudaKsFrontierRotationProbe search;
+      const std::vector<double> angles(frontier_policy.search_angles.begin(),
+                                       frontier_policy.search_angles.end());
+      if (cuda.probe_frontier_rotation(token, angles, search, detail) !=
+          GENERATIVEQC_STATUS_SUCCESS)
+        throw failure("line search failed: " + detail);
+      state.probe_energies += search.angles.size();
+      search.angles.push_back(frontier_policy.probe_angle);
+      search.energy_changes.push_back(change);
+      const auto ranked = rank_frontier_angles(search.angles, search.energy_changes,
+                                               frontier_policy.threshold,
+                                               frontier_policy.seeds_per_search);
+      state.seeds.clear();
+      for (const auto angle : ranked) {
+        std::vector<double> seed;
+        if (cuda.frontier_rotated_density(token, angle, seed, detail) !=
+            GENERATIVEQC_STATUS_SUCCESS)
+          throw failure("rotated seed export failed: " + detail);
+        state.seeds.push_back(std::move(seed));
+      }
+      state.ceiling = energy;
+      discard();
+      if (restart_next()) return true;
+      throw failure("no downhill seed");
+    };
+#endif
 
     // A rejected/nonconverged warm solve gets one cold retry. CUDA retries
     // retain the same per-item scheduler; a failed neighbor never halts it.
@@ -4370,6 +4516,7 @@ class KsPreparedBatch final : public PreparedBatch,
             finish(i, cuda->result(false));
             results[i].detail = cuda->failure_detail();
             results[i].target_fock_work->finish_attempt(cuda->completed_fock_builds());
+            if (frontier_followup(i, *cuda)) running[i] = true;
           } catch (...) {
             target_coulomb_exchange_work[i].complete = false;
             if (results[i].calculation.ks_diagnostic)
