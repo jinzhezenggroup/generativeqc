@@ -1,0 +1,23 @@
+{
+  "label": "entry gate on F",
+  "fields": {
+    "revision": "5f8269e5c630855e07bde02e06caedecb14d4ffb",
+    "tree": "532cd3be297dcb6682fefec09e168d6336acb1d4",
+    "native_source_identity": "50b5e8a04e177b0d93a8f0acf7f40d027be0c41ccd84a6689d6b410a7d9607c9",
+    "overlay_sha256": "b625ad6e7d3967f9f8a7629b5b44236cb534965dfadd8f1005e40589b4bfc246",
+    "base_revision": "a0db0526fecd6c9bab2a9299e3a4987081f16b7e",
+    "task_files": {
+      "build_task.py": "28e907aceb156aeb9cceaa558f56b059f3d725cb9d09875cc406812735f9d82a"
+    }
+  },
+  "pr_source_lock_commit": "44a730265",
+  "pr_source_archive_sha256": "ff9adfe11821ae99d607b2d6e336bde5130095f195be59b7c94bec8879b57491",
+  "a0_source_archive_sha256": "fd01df5821e55512b8fa6210913512ced94d78da969a33147cb025f2680fec7d",
+  "seed_source_archive_sha256": "d5ff9cc082fb96e0ab009195e60184c17741ddfe4a589000954f98d0e48d9984",
+  "a0_overlay_inventory_sha256": "ce13f83f96b41b24ac5414fdd22c2ee4cb2cae06702bef8c70b53463aca18c46",
+  "f_overlay": {
+    "changed_paths": 123,
+    "removed_paths": 0
+  },
+  "note": "The registered overlay generator carries legacy archive and inventory fields from A0. The gate stages F by applying the F patch to the verified A0 seed. The PR session independently pinned the same bytes of the F patch."
+}
