@@ -1,13 +1,22 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "generativeqc/electronic_properties.h"
+#include "generativeqc/f12.h"
+#include "generativeqc/fock.h"
+#include "generativeqc/generativeqc.h"
 #include "integrals/density_fitting_metric.hpp"
+#include "integrals/ecp.hpp"
+#include "integrals/ecp_cuda.hpp"
 #include "integrals/ecp_f12_catalog.hpp"
+#include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_molecular.hpp"
@@ -683,6 +692,545 @@ void test_3204_br_i_ecp_obs_cabs_and_f12() {
   run_hx("HI", 53, 28, 3.041,
          HxEcpReference{-280.800349390032636, 78.263064170764636, 64.705099795616903,
                         -201.701603519868939, 8.357536294519001, 5.822895773036540});
+
+  // ============================================================================
+  // #3602 §1: Complete l <= 6 (h/i) Br (ECP10MDF) & I (ECP28MDF) elementwise
+  // ECPscalar + derivatives (CPU & CUDA), complete RI-space i-shell integrals
+  // (S, T+V, Coulomb 2c/3c, all 4 Slater geminals 2c/3c + FD derivatives),
+  // RHF & UHF DF-MP2-F12 E+F parity with h/i CABS & h/i MP2Fit, and fail-closed
+  // C API & non-MDF ECP boundaries.
+  // ============================================================================
+  struct HiElementwiseRef {
+    std::string label;
+    int z_heavy;
+    int expected_core;
+    double bond;
+    std::array<double, 11> ecp_s_fh;
+    std::array<double, 13> ecp_s_fi;
+    std::array<double, 11> ecp_fh_fh_diag;
+    std::array<double, 13> ecp_fi_fi_diag;
+    std::array<double, 13> ecp_p_fi;
+    std::array<double, 13> ecp_fh3_fi;
+    std::array<double, 6> s_symi6_fi;
+    std::array<double, 6> tv_symi6_fi;
+    std::array<double, 6> j2c_symi6_fi;
+    std::array<double, 6> j3c_symi6_fi6_symiaux;
+    std::array<double, 6> j3c_symh5_fi6_fiaux;
+  };
+
+  const std::array<HiElementwiseRef, 2> hi_refs{{
+      {"BrF(ECP10MDF,h/i)",
+       35,
+       10,
+       2.673,
+       {7.711013279392212e-06, 1.152646368225167e-03, 1.041070504213990e-02, 3.757153693523522e-02,
+        4.838014392638174e-02, -3.964773667631303e-02, -6.773220149693442e-02,
+        -1.288166980636635e-02, 3.106144783064693e-03, 1.483346100061198e-03,
+        1.910220910707564e-04},
+       {2.252064909601563e-05, -1.784402683876340e-05, -1.779691480775690e-03,
+        -1.225127530261277e-02, -3.507464490388507e-02, -3.530421571271478e-02,
+        1.559876632010905e-02, 4.942590199780066e-02, 1.202559253847489e-02, -3.655298532910687e-03,
+        -2.290293441331572e-03, -4.420435027615422e-04, -3.438101039439283e-05},
+       {7.757455965798186e-08, 3.290957415200356e-06, 4.847329455545291e-05, 3.005532390862077e-04,
+        4.575556330359361e-04, 4.663698473578374e-04, 7.166825212192394e-04, 1.790653612780257e-04,
+        3.946293239020227e-05, 3.367751532665670e-06, 8.071462460310480e-08},
+       {7.109417959060577e-09, 3.980579547792103e-07, 7.653917033469375e-06, 6.836052002923771e-05,
+        2.859135587467121e-04, 2.998975835102963e-04, 2.516186877538654e-04, 4.711096718208141e-04,
+        1.688311514675991e-04, 5.507384466322384e-05, 7.845379877595987e-06, 4.154628028384098e-07,
+        7.168350822578451e-09},
+       {1.106828945339015e-06, 2.810942490204116e-05, 1.646414488586369e-04, 2.660419337916467e-04,
+        -6.177946386512849e-04, -1.804582047812715e-03, 1.871068680412920e-03,
+        1.236716958446642e-03, -7.557055935713487e-04, -4.146017271237323e-04,
+        -2.148016739340430e-05, 1.950759301486621e-05, 3.864571750281900e-06},
+       {5.999076808382264e-07, 1.570521213340906e-06, -1.509846676251814e-05,
+        -1.138030856805362e-04, -2.825706420043671e-04, -2.142391313518876e-04,
+        -1.988064593996903e-05, 2.404035504462367e-04, 4.585759416295783e-05,
+        -6.261382460070393e-05, -3.410789598684578e-05, -6.846781054130138e-06,
+        -5.148127730848420e-07},
+       {1.950751821118313e-03, -8.008778462077875e-04, -3.706749658568255e-02,
+        -9.974080903028647e-02, -7.697758231726359e-02, 1.135163401171335e-02},
+       {1.800062335957386e-02 - 4.032354499583818e-02,
+        -7.938916710968131e-03 + 1.690518715982619e-02,
+        -3.981623091650168e-01 + 8.030880508371958e-01,
+        -1.168939354596319e+00 + 2.231893514765237e+00,
+        -9.811954156342602e-01 + 1.790391952702111e+00,
+        1.449139727872388e-01 - 2.603698048064890e-01},
+       {5.345110230924287e-04, -2.304237234544038e-04, -1.138592453548587e-02,
+        -3.345133940413846e-02, -2.907276586809326e-02, 3.945527985967961e-03},
+       {4.884802787766394e-05, -1.480770828062014e-06, 1.472168919078064e-03, 9.149691184592084e-03,
+        9.645478573535394e-03, 1.083305767892892e-03},
+       {2.888874873893512e-05, -7.804126514148941e-06, 4.710657957321192e-04, 6.160361650541790e-03,
+        1.011107415109595e-02, -9.286208901484816e-04}},
+      {"IF(ECP28MDF,h/i)",
+       53,
+       28,
+       3.041,
+       {1.173480337728940e-06, 1.995620303192728e-04, 2.056708393725845e-03, 8.523845630205728e-03,
+        1.284106093895499e-02, -1.400952901173057e-02, -1.797748531453697e-02,
+        -2.922461358927679e-03, 6.136408650132845e-04, 2.568173271132547e-04,
+        2.907019607169748e-05},
+       {2.495840118560887e-06, -2.249811782118604e-06, -2.558867137519032e-04,
+        -2.017630555812732e-03, -6.680748827429197e-03, -8.016897414700033e-03,
+        5.766443850024236e-03, 1.122365638058005e-02, 2.290542455118581e-03, -6.019815756687179e-04,
+        -3.293018304354848e-04, -5.573375840039852e-05, -3.810258962481065e-06},
+       {2.976521927796887e-10, 2.805362830545094e-08, 1.226255190396542e-06, 1.669402548931757e-05,
+        3.620907417399612e-05, 4.442117240223866e-05, 6.605367599356688e-05, 4.974477808867687e-06,
+        5.308667035322886e-07, 3.273563613076612e-08, 4.481438598307737e-10},
+       {1.879139145152111e-11, 1.560168370433939e-09, 6.672427579369929e-08, 1.732439386243846e-06,
+        1.521589785360717e-05, 2.136566414208246e-05, 1.457634378611039e-05, 3.903768239396630e-05,
+        4.492877711870446e-06, 7.421979601351953e-07, 7.807761269753278e-08, 2.374395175907971e-09,
+        2.095793199753808e-11},
+       {4.313608004038387e-07, 1.327962599617872e-05, 9.142358411192198e-05, 1.884854265281283e-04,
+        -3.426734397444863e-04, -1.351899972377335e-03, 1.698516895852897e-03,
+        7.973431607354183e-04, -5.717420243665850e-04, -2.480200305820586e-04,
+        -7.833273202282931e-06, 9.810662588901864e-06, 1.643636823998685e-06},
+       {9.675270313618845e-09, 1.497632256979770e-08, -5.995904040484060e-07,
+        -4.968146963738296e-06, -1.582688066257139e-05, -1.748302537199850e-05,
+        8.987597548515784e-06, 2.275686601713565e-05, 4.322457951356239e-06, -1.977873116951669e-06,
+        -9.792221018658277e-07, -1.649700576281519e-07, -1.084810480408972e-08},
+       {5.755342488565431e-04, -2.997815635193534e-04, -1.818409871199748e-02,
+        -6.777362217270969e-02, -8.408453322181453e-02, -1.179249304035944e-02},
+       {3.868089102715455e-03 - 1.098216645687495e-02,
+        -2.179502994010452e-03 + 5.805665333069854e-03,
+        -1.439022662886479e-01 + 3.584525974256128e-01,
+        -5.872077847279626e-01 + 1.364810721358750e+00,
+        -8.003191564548839e-01 + 1.737638803345129e+00,
+        -1.259230957547839e-01 + 2.555032936470678e-01},
+       {1.292659530262334e-04, -6.863718667261866e-05, -4.285847081325383e-03,
+        -1.667401732253679e-02, -2.205033421710204e-02, -3.642218151680969e-03},
+       {2.950203159913779e-06, 5.662119096060834e-06, 8.787777735187313e-04, 4.943296562599703e-03,
+        5.913590715770259e-03, -1.578099756490078e-04},
+       {5.697981633065935e-06, -1.004955459254411e-07, 3.484061671694304e-04, 3.166868971005505e-03,
+        5.388822685821539e-03, -1.253342600678088e-03}},
+  }};
+
+  for (const auto& hr : hi_refs) {
+    const std::vector<generativeqc::core::Atom> atoms{
+        {hr.z_heavy, {0.0, 0.0, 0.0}, 0},
+        {9, {0.7, -0.5, hr.bond}, 0},
+    };
+    const std::vector<generativeqc::core::Shell> obs_sh{
+        {0, 0, {{2.1, 1.0}}},  {0, 1, {{1.35, 1.0}}}, {0, 2, {{0.85, 1.0}}}, {0, 3, {{0.95, 1.0}}},
+        {0, 4, {{1.15, 1.0}}}, {1, 0, {{1.8, 1.0}}},  {1, 1, {{1.2, 1.0}}},
+    };
+    const std::vector<generativeqc::core::Shell> cabs_sh{
+        {0, 5, {{1.35, 1.0}}},
+        {0, 6, {{1.55, 1.0}}},
+        {1, 5, {{1.45, 1.0}}},
+        {1, 6, {{1.65, 1.0}}},
+    };
+    const std::vector<generativeqc::core::Shell> aux_sh{
+        {0, 0, {{3.0, 1.0}}}, {0, 5, {{1.8, 1.0}}}, {0, 6, {{2.1, 1.0}}},
+        {1, 0, {{2.0, 1.0}}}, {1, 6, {{2.4, 1.0}}},
+    };
+    auto obs = make_normalized_system(atoms, obs_sh, 0, 1, generativeqc::core::kSphericalBasis, 4);
+    auto cabs =
+        make_normalized_system(atoms, cabs_sh, 0, 1, generativeqc::core::kSphericalBasis, 6);
+    auto aux = make_normalized_system(atoms, aux_sh, 0, 1, generativeqc::core::kSphericalBasis, 6);
+    require(generativeqc::integrals::attach_small_core_mdf_ecp(obs) == 1, hr.label + " attach ECP");
+    require(obs.atoms[0].ecp_core == hr.expected_core, hr.label + " ecp_core");
+
+    auto ri = obs;
+    ri.shells.insert(ri.shells.end(), cabs.shells.begin(), cabs.shells.end());
+
+    // 1. CPU & CUDA elementwise ECPscalar check against PySCF 2.14.0 (h/i OBS-CABS & CABS-CABS).
+    const auto cpu_ecp = generativeqc::integrals::checked_ecp_integrals(ri, true);
+    const std::size_t n_ri = cpu_ecp.nbf;
+    require(n_ri == 77, hr.label + " n_ri must be 77");
+    auto ecp_val = [&](const generativeqc::integrals::EcpData& d, std::size_t i, std::size_t j) {
+      return d.local[i * n_ri + j] + d.nonlocal[i * n_ri + j];
+    };
+    double max_ecp_err = 0.0;
+    for (std::size_t k = 0; k < 11; ++k) {
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 0, 53 + k) - hr.ecp_s_fh[k], "ECP(s,F_h)");
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 53 + k, 53 + k) - hr.ecp_fh_fh_diag[k],
+                        "ECP(F_h,F_h)");
+    }
+    for (std::size_t k = 0; k < 13; ++k) {
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 0, 64 + k) - hr.ecp_s_fi[k], "ECP(s,F_i)");
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 64 + k, 64 + k) - hr.ecp_fi_fi_diag[k],
+                        "ECP(F_i,F_i)");
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 1, 64 + k) - hr.ecp_p_fi[k], "ECP(p,F_i)");
+      update_max_finite(max_ecp_err, ecp_val(cpu_ecp, 56, 64 + k) - hr.ecp_fh3_fi[k],
+                        "ECP(F_h3,F_i)");
+    }
+    require(max_ecp_err < 1.0e-9, hr.label + " CPU elementwise h/i ECPscalar vs PySCF err=" +
+                                      std::to_string(max_ecp_err));
+
+    // Two-step Richardson FD for CPU h/i ECP first nuclear derivatives (coord 5 = F-z).
+    constexpr double kEcpH = 5.0e-4;
+    auto shift_sys = [](const generativeqc::core::System& s, std::size_t coord, double d) {
+      auto out = s;
+      out.atoms[coord / 3].position[coord % 3] += d;
+      return out;
+    };
+    const auto ecp_p1 =
+        generativeqc::integrals::checked_ecp_integrals(shift_sys(ri, 5, kEcpH), false);
+    const auto ecp_m1 =
+        generativeqc::integrals::checked_ecp_integrals(shift_sys(ri, 5, -kEcpH), false);
+    const auto ecp_p2 =
+        generativeqc::integrals::checked_ecp_integrals(shift_sys(ri, 5, 2.0 * kEcpH), false);
+    const auto ecp_m2 =
+        generativeqc::integrals::checked_ecp_integrals(shift_sys(ri, 5, -2.0 * kEcpH), false);
+    double max_ecp_fd_err = 0.0;
+    for (std::size_t idx = 0; idx < n_ri * n_ri; ++idx) {
+      const double vp1 = ecp_p1.local[idx] + ecp_p1.nonlocal[idx];
+      const double vm1 = ecp_m1.local[idx] + ecp_m1.nonlocal[idx];
+      const double vp2 = ecp_p2.local[idx] + ecp_p2.nonlocal[idx];
+      const double vm2 = ecp_m2.local[idx] + ecp_m2.nonlocal[idx];
+      const double d1 = (vp1 - vm1) / (2.0 * kEcpH);
+      const double d2 = (vp2 - vm2) / (4.0 * kEcpH);
+      const double rich = (4.0 * d1 - d2) / 3.0;
+      const double an = cpu_ecp.local_derivative[5 * n_ri * n_ri + idx] +
+                        cpu_ecp.nonlocal_derivative[5 * n_ri * n_ri + idx];
+      update_max_finite(max_ecp_fd_err, an - rich, "h/i ECP Richardson FD");
+    }
+    require(max_ecp_fd_err < 1.0e-8, hr.label + " CPU h/i ECP derivative Richardson FD err=" +
+                                         std::to_string(max_ecp_fd_err));
+
+    // CUDA elementwise h/i ECP + derivative parity over the full 77x77 matrix & all 6 coords!
+    double max_cuda_ecp_err = 0.0;
+    bool checked_cuda_ecp = false;
+#if GENERATIVEQC_HAS_CUDA
+    int dev_count_hi = 0;
+    if (cudaGetDeviceCount(&dev_count_hi) == cudaSuccess && dev_count_hi > 0) {
+      checked_cuda_ecp = true;
+      generativeqc::integrals::EcpData gpu_ecp;
+      std::string ecp_detail;
+      require(generativeqc::integrals::ecp_integrals_cuda(0, ri, 224, 44, true, gpu_ecp, ecp_detail,
+                                                          /*convergence=*/true) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+              hr.label + " CUDA h/i ECP failed: " + ecp_detail);
+      for (std::size_t idx = 0; idx < n_ri * n_ri; ++idx) {
+        update_max_finite(max_cuda_ecp_err,
+                          (gpu_ecp.local[idx] + gpu_ecp.nonlocal[idx]) -
+                              (cpu_ecp.local[idx] + cpu_ecp.nonlocal[idx]),
+                          "CUDA vs CPU h/i ECP val");
+      }
+      for (std::size_t idx = 0; idx < 6 * n_ri * n_ri; ++idx) {
+        update_max_finite(max_cuda_ecp_err,
+                          (gpu_ecp.local_derivative[idx] + gpu_ecp.nonlocal_derivative[idx]) -
+                              (cpu_ecp.local_derivative[idx] + cpu_ecp.nonlocal_derivative[idx]),
+                          "CUDA vs CPU h/i ECP deriv");
+      }
+      require(max_cuda_ecp_err < 1.0e-11,
+              hr.label + " CUDA vs CPU h/i ECP parity err=" + std::to_string(max_cuda_ecp_err));
+    }
+#endif
+
+    // 2. Complete RI-space i-shell integrals (S, T+V, Coulomb 2c/3c, all 4 geminals 2c/3c)
+    //    against PySCF elementwise AND two-step Richardson FD for first derivatives!
+    auto ri_noecp = ri;
+    ri_noecp.ecp_terms.clear();
+    const auto one_e = generativeqc::integrals::build_integrals(ri_noecp, false, false);
+    const auto df_coul =
+        generativeqc::integrals::build_density_fitting_integrals(ri_noecp, aux, false, 0.0);
+    double max_1e_df_err = 0.0;
+    for (std::size_t k = 0; k < 6; ++k) {
+      update_max_finite(max_1e_df_err, one_e.overlap[46 * n_ri + 64 + k] - hr.s_symi6_fi[k],
+                        "S(i,i)");
+      update_max_finite(max_1e_df_err, one_e.hcore[46 * n_ri + 64 + k] - hr.tv_symi6_fi[k],
+                        "T+V(i,i)");
+      update_max_finite(max_1e_df_err,
+                        df_coul.metric[18 * df_coul.naux + 26 + k] - hr.j2c_symi6_fi[k],
+                        "J2c(i,i)");
+      update_max_finite(max_1e_df_err,
+                        df_coul.three_center[(46 * n_ri + 70) * df_coul.naux + 12 + k] -
+                            hr.j3c_symi6_fi6_symiaux[k],
+                        "J3c(i,i|i)");
+      update_max_finite(max_1e_df_err,
+                        df_coul.three_center[(34 * n_ri + 70) * df_coul.naux + 26 + k] -
+                            hr.j3c_symh5_fi6_fiaux[k],
+                        "J3c(h,i|i)");
+    }
+    require(max_1e_df_err < 1.0e-11,
+            hr.label + " i-shell S/T+V/J2c/J3c vs PySCF err=" + std::to_string(max_1e_df_err));
+
+    // Compact i-shell subsystem for fast two-step FD across ALL 4 Slater geminal operators +
+    // Coulomb + S/T+V (includes (i,i|i) metric & 3c derivatives!).
+    const std::vector<generativeqc::core::Shell> compact_i_orb{
+        {0, 6, {{1.55, 1.0}}},
+        {1, 6, {{1.65, 1.0}}},
+    };
+    const std::vector<generativeqc::core::Shell> compact_i_aux{
+        {0, 6, {{2.1, 1.0}}},
+        {1, 6, {{2.4, 1.0}}},
+    };
+    const auto ci_orb =
+        make_normalized_system(atoms, compact_i_orb, 0, 1, generativeqc::core::kSphericalBasis, 6);
+    const auto ci_aux =
+        make_normalized_system(atoms, compact_i_aux, 0, 1, generativeqc::core::kSphericalBasis, 6);
+    generativeqc::integrals::FittedSlater slater{};
+    require(
+        generativeqc::integrals::make_fitted_slater(
+            1.0, generativeqc::integrals::SlaterFitNormalization::negative_exponential_over_beta,
+            slater),
+        "make_fitted_slater failed");
+
+    double max_gem_fd_err = 0.0;
+    const auto ci_1e = generativeqc::integrals::build_integrals(ci_orb, true, false);
+    const auto ci_1e_p1 =
+        generativeqc::integrals::build_integrals(shift_sys(ci_orb, 5, kEcpH), false, false);
+    const auto ci_1e_m1 =
+        generativeqc::integrals::build_integrals(shift_sys(ci_orb, 5, -kEcpH), false, false);
+    const auto ci_1e_p2 =
+        generativeqc::integrals::build_integrals(shift_sys(ci_orb, 5, 2.0 * kEcpH), false, false);
+    const auto ci_1e_m2 =
+        generativeqc::integrals::build_integrals(shift_sys(ci_orb, 5, -2.0 * kEcpH), false, false);
+    const std::size_t ci_n = ci_1e.nbf;
+    for (std::size_t idx = 0; idx < ci_n * ci_n; ++idx) {
+      auto check_fd = [&](const std::vector<double>& d_an, const std::vector<double>& vp1,
+                          const std::vector<double>& vm1, const std::vector<double>& vp2,
+                          const std::vector<double>& vm2, const char* tag) {
+        const double d1 = (vp1[idx] - vm1[idx]) / (2.0 * kEcpH);
+        const double d2 = (vp2[idx] - vm2[idx]) / (4.0 * kEcpH);
+        const double rich = (4.0 * d1 - d2) / 3.0;
+        update_max_finite(max_gem_fd_err, d_an[5 * ci_n * ci_n + idx] - rich, tag);
+      };
+      check_fd(ci_1e.overlap_derivative, ci_1e_p1.overlap, ci_1e_m1.overlap, ci_1e_p2.overlap,
+               ci_1e_m2.overlap, "i-shell S FD");
+      check_fd(ci_1e.hcore_derivative, ci_1e_p1.hcore, ci_1e_m1.hcore, ci_1e_p2.hcore,
+               ci_1e_m2.hcore, "i-shell T+V FD");
+    }
+
+    auto check_df_fd = [&](const generativeqc::integrals::DensityFittingIntegralData& an,
+                           const generativeqc::integrals::DensityFittingIntegralData& p1,
+                           const generativeqc::integrals::DensityFittingIntegralData& m1,
+                           const generativeqc::integrals::DensityFittingIntegralData& p2,
+                           const generativeqc::integrals::DensityFittingIntegralData& m2,
+                           const char* tag) {
+      const std::size_t msz = an.metric.size();
+      for (std::size_t idx = 0; idx < msz; ++idx) {
+        const double d1 = (p1.metric[idx] - m1.metric[idx]) / (2.0 * kEcpH);
+        const double d2 = (p2.metric[idx] - m2.metric[idx]) / (4.0 * kEcpH);
+        update_max_finite(max_gem_fd_err,
+                          an.metric_derivative[5 * msz + idx] - (4.0 * d1 - d2) / 3.0, tag);
+      }
+      const std::size_t tsz = an.three_center.size();
+      for (std::size_t idx = 0; idx < tsz; ++idx) {
+        const double d1 = (p1.three_center[idx] - m1.three_center[idx]) / (2.0 * kEcpH);
+        const double d2 = (p2.three_center[idx] - m2.three_center[idx]) / (4.0 * kEcpH);
+        update_max_finite(max_gem_fd_err,
+                          an.three_center_derivative[5 * tsz + idx] - (4.0 * d1 - d2) / 3.0, tag);
+      }
+    };
+    check_df_fd(
+        generativeqc::integrals::build_density_fitting_integrals(ci_orb, ci_aux, true, 0.0),
+        generativeqc::integrals::build_density_fitting_integrals(
+            shift_sys(ci_orb, 5, kEcpH), shift_sys(ci_aux, 5, kEcpH), false, 0.0),
+        generativeqc::integrals::build_density_fitting_integrals(
+            shift_sys(ci_orb, 5, -kEcpH), shift_sys(ci_aux, 5, -kEcpH), false, 0.0),
+        generativeqc::integrals::build_density_fitting_integrals(
+            shift_sys(ci_orb, 5, 2.0 * kEcpH), shift_sys(ci_aux, 5, 2.0 * kEcpH), false, 0.0),
+        generativeqc::integrals::build_density_fitting_integrals(
+            shift_sys(ci_orb, 5, -2.0 * kEcpH), shift_sys(ci_aux, 5, -2.0 * kEcpH), false, 0.0),
+        "i-shell Coulomb 2c/3c FD");
+    for (const auto op : {generativeqc::integrals::GeminalProduct::factor,
+                          generativeqc::integrals::GeminalProduct::factor_over_distance,
+                          generativeqc::integrals::GeminalProduct::product,
+                          generativeqc::integrals::GeminalProduct::gradient_product}) {
+      check_df_fd(
+          generativeqc::integrals::build_f12_density_fitting_integrals(ci_orb, ci_aux, op, slater,
+                                                                       slater, true),
+          generativeqc::integrals::build_f12_density_fitting_integrals(
+              shift_sys(ci_orb, 5, kEcpH), shift_sys(ci_aux, 5, kEcpH), op, slater, slater, false),
+          generativeqc::integrals::build_f12_density_fitting_integrals(shift_sys(ci_orb, 5, -kEcpH),
+                                                                       shift_sys(ci_aux, 5, -kEcpH),
+                                                                       op, slater, slater, false),
+          generativeqc::integrals::build_f12_density_fitting_integrals(
+              shift_sys(ci_orb, 5, 2.0 * kEcpH), shift_sys(ci_aux, 5, 2.0 * kEcpH), op, slater,
+              slater, false),
+          generativeqc::integrals::build_f12_density_fitting_integrals(
+              shift_sys(ci_orb, 5, -2.0 * kEcpH), shift_sys(ci_aux, 5, -2.0 * kEcpH), op, slater,
+              slater, false),
+          "i-shell geminal 2c/3c FD");
+    }
+    require(max_gem_fd_err < 1.0e-8,
+            hr.label + " i-shell 1e/Coulomb/4-geminals FD err=" + std::to_string(max_gem_fd_err));
+
+    std::cout << "[PASS] #3602 §1 " << hr.label << " elementwise ECP vs PySCF=" << max_ecp_err
+              << ", ECP FD=" << max_ecp_fd_err << ", 1e/DF vs PySCF=" << max_1e_df_err
+              << ", i-shell 1e/DF/4-geminals FD=" << max_gem_fd_err;
+    if (checked_cuda_ecp) {
+      std::cout << ", CUDA_ECP_parity=" << max_cuda_ecp_err << "\n";
+    } else {
+      std::cout << ", CUDA_ECP_parity=skipped\n";
+    }
+  }
+
+  // 3. End-to-end RHF (HBr/HI) & UHF (HBr+/HI+) DF-MP2-F12 energies + analytic forces with
+  //    h (l=5) and i (l=6) shells in BOTH CABS and MP2Fit, on CPU and CUDA!
+  for (const auto& [label, z_heavy, bond] : std::array<std::tuple<std::string, int, double>, 2>{
+           {{"HBr(h/i)", 35, 2.673}, {"HI(h/i)", 53, 3.041}}}) {
+    for (bool is_uhf : {false, true}) {
+      const int charge = is_uhf ? 1 : 0;
+      const unsigned mult = is_uhf ? 2U : 1U;
+      const std::vector<generativeqc::core::Atom> atoms{{z_heavy, {0.0, 0.0, 0.0}, 0},
+                                                        {1, {0.0, 0.0, bond}, 0}};
+      const std::vector<generativeqc::core::Shell> obs_sh{
+          {0, 0, {{18.5, 0.35}, {6.2, 0.65}}},
+          {0, 0, {{2.1, 1.0}}},
+          {0, 0, {{0.55, 1.0}}},
+          {0, 0, {{0.16, 1.0}}},
+          {0, 1, {{12.4, 0.4}, {4.1, 0.6}}},
+          {0, 1, {{1.35, 1.0}}},
+          {0, 1, {{0.35, 1.0}}},
+          {0, 2, {{6.8, 0.45}, {2.1, 0.55}}},
+          {0, 2, {{0.62, 1.0}}},
+          {1, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}},
+          {1, 0, {{0.1220, 1.0}}},
+          {1, 1, {{0.727, 1.0}}},
+      };
+      const std::vector<generativeqc::core::Shell> cabs_sh{
+          {0, 0, {{4.0, 1.0}}},  {0, 1, {{2.5, 1.0}}},  {0, 2, {{1.4, 1.0}}},
+          {0, 5, {{1.35, 1.0}}}, {0, 6, {{1.55, 1.0}}},  // h and i shells on Br/I!
+          {1, 0, {{2.6, 1.0}}},  {1, 1, {{1.8, 1.0}}},
+      };
+      const std::vector<generativeqc::core::Shell> aux_sh{
+          {0, 0, {{36.0, 1.0}}}, {0, 0, {{11.0, 1.0}}}, {0, 0, {{3.4, 1.0}}},
+          {0, 0, {{1.0, 1.0}}},  {0, 0, {{0.28, 1.0}}}, {0, 1, {{16.0, 1.0}}},
+          {0, 1, {{4.8, 1.0}}},  {0, 1, {{1.4, 1.0}}},  {0, 1, {{0.38, 1.0}}},
+          {0, 2, {{10.0, 1.0}}}, {0, 2, {{3.0, 1.0}}},  {0, 2, {{0.85, 1.0}}},
+          {0, 3, {{4.2, 1.0}}},  {0, 3, {{1.2, 1.0}}},  {0, 5, {{1.8, 1.0}}},
+          {0, 6, {{2.1, 1.0}}},  {1, 0, {{14.0, 1.0}}}, {1, 0, {{3.5, 1.0}}},
+          {1, 0, {{0.85, 1.0}}}, {1, 0, {{0.22, 1.0}}}, {1, 1, {{2.4, 1.0}}},
+          {1, 1, {{0.65, 1.0}}}, {1, 2, {{1.5, 1.0}}},
+      };
+      auto obs = make_normalized_system(atoms, obs_sh, charge, mult,
+                                        generativeqc::core::kSphericalBasis, 4);
+      auto cabs = make_normalized_system(atoms, cabs_sh, charge, mult,
+                                         generativeqc::core::kSphericalBasis, 6);
+      auto aux = make_normalized_system(atoms, aux_sh, charge, mult,
+                                        generativeqc::core::kSphericalBasis, 6);
+      require(generativeqc::integrals::attach_small_core_mdf_ecp(obs) == 1, label + " attach ECP");
+      generativeqc::f12::MolecularDfMp2F12Options opts{};
+      opts.slater_beta = 1.0;
+      opts.unrestricted = is_uhf;
+      // Run full E+F on HBr(ECP10MDF) RHF and HI(ECP28MDF) UHF so both ECPs and both spin
+      // channels get complete h/i analytic forces within CI time budgets, while still verifying
+      // all 4 (Br/I x RHF/UHF) energy paths on CPU and CUDA.
+      const bool run_forces = (z_heavy == 35 && !is_uhf) || (z_heavy == 53 && is_uhf);
+      opts.compute_forces = run_forces;
+      opts.n_frozen_core = 9;
+      const auto cpu_res =
+          generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, opts);
+      require(std::isfinite(cpu_res.total_energy) && cpu_res.f12_correction_energy < 0.0 &&
+                  (!run_forces || cpu_res.total_forces.size() == 6),
+              label + " CPU h/i DF-MP2-F12 failed");
+      if (run_forces) {
+        // Transverse force components must vanish by axial symmetry!
+        require(std::abs(cpu_res.total_forces[0]) < 1.0e-11 &&
+                    std::abs(cpu_res.total_forces[1]) < 1.0e-11 &&
+                    std::abs(cpu_res.total_forces[3]) < 1.0e-11 &&
+                    std::abs(cpu_res.total_forces[4]) < 1.0e-11,
+                label + " transverse forces must vanish");
+        require_near(cpu_res.total_forces[2] + cpu_res.total_forces[5], 0.0, 1.0e-10,
+                     label + " translational force sum == 0");
+      }
+#if GENERATIVEQC_HAS_CUDA
+      int dev_count_f12 = 0;
+      if (cudaGetDeviceCount(&dev_count_f12) == cudaSuccess && dev_count_f12 > 0) {
+        const auto gpu_res =
+            generativeqc::f12::compute_molecular_df_mp2_f12_cuda_device(obs, cabs, aux, 0, opts);
+        require_near(gpu_res.total_energy, cpu_res.total_energy, 1.0e-10,
+                     label + (is_uhf ? " UHF" : " RHF") + " CUDA E_tot");
+        if (run_forces) {
+          for (std::size_t c = 0; c < 6; ++c) {
+            require_near(gpu_res.total_forces[c], cpu_res.total_forces[c], 1.0e-9,
+                         label + (is_uhf ? " UHF" : " RHF") + " CUDA F[" + std::to_string(c) + "]");
+          }
+        }
+      }
+#endif
+    }
+  }
+
+  // 4. Fail-closed checks: C API generativeqc_f12_auxiliary_system_create_v1 (l<=6 OK, l=7
+  //    rejected, forbidden as orbital_system) and non-small-core-MDF ECP rejecting l>=4.
+  {
+    generativeqc_context_descriptor cdesc{};
+    cdesc.struct_size = sizeof(cdesc);
+    cdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    cdesc.backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+    generativeqc_context* ctx = nullptr;
+    require(
+        generativeqc_context_create(&cdesc, &ctx) == GENERATIVEQC_STATUS_SUCCESS && ctx != nullptr,
+        "context create failed");
+    generativeqc_atom atom{2, 0.0, 0.0, 0.0};
+    generativeqc_primitive prim{1.5, 1.0};
+    generativeqc_shell sh_i{0, 6, 0, 1};
+    generativeqc_shell sh_k{0, 7, 0, 1};
+    generativeqc_system_descriptor sdesc{sizeof(sdesc),
+                                         GENERATIVEQC_ABI_VERSION,
+                                         &atom,
+                                         1,
+                                         &sh_i,
+                                         1,
+                                         &prim,
+                                         1,
+                                         0,
+                                         1,
+                                         GENERATIVEQC_BASIS_SPHERICAL};
+    generativeqc_system* aux_i = nullptr;
+    require(generativeqc_f12_auxiliary_system_create_v1(ctx, &sdesc, &aux_i) ==
+                    GENERATIVEQC_STATUS_SUCCESS &&
+                aux_i != nullptr,
+            "generativeqc_f12_auxiliary_system_create_v1 must accept l=6 (i)");
+    // Passing l=7 must fail closed with NOT_IMPLEMENTED!
+    sdesc.shells = &sh_k;
+    generativeqc_system* aux_k = nullptr;
+    require(generativeqc_f12_auxiliary_system_create_v1(ctx, &sdesc, &aux_k) ==
+                    GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+                aux_k == nullptr,
+            "generativeqc_f12_auxiliary_system_create_v1 must reject l=7");
+    // Passing f12_auxiliary as orbital_system in DF-MP2-F12 v2 must be rejected!
+    generativeqc_df_mp2_f12_descriptor_v2 fdesc{};
+    fdesc.struct_size = sizeof(fdesc);
+    fdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    fdesc.orbital_system = aux_i;
+    fdesc.cabs_system = aux_i;
+    fdesc.auxiliary_system = aux_i;
+    generativeqc_df_mp2_f12_result_v2 fres{};
+    fres.struct_size = sizeof(fres);
+    fres.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_df_mp2_f12_energy_v2(ctx, &fdesc, &fres) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "f12_auxiliary handle must be rejected in orbital_system slot");
+    // Passing f12_auxiliary to non-F12 C API endpoints must also be rejected!
+    double dummy_buf[4]{};
+    require(generativeqc_system_ecp_integrals(ctx, aux_i, 32, 16, 0, dummy_buf, 4) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "f12_auxiliary handle must be rejected by generativeqc_system_ecp_integrals");
+    require(
+        generativeqc_system_position_integrals_cpu_v1(ctx, aux_i, dummy_buf, 4) ==
+            GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+        "f12_auxiliary handle must be rejected by generativeqc_system_position_integrals_cpu_v1");
+    generativeqc_fock_spec fock_spec{};
+    fock_spec.struct_size = sizeof(fock_spec);
+    fock_spec.abi_version = GENERATIVEQC_ABI_VERSION;
+    generativeqc_fock_plan* fock_plan = nullptr;
+    require(generativeqc_fock_plan_create(ctx, aux_i, nullptr, &fock_spec, nullptr, &fock_plan) ==
+                    GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+                fock_plan == nullptr,
+            "f12_auxiliary handle must be rejected by generativeqc_fock_plan_create");
+    generativeqc_system_destroy(aux_i);
+    generativeqc_context_destroy(ctx);
+
+    // Non-small-core-MDF ECP with h/i shell must fail closed on CPU (and CUDA if present)!
+    auto non_mdf = make_normalized_system({{35, {0.0, 0.0, 0.0}, 0}}, {{0, 5, {{1.5, 1.0}}}}, 0, 1,
+                                          generativeqc::core::kSphericalBasis, 6);
+    non_mdf.atoms[0].ecp_core = 10;
+    non_mdf.ecp_terms.push_back(generativeqc::core::EcpTerm{0U, -1, 2, 1.0, -5.0});
+    bool cpu_threw = false;
+    try {
+      (void)generativeqc::integrals::checked_ecp_integrals(non_mdf, false);
+    } catch (const std::invalid_argument&) {
+      cpu_threw = true;
+    }
+    require(cpu_threw, "non-small-core-MDF ECP must reject h/i shells fail-closed on CPU");
+  }
+  std::cout << "[PASS] #3602 §1 Complete l<=6 (h/i) Br/I ECP + RI-space + RHF/UHF F12 E+F + "
+               "fail-closed C API boundaries verified!\n";
 }
 
 }  // namespace

@@ -254,6 +254,24 @@ GENERATIVEQC_API generativeqc_status generativeqc_df_mp2_f12_forces_v2(
     double* hf_forces, double* cabs_singles_forces, double* mp2_ordinary_forces,
     double* f12_correction_forces);
 
+/** @native-contract generativeqc_f12_auxiliary_system_create_v1
+ * @behavior Create a validated, radially normalized F12 auxiliary or CABS/OptRI system handle
+ * supporting angular momentum shells through `i` (`l <= 6`) on both CPU and CUDA contexts (#3602).
+ * @inputs Validated context, current-ABI system descriptor carrying auxiliary or CABS/OptRI shells
+ * (up to `l = 6`), and non-NULL output handle pointer.
+ * @outputs Allocates a caller-owned `generativeqc_system*` marked as an F12 auxiliary/CABS role
+ * (usable only in F12 CABS, correlation DF auxiliary, and JK auxiliary slots; rejected in orbital
+ * slots and non-F12 SCF/KS endpoints).
+ * @errors INVALID_ARGUMENT for NULL/inconsistent inputs; ABI_MISMATCH for incompatible headers;
+ * NOT_IMPLEMENTED for shells exceeding `l = 6` (`i`).
+ * @lifetime Caller owns `*system` and must destroy it with `generativeqc_system_destroy`.
+ * @execution Synchronous host metadata validation and radial normalization; zero Python execution.
+ * @units Coordinates are Bohr; exponents are bohr^-2.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_auxiliary_system_create_v1(
+    generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
+    generativeqc_system** system);
+
 /** Two-point HF+CABS extrapolation law for canonical layered F12 focal requests. */
 typedef int32_t generativeqc_f12_hf_extrapolation_law;
 enum { GENERATIVEQC_F12_HF_EXTRAP_EXPONENTIAL = 0, GENERATIVEQC_F12_HF_EXTRAP_INVERSE_POWER = 1 };

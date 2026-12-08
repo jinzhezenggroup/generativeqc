@@ -44,7 +44,9 @@ extern "C" generativeqc_status generativeqc_hf_physical_audit_cpu_query_v1(
     const generativeqc_system* system, const generativeqc_system* auxiliary,
     const generativeqc_hf_physical_audit_controls_v1* input,
     generativeqc_hf_physical_audit_capacity_v1* output) {
-  if (!system || !input || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!system || !input || !output || system->f12_auxiliary ||
+      (auxiliary && auxiliary->f12_auxiliary))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(input) || !generativeqc::api::valid_descriptor(output))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   try {
@@ -65,7 +67,8 @@ extern "C" generativeqc_status generativeqc_hf_physical_audit_cpu_v1(
     const generativeqc_system* auxiliary, const generativeqc_hf_physical_audit_controls_v1* input,
     const double* density, std::uint64_t density_count, double target_energy,
     generativeqc_hf_physical_audit_result_v1* output) {
-  if (!context || !system || !input || !output || !density)
+  if (!context || !system || !input || !output || !density || system->f12_auxiliary ||
+      (auxiliary && auxiliary->f12_auxiliary))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(input) || !generativeqc::api::valid_descriptor(output))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
@@ -118,7 +121,9 @@ GENERATIVEQC_API generativeqc_status generativeqc_hf_physical_audit_query_v2(
     const generativeqc_context* context, const generativeqc_system* system,
     const generativeqc_system* auxiliary, const generativeqc_hf_physical_audit_controls_v1* input,
     std::uint64_t min_provider_host_bytes, generativeqc_hf_physical_audit_capacity_v1* output) {
-  if (!context || !system || !input || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!context || !system || !input || !output || system->f12_auxiliary ||
+      (auxiliary && auxiliary->f12_auxiliary))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(input) || !generativeqc::api::valid_descriptor(output))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   try {
@@ -143,7 +148,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_hf_physical_audit_v2(
     std::uint64_t device_budget_bytes, std::uint64_t min_provider_host_bytes, const double* density,
     std::uint64_t density_count, double target_energy,
     generativeqc_hf_physical_audit_result_v1* output) {
-  if (!context || !system || !input || !output || !density)
+  if (!context || !system || !input || !output || !density || system->f12_auxiliary ||
+      (auxiliary && auxiliary->f12_auxiliary))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(input) || !generativeqc::api::valid_descriptor(output))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
