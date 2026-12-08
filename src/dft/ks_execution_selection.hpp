@@ -15,7 +15,7 @@ namespace generativeqc::dft {
  */
 struct KsExecutionSelection {
   static constexpr auto unavailable = std::numeric_limits<std::uint64_t>::max();
-  static constexpr std::size_t field_count = 20;
+  static constexpr std::size_t field_count = 25;
 
   std::uint64_t full_range_storage{unavailable}, erf_storage{unavailable};
   bool full_range_packed_by_policy{}, erf_packed_by_policy{}, df_erf_response_refused{};
@@ -27,6 +27,14 @@ struct KsExecutionSelection {
   std::uint64_t xc_builds{}, indexed_xc_builds{}, occupied_xc_provisional_builds{};
   std::uint64_t warm_energy_rebase_builds{};
   bool compact_range_df_eligible{};
+  // Closed-shell HOMO->LUMO stability probe of the accepted state (#3606):
+  // rotated-density energy evaluations, downhill restarts started, and the
+  // iterations/Fock builds of every discarded converged or restarted attempt.
+  // Outcome: 0 not probed, 1 stable, 2 lower stable state after a downhill
+  // restart, 3 probe unavailable for this owner (state published unchecked).
+  std::uint64_t frontier_probe_energies{}, frontier_restarts{};
+  std::uint64_t frontier_discarded_iterations{}, frontier_discarded_fock_builds{};
+  std::uint64_t frontier_outcome{};
 
   constexpr void observe_fitted_storage(scf::FockOperator op, std::uint64_t storage,
                                         bool packed_by_policy) noexcept {
@@ -75,7 +83,12 @@ struct KsExecutionSelection {
             indexed_xc_builds,
             occupied_xc_provisional_builds,
             warm_energy_rebase_builds,
-            compact_range_df_eligible};
+            compact_range_df_eligible,
+            frontier_probe_energies,
+            frontier_restarts,
+            frontier_discarded_iterations,
+            frontier_discarded_fock_builds,
+            frontier_outcome};
   }
 };
 

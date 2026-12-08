@@ -50,6 +50,12 @@ void assemble_fock(cudaStream_t stream, std::size_t n, unsigned spins, const dou
                    const double* coulomb, const double* exchange, double exchange_coefficient,
                    const double* range_exchange, double range_exchange_coefficient,
                    const double* potential, const std::uint8_t* enabled, double* fock);
+/** Closed-shell D(angle) = D + 2(c'c'^T - hh^T), c' = cos(angle) h + sin(angle) l.
+ * homo/lumo are contiguous S-orthonormal AO columns of one canonical frame.
+ * D(0) is D bit for bit; the S-weighted electron count is unchanged. */
+void frontier_rotation_density(cudaStream_t stream, std::size_t dimension, const double* density,
+                               const double* homo, const double* lumo, double angle,
+                               double* output);
 /** Retain a cold-start proposal in otherwise idle DIIS storage. Physical F[D]
  * is immutable; the first/last undamped sweeps never read uninitialized history.
  * The owner must retire this scratch role before admitting Pulay history. */

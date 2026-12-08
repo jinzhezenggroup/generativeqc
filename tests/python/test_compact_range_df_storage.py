@@ -63,6 +63,11 @@ def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
                 3,
                 0,
                 int(eligible),
+                4,
+                1,
+                32,
+                33,
+                2,
             )
             return 0
 
@@ -80,5 +85,10 @@ def test_untraced_ks_selection_handles_missing_owner_and_observed_actions(
     assert result["gpu_replay_erf_actions"] == 1
     assert result["occupied_xc_provisional_builds"] == 3
     assert result["compact_range_df_eligible"] is eligible
+    assert result["frontier_probe_energies"] == 4
+    assert result["frontier_restarts"] == 1
+    assert result["frontier_discarded_iterations"] == 32
+    assert result["frontier_discarded_fock_builds"] == 33
+    assert result["frontier_outcome"] == 2
     library.available = False
     assert _execution_selection(library, None, index) is None
