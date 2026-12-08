@@ -24,7 +24,7 @@ struct AO {
   const core::Shell* shell;
   int primitive_offset{}, primitive_count{}, term_count{};
   double x, y, z;
-  Component components[molecule::kMaximumAuxiliaryAoExpansionTerms];
+  Component components[molecule::kMaximumF12AoExpansionTerms];
 };
 
 struct Jet {
@@ -38,7 +38,7 @@ struct SecondJet {
 /** Common normalized public-AO view for the raw and directional CPU consumers. */
 inline std::vector<AO> orbitals(const core::System& system) {
   const unsigned max_orbital_angular = integrals::is_qualified_small_core_mdf_ecp_system(system)
-                                           ? std::min(4U, generated::ecp_max_orbital_angular)
+                                           ? std::min(6U, generated::ecp_max_orbital_angular)
                                            : std::min(3U, generated::ecp_max_orbital_angular);
   std::vector<AO> result;
   for (const auto& shell : system.shells) {
@@ -50,7 +50,7 @@ inline std::vector<AO> orbitals(const core::System& system) {
     const auto expansions =
         molecule::ao_expansions(shell.angular_momentum, system.basis_representation);
     if (std::any_of(expansions.begin(), expansions.end(), [](const auto& expansion) {
-          return expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms;
+          return expansion.size() > molecule::kMaximumF12AoExpansionTerms;
         }))
       throw std::invalid_argument("ECP AO expansion exceeds validated domain");
     for (const auto& expansion : expansions) {

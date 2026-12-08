@@ -67,7 +67,8 @@ static generativeqc_status create_system_impl(generativeqc_context* context,
                                               const generativeqc_system_descriptor* descriptor,
                                               generativeqc_system** system,
                                               bool correlation_auxiliary, bool ks_auxiliary = false,
-                                              bool scf_auxiliary = false) {
+                                              bool scf_auxiliary = false,
+                                              bool f12_auxiliary = false) {
   if (context == nullptr || system == nullptr || descriptor == nullptr) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
@@ -94,6 +95,7 @@ static generativeqc_status create_system_impl(generativeqc_context* context,
     candidate->correlation_auxiliary = correlation_auxiliary;
     candidate->ks_auxiliary = ks_auxiliary;
     candidate->scf_auxiliary = scf_auxiliary;
+    candidate->f12_auxiliary = f12_auxiliary;
     candidate->data.charge = descriptor->charge;
     candidate->data.multiplicity = descriptor->multiplicity;
     candidate->data.basis_representation = generativeqc::api::native_basis_representation(
@@ -108,14 +110,20 @@ static generativeqc_status create_system_impl(generativeqc_context* context,
     candidate->data.shells.reserve(descriptor->shell_count);
     for (std::uint32_t i = 0; i < descriptor->shell_count; ++i) {
       const generativeqc_shell& shell = descriptor->shells[i];
+      const unsigned max_l =
+          f12_auxiliary ? 6U : ((scf_auxiliary || correlation_auxiliary) ? 5U : 4U);
       if (context->state.executed_backend == GENERATIVEQC_BACKEND_CUDA &&
-          shell.angular_momentum > (scf_auxiliary || correlation_auxiliary ? 5U : 4U)) {
-        context->last_detail = scf_auxiliary ? "CUDA SCF source-only auxiliary shells support l<=5"
-                               : correlation_auxiliary
-                                   ? "CUDA correlation source-only auxiliary shells support l<=5"
-                               : ks_auxiliary ? "CUDA source-only auxiliary shells support l<=4"
-                                              : "CUDA orbital metadata supports l<=4; execution "
-                                                "requires a qualified operator route";
+          shell.angular_momentum > max_l) {
+        context->last_detail =
+            f12_auxiliary           ? "CUDA F12 auxiliary/CABS shells support l<=6"
+            : scf_auxiliary         ? "CUDA SCF source-only auxiliary shells support l<=5"
+            : correlation_auxiliary ? "CUDA correlation source-only auxiliary shells "
+                                      "support l<=5"
+            : ks_auxiliary          ? "CUDA source-only auxiliary shells support "
+                                      "l<=4"
+                                    : "CUDA orbital metadata supports l<=4; "
+                                      "execution requires a qualified operator "
+                                      "route";
         return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
       }
       if (shell.primitive_count == 0 || shell.primitive_offset > descriptor->primitive_count ||
@@ -133,8 +141,10 @@ static generativeqc_status create_system_impl(generativeqc_context* context,
       }
       candidate->data.shells.push_back(std::move(native_shell));
     }
+    const unsigned max_l =
+        f12_auxiliary ? 6U : ((scf_auxiliary || correlation_auxiliary) ? 5U : 4U);
     const generativeqc_status status = generativeqc::molecule::validate_and_normalize(
-        candidate->data, context->last_detail, scf_auxiliary || correlation_auxiliary ? 5U : 4U);
+        candidate->data, context->last_detail, max_l);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     *system = candidate.release();
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -174,6 +184,12 @@ GENERATIVEQC_API generativeqc_status generativeqc_scf_auxiliary_system_create_v1
     generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
     generativeqc_system** system) {
   return create_system_impl(context, descriptor, system, false, false, true);
+}
+
+GENERATIVEQC_API generativeqc_status generativeqc_f12_auxiliary_system_create_v1(
+    generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
+    generativeqc_system** system) {
+  return create_system_impl(context, descriptor, system, false, false, false, true);
 }
 
 void generativeqc_system_destroy(generativeqc_system* system) { delete system; }

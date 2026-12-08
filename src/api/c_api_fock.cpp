@@ -131,7 +131,9 @@ extern "C" generativeqc_status generativeqc_fock_plan_create(
     const generativeqc_system* auxiliary, const generativeqc_fock_spec* spec,
     const generativeqc_fock_controls* controls, generativeqc_fock_plan** output) {
   if (output) *output = nullptr;
-  if (!context || !system || !spec || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!context || !system || !spec || !output || system->f12_auxiliary ||
+      (auxiliary && auxiliary->f12_auxiliary))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(spec) ||
       (controls && !generativeqc::api::valid_descriptor(controls)))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;

@@ -9,7 +9,7 @@
 namespace generativeqc::molecule {
 namespace {
 
-constexpr unsigned kMaximumPublicAngularMomentum = 5;
+constexpr unsigned kMaximumPublicAngularMomentum = 6;
 
 double normalized_same_center_overlap(double alpha, double beta, unsigned angular_momentum) {
   const double ratio = 2.0 * std::sqrt(alpha * beta) / (alpha + beta);
@@ -33,7 +33,7 @@ double radial_primitive_normalization(double exponent, unsigned angular_momentum
 
 std::vector<CartesianComponent> cartesian_components(unsigned l) {
   if (l > kMaximumPublicAngularMomentum)
-    throw std::invalid_argument("Cartesian components support l<=5");
+    throw std::invalid_argument("Cartesian components support l<=6");
   std::vector<CartesianComponent> components;
   components.reserve(cartesian_count(l));
   // CCA/libcint order: x power decreases first; for a fixed x power, y
@@ -147,7 +147,7 @@ std::vector<AoExpansion> ao_expansions(unsigned l,
       }
     }
     AoExpansion expansion;
-    expansion.reserve(kMaximumAuxiliaryAoExpansionTerms);
+    expansion.reserve(l <= 5 ? kMaximumAuxiliaryAoExpansionTerms : kMaximumF12AoExpansionTerms);
     for (std::size_t i = 0; i < cartesian.size(); ++i) {
       if (polynomial[i] != 0.0)
         expansion.push_back(
@@ -241,12 +241,14 @@ generativeqc_status validate_and_normalize(core::System& system, std::string& de
     }
     if (shell.angular_momentum >
         std::min(maximum_angular_momentum, kMaximumPublicAngularMomentum)) {
-      detail =
-          "shell on atom " + std::to_string(shell.atom_index) +
-          " has l=" + std::to_string(shell.angular_momentum) +
-          (maximum_angular_momentum == 5
-               ? "; native SCF auxiliary basis metadata supports s through h shells"
-               : "; native CPU Cartesian/real-spherical execution supports s through g shells");
+      detail = "shell on atom " + std::to_string(shell.atom_index) +
+               " has l=" + std::to_string(shell.angular_momentum) +
+               (maximum_angular_momentum == 6
+                    ? "; native F12 CABS/auxiliary basis metadata supports s through i shells"
+                : maximum_angular_momentum == 5
+                    ? "; native SCF auxiliary basis metadata supports s through h shells"
+                    : "; native CPU Cartesian/real-spherical execution supports s through g "
+                      "shells");
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
     if (shell.primitives.empty()) {

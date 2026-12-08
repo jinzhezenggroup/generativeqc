@@ -37,7 +37,7 @@ extern "C" generativeqc_status generativeqc_electronic_properties_cuda_create_v1
     generativeqc_context* context, const generativeqc_system* system, const double* density,
     size_t density_count, size_t point_capacity, generativeqc_electronic_properties** output) {
   if (output) *output = nullptr;
-  if (!context || !system || !density || !output || !point_capacity)
+  if (!context || !system || !density || !output || !point_capacity || system->f12_auxiliary)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   if (context->state.requested_backend == generativeqc::core::kCpuReferenceBackend ||
@@ -133,7 +133,8 @@ extern "C" generativeqc_status generativeqc_ks_batch_copy_density_v1(generativeq
 extern "C" generativeqc_status generativeqc_system_position_integrals_cpu_v1(
     generativeqc_context* context, const generativeqc_system* system, double* output,
     size_t output_count) {
-  if (!context || !system || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!context || !system || !output || system->f12_auxiliary)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
     generativeqc::integrals::position_integrals(system->data, {output, output_count});

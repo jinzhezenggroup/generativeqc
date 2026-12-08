@@ -774,9 +774,9 @@ generativeqc_status cpu_hessian_minimum_bytes(
   if (overlap(minimum_bytes, sizeof(*minimum_bytes), options, sizeof(*options)) ||
       overlap(minimum_bytes, sizeof(*minimum_bytes), system, sizeof(*system)) ||
       system->correlation_auxiliary || system->ks_auxiliary || system->scf_auxiliary ||
-      !options->grid_bytes || !options->response_bytes || !options->output_bytes ||
-      !options->integral_bytes || !options->ecp_bytes || !options->dispersion_bytes ||
-      !options->max_d3_pairs)
+      system->f12_auxiliary || !options->grid_bytes || !options->response_bytes ||
+      !options->output_bytes || !options->integral_bytes || !options->ecp_bytes ||
+      !options->dispersion_bytes || !options->max_d3_pairs)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   try {
 #if GENERATIVEQC_HAS_HOST_HESSIAN

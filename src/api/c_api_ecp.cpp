@@ -68,6 +68,8 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
       probe.atoms.push_back({atom.atomic_number, {atom.x, atom.y, atom.z}, core_electrons[a]});
     }
     probe.ecp_terms = owned;
+    // Orbital ECP handles stay bounded at l<=4 (g) to match generativeqc_system_create;
+    // l<=6 (h/i) small-core Br/I ECP quadrature is admitted internally on RI-space (OBS+CABS).
     const unsigned max_orbital_angular =
         generativeqc::integrals::is_qualified_small_core_mdf_ecp_system(probe)
             ? std::min(4U, generativeqc::generated::ecp_max_orbital_angular)
@@ -105,7 +107,8 @@ generativeqc_status generativeqc_system_ecp_integrals(generativeqc_context* cont
                                                       uint32_t radial_points, uint32_t polar_points,
                                                       int32_t derivatives, double* output,
                                                       size_t output_count) {
-  if (!context || !system || !output || (derivatives != 0 && derivatives != 1))
+  if (!context || !system || !output || (derivatives != 0 && derivatives != 1) ||
+      system->f12_auxiliary)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
   try {

@@ -35,12 +35,12 @@ void require_error(Function operation, const char* detail) {
 }
 
 void source_capability_boundaries() {
-  for (unsigned l : {6U, std::numeric_limits<unsigned>::max()}) {
+  for (unsigned l : {7U, std::numeric_limits<unsigned>::max()}) {
     require_error<std::invalid_argument>(
-        [=] { (void)generativeqc::molecule::cartesian_components(l); }, "l<=5");
+        [=] { (void)generativeqc::molecule::cartesian_components(l); }, "l<=6");
     for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
       require_error<std::invalid_argument>(
-          [=] { (void)generativeqc::molecule::ao_expansions(l, representation); }, "l<=5");
+          [=] { (void)generativeqc::molecule::ao_expansions(l, representation); }, "l<=6");
     }
   }
   for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
@@ -67,10 +67,10 @@ void source_capability_boundaries() {
 }
 
 void representation_dimensions() {
-  const std::size_t cartesian[]{1, 3, 6, 10, 15, 21};
-  const std::size_t spherical[]{1, 3, 5, 7, 9, 11};
+  const std::size_t cartesian[]{1, 3, 6, 10, 15, 21, 28};
+  const std::size_t spherical[]{1, 3, 5, 7, 9, 11, 13};
   auto basis = system();
-  for (unsigned angular = 0; angular <= 5; ++angular) {
+  for (unsigned angular = 0; angular <= 6; ++angular) {
     basis.shells[0].angular_momentum = angular;
     basis.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
     require(generativeqc::molecule::ao_count(basis) == cartesian[angular],
@@ -83,9 +83,11 @@ void representation_dimensions() {
     const auto expansions =
         generativeqc::molecule::ao_expansions(angular, GENERATIVEQC_BASIS_SPHERICAL);
     require(expansions.size() == spherical[angular], "spherical shell inventory is incomplete");
+    const std::size_t max_terms = angular <= 5
+                                      ? generativeqc::molecule::kMaximumAuxiliaryAoExpansionTerms
+                                      : generativeqc::molecule::kMaximumF12AoExpansionTerms;
     for (const auto& expansion : expansions)
-      require(!expansion.empty() &&
-                  expansion.size() <= generativeqc::molecule::kMaximumAuxiliaryAoExpansionTerms,
+      require(!expansion.empty() && expansion.size() <= max_terms,
               "auxiliary expansion exceeds the bounded metadata stride");
   }
 }

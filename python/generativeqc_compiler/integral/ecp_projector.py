@@ -331,8 +331,8 @@ def _emit_column_consumer() -> list[str]:
 
 
 # Public method and Gaussian integral lowering domains are checked separately;
-# quadrature AO jets cover through g (l <= 4) for qualified small-core Br/I ECPs (#3529).
-ECP_QUADRATURE_MAX_ORBITAL_ANGULAR = 4
+# quadrature AO jets cover through i (l <= 6) for qualified small-core Br/I ECPs (#3529, #3602).
+ECP_QUADRATURE_MAX_ORBITAL_ANGULAR = 6
 
 
 def emit_ecp_quadrature_cpp(

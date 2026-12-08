@@ -28,6 +28,10 @@ inline constexpr std::size_t kMaximumAoExpansionTerms = 3;
 // Auxiliary spherical g/h have up to six Cartesian terms. Consumers must opt in
 // with matching metadata stride; the established s/p/d/f packing stays at three.
 inline constexpr std::size_t kMaximumAuxiliaryAoExpansionTerms = 6;
+// F12 CABS/OptRI and MP2Fit/F12Fit spherical i (l=6) harmonics expand onto up
+// to ten Cartesian monomials (Y_{6,0}). Keep kMaximumAuxiliaryAoExpansionTerms
+// at six for the bounded SCF g/h nuclear-sink packer (#3602).
+inline constexpr std::size_t kMaximumF12AoExpansionTerms = 10;
 
 /** Number of Cartesian functions in a shell of angular momentum `l`. */
 [[nodiscard]] constexpr std::size_t cartesian_count(unsigned l) noexcept {
@@ -77,8 +81,9 @@ inline constexpr std::size_t kMaximumAuxiliaryAoExpansionTerms = 6;
 [[nodiscard]] double radial_primitive_normalization(double exponent,
                                                     unsigned angular_momentum) noexcept;
 
-/** Validate and radially normalize shells. Only the scoped SCF auxiliary
- * bridge opts into h metadata; ordinary orbital/correlation owners retain g. */
+/** Validate and radially normalize shells. Scoped SCF/correlation auxiliary
+ * bridges opt into h (l<=5) metadata and F12 CABS/MP2Fit auxiliary handles opt
+ * into i (l<=6) metadata; ordinary orbital owners retain g (l<=4). */
 generativeqc_status validate_and_normalize(core::System& system, std::string& detail,
                                            unsigned maximum_angular_momentum = 4);
 
