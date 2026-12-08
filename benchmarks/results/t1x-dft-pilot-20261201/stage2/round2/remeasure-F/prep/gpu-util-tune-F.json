@@ -1,0 +1,48 @@
+{
+ "tune-l3": {
+  "files": 48,
+  "hours": 1.168,
+  "mean_util": 32.5,
+  "arms": {
+   "gpu4pyscf-df": {
+    "mean_util": 14.8,
+    "hours": 0.146
+   },
+   "gpu4pyscf-direct": {
+    "mean_util": 16.2,
+    "hours": 0.728
+   },
+   "gqc-df": {
+    "mean_util": 38.5,
+    "hours": 0.046
+   },
+   "gqc-direct": {
+    "mean_util": 89.6,
+    "hours": 0.249
+   }
+  }
+ },
+ "tune-l5": {
+  "files": 48,
+  "hours": 1.296,
+  "mean_util": 33.5,
+  "arms": {
+   "gpu4pyscf-df": {
+    "mean_util": 17.6,
+    "hours": 0.189
+   },
+   "gpu4pyscf-direct": {
+    "mean_util": 16.6,
+    "hours": 0.778
+   },
+   "gqc-df": {
+    "mean_util": 50.6,
+    "hours": 0.062
+   },
+   "gqc-direct": {
+    "mean_util": 89.6,
+    "hours": 0.268
+   }
+  }
+ }
+}

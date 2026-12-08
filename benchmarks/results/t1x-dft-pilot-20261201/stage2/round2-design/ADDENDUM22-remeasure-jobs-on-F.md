@@ -63,6 +63,40 @@ Four single-H100 Jobs share one batch label: `measure-l3`, `measure-l5`, `extens
   The command is `bash $K/run-remeasure-F.sh BLOCK LEVEL BATCH measure-l3,measure-l5,extension-l3,extension-l5`. 589b5c1 ran its launcher with `sh`; this launcher needs `bash`. The CLI has no maximum-runtime option.
 - **Cost estimate,** based on 589b5c1, the entry-gate ratios and the block sizes: about 5–7 H100 hours per measure Job and 4–6 per extension Job, roughly 20–26 H100 card-hours in total. Wall time is about 7 hours.
 
+### Amendment (2026-12-08 about 07:10Z, after the user allowed the formal measurement): run on dedicated notebooks, not Jobs
+
+**Why.** The live `resources policy` of 分布式训练空间 reclaims a Job whose GPU utilization stays below 40% for 3 h. The rule for notebooks is below 15% for 3 h, or a runtime above 18 h. The platform does not document how utilization is averaged.
+
+The pooled nvidia-smi samples (200 ms) show what changed:
+- In 589b5c1, the measure steps averaged 47.4% (L3) and 48.4% (L5).
+- On F, the entry-gate tune grids averaged 32.5% (L3) and 33.5% (L5) (`remeasure-F/prep/gpu-util-tune-F.json`). Per arm, GenerativeQC Direct runs at about 90%, GenerativeQC DF at 39–51%, and the GPU4PySCF arms at 15–18%.
+- Because GenerativeQC got faster, GPU4PySCF now fills about three quarters of the wall time.
+
+A 5–7 h Job is therefore at real risk of reclamation during timing, and the run-once rule would then lose that block and grid. A notebook clears its 15% rule at this load.
+
+**Same platform settings as the Jobs.** The four notebooks run in 分布式训练空间 under CQ-NexChem, with the same settings as the 589b5c1 Jobs:
+- compute group `开发区-H100-cuda13.2版本-183核`;
+- image `generativeqc-science-py311-cuda129:20261015`;
+- 1 GPU / 20 CPU / 200 GiB;
+- requested priority 4, read back as NORMAL.
+
+Each notebook runs the same launcher, command and batch barrier, started with `nohup … < /dev/null`. Only the way the run is launched changes. The entry gate also ran on these notebooks.
+
+**Placement and runtime windows.** Each notebook's 18 h window counts from its last container start (UTC):
+
+| Run | Notebook | Node | Window ends |
+| --- | --- | --- | --- |
+| `measure-l5` (longest, about 7 h) | NB4 `gqc-dft-t1x-wb97x-1208d`, new | gpu096 | 12-09 01:05Z |
+| `measure-l3` | NB1 | gpu547 | 19:26Z |
+| `extension-l3` | NB3 | gpu046 | 19:15Z |
+| `extension-l5` | NB2 | gpu139 | 19:13Z |
+
+NB1–NB3 last started at 01:13–01:27Z. NB4 was created at 07:05Z. All runs are expected to end at least 3 h before their window closes.
+
+**Before launch.** On NB1–NB3, the existing `/tmp/gqc-entry-gate-on-F-5f8269e5c` is renamed aside, so that each run extracts the snapshot afresh, as a Job would. During the runs, the notebooks run nothing else. The notebook keeper only queries status every 5 minutes, and restarts a notebook only if it is STOPPED or FAILED.
+
+**Cost.** The notebooks stay open regardless, so the only extra card time is NB4's.
+
 ## Before submission
 
 1. The entry gate passes on all four grids, and the complete four-grid frozen reduction is committed.
