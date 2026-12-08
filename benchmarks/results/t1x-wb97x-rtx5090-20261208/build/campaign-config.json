@@ -1,0 +1,39 @@
+{
+  "schema": "generativeqc.t1x-dft-pilot-config.v1",
+  "source": "/data/jzzeng/t1x-5090-campaign/final-src-a9a55cf957",
+  "source_revision": "a9a55cf95764500daa072a9be146f58181fb4dac",
+  "native_source_identity": "671b3fb28386dd0824fb8390b760deaedb578d76982015ce9e48d3c1aebef1cf",
+  "library_file": "/data/jzzeng/t1x-5090-campaign/build-final-a9a55cf957/libgenerativeqc.so.0.1.0",
+  "library_sha256": "a34531c089bbcff6a1ea086b68a839d1388e954447315fd51fa98ab403afcbe8",
+  "profiles": [
+    "b3lyp_rks",
+    "wb97mv_rks",
+    "libxc_262154_rks"
+  ],
+  "interpreters": {
+    "gqc": "/data/jzzeng/t1x-5090-campaign/venv/bin/python",
+    "gpu4pyscf": "/data/jzzeng/t1x-5090-campaign/venv/bin/python"
+  },
+  "environment": {
+    "PYTHONPATH": "/data/jzzeng/t1x-5090-campaign/final-src-a9a55cf957:/data/jzzeng/t1x-5090-campaign/final-src-a9a55cf957/python",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "SCCACHE_DIR": "/data/jzzeng/t1x-5090-campaign/sccache-jit",
+    "PATH": "/home/jzzeng/.local/bin:/data/jzzeng/t1x-5090-campaign/venv/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin"
+  },
+  "arm_environment": {
+    "gqc": {
+      "GENERATIVEQC_LIBRARY": "/data/jzzeng/t1x-5090-campaign/build-final-a9a55cf957/libgenerativeqc.so",
+      "GENERATIVEQC_PROFILE": "off",
+      "LD_LIBRARY_PATH": "/data/jzzeng/t1x-5090-campaign/build-final-a9a55cf957:/data/jzzeng/t1x-5090-campaign/venv/lib/python3.11/site-packages/scipy_openblas32/lib:/group/software/cuda-12.9.1/lib64:/group/software/cuda-12.9.1/targets/x86_64-linux/lib"
+    },
+    "gpu4pyscf": {
+      "PYTHONPATH": "/data/jzzeng/t1x-5090-campaign/final-src-a9a55cf957:/data/jzzeng/t1x-5090-campaign/final-src-a9a55cf957/python",
+      "LD_LIBRARY_PATH": "/data/jzzeng/t1x-5090-campaign/venv/lib/python3.11/site-packages/cutensor/lib:/data/jzzeng/t1x-5090-campaign/venv/lib/python3.11/site-packages/gpu4pyscf/lib:/data/jzzeng/t1x-5090-campaign/venv/lib/python3.11/site-packages/gpu4pyscf/lib/deps/lib:/data/jzzeng/t1x-5090-campaign/venv/lib/python3.11/site-packages/scipy_openblas32/lib:/group/software/cuda-12.9.1/lib64:/group/software/cuda-12.9.1/targets/x86_64-linux/lib"
+    }
+  }
+}
