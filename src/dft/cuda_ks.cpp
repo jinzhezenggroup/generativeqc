@@ -5551,8 +5551,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (exchange)
       check(cudaMemcpyAsync(storage.exchange, exchange, bytes, cudaMemcpyDeviceToDevice, stream));
     if (range_exchange)
-      check(cudaMemcpyAsync(storage.range_exchange, range_exchange, bytes,
-                            cudaMemcpyDeviceToDevice, stream));
+      check(cudaMemcpyAsync(storage.range_exchange, range_exchange, bytes, cudaMemcpyDeviceToDevice,
+                            stream));
     check(cudaMemcpyAsync(storage.potential, final_xc.potential, bytes, cudaMemcpyDeviceToDevice,
                           stream));
     check(cudaMemcpyAsync(storage.totals, final_xc.totals, 3 * sizeof(double),
@@ -5564,8 +5564,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto restore = [&]() {
       check(cudaMemcpyAsync(j, storage.coulomb, bytes, cudaMemcpyDeviceToDevice, stream));
       if (exchange)
-        check(
-            cudaMemcpyAsync(exchange, storage.exchange, bytes, cudaMemcpyDeviceToDevice, stream));
+        check(cudaMemcpyAsync(exchange, storage.exchange, bytes, cudaMemcpyDeviceToDevice, stream));
       if (range_exchange)
         check(cudaMemcpyAsync(range_exchange, storage.range_exchange, bytes,
                               cudaMemcpyDeviceToDevice, stream));
@@ -6630,8 +6629,9 @@ generativeqc_status frontier_operation(Owner& impl, const CudaKsFinalStateToken&
       throw std::invalid_argument(
           "CUDA KS frontier probe token has stale owner, epoch, generation or model");
     if (!impl.frontier_probe_supported()) {
-      detail = "CUDA KS frontier probe requires an idle closed-shell device-fused owner with a "
-               "virtual orbital and at least three DIIS history slots";
+      detail =
+          "CUDA KS frontier probe requires an idle closed-shell device-fused owner with a "
+          "virtual orbital and at least three DIIS history slots";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
     impl.current_device();
@@ -6664,20 +6664,18 @@ generativeqc_status CudaKsPlan::probe_frontier_rotation(const CudaKsFinalStateTo
                                                         CudaKsFrontierRotationProbe& probe,
                                                         std::string& detail) {
   probe = {};
-  const auto status = frontier_operation(
-      *impl_, expected, detail, [&] { impl_->evaluate_frontier_rotation(angles, probe); });
+  const auto status = frontier_operation(*impl_, expected, detail,
+                                         [&] { impl_->evaluate_frontier_rotation(angles, probe); });
   if (status != GENERATIVEQC_STATUS_SUCCESS) probe = {};
   return status;
 }
 
 generativeqc_status CudaKsPlan::frontier_rotated_density(const CudaKsFinalStateToken& expected,
-                                                         double angle,
-                                                         std::vector<double>& density,
+                                                         double angle, std::vector<double>& density,
                                                          std::string& detail) {
   density.clear();
-  const auto status = frontier_operation(*impl_, expected, detail, [&] {
-    density = impl_->frontier_rotated_density(angle);
-  });
+  const auto status = frontier_operation(*impl_, expected, detail,
+                                         [&] { density = impl_->frontier_rotated_density(angle); });
   if (status != GENERATIVEQC_STATUS_SUCCESS) density.clear();
   return status;
 }

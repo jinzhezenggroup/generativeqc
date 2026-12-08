@@ -415,9 +415,8 @@ class CudaKsPlan {
                                               CudaKsFrontierRotationProbe& probe,
                                               std::string& detail);
   /** Export D(angle) of the same rotation as a host restricted density seed. */
-  generativeqc_status frontier_rotated_density(const CudaKsFinalStateToken& expected,
-                                               double angle, std::vector<double>& density,
-                                               std::string& detail);
+  generativeqc_status frontier_rotated_density(const CudaKsFinalStateToken& expected, double angle,
+                                               std::vector<double>& density, std::string& detail);
   /** Export a detached, strictly validated current physical state. Exact-token
    * comparison
    * precedes transfer; eligibility is rechecked before publication.

@@ -4386,9 +4386,9 @@ class KsPreparedBatch final : public PreparedBatch,
       state.probe_energies += search.angles.size();
       search.angles.push_back(frontier_policy.probe_angle);
       search.energy_changes.push_back(change);
-      const auto ranked = rank_frontier_angles(search.angles, search.energy_changes,
-                                               frontier_policy.threshold,
-                                               frontier_policy.seeds_per_search);
+      const auto ranked =
+          rank_frontier_angles(search.angles, search.energy_changes, frontier_policy.threshold,
+                               frontier_policy.seeds_per_search);
       state.seeds.clear();
       for (const auto angle : ranked) {
         std::vector<double> seed;

@@ -88,8 +88,8 @@ __global__ void frontier_rotation_density_kernel(std::size_t dimension, const do
                                                  const double* homo, const double* lumo,
                                                  double sine, double cosine, double* output) {
   const auto matrix = dimension * dimension;
-  for (std::size_t element = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-       element < matrix; element += std::size_t(blockDim.x) * gridDim.x) {
+  for (std::size_t element = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; element < matrix;
+       element += std::size_t(blockDim.x) * gridDim.x) {
     const auto row = element / dimension, column = element % dimension;
     const double h_row = homo[row], h_column = homo[column];
     const double l_row = lumo[row], l_column = lumo[column];

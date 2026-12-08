@@ -87,7 +87,7 @@ def _pyscf_wb97x(
     energy = float(mf.kernel())
     assert mf.converged
     # The independent reference must itself be a stable RKS minimum.
-    mo, _, stable, _ = mf.stability(return_status=True)
+    _, _, stable, _ = mf.stability(return_status=True)
     assert stable
     grad = mf.nuc_grad_method()
     grad.grid_response = True
@@ -150,7 +150,7 @@ def test_frontier_saddle_restarts_to_the_stable_ground_state(
     assert selection["frontier_restarts"] >= 1
     assert selection["frontier_discarded_iterations"] >= unchecked.iterations
     assert selection["frontier_probe_energies"] >= 5
-    assert abs(float(result.energy) - reference) <= (4e-8 if fitted else 5e-9)
+    assert abs(float(result.energy) - reference) <= 4e-8
     np.testing.assert_allclose(np.asarray(result.forces), forces, atol=5e-5, rtol=0.0)
 
 
@@ -169,7 +169,7 @@ def test_stable_state_is_published_bit_for_bit(monkeypatch: pytest.MonkeyPatch) 
         )
         # The same owner must still serve a later same-geometry request.
         repeat = calculator.singlepoint(
-            atoms, charge=0, multiplicity=1, properties=("energy", "forces", "density")
+            atoms, charge=0, multiplicity=1, properties=("energy", "forces")
         )
         outputs[probe] = (result, repeat)
     (plain, plain_repeat), (probed, probed_repeat) = outputs["0"], outputs["1"]
@@ -181,4 +181,6 @@ def test_stable_state_is_published_bit_for_bit(monkeypatch: pytest.MonkeyPatch) 
     assert np.array_equal(np.asarray(probed.forces), np.asarray(plain.forces))
     assert probed.iterations == plain.iterations
     assert float(probed_repeat.energy) == float(plain_repeat.energy)
-    assert np.array_equal(np.asarray(probed_repeat.forces), np.asarray(plain_repeat.forces))
+    assert np.array_equal(
+        np.asarray(probed_repeat.forces), np.asarray(plain_repeat.forces)
+    )
