@@ -114,6 +114,15 @@ On each notebook, the GPU work of a run begins within about 10 minutes of launch
 - No notebook is stopped on purpose. That would need the user's permission.
 - Immediately before launch, each notebook's status, node, container start and last stop event are read and recorded with the run receipts. The table above is updated if a node or window changes.
 
+**Placement change for an earlier launch** (about 07:20Z). At about 07:17Z the user asked to start directly.
+- NB3's clock reaches 3 h at 08:27Z, so NB3 could not take a launch soon after the gate (about 08:20Z).
+- A fifth notebook, NB5 `gqc-dft-t1x-wb97x-1208e`, was therefore created. It reached RUNNING at 07:18:20Z on qb-prod-gpu027, in the same group with the same image, quota and priority (4, read back as NORMAL). Its 18 h window ends 12-09 01:18Z.
+- `extension-l3` moves to NB5. NB3 becomes the spare and runs nothing during the measurement.
+- The other placements are unchanged:
+  - `measure-l5` on NB4;
+  - `measure-l3` on NB1, after the rule has recycled it and the keeper has restarted it, or if it otherwise meets the 45-minute rule;
+  - `extension-l5` on NB2, after dev L5.
+
 **Cost.** The notebooks stay open regardless, so the only extra card time is NB4's.
 
 ## Before submission

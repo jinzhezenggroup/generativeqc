@@ -1,0 +1,23 @@
+recorded_utc=2026-12-08T07:16:08Z
+== gqc-dft-t1x-wb97x-1203
+{"name": "gqc-dft-t1x-wb97x-1203", "status": "RUNNING", "compute_group": "开发区-H100-cuda13.2版本-183核", "resource": {"gpu_count": 1, "gpu_type": "H100", "cpu_count": 20, "memory_gib": 200}, "priority": "4", "priority_level": "NORMAL", "image": "generativeqc-science-py311-cuda129:20261015", "node": {"name": "qb-prod-gpu547", "status": "READY"}}
+2026-12-07 14:04:04    Notebook stopped because its CPU/GPU/MEM usage has not met the auto-recycle r... 
+2026-12-07 14:04:04    Pushed notebook <redacted> image generativeqc-science-py311-cuda129:stopsave-... 
+2026-12-07 17:26:41    Started container gqc-dft-t1x-wb97x-1203--ec385d472c98                           
+2026-12-07 17:27:29    Notebook is ready gqc-dft-t1x-wb97x-1203--ec385d472c98
+== gqc-dft-t1x-wb97x-1207b
+{"name": "gqc-dft-t1x-wb97x-1207b", "status": "RUNNING", "compute_group": "开发区-H100-cuda13.2版本-183核", "resource": {"gpu_count": 1, "gpu_type": "H100", "cpu_count": 20, "memory_gib": 200}, "priority": "4", "priority_level": "NORMAL", "image": "generativeqc-science-py311-cuda129:20261015", "node": {"name": "qb-prod-gpu139", "status": "READY"}}
+2026-12-07 12:08:25    Notebook stopped because its CPU/GPU/MEM usage has not met the auto-recycle r... 
+2026-12-07 12:08:25    Pushed notebook <redacted> image generativeqc-science-py311-cuda129:stopsave-... 
+2026-12-07 17:13:34    Started container gqc-dft-t1x-wb97x-1207b--9ff76fcf0f6e                          
+2026-12-07 17:14:14    Notebook is ready gqc-dft-t1x-wb97x-1207b--9ff76fcf0f6e
+== gqc-dft-t1x-wb97x-1207c
+{"name": "gqc-dft-t1x-wb97x-1207c", "status": "RUNNING", "compute_group": "开发区-H100-cuda13.2版本-183核", "resource": {"gpu_count": 1, "gpu_type": "H100", "cpu_count": 20, "memory_gib": 200}, "priority": "4", "priority_level": "NORMAL", "image": "generativeqc-science-py311-cuda129:20261015", "node": {"name": "qb-prod-gpu046", "status": "READY"}}
+2026-12-07 12:51:10    Notebook stopped because its CPU/GPU/MEM usage has not met the auto-recycle r... 
+2026-12-07 12:51:10    Pushed notebook <redacted> image generativeqc-science-py311-cuda129:stopsave-... 
+2026-12-07 17:15:31    Started container gqc-dft-t1x-wb97x-1207c--b6b2a3d97926                          
+2026-12-07 17:15:46    Notebook is ready gqc-dft-t1x-wb97x-1207c--b6b2a3d97926
+== gqc-dft-t1x-wb97x-1208d
+{"name": "gqc-dft-t1x-wb97x-1208d", "status": "RUNNING", "compute_group": "开发区-H100-cuda13.2版本-183核", "resource": {"gpu_count": 1, "gpu_type": "H100", "cpu_count": 20, "memory_gib": 200}, "priority": "4", "priority_level": "NORMAL", "image": "generativeqc-science-py311-cuda129:20261015", "node": {"name": "qb-prod-gpu096", "status": "READY"}}
+2026-12-07 23:05:14    Started container gqc-dft-t1x-wb97x-1208d--060844cc78c0                          
+2026-12-07 23:05:28    Notebook is ready gqc-dft-t1x-wb97x-1208d--060844cc78c0
