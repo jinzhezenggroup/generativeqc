@@ -1,0 +1,53 @@
+{
+  "job": "t1x-wb97x-measure-l3-589b5c1",
+  "platform_status": "SUCCEEDED",
+  "node": "qb-prod-gpu002",
+  "platform_start_utc": "2026-12-04T07:31:56Z",
+  "platform_finish_utc": "2026-12-04T15:44:55Z",
+  "worker_start_utc": "2026-12-04T07:32:02Z",
+  "worker_finish_utc": "2026-12-04T15:44:36Z",
+  "platform_seconds": 29579.0,
+  "card_hours": 8.216388888888888,
+  "step_exits": {
+    "analysis": 0,
+    "build-identity": 0,
+    "measure": 0,
+    "startup-empty": 0,
+    "startup-warm": 0,
+    "threads-1": 0,
+    "threads-8": 0
+  },
+  "start_event": {
+    "time": "2026-12-03 23:31:56",
+    "instance": "rank=0",
+    "type": "Normal",
+    "reason": "Started",
+    "message": "Started container pytorch"
+  },
+  "node_event": {
+    "time": "2026-12-03 23:30:32",
+    "instance": "rank=0",
+    "type": "Normal",
+    "reason": "Scheduled",
+    "message": "Successfully assigned cq-nex-chem/<redacted>-worker-0 to qb-prod-gpu002"
+  },
+  "finish_status": {
+    "name": "t1x-wb97x-measure-l3-589b5c1",
+    "status": "SUCCEEDED",
+    "project": "CQ-NexChem",
+    "compute_group": "开发区-H100-cuda13.2版本-183核",
+    "resource": {
+      "cpu": 20,
+      "memory_gib": 200,
+      "gpu": 1,
+      "nodes": 1,
+      "shared_memory_gib": 0,
+      "gpu_type": "NVIDIA H100 (80GB)"
+    },
+    "priority": 20,
+    "priority_level": "NORMAL",
+    "public_path_mount_mode": 0,
+    "created_at": "1796369403000",
+    "finished_at": "1796399095000"
+  }
+}

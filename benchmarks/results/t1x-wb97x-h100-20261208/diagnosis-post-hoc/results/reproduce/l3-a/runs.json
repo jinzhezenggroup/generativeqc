@@ -1,0 +1,20 @@
+[
+ {
+  "stream": "C3H3NO3/rxn6966",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 4.892321586608887,
+  "start_unix": 1796742237.338266,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C3H3NO3/rxn6966",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.69690990447998,
+  "start_unix": 1796742242.2311661,
+  "cache": "empty",
+  "arm_process_index": 0
+ }
+]

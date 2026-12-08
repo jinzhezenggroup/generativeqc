@@ -1,0 +1,124 @@
+{
+ "engine": "gqc",
+ "method": "wb97x",
+ "jk": "direct",
+ "stream": "C3H3NO3/rxn6966",
+ "natoms": 10,
+ "symbols": [
+  "C",
+  "C",
+  "N",
+  "O",
+  "C",
+  "O",
+  "O",
+  "H",
+  "H",
+  "H"
+ ],
+ "settings": {
+  "method": "wb97x-rks",
+  "policy": "standard",
+  "jk": "direct",
+  "density_fitting": "none",
+  "properties": [
+   "energy",
+   "forces"
+  ],
+  "energy_tolerance": null,
+  "density_tolerance": null,
+  "grid": "treutler(3)",
+  "grid_points": 127926,
+  "vv10_grid": {
+   "applicable": false,
+   "requested_level": null
+  },
+  "versions": {
+   "cupy": "13.6.0"
+  }
+ },
+ "gates": {
+  "net_force": 1e-08,
+  "net_torque": 0.002,
+  "note": "measure gates frozen from the tune block",
+  "provenance": {
+   "tune_root": "${R}/runs/retune-wb97x-589b5c1/tune-l3",
+   "method": "wb97x",
+   "level": 3,
+   "maxima": {
+    "net_torque": 0.000951150458732161,
+    "net_torque_by_arm": {
+     "gqc-df": 0.0009498409023257785,
+     "gqc-direct": 0.0009496366664934685,
+     "gpu4pyscf-df": 0.000951150458732161,
+     "gpu4pyscf-direct": 0.0009509477242294653
+    }
+   },
+   "rule": "G3 is fixed at 1e-8 Eh/Bohr. G4 is twice the largest net torque over all four tune arms, rounded up to one significant digit."
+  }
+ },
+ "required_gates": [
+  "G1_converged",
+  "G2_finite",
+  "G3_net_force",
+  "G4_net_torque"
+ ],
+ "ids_file_sha256": "2901463ae6fcf45b88e534398a47bc21412d74f3f6f9395f70473ef486148450",
+ "geometries_sha256": "8373e429de6870fb589a7088a4cbe255d9fda566bcd8c75a5accaba477453e93",
+ "orbital_basis_sha256": "8d19174ab887135718eaf4b9bb4614520e3f9891863601c497bc8a3579422b80",
+ "aux_basis_sha256": null,
+ "script_sha256": "75930d71ef69cc03e081812f8f733f42d6114d24a24f1ec5e563e522febb44a2",
+ "library": "/tmp/gqc-entry-gate-on-F-5f8269e5c/snapshot/build/libgenerativeqc.so",
+ "library_sha256": "61fdb2c2936cf2ff7f23a28e120f142fd41f8effae27966f493dbe93ab32b6e4",
+ "host": "gqc-dft-t1x-wb97x-1208e--a38ddd05b92e-uaucxh6iwj",
+ "python": "3.11.16 (main, Sep  1 2026, 14:18:37) [Clang 22.1.3 ]",
+ "process_start_unix": 1796742242.249926,
+ "threads": {
+  "OMP_NUM_THREADS": "1",
+  "OPENBLAS_NUM_THREADS": "1",
+  "MKL_NUM_THREADS": "1",
+  "NUMEXPR_NUM_THREADS": "1"
+ },
+ "cupy_cache_dir": "/tmp/gqc-diag-l5-rxn6966/reproduce/l3-a/C3H3NO3__rxn6966--gqc-direct-cupy-cache",
+ "import_seconds": 0.06561708264052868,
+ "setup_seconds": 1.7206891663372517,
+ "end_to_end_seconds": 8.904583373107016,
+ "chain": {
+  "sampled": 1,
+  "returned": 1,
+  "converged": 1,
+  "passed_qc": 1
+ },
+ "failures": [],
+ "oom_like_failures": 0,
+ "per_structure_seconds": {
+  "all_p50": 3.4889160823076963,
+  "all_p90": 3.4889160823076963,
+  "steady_p50": 3.4889160823076963,
+  "steady_p90": 3.4889160823076963,
+  "steady_mean": 3.4889160823076963,
+  "first": 3.4889160823076963,
+  "warmup": 3.304433189332485
+ },
+ "warmup": {
+  "id": "t1x:C3H3NO3/rxn6966:0:warmup",
+  "status": "returned",
+  "seconds": 3.304433189332485,
+  "passed": true
+ },
+ "steady_definition": "all production structures after the warm-up",
+ "production_seconds_sum_all_attempts": 3.4889160823076963,
+ "steady_phase_seconds": {
+  "scf": null,
+  "force": null
+ },
+ "steady_iterations_p50": 24.0,
+ "labels_per_gpu_hour_end_to_end": 404.28618040373027,
+ "labels_per_gpu_hour_steady": 1031.8390913027717,
+ "peak_device_memory_mib_nvidia_smi": 18779,
+ "repeat_first": {
+  "energy_diff": 1.1368683772161603e-13,
+  "force_max_diff": 2.9398705692074145e-13,
+  "seconds": 3.4843357419595122
+ }
+}

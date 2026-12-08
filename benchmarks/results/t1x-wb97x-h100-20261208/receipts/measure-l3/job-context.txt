@@ -1,0 +1,12 @@
+utc=2026-12-08T08:20:52Z
+hostname=gqc-dft-t1x-wb97x-1208f--78bb8ac2b7a4-2rwuecfysm
+block=measure level=3 name=measure-l3 batch=20261208a names=measure-l3,measure-l5,extension-l3,extension-l5
+bash=5.1.16(1)-release
+b397b889e827aab6daa78f9817ea35688d806defbe3ccfbbcad96be4e4876f9c  ${R}/stage2/round2/remeasure-F/run-remeasure-F.sh
+NVIDIA H100 80GB HBM3, GPU-cbc83ae2-7583-4b97-35f5-ae7c7f76e058, 00000000:3B:00.0, 595.58.03, 700.00 W
+nproc=192
+cpu.max=2000000 100000
+Filesystem      1K-blocks       Used Available Use% Mounted on
+overlay        3748906852 2811186556 937720296  75% /
+Filesystem      1K-blocks       Used Available Use% Mounted on
+overlay        3748906852 2815382304 933524548  76% /

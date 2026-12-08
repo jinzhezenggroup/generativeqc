@@ -1,0 +1,5 @@
+2026-12-08T15:14:42Z 2026-12-08T15:14:45Z capture gqc-df-l5 rc=0
+2026-12-08T15:14:45Z 2026-12-08T15:14:48Z capture gqc-df-l3 rc=0
+2026-12-08T15:14:48Z 2026-12-08T15:15:01Z capture gqc-direct-l5 rc=0
+2026-12-08T15:15:01Z 2026-12-08T15:19:43Z analyze rc=0
+done

@@ -1,0 +1,11 @@
+{
+ "id": "t1x:C3H3NO3/rxn6966:201",
+ "jk": "df",
+ "level": 5,
+ "guess": "minao",
+ "env": {
+  "GENERATIVEQC_PROFILE": "off"
+ },
+ "status": "error",
+ "error": "NotImplementedError('MINAO requires FP64 all-electron restricted exact CPU HF/KS or CUDA KS; Huckel also supports CUDA RHF and restricted DF HF/KS')"
+}

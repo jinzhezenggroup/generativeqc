@@ -1,0 +1,13 @@
+recorded_utc=2026-12-08T08:28:07Z
+== notebooks (all workspaces)
+dtap                               RUNNING   原子级化学反应基座模型2.0   CPU临时测试空间   -          40 CPU    2026-11-25 18:28:08
+gqc-dft-t1x-wb97x-1208f            RUNNING   CQ-NexChem                  分布式训练空间    1x H100    20 CPU    2026-12-07 23:56:21
+gqc-dft-t1x-wb97x-1208e            RUNNING   CQ-NexChem                  分布式训练空间    1x H100    20 CPU    2026-12-07 23:17:55
+gqc-dft-t1x-wb97x-1208d            RUNNING   CQ-NexChem                  分布式训练空间    1x H100    20 CPU    2026-12-07 23:05:10
+gqc-dft-t1x-wb97x-1207c            RUNNING   CQ-NexChem                  分布式训练空间    1x H100    20 CPU    2026-12-07 04:34:03
+gqc-dft-t1x-wb97x-1207b            RUNNING   CQ-NexChem                  分布式训练空间    1x H100    20 CPU    2026-12-07 01:20:56
+cpu-notebook                          RUNNING   CQ-NexChem                  CPU资源空间       -          54 CPU    2026-11-11 07:03:47
+ssh-dev-cpu                        RUNNING   原子级化学反应基座模型2.0   CPU资源空间       -          4 CPU     2026-10-19 03:20:07
+== gpu jobs, 分布式训练空间
+== gpu jobs, 可上网GPU资源
+== hpc jobs, CPU资源空间
