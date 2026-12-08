@@ -477,6 +477,65 @@ void test_c_api_f12_contract_errors() {
   std::cout << "[PASS] Public C API DF-MP2-F12 contract error statuses\n";
 }
 
+// Verify that default `cabs_eigenvalue_threshold` (1e-8) retains legitimate near-OBS CABS+
+// modes with projected overlap eigenvalue in (1e-8, 1e-6) — preventing the ~2e-5 Eh AlH3
+// core-valence F12 rank loss seen under 1e-6 (#3602 §3c).
+void test_default_cabs_threshold_retains_tight_mode() {
+  const auto h2 = make_h2();
+  auto tight_cabs = h2.cabs;
+  // Add an s shell on H(0) whose exponent sits very close to the OBS s primitive (0.1220 ->
+  // 0.12211), yielding a projected CABS overlap eigenvalue ~3e-7 in (1e-8, 1e-6).
+  tight_cabs.add_shell(0, 0, {{0.12211, 1.0}});
+
+  generativeqc_context_descriptor cdesc{};
+  cdesc.struct_size = sizeof(cdesc);
+  cdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  cdesc.device_id = 0;
+  cdesc.backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  generativeqc_context* ctx = nullptr;
+  require(generativeqc_context_create(&cdesc, &ctx) == GENERATIVEQC_STATUS_SUCCESS,
+          "context_create failed for tight CABS threshold test");
+
+  generativeqc_system* obs_sys = h2.obs.create(ctx);
+  generativeqc_system* cabs_sys = tight_cabs.create(ctx);
+  generativeqc_system* aux_sys = h2.aux.create(ctx);
+
+  auto eval_at = [&](double threshold) {
+    generativeqc_df_mp2_f12_descriptor_v1 fdesc{};
+    fdesc.struct_size = sizeof(fdesc);
+    fdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    fdesc.orbital_system = obs_sys;
+    fdesc.cabs_system = cabs_sys;
+    fdesc.auxiliary_system = aux_sys;
+    fdesc.slater_beta = 1.0;
+    fdesc.cabs_eigenvalue_threshold = threshold;
+    generativeqc_df_mp2_f12_result_v1 res{};
+    res.struct_size = sizeof(res);
+    res.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_df_mp2_f12_energy_v1(ctx, &fdesc, &res) == GENERATIVEQC_STATUS_SUCCESS,
+            "DF-MP2-F12 failed in tight CABS threshold test");
+    return res;
+  };
+
+  const auto r_default = eval_at(0.0);
+  const auto r_1e8 = eval_at(1.0e-8);
+  const auto r_1e6 = eval_at(1.0e-6);
+
+  require(r_default.n_cabs == r_1e8.n_cabs,
+          "default cabs_eigenvalue_threshold must match explicit 1e-8 CABS rank");
+  require(r_default.n_cabs > r_1e6.n_cabs,
+          "default 1e-8 cabs_eigenvalue_threshold must retain tight CABS mode dropped at 1e-6");
+  require_near(r_default.total_energy, r_1e8.total_energy, 1.0e-13,
+               "default cabs_eigenvalue_threshold total energy vs explicit 1e-8");
+
+  generativeqc_system_destroy(aux_sys);
+  generativeqc_system_destroy(cabs_sys);
+  generativeqc_system_destroy(obs_sys);
+  generativeqc_context_destroy(ctx);
+  std::cout << "[PASS] Default CABS+ threshold (1e-8) retains tight mode (n_cabs="
+            << r_default.n_cabs << " vs " << r_1e6.n_cabs << " at 1e-6)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -484,6 +543,7 @@ int main() {
     test_f12_df_integral_derivatives_fd();
     test_c_api_tplus_and_focal();
     test_c_api_f12_contract_errors();
+    test_default_cabs_threshold_retains_tight_mode();
 
     const std::vector<MoleculeRun> molecules{make_h2(), make_lih()};
     std::vector<generativeqc_df_mp2_f12_result_v1> cpu_results;

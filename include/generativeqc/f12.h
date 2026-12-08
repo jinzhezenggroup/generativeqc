@@ -24,7 +24,7 @@ typedef struct generativeqc_df_mp2_f12_descriptor_v1 {
   double slater_beta;
   /** Relative spectral cutoff for Coulomb DF metric whitening (0 defaults to 1e-10). */
   double metric_relative_threshold;
-  /** Eigenvalue threshold for CABS+ canonical orthogonalization (0 defaults to 1e-6). */
+  /** Eigenvalue threshold for CABS+ canonical orthogonalization (0 defaults to 1e-8). */
   double cabs_eigenvalue_threshold;
 } generativeqc_df_mp2_f12_descriptor_v1;
 
@@ -183,7 +183,7 @@ typedef struct generativeqc_df_mp2_f12_descriptor_v2 {
   double slater_beta;
   /** Relative spectral cutoff for Coulomb DF metric whitening (0 defaults to 1e-10). */
   double metric_relative_threshold;
-  /** Eigenvalue threshold for CABS+ canonical orthogonalization (0 defaults to 1e-6). */
+  /** Eigenvalue threshold for CABS+ canonical orthogonalization (0 defaults to 1e-8). */
   double cabs_eigenvalue_threshold;
   /** Explicit frozen-core spatial orbital count when `frozen_core_policy == COUNT`. */
   uint64_t n_frozen_core;
@@ -361,7 +361,7 @@ typedef struct generativeqc_f12_focal_request_v1 {
   double triples_cbs_weights[2];
   /** Relative spectral cutoff for Coulomb DF metric whitening (0 defaults to 1e-10). */
   double metric_relative_threshold;
-  /** Eigenvalue cutoff for CABS+ canonical orthogonalization (0 defaults to 1e-6). */
+  /** Eigenvalue cutoff for CABS+ canonical orthogonalization (0 defaults to 1e-8). */
   double cabs_eigenvalue_threshold;
   /** Minimum frozen-core boundary shell gap in Eh (0 defaults to 0.05 Eh unless disabled). */
   double frozen_core_min_shell_gap_eh;
