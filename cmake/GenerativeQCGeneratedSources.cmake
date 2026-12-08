@@ -1063,6 +1063,7 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/unrestricted_df_response.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/df_equations.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/df_lambda.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/doubles.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/equations.py"

@@ -332,6 +332,11 @@ def test_aot_emitters_and_standalone_compiler_import() -> None:
     rcc_hdr = emit_df_rccsd_core_aot_cpu()
     assert "run_df_rccsd_core_primal_cpu" in rcc_hdr
     assert "run_df_rccsd_core_transpose_cpu" in rcc_hdr
+    assert "run_df_rccsd_virtual_primal_cpu" in rcc_hdr
+    assert "run_df_rccsd_virtual_amplitude_vjp_cpu" in rcc_hdr
+    assert "run_df_rccsd_virtual_factor_vjp_cpu" in rcc_hdr
+    assert "run_row_major_gemm(" in rcc_hdr
+    assert "flat %" not in rcc_hdr
     for name in RETAINED_PARAMETERS:
         assert f"run_df_rccsd_core_parameter_{name}_cpu" in rcc_hdr
 
@@ -339,6 +344,7 @@ def test_aot_emitters_and_standalone_compiler_import() -> None:
     assert "run_df_uccsd_core_primal_cpu" in ucc_hdr
     assert "run_df_uccsd_core_amp_vjp_cpu" in ucc_hdr
     assert "run_df_uccsd_core_param_vjp_cpu" in ucc_hdr
+    assert "flat %" not in ucc_hdr
 
     assert "run_ucc_f12_ss_res_cpu" in emit_uccsd_f12_ss_aot_cpu()
     assert "run_ucc_f12_ss_res_cuda" in emit_uccsd_f12_ss_aot_cuda()

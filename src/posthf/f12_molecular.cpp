@@ -21,6 +21,7 @@
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -93,44 +94,7 @@ void dispatch_mol_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
                        double alpha, const double* a, std::size_t lda, const double* b,
                        std::size_t ldb, double beta, double* c, std::size_t ldc) {
   if (g_mol_use_compensated_gemm) {
-    std::vector<double> a_buf;
-    const double* a_rows = a;
-    std::size_t a_stride = lda;
-    if (trans_a) {
-      a_buf.resize(m * k);
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t p = 0; p < k; ++p) {
-          a_buf[i * k + p] = a[p * lda + i];
-        }
-      }
-      a_rows = a_buf.data();
-      a_stride = k;
-    }
-    std::vector<double> b_buf;
-    const double* b_rows = b;
-    std::size_t b_stride = ldb;
-    if (!trans_b) {
-      b_buf.resize(n * k);
-      for (std::size_t j = 0; j < n; ++j) {
-        for (std::size_t p = 0; p < k; ++p) {
-          b_buf[j * k + p] = b[p * ldb + j];
-        }
-      }
-      b_rows = b_buf.data();
-      b_stride = k;
-    }
-    for (std::size_t i = 0; i < m; ++i) {
-      const double* ar = a_rows + i * a_stride;
-      for (std::size_t j = 0; j < n; ++j) {
-        const double* br = b_rows + j * b_stride;
-        CompensatedDouble acc{};
-        for (std::size_t p = 0; p < k; ++p) {
-          dd_fma(acc, ar[p], br[p]);
-        }
-        const double sum = acc.hi + acc.lo;
-        c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * sum;
-      }
-    }
+    tensor::cpu_gemm_compensated(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     return;
   }
   const std::size_t expected_lda = trans_a ? m : k;

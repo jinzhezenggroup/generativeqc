@@ -526,3 +526,245 @@ extern "C" int run_checks(
     assert np.allclose(id_out, 2.5 * np.eye(3))
     assert np.allclose(unif_out, np.ones((3, 3)))
     assert np.allclose(z_out, x_in[8:10, :].T)
+
+
+def test_runtime_aot_gemv_blas_lowering_division_free_and_domain_guards(
+    tmp_path: Path,
+) -> None:
+    """Verify GEMV (m=1/n=1) BLAS lowering, division-free nested CPU loops, and fail-closed guards."""
+    from generativeqc_compiler.tensor import exp, log, sqrt
+
+    m_sp = IndexSpace("m_sp", "orbital", 3)
+    k_sp = IndexSpace("k_sp", "auxiliary", 4)
+    n_sp = IndexSpace("n_sp", "orbital", 5)
+    mi = Index("i", m_sp)
+    ki = Index("k", k_sp)
+    nj = Index("j", n_sp)
+
+    a = input_tensor("a", TensorSpec((mi, ki), role="input", differentiable=True))
+    x = input_tensor("x", TensorSpec((ki,), role="input", differentiable=True))
+    b = input_tensor("b", TensorSpec((ki, nj), role="input", differentiable=True))
+    v = input_tensor("v", TensorSpec((mi,), role="input", differentiable=True))
+    d = input_tensor("d", TensorSpec((mi,), role="input", differentiable=True))
+
+    # n=1 GEMV (ik,k->i) and m=1 GEMV (k,kj->j), plus elementwise divide/sqrt/log/exp.
+    y_col = einsum("ik,k->i", a, x)
+    y_row = einsum("k,kj->j", x, b)
+    q = add(divide(y_col, d), add(sqrt(v), add(log(v), exp(y_col))))
+    prog = Program({"y_col": y_col, "y_row": y_row, "q": q})
+    vjp = transpose_program(prog, ("y_col", "y_row")).program
+
+    spec = RuntimeShapeSpec.from_spaces(
+        ("m", "k", "n"),
+        simple_spaces={"m_sp": "m", "k_sp": "k", "n_sp": "n"},
+    )
+    cpu_hdr = emit_runtime_aot_cpu(
+        (
+            RuntimeAotFunction(
+                "gemv_primal", prepare_runtime_program(prog, backend="cpu")
+            ),
+            RuntimeAotFunction("gemv_vjp", prepare_runtime_program(vjp, backend="cpu")),
+        ),
+        spec,
+        namespace="gemv_aot",
+    )
+    # Must lower GEMV to BLAS callback and emit zero integer-modulo flat-index loops.
+    assert "run_row_major_gemm(" in cpu_hdr
+    assert "flat %" not in cpu_hdr
+    assert "rem % " not in cpu_hdr
+
+    cuda_hdr = emit_runtime_aot_cuda(
+        (
+            RuntimeAotFunction(
+                "gemv_primal", prepare_runtime_program(prog, backend="cuda")
+            ),
+            RuntimeAotFunction(
+                "gemv_vjp", prepare_runtime_program(vjp, backend="cuda")
+            ),
+        ),
+        spec,
+        namespace="gemv_aot_cuda",
+    )
+    assert "cublasDgemm" in cuda_hdr
+
+    (tmp_path / "gemv_aot.hpp").write_text(cpu_hdr)
+    driver = tmp_path / "gemv_driver.cpp"
+    driver.write_text(
+        r"""
+#include "gemv_aot.hpp"
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+static int g_gemm_calls = 0;
+
+static void counting_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
+                          double alpha, const double* a, std::size_t lda,
+                          const double* b, std::size_t ldb, double beta,
+                          double* c, std::size_t ldc) {
+  ++g_gemm_calls;
+  gemv_aot::default_row_major_gemm(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+}
+
+extern "C" int run_gemv_test(
+    std::size_t m, std::size_t k, std::size_t n,
+    const double* a, const double* b, const double* d, const double* v, const double* x,
+    double* y_col_out, double* y_row_out, double* q_out,
+    const double* bar_y_col, const double* bar_y_row,
+    double* bar_a_out, double* bar_b_out, double* bar_x_out,
+    int* gemm_calls_out) {
+  try {
+    g_gemm_calls = 0;
+    gemv_aot::gemv_primal_Inputs pin{a, b, d, v, x};
+    std::vector<double> pa(gemv_aot::gemv_primal_arena_elements(m, k, n));
+    auto pout = gemv_aot::run_gemv_primal_cpu(m, k, n, pin, pa.data(), pa.size(), &counting_gemm);
+    std::memcpy(y_col_out, pout.y_col, m * sizeof(double));
+    std::memcpy(y_row_out, pout.y_row, n * sizeof(double));
+    std::memcpy(q_out, pout.q, m * sizeof(double));
+
+    gemv_aot::gemv_vjp_Inputs vin{a, b, bar_y_col, bar_y_row, d, v, x};
+    std::vector<double> va(gemv_aot::gemv_vjp_arena_elements(m, k, n));
+    auto vout = gemv_aot::run_gemv_vjp_cpu(m, k, n, vin, va.data(), va.size(), &counting_gemm);
+    std::memcpy(bar_a_out, vout.bar_a, m * k * sizeof(double));
+    std::memcpy(bar_b_out, vout.bar_b, k * n * sizeof(double));
+    std::memcpy(bar_x_out, vout.bar_x, k * sizeof(double));
+    *gemm_calls_out = g_gemm_calls;
+    return 0;
+  } catch (const std::runtime_error& e) {
+    const std::string msg = e.what();
+    if (msg.find("zero AOT denominator") != std::string::npos) return 2;
+    if (msg.find("negative AOT sqrt") != std::string::npos) return 3;
+    return 4;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so = tmp_path / "gemv_driver.so"
+    _compile_shared(driver, so, cuda=False)
+    lib = ctypes.CDLL(str(so))
+    dp = ctypes.POINTER(ctypes.c_double)
+    ip = ctypes.POINTER(ctypes.c_int)
+    lib.run_gemv_test.argtypes = [
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        ip,
+    ]
+    lib.run_gemv_test.restype = ctypes.c_int
+
+    rng = np.random.default_rng(20261208)
+    for m_dim, k_dim, n_dim in ((1, 1, 1), (4, 7, 3), (6, 2, 5)):
+        a_arr = rng.normal(size=(m_dim, k_dim)) * 0.2
+        b_arr = rng.normal(size=(k_dim, n_dim)) * 0.2
+        x_arr = rng.normal(size=(k_dim,)) * 0.2
+        d_arr = rng.uniform(0.5, 2.0, size=(m_dim,))
+        v_arr = rng.uniform(0.5, 2.0, size=(m_dim,))
+        bar_yc = rng.normal(size=(m_dim,))
+        bar_yr = rng.normal(size=(n_dim,))
+
+        y_col_out = np.zeros(m_dim)
+        y_row_out = np.zeros(n_dim)
+        q_out = np.zeros(m_dim)
+        bar_a_out = np.zeros((m_dim, k_dim))
+        bar_b_out = np.zeros((k_dim, n_dim))
+        bar_x_out = np.zeros(k_dim)
+        gemm_calls = ctypes.c_int(0)
+        rc = lib.run_gemv_test(
+            m_dim,
+            k_dim,
+            n_dim,
+            a_arr.ctypes.data_as(dp),
+            b_arr.ctypes.data_as(dp),
+            d_arr.ctypes.data_as(dp),
+            v_arr.ctypes.data_as(dp),
+            x_arr.ctypes.data_as(dp),
+            y_col_out.ctypes.data_as(dp),
+            y_row_out.ctypes.data_as(dp),
+            q_out.ctypes.data_as(dp),
+            bar_yc.ctypes.data_as(dp),
+            bar_yr.ctypes.data_as(dp),
+            bar_a_out.ctypes.data_as(dp),
+            bar_b_out.ctypes.data_as(dp),
+            bar_x_out.ctypes.data_as(dp),
+            ctypes.byref(gemm_calls),
+        )
+        assert rc == 0
+        # 2 primal GEMVs + 2 VJP GEMVs (a^T bar_yc and b bar_yr) must all hit BLAS callback!
+        assert gemm_calls.value >= 4
+        ref_yc = a_arr @ x_arr
+        ref_yr = x_arr @ b_arr
+        ref_q = ref_yc / d_arr + np.sqrt(v_arr) + np.log(v_arr) + np.exp(ref_yc)
+        np.testing.assert_allclose(y_col_out, ref_yc, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(y_row_out, ref_yr, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(q_out, ref_q, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(
+            bar_a_out, np.outer(bar_yc, x_arr), rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            bar_b_out, np.outer(x_arr, bar_yr), rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            bar_x_out, a_arr.T @ bar_yc + b_arr @ bar_yr, rtol=1e-13, atol=1e-13
+        )
+
+    # Fail-closed domain guards: zero denominator (rc==2) and negative sqrt input (rc==3).
+    bad_d = np.array([1.0, 0.0, 1.0])
+    good_v = np.array([1.0, 1.0, 1.0])
+    rc_zero = lib.run_gemv_test(
+        3,
+        2,
+        2,
+        np.zeros((3, 2)).ctypes.data_as(dp),
+        np.zeros((2, 2)).ctypes.data_as(dp),
+        bad_d.ctypes.data_as(dp),
+        good_v.ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros((3, 2)).ctypes.data_as(dp),
+        np.zeros((2, 2)).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        ctypes.byref(gemm_calls),
+    )
+    assert rc_zero == 2
+
+    bad_v = np.array([1.0, -0.5, 1.0])
+    rc_neg = lib.run_gemv_test(
+        3,
+        2,
+        2,
+        np.zeros((3, 2)).ctypes.data_as(dp),
+        np.zeros((2, 2)).ctypes.data_as(dp),
+        good_v.ctypes.data_as(dp),
+        bad_v.ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(3).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        np.zeros((3, 2)).ctypes.data_as(dp),
+        np.zeros((2, 2)).ctypes.data_as(dp),
+        np.zeros(2).ctypes.data_as(dp),
+        ctypes.byref(gemm_calls),
+    )
+    assert rc_neg == 3

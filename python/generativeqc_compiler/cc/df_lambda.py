@@ -14,6 +14,7 @@ from generativeqc_compiler.tensor import (
     transpose_program,
 )
 
+from .df_equations import build_df_virtual_response_programs
 from .doubles import build_ccsd_program
 from .lambda_equations import AMPLITUDES, PARAMETERS, RESIDUALS, build_parameter_vjp
 
@@ -91,6 +92,7 @@ def emit_df_rccsd_core_aot_cpu(
         external_virtual_correction=True,
     )
     retained = retained_response_programs(rep_occ, rep_vir)
+    virtual_bundle = build_df_virtual_response_programs(rep_occ, rep_vir)
     shape_spec = RuntimeShapeSpec.from_spaces(
         dimensions=("nocc", "nvir"),
         simple_spaces={"occupied": "nocc", "virtual": "nvir"},
@@ -99,7 +101,21 @@ def emit_df_rccsd_core_aot_cpu(
         RuntimeAotFunction(
             "df_rccsd_core_primal",
             prepare_runtime_program(primal, backend="cpu"),
-        )
+        ),
+        RuntimeAotFunction(
+            "df_rccsd_virtual_primal",
+            prepare_runtime_program(virtual_bundle.primal, backend="cpu"),
+        ),
+        RuntimeAotFunction(
+            "df_rccsd_virtual_amplitude_vjp",
+            prepare_runtime_program(
+                virtual_bundle.amplitude_vjp.program, backend="cpu"
+            ),
+        ),
+        RuntimeAotFunction(
+            "df_rccsd_virtual_factor_vjp",
+            prepare_runtime_program(virtual_bundle.factor_vjp.program, backend="cpu"),
+        ),
     ]
     for key in (
         "rhs",
