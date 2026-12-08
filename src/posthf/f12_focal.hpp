@@ -178,12 +178,20 @@ struct F12FocalRequest {
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
-/** Per-component record emitted by a focal-point transaction. */
+/** Per-component record emitted by a focal-point transaction (#3206, #3588). */
 struct F12FocalComponentRecord {
   std::string name;
   double weight{1.0};
   double energy{0.0};
   std::vector<double> forces;
+  /** Basis identity and per-stage executed backend telemetry for this component (#3588 2.1b/2.3).
+   */
+  int cardinal{0};
+  std::size_t n_obs_ao{0};
+  std::size_t n_cabs{0};
+  std::size_t n_aux{0};
+  std::size_t n_aux_jk{0};
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Per-slot occupied MO and CABS rank record for same-root displacement validation (#3206). */
@@ -329,6 +337,8 @@ struct F12FocalResult {
   /** Zero-iteration reference/CCSD diagnostics and size-intensive sanity gate report (#3528). */
   F12FocalDiagnostics diagnostics;
   F12FocalSanityGateReport sanity_report;
+  /** Aggregated per-stage executed backends across all evaluated focal components (#3588 2.3). */
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Same-root continuity diagnostic between reference and displaced geometries (#3206). */
@@ -371,6 +381,17 @@ struct F12FocalRichardsonFdResult {
 
 /** Execute a native componentwise F12 focal-point transaction on CPU (#3206). */
 [[nodiscard]] F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request);
+
+#if GENERATIVEQC_HAS_CUDA
+/** Execute a native componentwise F12 focal-point transaction on a CUDA device (#3588 2.3).
+ *
+ * Dispatches low-order MP2-F12 and additive ΔCV/ΔSR slots (both RHF and frozen-core UHF,
+ * energy-only and analytic forces) to CUDA kernels and high-order CCSD-F12b/triples slots
+ * to CPU while recording exact per-stage and per-component executed backends.
+ */
+[[nodiscard]] F12FocalResult execute_f12_focal_cuda_device(const F12FocalRequest& request,
+                                                           int device_id);
+#endif
 
 /** Evaluate energy-only 4-point Richardson FD forces for any F12 focal request (including
  * DF-CCSD-F12b + (T+)/Köhn (T)-F12), enforcing same-root CABS-rank and occupied-SVD continuity
