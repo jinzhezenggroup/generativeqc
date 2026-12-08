@@ -411,26 +411,51 @@ void eval_rccsd_residuals_aot(const RccsdDfIntegrals& g, const std::vector<doubl
   const std::size_t ov = o * v, oovv_sz = o * o * v * v;
 
   std::vector<double> df_s(ov, 0.0), df_d(oovv_sz, 0.0);
-  const std::size_t max_tile =
+  // Single-slice scratch is the required baseline; batched virtual scratch is a
+  // memory-bounded optional acceleration that shrinks max_tile or falls back
+  // cleanly to single-slice execution if unavailable (AGENTS.md bounded fallback).
+  std::vector<double> single_arena(df_aot::virtual_cpu_arena_elements(o, v), 0.0);
+  constexpr std::size_t kMaxBatchArenaElements = (64ULL * 1024ULL * 1024ULL) / sizeof(double);
+  std::size_t max_tile =
       std::max<std::size_t>(1, std::min(n_aux, aux_tile > 0 ? aux_tile : std::size_t{1}));
-  const bool batch_fits_max =
-      (max_tile > 1 && df_aot::virtual_batch_dimensions_fit(o, v, max_tile));
-  std::vector<double> df_arena(
-      std::max(
-          df_aot::virtual_cpu_arena_elements(o, v),
-          batch_fits_max ? df_aot::virtual_batch_arena_elements(o, v, max_tile) : std::size_t{0}),
-      0.0);
+  std::size_t batch_elems = 0;
+  while (max_tile > 1) {
+    bool fits = false;
+    if (df_aot::virtual_batch_dimensions_fit(o, v, max_tile)) {
+      try {
+        const std::size_t needed = df_aot::virtual_batch_arena_elements(o, v, max_tile);
+        if (needed <= kMaxBatchArenaElements) {
+          batch_elems = needed;
+          fits = true;
+        }
+      } catch (const std::overflow_error&) {
+        fits = false;
+      }
+    }
+    if (fits) break;
+    max_tile /= 2;
+  }
+  std::vector<double> batch_arena;
+  if (max_tile > 1 && batch_elems > 0) {
+    try {
+      batch_arena.assign(batch_elems, 0.0);
+    } catch (const std::bad_alloc&) {
+      batch_arena.clear();
+      batch_arena.shrink_to_fit();
+      max_tile = 1;
+    }
+  }
   for (std::size_t q0 = 0; q0 < n_aux; q0 += max_tile) {
     const std::size_t q_len = std::min(max_tile, n_aux - q0);
     df_aot::Inputs din{};
     din.t1 = t1.data();
     din.t2 = t2.data();
-    if (q_len > 1 && df_aot::virtual_batch_dimensions_fit(o, v, q_len) &&
-        df_aot::virtual_batch_arena_elements(o, v, q_len) <= df_arena.size()) {
+    if (q_len > 1 && !batch_arena.empty() && df_aot::virtual_batch_dimensions_fit(o, v, q_len) &&
+        df_aot::virtual_batch_arena_elements(o, v, q_len) <= batch_arena.size()) {
       din.bov = g.b_ov.data() + q0 * ov;
       din.bvv = g.b_vv.data() + q0 * v * v;
       const auto dout =
-          df_aot::run_virtual_batch_cpu(o, v, q_len, din, df_arena.data(), df_arena.size());
+          df_aot::run_virtual_batch_cpu(o, v, q_len, din, batch_arena.data(), batch_arena.size());
       for (std::size_t dq = 0; dq < q_len; ++dq) {
         const double* s_slice = dout.singles + dq * ov;
         const double* d_slice = dout.doubles + dq * oovv_sz;
@@ -441,7 +466,8 @@ void eval_rccsd_residuals_aot(const RccsdDfIntegrals& g, const std::vector<doubl
       for (std::size_t dq = 0; dq < q_len; ++dq) {
         din.bov = g.b_ov.data() + (q0 + dq) * ov;
         din.bvv = g.b_vv.data() + (q0 + dq) * v * v;
-        const auto dout = df_aot::run_virtual_cpu(o, v, din, df_arena.data(), df_arena.size());
+        const auto dout =
+            df_aot::run_virtual_cpu(o, v, din, single_arena.data(), single_arena.size());
         for (std::size_t k = 0; k < ov; ++k) df_s[k] += dout.singles[k];
         for (std::size_t k = 0; k < oovv_sz; ++k) df_d[k] += dout.doubles[k];
       }
