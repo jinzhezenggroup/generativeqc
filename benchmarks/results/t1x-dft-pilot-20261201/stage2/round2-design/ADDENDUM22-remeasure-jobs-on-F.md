@@ -88,4 +88,17 @@ The frozen reduction runs separately for each block and grid:
 - fallback accounting, from the worker's untraced selection fields;
 - the label comparison.
 
-The combined 108-stream estimate is a separate file. The final goal is decided on the measure block alone. The final measurement is published together with the first measurement, as `GOAL-wb97x-round2.md` describes.
+The output follows the layout of `t1x-wb97mv-h100-20261203`. At the paper session's request (about 05:20Z), these items are added for each block and grid:
+1. **`dataset_hours`**, with the steady, start-up-warm and compilation terms. The local-`/tmp` difference above is stated next to it.
+2. **Device memory per arm:** the maximum of the worker's `device_memory_mib_after` and `gpu_memory_used_mib_after`, with GPU4PySCF included. It also states whether any retention, such as the #3575 retained DF erf fallback, shows up.
+3. **An activity record for the four Job windows,** in the form of `measure/activity-wb97x-589b5c1.json`. It covers this project's sessions and notebooks and the other platform activity that can be observed. Activity by the user's own Codex sessions and by njzjz-bot is described as unknown.
+4. **The full ADDENDUM7a §3 route counters per arm,** from the untraced fields:
+   - A per owner;
+   - for C, the SCF tile, force tile, Vxc provider and descent;
+   - the #3577 Direct geometry-only erf count;
+   - the #3575 retained DF erf count;
+   - the split between outside-envelope and declined.
+
+   They come with the median SCF iterations and the `occupied_xc_provisional` count per arm.
+
+The paper session is told the actual start and end time of each Job. The combined 108-stream estimate is a separate file. The final goal is decided on the measure block alone. The final measurement is published together with the first measurement, as `GOAL-wb97x-round2.md` describes.
