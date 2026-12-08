@@ -81,7 +81,28 @@ and the DIIS policy are unchanged.
 
 ## Evidence
 
-Pending qualification (H100, build F CMake options).
+H100 80GB HBM3, CUDA 12.9, g++-12, Release, `sm_90`, wB97X/6-31G(d),
+`def2-universal-JKFIT`, default cold start; probe on vs
+`GENERATIVEQC_CUDA_KS_FRONTIER_PROBE=0` on the same build:
+
+- `C3H3NO3/rxn6966:201`, Treutler 3-7, DF and Direct: the L4/L5 saddles
+  (-396.21321 Eh, 31-37 iterations) are rejected and restarted once to the
+  ground state (5 probe energies, 15 iterations). L5 DF lands 3.6e-9 Eh from
+  GPU4PySCF 1.9.3, and L5 Direct matches the MINAO-guess ground state.
+  L3/L6/L7 are stable and unchanged.
+- The two #3599 structures (`C6H8O/rxn6795:56`, `C7H12/rxn9584:663`), DF and
+  Direct, L3 and L5: stable, unchanged iterations, DF within 3.2e-10 Eh of
+  GPU4PySCF 1.9.3.
+- Transition1x tune block (12 reactions, cold E+F, off/on/off per
+  configuration in one process): 274 DF configurations at L3 and at L5, and
+  59 Direct configurations at L3 and at L5. All are stable, with identical
+  iterations. Probe on vs off differ by at most 4.5e-13 Eh and 7.0e-10 Eh/Bohr,
+  and the two probe-off solves by up to 5.1e-13 Eh and 2.6e-10 Eh/Bohr, with
+  the same median. Wall-time overhead on stable states (one probe energy):
+  DF L3 +1.6% (+4.7 ms per configuration), DF L5 +2.8% (+14 ms), Direct L3
+  +3.9% (+112 ms), Direct L5 +4.0% (+122 ms).
+- A restarted saddle at L5 costs 1.05 s -> 1.39 s (DF) and 5.7 s -> 8.9 s
+  (Direct) for the whole item.
 
 ## Revisit when
 

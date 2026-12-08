@@ -160,8 +160,10 @@ def test_stable_state_is_unchanged_by_the_probe(
     """A stable minimum keeps its unprobed energy, forces and later requests.
 
     Energy and forces are final before the probe runs. Separate cold solves of
-    the same input differ at the solver's run-to-run reproducibility (measured
-    up to 2e-13 Eh and 5e-11 Eh/Bohr on H100), so the comparison allows ten times that.
+    the same input differ at the solver's run-to-run reproducibility: over 666
+    Transition1x configurations on H100, two probe-off solves differed by up to
+    5.1e-13 Eh and 2.6e-10 Eh/Bohr, and probe-on vs probe-off by up to 4.5e-13 Eh
+    and 7.0e-10 Eh/Bohr with the same median. The comparison allows ten times that.
     """
     if os.environ.get("GENERATIVEQC_KS_FRONTIER_CUDA_TEST") != "1":
         pytest.skip("opt-in CUDA closed-shell frontier stability gate")
@@ -187,10 +189,10 @@ def test_stable_state_is_unchanged_by_the_probe(
     assert probed.iterations == plain.iterations
     assert probed_repeat.ks_diagnostic.execution_selection["frontier_outcome"] == 1
     for checked, reference in ((probed, plain), (probed_repeat, plain_repeat)):
-        assert abs(float(checked.energy) - float(reference.energy)) <= 2e-12
+        assert abs(float(checked.energy) - float(reference.energy)) <= 5e-12
         np.testing.assert_allclose(
             np.asarray(checked.forces),
             np.asarray(reference.forces),
-            atol=5e-10,
+            atol=7e-9,
             rtol=0.0,
         )
