@@ -221,17 +221,18 @@ std::vector<double> build_robust_df_pair_matrix(
     std::copy_n(raw_op_j.data() + a * n_ri + col_off, n_cols, raw_j_sub.data() + a * n_cols);
   }
   std::vector<double> mf_j(n_aux * n_cols, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_aux, metric_op.data(), fit_j_sub.data(), mf_j.data(),
-                   1.0, 0.0, plan);
+  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_aux, 1.0, metric_op.data(), n_aux,
+                          fit_j_sub.data(), n_cols, 0.0, mf_j.data(), n_cols);
   // M = fit_i^T * (raw_j - metric * fit_j) + raw_i^T * fit_j.
   for (std::size_t k = 0; k < n_aux * n_cols; ++k) {
     mf_j[k] = raw_j_sub[k] - mf_j[k];
   }
   std::vector<double> out(n_rows * n_cols, 0.0);
-  tensor::cpu_gemm('T', 'N', n_rows, n_cols, n_aux, fit_i_sub.data(), mf_j.data(), out.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('T', 'N', n_rows, n_cols, n_aux, raw_i_sub.data(), fit_j_sub.data(), out.data(),
-                   1.0, 1.0, plan);
+  dispatch_ccsd_pair_gemm(true, false, n_rows, n_cols, n_aux, 1.0, fit_i_sub.data(), n_rows,
+                          mf_j.data(), n_cols, 0.0, out.data(), n_cols);
+  dispatch_ccsd_pair_gemm(true, false, n_rows, n_cols, n_aux, 1.0, raw_i_sub.data(), n_rows,
+                          fit_j_sub.data(), n_cols, 1.0, out.data(), n_cols);
+  (void)plan;
   return out;
 }
 
@@ -257,32 +258,33 @@ void pullback_robust_df_pair_matrix(
     std::copy_n(raw_op_j.data() + a * n_ri + col_off, n_cols, raw_j_sub.data() + a * n_cols);
   }
   std::vector<double> mf_j(n_aux * n_cols, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_aux, metric_op.data(), fit_j_sub.data(), mf_j.data(),
-                   1.0, 0.0, plan);
+  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_aux, 1.0, metric_op.data(), n_aux,
+                          fit_j_sub.data(), n_cols, 0.0, mf_j.data(), n_cols);
   for (std::size_t k = 0; k < n_aux * n_cols; ++k) {
     mf_j[k] = raw_j_sub[k] - mf_j[k];
   }
   // U = fit_i_sub * bar_m [n_aux, n_cols]
   std::vector<double> u_mat(n_aux * n_cols, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_rows, fit_i_sub.data(), bar_m.data(), u_mat.data(),
-                   1.0, 0.0, plan);
+  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_rows, 1.0, fit_i_sub.data(), n_rows,
+                          bar_m.data(), n_cols, 0.0, u_mat.data(), n_cols);
   // bar_fit_i_sub = (raw_j - metric * fit_j) * bar_m^T
   std::vector<double> bar_fi(n_aux * n_rows, 0.0);
-  tensor::cpu_gemm('N', 'T', n_aux, n_rows, n_cols, mf_j.data(), bar_m.data(), bar_fi.data(), 1.0,
-                   0.0, plan);
+  dispatch_ccsd_pair_gemm(false, true, n_aux, n_rows, n_cols, 1.0, mf_j.data(), n_cols,
+                          bar_m.data(), n_cols, 0.0, bar_fi.data(), n_rows);
   // bar_raw_i_sub = fit_j_sub * bar_m^T
   std::vector<double> bar_ri(n_aux * n_rows, 0.0);
-  tensor::cpu_gemm('N', 'T', n_aux, n_rows, n_cols, fit_j_sub.data(), bar_m.data(), bar_ri.data(),
-                   1.0, 0.0, plan);
+  dispatch_ccsd_pair_gemm(false, true, n_aux, n_rows, n_cols, 1.0, fit_j_sub.data(), n_cols,
+                          bar_m.data(), n_cols, 0.0, bar_ri.data(), n_rows);
   // bar_fit_j_sub = raw_i_sub * bar_m - metric_op^T * U
   std::vector<double> bar_fj(n_aux * n_cols, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_cols, n_rows, raw_i_sub.data(), bar_m.data(), bar_fj.data(),
-                   1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', n_aux, n_cols, n_aux, metric_op.data(), u_mat.data(), bar_fj.data(),
-                   -1.0, 1.0, plan);
+  dispatch_ccsd_pair_gemm(false, false, n_aux, n_cols, n_rows, 1.0, raw_i_sub.data(), n_rows,
+                          bar_m.data(), n_cols, 0.0, bar_fj.data(), n_cols);
+  dispatch_ccsd_pair_gemm(true, false, n_aux, n_cols, n_aux, -1.0, metric_op.data(), n_aux,
+                          u_mat.data(), n_cols, 1.0, bar_fj.data(), n_cols);
   // bar_metric_op -= U * fit_j_sub^T
-  tensor::cpu_gemm('N', 'T', n_aux, n_aux, n_cols, u_mat.data(), fit_j_sub.data(),
-                   bar_metric_op.data(), -1.0, 1.0, plan);
+  dispatch_ccsd_pair_gemm(false, true, n_aux, n_aux, n_cols, -1.0, u_mat.data(), n_cols,
+                          fit_j_sub.data(), n_cols, 1.0, bar_metric_op.data(), n_aux);
+  (void)plan;
   // Scatter into [n_aux, n_occ, n_ri].
   for (std::size_t a = 0; a < n_aux; ++a) {
     double* dst_fi = bar_fit_corr.data() + (a * n_occ + i_occ) * n_ri + row_off;
@@ -849,8 +851,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       cabs_aot::run_extended_df_fock_cpu(n_occ_full, n_ext, n_aux_jk, fock_in, fock_arena.data(),
                                          fock_arena.size(), &dispatch_ccsd_pair_gemm);
   std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
-  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ_full,
-                                               state.orbital_energies_obs);
+  validate_and_symmetrize_extended_df_fock_cpu(
+      fock_ri, n_ri, n_occ_full, state.orbital_energies_obs, state.jk_metric_condition_number);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
   total_work += cabs_aot::extended_df_fock_contraction_work(n_occ_full, n_ext, n_aux_jk);
 
@@ -2524,12 +2526,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           apply_f12_pair_res_vjp(l1, l2, &bt1_span, nullptr, nullptr, nullptr, nullptr);
           pack_rhf_grad(bt1, bt2, y, 1.0);
         });
+    constexpr std::size_t kLambdaWorkspaceBudgetBytes = 1024ULL << 20;
     response::GmresOptions gmres_opts{};
     gmres_opts.relative_tolerance = 1.0e-12;
     gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.max_workspace_bytes = kLambdaWorkspaceBudgetBytes;
     gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * pack_dim);
-    const auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.restart = restart;
+    auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    while (lambda_plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 8) {
+      restart = std::max<std::size_t>(8, restart / 2);
+      gmres_opts.restart = restart;
+      lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    }
 
     // Helper: pull back raw pair bar_c_raw[i*n_occ+j] (i <= j) into bar_fock + bar_fit_corr +
     // bar_raw_f12 + bar_metric_f12.
@@ -2633,7 +2643,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             vin.raw_coulomb_right = raw_right.data();
             const auto vout = vtile_aot::run_cc_f12_v_tile_vjp_cpu(
                 n_mo_full, n_aux, left, right, vin, vtile_arena.data(), vtile_arena.size(),
-                &dispatch_ccsd_gemm);
+                &dispatch_ccsd_pair_gemm);
             total_work +=
                 vtile_aot::cc_f12_v_tile_vjp_contraction_work(n_mo_full, n_aux, left, right);
             for (std::size_t p = 0; p < n_aux; ++p) {

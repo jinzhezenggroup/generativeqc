@@ -198,6 +198,48 @@ void apply_coulomb_metric_inverse(const integrals::DensityFittingMetricFactor& f
                                   double beta, const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
   if (cols == 0 || naux == 0) return;
+  // When the metric required inverse-Cholesky whitening (cond(J) ~ 1e10), W = L^{-1}
+  // has entries of order 1e5 and W^T (W * rhs) suffers ~10 digits of cancellation in
+  // plain FP64 BLAS. Accumulate both triangular products in double-double precision.
+  if (factor.used_inverse_cholesky) {
+    const double* w = factor.inverse_square_root.data();
+    constexpr std::size_t kScratchBytes = 4ULL * 1024ULL * 1024ULL;
+    const std::size_t max_block_cols =
+        std::max<std::size_t>(1, kScratchBytes / (naux * sizeof(CompensatedDouble)));
+    std::vector<CompensatedDouble> whitened_blk(naux * std::min(cols, max_block_cols));
+    for (std::size_t c0 = 0; c0 < cols; c0 += max_block_cols) {
+      const std::size_t blk = std::min(max_block_cols, cols - c0);
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* wp = w + p * naux;
+        CompensatedDouble* w_row = whitened_blk.data() + p * blk;
+        for (std::size_t j = 0; j < blk; ++j) {
+          CompensatedDouble acc{};
+          const std::size_t c = c0 + j;
+          for (std::size_t q = 0; q <= p; ++q) {
+            if (wp[q] != 0.0) dd_fma(acc, wp[q], rhs[q * cols + c]);
+          }
+          w_row[j] = acc;
+        }
+      }
+      for (std::size_t q = 0; q < naux; ++q) {
+        double* out_row = out + q * cols + c0;
+        for (std::size_t j = 0; j < blk; ++j) {
+          CompensatedDouble acc{};
+          for (std::size_t p = q; p < naux; ++p) {
+            const double wpq = w[p * naux + q];
+            if (wpq != 0.0) {
+              const auto& wv = whitened_blk[p * blk + j];
+              dd_fma(acc, wpq, wv.hi);
+              if (wv.lo != 0.0) dd_fma(acc, wpq, wv.lo);
+            }
+          }
+          const double val = alpha * (acc.hi + acc.lo);
+          out_row[j] = (beta == 0.0) ? val : (beta * out_row[j] + val);
+        }
+      }
+    }
+    return;
+  }
   if (cols == 1) {
     std::vector<double> whitened(naux, 0.0);
     tensor::cpu_gemv('N', naux, naux, factor.inverse_square_root.data(), rhs, whitened.data(), 1.0,
@@ -1206,6 +1248,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   state.aux_tile_count_corr = bundle.corr_aux_tiles.size();
   state.used_inverse_cholesky_whitening = bundle.coul_metric_jk.used_inverse_cholesky ||
                                           bundle.coul_metric_corr().used_inverse_cholesky;
+  state.jk_metric_condition_number = std::isfinite(bundle.coul_metric_jk.condition_number)
+                                         ? std::max(1.0, bundle.coul_metric_jk.condition_number)
+                                         : 1.0;
   state.mo_coefficients_obs = bundle.rhf.mo_coefficients;
   state.obs_overlap = bundle.rhf.one_e.overlap;
   state.orbital_energies_obs = bundle.rhf.orbital_energies;
@@ -2612,7 +2657,8 @@ std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12
 
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
                                                   std::size_t n_occ,
-                                                  std::span<const double> obs_orbital_energies) {
+                                                  std::span<const double> obs_orbital_energies,
+                                                  double jk_metric_condition_number) {
   if (n_ri == 0 || n_ri > std::numeric_limits<std::size_t>::max() / n_ri ||
       fock_ri.size() != n_ri * n_ri || obs_orbital_energies.size() > n_ri ||
       n_occ > obs_orbital_energies.size()) {
@@ -2626,13 +2672,22 @@ void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std
     scale = std::max(scale, std::abs(eps));
   }
   // Scale-aware tolerance accommodates large diffuse orbital-energy spans while keeping
-  // occupied-row consistency anchored to a tight 2e-8 Eh bound (#3528).
+  // occupied-row consistency anchored to a tight 2e-8 Eh bound (#3528). Symmetry skew
+  // also accounts for FP64 rounding in K_ri = raw^T (J_jk^{-1} raw) proportional to
+  // cond(J_jk) (e.g., cond(J_jk) ~ 1e9 on heavy-element def2-universal-JKFIT sets).
   const double fock_tol = 2.0e-8 + 2.0e-10 * scale;
+  double fock_scale = scale;
   for (double v : fock_ri) {
     if (!std::isfinite(v)) {
       throw std::runtime_error("physical extended DF Fock contains non-finite entries");
     }
+    fock_scale = std::max(fock_scale, std::abs(v));
   }
+  const double cond_term =
+      (std::isfinite(jk_metric_condition_number) && jk_metric_condition_number > 1.0)
+          ? std::min(1.0e-4, 1.0e-14 * jk_metric_condition_number)
+          : 0.0;
+  const double skew_tol = 2.0e-8 + 2.0e-10 * fock_scale + cond_term;
   double max_skew = 0.0;
   for (std::size_t p = 0; p < n_ri; ++p) {
     for (std::size_t q = p + 1; q < n_ri; ++q) {
@@ -2641,9 +2696,12 @@ void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std
       max_skew = std::max(max_skew, std::abs(a - b));
     }
   }
-  if (!std::isfinite(max_skew) || max_skew > fock_tol) {
-    throw std::runtime_error("physical extended DF Fock is asymmetric: max skew " +
-                             std::to_string(max_skew) + " Eh");
+  if (!std::isfinite(max_skew) || max_skew > skew_tol) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "physical extended DF Fock is asymmetric: max skew %.4e Eh (tol=%.4e)", max_skew,
+                  skew_tol);
+    throw std::runtime_error(buf);
   }
   for (std::size_t p = 0; p < n_ri; ++p) {
     for (std::size_t q = p + 1; q < n_ri; ++q) {
@@ -2718,7 +2776,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
   const auto fock_out = cabs_aot::run_extended_df_fock_cpu(
       n_occ, n_ext, n_aux_jk, fock_in, fock_arena.data(), fock_arena.size(), &dispatch_mol_gemm);
   std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
-  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs);
+  validate_and_symmetrize_extended_df_fock_cpu(fock_ri, n_ri, n_occ, state.orbital_energies_obs,
+                                               state.jk_metric_condition_number);
   const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
 
   std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);

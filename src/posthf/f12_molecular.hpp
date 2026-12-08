@@ -396,6 +396,7 @@ struct PreparedMolecularF12State {
   std::size_t aux_tile_count_jk{1};
   std::size_t aux_tile_count_corr{1};
   bool used_inverse_cholesky_whitening{false};
+  double jk_metric_condition_number{1.0};
 
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
@@ -453,7 +454,8 @@ struct PreparedMolecularF12State {
  */
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
                                                   std::size_t n_occ,
-                                                  std::span<const double> obs_orbital_energies);
+                                                  std::span<const double> obs_orbital_energies,
+                                                  double jk_metric_condition_number = 1.0);
 
 /** Prepare the closed-shell DF-RHF reference, CABS+ frame, and MO-transformed F12 DF tensors. */
 [[nodiscard]] PreparedMolecularF12State prepare_molecular_df_mp2_f12(

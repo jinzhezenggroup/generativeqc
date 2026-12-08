@@ -336,7 +336,7 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   scf_opts.metric_relative_threshold = options.metric_relative_threshold;
   scf_opts.scf_energy_tolerance = options.scf_energy_tolerance;
   scf_opts.scf_orthonormal_commutator_tolerance =
-      std::min(1.0e-8, std::max(1.0e-11, options.scf_density_tolerance));
+      std::min(1.0e-9, std::max(1.0e-12, 0.1 * options.scf_density_tolerance));
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;

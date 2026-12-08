@@ -3635,12 +3635,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
           pack_grad(bt1a, bt1b, bt2aa, bt2ab, bt2bb, y, 1.0);
         });
+    constexpr std::size_t kLambdaWorkspaceBudgetBytes = 1024ULL << 20;
     response::GmresOptions gmres_opts{};
     gmres_opts.relative_tolerance = 1.0e-12;
     gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.max_workspace_bytes = kLambdaWorkspaceBudgetBytes;
     gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * pack_dim);
-    const auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
+    gmres_opts.restart = restart;
+    auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    while (lambda_plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 8) {
+      restart = std::max<std::size_t>(8, restart / 2);
+      gmres_opts.restart = restart;
+      lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
+    }
 
     // Helper: pull back bar_c_aa, bar_c_bb, bar_c_ab into RI cotangents.
     auto pullback_c_uhf = [&](const std::vector<double>& bc_aa, const std::vector<double>& bc_bb,
