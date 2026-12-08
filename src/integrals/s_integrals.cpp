@@ -14,6 +14,7 @@
 #if !defined(__EMSCRIPTEN__)
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #endif
 
