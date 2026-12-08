@@ -1,0 +1,174 @@
+{
+  "entry_gate_round2": {
+    "dev-l3-s0": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "2"
+      }
+    },
+    "dev-l3-s1": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "3"
+      }
+    },
+    "dev-l3-s2": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "4"
+      }
+    },
+    "dev-l5-s0": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "5"
+      }
+    },
+    "dev-l5-s1": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "6"
+      }
+    },
+    "dev-l5-s2": {
+      "records": 121,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "7"
+      }
+    },
+    "tune-l3": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "0"
+      }
+    },
+    "tune-l5": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    }
+  },
+  "formal": {
+    "extension-l3-s0": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "0"
+      }
+    },
+    "extension-l3-s1": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    "extension-l3-s2": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "2"
+      }
+    },
+    "extension-l3-s3": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "3"
+      }
+    },
+    "extension-l5-s0": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "4"
+      }
+    },
+    "extension-l5-s1": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "5"
+      }
+    },
+    "extension-l5-s2": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "6"
+      }
+    },
+    "extension-l5-s3": {
+      "records": 49,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "7"
+      }
+    },
+    "measure-l3-s0": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "0"
+      }
+    },
+    "measure-l3-s1": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    "measure-l3-s2": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "2"
+      }
+    },
+    "measure-l3-s3": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "3"
+      }
+    },
+    "measure-l5-s0": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "4"
+      }
+    },
+    "measure-l5-s1": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "5"
+      }
+    },
+    "measure-l5-s2": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "6"
+      }
+    },
+    "measure-l5-s3": {
+      "records": 61,
+      "unexpected": 0,
+      "baseline": {
+        "CUDA_VISIBLE_DEVICES": "7"
+      }
+    }
+  }
+}
