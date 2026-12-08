@@ -1,0 +1,8 @@
+{
+  "source_revision": "a9a55cf95764500daa072a9be146f58181fb4dac",
+  "native_source_identity": "671b3fb28386dd0824fb8390b760deaedb578d76982015ce9e48d3c1aebef1cf",
+  "library_file": "/data/jzzeng/t1x-5090-campaign/build-final-a9a55cf957/libgenerativeqc.so.0.1.0",
+  "library_sha256": "a34531c089bbcff6a1ea086b68a839d1388e954447315fd51fa98ab403afcbe8",
+  "config_path": "/data/jzzeng/t1x-5090-campaign/configs/final-master-a9a55cf957.json",
+  "aot_audit_path": "/data/jzzeng/t1x-5090-campaign/receipts/aot-audit-a9a55cf957.json"
+}

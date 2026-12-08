@@ -1,0 +1,91 @@
+=== BEFORE FINAL BUILD (a9a55cf957) ===
+Compile requests                       101040
+Compile requests executed              285504
+Cache hits                              55349
+Cache hits (C/C++)                       7851
+Cache hits (CUBIN)                      20312
+Cache hits (CUDA)                       12001
+Cache hits (CUDA (Device code))          7629
+Cache hits (PTX)                         7556
+Cache misses                           183904
+Cache misses (C/C++)                    46797
+Cache misses (CUBIN)                    25838
+Cache misses (CUDA)                     34141
+Cache misses (CUDA (Device code))       38525
+Cache misses (PTX)                      38603
+Cache hits rate                         23.13 %
+Cache hits rate (C/C++)                 14.37 %
+Cache hits rate (CUBIN)                 44.01 %
+Cache hits rate (CUDA)                  26.01 %
+Cache hits rate (CUDA (Device code))    16.53 %
+Cache hits rate (PTX)                   16.37 %
+Cache timeouts                              0
+Cache read errors                           0
+Forced recaches                             4
+Cache write errors                          0
+Cache errors                               99
+Cache errors (C/C++)                       20
+Cache errors (CUBIN)                       29
+Cache errors (CUDA)                        50
+Compilations                           230046
+Compilation failures                       84
+Non-cacheable compilations              46142
+Non-cacheable calls                         0
+Non-compilation calls                     168
+Unsupported compiler calls                  0
+Average cache write                     0.012 s
+Average compiler                       13.410 s
+Average cache read hit                  0.010 s
+Failed distributed compilations             0
+Cache location                       Local disk: "/home/jzzeng/.cache/sccache"
+Base directories                     (none)
+Use direct/preprocessor mode?        yes
+Version (client)                     0.16.0
+Cache size                                 10 GiB
+Max cache size                             10 GiB
+
+=== AFTER FINAL BUILD (a9a55cf957) ===
+Compile requests                       101725
+Compile requests executed              287357
+Cache hits                              55522
+Cache hits (C/C++)                       7851
+Cache hits (CUBIN)                      20414
+Cache hits (CUDA)                       12072
+Cache hits (CUDA (Device code))          7629
+Cache hits (PTX)                         7556
+Cache misses                           185292
+Cache misses (C/C++)                    47190
+Cache misses (CUBIN)                    26028
+Cache misses (CUDA)                     34362
+Cache misses (CUDA (Device code))       38817
+Cache misses (PTX)                      38895
+Cache hits rate                         23.06 %
+Cache hits rate (C/C++)                 14.26 %
+Cache hits rate (CUBIN)                 43.96 %
+Cache hits rate (CUDA)                  26.00 %
+Cache hits rate (CUDA (Device code))    16.43 %
+Cache hits rate (PTX)                   16.27 %
+Cache timeouts                              0
+Cache read errors                           0
+Forced recaches                             4
+Cache write errors                          0
+Cache errors                               99
+Cache errors (C/C++)                       20
+Cache errors (CUBIN)                       29
+Cache errors (CUDA)                        50
+Compilations                           231726
+Compilation failures                       84
+Non-cacheable compilations              46434
+Non-cacheable calls                         0
+Non-compilation calls                     168
+Unsupported compiler calls                  0
+Average cache write                     0.013 s
+Average compiler                       13.436 s
+Average cache read hit                  0.010 s
+Failed distributed compilations             0
+Cache location                       Local disk: "/home/jzzeng/.cache/sccache"
+Base directories                     (none)
+Use direct/preprocessor mode?        yes
+Version (client)                     0.16.0
+Cache size                                 10 GiB
+Max cache size                             10 GiB
