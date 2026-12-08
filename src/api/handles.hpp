@@ -39,6 +39,9 @@ struct generativeqc_system {
   /** Complete CUDA HF/KS fitting values and first nuclear derivatives.
    * The auxiliary-g sink owns six-term expansions; orbital admission is separate. */
   bool scf_auxiliary{false};
+  /** F12 CABS/OptRI or MP2Fit/F12Fit/JKFit auxiliary handle admitting shells through i (l<=6).
+   * Forbidden as an orbital basis or in non-F12 SCF/KS endpoints (#3602 §1). */
+  bool f12_auxiliary{false};
 };
 
 namespace generativeqc::api {
@@ -46,8 +49,11 @@ namespace generativeqc::api {
 inline bool valid_system_roles(const generativeqc_system& orbital,
                                const generativeqc_method_descriptor& descriptor,
                                core::Backend backend) {
-  if (orbital.correlation_auxiliary || orbital.ks_auxiliary || orbital.scf_auxiliary) return false;
+  if (orbital.correlation_auxiliary || orbital.ks_auxiliary || orbital.scf_auxiliary ||
+      orbital.f12_auxiliary)
+    return false;
   const auto* auxiliary = descriptor.density_fitting_auxiliary_basis;
+  if (auxiliary && auxiliary->f12_auxiliary) return false;
   // AUTO follows the prepared context, including typed CUDA-only auxiliary
   // owners. Do not let an AUTO request reuse those owners on the CPU backend.
   const bool cuda_df = backend == core::kCudaBackend &&

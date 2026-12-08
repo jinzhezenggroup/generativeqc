@@ -70,13 +70,13 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
     probe.ecp_terms = owned;
     const unsigned max_orbital_angular =
         generativeqc::integrals::is_qualified_small_core_mdf_ecp_system(probe)
-            ? std::min(4U, generativeqc::generated::ecp_max_orbital_angular)
+            ? std::min(6U, generativeqc::generated::ecp_max_orbital_angular)
             : std::min(3U, generativeqc::generated::ecp_max_orbital_angular);
     for (unsigned s = 0; s < descriptor->shell_count; ++s)
       if (descriptor->shells[s].angular_momentum > max_orbital_angular)
         throw std::invalid_argument(
-            max_orbital_angular == 4U
-                ? "scalar ECP execution supports orbital s/p/d/f/g shells for spherical "
+            max_orbital_angular == 6U
+                ? "scalar ECP execution supports orbital s/p/d/f/g/h/i shells for spherical "
                   "small-core Br/I ECPs"
                 : "scalar ECP execution currently supports orbital s/p/d/f shells");
     const auto adjusted_charge = static_cast<std::int64_t>(descriptor->charge) + removed;

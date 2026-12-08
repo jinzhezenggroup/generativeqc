@@ -899,12 +899,12 @@ void accumulate_shell_triple_3c(const std::vector<AoView>& orbital_aos,
   const std::size_t tensor_size = nbf * nbf * naux;
   const bool same_shell = (span_i.shell_index == span_j.shell_index);
 
-  std::vector<double> g_val;
-  std::vector<Jet> g_jet;
-  if (ncoord == 0) {
-    g_val.resize(g_stride);
-  } else {
-    g_jet.resize(g_stride, Jet(0.0, ncoord));
+  std::vector<double> g_val(g_stride, 0.0);
+  std::vector<double> g_deriv;
+  std::vector<double> sum_deriv;
+  if (ncoord > 0) {
+    g_deriv.assign(g_stride * ncoord, 0.0);
+    sum_deriv.assign(ncoord, 0.0);
   }
 
   for (const core::Primitive& prim_i : shell_i.primitives) {
@@ -994,26 +994,36 @@ void accumulate_shell_triple_3c(const std::vector<AoView>& orbital_aos,
               }
             }
           } else {
+            // h_c is centered on (center_p, center_p) with beta=0, so its Hermite coefficients
+            // are strictly constant with respect to nuclear coordinates (zero derivatives).
+            // Flat preallocated buffers avoid O(L^6) per-iteration Jet heap allocations (#3602).
             for (unsigned t = 0; t <= lab; ++t) {
               for (unsigned u = 0; u + t <= lab; ++u) {
                 for (unsigned v = 0; v + u + t <= lab; ++v) {
-                  Jet acc(0.0, ncoord);
+                  const std::size_t g_idx = (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v;
+                  double acc_v = 0.0;
+                  double* acc_d = g_deriv.data() + g_idx * ncoord;
+                  std::fill_n(acc_d, ncoord, 0.0);
                   for (unsigned tau = 0; tau <= cx; ++tau) {
-                    const Jet& ex = h_c[0].at(cx, 0, tau);
-                    if (ex.value == 0.0) continue;
+                    const double ex = h_c[0].at(cx, 0, tau).value;
+                    if (ex == 0.0) continue;
                     for (unsigned nu = 0; nu <= cy; ++nu) {
-                      const Jet& ey = h_c[1].at(cy, 0, nu);
-                      if (ey.value == 0.0) continue;
-                      const Jet exy = ex * ey;
+                      const double ey = ex * h_c[1].at(cy, 0, nu).value;
+                      if (ey == 0.0) continue;
                       for (unsigned phi = 0; phi <= cz; ++phi) {
-                        const Jet& ez = h_c[2].at(cz, 0, phi);
-                        if (ez.value == 0.0) continue;
+                        const double ez = h_c[2].at(cz, 0, phi).value;
+                        if (ez == 0.0) continue;
                         const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
-                        acc = acc + sign * exy * ez * aux.at(0, t + tau, u + nu, v + phi);
+                        const double w_c = sign * ey * ez;
+                        const Jet& aux_jet = aux.at(0, t + tau, u + nu, v + phi);
+                        acc_v += w_c * aux_jet.value;
+                        for (std::size_t c = 0; c < ncoord; ++c) {
+                          acc_d[c] += w_c * aux_jet.derivative[c];
+                        }
                       }
                     }
                   }
-                  g_jet[(static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v] = std::move(acc);
+                  g_val[g_idx] = acc_v;
                 }
               }
             }
@@ -1027,29 +1037,49 @@ void accumulate_shell_triple_3c(const std::vector<AoView>& orbital_aos,
                 const std::size_t j_idx = span_j.ao_begin + lj;
                 const AoView& ao_j = orbital_aos[j_idx];
                 const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
-                Jet sum(0.0, ncoord);
+                double sum_v = 0.0;
+                std::fill_n(sum_deriv.data(), ncoord, 0.0);
                 for (unsigned t = 0; t <= ax + bx; ++t) {
                   const Jet& ex = h_ab[0].at(ax, bx, t);
+                  const double ex_v = ex.value;
+                  const double* ex_d = ex.derivative.data();
                   for (unsigned u = 0; u <= ay + by; ++u) {
-                    const Jet exy = ex * h_ab[1].at(ay, by, u);
-                    const Jet* g_row =
-                        g_jet.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                    const Jet& ey = h_ab[1].at(ay, by, u);
+                    const double ey_v = ey.value;
+                    const double* ey_d = ey.derivative.data();
+                    const double exy_v = ex_v * ey_v;
+                    const std::size_t row_base =
+                        (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                    const double* gv_row = g_val.data() + row_base;
+                    const double* gd_row = g_deriv.data() + row_base * ncoord;
                     for (unsigned v = 0; v <= az + bz; ++v) {
-                      sum = sum + exy * h_ab[2].at(az, bz, v) * g_row[v];
+                      const Jet& ez = h_ab[2].at(az, bz, v);
+                      const double ez_v = ez.value;
+                      const double* ez_d = ez.derivative.data();
+                      const double exyz_v = exy_v * ez_v;
+                      const double gv = gv_row[v];
+                      const double* gd = gd_row + v * ncoord;
+                      sum_v += exyz_v * gv;
+                      const double eyz_v = ey_v * ez_v;
+                      const double exz_v = ex_v * ez_v;
+                      for (std::size_t c = 0; c < ncoord; ++c) {
+                        const double d_exyz = ex_d[c] * eyz_v + ey_d[c] * exz_v + ez_d[c] * exy_v;
+                        sum_deriv[c] += d_exyz * gv + exyz_v * gd[c];
+                      }
                     }
                   }
                 }
                 const double w_all = w_ip * ao_j.component_normalization;
                 const std::size_t ijp = three_center_index(i_idx, j_idx, p_idx, nbf, naux);
-                out_val[ijp] += w_all * sum.value;
+                out_val[ijp] += w_all * sum_v;
                 for (std::size_t c = 0; c < ncoord; ++c) {
-                  out_deriv[c * tensor_size + ijp] += w_all * sum.derivative[c];
+                  out_deriv[c * tensor_size + ijp] += w_all * sum_deriv[c];
                 }
                 if (i_idx != j_idx) {
                   const std::size_t jip = three_center_index(j_idx, i_idx, p_idx, nbf, naux);
-                  out_val[jip] += w_all * sum.value;
+                  out_val[jip] += w_all * sum_v;
                   for (std::size_t c = 0; c < ncoord; ++c) {
-                    out_deriv[c * tensor_size + jip] += w_all * sum.derivative[c];
+                    out_deriv[c * tensor_size + jip] += w_all * sum_deriv[c];
                   }
                 }
               }
@@ -2718,7 +2748,9 @@ std::size_t cross_overlap_workspace_bytes(const core::System& target, const core
       // shell-local expansions before packing into the retained global map.
       if (spherical) {
         const auto shell_terms =
-            angular > 3 ? std::max(terms, molecule::kMaximumAuxiliaryAoExpansionTerms) : terms;
+            angular > 5   ? std::max(terms, molecule::kMaximumF12AoExpansionTerms)
+            : angular > 3 ? std::max(terms, molecule::kMaximumAuxiliaryAoExpansionTerms)
+                          : terms;
         const auto local_expansion_bytes =
             sizeof(molecule::AoExpansion) + shell_terms * sizeof(molecule::CartesianExpansionTerm);
         build = checked_sum(checked_product(2, components),

@@ -26,7 +26,7 @@ struct Component {
 struct AO {
   int atom, primitive_offset, primitive_count, term_count;
   double x, y, z;
-  Component components[molecule::kMaximumAuxiliaryAoExpansionTerms];
+  Component components[molecule::kMaximumF12AoExpansionTerms];
 };
 struct Four {
   double v[4];
@@ -196,9 +196,11 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
   const auto n = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, n, derivatives);
   const unsigned max_orbital_angular =
-      (is_qualified_small_core_mdf_ecp_system(system) || allow_cartesian_g_for_spherical_parent)
-          ? std::min(4U, generated::ecp_max_orbital_angular)
-          : std::min(3U, generated::ecp_max_orbital_angular);
+      is_qualified_small_core_mdf_ecp_system(system)
+          ? std::min(6U, generated::ecp_max_orbital_angular)
+          : (allow_cartesian_g_for_spherical_parent
+                 ? std::min(4U, generated::ecp_max_orbital_angular)
+                 : std::min(3U, generated::ecp_max_orbital_angular));
   std::vector<AO> aos;
   std::vector<Primitive> primitives;
   for (const auto& shell : system.shells) {
@@ -211,7 +213,7 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     for (const auto& p : shell.primitives) primitives.push_back({p.exponent, p.coefficient});
     for (const auto& expansion :
          molecule::ao_expansions(shell.angular_momentum, system.basis_representation)) {
-      if (expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms)
+      if (expansion.size() > molecule::kMaximumF12AoExpansionTerms)
         throw std::invalid_argument("ECP AO expansion exceeds validated domain");
       AO ao{static_cast<int>(shell.atom_index),
             static_cast<int>(offset),
@@ -341,7 +343,7 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
   const auto aos = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, aos, derivatives);
   const unsigned max_orbital_angular = is_qualified_small_core_mdf_ecp_system(system)
-                                           ? std::min(4U, generated::ecp_max_orbital_angular)
+                                           ? std::min(6U, generated::ecp_max_orbital_angular)
                                            : std::min(3U, generated::ecp_max_orbital_angular);
   std::size_t primitives{};
   for (const auto& shell : system.shells) {
@@ -352,7 +354,7 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
       throw std::overflow_error("ECP primitive offsets exceed the generated index type");
     for (const auto& expansion :
          molecule::ao_expansions(shell.angular_momentum, system.basis_representation))
-      if (expansion.size() > molecule::kMaximumAuxiliaryAoExpansionTerms)
+      if (expansion.size() > molecule::kMaximumF12AoExpansionTerms)
         throw std::invalid_argument("ECP AO expansion exceeds validated domain");
   }
   const auto ao_bytes =

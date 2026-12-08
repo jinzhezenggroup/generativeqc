@@ -142,6 +142,11 @@ void write_v2_result(const generativeqc::f12::MolecularDfMp2F12Result& res,
   output->contraction_work = static_cast<uint64_t>(res.contraction_work);
 }
 
+bool is_auxiliary_only_system(const generativeqc_system* sys) noexcept {
+  return sys != nullptr && (sys->correlation_auxiliary || sys->ks_auxiliary || sys->scf_auxiliary ||
+                            sys->f12_auxiliary);
+}
+
 generativeqc_status convert_basis_slot(const generativeqc_f12_basis_slot_v1* c_slot,
                                        const char* label, generativeqc::f12::F12BasisSlot& out,
                                        std::string& detail) {
@@ -152,6 +157,11 @@ generativeqc_status convert_basis_slot(const generativeqc_f12_basis_slot_v1* c_s
   if (c_slot->orbital_system == nullptr || c_slot->cabs_system == nullptr ||
       c_slot->auxiliary_system == nullptr) {
     detail = std::string("F12 focal ") + label + " requires orbital, CABS, and auxiliary systems";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (is_auxiliary_only_system(c_slot->orbital_system)) {
+    detail =
+        std::string("F12 focal ") + label + " orbital_system cannot be an auxiliary-only handle";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   out.obs_system = c_slot->orbital_system->data;
@@ -185,6 +195,11 @@ generativeqc_status convert_additive_slot(const generativeqc_f12_additive_slot_v
   }
   if (c_slot->orbital_system == nullptr || c_slot->auxiliary_system == nullptr) {
     detail = std::string("F12 focal ") + label + " requires orbital and auxiliary systems";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (is_auxiliary_only_system(c_slot->orbital_system)) {
+    detail =
+        std::string("F12 focal ") + label + " orbital_system cannot be an auxiliary-only handle";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   out.obs_system = c_slot->orbital_system->data;
@@ -278,6 +293,11 @@ generativeqc_status generativeqc_df_mp2_f12_energy_v1(
       descriptor->auxiliary_system == nullptr) {
     generativeqc::api::set_detail_nothrow(
         &context->last_detail, "DF-MP2-F12 requires orbital, CABS, and DF auxiliary systems");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (is_auxiliary_only_system(descriptor->orbital_system)) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 orbital_system cannot be an auxiliary-only handle");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   if (descriptor->orbital_system->data.multiplicity != 1) {
@@ -440,6 +460,11 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v1(
                                           "DF-MP2-F12 force_count must equal 3 * natoms");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  if (is_auxiliary_only_system(descriptor->orbital_system)) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 orbital_system cannot be an auxiliary-only handle");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
   if (descriptor->orbital_system->data.multiplicity != 1) {
     generativeqc::api::set_detail_nothrow(
         &context->last_detail,
@@ -553,6 +578,11 @@ generativeqc_status generativeqc_df_mp2_f12_energy_v2(
         &context->last_detail, "DF-MP2-F12 v2 requires orbital, CABS, and DF auxiliary systems");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  if (is_auxiliary_only_system(descriptor->orbital_system)) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 v2 orbital_system cannot be an auxiliary-only handle");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
 
   try {
     generativeqc::f12::MolecularDfMp2F12Options options{};
@@ -615,6 +645,11 @@ generativeqc_status generativeqc_df_mp2_f12_forces_v2(
       descriptor->auxiliary_system == nullptr) {
     generativeqc::api::set_detail_nothrow(
         &context->last_detail, "DF-MP2-F12 v2 requires orbital, CABS, and DF auxiliary systems");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (is_auxiliary_only_system(descriptor->orbital_system)) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "DF-MP2-F12 v2 orbital_system cannot be an auxiliary-only handle");
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   const std::size_t expected_coords = descriptor->orbital_system->data.atoms.size() * 3;
