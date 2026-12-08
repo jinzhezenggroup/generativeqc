@@ -617,6 +617,33 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
     throw std::invalid_argument("cabs_eigenvalue_threshold must be finite and non-negative");
   }
 
+  // Enforce caller host-RAM budget in bytes before dense UHF RI 3-center allocations.
+  {
+    const std::size_t mib_bytes =
+        (options.host_budget_mib > (std::numeric_limits<std::size_t>::max() >> 20))
+            ? std::numeric_limits<std::size_t>::max()
+            : (options.host_budget_mib << 20);
+    std::size_t host_budget_bytes = 0;
+    if (options.host_memory_budget_bytes > 0 && mib_bytes > 0) {
+      host_budget_bytes = std::min(options.host_memory_budget_bytes, mib_bytes);
+    } else {
+      host_budget_bytes =
+          (options.host_memory_budget_bytes > 0) ? options.host_memory_budget_bytes : mib_bytes;
+    }
+    if (host_budget_bytes > 0) {
+      const std::size_t preflight_n_ri_ao =
+          molecule::ao_count(obs_system) + molecule::ao_count(cabs_system);
+      const std::size_t max_naux =
+          std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
+      const std::size_t allowed = (host_budget_bytes / 5) * 4 + ((host_budget_bytes % 5) * 4) / 5;
+      const std::size_t required_bytes =
+          2 * sizeof(double) * preflight_n_ri_ao * preflight_n_ri_ao * max_naux;
+      if (required_bytes > allowed) {
+        throw HostBudgetCapacityError("f12_uhf_panel", required_bytes, allowed);
+      }
+    }
+  }
+
   FullMolecularUhfF12Bundle bundle;
   bundle.has_derivatives = include_derivatives;
   bundle.separate_jk = separate_jk;

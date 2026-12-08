@@ -221,11 +221,6 @@ F12CorrectionOptions resolve_and_validate_additive_frozen_core(const F12FocalReq
   }
 
   F12CorrectionOptions resolved = in_opts;
-  const std::size_t expected_valence_frozen =
-      request.frozen_core_policy.has_value()
-          ? f12_frozen_core_orbitals_for_system(request.primary_slot.obs_system,
-                                                *request.frozen_core_policy)
-          : request.n_frozen_core;
 
   if (request.frozen_core_policy.has_value()) {
     if (in_opts.frozen_core_policy.has_value()) {
@@ -246,37 +241,26 @@ F12CorrectionOptions resolve_and_validate_additive_frozen_core(const F12FocalReq
       resolved.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
       resolved.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
     } else {
-      if (in_opts.n_frozen_valence != 0 && in_opts.n_frozen_valence != expected_valence_frozen) {
+      if (in_opts.n_frozen_valence != 0) {
         throw std::invalid_argument(std::string("F12FocalRequest incompatible core spaces: ") +
                                     slot_label + ".options.n_frozen_valence (" +
                                     std::to_string(in_opts.n_frozen_valence) +
-                                    ") conflicts with request.frozen_core_policy count (" +
-                                    std::to_string(expected_valence_frozen) + ")");
+                                    ") cannot override request.frozen_core_policy with a numeric "
+                                    "count; leave n_frozen_valence=0 to inherit or specify the "
+                                    "matching named policy");
       }
-      // Documented COUNT(0) inheritance (or matching count): inherit primary's named policy,
+      // Documented COUNT(0) inheritance: inherit primary's named policy,
       // shell-character setting, and boundary gap guard (#3602 §2 Case 5).
       resolved.frozen_core_policy = request.frozen_core_policy;
       resolved.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
       resolved.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
     }
   } else if (in_opts.frozen_core_policy.has_value()) {
-    if (in_opts.use_shell_character_frozen_core) {
-      throw std::invalid_argument(std::string("F12FocalRequest incompatible core spaces: ") +
-                                  slot_label +
-                                  " shell-character frozen core requires "
-                                  "request.frozen_core_policy and "
-                                  "request.use_shell_character_frozen_core");
-    }
-    const std::size_t slot_policy_frozen =
-        f12_frozen_core_orbitals_for_system(slot.obs_system, *in_opts.frozen_core_policy);
-    if (slot_policy_frozen != request.n_frozen_core) {
-      throw std::invalid_argument(std::string("F12FocalRequest incompatible core spaces: ") +
-                                  slot_label + ".options.frozen_core_policy freezes " +
-                                  std::to_string(slot_policy_frozen) +
-                                  " orbitals, conflicting with request.n_frozen_core (" +
-                                  std::to_string(request.n_frozen_core) + ")");
-    }
-    resolved.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
+    throw std::invalid_argument(std::string("F12FocalRequest incompatible core spaces: ") +
+                                slot_label +
+                                ".options.frozen_core_policy cannot override numeric "
+                                "request.n_frozen_core (" +
+                                std::to_string(request.n_frozen_core) + ")");
   } else {
     // Both primary and additive slot use numeric COUNT:
     // COUNT(0) on an additive slot inherits primary's n_frozen_core (#3602 §2 Case 2), whereas
@@ -1599,13 +1583,16 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     return cc_res;
   };
 
-  auto record_triples_metadata = [&](const MolecularDfCcsdF12Result& tr) {
+  auto record_triples_metadata = [&](const MolecularDfCcsdF12Result& tr, const char* slot_name,
+                                     double slot_weight) {
     out.effective_triples_model = tr.effective_triples_model;
     if (!tr.kohn_tf12_truncation.empty()) {
       out.kohn_tf12_truncation = tr.kohn_tf12_truncation;
     }
     if (tr.effective_triples_model == F12EffectiveTriplesModel::TPlusF12CoupledAmplitudes ||
         tr.effective_triples_model == F12EffectiveTriplesModel::TPlusConventionalAmplitudes) {
+      out.tplus_decomposition_slot = slot_name;
+      out.tplus_decomposition_weight = slot_weight;
       out.tplus_mp2_occ_alpha = tr.tplus_mp2_occ_alpha;
       out.tplus_f12_occ_alpha = tr.tplus_f12_occ_alpha;
       out.tplus_triples_occ_alpha = tr.tplus_triples_occ_alpha;
@@ -1668,7 +1655,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
                      cc_lo.delta_ccsd_f12b_forces, request.ccsd_slot->cardinal, cc_lo.n_obs_ao,
                      cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cpu_backends);
       if (cc_tmode != F12TriplesModel::None) {
-        record_triples_metadata(cc_lo);
+        record_triples_metadata(cc_lo, "triples", 1.0);
         out.triples_energy = cc_lo.triples_energy;
         push_component("triples", 1.0, cc_lo.triples_energy, cc_lo.triples_forces,
                        request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
@@ -1690,7 +1677,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
                      cc_hi.delta_ccsd_f12b_forces, request.high_ccsd_slot->cardinal, cc_hi.n_obs_ao,
                      cc_hi.n_cabs, cc_hi_aux, cc_hi_aux_jk, cpu_backends);
       if (cc_tmode != F12TriplesModel::None) {
-        record_triples_metadata(cc_hi);
+        if (w_trip_hi == 0.0 && w_trip_low != 0.0) {
+          record_triples_metadata(cc_lo, "triples_low", w_trip_low);
+        } else {
+          record_triples_metadata(cc_hi, "triples_high", w_trip_hi);
+        }
         out.triples_energy = w_trip_low * cc_lo.triples_energy + w_trip_hi * cc_hi.triples_energy;
         push_component("triples_low", w_trip_low, cc_lo.triples_energy, cc_lo.triples_forces,
                        request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
@@ -1713,7 +1704,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     record_cc_gate_metrics(request.triples_slot->cardinal, request.triples_enable_f12,
                            request.triples_model, t_lo, false, true);
     if (!request.high_triples_slot.has_value()) {
-      record_triples_metadata(t_lo);
+      record_triples_metadata(t_lo, "triples", 1.0);
       out.triples_energy = t_lo.triples_energy;
       push_component("triples", 1.0, t_lo.triples_energy, t_lo.triples_forces,
                      request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,
@@ -1725,7 +1716,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       const std::size_t t_hi_aux_jk = slot_aux_jk_count(*request.high_triples_slot);
       record_cc_gate_metrics(request.high_triples_slot->cardinal, request.triples_enable_f12,
                              request.triples_model, t_hi, false, true);
-      record_triples_metadata(t_hi);
+      if (w_trip_hi == 0.0 && w_trip_low != 0.0) {
+        record_triples_metadata(t_lo, "triples_low", w_trip_low);
+      } else {
+        record_triples_metadata(t_hi, "triples_high", w_trip_hi);
+      }
       out.triples_energy = w_trip_low * t_lo.triples_energy + w_trip_hi * t_hi.triples_energy;
       push_component("triples_low", w_trip_low, t_lo.triples_energy, t_lo.triples_forces,
                      request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,

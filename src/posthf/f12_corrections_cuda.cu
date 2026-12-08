@@ -13,8 +13,10 @@
 
 #include "f12/generated_f12_df_ump2_opp_cuda.cuh"
 #include "f12/generated_f12_df_ump2_same_cuda.cuh"
+#include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "molecule/basis.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "response/resident_krylov.hpp"
@@ -2349,6 +2351,27 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
       const bool separate_jk_corr = (options.df_jk_aux_system != nullptr);
       const core::System& jk_aux_system =
           separate_jk_corr ? *options.df_jk_aux_system : df_aux_system;
+      {
+        const std::size_t nbf_est = molecule::ao_count(obs_system);
+        const std::size_t max_naux =
+            std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
+        const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+        if (options.host_memory_budget_bytes > 0 && req_bytes > options.host_memory_budget_bytes) {
+          throw generativeqc::Error(
+              GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+              "F12 host budget exceeded in f12_delta_cv_cuda_host: required " +
+                  std::to_string(req_bytes) + " bytes > budget " +
+                  std::to_string(options.host_memory_budget_bytes) + " bytes");
+        }
+        if (options.device_memory_budget_bytes > 0 &&
+            req_bytes > options.device_memory_budget_bytes) {
+          throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                    "CUDA ΔCV device memory budget exceeded: required " +
+                                        std::to_string(req_bytes) + " bytes > budget " +
+                                        std::to_string(options.device_memory_budget_bytes) +
+                                        " bytes");
+        }
+      }
       const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
       const auto df_jk =
           integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
@@ -2680,6 +2703,27 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
       const bool separate_jk_corr = (options.df_jk_aux_system != nullptr);
       const core::System& jk_aux_system =
           separate_jk_corr ? *options.df_jk_aux_system : df_aux_system;
+      {
+        const std::size_t nbf_est = x2c.nbf;
+        const std::size_t max_naux =
+            std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
+        const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+        if (options.host_memory_budget_bytes > 0 && req_bytes > options.host_memory_budget_bytes) {
+          throw generativeqc::Error(
+              GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+              "F12 host budget exceeded in f12_delta_sr_cuda_host: required " +
+                  std::to_string(req_bytes) + " bytes > budget " +
+                  std::to_string(options.host_memory_budget_bytes) + " bytes");
+        }
+        if (options.device_memory_budget_bytes > 0 &&
+            req_bytes > options.device_memory_budget_bytes) {
+          throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                    "CUDA ΔSR device memory budget exceeded: required " +
+                                        std::to_string(req_bytes) + " bytes > budget " +
+                                        std::to_string(options.device_memory_budget_bytes) +
+                                        " bytes");
+        }
+      }
       const auto df_jk =
           integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
       const std::size_t nbf = x2c.nbf;

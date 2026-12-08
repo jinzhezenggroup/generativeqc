@@ -489,9 +489,20 @@ std::size_t shell_ao_width(const core::Shell& shell, core::BasisRepresentation r
   return (rep == core::kSphericalBasis) ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
 }
 
+std::size_t resolve_f12_host_budget_bytes(std::size_t host_budget_mib,
+                                          std::size_t host_memory_budget_bytes) noexcept {
+  const std::size_t mib_bytes = (host_budget_mib > (std::numeric_limits<std::size_t>::max() >> 20))
+                                    ? std::numeric_limits<std::size_t>::max()
+                                    : (host_budget_mib << 20);
+  if (host_memory_budget_bytes > 0 && mib_bytes > 0) {
+    return std::min(host_memory_budget_bytes, mib_bytes);
+  }
+  return (host_memory_budget_bytes > 0) ? host_memory_budget_bytes : mib_bytes;
+}
+
 std::vector<AuxShellTile> plan_auxiliary_shell_tiles(const core::System& aux_system,
                                                      std::size_t n_ri_ao,
-                                                     std::size_t host_budget_mib,
+                                                     std::size_t host_budget_bytes,
                                                      std::size_t max_aux_tile_rows,
                                                      const char* phase_name) {
   if (aux_system.shells.empty()) {
@@ -510,9 +521,8 @@ std::vector<AuxShellTile> plan_auxiliary_shell_tiles(const core::System& aux_sys
   const std::size_t bytes_per_row =
       2 * sizeof(double) * n_ri_ao * n_ri_ao;  // AO 3-center panel + staging/pullback copy
   std::size_t row_limit = total_rows;
-  if (host_budget_mib > 0) {
-    const std::size_t budget_bytes = host_budget_mib << 20;
-    const std::size_t allowed = (4 * budget_bytes) / 5;
+  if (host_budget_bytes > 0) {
+    const std::size_t allowed = (host_budget_bytes / 5) * 4 + ((host_budget_bytes % 5) * 4) / 5;
     const std::size_t min_tile_bytes = bytes_per_row * widest_shell;
     if (min_tile_bytes > allowed) {
       throw HostBudgetCapacityError(phase_name, min_tile_bytes, allowed);
@@ -948,14 +958,16 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   // any dense [n_ri_ao^2, n_aux] AO panels (#3531).
   const std::size_t preflight_n_ri_ao =
       molecule::ao_count(obs_system) + molecule::ao_count(cabs_system);
+  const std::size_t effective_host_budget_bytes =
+      resolve_f12_host_budget_bytes(options.host_budget_mib, options.host_memory_budget_bytes);
   bundle.jk_aux_tiles =
-      plan_auxiliary_shell_tiles(jk_aux_system, preflight_n_ri_ao, options.host_budget_mib,
+      plan_auxiliary_shell_tiles(jk_aux_system, preflight_n_ri_ao, effective_host_budget_bytes,
                                  options.max_aux_tile_rows, "f12_jk_panel");
   bundle.corr_aux_tiles =
-      separate_jk
-          ? plan_auxiliary_shell_tiles(df_aux_system, preflight_n_ri_ao, options.host_budget_mib,
-                                       options.max_aux_tile_rows, "f12_corr_panel")
-          : bundle.jk_aux_tiles;
+      separate_jk ? plan_auxiliary_shell_tiles(df_aux_system, preflight_n_ri_ao,
+                                               effective_host_budget_bytes,
+                                               options.max_aux_tile_rows, "f12_corr_panel")
+                  : bundle.jk_aux_tiles;
 
   // 1. Run closed-shell DF-RHF on OBS + JK DF auxiliary basis.
   bundle.rhf = run_closed_shell_df_rhf(obs_system, jk_aux_system, include_derivatives, options);

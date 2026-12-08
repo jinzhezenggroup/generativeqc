@@ -374,6 +374,9 @@ struct F12FocalResult {
    * (#3602 §2/§3a/§6). */
   F12EffectiveTriplesModel effective_triples_model{F12EffectiveTriplesModel::None};
   std::string kohn_tf12_truncation;
+  /** Focal slot name and linear weight corresponding to the single-endpoint (T+) arrays below. */
+  std::string tplus_decomposition_slot;
+  double tplus_decomposition_weight{0.0};
   std::vector<double> tplus_mp2_occ_alpha;
   std::vector<double> tplus_f12_occ_alpha;
   std::vector<double> tplus_triples_occ_alpha;

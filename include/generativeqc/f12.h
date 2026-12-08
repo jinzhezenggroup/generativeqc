@@ -540,6 +540,11 @@ typedef struct generativeqc_f12_focal_report_summary_v1 {
   char effective_triples_model_name[64];
   /** Null-terminated Köhn (T)-F12 truncation descriptor (empty when Köhn (T)-F12 did not run). */
   char kohn_tf12_truncation[64];
+  /** Null-terminated focal slot name described by the single-endpoint (T+) arrays (empty if none).
+   */
+  char tplus_decomposition_slot[32];
+  /** Linear weight of `tplus_decomposition_slot` in the assembled triples energy. */
+  double tplus_decomposition_weight;
   size_t quarantine_reason_count;
   size_t warning_count;
   size_t gate_a_hard_count;

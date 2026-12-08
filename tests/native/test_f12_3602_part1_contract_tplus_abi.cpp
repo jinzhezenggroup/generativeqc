@@ -478,6 +478,26 @@ void test_section2_frozen_core_contract_and_null_cabs() {
     require(st == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
             std::string("§2 Case 4: explicit COUNT(2) on ") + (test_sr ? "ΔSR" : "ΔCV") +
                 " must be rejected against primary VALENCE_FC");
+
+    // Case 4b: Primary VALENCE_FC (n=1), explicit numeric COUNT(1) matches count by coincidence
+    // -> must still be rejected rather than silently accepting a numeric override.
+    add.n_frozen_valence = 1;
+    const auto st_same = generativeqc_f12_focal_execute_v2(ctx.ptr, &req, &out, 0, nullptr, 0,
+                                                           nullptr, nullptr, nullptr);
+    require(st_same == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            std::string("§2 Case 4b: explicit COUNT(1) on ") + (test_sr ? "ΔSR" : "ΔCV") +
+                " must be rejected against primary VALENCE_FC even when counts coincide");
+
+    // Case 4c: Numeric primary (n=0), explicit named ALL_ACTIVE on additive slot -> rejected.
+    add.frozen_core_policy = GENERATIVEQC_F12_FROZEN_CORE_ALL_ACTIVE;
+    add.n_frozen_valence = 0;
+    req.base.frozen_core_policy = GENERATIVEQC_F12_FROZEN_CORE_COUNT;
+    req.base.n_frozen_core = 0;
+    const auto st_named_on_num = generativeqc_f12_focal_execute_v2(ctx.ptr, &req, &out, 0, nullptr,
+                                                                   0, nullptr, nullptr, nullptr);
+    require(st_named_on_num == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            std::string("§2 Case 4c: named policy on ") + (test_sr ? "ΔSR" : "ΔCV") +
+                " must be rejected against numeric primary COUNT(0)");
   }
 
   // Case 5: Primary VALENCE_FC, ΔCV or ΔSR explicitly VALENCE_FC_SPD -> rejected.
@@ -956,6 +976,9 @@ void test_section6_c_abi_v2_diagnostics_and_lifetime() {
             "effective_triples_model enum mismatch");
     require(std::string(sum.effective_triples_model_name) == "tplus_conventional_amplitudes",
             "effective_triples_model_name mismatch");
+    require(std::string(sum.tplus_decomposition_slot) == "triples" &&
+                std::abs(sum.tplus_decomposition_weight - 1.0) < 1e-12,
+            "tplus_decomposition_slot/weight mismatch for single triples slot");
     require(sum.slot_count == 6,
             "expected 6 slot records (primary, high_cardinal, ccsd, delta_cv, delta_sr_nr/x2c)");
 
@@ -1080,6 +1103,25 @@ void test_section6_c_abi_v2_diagnostics_and_lifetime() {
                 s1.tplus_beta_count == 3,
             "concurrent UHF report handle corrupted");
     require(std::abs(energies[0] - energies[1]) > 0.1, "concurrent RHF vs UHF energies distinct");
+  }
+
+  // Enforced v2 host memory budget: tiny 1-byte budget must fail before panel allocation.
+  {
+    const auto wf = build_water(0, 1);
+    ScopedSystem o(ctx.ptr, wf.obs_d);
+    ScopedSystem c(ctx.ptr, wf.cabs_d);
+    ScopedSystem r(ctx.ptr, wf.ri_aux);
+    ScopedSystem j(ctx.ptr, wf.jk_aux);
+    const auto ps = make_c_basis_slot(o.ptr, c.ptr, r.ptr, j.ptr, 2, 0.9);
+    auto req = make_c_request_v2();
+    req.base.primary_slot = &ps;
+    req.host_memory_budget_bytes = 1;
+    auto out = make_c_result_v1();
+    ScopedReport rep;
+    const auto st = generativeqc_f12_focal_execute_v2(ctx.ptr, &req, &out, 0, nullptr, 0, nullptr,
+                                                      nullptr, &rep.ptr);
+    require(st == GENERATIVEQC_STATUS_OUT_OF_MEMORY && rep.ptr == nullptr,
+            "host_memory_budget_bytes=1 must return GENERATIVEQC_STATUS_OUT_OF_MEMORY");
   }
 
   // NULL-safe destroy.

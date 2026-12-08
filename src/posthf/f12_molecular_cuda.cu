@@ -144,6 +144,17 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   const std::size_t aux_ri = n_aux * n_ri;
   const std::size_t aux_sq = n_aux * n_aux;
 
+  if (options.device_memory_budget_bytes > 0) {
+    const std::size_t req_device_bytes =
+        sizeof(double) * (4 * aux_sq + 2 * n_ri_sq + 6 * (na + nb) * aux_ri);
+    if (req_device_bytes > options.device_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "CUDA UHF DF-MP2-F12 device memory budget exceeded: required " +
+                                    std::to_string(req_device_bytes) + " bytes > budget " +
+                                    std::to_string(options.device_memory_budget_bytes) + " bytes");
+    }
+  }
+
   DeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
@@ -716,6 +727,19 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   const std::size_t n_ri_sq = n_ri * n_ri;
   const std::size_t aux_ri = n_aux * n_ri;
   const std::size_t aux_sq = n_aux * n_aux;
+
+  if (options.device_memory_budget_bytes > 0) {
+    namespace cabs_aot_budget = generativeqc::f12::cabs_cuda_generated;
+    const std::size_t req_device_bytes =
+        sizeof(double) * (cabs_aot_budget::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk) +
+                          3 * n_ri_sq + 4 * aux_sq + 6 * n_occ * aux_ri);
+    if (req_device_bytes > options.device_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "CUDA RHF DF-MP2-F12 device memory budget exceeded: required " +
+                                    std::to_string(req_device_bytes) + " bytes > budget " +
+                                    std::to_string(options.device_memory_budget_bytes) + " bytes");
+    }
+  }
 
   DeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");

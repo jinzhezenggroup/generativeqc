@@ -25,6 +25,8 @@ struct generativeqc_f12_focal_report_v1 {
   generativeqc::f12::F12EffectiveTriplesModel effective_triples_model{
       generativeqc::f12::F12EffectiveTriplesModel::None};
   std::string kohn_tf12_truncation;
+  std::string tplus_decomposition_slot;
+  double tplus_decomposition_weight{0.0};
   std::vector<double> tplus_mp2_occ_alpha;
   std::vector<double> tplus_f12_occ_alpha;
   std::vector<double> tplus_triples_occ_alpha;
@@ -1136,6 +1138,8 @@ generativeqc_status execute_f12_focal_common(
       report->diagnostics = res.diagnostics;
       report->effective_triples_model = res.effective_triples_model;
       report->kohn_tf12_truncation = res.kohn_tf12_truncation;
+      report->tplus_decomposition_slot = res.tplus_decomposition_slot;
+      report->tplus_decomposition_weight = res.tplus_decomposition_weight;
       report->tplus_mp2_occ_alpha = res.tplus_mp2_occ_alpha;
       report->tplus_f12_occ_alpha = res.tplus_f12_occ_alpha;
       report->tplus_triples_occ_alpha = res.tplus_triples_occ_alpha;
@@ -1307,6 +1311,9 @@ generativeqc_status generativeqc_f12_focal_report_get_summary_v1(
       generativeqc::f12::f12_effective_triples_model_name(report->effective_triples_model));
   std::snprintf(summary->kohn_tf12_truncation, sizeof(summary->kohn_tf12_truncation), "%s",
                 report->kohn_tf12_truncation.c_str());
+  std::snprintf(summary->tplus_decomposition_slot, sizeof(summary->tplus_decomposition_slot), "%s",
+                report->tplus_decomposition_slot.c_str());
+  summary->tplus_decomposition_weight = report->tplus_decomposition_weight;
   summary->quarantine_reason_count = report->sanity_report.quarantine_reasons.size();
   summary->warning_count = report->sanity_report.warnings.size();
   summary->gate_a_hard_count = report->sanity_report.gate_a_hard_flags.size();

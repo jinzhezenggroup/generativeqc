@@ -19,6 +19,7 @@
 #include "f12/generated_f12_ordinary_df_factors_cpu.hpp"
 #include "f12/generated_f12_tf12_kohn_cpu.hpp"
 #include "f12/generated_f12_tplus_cpu.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
@@ -2554,6 +2555,18 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
                                           const F12CorrectionOptions& options) {
   const bool separate_jk_corr = (options.df_jk_aux_system != nullptr);
   const core::System& jk_aux_system = separate_jk_corr ? *options.df_jk_aux_system : df_aux_system;
+  if (options.host_memory_budget_bytes > 0) {
+    const std::size_t nbf_est = molecule::ao_count(obs_system);
+    const std::size_t max_naux =
+        std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
+    const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+    if (req_bytes > options.host_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "F12 host budget exceeded in f12_delta_cv_cpu: required " +
+                                    std::to_string(req_bytes) + " bytes > budget " +
+                                    std::to_string(options.host_memory_budget_bytes) + " bytes");
+    }
+  }
   const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
   const auto df_jk = integrals::build_density_fitting_integrals(obs_system, jk_aux_system,
                                                                 /*include_derivatives=*/false, 0.0);
@@ -2750,6 +2763,20 @@ DeltaCvResult compute_delta_cv_df_mp2_cpu(const core::System& obs_system,
 DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
                                           const core::System& df_aux_system,
                                           const F12CorrectionOptions& options) {
+  if (options.host_memory_budget_bytes > 0) {
+    const core::System& jk_aux_check =
+        (options.df_jk_aux_system != nullptr) ? *options.df_jk_aux_system : df_aux_system;
+    const std::size_t nbf_est = molecule::ao_count(obs_system);
+    const std::size_t max_naux =
+        std::max(molecule::ao_count(jk_aux_check), molecule::ao_count(df_aux_system));
+    const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+    if (req_bytes > options.host_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "F12 host budget exceeded in f12_delta_sr_cpu: required " +
+                                    std::to_string(req_bytes) + " bytes > budget " +
+                                    std::to_string(options.host_memory_budget_bytes) + " bytes");
+    }
+  }
   integrals::X2c1eState owned_x2c;
   const integrals::X2c1eState* x2c_ptr = options.retained_x2c_state;
   if (x2c_ptr == nullptr) {
