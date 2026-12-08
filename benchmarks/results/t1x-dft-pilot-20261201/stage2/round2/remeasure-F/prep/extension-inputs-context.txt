@@ -1,0 +1,6 @@
+2026-12-08T05:12:24Z
+gqc-dft-t1x-wb97x-1207c--b6b2a3d97926-cllwx2lasg
+81deebd3f8bfba71d3e0671fde5423b88f4be5f50fb69100e4e83cb8ed1b3229  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/remeasure-F/prep/make_inputs.py
+de892a63c93977dfbff1095d31bfa58e0f5c4715aafcf866bd2377d0d249dddf  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/stage2/round2/remeasure-F/frozen/manifest-v3.json
+-rw-r--r-- 1 root root 6623929000 Dec  1 17:03 /inspire/hdd/global_user/czxs25220150/datasets/transition1x/figshare-19614657-v4/Transition1x.h5
+2026-12-08T05:12:33Z

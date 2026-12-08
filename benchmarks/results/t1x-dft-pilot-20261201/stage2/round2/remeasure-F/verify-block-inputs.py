@@ -1,9 +1,12 @@
 """Re-measurement on F. Check that an input directory carries exactly the registered block.
 
 The checks are the registered gate's `verify_inputs`, applied to the measure, extension or tune
-block of `manifest-v3.json` (sha256 de892a63...). No structure is computed.
+block of `manifest-v3.json` (sha256 de892a63...). No structure is computed. In addition, each
+stream's warm-up ID and coordinates must be the manifest's warm-up. With `--short-of DIR` the block
+must be `tune` and each stream's IDs must be the first three protocol IDs in DIR/ids-protocol, which
+is how the start-up and thread steps' short inputs were written (remote/make_input_variants.sh).
 
-Usage: python -I verify-block-inputs.py MANIFEST.json INPUT_DIR BLOCK
+Usage: python -I verify-block-inputs.py MANIFEST.json INPUT_DIR BLOCK [--short-of FULL_INPUT_DIR]
 """
 import hashlib
 import json
@@ -17,7 +20,13 @@ EXPECTED_STREAMS = {"measure": 60, "extension": 48, "tune": 12}
 
 
 def main():
-    manifest_path, inputs, block = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+    manifest_path, inputs, block, *rest = sys.argv[1:]
+    manifest_path, inputs = Path(manifest_path), Path(inputs)
+    short_of = None
+    if rest:
+        if len(rest) != 2 or rest[0] != "--short-of" or block != "tune":
+            raise ValueError("usage: MANIFEST INPUT_DIR BLOCK [--short-of FULL_INPUT_DIR] (tune only)")
+        short_of = Path(rest[1])
     if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != MANIFEST_SHA:
         raise ValueError("manifest differs from the registered manifest-v3.json")
     manifest = json.loads(manifest_path.read_text())
@@ -32,13 +41,27 @@ def main():
         stream = row["stream"]
         geometry = geometries[stream]
         samples = row["samples"]
-        ids = (inputs / "ids" / f"{stream.replace('/', '__')}.txt").read_text().split()
-        if ids != [sample["id"] for sample in samples] or len(set(ids)) != len(ids):
+        name = f"{stream.replace('/', '__')}.txt"
+        ids = (inputs / "ids" / name).read_text().split()
+        if short_of is None:
+            expected = [sample["id"] for sample in samples]
+        else:
+            expected = (short_of / "ids-protocol" / name).read_text().split()[:3]
+            by_id = {sample["id"]: sample for sample in samples}
+            if len(expected) != 3 or any(sid not in by_id for sid in expected):
+                raise ValueError(f"{stream} protocol IDs are not counted manifest samples")
+            samples = [by_id[sid] for sid in expected]
+        if ids != expected or len(set(ids)) != len(ids):
             raise ValueError(f"{stream} counted IDs differ from the manifest")
         if geometry["symbols"] != row["symbols"] or geometry["units"] != "angstrom":
             raise ValueError(f"{stream} geometry metadata differs from the manifest")
-        if geometry["warmup"] not in geometry["samples"] or geometry["warmup"] in ids:
-            raise ValueError(f"{stream} warm-up structure missing or counted")
+        warmup = row["warmup"]
+        if geometry["warmup"] != warmup["id"] or warmup["id"] in ids:
+            raise ValueError(f"{stream} warm-up structure differs from the manifest or is counted")
+        wcoords = geometry["samples"][warmup["id"]]
+        wpayload = b"".join(struct.pack("<3d", *xyz) for xyz in wcoords)
+        if len(wcoords) != len(row["symbols"]) or hashlib.sha256(wpayload).hexdigest() != warmup["coord_sha256"]:
+            raise ValueError(f"{stream} warm-up coordinates differ from the manifest")
         for sample in samples:
             sid = sample["id"]
             coords = geometry["samples"][sid]
@@ -50,8 +73,8 @@ def main():
             if hashlib.sha256(payload).hexdigest() != sample["coord_sha256"]:
                 raise ValueError(f"{sid} coordinate hash differs from manifest")
             counted += 1
-    print(json.dumps({"block": block, "streams": len(targets), "counted": counted,
-                      "inputs": str(inputs)}))
+    print(json.dumps({"block": block, "short_of": str(short_of) if short_of else None,
+                      "streams": len(targets), "counted": counted, "inputs": str(inputs)}))
 
 
 if __name__ == "__main__":
