@@ -179,6 +179,11 @@ struct FocalCombineResult {
     std::span<const double> component_forces, std::size_t n_coords, cublasHandle_t handle,
     cudaStream_t stream = nullptr);
 
+/** Device-owning wrapper around `combine_focal_components_cuda` using compiler AOT kernels. */
+[[nodiscard]] FocalCombineResult combine_focal_components_cuda_device(
+    std::span<const double> weights, std::span<const double> component_energies,
+    std::span<const double> component_forces, std::size_t n_coords, int device_id = 0);
+
 #endif  // GENERATIVEQC_HAS_CUDA
 
 }  // namespace generativeqc::f12

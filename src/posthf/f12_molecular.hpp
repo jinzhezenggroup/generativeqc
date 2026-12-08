@@ -214,6 +214,8 @@ struct MolecularDfMp2F12Result {
   /** Maximum entrywise subspace alignment error max_{i,j} |(O^T O - I)_{ij}| when
    * reference_active_occ_mo is provided. */
   double same_root_subspace_error{0.0};
+  /** Per-stage executed backends (energy, response/VJP, nuclear force pullback, #3588 2.3). */
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Resolve sorted active canonical occupied indices in `[0, n_occ_full)` from either an
@@ -510,7 +512,7 @@ class MolecularF12ForceSession {
   [[nodiscard]] static MolecularF12ForceSession prepare(
       const core::System& obs_system, const core::System& cabs_system,
       const core::System& df_aux_system, bool with_derivatives,
-      const MolecularDfMp2F12Options& options = {});
+      const MolecularDfMp2F12Options& options = {}, bool build_obs_corr_df = true);
 
   [[nodiscard]] const PreparedMolecularF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;
@@ -519,7 +521,8 @@ class MolecularF12ForceSession {
   [[nodiscard]] const std::vector<double>& fit_coul_obs() const;
   [[nodiscard]] std::vector<double> hf_forces() const;
   [[nodiscard]] std::vector<double> pullback_forces(const MolecularF12RiCotangents& cot,
-                                                    std::size_t& work_acc) const;
+                                                    std::size_t& work_acc,
+                                                    bool* used_ozaki_out = nullptr) const;
 
  private:
   explicit MolecularF12ForceSession(std::shared_ptr<detail::FullMolecularF12Bundle> impl);

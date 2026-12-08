@@ -15,6 +15,25 @@
 
 namespace generativeqc::f12 {
 
+/** Per-stage executed backend telemetry for native F12 workflows (#3588 2.3).
+ *
+ * Records where each stage actually ran (`kCpuReferenceBackend`, `kCudaBackend`, or
+ * `kHybridCudaBackend` when a stage combines GPU contractions/VJPs with host CPHF/integral
+ * pullback). `overall_backend` aggregates only the stages executed by the request.
+ */
+struct F12ExecutionBackends {
+  core::Backend overall_backend{core::kCpuReferenceBackend};
+  core::Backend energy_backend{core::kCpuReferenceBackend};
+  core::Backend response_backend{core::kCpuReferenceBackend};
+  core::Backend force_backend{core::kCpuReferenceBackend};
+};
+
+/** Combine two executed backend tags into an accurate aggregate backend (#3588 2.3). */
+[[nodiscard]] inline core::Backend merge_f12_backends(core::Backend a, core::Backend b) noexcept {
+  if (a == b) return a;
+  return core::kHybridCudaBackend;
+}
+
 /** Correlation-space frozen-core policy (#3529, Peterson/Hill cc-pVXZ-F12 & W1-F12).
  *
  * Unifies Na, Mg, and Al (Z <= 13) to freeze 1s only (1 spatial orbital) in both
@@ -163,6 +182,8 @@ struct DeltaCvResult {
   std::vector<double> mp2_valence_forces;
   /** Exact analytic Cartesian nuclear forces of CV DF-MP2 correlation [3 * n_atoms]. */
   std::vector<double> mp2_cv_forces;
+  /** Per-stage executed backends (energy, CPHF/response, nuclear force pullback, #3588 2.3). */
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Result of a native #3205 scalar-relativistic correction ΔSR = E(X2C-1e) - E(nonrel)
@@ -205,6 +226,8 @@ struct DeltaSrResult {
   std::size_t scf_iterations_x2c{0};
   /** True iff the CUDA device path completed without falling back to CPU. */
   bool executed_on_cuda{false};
+  /** Per-stage executed backends (energy, CPHF/response, nuclear force pullback, #3588 2.3). */
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Evaluate #3205 same-determinant DF-MP2 core-valence energy and analytic nuclear forces. */

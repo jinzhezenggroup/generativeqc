@@ -15,6 +15,8 @@
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
 #include "posthf/f12_runtime.hpp"
+#include "runtime/cuda_device_scope.hpp"
+#include "tensor/cuda_contraction.cuh"
 
 namespace generativeqc::f12 {
 namespace {
@@ -588,6 +590,33 @@ FocalCombineResult combine_focal_components_cuda(std::span<const double> weights
   }
   result.total_energy = energy_vec[0];
   return result;
+}
+
+FocalCombineResult combine_focal_components_cuda_device(std::span<const double> weights,
+                                                        std::span<const double> component_energies,
+                                                        std::span<const double> component_forces,
+                                                        std::size_t n_coords, int device_id) {
+  auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CUDA device scope"); };
+  runtime::CudaDeviceScope device_scope(device_id, cuda_throw);
+  cudaStream_t stream = nullptr;
+  check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+             "cudaStreamCreateWithFlags");
+  try {
+    tensor::CudaContractionContext blas_ctx;
+    if (!blas_ctx.prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
+        blas_ctx.handle() == nullptr) {
+      throw std::runtime_error("failed to prepare CUDA contraction context for focal combine");
+    }
+    const auto result = combine_focal_components_cuda(weights, component_energies, component_forces,
+                                                      n_coords, blas_ctx.handle(), stream);
+    blas_ctx.reset();
+    cudaStreamDestroy(stream);
+    return result;
+  } catch (...) {
+    cudaStreamSynchronize(stream);
+    cudaStreamDestroy(stream);
+    throw;
+  }
 }
 
 }  // namespace generativeqc::f12

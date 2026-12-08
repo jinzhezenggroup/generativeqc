@@ -853,6 +853,11 @@ void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle,
   const std::size_t n_mo = bundle.n_mo_obs;
   const auto& df_corr = bundle.df_coul_corr();
   const auto& metric_corr = bundle.coul_metric_corr();
+  if (df_corr.three_center.empty()) {
+    throw std::invalid_argument(
+        "populate_obs_corr_df_tensors requires untiled correlation DF storage "
+        "(host_budget_mib / max_aux_tile_rows tiled storage is not supported for CCSD/triples)");
+  }
   bundle.raw_coul_obs.assign(n_aux * n_mo * n_mo, 0.0);
   std::vector<double> ao_slice(n_obs_ao * n_obs_ao, 0.0);
   std::vector<double> half(n_obs_ao * n_mo, 0.0);
@@ -2566,12 +2571,14 @@ MolecularF12ForceSession::MolecularF12ForceSession(
     std::shared_ptr<detail::FullMolecularF12Bundle> impl)
     : impl_(std::move(impl)) {}
 
-MolecularF12ForceSession MolecularF12ForceSession::prepare(
-    const core::System& obs_system, const core::System& cabs_system,
-    const core::System& df_aux_system, bool with_derivatives,
-    const MolecularDfMp2F12Options& options) {
+MolecularF12ForceSession MolecularF12ForceSession::prepare(const core::System& obs_system,
+                                                           const core::System& cabs_system,
+                                                           const core::System& df_aux_system,
+                                                           bool with_derivatives,
+                                                           const MolecularDfMp2F12Options& options,
+                                                           bool build_obs_corr_df) {
   auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(build_full_molecular_f12_bundle(
-      obs_system, cabs_system, df_aux_system, with_derivatives, options, true));
+      obs_system, cabs_system, df_aux_system, with_derivatives, options, build_obs_corr_df));
   return MolecularF12ForceSession(std::move(bundle));
 }
 
@@ -2593,12 +2600,14 @@ std::vector<double> MolecularF12ForceSession::hf_forces() const {
                                impl_->linalg_plan);
 }
 std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12RiCotangents& cot,
-                                                              std::size_t& work_acc) const {
+                                                              std::size_t& work_acc,
+                                                              bool* used_ozaki_out) const {
   if (!impl_->has_derivatives) {
     throw std::logic_error(
         "MolecularF12ForceSession::pullback_forces requires prepare(..., with_derivatives=true)");
   }
-  return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc);
+  return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc,
+                                          used_ozaki_out);
 }
 
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,

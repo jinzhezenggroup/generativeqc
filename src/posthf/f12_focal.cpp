@@ -746,7 +746,10 @@ SameRootDiagnostic check_same_root_continuity_cpu(
   return diag;
 }
 
-F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
+F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_cuda,
+                                      int device_id) {
+  (void)use_cuda;
+  (void)device_id;
   validate_focal_request_geometry(request);
   const bool use_uhf = request.unrestricted || (request.primary_slot.obs_system.multiplicity != 1);
 
@@ -1004,7 +1007,12 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     double cc_lo_inc = 0.0, cc_hi_inc = 0.0;
     bool has_cc_lo = false, has_cc_hi = false;
     for (const auto& c : sres.components) {
-      out.components.push_back(F12FocalComponentRecord{c.name, c.weight, c.energy, c.forces});
+      F12FocalComponentRecord rec{};
+      rec.name = c.name;
+      rec.weight = c.weight;
+      rec.energy = c.energy;
+      rec.forces = c.forces;
+      out.components.push_back(std::move(rec));
       if (c.name == "hf_cabs" || c.name == "hf_cabs_low") {
         prim_hf_cabs = c.energy;
         has_prim_hf = true;
@@ -1136,15 +1144,39 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   out.is_unrestricted = use_uhf;
 
   auto push_component = [&](std::string name, double weight, double energy,
-                            std::vector<double> forces) {
+                            std::vector<double> forces, int cardinal, std::size_t n_obs_ao,
+                            std::size_t n_cabs, std::size_t n_aux, std::size_t n_aux_jk,
+                            const F12ExecutionBackends& backends) {
     if (request.compute_forces && forces.size() != n_coords) {
       throw std::runtime_error("focal component force vector length mismatch for " + name);
     }
     if (!request.compute_forces) {
       forces.assign(n_coords, 0.0);
     }
-    out.components.push_back(
-        F12FocalComponentRecord{std::move(name), weight, energy, std::move(forces)});
+    F12FocalComponentRecord rec{};
+    rec.name = std::move(name);
+    rec.weight = weight;
+    rec.energy = energy;
+    rec.forces = std::move(forces);
+    rec.cardinal = cardinal;
+    rec.n_obs_ao = n_obs_ao;
+    rec.n_cabs = n_cabs;
+    rec.n_aux = n_aux;
+    rec.n_aux_jk = n_aux_jk;
+    rec.execution_backends = backends;
+    out.components.push_back(std::move(rec));
+  };
+
+  auto run_mp2_slot = [&](const F12BasisSlot& slot,
+                          const MolecularDfMp2F12Options& opts) -> MolecularDfMp2F12Result {
+#if GENERATIVEQC_HAS_CUDA
+    if (use_cuda) {
+      return compute_molecular_df_mp2_f12_cuda_device(slot.obs_system, slot.cabs_system,
+                                                      slot.df_aux_system, device_id, opts);
+    }
+#endif
+    return compute_molecular_df_mp2_f12_cpu(slot.obs_system, slot.cabs_system, slot.df_aux_system,
+                                            opts);
   };
 
   // Validate all two-point CBS weights up front before launching expensive slot calculations.
@@ -1181,9 +1213,7 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   // 1. Primary (or lower-cardinal) HF+CABS & MP2-F12 slot.
   const auto low_opts = make_mp2_options(request.primary_slot, request, request.compute_forces,
                                          use_uhf, !use_uhf && request.check_external_stability);
-  const auto low_res = compute_molecular_df_mp2_f12_cpu(
-      request.primary_slot.obs_system, request.primary_slot.cabs_system,
-      request.primary_slot.df_aux_system, low_opts);
+  const auto low_res = run_mp2_slot(request.primary_slot, low_opts);
   out.contraction_work += low_res.contraction_work;
   out.primary_n_occ = low_res.n_occ;
   out.primary_n_occ_beta = low_res.is_unrestricted ? low_res.n_occ_beta : 0;
@@ -1301,8 +1331,12 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       sum_forces(low_res.mp2_ordinary_forces, low_res.f12_correction_forces, "primary mp2+f12");
 
   if (!request.high_cardinal_slot.has_value()) {
-    push_component("hf_cabs", 1.0, low_hf_cabs_e, low_hf_cabs_f);
-    push_component("mp2_f12_corr", 1.0, low_mp2_f12_e, low_mp2_f12_f);
+    push_component("hf_cabs", 1.0, low_hf_cabs_e, low_hf_cabs_f, request.primary_slot.cardinal,
+                   low_res.n_obs_ao, low_res.n_cabs, low_res.n_aux, low_res.n_aux_jk,
+                   low_res.execution_backends);
+    push_component("mp2_f12_corr", 1.0, low_mp2_f12_e, low_mp2_f12_f, request.primary_slot.cardinal,
+                   low_res.n_obs_ao, low_res.n_cabs, low_res.n_aux, low_res.n_aux_jk,
+                   low_res.execution_backends);
     out.hf_cabs_energy = low_hf_cabs_e;
     out.mp2_f12_corr_energy = low_mp2_f12_e;
   } else {
@@ -1313,8 +1347,7 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     populate_warm_start(hi_opts, hi.obs_system, sigma_a, sigma_b, warm_used);
     MolecularDfMp2F12Result hi_res;
     try {
-      hi_res = compute_molecular_df_mp2_f12_cpu(hi.obs_system, hi.cabs_system, hi.df_aux_system,
-                                                hi_opts);
+      hi_res = run_mp2_slot(hi, hi_opts);
     } catch (const std::runtime_error&) {
       if (!warm_used) {
         throw;
@@ -1323,8 +1356,7 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       hi_opts.initial_density_alpha.clear();
       hi_opts.initial_density_beta.clear();
       warm_used = false;
-      hi_res = compute_molecular_df_mp2_f12_cpu(hi.obs_system, hi.cabs_system, hi.df_aux_system,
-                                                hi_opts);
+      hi_res = run_mp2_slot(hi, hi_opts);
     }
     out.contraction_work += hi_res.contraction_work;
     // Report spin contamination from the highest-cardinal F12 determinant (#3588 Section 4.1).
@@ -1349,10 +1381,18 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     const auto hi_mp2_f12_f = sum_forces(hi_res.mp2_ordinary_forces, hi_res.f12_correction_forces,
                                          "high_cardinal mp2+f12");
 
-    push_component("hf_cabs_low", w_hf_low, low_hf_cabs_e, low_hf_cabs_f);
-    push_component("hf_cabs_high", w_hf_hi, hi_hf_cabs_e, hi_hf_cabs_f);
-    push_component("mp2_f12_corr_low", w_corr_low, low_mp2_f12_e, low_mp2_f12_f);
-    push_component("mp2_f12_corr_high", w_corr_hi, hi_mp2_f12_e, hi_mp2_f12_f);
+    push_component("hf_cabs_low", w_hf_low, low_hf_cabs_e, low_hf_cabs_f,
+                   request.primary_slot.cardinal, low_res.n_obs_ao, low_res.n_cabs, low_res.n_aux,
+                   low_res.n_aux_jk, low_res.execution_backends);
+    push_component("hf_cabs_high", w_hf_hi, hi_hf_cabs_e, hi_hf_cabs_f, hi.cardinal,
+                   hi_res.n_obs_ao, hi_res.n_cabs, hi_res.n_aux, hi_res.n_aux_jk,
+                   hi_res.execution_backends);
+    push_component("mp2_f12_corr_low", w_corr_low, low_mp2_f12_e, low_mp2_f12_f,
+                   request.primary_slot.cardinal, low_res.n_obs_ao, low_res.n_cabs, low_res.n_aux,
+                   low_res.n_aux_jk, low_res.execution_backends);
+    push_component("mp2_f12_corr_high", w_corr_hi, hi_mp2_f12_e, hi_mp2_f12_f, hi.cardinal,
+                   hi_res.n_obs_ao, hi_res.n_cabs, hi_res.n_aux, hi_res.n_aux_jk,
+                   hi_res.execution_backends);
     out.hf_cabs_energy = w_hf_low * low_hf_cabs_e + w_hf_hi * hi_hf_cabs_e;
     out.mp2_f12_corr_energy = w_corr_low * low_mp2_f12_e + w_corr_hi * hi_mp2_f12_e;
   }
@@ -1434,36 +1474,55 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     }
   };
 
+  const F12ExecutionBackends cpu_backends{};
+  auto slot_aux_jk_count = [](const F12BasisSlot& slot) -> std::size_t {
+    return slot.df_jk_aux_system.has_value() ? molecule::ao_count(*slot.df_jk_aux_system)
+                                             : molecule::ao_count(slot.df_aux_system);
+  };
+
   // 2a. Optional high-level ΔCCSD-F12b slot(s) (+ same-slot triples when triples_slot is unset).
   if (request.ccsd_slot.has_value()) {
     const F12TriplesModel cc_tmode =
         request.triples_slot.has_value() ? F12TriplesModel::None : request.triples_model;
     const auto cc_lo = run_cc_slot("ccsd", *request.ccsd_slot, request.ccsd_enable_f12, cc_tmode);
+    const std::size_t cc_lo_aux = molecule::ao_count(request.ccsd_slot->df_aux_system);
+    const std::size_t cc_lo_aux_jk = slot_aux_jk_count(*request.ccsd_slot);
     record_cc_gate_metrics(request.ccsd_slot->cardinal, request.ccsd_enable_f12, cc_tmode, cc_lo,
                            true, cc_tmode != F12TriplesModel::None);
     if (!request.high_ccsd_slot.has_value()) {
       out.delta_ccsd_f12b_energy = cc_lo.delta_ccsd_f12b_energy;
       push_component("delta_ccsd_f12b", 1.0, cc_lo.delta_ccsd_f12b_energy,
-                     cc_lo.delta_ccsd_f12b_forces);
+                     cc_lo.delta_ccsd_f12b_forces, request.ccsd_slot->cardinal, cc_lo.n_obs_ao,
+                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cpu_backends);
       if (cc_tmode != F12TriplesModel::None) {
         out.triples_energy = cc_lo.triples_energy;
-        push_component("triples", 1.0, cc_lo.triples_energy, cc_lo.triples_forces);
+        push_component("triples", 1.0, cc_lo.triples_energy, cc_lo.triples_forces,
+                       request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
+                       cc_lo_aux_jk, cpu_backends);
       }
     } else {
       const auto cc_hi =
           run_cc_slot("high_ccsd", *request.high_ccsd_slot, request.ccsd_enable_f12, cc_tmode);
+      const std::size_t cc_hi_aux = molecule::ao_count(request.high_ccsd_slot->df_aux_system);
+      const std::size_t cc_hi_aux_jk = slot_aux_jk_count(*request.high_ccsd_slot);
       record_cc_gate_metrics(request.high_ccsd_slot->cardinal, request.ccsd_enable_f12, cc_tmode,
                              cc_hi, true, cc_tmode != F12TriplesModel::None);
       out.delta_ccsd_f12b_energy =
           w_cc_low * cc_lo.delta_ccsd_f12b_energy + w_cc_hi * cc_hi.delta_ccsd_f12b_energy;
       push_component("delta_ccsd_f12b_low", w_cc_low, cc_lo.delta_ccsd_f12b_energy,
-                     cc_lo.delta_ccsd_f12b_forces);
+                     cc_lo.delta_ccsd_f12b_forces, request.ccsd_slot->cardinal, cc_lo.n_obs_ao,
+                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cpu_backends);
       push_component("delta_ccsd_f12b_high", w_cc_hi, cc_hi.delta_ccsd_f12b_energy,
-                     cc_hi.delta_ccsd_f12b_forces);
+                     cc_hi.delta_ccsd_f12b_forces, request.high_ccsd_slot->cardinal, cc_hi.n_obs_ao,
+                     cc_hi.n_cabs, cc_hi_aux, cc_hi_aux_jk, cpu_backends);
       if (cc_tmode != F12TriplesModel::None) {
         out.triples_energy = w_trip_low * cc_lo.triples_energy + w_trip_hi * cc_hi.triples_energy;
-        push_component("triples_low", w_trip_low, cc_lo.triples_energy, cc_lo.triples_forces);
-        push_component("triples_high", w_trip_hi, cc_hi.triples_energy, cc_hi.triples_forces);
+        push_component("triples_low", w_trip_low, cc_lo.triples_energy, cc_lo.triples_forces,
+                       request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
+                       cc_lo_aux_jk, cpu_backends);
+        push_component("triples_high", w_trip_hi, cc_hi.triples_energy, cc_hi.triples_forces,
+                       request.high_ccsd_slot->cardinal, cc_hi.n_obs_ao, cc_hi.n_cabs, cc_hi_aux,
+                       cc_hi_aux_jk, cpu_backends);
       }
     }
   }
@@ -1472,19 +1531,29 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   if (request.triples_slot.has_value()) {
     const auto t_lo = run_cc_slot("triples", *request.triples_slot, request.triples_enable_f12,
                                   request.triples_model);
+    const std::size_t t_lo_aux = molecule::ao_count(request.triples_slot->df_aux_system);
+    const std::size_t t_lo_aux_jk = slot_aux_jk_count(*request.triples_slot);
     record_cc_gate_metrics(request.triples_slot->cardinal, request.triples_enable_f12,
                            request.triples_model, t_lo, false, true);
     if (!request.high_triples_slot.has_value()) {
       out.triples_energy = t_lo.triples_energy;
-      push_component("triples", 1.0, t_lo.triples_energy, t_lo.triples_forces);
+      push_component("triples", 1.0, t_lo.triples_energy, t_lo.triples_forces,
+                     request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,
+                     t_lo_aux_jk, cpu_backends);
     } else {
       const auto t_hi = run_cc_slot("high_triples", *request.high_triples_slot,
                                     request.triples_enable_f12, request.triples_model);
+      const std::size_t t_hi_aux = molecule::ao_count(request.high_triples_slot->df_aux_system);
+      const std::size_t t_hi_aux_jk = slot_aux_jk_count(*request.high_triples_slot);
       record_cc_gate_metrics(request.high_triples_slot->cardinal, request.triples_enable_f12,
                              request.triples_model, t_hi, false, true);
       out.triples_energy = w_trip_low * t_lo.triples_energy + w_trip_hi * t_hi.triples_energy;
-      push_component("triples_low", w_trip_low, t_lo.triples_energy, t_lo.triples_forces);
-      push_component("triples_high", w_trip_hi, t_hi.triples_energy, t_hi.triples_forces);
+      push_component("triples_low", w_trip_low, t_lo.triples_energy, t_lo.triples_forces,
+                     request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,
+                     t_lo_aux_jk, cpu_backends);
+      push_component("triples_high", w_trip_hi, t_hi.triples_energy, t_hi.triples_forces,
+                     request.high_triples_slot->cardinal, t_hi.n_obs_ao, t_hi.n_cabs, t_hi_aux,
+                     t_hi_aux_jk, cpu_backends);
     }
   }
 
@@ -1528,9 +1597,18 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
         }
       }
     }
+    auto run_delta_cv = [&](const F12CorrectionOptions& opts) -> DeltaCvResult {
+#if GENERATIVEQC_HAS_CUDA
+      if (use_cuda) {
+        return compute_delta_cv_df_mp2_cuda_device(cv_slot.obs_system, cv_slot.df_aux_system,
+                                                   device_id, opts);
+      }
+#endif
+      return compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, opts);
+    };
     DeltaCvResult cv_res;
     try {
-      cv_res = compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      cv_res = run_delta_cv(cv_opts);
     } catch (const std::runtime_error&) {
       if (!cv_warm) {
         throw;
@@ -1538,13 +1616,18 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       cv_opts.initial_density.clear();
       cv_opts.initial_density_alpha.clear();
       cv_opts.initial_density_beta.clear();
-      cv_res = compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      cv_res = run_delta_cv(cv_opts);
     }
+    const std::size_t cv_aux = molecule::ao_count(cv_slot.df_aux_system);
+    const std::size_t cv_aux_jk = cv_slot.df_jk_aux_system.has_value()
+                                      ? molecule::ao_count(*cv_slot.df_jk_aux_system)
+                                      : cv_aux;
     out.delta_cv_energy = cv_res.delta_cv_energy;
     out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
         "delta_cv", cv_res.n_occ, cv_res.is_unrestricted ? cv_res.n_occ_beta : 0, 0,
         cv_res.n_obs_ao, cv_res.mo_coefficients_obs, cv_res.mo_coefficients_obs_beta});
-    push_component("delta_cv", 1.0, cv_res.delta_cv_energy, cv_res.delta_cv_forces);
+    push_component("delta_cv", 1.0, cv_res.delta_cv_energy, cv_res.delta_cv_forces, 0,
+                   cv_res.n_obs_ao, 0, cv_aux, cv_aux_jk, cv_res.execution_backends);
   }
 
   // 4. Optional additive ΔSR (Full X2C-1e / DLU-X2C-1e + mixed ECP) slot (#3205, #3530, #3588).
@@ -1587,9 +1670,18 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
         }
       }
     }
+    auto run_delta_sr = [&](const F12CorrectionOptions& opts) -> DeltaSrResult {
+#if GENERATIVEQC_HAS_CUDA
+      if (use_cuda) {
+        return compute_delta_sr_df_mp2_cuda_device(sr_slot.obs_system, sr_slot.df_aux_system,
+                                                   device_id, opts);
+      }
+#endif
+      return compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, opts);
+    };
     DeltaSrResult sr_res;
     try {
-      sr_res = compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+      sr_res = run_delta_sr(sr_opts);
     } catch (const std::runtime_error&) {
       if (!sr_warm) {
         throw;
@@ -1597,8 +1689,12 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
       sr_opts.initial_density.clear();
       sr_opts.initial_density_alpha.clear();
       sr_opts.initial_density_beta.clear();
-      sr_res = compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+      sr_res = run_delta_sr(sr_opts);
     }
+    const std::size_t sr_aux = molecule::ao_count(sr_slot.df_aux_system);
+    const std::size_t sr_aux_jk = sr_slot.df_jk_aux_system.has_value()
+                                      ? molecule::ao_count(*sr_slot.df_jk_aux_system)
+                                      : sr_aux;
     out.delta_sr_energy = sr_res.delta_sr_total_energy;
     out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
         "delta_sr_nr", sr_res.n_occ, sr_res.is_unrestricted ? sr_res.n_occ_beta : 0, 0,
@@ -1607,7 +1703,8 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     out.slot_continuity_states.push_back(F12FocalSlotContinuityState{
         "delta_sr_x2c", sr_res.n_occ, sr_res.is_unrestricted ? sr_res.n_occ_beta : 0, 0,
         sr_res.n_obs_ao, sr_res.mo_coefficients_obs_x2c, sr_res.mo_coefficients_obs_x2c_beta});
-    push_component("delta_sr", 1.0, sr_res.delta_sr_total_energy, sr_res.delta_sr_total_forces);
+    push_component("delta_sr", 1.0, sr_res.delta_sr_total_energy, sr_res.delta_sr_total_forces, 0,
+                   sr_res.n_obs_ao, 0, sr_aux, sr_aux_jk, sr_res.execution_backends);
   }
 
   // 5. Execute build-time AOT linear focal combination with identical weights on energy and forces.
@@ -1619,9 +1716,38 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
     weights[k] = out.components[k].weight;
     comp_e[k] = out.components[k].energy;
     std::copy_n(out.components[k].forces.data(), n_coords, comp_f.data() + k * n_coords);
+    if (k == 0) {
+      out.execution_backends = out.components[k].execution_backends;
+    } else {
+      out.execution_backends.energy_backend =
+          merge_f12_backends(out.execution_backends.energy_backend,
+                             out.components[k].execution_backends.energy_backend);
+      out.execution_backends.response_backend =
+          merge_f12_backends(out.execution_backends.response_backend,
+                             out.components[k].execution_backends.response_backend);
+      if (request.compute_forces) {
+        out.execution_backends.force_backend =
+            merge_f12_backends(out.execution_backends.force_backend,
+                               out.components[k].execution_backends.force_backend);
+      }
+      out.execution_backends.overall_backend =
+          merge_f12_backends(out.execution_backends.overall_backend,
+                             out.components[k].execution_backends.overall_backend);
+    }
   }
+  if (request.compute_forces) {
+    out.execution_backends.overall_backend = merge_f12_backends(
+        out.execution_backends.overall_backend, out.execution_backends.force_backend);
+  }
+#if GENERATIVEQC_HAS_CUDA
+  const auto combined =
+      use_cuda
+          ? combine_focal_components_cuda_device(weights, comp_e, comp_f, n_coords, device_id)
+          : combine_focal_components_cpu(weights, comp_e, comp_f, n_coords, request.linalg_plan);
+#else
   const auto combined =
       combine_focal_components_cpu(weights, comp_e, comp_f, n_coords, request.linalg_plan);
+#endif
   out.total_energy = combined.total_energy;
   out.contraction_work += combined.contraction_work;
   if (request.compute_forces) {
@@ -1630,6 +1756,16 @@ F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
   out.sanity_report = evaluate_f12_focal_sanity_gates(gate_in);
   return out;
 }
+
+F12FocalResult execute_f12_focal_cpu(const F12FocalRequest& request) {
+  return execute_f12_focal_impl(request, false, 0);
+}
+
+#if GENERATIVEQC_HAS_CUDA
+F12FocalResult execute_f12_focal_cuda_device(const F12FocalRequest& request, int device_id) {
+  return execute_f12_focal_impl(request, true, device_id);
+}
+#endif
 
 F12FocalRichardsonFdResult evaluate_focal_richardson_fd_forces_cpu(
     const F12FocalRequest& request, const std::vector<std::size_t>& coords, double step_bohr,

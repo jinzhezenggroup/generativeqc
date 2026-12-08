@@ -11,11 +11,14 @@
 #include <utility>
 #include <vector>
 
+#include "f12/generated_f12_df_ump2_opp_cuda.cuh"
+#include "f12/generated_f12_df_ump2_same_cuda.cuh"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "response/resident_krylov.hpp"
 #include "response/resident_minres.hpp"
+#include "response/solve.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -765,7 +768,7 @@ std::vector<std::size_t> resolve_cuda_correction_frozen_indices(
   if (policy_opt.has_value()) {
     if (use_shell_char) {
       return select_frozen_core_orbitals_cpu(obs_system, overlap, c_mo, eps, n_occ, *policy_opt,
-                                             min_gap_eh, plan, spin_label)
+                                             min_gap_eh, plan, spin_label, /*allow_empty=*/true)
           .frozen_indices;
     }
     n_frozen_count = f12_frozen_core_orbitals_for_system(obs_system, *policy_opt);
@@ -1188,6 +1191,982 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
   return res;
 }
 
+struct GpuDfUhfState {
+  double hf_energy{0.0};
+  std::size_t nbf{0};
+  std::size_t n_mo{0};
+  std::size_t n_occ_alpha{0};
+  std::size_t n_occ_beta{0};
+  std::size_t naux{0};
+  std::size_t scf_iterations{0};
+  double metric_relative_threshold{1.0e-10};
+  std::vector<double> c_alpha;
+  std::vector<double> c_beta;
+  std::vector<double> eps_alpha;
+  std::vector<double> eps_beta;
+  std::vector<double> d_alpha;
+  std::vector<double> d_beta;
+  std::vector<double> b_mo_alpha;
+  std::vector<double> b_mo_beta;
+  std::vector<double> hf_forces;
+};
+
+// Solve open-shell DF-UHF on GPU with optional alpha/beta density warm-start using
+// device-resident B_ao [naux, nbf*nbf] and batched cuBLAS J/K builds (#3588 2.3).
+GpuDfUhfState solve_open_shell_df_uhf_cuda(
+    const tensor::CudaDenseOperations& handle, cudaStream_t stream, const core::System& obs_system,
+    const core::System& df_aux_system, const integrals::DensityFittingIntegralData& df,
+    const integrals::DensityFittingMetricFactor& j_spec, const CorrDeviceBuffer<double>& d_b_ao,
+    std::size_t nbf, double nuclear_repulsion, const std::vector<double>& nuclear_repulsion_deriv,
+    const std::vector<double>& overlap, const std::vector<double>& overlap_deriv,
+    const std::vector<double>& hcore, const std::vector<double>& hcore_deriv,
+    const F12CorrectionOptions& options) {
+  if (obs_system.multiplicity < 1) {
+    throw std::invalid_argument("CUDA DF-UMP2 ΔCV/ΔSR driver requires multiplicity >= 1");
+  }
+  int ionic_sum = 0;
+  for (const auto& atom : obs_system.atoms) ionic_sum += atom.ionic_charge();
+  const int n_elec =
+      obs_system.electron_count > 0 ? obs_system.electron_count : (ionic_sum - obs_system.charge);
+  const int n_unpaired = obs_system.multiplicity - 1;
+  if (n_elec <= 0 || n_unpaired < 0 || n_unpaired > n_elec || ((n_elec - n_unpaired) % 2) != 0) {
+    throw std::invalid_argument("inconsistent electron count and multiplicity for CUDA DF-UHF");
+  }
+  const std::size_t n_occ_a = static_cast<std::size_t>((n_elec + n_unpaired) / 2);
+  const std::size_t n_occ_b = static_cast<std::size_t>((n_elec - n_unpaired) / 2);
+  const std::size_t naux = df.naux;
+  const std::size_t nbf_sq = nbf * nbf;
+  const auto& plan = options.linalg_plan;
+
+  std::vector<double> s_sym(nbf_sq, 0.0);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      s_sym[i * nbf + j] = 0.5 * (overlap[i * nbf + j] + overlap[j * nbf + i]);
+    }
+  }
+  const auto s_eig = tensor::cpu_symmetric_eigen(std::move(s_sym), nbf, plan);
+  std::vector<std::size_t> kept;
+  std::vector<double> scaled_s(nbf_sq, 0.0);
+  for (std::size_t k = 0; k < nbf; ++k) {
+    if (s_eig.values[k] <= 1.0e-10) continue;
+    kept.push_back(k);
+    const double w = 1.0 / std::sqrt(s_eig.values[k]);
+    for (std::size_t i = 0; i < nbf; ++i) scaled_s[i * nbf + k] = s_eig.vectors[i * nbf + k] * w;
+  }
+  std::vector<double> sym_inv_sqrt(nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled_s.data(), s_eig.vectors.data(),
+                   sym_inv_sqrt.data(), 1.0, 0.0, plan);
+  const std::size_t n_mo = kept.size();
+  if (n_mo <= n_occ_a) {
+    throw std::invalid_argument("insufficient virtual orbitals in CUDA DF-UHF reference");
+  }
+  if (options.compute_forces && n_mo < nbf) {
+    throw std::runtime_error(
+        "CUDA DF-UHF analytic forces with discarded overlap modes are unsupported");
+  }
+  std::vector<double> ortho(nbf * n_mo, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t col = 0; col < n_mo; ++col) {
+      const std::size_t k = kept[col];
+      ortho[mu * n_mo + col] = s_eig.vectors[mu * nbf + k] / std::sqrt(s_eig.values[k]);
+    }
+  }
+
+  auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
+                       std::vector<double>& eps) {
+    std::vector<double> tmp(nbf * n_mo, 0.0), fo(n_mo * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, f.data(), ortho.data(), tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), fo.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < n_mo; ++i) {
+      for (std::size_t j = i + 1; j < n_mo; ++j) {
+        const double sym = 0.5 * (fo[i * n_mo + j] + fo[j * n_mo + i]);
+        fo[i * n_mo + j] = sym;
+        fo[j * n_mo + i] = sym;
+      }
+    }
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(fo), n_mo, plan);
+    eps = eig.values;
+    c.assign(nbf * n_mo, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c.data(), 1.0,
+                     0.0, plan);
+  };
+  auto build_d = [&](const std::vector<double>& c, std::size_t n_occ_s, std::vector<double>& c_occ,
+                     std::vector<double>& d) {
+    c_occ.assign(nbf * n_occ_s, 0.0);
+    d.assign(nbf_sq, 0.0);
+    if (n_occ_s == 0) return;
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < n_occ_s; ++i) c_occ[mu * n_occ_s + i] = c[mu * n_mo + i];
+    }
+    tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_s, c_occ.data(), c_occ.data(), d.data(), 1.0, 0.0,
+                     plan);
+  };
+  auto build_comm = [&](const std::vector<double>& f, const std::vector<double>& d) {
+    std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
+        err(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, f.data(), d.data(), fd.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
+                     plan);
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
+    }
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0, 0.0,
+                     plan);
+    return err;
+  };
+
+  CorrDeviceBuffer<double> d_dtot(nbf_sq);
+  CorrDeviceBuffer<double> d_cocc_a(nbf * n_occ_a);
+  CorrDeviceBuffer<double> d_cocc_b(nbf * n_occ_b);
+  CorrDeviceBuffer<double> d_aux_q(naux);
+  CorrDeviceBuffer<double> d_jmat(nbf_sq);
+  CorrDeviceBuffer<double> d_ka(nbf_sq);
+  CorrDeviceBuffer<double> d_kb(nbf_sq);
+  CorrDeviceBuffer<double> d_half_ka(naux * n_occ_a * nbf);
+  CorrDeviceBuffer<double> d_half_kb(naux * n_occ_b * nbf);
+
+  std::vector<double> c_a, c_b, eps_a, eps_b, c_occ_a, c_occ_b, d_a, d_b;
+  std::vector<double> d_tot(nbf_sq, 0.0), j_host(nbf_sq, 0.0);
+  std::vector<double> ka_host(nbf_sq, 0.0), kb_host(nbf_sq, 0.0);
+  std::vector<double> fa(nbf_sq, 0.0), fb(nbf_sq, 0.0);
+  const long long sq_stride = static_cast<long long>(nbf_sq);
+
+  if (!options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
+    if (options.initial_density_alpha.size() != nbf_sq ||
+        options.initial_density_beta.size() != nbf_sq) {
+      throw std::invalid_argument("CUDA F12 correction UHF warm-start density size mismatch");
+    }
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      d_tot[k] = options.initial_density_alpha[k] + options.initial_density_beta[k];
+    }
+    copy_h2d(d_dtot.data(), d_tot, stream);
+    gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                d_aux_q.data());
+    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0, d_jmat.data());
+
+    const auto d_da0 = upload_host_vec(options.initial_density_alpha, stream);
+    const auto d_db0 = upload_host_vec(options.initial_density_beta, stream);
+    const auto d_ones = upload_host_vec(std::vector<double>(naux, 1.0), stream);
+    CorrDeviceBuffer<double> d_tmp1(naux * nbf_sq);
+    CorrDeviceBuffer<double> d_tmp2(naux * nbf_sq);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_b_ao.data(), sq_stride,
+                        d_da0.data(), 0, 0.0, d_tmp1.data(), sq_stride, naux);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp1.data(), sq_stride,
+                        d_b_ao.data(), sq_stride, 0.0, d_tmp2.data(), sq_stride, naux);
+    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_tmp2.data(), d_ones.data(), 0.0, d_ka.data());
+
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_b_ao.data(), sq_stride,
+                        d_db0.data(), 0, 0.0, d_tmp1.data(), sq_stride, naux);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp1.data(), sq_stride,
+                        d_b_ao.data(), sq_stride, 0.0, d_tmp2.data(), sq_stride, naux);
+    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_tmp2.data(), d_ones.data(), 0.0, d_kb.data());
+
+    copy_d2h_sync(j_host, d_jmat.data(), stream);
+    copy_d2h_sync(ka_host, d_ka.data(), stream);
+    copy_d2h_sync(kb_host, d_kb.data(), stream);
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      fa[k] = hcore[k] + j_host[k] - ka_host[k];
+      fb[k] = hcore[k] + j_host[k] - kb_host[k];
+    }
+    diag_fock(fa, c_a, eps_a);
+    diag_fock(fb, c_b, eps_b);
+    build_d(c_a, n_occ_a, c_occ_a, d_a);
+    build_d(c_b, n_occ_b, c_occ_b, d_b);
+  } else {
+    diag_fock(hcore, c_a, eps_a);
+    c_b = c_a;
+    eps_b = eps_a;
+    build_d(c_a, n_occ_a, c_occ_a, d_a);
+    build_d(c_b, n_occ_b, c_occ_b, d_b);
+  }
+
+  constexpr std::size_t kMaxDiis = 8;
+  std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
+  double prev_e = std::numeric_limits<double>::quiet_NaN();
+  bool converged = false;
+  std::size_t scf_iters = 0;
+  const long long occ_a_stride = static_cast<long long>(n_occ_a * nbf);
+  const long long occ_b_stride = static_cast<long long>(n_occ_b * nbf);
+
+  for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
+    for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
+    copy_h2d(d_dtot.data(), d_tot, stream);
+    gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                d_aux_q.data());
+    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0, d_jmat.data());
+
+    if (n_occ_a > 0) {
+      copy_h2d(d_cocc_a.data(), c_occ_a, stream);
+      gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
+                          d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
+      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
+                  d_half_ka.data(), 0.0, d_ka.data());
+    } else {
+      check_cuda_corr(cudaMemsetAsync(d_ka.data(), 0, nbf_sq * sizeof(double), stream),
+                      "cudaMemsetAsync ka");
+    }
+    if (n_occ_b > 0) {
+      copy_h2d(d_cocc_b.data(), c_occ_b, stream);
+      gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
+                          d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
+      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
+                  d_half_kb.data(), 0.0, d_kb.data());
+    } else {
+      check_cuda_corr(cudaMemsetAsync(d_kb.data(), 0, nbf_sq * sizeof(double), stream),
+                      "cudaMemsetAsync kb");
+    }
+    copy_d2h_sync(j_host, d_jmat.data(), stream);
+    copy_d2h_sync(ka_host, d_ka.data(), stream);
+    copy_d2h_sync(kb_host, d_kb.data(), stream);
+
+    double elec = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) {
+      fa[k] = hcore[k] + j_host[k] - ka_host[k];
+      fb[k] = hcore[k] + j_host[k] - kb_host[k];
+      elec += 0.5 * (d_a[k] * (hcore[k] + fa[k]) + d_b[k] * (hcore[k] + fb[k]));
+    }
+    const double energy = nuclear_repulsion + elec;
+
+    auto ea_vec = build_comm(fa, d_a);
+    auto eb_vec = build_comm(fb, d_b);
+    double comm = 0.0;
+    for (double v : ea_vec) comm = std::max(comm, std::abs(v));
+    for (double v : eb_vec) comm = std::max(comm, std::abs(v));
+    const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+    prev_e = energy;
+
+    if (iter > 1 && de < options.scf_energy_tolerance && comm < options.scf_commutator_tolerance) {
+      std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
+      diag_fock(fa, ca_c, ea_c);
+      diag_fock(fb, cb_c, eb_c);
+      build_d(ca_c, n_occ_a, coa_c, da_c);
+      build_d(cb_c, n_occ_b, cob_c, db_c);
+      double max_d_diff = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
+        max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
+      }
+      const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+      if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+        c_a = std::move(ca_c);
+        c_b = std::move(cb_c);
+        eps_a = std::move(ea_c);
+        eps_b = std::move(eb_c);
+        d_a = std::move(da_c);
+        d_b = std::move(db_c);
+        scf_iters = iter;
+        converged = true;
+        break;
+      }
+    }
+
+    std::vector<double> joint_e(2 * nbf_sq, 0.0);
+    std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
+    std::copy(eb_vec.begin(), eb_vec.end(), joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
+    if (diis_fa.size() == kMaxDiis) {
+      diis_fa.erase(diis_fa.begin());
+      diis_fb.erase(diis_fb.begin());
+      diis_e.erase(diis_e.begin());
+    }
+    diis_fa.push_back(fa);
+    diis_fb.push_back(fb);
+    diis_e.push_back(std::move(joint_e));
+    std::vector<double> fa_use = fa, fb_use = fb;
+    if (diis_fa.size() >= 2) {
+      const std::size_t m = diis_fa.size();
+      const std::size_t dim = m + 1;
+      std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+      double max_diag = 0.0;
+      for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t j = i; j < m; ++j) {
+          double dot = 0.0;
+          for (std::size_t k = 0; k < 2 * nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
+          bmat[i * dim + j] = dot;
+          bmat[j * dim + i] = dot;
+        }
+        max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+      }
+      const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
+      for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+        bmat[i * dim + m] = -1.0;
+        bmat[m * dim + i] = -1.0;
+      }
+      rhs[m] = -1.0;
+      if (solve_diis_system_host(bmat, rhs, dim)) {
+        std::fill(fa_use.begin(), fa_use.end(), 0.0);
+        std::fill(fb_use.begin(), fb_use.end(), 0.0);
+        for (std::size_t i = 0; i < m; ++i) {
+          for (std::size_t k = 0; k < nbf_sq; ++k) {
+            fa_use[k] += rhs[i] * diis_fa[i][k];
+            fb_use[k] += rhs[i] * diis_fb[i][k];
+          }
+        }
+      }
+    }
+    diag_fock(fa_use, c_a, eps_a);
+    diag_fock(fb_use, c_b, eps_b);
+    build_d(c_a, n_occ_a, c_occ_a, d_a);
+    build_d(c_b, n_occ_b, c_occ_b, d_b);
+  }
+  if (!converged) {
+    throw std::runtime_error("open-shell CUDA DF-UHF failed to converge");
+  }
+
+  // Batched MO transform B_mo_{alpha,beta} on GPU.
+  auto b_mo_a = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_a, naux, nbf, n_mo);
+  auto b_mo_b = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_b, naux, nbf, n_mo);
+
+  GpuDfUhfState out;
+  out.hf_energy = prev_e;
+  out.nbf = nbf;
+  out.n_mo = n_mo;
+  out.n_occ_alpha = n_occ_a;
+  out.n_occ_beta = n_occ_b;
+  out.naux = naux;
+  out.scf_iterations = scf_iters;
+  out.metric_relative_threshold = options.metric_relative_threshold;
+  out.c_alpha = std::move(c_a);
+  out.c_beta = std::move(c_b);
+  out.eps_alpha = std::move(eps_a);
+  out.eps_beta = std::move(eps_b);
+  out.d_alpha = std::move(d_a);
+  out.d_beta = std::move(d_b);
+  out.b_mo_alpha = std::move(b_mo_a);
+  out.b_mo_beta = std::move(b_mo_b);
+
+  if (options.compute_forces) {
+    const std::size_t ncoord = obs_system.atoms.size() * 3;
+    std::vector<double> grad(nuclear_repulsion_deriv.begin(), nuclear_repulsion_deriv.end());
+    std::vector<double> w_tot(nbf_sq, 0.0);
+    for (std::size_t i = 0; i < n_occ_a; ++i) {
+      const double ei = out.eps_alpha[i];
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double cm = ei * out.c_alpha[mu * n_mo + i];
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          w_tot[mu * nbf + nu] += cm * out.c_alpha[nu * n_mo + i];
+        }
+      }
+    }
+    for (std::size_t i = 0; i < n_occ_b; ++i) {
+      const double ei = out.eps_beta[i];
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double cm = ei * out.c_beta[mu * n_mo + i];
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          w_tot[mu * nbf + nu] += cm * out.c_beta[nu * n_mo + i];
+        }
+      }
+    }
+    for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = out.d_alpha[k] + out.d_beta[k];
+    for (std::size_t c = 0; c < ncoord; ++c) {
+      const double* dh = hcore_deriv.data() + c * nbf_sq;
+      const double* ds = overlap_deriv.data() + c * nbf_sq;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) acc += d_tot[k] * dh[k] - w_tot[k] * ds[k];
+      grad[c] += acc;
+    }
+
+    // Build Y_hf[p] = (B_p . D_tot) D_tot - D_a B_p D_a - D_b B_p D_b on GPU.
+    copy_h2d(d_dtot.data(), d_tot, stream);
+    gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                d_aux_q.data());
+    std::vector<double> q_hf(naux, 0.0);
+    copy_d2h_sync(q_hf, d_aux_q.data(), stream);
+
+    const auto d_da = upload_host_vec(out.d_alpha, stream);
+    const auto d_db_mat = upload_host_vec(out.d_beta, stream);
+    CorrDeviceBuffer<double> d_tmp(naux * nbf_sq);
+    CorrDeviceBuffer<double> d_dbda(naux * nbf_sq);
+    CorrDeviceBuffer<double> d_dbdb(naux * nbf_sq);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_da.data(), 0, d_b_ao.data(),
+                        sq_stride, 0.0, d_tmp.data(), sq_stride, naux);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp.data(), sq_stride,
+                        d_da.data(), 0, 0.0, d_dbda.data(), sq_stride, naux);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_db_mat.data(), 0, d_b_ao.data(),
+                        sq_stride, 0.0, d_tmp.data(), sq_stride, naux);
+    gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp.data(), sq_stride,
+                        d_db_mat.data(), 0, 0.0, d_dbdb.data(), sq_stride, naux);
+
+    std::vector<double> dbda_h(naux * nbf_sq, 0.0), dbdb_h(naux * nbf_sq, 0.0);
+    copy_d2h_sync(dbda_h, d_dbda.data(), stream);
+    copy_d2h_sync(dbdb_h, d_dbdb.data(), stream);
+    std::vector<double> y_hf(naux * nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double qp = q_hf[p];
+      const double* pa = dbda_h.data() + p * nbf_sq;
+      const double* pb = dbdb_h.data() + p * nbf_sq;
+      double* yp = y_hf.data() + p * nbf_sq;
+      for (std::size_t k = 0; k < nbf_sq; ++k) yp[k] = qp * d_tot[k] - pa[k] - pb[k];
+    }
+    accumulate_df_b_derivative_gpu(obs_system, df_aux_system, y_hf, df.three_center, df.metric,
+                                   j_spec, options.metric_relative_threshold, nbf, grad, plan);
+    out.hf_forces.resize(ncoord);
+    for (std::size_t c = 0; c < ncoord; ++c) out.hf_forces[c] = -grad[c];
+  }
+  return out;
+}
+
+// Evaluate frozen-core open-shell DF-UMP2 energy + analytic nuclear forces on GPU using
+// build-time compiler-emitted DF-UMP2 CUDA AOT kernels (unrestricted_df_response.py, #3588 2.3).
+GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
+    const tensor::CudaDenseOperations& handle, cublasHandle_t cublas_handle, cudaStream_t stream,
+    const core::System& obs_system, const core::System& jk_aux_system,
+    const core::System& corr_aux_system, const GpuDfUhfState& ref,
+    const integrals::DensityFittingIntegralData& df_jk,
+    const integrals::DensityFittingMetricFactor& j_spec_jk, const CorrDeviceBuffer<double>& d_b_ao,
+    const integrals::DensityFittingIntegralData& df_corr,
+    const integrals::DensityFittingMetricFactor& j_spec_corr,
+    const std::vector<double>& b_mo_corr_alpha, const std::vector<double>& b_mo_corr_beta,
+    bool separate_jk_corr, const std::vector<double>& overlap_deriv,
+    const std::vector<double>& hcore_deriv, const std::vector<std::size_t>& frozen_occ_a,
+    const std::vector<std::size_t>& frozen_occ_b, bool compute_forces,
+    const tensor::CpuLinalgPlan& plan) {
+  auto build_active = [](std::size_t n_occ_s, const std::vector<std::size_t>& frz,
+                         bool allow_empty) {
+    std::vector<bool> is_f(n_occ_s, false);
+    for (std::size_t f : frz) {
+      if (f >= n_occ_s) throw std::invalid_argument("CUDA DF-UMP2 frozen index out of range");
+      if (is_f[f]) throw std::invalid_argument("CUDA DF-UMP2 duplicate frozen index");
+      is_f[f] = true;
+    }
+    std::vector<std::size_t> act;
+    for (std::size_t i = 0; i < n_occ_s; ++i) {
+      if (!is_f[i]) act.push_back(i);
+    }
+    if (!allow_empty && act.empty()) {
+      throw std::invalid_argument("CUDA DF-UMP2 frozen-core selection leaves zero active orbitals");
+    }
+    return act;
+  };
+  const std::size_t oa = ref.n_occ_alpha;
+  const std::size_t ob = ref.n_occ_beta;
+  const auto active_a = build_active(oa, frozen_occ_a, ob > frozen_occ_b.size());
+  const auto active_b = build_active(ob, frozen_occ_b, !active_a.empty());
+  // Enforce the same unconditional 1e-8 Eh degenerate-shell guard as CPU DF-UMP2
+  // before launching any CUDA kernels (both energy-only and force paths).
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  for (std::size_t f : frozen_occ_a) {
+    for (std::size_t oi : active_a) {
+      const double denom = ref.eps_alpha[oi] - ref.eps_alpha[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "CUDA DF-UMP2 frozen-core boundary splits degenerate or near-degenerate alpha "
+            "occupied orbitals; freeze or activate the entire degenerate shell");
+      }
+    }
+  }
+  for (std::size_t f : frozen_occ_b) {
+    for (std::size_t oi : active_b) {
+      const double denom = ref.eps_beta[oi] - ref.eps_beta[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "CUDA DF-UMP2 frozen-core boundary splits degenerate or near-degenerate beta "
+            "occupied orbitals; freeze or activate the entire degenerate shell");
+      }
+    }
+  }
+  const std::size_t nbf = ref.nbf;
+  const std::size_t nbf_sq = nbf * nbf;
+  const std::size_t n_mo = ref.n_mo;
+  const std::size_t n_mo_sq = n_mo * n_mo;
+  const std::size_t act_a = active_a.size();
+  const std::size_t act_b = active_b.size();
+  const std::size_t va = n_mo - oa;
+  const std::size_t vb = n_mo - ob;
+  const std::size_t av_a = act_a * va;
+  const std::size_t av_b = act_b * vb;
+  const std::size_t naux_jk = ref.naux;
+  const std::size_t naux_corr = df_corr.naux;
+
+  std::vector<double> ba_ov(naux_corr * av_a, 0.0), bb_ov(naux_corr * av_b, 0.0);
+  for (std::size_t p = 0; p < naux_corr; ++p) {
+    const double* pa = b_mo_corr_alpha.data() + p * n_mo_sq;
+    const double* pb = b_mo_corr_beta.data() + p * n_mo_sq;
+    for (std::size_t i = 0; i < act_a; ++i)
+      for (std::size_t a = 0; a < va; ++a)
+        ba_ov[(p * act_a + i) * va + a] = pa[active_a[i] * n_mo + (oa + a)];
+    for (std::size_t i = 0; i < act_b; ++i)
+      for (std::size_t a = 0; a < vb; ++a)
+        bb_ov[(p * act_b + i) * vb + a] = pb[active_b[i] * n_mo + (ob + a)];
+  }
+  std::vector<double> eo_a(act_a, 0.0), ev_a(va, 0.0), eo_b(act_b, 0.0), ev_b(vb, 0.0);
+  for (std::size_t i = 0; i < act_a; ++i) eo_a[i] = ref.eps_alpha[active_a[i]];
+  for (std::size_t a = 0; a < va; ++a) ev_a[a] = ref.eps_alpha[oa + a];
+  for (std::size_t i = 0; i < act_b; ++i) eo_b[i] = ref.eps_beta[active_b[i]];
+  for (std::size_t a = 0; a < vb; ++a) ev_b[a] = ref.eps_beta[ob + a];
+
+  // Execute build-time compiler-emitted DF-UMP2 same-spin (aa/bb) and opposite-spin (ab)
+  // CUDA AOT kernels to obtain exact spin-block energies, unrelaxed densities P2_{oo,vv},
+  // and 3-index amplitude densities Gamma_{Qia} directly from compiler AD!
+  namespace same_aot = generativeqc::mp2::df_ump2_same_cuda_aot;
+  namespace opp_aot = generativeqc::mp2::df_ump2_opp_cuda_aot;
+
+  const auto d_ba_ov = upload_host_vec(ba_ov, stream);
+  const auto d_bb_ov = upload_host_vec(bb_ov, stream);
+  const auto d_eo_a = upload_host_vec(eo_a, stream);
+  const auto d_ev_a = upload_host_vec(ev_a, stream);
+  const auto d_eo_b = upload_host_vec(eo_b, stream);
+  const auto d_ev_b = upload_host_vec(ev_b, stream);
+  const std::vector<double> neg_one_v{-1.0};
+  const auto d_bar_force = upload_host_vec(neg_one_v, stream);
+  CorrDeviceBuffer<int> d_nonfinite(1);
+  check_cuda_corr(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream),
+                  "cudaMemsetAsync nonfinite");
+
+  double e_mp2 = 0.0;
+  std::vector<double> p2_a(compute_forces ? n_mo_sq : 0, 0.0);
+  std::vector<double> p2_b(compute_forces ? n_mo_sq : 0, 0.0);
+  std::vector<double> gamma_a(compute_forces ? (naux_corr * av_a) : 0, 0.0);
+  std::vector<double> gamma_b(compute_forces ? (naux_corr * av_b) : 0, 0.0);
+
+  auto accum_same_spin_aot =
+      [&](std::size_t act_s, std::size_t v_s, std::size_t o_s,
+          const std::vector<std::size_t>& act_idx, const CorrDeviceBuffer<double>& d_b_s,
+          const CorrDeviceBuffer<double>& d_eo_s, const CorrDeviceBuffer<double>& d_ev_s,
+          std::vector<double>& p2_s, std::vector<double>& gamma_s) {
+        if (act_s < 2 || v_s < 2) return;
+        const std::size_t arena_sz =
+            same_aot::df_ump2_same_spin_weights_arena_elements(naux_corr, act_s, v_s);
+        CorrDeviceBuffer<double> d_arena(arena_sz);
+        same_aot::df_ump2_same_spin_weights_Inputs in{};
+        in.B_alpha = d_b_s.data();
+        in.bar_force = d_bar_force.data();
+        in.eo_alpha = d_eo_s.data();
+        in.ev_alpha = d_ev_s.data();
+        const auto out = same_aot::run_df_ump2_same_spin_weights_cuda(
+            naux_corr, act_s, v_s, in, d_arena.data(), d_arena.size(), cublas_handle, stream,
+            d_nonfinite.data());
+        std::vector<double> e_host(1, 0.0);
+        copy_d2h_sync(e_host, out.energy, stream);
+        e_mp2 += e_host[0];
+        if (compute_forces) {
+          std::vector<double> fo(act_s * act_s, 0.0), fv(v_s * v_s, 0.0);
+          std::vector<double> bb(naux_corr * act_s * v_s, 0.0);
+          copy_d2h_sync(fo, out.bar_Fo_alpha, stream);
+          copy_d2h_sync(fv, out.bar_Fv_alpha, stream);
+          copy_d2h_sync(bb, out.bar_B_alpha, stream);
+          for (std::size_t i = 0; i < act_s; ++i)
+            for (std::size_t j = 0; j < act_s; ++j)
+              p2_s[act_idx[i] * n_mo + act_idx[j]] += fo[i * act_s + j];
+          for (std::size_t a = 0; a < v_s; ++a)
+            for (std::size_t b = 0; b < v_s; ++b)
+              p2_s[(o_s + a) * n_mo + (o_s + b)] += fv[a * v_s + b];
+          for (std::size_t k = 0; k < bb.size(); ++k) gamma_s[k] += 0.5 * bb[k];
+        }
+      };
+  accum_same_spin_aot(act_a, va, oa, active_a, d_ba_ov, d_eo_a, d_ev_a, p2_a, gamma_a);
+  accum_same_spin_aot(act_b, vb, ob, active_b, d_bb_ov, d_eo_b, d_ev_b, p2_b, gamma_b);
+
+  if (act_a > 0 && va > 0 && act_b > 0 && vb > 0) {
+    const std::size_t arena_sz =
+        opp_aot::df_ump2_opp_spin_weights_arena_elements(naux_corr, act_a, va, act_b, vb);
+    CorrDeviceBuffer<double> d_arena(arena_sz);
+    opp_aot::df_ump2_opp_spin_weights_Inputs in{};
+    in.B_alpha = d_ba_ov.data();
+    in.B_beta = d_bb_ov.data();
+    in.bar_force = d_bar_force.data();
+    in.eo_alpha = d_eo_a.data();
+    in.eo_beta = d_eo_b.data();
+    in.ev_alpha = d_ev_a.data();
+    in.ev_beta = d_ev_b.data();
+    const auto out = opp_aot::run_df_ump2_opp_spin_weights_cuda(
+        naux_corr, act_a, va, act_b, vb, in, d_arena.data(), d_arena.size(), cublas_handle, stream,
+        d_nonfinite.data());
+    std::vector<double> e_host(1, 0.0);
+    copy_d2h_sync(e_host, out.energy, stream);
+    e_mp2 += e_host[0];
+    if (compute_forces) {
+      std::vector<double> fo_a(act_a * act_a, 0.0), fo_b(act_b * act_b, 0.0);
+      std::vector<double> fv_a(va * va, 0.0), fv_b(vb * vb, 0.0);
+      std::vector<double> bba(naux_corr * av_a, 0.0), bbb(naux_corr * av_b, 0.0);
+      copy_d2h_sync(fo_a, out.bar_Fo_alpha, stream);
+      copy_d2h_sync(fo_b, out.bar_Fo_beta, stream);
+      copy_d2h_sync(fv_a, out.bar_Fv_alpha, stream);
+      copy_d2h_sync(fv_b, out.bar_Fv_beta, stream);
+      copy_d2h_sync(bba, out.bar_B_alpha, stream);
+      copy_d2h_sync(bbb, out.bar_B_beta, stream);
+      for (std::size_t i = 0; i < act_a; ++i)
+        for (std::size_t j = 0; j < act_a; ++j)
+          p2_a[active_a[i] * n_mo + active_a[j]] += fo_a[i * act_a + j];
+      for (std::size_t a = 0; a < va; ++a)
+        for (std::size_t b = 0; b < va; ++b) p2_a[(oa + a) * n_mo + (oa + b)] += fv_a[a * va + b];
+      for (std::size_t i = 0; i < act_b; ++i)
+        for (std::size_t j = 0; j < act_b; ++j)
+          p2_b[active_b[i] * n_mo + active_b[j]] += fo_b[i * act_b + j];
+      for (std::size_t a = 0; a < vb; ++a)
+        for (std::size_t b = 0; b < vb; ++b) p2_b[(ob + a) * n_mo + (ob + b)] += fv_b[a * vb + b];
+      for (std::size_t k = 0; k < bba.size(); ++k) gamma_a[k] += 0.5 * bba[k];
+      for (std::size_t k = 0; k < bbb.size(); ++k) gamma_b[k] += 0.5 * bbb[k];
+    }
+  }
+
+  int host_nonfinite = 0;
+  check_cuda_corr(cudaMemcpyAsync(&host_nonfinite, d_nonfinite.data(), sizeof(int),
+                                  cudaMemcpyDeviceToHost, stream),
+                  "cudaMemcpyAsync nonfinite");
+  check_cuda_corr(cudaStreamSynchronize(stream), "cudaStreamSynchronize ump2 aot");
+  if (host_nonfinite != 0) {
+    throw std::runtime_error("CUDA DF-UMP2 AOT kernel produced non-finite device values");
+  }
+
+  GpuDfMp2CorrResult res;
+  res.corr_energy = e_mp2;
+  if (!compute_forces) return res;
+
+  const auto d_gamma_a = upload_host_vec(gamma_a, stream);
+  const auto d_gamma_b = upload_host_vec(gamma_b, stream);
+
+  auto build_m_spin = [&](const std::vector<double>& b_mo, const std::vector<double>& gamma,
+                          std::size_t o_s, const std::vector<std::size_t>& act_idx,
+                          std::size_t v_s) {
+    std::vector<double> m(n_mo_sq, 0.0);
+    const std::size_t act_s = act_idx.size();
+    const std::size_t av_s = act_s * v_s;
+    if (av_s == 0) return m;
+    for (std::size_t p = 0; p < naux_corr; ++p) {
+      const double* bp = b_mo.data() + p * n_mo_sq;
+      const double* gp = gamma.data() + p * av_s;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        for (std::size_t i = 0; i < act_s; ++i) {
+          double acc = 0.0;
+          for (std::size_t a = 0; a < v_s; ++a) acc += gp[i * v_s + a] * bp[r * n_mo + (o_s + a)];
+          m[r * n_mo + act_idx[i]] += acc;
+        }
+        for (std::size_t a = 0; a < v_s; ++a) {
+          double acc = 0.0;
+          for (std::size_t i = 0; i < act_s; ++i)
+            acc += gp[i * v_s + a] * bp[r * n_mo + act_idx[i]];
+          m[r * n_mo + (o_s + a)] += acc;
+        }
+      }
+    }
+    return m;
+  };
+  const auto m_a = build_m_spin(b_mo_corr_alpha, gamma_a, oa, active_a, va);
+  const auto m_b = build_m_spin(b_mo_corr_beta, gamma_b, ob, active_b, vb);
+
+  for (std::size_t f : frozen_occ_a) {
+    for (std::size_t oi : active_a) {
+      const double denom = ref.eps_alpha[oi] - ref.eps_alpha[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+        throw std::runtime_error("degenerate alpha frozen-active gap in CUDA DF-UMP2 gradient");
+      }
+      const double val = m_a[f * n_mo + oi] / denom;
+      p2_a[f * n_mo + oi] = val;
+      p2_a[oi * n_mo + f] = val;
+    }
+  }
+  for (std::size_t f : frozen_occ_b) {
+    for (std::size_t oi : active_b) {
+      const double denom = ref.eps_beta[oi] - ref.eps_beta[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= 1.0e-12) {
+        throw std::runtime_error("degenerate beta frozen-active gap in CUDA DF-UMP2 gradient");
+      }
+      const double val = m_b[f * n_mo + oi] / denom;
+      p2_b[f * n_mo + oi] = val;
+      p2_b[oi * n_mo + f] = val;
+    }
+  }
+
+  // Batched GPU UHF Fock response on JK auxiliary basis (`ref.b_mo_alpha/beta`).
+  const auto d_bmo_a = upload_host_vec(ref.b_mo_alpha, stream);
+  const auto d_bmo_b = upload_host_vec(ref.b_mo_beta, stream);
+  const auto d_ones = upload_host_vec(std::vector<double>(naux_jk, 1.0), stream);
+  CorrDeviceBuffer<double> d_xa(n_mo_sq), d_xb(n_mo_sq);
+  CorrDeviceBuffer<double> d_q(naux_jk), d_ga(n_mo_sq), d_gb(n_mo_sq);
+  CorrDeviceBuffer<double> d_t1(naux_jk * n_mo_sq), d_t2(naux_jk * n_mo_sq);
+  const long long mo_stride = static_cast<long long>(n_mo_sq);
+
+  auto build_uhf_fock_resp_gpu = [&](const std::vector<double>& xa, const std::vector<double>& xb) {
+    copy_h2d(d_xa.data(), xa, stream);
+    copy_h2d(d_xb.data(), xb, stream);
+    gpu_rm_gemv(handle, false, naux_jk, n_mo_sq, 1.0, d_bmo_a.data(), d_xa.data(), 0.0, d_q.data());
+    gpu_rm_gemv(handle, false, naux_jk, n_mo_sq, 1.0, d_bmo_b.data(), d_xb.data(), 1.0, d_q.data());
+    gpu_rm_gemv(handle, true, naux_jk, n_mo_sq, 1.0, d_bmo_a.data(), d_q.data(), 0.0, d_ga.data());
+    gpu_rm_gemv(handle, true, naux_jk, n_mo_sq, 1.0, d_bmo_b.data(), d_q.data(), 0.0, d_gb.data());
+
+    gpu_rm_gemm_batched(handle, false, false, n_mo, n_mo, n_mo, 1.0, d_bmo_a.data(), mo_stride,
+                        d_xa.data(), 0, 0.0, d_t1.data(), mo_stride, naux_jk);
+    gpu_rm_gemm_batched(handle, false, false, n_mo, n_mo, n_mo, 1.0, d_t1.data(), mo_stride,
+                        d_bmo_a.data(), mo_stride, 0.0, d_t2.data(), mo_stride, naux_jk);
+    gpu_rm_gemv(handle, true, naux_jk, n_mo_sq, -1.0, d_t2.data(), d_ones.data(), 1.0, d_ga.data());
+
+    gpu_rm_gemm_batched(handle, false, false, n_mo, n_mo, n_mo, 1.0, d_bmo_b.data(), mo_stride,
+                        d_xb.data(), 0, 0.0, d_t1.data(), mo_stride, naux_jk);
+    gpu_rm_gemm_batched(handle, false, false, n_mo, n_mo, n_mo, 1.0, d_t1.data(), mo_stride,
+                        d_bmo_b.data(), mo_stride, 0.0, d_t2.data(), mo_stride, naux_jk);
+    gpu_rm_gemv(handle, true, naux_jk, n_mo_sq, -1.0, d_t2.data(), d_ones.data(), 1.0, d_gb.data());
+
+    std::vector<double> ga(n_mo_sq, 0.0), gb(n_mo_sq, 0.0);
+    copy_d2h_sync(ga, d_ga.data(), stream);
+    copy_d2h_sync(gb, d_gb.data(), stream);
+    return std::make_pair(std::move(ga), std::move(gb));
+  };
+
+  const auto [ga_unrel, gb_unrel] = build_uhf_fock_resp_gpu(p2_a, p2_b);
+  const std::size_t ov_a = oa * va;
+  const std::size_t ov_b = ob * vb;
+  const std::size_t ov_tot = ov_a + ov_b;
+  std::vector<double> rhs_z(ov_tot, 0.0), diag_precond(ov_tot, 0.0);
+  for (std::size_t i = 0; i < oa; ++i)
+    for (std::size_t a = 0; a < va; ++a) {
+      const std::size_t pa = oa + a;
+      rhs_z[i * va + a] =
+          -2.0 * (m_a[pa * n_mo + i] - m_a[i * n_mo + pa]) - 2.0 * ga_unrel[pa * n_mo + i];
+      diag_precond[i * va + a] = std::max(std::abs(ref.eps_alpha[pa] - ref.eps_alpha[i]), 1.0e-2);
+    }
+  for (std::size_t i = 0; i < ob; ++i)
+    for (std::size_t a = 0; a < vb; ++a) {
+      const std::size_t pa = ob + a;
+      rhs_z[ov_a + i * vb + a] =
+          -2.0 * (m_b[pa * n_mo + i] - m_b[i * n_mo + pa]) - 2.0 * gb_unrel[pa * n_mo + i];
+      diag_precond[ov_a + i * vb + a] =
+          std::max(std::abs(ref.eps_beta[pa] - ref.eps_beta[i]), 1.0e-2);
+    }
+
+  if (ov_tot > 0) {
+    std::vector<double> sym_a(n_mo_sq, 0.0), sym_b(n_mo_sq, 0.0);
+    response::LinearResponseProblem cphf_problem{
+        ov_tot, [&](std::span<const double> x, std::span<double> y) {
+          std::fill(sym_a.begin(), sym_a.end(), 0.0);
+          std::fill(sym_b.begin(), sym_b.end(), 0.0);
+          for (std::size_t i = 0; i < oa; ++i)
+            for (std::size_t a = 0; a < va; ++a) {
+              const double v = x[i * va + a];
+              sym_a[(oa + a) * n_mo + i] = v;
+              sym_a[i * n_mo + (oa + a)] = v;
+            }
+          for (std::size_t i = 0; i < ob; ++i)
+            for (std::size_t a = 0; a < vb; ++a) {
+              const double v = x[ov_a + i * vb + a];
+              sym_b[(ob + a) * n_mo + i] = v;
+              sym_b[i * n_mo + (ob + a)] = v;
+            }
+          const auto [ga, gb] = build_uhf_fock_resp_gpu(sym_a, sym_b);
+          for (std::size_t i = 0; i < oa; ++i)
+            for (std::size_t a = 0; a < va; ++a) {
+              const std::size_t pa = oa + a;
+              y[i * va + a] =
+                  (ref.eps_alpha[pa] - ref.eps_alpha[i]) * x[i * va + a] + ga[pa * n_mo + i];
+            }
+          for (std::size_t i = 0; i < ob; ++i)
+            for (std::size_t a = 0; a < vb; ++a) {
+              const std::size_t pa = ob + a;
+              y[ov_a + i * vb + a] =
+                  (ref.eps_beta[pa] - ref.eps_beta[i]) * x[ov_a + i * vb + a] + gb[pa * n_mo + i];
+            }
+        }};
+    response::GmresOptions gmres_options{};
+    gmres_options.relative_tolerance = 1.0e-12;
+    gmres_options.absolute_tolerance = 1.0e-14;
+    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(ov_tot, 1), 64);
+    gmres_options.max_iterations = std::max<std::size_t>(256, 4 * ov_tot);
+    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
+    const auto response_result =
+        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
+    if (!response_result.converged()) {
+      throw std::runtime_error(std::string("CUDA UHF CPHF Z-vector solve did not converge: ") +
+                               response::gmres_status_name(response_result.status));
+    }
+    for (std::size_t i = 0; i < oa; ++i)
+      for (std::size_t a = 0; a < va; ++a) {
+        const double val = 0.5 * response_result.solution[i * va + a];
+        p2_a[i * n_mo + (oa + a)] = val;
+        p2_a[(oa + a) * n_mo + i] = val;
+      }
+    for (std::size_t i = 0; i < ob; ++i)
+      for (std::size_t a = 0; a < vb; ++a) {
+        const double val = 0.5 * response_result.solution[ov_a + i * vb + a];
+        p2_b[i * n_mo + (ob + a)] = val;
+        p2_b[(ob + a) * n_mo + i] = val;
+      }
+  }
+
+  const auto [ga_rel, gb_rel] = build_uhf_fock_resp_gpu(p2_a, p2_b);
+  auto build_w2_spin = [&](const std::vector<double>& m, const std::vector<double>& eps,
+                           const std::vector<double>& p2, const std::vector<double>& g_rel,
+                           std::size_t o_s) {
+    std::vector<double> w2(n_mo_sq, 0.0);
+    for (std::size_t p = 0; p < n_mo; ++p)
+      for (std::size_t q = 0; q < n_mo; ++q) {
+        double val =
+            0.5 * (m[p * n_mo + q] + m[q * n_mo + p]) + 0.5 * (eps[p] + eps[q]) * p2[p * n_mo + q];
+        if (p < o_s && q < o_s) {
+          val += g_rel[p * n_mo + q];
+        } else if ((p < o_s) != (q < o_s)) {
+          val += 0.5 * g_rel[p * n_mo + q];
+        }
+        w2[p * n_mo + q] = val;
+      }
+    return w2;
+  };
+  const auto w2_a = build_w2_spin(m_a, ref.eps_alpha, p2_a, ga_rel, oa);
+  const auto w2_b = build_w2_spin(m_b, ref.eps_beta, p2_b, gb_rel, ob);
+
+  auto mo_to_ao = [&](const std::vector<double>& c, const std::vector<double>& x_mo) {
+    std::vector<double> tmp(nbf * n_mo, 0.0), x_ao(nbf_sq, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, c.data(), x_mo.data(), tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', nbf, nbf, n_mo, tmp.data(), c.data(), x_ao.data(), 1.0, 0.0, plan);
+    return x_ao;
+  };
+  const auto p2_a_ao = mo_to_ao(ref.c_alpha, p2_a);
+  const auto p2_b_ao = mo_to_ao(ref.c_beta, p2_b);
+  const auto w2_a_ao = mo_to_ao(ref.c_alpha, w2_a);
+  const auto w2_b_ao = mo_to_ao(ref.c_beta, w2_b);
+
+  std::vector<double> p2_tot(nbf_sq, 0.0), d_tot(nbf_sq, 0.0), w2_tot(nbf_sq, 0.0);
+  for (std::size_t k = 0; k < nbf_sq; ++k) {
+    p2_tot[k] = p2_a_ao[k] + p2_b_ao[k];
+    d_tot[k] = ref.d_alpha[k] + ref.d_beta[k];
+    w2_tot[k] = w2_a_ao[k] + w2_b_ao[k];
+  }
+
+  const std::size_t ncoord = obs_system.atoms.size() * 3;
+  std::vector<double> grad(ncoord, 0.0);
+  for (std::size_t c = 0; c < ncoord; ++c) {
+    const double* dh = hcore_deriv.data() + c * nbf_sq;
+    const double* ds = overlap_deriv.data() + c * nbf_sq;
+    double acc = 0.0;
+    for (std::size_t k = 0; k < nbf_sq; ++k) acc += p2_tot[k] * dh[k] - w2_tot[k] * ds[k];
+    grad[c] += acc;
+  }
+
+  // Batched GPU separable (JKFit) + non-separable (RIFIT) B-derivative weights.
+  const auto d_dtot = upload_host_vec(d_tot, stream);
+  const auto d_p2tot = upload_host_vec(p2_tot, stream);
+  const auto d_da = upload_host_vec(ref.d_alpha, stream);
+  const auto d_db_m = upload_host_vec(ref.d_beta, stream);
+  const auto d_p2a = upload_host_vec(p2_a_ao, stream);
+  const auto d_p2b = upload_host_vec(p2_b_ao, stream);
+  CorrDeviceBuffer<double> d_qd(naux_jk), d_qp2(naux_jk);
+  gpu_rm_gemv(handle, false, naux_jk, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0, d_qd.data());
+  gpu_rm_gemv(handle, false, naux_jk, nbf_sq, 1.0, d_b_ao.data(), d_p2tot.data(), 0.0,
+              d_qp2.data());
+  std::vector<double> q_d(naux_jk, 0.0), q_p2(naux_jk, 0.0);
+  copy_d2h_sync(q_d, d_qd.data(), stream);
+  copy_d2h_sync(q_p2, d_qp2.data(), stream);
+
+  const long long sq_stride = static_cast<long long>(nbf_sq);
+  CorrDeviceBuffer<double> d_tmp_s(naux_jk * nbf_sq);
+  CorrDeviceBuffer<double> d_dbpa(naux_jk * nbf_sq), d_dbpb(naux_jk * nbf_sq);
+  gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_da.data(), 0, d_b_ao.data(),
+                      sq_stride, 0.0, d_tmp_s.data(), sq_stride, naux_jk);
+  gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp_s.data(), sq_stride,
+                      d_p2a.data(), 0, 0.0, d_dbpa.data(), sq_stride, naux_jk);
+  gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_db_m.data(), 0, d_b_ao.data(),
+                      sq_stride, 0.0, d_tmp_s.data(), sq_stride, naux_jk);
+  gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_tmp_s.data(), sq_stride,
+                      d_p2b.data(), 0, 0.0, d_dbpb.data(), sq_stride, naux_jk);
+  std::vector<double> dbpa_h(naux_jk * nbf_sq, 0.0), dbpb_h(naux_jk * nbf_sq, 0.0);
+  copy_d2h_sync(dbpa_h, d_dbpa.data(), stream);
+  copy_d2h_sync(dbpb_h, d_dbpb.data(), stream);
+
+  std::vector<double> nonsep_a_h(naux_corr * nbf_sq, 0.0), nonsep_b_h(naux_corr * nbf_sq, 0.0);
+  if (act_a > 0 && va > 0) {
+    std::vector<double> ca_act(nbf * act_a, 0.0), ca_vir(nbf * va, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < act_a; ++i)
+        ca_act[mu * act_a + i] = ref.c_alpha[mu * n_mo + active_a[i]];
+      for (std::size_t a = 0; a < va; ++a) ca_vir[mu * va + a] = ref.c_alpha[mu * n_mo + oa + a];
+    }
+    const auto d_ca_act = upload_host_vec(ca_act, stream);
+    const auto d_ca_vir = upload_host_vec(ca_vir, stream);
+    CorrDeviceBuffer<double> d_tmp_ga(naux_corr * nbf * va), d_nsa(naux_corr * nbf_sq);
+    gpu_rm_gemm_batched(handle, false, false, nbf, va, act_a, 1.0, d_ca_act.data(), 0,
+                        d_gamma_a.data(), static_cast<long long>(av_a), 0.0, d_tmp_ga.data(),
+                        static_cast<long long>(nbf * va), naux_corr);
+    gpu_rm_gemm_batched(handle, false, true, nbf, nbf, va, 1.0, d_tmp_ga.data(),
+                        static_cast<long long>(nbf * va), d_ca_vir.data(), 0, 0.0, d_nsa.data(),
+                        sq_stride, naux_corr);
+    copy_d2h_sync(nonsep_a_h, d_nsa.data(), stream);
+  }
+  if (act_b > 0 && vb > 0) {
+    std::vector<double> cb_act(nbf * act_b, 0.0), cb_vir(nbf * vb, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < act_b; ++i)
+        cb_act[mu * act_b + i] = ref.c_beta[mu * n_mo + active_b[i]];
+      for (std::size_t a = 0; a < vb; ++a) cb_vir[mu * vb + a] = ref.c_beta[mu * n_mo + ob + a];
+    }
+    const auto d_cb_act = upload_host_vec(cb_act, stream);
+    const auto d_cb_vir = upload_host_vec(cb_vir, stream);
+    CorrDeviceBuffer<double> d_tmp_gb(naux_corr * nbf * vb), d_nsb(naux_corr * nbf_sq);
+    gpu_rm_gemm_batched(handle, false, false, nbf, vb, act_b, 1.0, d_cb_act.data(), 0,
+                        d_gamma_b.data(), static_cast<long long>(av_b), 0.0, d_tmp_gb.data(),
+                        static_cast<long long>(nbf * vb), naux_corr);
+    gpu_rm_gemm_batched(handle, false, true, nbf, nbf, vb, 1.0, d_tmp_gb.data(),
+                        static_cast<long long>(nbf * vb), d_cb_vir.data(), 0, 0.0, d_nsb.data(),
+                        sq_stride, naux_corr);
+    copy_d2h_sync(nonsep_b_h, d_nsb.data(), stream);
+  }
+
+  if (!separate_jk_corr) {
+    std::vector<double> y_mp2(naux_jk * nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux_jk; ++p) {
+      const double c1 = q_d[p];
+      const double c2 = q_p2[p];
+      const double* dbpa = dbpa_h.data() + p * nbf_sq;
+      const double* dbpb = dbpb_h.data() + p * nbf_sq;
+      const double* nsa = nonsep_a_h.data() + p * nbf_sq;
+      const double* nsb = nonsep_b_h.data() + p * nbf_sq;
+      double* yp = y_mp2.data() + p * nbf_sq;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          const std::size_t k = mu * nbf + nu;
+          const std::size_t kt = nu * nbf + mu;
+          yp[k] = c1 * p2_tot[k] + c2 * d_tot[k] - (dbpa[k] + dbpa[kt]) - (dbpb[k] + dbpb[kt]) +
+                  (nsa[k] + nsa[kt]) + (nsb[k] + nsb[kt]);
+        }
+      }
+    }
+    accumulate_df_b_derivative_gpu(obs_system, jk_aux_system, y_mp2, df_jk.three_center,
+                                   df_jk.metric, j_spec_jk, ref.metric_relative_threshold, nbf,
+                                   grad, plan);
+  } else {
+    std::vector<double> y_sep(naux_jk * nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux_jk; ++p) {
+      const double c1 = q_d[p];
+      const double c2 = q_p2[p];
+      const double* dbpa = dbpa_h.data() + p * nbf_sq;
+      const double* dbpb = dbpb_h.data() + p * nbf_sq;
+      double* yp = y_sep.data() + p * nbf_sq;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          const std::size_t k = mu * nbf + nu;
+          const std::size_t kt = nu * nbf + mu;
+          yp[k] = c1 * p2_tot[k] + c2 * d_tot[k] - (dbpa[k] + dbpa[kt]) - (dbpb[k] + dbpb[kt]);
+        }
+      }
+    }
+    accumulate_df_b_derivative_gpu(obs_system, jk_aux_system, y_sep, df_jk.three_center,
+                                   df_jk.metric, j_spec_jk, ref.metric_relative_threshold, nbf,
+                                   grad, plan);
+
+    std::vector<double> y_nonsep(naux_corr * nbf_sq, 0.0);
+    for (std::size_t p = 0; p < naux_corr; ++p) {
+      const double* nsa = nonsep_a_h.data() + p * nbf_sq;
+      const double* nsb = nonsep_b_h.data() + p * nbf_sq;
+      double* yp = y_nonsep.data() + p * nbf_sq;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          const std::size_t k = mu * nbf + nu;
+          const std::size_t kt = nu * nbf + mu;
+          yp[k] = (nsa[k] + nsa[kt]) + (nsb[k] + nsb[kt]);
+        }
+      }
+    }
+    accumulate_df_b_derivative_gpu(obs_system, corr_aux_system, y_nonsep, df_corr.three_center,
+                                   df_corr.metric, j_spec_corr, ref.metric_relative_threshold, nbf,
+                                   grad, plan);
+  }
+
+  res.corr_forces.resize(ncoord);
+  for (std::size_t c = 0; c < ncoord; ++c) res.corr_forces[c] = -grad[c];
+  return res;
+}
+
 }  // namespace
 
 DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system,
@@ -1229,91 +2208,245 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
       gpu_rm_gemm(ops, false, true, naux_jk, nbf * nbf, naux_jk, 1.0, d_jinv_jk.data(),
                   d_raw_a_jk.data(), 0.0, d_b_ao_jk.data());
 
-      const auto ref = solve_closed_shell_df_rhf_cuda(
-          ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
-          one_e.nuclear_repulsion, one_e.nuclear_repulsion_derivative, one_e.overlap,
-          one_e.overlap_derivative, one_e.hcore, one_e.hcore_derivative, options);
-
-      integrals::DensityFittingIntegralData df_corr_owned;
-      integrals::DensityFittingMetricFactor j_spec_corr_owned;
-      std::vector<double> b_mo_corr_owned;
-      if (separate_jk_corr) {
-        df_corr_owned =
-            integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
-        j_spec_corr_owned = build_metric_spectral_gpu(df_corr_owned.metric, df_corr_owned.naux,
-                                                      options.metric_relative_threshold,
-                                                      options.compute_forces, options.linalg_plan);
-        const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-        const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-        CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-        gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                    d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
-        b_mo_corr_owned =
-            build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_mo, df_corr_owned.naux, nbf, ref.n_mo);
-      }
-      const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
-      const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
-      const auto& b_mo_corr = separate_jk_corr ? b_mo_corr_owned : ref.b_mo;
-
-      const auto frz_val = resolve_cuda_correction_frozen_indices(
-          obs_system, one_e.overlap, ref.c_mo, ref.eps, ref.n_occ, options.frozen_valence_indices,
-          options.n_frozen_valence, options.frozen_core_policy,
-          options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
-          options.linalg_plan, "rhf");
-      const auto frz_cv = resolve_cuda_correction_frozen_indices(
-          obs_system, one_e.overlap, ref.c_mo, ref.eps, ref.n_occ, options.frozen_cv_indices,
-          options.n_frozen_cv, options.cv_frozen_core_policy,
-          options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
-          options.linalg_plan, "rhf");
-      for (std::size_t idx : frz_cv) {
-        if (!std::binary_search(frz_val.begin(), frz_val.end(), idx)) {
-          throw std::invalid_argument(
-              "CUDA ΔCV requires frozen CV orbitals to form a subset of the valence frozen core");
-        }
-      }
-
+      const bool use_uhf = options.unrestricted || (obs_system.multiplicity != 1);
       DeltaCvResult out;
-      out.hf_energy = ref.hf_energy;
-      out.n_occ = ref.n_occ;
-      out.n_occ_alpha = ref.n_occ;
-      out.n_occ_beta = ref.n_occ;
-      out.n_obs_ao = ref.nbf;
-      out.n_frozen_valence = frz_val.size();
-      out.n_frozen_cv = frz_cv.size();
-      out.mo_coefficients_obs = ref.c_mo;
-      out.frozen_valence_indices = frz_val;
-      out.frozen_cv_indices = frz_cv;
-      if (frz_cv == frz_val) {
-        const auto val = evaluate_frozen_core_df_mp2_cuda(
-            ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk, d_b_ao_jk,
-            df_corr, j_spec_corr, b_mo_corr, separate_jk_corr, one_e.overlap_derivative,
-            one_e.hcore_derivative, frz_val, options.compute_forces, options.linalg_plan);
-        out.mp2_valence_energy = val.corr_energy;
-        out.mp2_cv_energy = val.corr_energy;
-        out.delta_cv_energy = 0.0;
-        if (options.compute_forces) {
-          out.mp2_valence_forces = val.corr_forces;
-          out.mp2_cv_forces = val.corr_forces;
-          out.delta_cv_forces.assign(val.corr_forces.size(), 0.0);
+      if (use_uhf) {
+        const auto ref = solve_open_shell_df_uhf_cuda(
+            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+            one_e.nuclear_repulsion, one_e.nuclear_repulsion_derivative, one_e.overlap,
+            one_e.overlap_derivative, one_e.hcore, one_e.hcore_derivative, options);
+
+        integrals::DensityFittingIntegralData df_corr_owned;
+        integrals::DensityFittingMetricFactor j_spec_corr_owned;
+        std::vector<double> b_mo_corr_a_owned, b_mo_corr_b_owned;
+        if (separate_jk_corr) {
+          df_corr_owned =
+              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          j_spec_corr_owned = build_metric_spectral_gpu(
+              df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
+              options.compute_forces, options.linalg_plan);
+          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
+          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
+          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
+          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
+                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          b_mo_corr_a_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_alpha,
+                                                  df_corr_owned.naux, nbf, ref.n_mo);
+          b_mo_corr_b_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_beta,
+                                                  df_corr_owned.naux, nbf, ref.n_mo);
+        }
+        const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
+        const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
+        const auto& b_mo_corr_a = separate_jk_corr ? b_mo_corr_a_owned : ref.b_mo_alpha;
+        const auto& b_mo_corr_b = separate_jk_corr ? b_mo_corr_b_owned : ref.b_mo_beta;
+
+        const auto& val_b_expl = options.frozen_valence_indices_beta.empty()
+                                     ? options.frozen_valence_indices
+                                     : options.frozen_valence_indices_beta;
+        const auto& cv_b_expl = options.frozen_cv_indices_beta.empty()
+                                    ? options.frozen_cv_indices
+                                    : options.frozen_cv_indices_beta;
+        const auto frz_val_a = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_alpha, ref.eps_alpha, ref.n_occ_alpha,
+            options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "alpha");
+        const auto frz_val_b = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_beta, ref.eps_beta, ref.n_occ_beta, val_b_expl,
+            options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "beta");
+        const auto frz_cv_a = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_alpha, ref.eps_alpha, ref.n_occ_alpha,
+            options.frozen_cv_indices, options.n_frozen_cv, options.cv_frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "alpha");
+        const auto frz_cv_b = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_beta, ref.eps_beta, ref.n_occ_beta, cv_b_expl,
+            options.n_frozen_cv, options.cv_frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "beta");
+        for (std::size_t idx : frz_cv_a) {
+          if (!std::binary_search(frz_val_a.begin(), frz_val_a.end(), idx)) {
+            throw std::invalid_argument(
+                "CUDA UHF ΔCV requires alpha frozen CV orbitals to be a subset of valence core");
+          }
+        }
+        for (std::size_t idx : frz_cv_b) {
+          if (!std::binary_search(frz_val_b.begin(), frz_val_b.end(), idx)) {
+            throw std::invalid_argument(
+                "CUDA UHF ΔCV requires beta frozen CV orbitals to be a subset of valence core");
+          }
+        }
+
+        out.is_unrestricted = true;
+        out.hf_energy = ref.hf_energy;
+        out.n_occ = ref.n_occ_alpha;
+        out.n_occ_alpha = ref.n_occ_alpha;
+        out.n_occ_beta = ref.n_occ_beta;
+        out.n_obs_ao = ref.nbf;
+        out.n_frozen_valence = frz_val_a.size();
+        out.n_frozen_cv = frz_cv_a.size();
+        out.mo_coefficients_obs = ref.c_alpha;
+        out.mo_coefficients_obs_beta = ref.c_beta;
+        out.frozen_valence_indices = frz_val_a;
+        out.frozen_valence_indices_beta = frz_val_b;
+        out.frozen_cv_indices = frz_cv_a;
+        out.frozen_cv_indices_beta = frz_cv_b;
+        if (frz_cv_a == frz_val_a && frz_cv_b == frz_val_b) {
+          const auto val = evaluate_frozen_core_df_ump2_cuda(
+              ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk,
+              j_spec_jk, d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr_a, b_mo_corr_b,
+              separate_jk_corr, one_e.overlap_derivative, one_e.hcore_derivative, frz_val_a,
+              frz_val_b, options.compute_forces, options.linalg_plan);
+          out.mp2_valence_energy = val.corr_energy;
+          out.mp2_cv_energy = val.corr_energy;
+          out.delta_cv_energy = 0.0;
+          if (options.compute_forces) {
+            out.mp2_valence_forces = val.corr_forces;
+            out.mp2_cv_forces = val.corr_forces;
+            out.delta_cv_forces.assign(val.corr_forces.size(), 0.0);
+            out.execution_backends =
+                F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                                     core::kHybridCudaBackend, core::kHybridCudaBackend};
+          } else {
+            out.execution_backends =
+                F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                     core::kCpuReferenceBackend};
+          }
+        } else {
+          const auto val = evaluate_frozen_core_df_ump2_cuda(
+              ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk,
+              j_spec_jk, d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr_a, b_mo_corr_b,
+              separate_jk_corr, one_e.overlap_derivative, one_e.hcore_derivative, frz_val_a,
+              frz_val_b, options.compute_forces, options.linalg_plan);
+          const auto cv = evaluate_frozen_core_df_ump2_cuda(
+              ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk,
+              j_spec_jk, d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr_a, b_mo_corr_b,
+              separate_jk_corr, one_e.overlap_derivative, one_e.hcore_derivative, frz_cv_a,
+              frz_cv_b, options.compute_forces, options.linalg_plan);
+          out.mp2_valence_energy = val.corr_energy;
+          out.mp2_cv_energy = cv.corr_energy;
+          out.delta_cv_energy = cv.corr_energy - val.corr_energy;
+          if (options.compute_forces) {
+            out.mp2_valence_forces = val.corr_forces;
+            out.mp2_cv_forces = cv.corr_forces;
+            out.delta_cv_forces.resize(cv.corr_forces.size());
+            for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
+              out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+            }
+            out.execution_backends =
+                F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                                     core::kHybridCudaBackend, core::kHybridCudaBackend};
+          } else {
+            out.execution_backends =
+                F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                     core::kCpuReferenceBackend};
+          }
         }
       } else {
-        const auto val = evaluate_frozen_core_df_mp2_cuda(
-            ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk, d_b_ao_jk,
-            df_corr, j_spec_corr, b_mo_corr, separate_jk_corr, one_e.overlap_derivative,
-            one_e.hcore_derivative, frz_val, options.compute_forces, options.linalg_plan);
-        const auto cv = evaluate_frozen_core_df_mp2_cuda(
-            ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk, d_b_ao_jk,
-            df_corr, j_spec_corr, b_mo_corr, separate_jk_corr, one_e.overlap_derivative,
-            one_e.hcore_derivative, frz_cv, options.compute_forces, options.linalg_plan);
-        out.mp2_valence_energy = val.corr_energy;
-        out.mp2_cv_energy = cv.corr_energy;
-        out.delta_cv_energy = cv.corr_energy - val.corr_energy;
-        if (options.compute_forces) {
-          out.mp2_valence_forces = val.corr_forces;
-          out.mp2_cv_forces = cv.corr_forces;
-          out.delta_cv_forces.resize(cv.corr_forces.size());
-          for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
-            out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+        const auto ref = solve_closed_shell_df_rhf_cuda(
+            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+            one_e.nuclear_repulsion, one_e.nuclear_repulsion_derivative, one_e.overlap,
+            one_e.overlap_derivative, one_e.hcore, one_e.hcore_derivative, options);
+
+        integrals::DensityFittingIntegralData df_corr_owned;
+        integrals::DensityFittingMetricFactor j_spec_corr_owned;
+        std::vector<double> b_mo_corr_owned;
+        if (separate_jk_corr) {
+          df_corr_owned =
+              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          j_spec_corr_owned = build_metric_spectral_gpu(
+              df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
+              options.compute_forces, options.linalg_plan);
+          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
+          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
+          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
+          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
+                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          b_mo_corr_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_mo, df_corr_owned.naux,
+                                                nbf, ref.n_mo);
+        }
+        const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
+        const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
+        const auto& b_mo_corr = separate_jk_corr ? b_mo_corr_owned : ref.b_mo;
+
+        const auto frz_val = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_mo, ref.eps, ref.n_occ, options.frozen_valence_indices,
+            options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "rhf");
+        const auto frz_cv = resolve_cuda_correction_frozen_indices(
+            obs_system, one_e.overlap, ref.c_mo, ref.eps, ref.n_occ, options.frozen_cv_indices,
+            options.n_frozen_cv, options.cv_frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "rhf");
+        for (std::size_t idx : frz_cv) {
+          if (!std::binary_search(frz_val.begin(), frz_val.end(), idx)) {
+            throw std::invalid_argument(
+                "CUDA ΔCV requires frozen CV orbitals to form a subset of the valence frozen core");
+          }
+        }
+
+        out.hf_energy = ref.hf_energy;
+        out.n_occ = ref.n_occ;
+        out.n_occ_alpha = ref.n_occ;
+        out.n_occ_beta = ref.n_occ;
+        out.n_obs_ao = ref.nbf;
+        out.n_frozen_valence = frz_val.size();
+        out.n_frozen_cv = frz_cv.size();
+        out.mo_coefficients_obs = ref.c_mo;
+        out.frozen_valence_indices = frz_val;
+        out.frozen_cv_indices = frz_cv;
+        if (frz_cv == frz_val) {
+          const auto val = evaluate_frozen_core_df_mp2_cuda(
+              ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk,
+              d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr, separate_jk_corr,
+              one_e.overlap_derivative, one_e.hcore_derivative, frz_val, options.compute_forces,
+              options.linalg_plan);
+          out.mp2_valence_energy = val.corr_energy;
+          out.mp2_cv_energy = val.corr_energy;
+          out.delta_cv_energy = 0.0;
+          if (options.compute_forces) {
+            out.mp2_valence_forces = val.corr_forces;
+            out.mp2_cv_forces = val.corr_forces;
+            out.delta_cv_forces.assign(val.corr_forces.size(), 0.0);
+            out.execution_backends =
+                F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                                     core::kCudaBackend, core::kHybridCudaBackend};
+          } else {
+            out.execution_backends =
+                F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                     core::kCpuReferenceBackend};
+          }
+        } else {
+          const auto val = evaluate_frozen_core_df_mp2_cuda(
+              ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk,
+              d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr, separate_jk_corr,
+              one_e.overlap_derivative, one_e.hcore_derivative, frz_val, options.compute_forces,
+              options.linalg_plan);
+          const auto cv = evaluate_frozen_core_df_mp2_cuda(
+              ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk,
+              d_b_ao_jk, df_corr, j_spec_corr, b_mo_corr, separate_jk_corr,
+              one_e.overlap_derivative, one_e.hcore_derivative, frz_cv, options.compute_forces,
+              options.linalg_plan);
+          out.mp2_valence_energy = val.corr_energy;
+          out.mp2_cv_energy = cv.corr_energy;
+          out.delta_cv_energy = cv.corr_energy - val.corr_energy;
+          if (options.compute_forces) {
+            out.mp2_valence_forces = val.corr_forces;
+            out.mp2_cv_forces = cv.corr_forces;
+            out.delta_cv_forces.resize(cv.corr_forces.size());
+            for (std::size_t c = 0; c < cv.corr_forces.size(); ++c) {
+              out.delta_cv_forces[c] = cv.corr_forces[c] - val.corr_forces[c];
+            }
+            out.execution_backends =
+                F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                                     core::kCudaBackend, core::kHybridCudaBackend};
+          } else {
+            out.execution_backends =
+                F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                     core::kCpuReferenceBackend};
           }
         }
       }
@@ -1381,103 +2514,244 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
       gpu_rm_gemm(ops, false, true, naux_jk, nbf * nbf, naux_jk, 1.0, d_jinv_jk.data(),
                   d_raw_a_jk.data(), 0.0, d_b_ao_jk.data());
 
-      // Solve NR DF-RHF on GPU, then warm-start X2C DF-RHF from NR's converged density (#3531).
-      const auto ref_nr = solve_closed_shell_df_rhf_cuda(
-          ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
-          x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-          x2c.overlap_derivative, x2c.hcore_nonrel, x2c.hcore_nonrel_derivative, options);
-
-      F12CorrectionOptions x2c_scf_opts = options;
-      x2c_scf_opts.initial_density = ref_nr.d_hf;
-      GpuDfRhfState ref_x2c;
-      try {
-        ref_x2c = solve_closed_shell_df_rhf_cuda(
-            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
-            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-            x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
-      } catch (const std::runtime_error&) {
-        x2c_scf_opts.initial_density.clear();
-        ref_x2c = solve_closed_shell_df_rhf_cuda(
-            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
-            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
-            x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
-      }
-
-      integrals::DensityFittingIntegralData df_corr_owned;
-      integrals::DensityFittingMetricFactor j_spec_corr_owned;
-      std::vector<double> b_mo_nr_own, b_mo_x2c_own;
-      if (separate_jk_corr) {
-        df_corr_owned =
-            integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
-        j_spec_corr_owned = build_metric_spectral_gpu(df_corr_owned.metric, df_corr_owned.naux,
-                                                      options.metric_relative_threshold,
-                                                      options.compute_forces, options.linalg_plan);
-        const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-        const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-        CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-        gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                    d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
-        b_mo_nr_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_mo, df_corr_owned.naux,
-                                          nbf, ref_nr.n_mo);
-        b_mo_x2c_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_x2c.c_mo, df_corr_owned.naux,
-                                           nbf, ref_x2c.n_mo);
-      }
-      const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
-      const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
-
-      const auto frz_nr = resolve_cuda_correction_frozen_indices(
-          obs_system, x2c.overlap, ref_nr.c_mo, ref_nr.eps, ref_nr.n_occ,
-          options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
-          options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
-          options.linalg_plan, "rhf-nr");
-      const auto frz_x2c = resolve_cuda_correction_frozen_indices(
-          obs_system, x2c.overlap, ref_x2c.c_mo, ref_x2c.eps, ref_x2c.n_occ,
-          options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
-          options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
-          options.linalg_plan, "rhf-x2c");
-
-      const auto mp2_nr = evaluate_frozen_core_df_mp2_cuda(
-          ops, stream, obs_system, jk_aux_system, df_aux_system, ref_nr, df_jk, j_spec_jk,
-          d_b_ao_jk, df_corr, j_spec_corr, separate_jk_corr ? b_mo_nr_own : ref_nr.b_mo,
-          separate_jk_corr, x2c.overlap_derivative, x2c.hcore_nonrel_derivative, frz_nr,
-          options.compute_forces, options.linalg_plan);
-      const auto mp2_x2c = evaluate_frozen_core_df_mp2_cuda(
-          ops, stream, obs_system, jk_aux_system, df_aux_system, ref_x2c, df_jk, j_spec_jk,
-          d_b_ao_jk, df_corr, j_spec_corr, separate_jk_corr ? b_mo_x2c_own : ref_x2c.b_mo,
-          separate_jk_corr, x2c.overlap_derivative, x2c.hcore_x2c_derivative, frz_x2c,
-          options.compute_forces, options.linalg_plan);
-
+      const bool use_uhf = options.unrestricted || (obs_system.multiplicity != 1);
       DeltaSrResult out;
-      out.is_unrestricted = false;
-      out.n_occ = ref_nr.n_occ;
-      out.n_occ_alpha = ref_nr.n_occ;
-      out.n_occ_beta = ref_nr.n_occ;
-      out.n_obs_ao = ref_nr.nbf;
-      out.mo_coefficients_obs_nonrel = ref_nr.c_mo;
-      out.mo_coefficients_obs_x2c = ref_x2c.c_mo;
-      out.frozen_indices_nonrel = frz_nr;
-      out.frozen_indices_x2c = frz_x2c;
-      out.hf_nonrel_energy = ref_nr.hf_energy;
-      out.hf_x2c_energy = ref_x2c.hf_energy;
-      out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
-      out.mp2_nonrel_energy = mp2_nr.corr_energy;
-      out.mp2_x2c_energy = mp2_x2c.corr_energy;
-      out.delta_sr_mp2_corr_energy = mp2_x2c.corr_energy - mp2_nr.corr_energy;
-      out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
-      out.scf_iterations_nonrel = ref_nr.scf_iterations;
-      out.scf_iterations_x2c = ref_x2c.scf_iterations;
+      if (use_uhf) {
+        const auto ref_nr = solve_open_shell_df_uhf_cuda(
+            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+            x2c.overlap_derivative, x2c.hcore_nonrel, x2c.hcore_nonrel_derivative, options);
 
-      if (options.compute_forces) {
-        const std::size_t ncoord = ref_nr.hf_forces.size();
-        out.delta_sr_hf_forces.resize(ncoord);
-        out.total_nonrel_forces.resize(ncoord);
-        out.total_x2c_forces.resize(ncoord);
-        out.delta_sr_total_forces.resize(ncoord);
-        for (std::size_t c = 0; c < ncoord; ++c) {
-          out.delta_sr_hf_forces[c] = ref_x2c.hf_forces[c] - ref_nr.hf_forces[c];
-          out.total_nonrel_forces[c] = ref_nr.hf_forces[c] + mp2_nr.corr_forces[c];
-          out.total_x2c_forces[c] = ref_x2c.hf_forces[c] + mp2_x2c.corr_forces[c];
-          out.delta_sr_total_forces[c] = out.total_x2c_forces[c] - out.total_nonrel_forces[c];
+        F12CorrectionOptions x2c_scf_opts = options;
+        x2c_scf_opts.initial_density_alpha = ref_nr.d_alpha;
+        x2c_scf_opts.initial_density_beta = ref_nr.d_beta;
+        GpuDfUhfState ref_x2c;
+        try {
+          ref_x2c = solve_open_shell_df_uhf_cuda(
+              ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+              x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+              x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+        } catch (const std::runtime_error&) {
+          x2c_scf_opts.initial_density_alpha.clear();
+          x2c_scf_opts.initial_density_beta.clear();
+          ref_x2c = solve_open_shell_df_uhf_cuda(
+              ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+              x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+              x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+        }
+
+        integrals::DensityFittingIntegralData df_corr_owned;
+        integrals::DensityFittingMetricFactor j_spec_corr_owned;
+        std::vector<double> b_mo_nr_a, b_mo_nr_b, b_mo_x2c_a, b_mo_x2c_b;
+        if (separate_jk_corr) {
+          df_corr_owned =
+              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          j_spec_corr_owned = build_metric_spectral_gpu(
+              df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
+              options.compute_forces, options.linalg_plan);
+          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
+          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
+          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
+          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
+                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          b_mo_nr_a = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_alpha, df_corr_owned.naux,
+                                          nbf, ref_nr.n_mo);
+          b_mo_nr_b = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_beta, df_corr_owned.naux,
+                                          nbf, ref_nr.n_mo);
+          b_mo_x2c_a = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_x2c.c_alpha,
+                                           df_corr_owned.naux, nbf, ref_x2c.n_mo);
+          b_mo_x2c_b = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_x2c.c_beta,
+                                           df_corr_owned.naux, nbf, ref_x2c.n_mo);
+        }
+        const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
+        const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
+
+        const auto& val_b_expl = options.frozen_valence_indices_beta.empty()
+                                     ? options.frozen_valence_indices
+                                     : options.frozen_valence_indices_beta;
+        const auto frz_nr_a = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_nr.c_alpha, ref_nr.eps_alpha, ref_nr.n_occ_alpha,
+            options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "alpha-nr");
+        const auto frz_nr_b = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_nr.c_beta, ref_nr.eps_beta, ref_nr.n_occ_beta, val_b_expl,
+            options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "beta-nr");
+        const auto frz_x2c_a = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_x2c.c_alpha, ref_x2c.eps_alpha, ref_x2c.n_occ_alpha,
+            options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "alpha-x2c");
+        const auto frz_x2c_b = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_x2c.c_beta, ref_x2c.eps_beta, ref_x2c.n_occ_beta,
+            val_b_expl, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "beta-x2c");
+
+        const auto mp2_nr = evaluate_frozen_core_df_ump2_cuda(
+            ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref_nr, df_jk,
+            j_spec_jk, d_b_ao_jk, df_corr, j_spec_corr,
+            separate_jk_corr ? b_mo_nr_a : ref_nr.b_mo_alpha,
+            separate_jk_corr ? b_mo_nr_b : ref_nr.b_mo_beta, separate_jk_corr,
+            x2c.overlap_derivative, x2c.hcore_nonrel_derivative, frz_nr_a, frz_nr_b,
+            options.compute_forces, options.linalg_plan);
+        const auto mp2_x2c = evaluate_frozen_core_df_ump2_cuda(
+            ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref_x2c,
+            df_jk, j_spec_jk, d_b_ao_jk, df_corr, j_spec_corr,
+            separate_jk_corr ? b_mo_x2c_a : ref_x2c.b_mo_alpha,
+            separate_jk_corr ? b_mo_x2c_b : ref_x2c.b_mo_beta, separate_jk_corr,
+            x2c.overlap_derivative, x2c.hcore_x2c_derivative, frz_x2c_a, frz_x2c_b,
+            options.compute_forces, options.linalg_plan);
+
+        out.is_unrestricted = true;
+        out.n_occ = ref_nr.n_occ_alpha;
+        out.n_occ_alpha = ref_nr.n_occ_alpha;
+        out.n_occ_beta = ref_nr.n_occ_beta;
+        out.n_obs_ao = ref_nr.nbf;
+        out.mo_coefficients_obs_nonrel = ref_nr.c_alpha;
+        out.mo_coefficients_obs_nonrel_beta = ref_nr.c_beta;
+        out.mo_coefficients_obs_x2c = ref_x2c.c_alpha;
+        out.mo_coefficients_obs_x2c_beta = ref_x2c.c_beta;
+        out.frozen_indices_nonrel = frz_nr_a;
+        out.frozen_indices_nonrel_beta = frz_nr_b;
+        out.frozen_indices_x2c = frz_x2c_a;
+        out.frozen_indices_x2c_beta = frz_x2c_b;
+        out.hf_nonrel_energy = ref_nr.hf_energy;
+        out.hf_x2c_energy = ref_x2c.hf_energy;
+        out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
+        out.mp2_nonrel_energy = mp2_nr.corr_energy;
+        out.mp2_x2c_energy = mp2_x2c.corr_energy;
+        out.delta_sr_mp2_corr_energy = mp2_x2c.corr_energy - mp2_nr.corr_energy;
+        out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
+        out.scf_iterations_nonrel = ref_nr.scf_iterations;
+        out.scf_iterations_x2c = ref_x2c.scf_iterations;
+        if (options.compute_forces) {
+          const std::size_t ncoord = ref_nr.hf_forces.size();
+          out.delta_sr_hf_forces.resize(ncoord);
+          out.total_nonrel_forces.resize(ncoord);
+          out.total_x2c_forces.resize(ncoord);
+          out.delta_sr_total_forces.resize(ncoord);
+          for (std::size_t c = 0; c < ncoord; ++c) {
+            out.delta_sr_hf_forces[c] = ref_x2c.hf_forces[c] - ref_nr.hf_forces[c];
+            out.total_nonrel_forces[c] = ref_nr.hf_forces[c] + mp2_nr.corr_forces[c];
+            out.total_x2c_forces[c] = ref_x2c.hf_forces[c] + mp2_x2c.corr_forces[c];
+            out.delta_sr_total_forces[c] = out.total_x2c_forces[c] - out.total_nonrel_forces[c];
+          }
+          out.execution_backends =
+              F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                                   core::kHybridCudaBackend, core::kHybridCudaBackend};
+        } else {
+          out.execution_backends =
+              F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                   core::kCpuReferenceBackend};
+        }
+      } else {
+        // Solve NR DF-RHF on GPU, then warm-start X2C DF-RHF from NR's converged density (#3531).
+        const auto ref_nr = solve_closed_shell_df_rhf_cuda(
+            ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+            x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+            x2c.overlap_derivative, x2c.hcore_nonrel, x2c.hcore_nonrel_derivative, options);
+
+        F12CorrectionOptions x2c_scf_opts = options;
+        x2c_scf_opts.initial_density = ref_nr.d_hf;
+        GpuDfRhfState ref_x2c;
+        try {
+          ref_x2c = solve_closed_shell_df_rhf_cuda(
+              ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+              x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+              x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+        } catch (const std::runtime_error&) {
+          x2c_scf_opts.initial_density.clear();
+          ref_x2c = solve_closed_shell_df_rhf_cuda(
+              ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
+              x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
+              x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
+        }
+
+        integrals::DensityFittingIntegralData df_corr_owned;
+        integrals::DensityFittingMetricFactor j_spec_corr_owned;
+        std::vector<double> b_mo_nr_own, b_mo_x2c_own;
+        if (separate_jk_corr) {
+          df_corr_owned =
+              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          j_spec_corr_owned = build_metric_spectral_gpu(
+              df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
+              options.compute_forces, options.linalg_plan);
+          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
+          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
+          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
+          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
+                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          b_mo_nr_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_mo, df_corr_owned.naux,
+                                            nbf, ref_nr.n_mo);
+          b_mo_x2c_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_x2c.c_mo,
+                                             df_corr_owned.naux, nbf, ref_x2c.n_mo);
+        }
+        const auto& df_corr = separate_jk_corr ? df_corr_owned : df_jk;
+        const auto& j_spec_corr = separate_jk_corr ? j_spec_corr_owned : j_spec_jk;
+
+        const auto frz_nr = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_nr.c_mo, ref_nr.eps, ref_nr.n_occ,
+            options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "rhf-nr");
+        const auto frz_x2c = resolve_cuda_correction_frozen_indices(
+            obs_system, x2c.overlap, ref_x2c.c_mo, ref_x2c.eps, ref_x2c.n_occ,
+            options.frozen_valence_indices, options.n_frozen_valence, options.frozen_core_policy,
+            options.use_shell_character_frozen_core, options.frozen_core_min_shell_gap_eh,
+            options.linalg_plan, "rhf-x2c");
+
+        const auto mp2_nr = evaluate_frozen_core_df_mp2_cuda(
+            ops, stream, obs_system, jk_aux_system, df_aux_system, ref_nr, df_jk, j_spec_jk,
+            d_b_ao_jk, df_corr, j_spec_corr, separate_jk_corr ? b_mo_nr_own : ref_nr.b_mo,
+            separate_jk_corr, x2c.overlap_derivative, x2c.hcore_nonrel_derivative, frz_nr,
+            options.compute_forces, options.linalg_plan);
+        const auto mp2_x2c = evaluate_frozen_core_df_mp2_cuda(
+            ops, stream, obs_system, jk_aux_system, df_aux_system, ref_x2c, df_jk, j_spec_jk,
+            d_b_ao_jk, df_corr, j_spec_corr, separate_jk_corr ? b_mo_x2c_own : ref_x2c.b_mo,
+            separate_jk_corr, x2c.overlap_derivative, x2c.hcore_x2c_derivative, frz_x2c,
+            options.compute_forces, options.linalg_plan);
+
+        out.is_unrestricted = false;
+        out.n_occ = ref_nr.n_occ;
+        out.n_occ_alpha = ref_nr.n_occ;
+        out.n_occ_beta = ref_nr.n_occ;
+        out.n_obs_ao = ref_nr.nbf;
+        out.mo_coefficients_obs_nonrel = ref_nr.c_mo;
+        out.mo_coefficients_obs_x2c = ref_x2c.c_mo;
+        out.frozen_indices_nonrel = frz_nr;
+        out.frozen_indices_x2c = frz_x2c;
+        out.hf_nonrel_energy = ref_nr.hf_energy;
+        out.hf_x2c_energy = ref_x2c.hf_energy;
+        out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
+        out.mp2_nonrel_energy = mp2_nr.corr_energy;
+        out.mp2_x2c_energy = mp2_x2c.corr_energy;
+        out.delta_sr_mp2_corr_energy = mp2_x2c.corr_energy - mp2_nr.corr_energy;
+        out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
+        out.scf_iterations_nonrel = ref_nr.scf_iterations;
+        out.scf_iterations_x2c = ref_x2c.scf_iterations;
+
+        if (options.compute_forces) {
+          const std::size_t ncoord = ref_nr.hf_forces.size();
+          out.delta_sr_hf_forces.resize(ncoord);
+          out.total_nonrel_forces.resize(ncoord);
+          out.total_x2c_forces.resize(ncoord);
+          out.delta_sr_total_forces.resize(ncoord);
+          for (std::size_t c = 0; c < ncoord; ++c) {
+            out.delta_sr_hf_forces[c] = ref_x2c.hf_forces[c] - ref_nr.hf_forces[c];
+            out.total_nonrel_forces[c] = ref_nr.hf_forces[c] + mp2_nr.corr_forces[c];
+            out.total_x2c_forces[c] = ref_x2c.hf_forces[c] + mp2_x2c.corr_forces[c];
+            out.delta_sr_total_forces[c] = out.total_x2c_forces[c] - out.total_nonrel_forces[c];
+          }
+          out.execution_backends =
+              F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                   core::kHybridCudaBackend};
+        } else {
+          out.execution_backends =
+              F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend, core::kCudaBackend,
+                                   core::kCpuReferenceBackend};
         }
       }
       ops.detach_borrowed();
