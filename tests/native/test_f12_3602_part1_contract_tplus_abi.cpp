@@ -1059,13 +1059,16 @@ void test_section6_c_abi_v2_diagnostics_and_lifetime() {
     t0.join();
     t1.join();
 
-    // Ensure cleanup even if an assertion fails below.
+    // Ensure cleanup even if an assertion fails below; avoid double-free if handles alias.
     ScopedReport r0, r1;
     r0.ptr = reports[0];
-    r1.ptr = reports[1];
+    if (reports[1] != reports[0]) {
+      r1.ptr = reports[1];
+    }
     require(errors[0].empty() && errors[1].empty(),
             "concurrent thread error: " + errors[0] + " | " + errors[1]);
-    require(r0.ptr != r1.ptr, "concurrent report handles must be distinct allocations");
+    require(reports[0] != reports[1] && r0.ptr != nullptr && r1.ptr != nullptr,
+            "concurrent report handles must be distinct allocations");
     const auto s0 = read_summary(r0.ptr);
     const auto s1 = read_summary(r1.ptr);
     require(s0.effective_triples_model == GENERATIVEQC_F12_EFFECTIVE_TRIPLES_CONVENTIONAL_T &&

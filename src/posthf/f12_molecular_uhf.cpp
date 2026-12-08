@@ -440,7 +440,7 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   out.lumo_energy = lumo_e;
   out.homo_energy_alpha = n_occ_alpha > 0 ? solved.eps_alpha[n_occ_alpha - 1] : 0.0;
   out.homo_energy_beta = n_occ_beta > 0 ? solved.eps_beta[n_occ_beta - 1] : 0.0;
-  out.has_spin_resolved_homo = true;
+  out.has_spin_resolved_homo = (n_occ_alpha > 0 && n_occ_beta > 0);
   out.s_squared = solved.s_squared;
   out.spin_contamination = solved.delta_s_squared;
   if (options.enforce_internal_stability) {

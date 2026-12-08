@@ -408,6 +408,8 @@ struct GpuDfRhfState {
   std::vector<double> d_hf;
   std::vector<double> b_mo;
   std::vector<double> hf_forces;
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
 };
 
 // Solve closed-shell DF-RHF on GPU with optional warm-start AO density (NR -> SR warm-start)
@@ -541,135 +543,196 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
   }
 
   constexpr std::size_t kMaxDiis = 8;
-  std::vector<std::vector<double>> diis_f, diis_e;
-  double prev_e = std::numeric_limits<double>::quiet_NaN();
-  bool converged = false;
+  constexpr std::size_t kMaxStabilityRestarts = 6;
   std::size_t scf_iters = 0;
+  double final_energy = 0.0;
+  std::vector<double> b_mo(naux * n_mo * n_mo, 0.0);
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::size_t stability_restarts = 0;
   const long long sq_stride = static_cast<long long>(nbf_sq);
   const long long occ_stride = static_cast<long long>(n_occ * nbf);
+  CorrDeviceBuffer<double> d_half_mo(naux * nbf * n_mo);
+  CorrDeviceBuffer<double> d_b_mo(naux * n_mo * n_mo);
 
-  for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
-    copy_h2d(d_dens.data(), d_hf, stream);
-    copy_h2d(d_cocc.data(), c_occ, stream);
-    // J = B^T (2 * B * D) on GPU.
-    gpu_rm_gemv(handle, false, naux, nbf_sq, 2.0, d_b_ao.data(), d_dens.data(), 0.0,
-                d_aux_q.data());
-    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0, d_jmat.data());
-    // K = sum_p (C_occ^T B_p)^T (C_occ^T B_p) in ONE batched GEMM + ONE tall-skinny GEMM!
-    gpu_rm_gemm_batched(handle, true, false, n_occ, nbf, nbf, 1.0, d_cocc.data(), 0, d_b_ao.data(),
-                        sq_stride, 0.0, d_half_k.data(), occ_stride, naux);
-    gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(), d_half_k.data(),
-                0.0, d_kmat.data());
-    copy_d2h_sync(j_host, d_jmat.data(), stream);
-    copy_d2h_sync(k_host, d_kmat.data(), stream);
+  for (std::size_t stab_attempt = 0;; ++stab_attempt) {
+    std::vector<std::vector<double>> diis_f, diis_e;
+    double prev_e = std::numeric_limits<double>::quiet_NaN();
+    bool converged = false;
 
-    double elec = 0.0;
-    for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-      fock[idx] = hcore[idx] + j_host[idx] - k_host[idx];
-      elec += d_hf[idx] * (hcore[idx] + fock[idx]);
-    }
-    const double energy = nuclear_repulsion + elec;
+    for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
+      copy_h2d(d_dens.data(), d_hf, stream);
+      copy_h2d(d_cocc.data(), c_occ, stream);
+      // J = B^T (2 * B * D) on GPU.
+      gpu_rm_gemv(handle, false, naux, nbf_sq, 2.0, d_b_ao.data(), d_dens.data(), 0.0,
+                  d_aux_q.data());
+      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                  d_jmat.data());
+      // K = sum_p (C_occ^T B_p)^T (C_occ^T B_p) in ONE batched GEMM + ONE tall-skinny GEMM!
+      gpu_rm_gemm_batched(handle, true, false, n_occ, nbf, nbf, 1.0, d_cocc.data(), 0,
+                          d_b_ao.data(), sq_stride, 0.0, d_half_k.data(), occ_stride, naux);
+      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
+                  d_half_k.data(), 0.0, d_kmat.data());
+      copy_d2h_sync(j_host, d_jmat.data(), stream);
+      copy_d2h_sync(k_host, d_kmat.data(), stream);
 
-    // Orthonormal commutator error S^{-1/2} (F D S - S D F) S^{-1/2}.
-    std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
-        err(nbf_sq, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fock.data(), d_hf.data(), fd.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
-                     plan);
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
-    }
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0, 0.0,
-                     plan);
-    double comm = 0.0;
-    for (double v : err) comm = std::max(comm, std::abs(v));
-    const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
-    prev_e = energy;
-
-    if (iter > 1 && de < options.scf_energy_tolerance && comm < options.scf_commutator_tolerance) {
-      std::vector<double> c_cand, eps_cand, c_occ_cand, d_cand;
-      diag_fock(fock, c_cand, eps_cand);
-      build_d(c_cand, c_occ_cand, d_cand);
-      double max_d_diff = 0.0;
+      double elec = 0.0;
       for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-        max_d_diff = std::max(max_d_diff, std::abs(d_cand[idx] - d_hf[idx]));
+        fock[idx] = hcore[idx] + j_host[idx] - k_host[idx];
+        elec += d_hf[idx] * (hcore[idx] + fock[idx]);
       }
-      const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
-      if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
-        c_mo = std::move(c_cand);
-        eps = std::move(eps_cand);
-        c_occ = std::move(c_occ_cand);
-        d_hf = std::move(d_cand);
-        scf_iters = iter;
-        converged = true;
+      const double energy = nuclear_repulsion + elec;
+
+      // Orthonormal commutator error S^{-1/2} (F D S - S D F) S^{-1/2}.
+      std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
+          err(nbf_sq, 0.0);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fock.data(), d_hf.data(), fd.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
+                       plan);
+      for (std::size_t i = 0; i < nbf; ++i) {
+        for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
+      }
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0,
+                       0.0, plan);
+      double comm = 0.0;
+      for (double v : err) comm = std::max(comm, std::abs(v));
+      const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+      prev_e = energy;
+
+      if (iter > 1 && de < options.scf_energy_tolerance &&
+          comm < options.scf_commutator_tolerance) {
+        std::vector<double> c_cand, eps_cand, c_occ_cand, d_cand;
+        diag_fock(fock, c_cand, eps_cand);
+        build_d(c_cand, c_occ_cand, d_cand);
+        double max_d_diff = 0.0;
+        for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+          max_d_diff = std::max(max_d_diff, std::abs(d_cand[idx] - d_hf[idx]));
+        }
+        const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+        if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+          c_mo = std::move(c_cand);
+          eps = std::move(eps_cand);
+          c_occ = std::move(c_occ_cand);
+          d_hf = std::move(d_cand);
+          scf_iters += iter;
+          final_energy = energy;
+          converged = true;
+          break;
+        }
+      }
+
+      if (diis_f.size() == kMaxDiis) {
+        diis_f.erase(diis_f.begin());
+        diis_e.erase(diis_e.begin());
+      }
+      diis_f.push_back(fock);
+      diis_e.push_back(std::move(err));
+      std::vector<double> f_use = fock;
+      if (diis_f.size() >= 2) {
+        const std::size_t m = diis_f.size();
+        const std::size_t dim = m + 1;
+        std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+        double max_diag = 0.0;
+        for (std::size_t i = 0; i < m; ++i) {
+          for (std::size_t j = i; j < m; ++j) {
+            double dot = 0.0;
+            for (std::size_t k = 0; k < nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
+            bmat[i * dim + j] = dot;
+            bmat[j * dim + i] = dot;
+          }
+          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+        }
+        const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
+        for (std::size_t i = 0; i < m; ++i) {
+          for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+          bmat[i * dim + m] = -1.0;
+          bmat[m * dim + i] = -1.0;
+        }
+        rhs[m] = -1.0;
+        if (solve_diis_system_host(bmat, rhs, dim)) {
+          std::fill(f_use.begin(), f_use.end(), 0.0);
+          for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += rhs[i] * diis_f[i][k];
+          }
+        }
+      }
+      diag_fock(f_use, c_mo, eps);
+      build_d(c_mo, c_occ, d_hf);
+    }
+    if (!converged) {
+      throw std::runtime_error("closed-shell CUDA DF-RHF failed to converge");
+    }
+
+    // Batched MO transform B_mo[p] = C_mo^T B_ao[p] C_mo on GPU!
+    const auto d_cmo = upload_host_vec(c_mo, stream);
+    gpu_rm_gemm_batched(handle, false, false, nbf, n_mo, nbf, 1.0, d_b_ao.data(), sq_stride,
+                        d_cmo.data(), 0, 0.0, d_half_mo.data(), static_cast<long long>(nbf * n_mo),
+                        naux);
+    gpu_rm_gemm_batched(handle, true, false, n_mo, n_mo, nbf, 1.0, d_cmo.data(), 0,
+                        d_half_mo.data(), static_cast<long long>(nbf * n_mo), 0.0, d_b_mo.data(),
+                        static_cast<long long>(n_mo * n_mo), naux);
+    copy_d2h_sync(b_mo, d_b_mo.data(), stream);
+
+    if (!options.enforce_internal_stability) {
+      break;
+    }
+    scf::UhfStabilityOptions stab_opts = options.stability_options;
+    stab_opts.linalg_plan = plan;
+    const auto stab = scf::check_df_rhf_internal_stability(naux, n_mo, n_occ, eps, b_mo, stab_opts);
+    internal_stability = stab;
+    stability_restarts = stab_attempt;
+    if (stab.status != scf::OrbitalStabilityStatus::Unstable ||
+        stab_attempt >= kMaxStabilityRestarts || stab.lowest_eigenvector.empty()) {
+      break;
+    }
+    auto eval_rhf_cuda_energy = [&](const std::vector<double>& c_try) {
+      std::vector<double> co_t, d_t;
+      build_d(c_try, co_t, d_t);
+      copy_h2d(d_dens.data(), d_t, stream);
+      copy_h2d(d_cocc.data(), co_t, stream);
+      gpu_rm_gemv(handle, false, naux, nbf_sq, 2.0, d_b_ao.data(), d_dens.data(), 0.0,
+                  d_aux_q.data());
+      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                  d_jmat.data());
+      gpu_rm_gemm_batched(handle, false, false, nbf, n_occ, nbf, 1.0, d_b_ao.data(), sq_stride,
+                          d_cocc.data(), 0, 0.0, d_half_k.data(), occ_stride, naux);
+      gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
+                  d_half_k.data(), 0.0, d_kmat.data());
+      copy_d2h_sync(j_host, d_jmat.data(), stream);
+      copy_d2h_sync(k_host, d_kmat.data(), stream);
+      double el = 0.0;
+      for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+        el += d_t[idx] * (2.0 * hcore[idx] + j_host[idx] - k_host[idx]);
+      }
+      return nuclear_repulsion + el;
+    };
+    bool stepped_down = false;
+    for (double step : {0.35, 0.15, 0.05}) {
+      auto c_rot = scf::rotate_mo_coefficients_orthogonal(c_mo, nbf, n_mo, n_occ,
+                                                          stab.lowest_eigenvector, step, plan);
+      if (eval_rhf_cuda_energy(c_rot) < final_energy - 1.0e-12) {
+        c_mo = std::move(c_rot);
+        build_d(c_mo, c_occ, d_hf);
+        stepped_down = true;
         break;
       }
     }
-
-    if (diis_f.size() == kMaxDiis) {
-      diis_f.erase(diis_f.begin());
-      diis_e.erase(diis_e.begin());
+    if (!stepped_down) {
+      break;
     }
-    diis_f.push_back(fock);
-    diis_e.push_back(std::move(err));
-    std::vector<double> f_use = fock;
-    if (diis_f.size() >= 2) {
-      const std::size_t m = diis_f.size();
-      const std::size_t dim = m + 1;
-      std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
-      double max_diag = 0.0;
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = i; j < m; ++j) {
-          double dot = 0.0;
-          for (std::size_t k = 0; k < nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
-          bmat[i * dim + j] = dot;
-          bmat[j * dim + i] = dot;
-        }
-        max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
-      }
-      const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
-        bmat[i * dim + m] = -1.0;
-        bmat[m * dim + i] = -1.0;
-      }
-      rhs[m] = -1.0;
-      if (solve_diis_system_host(bmat, rhs, dim)) {
-        std::fill(f_use.begin(), f_use.end(), 0.0);
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += rhs[i] * diis_f[i][k];
-        }
-      }
-    }
-    diag_fock(f_use, c_mo, eps);
-    build_d(c_mo, c_occ, d_hf);
   }
-  if (!converged) {
-    throw std::runtime_error("closed-shell CUDA DF-RHF failed to converge");
-  }
-
-  // Batched MO transform B_mo[p] = C_mo^T B_ao[p] C_mo on GPU!
-  const auto d_cmo = upload_host_vec(c_mo, stream);
-  CorrDeviceBuffer<double> d_half_mo(naux * nbf * n_mo);
-  CorrDeviceBuffer<double> d_b_mo(naux * n_mo * n_mo);
-  gpu_rm_gemm_batched(handle, false, false, nbf, n_mo, nbf, 1.0, d_b_ao.data(), sq_stride,
-                      d_cmo.data(), 0, 0.0, d_half_mo.data(), static_cast<long long>(nbf * n_mo),
-                      naux);
-  gpu_rm_gemm_batched(handle, true, false, n_mo, n_mo, nbf, 1.0, d_cmo.data(), 0, d_half_mo.data(),
-                      static_cast<long long>(nbf * n_mo), 0.0, d_b_mo.data(),
-                      static_cast<long long>(n_mo * n_mo), naux);
-  std::vector<double> b_mo(naux * n_mo * n_mo, 0.0);
-  copy_d2h_sync(b_mo, d_b_mo.data(), stream);
 
   GpuDfRhfState out;
-  out.hf_energy = prev_e;
+  out.hf_energy = final_energy;
   out.nbf = nbf;
   out.n_mo = n_mo;
   out.n_occ = n_occ;
   out.naux = naux;
   out.scf_iterations = scf_iters;
+  out.stability_restarts = stability_restarts;
+  out.internal_stability = internal_stability;
   out.metric_relative_threshold = options.metric_relative_threshold;
   out.c_mo = std::move(c_mo);
   out.eps = std::move(eps);
@@ -1210,6 +1273,8 @@ struct GpuDfUhfState {
   std::vector<double> b_mo_alpha;
   std::vector<double> b_mo_beta;
   std::vector<double> hf_forces;
+  std::size_t stability_restarts{0};
+  std::optional<scf::UhfStabilityResult> internal_stability;
 };
 
 // Solve open-shell DF-UHF on GPU with optional alpha/beta density warm-start using
@@ -1385,150 +1450,247 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
   }
 
   constexpr std::size_t kMaxDiis = 8;
-  std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
-  double prev_e = std::numeric_limits<double>::quiet_NaN();
-  bool converged = false;
+  constexpr std::size_t kMaxStabilityRestarts = 6;
   std::size_t scf_iters = 0;
+  double final_energy = 0.0;
+  std::vector<double> b_mo_a, b_mo_b;
+  std::optional<scf::UhfStabilityResult> internal_stability;
+  std::size_t stability_restarts = 0;
   const long long occ_a_stride = static_cast<long long>(n_occ_a * nbf);
   const long long occ_b_stride = static_cast<long long>(n_occ_b * nbf);
 
-  for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
-    for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
-    copy_h2d(d_dtot.data(), d_tot, stream);
-    gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
-                d_aux_q.data());
-    gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0, d_jmat.data());
+  for (std::size_t stab_attempt = 0;; ++stab_attempt) {
+    std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
+    double prev_e = std::numeric_limits<double>::quiet_NaN();
+    bool converged = false;
 
-    if (n_occ_a > 0) {
-      copy_h2d(d_cocc_a.data(), c_occ_a, stream);
-      gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
-                          d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
-      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
-                  d_half_ka.data(), 0.0, d_ka.data());
-    } else {
-      check_cuda_corr(cudaMemsetAsync(d_ka.data(), 0, nbf_sq * sizeof(double), stream),
-                      "cudaMemsetAsync ka");
-    }
-    if (n_occ_b > 0) {
-      copy_h2d(d_cocc_b.data(), c_occ_b, stream);
-      gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
-                          d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
-      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
-                  d_half_kb.data(), 0.0, d_kb.data());
-    } else {
-      check_cuda_corr(cudaMemsetAsync(d_kb.data(), 0, nbf_sq * sizeof(double), stream),
-                      "cudaMemsetAsync kb");
-    }
-    copy_d2h_sync(j_host, d_jmat.data(), stream);
-    copy_d2h_sync(ka_host, d_ka.data(), stream);
-    copy_d2h_sync(kb_host, d_kb.data(), stream);
+    for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
+      for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
+      copy_h2d(d_dtot.data(), d_tot, stream);
+      gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                  d_aux_q.data());
+      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                  d_jmat.data());
 
-    double elec = 0.0;
-    for (std::size_t k = 0; k < nbf_sq; ++k) {
-      fa[k] = hcore[k] + j_host[k] - ka_host[k];
-      fb[k] = hcore[k] + j_host[k] - kb_host[k];
-      elec += 0.5 * (d_a[k] * (hcore[k] + fa[k]) + d_b[k] * (hcore[k] + fb[k]));
-    }
-    const double energy = nuclear_repulsion + elec;
+      if (n_occ_a > 0) {
+        copy_h2d(d_cocc_a.data(), c_occ_a, stream);
+        gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
+                            d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
+        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
+                    d_half_ka.data(), 0.0, d_ka.data());
+      } else {
+        check_cuda_corr(cudaMemsetAsync(d_ka.data(), 0, nbf_sq * sizeof(double), stream),
+                        "cudaMemsetAsync ka");
+      }
+      if (n_occ_b > 0) {
+        copy_h2d(d_cocc_b.data(), c_occ_b, stream);
+        gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
+                            d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
+        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
+                    d_half_kb.data(), 0.0, d_kb.data());
+      } else {
+        check_cuda_corr(cudaMemsetAsync(d_kb.data(), 0, nbf_sq * sizeof(double), stream),
+                        "cudaMemsetAsync kb");
+      }
+      copy_d2h_sync(j_host, d_jmat.data(), stream);
+      copy_d2h_sync(ka_host, d_ka.data(), stream);
+      copy_d2h_sync(kb_host, d_kb.data(), stream);
 
-    auto ea_vec = build_comm(fa, d_a);
-    auto eb_vec = build_comm(fb, d_b);
-    double comm = 0.0;
-    for (double v : ea_vec) comm = std::max(comm, std::abs(v));
-    for (double v : eb_vec) comm = std::max(comm, std::abs(v));
-    const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
-    prev_e = energy;
-
-    if (iter > 1 && de < options.scf_energy_tolerance && comm < options.scf_commutator_tolerance) {
-      std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
-      diag_fock(fa, ca_c, ea_c);
-      diag_fock(fb, cb_c, eb_c);
-      build_d(ca_c, n_occ_a, coa_c, da_c);
-      build_d(cb_c, n_occ_b, cob_c, db_c);
-      double max_d_diff = 0.0;
+      double elec = 0.0;
       for (std::size_t k = 0; k < nbf_sq; ++k) {
-        max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
-        max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
+        fa[k] = hcore[k] + j_host[k] - ka_host[k];
+        fb[k] = hcore[k] + j_host[k] - kb_host[k];
+        elec += 0.5 * (d_a[k] * (hcore[k] + fa[k]) + d_b[k] * (hcore[k] + fb[k]));
       }
-      const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
-      if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
-        c_a = std::move(ca_c);
-        c_b = std::move(cb_c);
-        eps_a = std::move(ea_c);
-        eps_b = std::move(eb_c);
-        d_a = std::move(da_c);
-        d_b = std::move(db_c);
-        scf_iters = iter;
-        converged = true;
-        break;
-      }
-    }
+      const double energy = nuclear_repulsion + elec;
 
-    std::vector<double> joint_e(2 * nbf_sq, 0.0);
-    std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
-    std::copy(eb_vec.begin(), eb_vec.end(), joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
-    if (diis_fa.size() == kMaxDiis) {
-      diis_fa.erase(diis_fa.begin());
-      diis_fb.erase(diis_fb.begin());
-      diis_e.erase(diis_e.begin());
-    }
-    diis_fa.push_back(fa);
-    diis_fb.push_back(fb);
-    diis_e.push_back(std::move(joint_e));
-    std::vector<double> fa_use = fa, fb_use = fb;
-    if (diis_fa.size() >= 2) {
-      const std::size_t m = diis_fa.size();
-      const std::size_t dim = m + 1;
-      std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
-      double max_diag = 0.0;
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = i; j < m; ++j) {
-          double dot = 0.0;
-          for (std::size_t k = 0; k < 2 * nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
-          bmat[i * dim + j] = dot;
-          bmat[j * dim + i] = dot;
+      auto ea_vec = build_comm(fa, d_a);
+      auto eb_vec = build_comm(fb, d_b);
+      double comm = 0.0;
+      for (double v : ea_vec) comm = std::max(comm, std::abs(v));
+      for (double v : eb_vec) comm = std::max(comm, std::abs(v));
+      const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+      prev_e = energy;
+
+      if (iter > 1 && de < options.scf_energy_tolerance &&
+          comm < options.scf_commutator_tolerance) {
+        std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
+        diag_fock(fa, ca_c, ea_c);
+        diag_fock(fb, cb_c, eb_c);
+        build_d(ca_c, n_occ_a, coa_c, da_c);
+        build_d(cb_c, n_occ_b, cob_c, db_c);
+        double max_d_diff = 0.0;
+        for (std::size_t k = 0; k < nbf_sq; ++k) {
+          max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
+          max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
         }
-        max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+        const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+        if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+          c_a = std::move(ca_c);
+          c_b = std::move(cb_c);
+          eps_a = std::move(ea_c);
+          eps_b = std::move(eb_c);
+          d_a = std::move(da_c);
+          d_b = std::move(db_c);
+          scf_iters += iter;
+          final_energy = energy;
+          converged = true;
+          break;
+        }
       }
-      const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
-      for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
-        bmat[i * dim + m] = -1.0;
-        bmat[m * dim + i] = -1.0;
+
+      std::vector<double> joint_e(2 * nbf_sq, 0.0);
+      std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
+      std::copy(eb_vec.begin(), eb_vec.end(),
+                joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
+      if (diis_fa.size() == kMaxDiis) {
+        diis_fa.erase(diis_fa.begin());
+        diis_fb.erase(diis_fb.begin());
+        diis_e.erase(diis_e.begin());
       }
-      rhs[m] = -1.0;
-      if (solve_diis_system_host(bmat, rhs, dim)) {
-        std::fill(fa_use.begin(), fa_use.end(), 0.0);
-        std::fill(fb_use.begin(), fb_use.end(), 0.0);
+      diis_fa.push_back(fa);
+      diis_fb.push_back(fb);
+      diis_e.push_back(std::move(joint_e));
+      std::vector<double> fa_use = fa, fb_use = fb;
+      if (diis_fa.size() >= 2) {
+        const std::size_t m = diis_fa.size();
+        const std::size_t dim = m + 1;
+        std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+        double max_diag = 0.0;
         for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t k = 0; k < nbf_sq; ++k) {
-            fa_use[k] += rhs[i] * diis_fa[i][k];
-            fb_use[k] += rhs[i] * diis_fb[i][k];
+          for (std::size_t j = i; j < m; ++j) {
+            double dot = 0.0;
+            for (std::size_t k = 0; k < 2 * nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
+            bmat[i * dim + j] = dot;
+            bmat[j * dim + i] = dot;
+          }
+          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+        }
+        const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
+        for (std::size_t i = 0; i < m; ++i) {
+          for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+          bmat[i * dim + m] = -1.0;
+          bmat[m * dim + i] = -1.0;
+        }
+        rhs[m] = -1.0;
+        if (solve_diis_system_host(bmat, rhs, dim)) {
+          std::fill(fa_use.begin(), fa_use.end(), 0.0);
+          std::fill(fb_use.begin(), fb_use.end(), 0.0);
+          for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t k = 0; k < nbf_sq; ++k) {
+              fa_use[k] += rhs[i] * diis_fa[i][k];
+              fb_use[k] += rhs[i] * diis_fb[i][k];
+            }
           }
         }
       }
+      diag_fock(fa_use, c_a, eps_a);
+      diag_fock(fb_use, c_b, eps_b);
+      build_d(c_a, n_occ_a, c_occ_a, d_a);
+      build_d(c_b, n_occ_b, c_occ_b, d_b);
     }
-    diag_fock(fa_use, c_a, eps_a);
-    diag_fock(fb_use, c_b, eps_b);
-    build_d(c_a, n_occ_a, c_occ_a, d_a);
-    build_d(c_b, n_occ_b, c_occ_b, d_b);
-  }
-  if (!converged) {
-    throw std::runtime_error("open-shell CUDA DF-UHF failed to converge");
-  }
+    if (!converged) {
+      throw std::runtime_error("open-shell CUDA DF-UHF failed to converge");
+    }
 
-  // Batched MO transform B_mo_{alpha,beta} on GPU.
-  auto b_mo_a = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_a, naux, nbf, n_mo);
-  auto b_mo_b = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_b, naux, nbf, n_mo);
+    // Batched MO transform B_mo_{alpha,beta} on GPU.
+    b_mo_a = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_a, naux, nbf, n_mo);
+    b_mo_b = build_corr_b_mo_gpu(handle, stream, d_b_ao, c_b, naux, nbf, n_mo);
+
+    if (!options.enforce_internal_stability) {
+      break;
+    }
+    scf::UhfStabilityOptions stab_opts = options.stability_options;
+    stab_opts.linalg_plan = plan;
+    const auto stab = scf::check_df_uhf_internal_stability(naux, n_mo, n_occ_a, n_occ_b, eps_a,
+                                                           eps_b, b_mo_a, b_mo_b, stab_opts);
+    internal_stability = stab;
+    stability_restarts = stab_attempt;
+    if (stab.status != scf::OrbitalStabilityStatus::Unstable ||
+        stab_attempt >= kMaxStabilityRestarts || stab.lowest_eigenvector.empty()) {
+      break;
+    }
+    auto eval_uhf_cuda_energy = [&](const std::vector<double>& ca_t,
+                                    const std::vector<double>& cb_t) {
+      std::vector<double> coa_t, cob_t, da_t, db_t;
+      build_d(ca_t, n_occ_a, coa_t, da_t);
+      build_d(cb_t, n_occ_b, cob_t, db_t);
+      for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = da_t[k] + db_t[k];
+      copy_h2d(d_dtot.data(), d_tot, stream);
+      gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                  d_aux_q.data());
+      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                  d_jmat.data());
+      if (n_occ_a > 0) {
+        copy_h2d(d_cocc_a.data(), coa_t, stream);
+        gpu_rm_gemm_batched(handle, false, false, nbf, n_occ_a, nbf, 1.0, d_b_ao.data(), sq_stride,
+                            d_cocc_a.data(), 0, 0.0, d_half_ka.data(), occ_a_stride, naux);
+        gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
+                    d_half_ka.data(), 0.0, d_ka.data());
+        copy_d2h_sync(ka_host, d_ka.data(), stream);
+      } else {
+        std::fill(ka_host.begin(), ka_host.end(), 0.0);
+      }
+      if (n_occ_b > 0) {
+        copy_h2d(d_cocc_b.data(), cob_t, stream);
+        gpu_rm_gemm_batched(handle, false, false, nbf, n_occ_b, nbf, 1.0, d_b_ao.data(), sq_stride,
+                            d_cocc_b.data(), 0, 0.0, d_half_kb.data(), occ_b_stride, naux);
+        gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
+                    d_half_kb.data(), 0.0, d_kb.data());
+        copy_d2h_sync(kb_host, d_kb.data(), stream);
+      } else {
+        std::fill(kb_host.begin(), kb_host.end(), 0.0);
+      }
+      copy_d2h_sync(j_host, d_jmat.data(), stream);
+      double el = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        el += 0.5 * (da_t[k] * (2.0 * hcore[k] + j_host[k] - ka_host[k]) +
+                     db_t[k] * (2.0 * hcore[k] + j_host[k] - kb_host[k]));
+      }
+      return nuclear_repulsion + el;
+    };
+    const std::size_t n_vir_a = n_mo - n_occ_a;
+    const std::size_t n_vir_b = n_mo - n_occ_b;
+    const std::size_t dim_a = n_occ_a * n_vir_a;
+    const std::size_t dim_b = n_occ_b * n_vir_b;
+    bool stepped_down = false;
+    for (double step : {0.35, 0.15, 0.05}) {
+      auto ca_rot = c_a;
+      auto cb_rot = c_b;
+      if (dim_a > 0 && stab.lowest_eigenvector.size() >= dim_a) {
+        ca_rot = scf::rotate_mo_coefficients_orthogonal(
+            c_a, nbf, n_mo, n_occ_a, std::span<const double>(stab.lowest_eigenvector.data(), dim_a),
+            step, plan);
+      }
+      if (dim_b > 0 && stab.lowest_eigenvector.size() >= dim_a + dim_b) {
+        cb_rot = scf::rotate_mo_coefficients_orthogonal(
+            c_b, nbf, n_mo, n_occ_b,
+            std::span<const double>(stab.lowest_eigenvector.data() + dim_a, dim_b), step, plan);
+      }
+      if (eval_uhf_cuda_energy(ca_rot, cb_rot) < final_energy - 1.0e-12) {
+        c_a = std::move(ca_rot);
+        c_b = std::move(cb_rot);
+        build_d(c_a, n_occ_a, c_occ_a, d_a);
+        build_d(c_b, n_occ_b, c_occ_b, d_b);
+        stepped_down = true;
+        break;
+      }
+    }
+    if (!stepped_down) {
+      break;
+    }
+  }
 
   GpuDfUhfState out;
-  out.hf_energy = prev_e;
+  out.hf_energy = final_energy;
   out.nbf = nbf;
   out.n_mo = n_mo;
   out.n_occ_alpha = n_occ_a;
   out.n_occ_beta = n_occ_b;
   out.naux = naux;
   out.scf_iterations = scf_iters;
+  out.stability_restarts = stability_restarts;
+  out.internal_stability = internal_stability;
   out.metric_relative_threshold = options.metric_relative_threshold;
   out.c_alpha = std::move(c_a);
   out.c_beta = std::move(c_b);
@@ -2302,13 +2464,8 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
           out.has_boundary_shell_gap = true;
           out.boundary_shell_gap_eh = *gap_b;
         }
-        if (options.enforce_internal_stability) {
-          scf::UhfStabilityOptions stab_opts = options.stability_options;
-          stab_opts.linalg_plan = options.linalg_plan;
-          out.internal_stability = scf::check_df_uhf_internal_stability(
-              df_jk.naux, ref.n_mo, ref.n_occ_alpha, ref.n_occ_beta, ref.eps_alpha, ref.eps_beta,
-              ref.b_mo_alpha, ref.b_mo_beta, stab_opts);
-        }
+        out.stability_restarts = ref.stability_restarts;
+        out.internal_stability = ref.internal_stability;
         if (frz_cv_a == frz_val_a && frz_cv_b == frz_val_b) {
           const auto val = evaluate_frozen_core_df_ump2_cuda(
               ops, blas_ctx.handle(), stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk,
@@ -2419,12 +2576,8 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
           out.has_boundary_shell_gap = true;
           out.boundary_shell_gap_eh = *gap;
         }
-        if (options.enforce_internal_stability) {
-          scf::UhfStabilityOptions stab_opts = options.stability_options;
-          stab_opts.linalg_plan = options.linalg_plan;
-          out.internal_stability = scf::check_df_rhf_internal_stability(
-              df_jk.naux, ref.n_mo, ref.n_occ, ref.eps, ref.b_mo, stab_opts);
-        }
+        out.stability_restarts = ref.stability_restarts;
+        out.internal_stability = ref.internal_stability;
         if (frz_cv == frz_val) {
           const auto val = evaluate_frozen_core_df_mp2_cuda(
               ops, stream, obs_system, jk_aux_system, df_aux_system, ref, df_jk, j_spec_jk,
@@ -2553,12 +2706,14 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         x2c_scf_opts.initial_density_alpha = ref_nr.d_alpha;
         x2c_scf_opts.initial_density_beta = ref_nr.d_beta;
         GpuDfUhfState ref_x2c;
+        bool x2c_warm_used = true;
         try {
           ref_x2c = solve_open_shell_df_uhf_cuda(
               ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
               x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
               x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
         } catch (const std::runtime_error&) {
+          x2c_warm_used = false;
           x2c_scf_opts.initial_density_alpha.clear();
           x2c_scf_opts.initial_density_beta.clear();
           ref_x2c = solve_open_shell_df_uhf_cuda(
@@ -2666,16 +2821,11 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
             measure_frozen_core_boundary_gap_eh(ref_x2c.eps_alpha, ref_x2c.n_occ_alpha, frz_x2c_a),
             measure_frozen_core_boundary_gap_eh(ref_x2c.eps_beta, ref_x2c.n_occ_beta, frz_x2c_b),
             out.has_boundary_shell_gap_x2c, out.boundary_shell_gap_eh_x2c);
-        if (options.enforce_internal_stability) {
-          scf::UhfStabilityOptions stab_opts = options.stability_options;
-          stab_opts.linalg_plan = options.linalg_plan;
-          out.internal_stability_nonrel = scf::check_df_uhf_internal_stability(
-              df_jk.naux, ref_nr.n_mo, ref_nr.n_occ_alpha, ref_nr.n_occ_beta, ref_nr.eps_alpha,
-              ref_nr.eps_beta, ref_nr.b_mo_alpha, ref_nr.b_mo_beta, stab_opts);
-          out.internal_stability_x2c = scf::check_df_uhf_internal_stability(
-              df_jk.naux, ref_x2c.n_mo, ref_x2c.n_occ_alpha, ref_x2c.n_occ_beta, ref_x2c.eps_alpha,
-              ref_x2c.eps_beta, ref_x2c.b_mo_alpha, ref_x2c.b_mo_beta, stab_opts);
-        }
+        out.stability_restarts_nonrel = ref_nr.stability_restarts;
+        out.internal_stability_nonrel = ref_nr.internal_stability;
+        out.stability_restarts_x2c = ref_x2c.stability_restarts;
+        out.internal_stability_x2c = ref_x2c.internal_stability;
+        out.x2c_used_warm_start = x2c_warm_used;
         out.hf_nonrel_energy = ref_nr.hf_energy;
         out.hf_x2c_energy = ref_x2c.hf_energy;
         out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;
@@ -2715,12 +2865,14 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         F12CorrectionOptions x2c_scf_opts = options;
         x2c_scf_opts.initial_density = ref_nr.d_hf;
         GpuDfRhfState ref_x2c;
+        bool x2c_warm_used = true;
         try {
           ref_x2c = solve_closed_shell_df_rhf_cuda(
               ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
               x2c.nuclear_repulsion, x2c.nuclear_repulsion_derivative, x2c.overlap,
               x2c.overlap_derivative, x2c.hcore_x2c, x2c.hcore_x2c_derivative, x2c_scf_opts);
         } catch (const std::runtime_error&) {
+          x2c_warm_used = false;
           x2c_scf_opts.initial_density.clear();
           ref_x2c = solve_closed_shell_df_rhf_cuda(
               ops, stream, obs_system, jk_aux_system, df_jk, j_spec_jk, d_b_ao_jk, nbf,
@@ -2792,14 +2944,11 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
           out.has_boundary_shell_gap_x2c = true;
           out.boundary_shell_gap_eh_x2c = *gap;
         }
-        if (options.enforce_internal_stability) {
-          scf::UhfStabilityOptions stab_opts = options.stability_options;
-          stab_opts.linalg_plan = options.linalg_plan;
-          out.internal_stability_nonrel = scf::check_df_rhf_internal_stability(
-              df_jk.naux, ref_nr.n_mo, ref_nr.n_occ, ref_nr.eps, ref_nr.b_mo, stab_opts);
-          out.internal_stability_x2c = scf::check_df_rhf_internal_stability(
-              df_jk.naux, ref_x2c.n_mo, ref_x2c.n_occ, ref_x2c.eps, ref_x2c.b_mo, stab_opts);
-        }
+        out.stability_restarts_nonrel = ref_nr.stability_restarts;
+        out.internal_stability_nonrel = ref_nr.internal_stability;
+        out.stability_restarts_x2c = ref_x2c.stability_restarts;
+        out.internal_stability_x2c = ref_x2c.internal_stability;
+        out.x2c_used_warm_start = x2c_warm_used;
         out.hf_nonrel_energy = ref_nr.hf_energy;
         out.hf_x2c_energy = ref_x2c.hf_energy;
         out.delta_sr_hf_energy = ref_x2c.hf_energy - ref_nr.hf_energy;

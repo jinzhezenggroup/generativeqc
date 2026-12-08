@@ -451,7 +451,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
           c_occ = std::move(c_occ_cand);
           d_hf = std::move(d_cand);
           ref.hf_energy = energy;
-          ref.scf_iterations = iter;
+          ref.scf_iterations += iter;
           converged = true;
           break;
         }
@@ -535,9 +535,39 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
         stab_attempt >= kMaxStabilityRestarts || stab.lowest_eigenvector.empty()) {
       break;
     }
-    c_mo = scf::rotate_mo_coefficients_orthogonal(c_mo, nbf, n_mo, n_occ, stab.lowest_eigenvector,
-                                                  0.35, plan);
-    build_d(c_mo, c_occ, d_hf);
+    auto eval_rhf_energy = [&](const std::vector<double>& c_try) {
+      std::vector<double> co_try, d_try;
+      build_d(c_try, co_try, d_try);
+      std::vector<double> av(naux, 0.0), jm(nbf_sq, 0.0), km(nbf_sq, 0.0);
+      std::vector<double> hk(nbf * n_occ, 0.0);
+      tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), d_try.data(), av.data(), 2.0, 0.0, plan);
+      tensor::cpu_gemv('T', naux, nbf_sq, ref.b_ao.data(), av.data(), jm.data(), 1.0, 0.0, plan);
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* bp = ref.b_ao.data() + p * nbf_sq;
+        tensor::cpu_gemm('N', 'N', nbf, n_occ, nbf, bp, co_try.data(), hk.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ, hk.data(), hk.data(), km.data(), 1.0, 1.0,
+                         plan);
+      }
+      double el = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        el += d_try[k] * (2.0 * hcore[k] + jm[k] - km[k]);
+      }
+      return nuclear_repulsion + el;
+    };
+    bool stepped_down = false;
+    for (double step : {0.35, 0.15, 0.05}) {
+      auto c_rot = scf::rotate_mo_coefficients_orthogonal(c_mo, nbf, n_mo, n_occ,
+                                                          stab.lowest_eigenvector, step, plan);
+      if (eval_rhf_energy(c_rot) < ref.hf_energy - 1.0e-12) {
+        c_mo = std::move(c_rot);
+        build_d(c_mo, c_occ, d_hf);
+        stepped_down = true;
+        break;
+      }
+    }
+    if (!stepped_down) {
+      break;
+    }
   }
 
   ref.c_mo = std::move(c_mo);
@@ -1491,7 +1521,7 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
           d_a = std::move(da_c);
           d_b = std::move(db_c);
           ref.hf_energy = energy;
-          ref.scf_iterations = iter;
+          ref.scf_iterations += iter;
           converged = true;
           break;
         }
@@ -1576,22 +1606,68 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
         stab_attempt >= kMaxStabilityRestarts || stab.lowest_eigenvector.empty()) {
       break;
     }
+    auto eval_uhf_energy = [&](const std::vector<double>& ca_try,
+                               const std::vector<double>& cb_try) {
+      std::vector<double> coa_t, cob_t, da_t, db_t;
+      build_d(ca_try, n_occ_a, coa_t, da_t);
+      build_d(cb_try, n_occ_b, cob_t, db_t);
+      std::vector<double> dt(nbf_sq, 0.0), av(naux, 0.0), jm(nbf_sq, 0.0), kam(nbf_sq, 0.0),
+          kbm(nbf_sq, 0.0);
+      for (std::size_t k = 0; k < nbf_sq; ++k) dt[k] = da_t[k] + db_t[k];
+      tensor::cpu_gemv('N', naux, nbf_sq, ref.b_ao.data(), dt.data(), av.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemv('T', naux, nbf_sq, ref.b_ao.data(), av.data(), jm.data(), 1.0, 0.0, plan);
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* bp = ref.b_ao.data() + p * nbf_sq;
+        if (n_occ_a > 0) {
+          tensor::cpu_gemm('N', 'N', nbf, n_occ_a, nbf, bp, coa_t.data(), half_ka.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_a, half_ka.data(), half_ka.data(), kam.data(),
+                           1.0, 1.0, plan);
+        }
+        if (n_occ_b > 0) {
+          tensor::cpu_gemm('N', 'N', nbf, n_occ_b, nbf, bp, cob_t.data(), half_kb.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_b, half_kb.data(), half_kb.data(), kbm.data(),
+                           1.0, 1.0, plan);
+        }
+      }
+      double el = 0.0;
+      for (std::size_t k = 0; k < nbf_sq; ++k) {
+        el += 0.5 * (da_t[k] * (2.0 * hcore[k] + jm[k] - kam[k]) +
+                     db_t[k] * (2.0 * hcore[k] + jm[k] - kbm[k]));
+      }
+      return nuclear_repulsion + el;
+    };
     const std::size_t n_vir_a = n_mo - n_occ_a;
     const std::size_t n_vir_b = n_mo - n_occ_b;
     const std::size_t dim_a = n_occ_a * n_vir_a;
     const std::size_t dim_b = n_occ_b * n_vir_b;
-    if (dim_a > 0 && stab.lowest_eigenvector.size() >= dim_a) {
-      c_a = scf::rotate_mo_coefficients_orthogonal(
-          c_a, nbf, n_mo, n_occ_a, std::span<const double>(stab.lowest_eigenvector.data(), dim_a),
-          0.35, plan);
+    bool stepped_down = false;
+    for (double step : {0.35, 0.15, 0.05}) {
+      auto ca_rot = c_a;
+      auto cb_rot = c_b;
+      if (dim_a > 0 && stab.lowest_eigenvector.size() >= dim_a) {
+        ca_rot = scf::rotate_mo_coefficients_orthogonal(
+            c_a, nbf, n_mo, n_occ_a, std::span<const double>(stab.lowest_eigenvector.data(), dim_a),
+            step, plan);
+      }
+      if (dim_b > 0 && stab.lowest_eigenvector.size() >= dim_a + dim_b) {
+        cb_rot = scf::rotate_mo_coefficients_orthogonal(
+            c_b, nbf, n_mo, n_occ_b,
+            std::span<const double>(stab.lowest_eigenvector.data() + dim_a, dim_b), step, plan);
+      }
+      if (eval_uhf_energy(ca_rot, cb_rot) < ref.hf_energy - 1.0e-12) {
+        c_a = std::move(ca_rot);
+        c_b = std::move(cb_rot);
+        build_d(c_a, n_occ_a, c_occ_a, d_a);
+        build_d(c_b, n_occ_b, c_occ_b, d_b);
+        stepped_down = true;
+        break;
+      }
     }
-    if (dim_b > 0 && stab.lowest_eigenvector.size() >= dim_a + dim_b) {
-      c_b = scf::rotate_mo_coefficients_orthogonal(
-          c_b, nbf, n_mo, n_occ_b,
-          std::span<const double>(stab.lowest_eigenvector.data() + dim_a, dim_b), 0.35, plan);
+    if (!stepped_down) {
+      break;
     }
-    build_d(c_a, n_occ_a, c_occ_a, d_a);
-    build_d(c_b, n_occ_b, c_occ_b, d_b);
   }
 
   ref.c_alpha = std::move(c_a);
@@ -2710,12 +2786,14 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
     x2c_scf_opts.initial_density_alpha = ref_nr.d_alpha;
     x2c_scf_opts.initial_density_beta = ref_nr.d_beta;
     ConvergedDfUhfReference ref_x2c;
+    bool x2c_warm_used = true;
     try {
       ref_x2c = solve_open_shell_df_uhf_with_hcore(
           obs_system, jk_aux_system, df_jk, x2c.nbf, x2c.nuclear_repulsion,
           x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
           x2c.hcore_x2c_derivative, x2c_scf_opts);
     } catch (const std::runtime_error&) {
+      x2c_warm_used = false;
       x2c_scf_opts.initial_density_alpha.clear();
       x2c_scf_opts.initial_density_beta.clear();
       ref_x2c = solve_open_shell_df_uhf_with_hcore(
@@ -2823,6 +2901,7 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
     out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
     out.scf_iterations_nonrel = ref_nr.scf_iterations;
     out.scf_iterations_x2c = ref_x2c.scf_iterations;
+    out.x2c_used_warm_start = x2c_warm_used;
     if (options.compute_forces) {
       const std::size_t ncoord = ref_nr.hf_forces.size();
       out.delta_sr_hf_forces.resize(ncoord);
@@ -2848,12 +2927,14 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
   F12CorrectionOptions x2c_scf_opts = options;
   x2c_scf_opts.initial_density = ref_nr.d_hf;
   ConvergedDfRhfReference ref_x2c;
+  bool x2c_warm_used = true;
   try {
     ref_x2c = solve_closed_shell_df_rhf_with_hcore(
         obs_system, jk_aux_system, df_jk, x2c.nbf, x2c.nuclear_repulsion,
         x2c.nuclear_repulsion_derivative, x2c.overlap, x2c.overlap_derivative, x2c.hcore_x2c,
         x2c.hcore_x2c_derivative, x2c_scf_opts);
   } catch (const std::runtime_error&) {
+    x2c_warm_used = false;
     x2c_scf_opts.initial_density.clear();
     ref_x2c = solve_closed_shell_df_rhf_with_hcore(
         obs_system, jk_aux_system, df_jk, x2c.nbf, x2c.nuclear_repulsion,
@@ -2926,6 +3007,7 @@ DeltaSrResult compute_delta_sr_df_mp2_cpu(const core::System& obs_system,
   out.delta_sr_total_energy = out.delta_sr_hf_energy + out.delta_sr_mp2_corr_energy;
   out.scf_iterations_nonrel = ref_nr.scf_iterations;
   out.scf_iterations_x2c = ref_x2c.scf_iterations;
+  out.x2c_used_warm_start = x2c_warm_used;
 
   if (options.compute_forces) {
     const std::size_t ncoord = ref_nr.hf_forces.size();

@@ -1940,9 +1940,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       rec_x2c.slot_name = "delta_sr_x2c";
       rec_x2c.cardinal = 0;
       rec_x2c.is_unrestricted = sr_res.is_unrestricted;
-      rec_x2c.warm_started = true;  // Warm-started from delta_sr_nr on identical OBS basis.
-      rec_x2c.projection_min_singular_value = 1.0;
-      rec_x2c.projection_min_singular_value_beta = sr_res.is_unrestricted ? 1.0 : 0.0;
+      rec_x2c.warm_started = sr_res.x2c_used_warm_start;
+      rec_x2c.projection_min_singular_value = sr_res.x2c_used_warm_start ? 1.0 : 0.0;
+      rec_x2c.projection_min_singular_value_beta =
+          (sr_res.x2c_used_warm_start && sr_res.is_unrestricted) ? 1.0 : 0.0;
       rec_x2c.stability_checked = sr_res.internal_stability_x2c.has_value();
       rec_x2c.stability_restarts = sr_res.stability_restarts_x2c;
       rec_x2c.internal_stability = sr_res.internal_stability_x2c;

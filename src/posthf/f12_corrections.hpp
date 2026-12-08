@@ -282,6 +282,8 @@ struct DeltaSrResult {
   /** SCF iteration counts for NR and warm-started X2C references (#3531). */
   std::size_t scf_iterations_nonrel{0};
   std::size_t scf_iterations_x2c{0};
+  /** True iff the X2C solve converged from the NR density warm-start (false on cold fallback). */
+  bool x2c_used_warm_start{false};
   /** True iff the CUDA device path completed without falling back to CPU. */
   bool executed_on_cuda{false};
   /** Per-stage executed backends (energy, CPHF/response, nuclear force pullback, #3588 2.3). */

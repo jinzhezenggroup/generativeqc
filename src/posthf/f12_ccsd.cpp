@@ -1675,7 +1675,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   } else if (effective_triples_model == F12TriplesModel::TPlusConventionalAmplitudes) {
     effective_triples_report = F12EffectiveTriplesModel::TPlusConventionalAmplitudes;
   } else if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
-    effective_triples_report = F12EffectiveTriplesModel::KohnTf12EnergyOnly;
+    // When F12 is disabled, the Köhn evaluator falls back to zero-CABS conventional (T).
+    effective_triples_report = options.enable_f12 ? F12EffectiveTriplesModel::KohnTf12EnergyOnly
+                                                  : F12EffectiveTriplesModel::ConventionalT;
   }
   double e_t_conv = 0.0;
   double e_triples = 0.0;
