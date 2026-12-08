@@ -208,6 +208,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
         "compute_molecular_df_mp2_f12_uhf_cuda: frozen-core selection leaves zero active occupied "
         "orbitals");
   }
+  validate_frozen_core_orbital_gap(na, active_occ_a, st.fock_ri_alpha, n_ri,
+                                   "compute_molecular_df_mp2_f12_uhf_cuda(alpha)");
+  validate_frozen_core_orbital_gap(nb, active_occ_b, st.fock_ri_beta, n_ri,
+                                   "compute_molecular_df_mp2_f12_uhf_cuda(beta)");
 
   // 3. Upload spin-resolved RI matrices, shared F12 metrics, and per-occupied slices once.
   const auto d_fock_a = upload_vec(st.fock_ri_alpha, stream);
@@ -669,7 +673,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   std::optional<PreparedMolecularF12State> owned_state;
   if (options.compute_forces) {
     session_opt.emplace(MolecularF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
-                                                          /*with_derivatives=*/true, options));
+                                                          /*with_derivatives=*/true, options,
+                                                          /*build_obs_corr_df=*/false));
   } else {
     owned_state.emplace(
         prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options));

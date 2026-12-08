@@ -974,6 +974,14 @@ generativeqc_status generativeqc_f12_focal_execute_v1(
     } else if (request->frozen_core_min_shell_gap_eh != 0.0) {
       cpp_req.frozen_core_min_shell_gap_eh = request->frozen_core_min_shell_gap_eh;
     }
+    if (cpp_req.delta_cv_slot.has_value()) {
+      cpp_req.delta_cv_slot->options.frozen_core_min_shell_gap_eh =
+          cpp_req.frozen_core_min_shell_gap_eh;
+    }
+    if (cpp_req.delta_sr_slot.has_value()) {
+      cpp_req.delta_sr_slot->options.frozen_core_min_shell_gap_eh =
+          cpp_req.frozen_core_min_shell_gap_eh;
+    }
     if (request->d1_quarantine_threshold > 0.0) {
       cpp_req.d1_quarantine_threshold = request->d1_quarantine_threshold;
     }

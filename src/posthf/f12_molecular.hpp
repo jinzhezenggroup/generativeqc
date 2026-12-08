@@ -512,7 +512,7 @@ class MolecularF12ForceSession {
   [[nodiscard]] static MolecularF12ForceSession prepare(
       const core::System& obs_system, const core::System& cabs_system,
       const core::System& df_aux_system, bool with_derivatives,
-      const MolecularDfMp2F12Options& options = {});
+      const MolecularDfMp2F12Options& options = {}, bool build_obs_corr_df = true);
 
   [[nodiscard]] const PreparedMolecularF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;

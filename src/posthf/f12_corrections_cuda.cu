@@ -1645,6 +1645,29 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
   const std::size_t ob = ref.n_occ_beta;
   const auto active_a = build_active(oa, frozen_occ_a, ob > frozen_occ_b.size());
   const auto active_b = build_active(ob, frozen_occ_b, !active_a.empty());
+  // Enforce the same unconditional 1e-8 Eh degenerate-shell guard as CPU DF-UMP2
+  // before launching any CUDA kernels (both energy-only and force paths).
+  constexpr double kFrozenGapTolerance = 1.0e-8;
+  for (std::size_t f : frozen_occ_a) {
+    for (std::size_t oi : active_a) {
+      const double denom = ref.eps_alpha[oi] - ref.eps_alpha[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "CUDA DF-UMP2 frozen-core boundary splits degenerate or near-degenerate alpha "
+            "occupied orbitals; freeze or activate the entire degenerate shell");
+      }
+    }
+  }
+  for (std::size_t f : frozen_occ_b) {
+    for (std::size_t oi : active_b) {
+      const double denom = ref.eps_beta[oi] - ref.eps_beta[f];
+      if (!std::isfinite(denom) || std::abs(denom) <= kFrozenGapTolerance) {
+        throw std::invalid_argument(
+            "CUDA DF-UMP2 frozen-core boundary splits degenerate or near-degenerate beta "
+            "occupied orbitals; freeze or activate the entire degenerate shell");
+      }
+    }
+  }
   const std::size_t nbf = ref.nbf;
   const std::size_t nbf_sq = nbf * nbf;
   const std::size_t n_mo = ref.n_mo;
