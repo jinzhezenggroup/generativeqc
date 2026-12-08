@@ -627,6 +627,402 @@
       "reason": "Complete original failed and incomplete BAAB populations, preserved as exact FP64 v3 words with every scientific observable and elapsed-time value. Retaining both timing orders prevents a passing-order selection from erasing real rejected endpoints. Review-budget exception only under the existing policy; accepted streams remain charged, and hard per-file/aggregate limits and scientific/work/performance gates are unchanged.",
       "sha256": "f817e032b4bfec68050f3a58ded875703030b7b3f2e6967a6029a60a94d61838",
       "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "7716540239b59daea0316c89d3d03b6452df47f1c35d6e616b9007c47b24a6ee",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "e560c1def6192972514e1539cc7f36a4001f9fdf20f29f27422c96595b3ac96a",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "7f8fb6cf88dd81eab75fa05e857ee1a5f52052506bd7fc4c42908ba536fff12c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "1db1c1b67669e25af7ed7ac1b347824c4727179b2a84696677c806c199588ad5",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "d4ffb6694a143bb19b68b8b2bbe3f08fc94950b997ca747c46f3f67542a78235",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l3/records/extension.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "febf35a3e10d1aca2c435f46c0c447a3180977f701d55adf4a5abd4fe5df48b2",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bd567a1c4ed2d36f480d742b5fa524f6a64cae4bb224467fac32f14e50c83bc7",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bdbc46b41f17cd444d8abc446267491314899c106bcb4bdb3a2f4a871ba895f8",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bfa5c3a51c002744e32669e968f26a56403b58d9fb8a317932e214d9784acc35",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "562e35fceb1bbeba2bf477abb37ee3e8b64b648a688a2c52109b822f80c92f5f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "72d3c0affc71401d873d15080a5ec7d37e9786715760b14008cee74b394cc356",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/extension/l5/records/extension.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "48b5edff44cef870d3a9b21e84d502fea9a0b08424ba5602773d22eee049b910",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "96592460b84c4697cad7805034be043e45b9419cc32fa172dc2038748c50b078",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "2eed537243368ad3276746a045f17ed6a4ad6227169fbb41940d50334cb99f1f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "f88a3f5026e5f7e5905a5b32f4e1454a1dbbb74e536eafdcce2b6ded721a03a7",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "354e31155cca068438acc3924350d1ea265a62dfb5b5fd8c1fe4d634e7b6c406",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/measure.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "c6265823daa1b1b0a711ab2b362c217cf0b263975f3c7d304252e45bcf62b765",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "04a495617c74af01bd27f8b6ddd9fea76bb61a35507a74cec904a73601d14d0c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/startup-empty-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "28692aea1a7893a22df3763c7956ad74d5ba50e57996fe48254f0b8f645e46b0",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/startup-empty.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "1b0ab3deae73281d1f88e360c316e155d203570e98f6428b1cef6e9e55f9b72f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/startup-warm-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "7d204d87d7a028cc2c5e283851990875f421881f4150af49949b08aa13983cbd",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/startup-warm.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "efe3ec310acadccac369cb99cf2b198cdbc5f37ed1d7d0d689b936def9174498",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/threads-1-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "e58006a86f84afc73e7fdf43c21b2cd2d0e6e813890f9c011cc2357062ce986e",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/threads-1.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "599fd35637aa2f34216cdb28b2bb152131e88ce34eacc3d3874d9ca7c561f8c9",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/threads-8-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "5c57f0a2c4069c9177f995d0c5fb3776b081a88966257694e84825564925fce8",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l3/records/threads-8.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "074e5c5f7ab7e834480770c712bd715e3aee5140e7b19696ffd094a6897abf1c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "3c436211406b61dfa743a5b2932e5fc685502f2bfcfd08ad17895e17000d2a9c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "4046fbcc0252dd3f44f76e3c48710eff60a66dddaf872a40fb31bf3088026612",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bf24188eeba0e534849d8a1f483c4feefc82e5c2ef204009585c3dcc9125034f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "3d18516837fd68605a87cd0a94d51019bcdd32ef8607224fe821497f893c50f5",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/measure.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "8c8decb774d7438e065a03073b3f94b90c0c9262f68e7eaa691d59f84196457d",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "24d5a70f7d1b0b3f354ffc7ab5257717ce52efcbf92c526c2bb6f07f73337e30",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/startup-empty-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "a1154c183469e641be6f551086fd5fb4919bbbd53f4037b8e46463534ec04734",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/startup-empty.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "17094d4977ba2a9b28463509442d6afbb02a653424b7bffe0e1f23208a30cadc",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/startup-warm-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "e9efa2289f5fd0869dc91836093f51bd1808d21993267cd74e516032ec035419",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/first-round-589b5c1/l5/records/startup-warm.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "998ffe041c31632134ec160a90235be9a9b091002c5a81cf5a8ce7c696cd8db0",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "e70d217f27b425908e8c51eadb8e54fa09252ad46594d1006371a8ef2da8bf51",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "46da7cd8d5ec4bc08a6c098c26466f208c07488c0936411f43dc63109c8915b0",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bb51c6bcf66cfc329b405ce05db6219949228beb9969043f318b7b513be926b0",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "0045a1459983985074119ca3694acc93b934b142c26967b1bc3be877c5e0f1e3",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "08eba1de408270ce577e663dff440292c3e479f5a1324b746a658bd88a8d8d99",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/measure.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "138cf3ac50605a96f43661b446619e40f8547164bcfac473d58199d8afda36b2",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-empty-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "f2661b2dc0da95e49d9a96600fefc3e1b04a114856073c6f0bb2b3b46d1fc8d2",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-empty-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "ac977ba5a61cad0044651e8e46ac82f35afdafcf2e7bed277aa18bb6686d8ad2",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-empty.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "79181cc435eae8121f2a77620103437a73ab8e75780feaee5c5355d9d2591074",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-warm-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "684d21670cb2d3fc1f22328e8ad65ab69aeebe649fe4801fe783a5e71face561",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-warm-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "13bed46e6588fce66db0faf7f19a89972009841f1f38d5ae3818c00b1649d827",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/startup-warm.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "de828840142a0f39c601c94a6dda21d87bea141c984e15fb782833e87fbe43ca",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-1-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "cee185b0afdd60f1e2cbbd3b6286973e2c76b458758f7181529511e011846661",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-1-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "d0e23a593a72ebdc4068e777c6f20855eb619c01f6db5284b45f323229570832",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-1.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "9da9a5680c5f890cd0d32cd12c92805b7d41d1b521644b3b9e3fc0ef446bfa2e",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-8-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "0f572398d8a242f36f1e458422669b77fba39ef47cdd84f71a624c2b93ed60a1",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-8-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "fd1f62dc01cee4ff58448eb94a7dee63651bbc4497e3558c022ba69fcdd55d9c",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l3/records/threads-8.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "4289aca2ca614d681badca6260cedfbc69de7c74122f6ad122b2cd08a3cafba9",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "63011044ae5f863b4a544d458601c61ae01e10c56cc1808a52a8951e954d884f",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "388c0aefed748bc70ed7561c9f921d328e711005aa007bfc4d44c7c24d114c0b",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure-streams-02.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "5b089397e251ee0e45375bd4d8214e1c8de3232e6a1e642fa5d3cb27df640aef",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure-streams-03.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "bec882ac2c07fc2d781833129321681804bcbe7fcde5e1d7dd5fbf4e2b3c8000",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure-streams-04.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "96e4b0709ee862bf137ee92cd425a50855913ff132a68e5da6fceba933896fd1",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/measure.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "1a679db77a2eb2bfb2ed1323d374f034e6dbfd47599d17c8f6e012532be9a137",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-empty-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "9eef7406e72fc61ff8ddca7a84d8e00d88e6ec431e6bcf0987faf2cd03225a97",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-empty-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "e5a40ae0c5e53b4c1456b5c069e120504adf5bd11f36fc68138685d53ea3dd7d",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-empty.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "72c53007fd665d428224bb2ac65cd6af0d79083077b0ea2944a10171322da9be",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-warm-original-index.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "6b30d42a6d79b9c5494d271d377a0af3987266d114a81a41dd73a8153d2a3853",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-warm-streams-01.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "d2c99fd6a11afecbd34f0356b6502f79ac65428a47bfb01d3dd4bb8d93953174",
+      "review_change": true
+    },
+    "benchmarks/results/t1x-wb97x-h100-20261208/l5/records/startup-warm.json.xz": {
+      "owner": "t1x-wb97x-h100-20261208",
+      "reason": "Retains full-precision paired endpoint and timing records for the sampled Transition1x cohort.",
+      "sha256": "04b81180cb2da3bbd32b438d1592f336638ae6ab06ce59605105a8ec019d7708",
+      "review_change": true
     }
   },
   "legacy_large_review_path": "benchmarks/legacy-evidence-review.json",
