@@ -1360,8 +1360,23 @@ void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t
                           std::size_t ldb, double beta, double* c, std::size_t ldc) {
   if (m == 0 || n == 0) return;
   if (!c) throw std::invalid_argument("CPU compensated GEMM received null output storage");
-  if (ldc < n) throw std::invalid_argument("CPU compensated GEMM received invalid ldc");
-  checked_matrix_elements(m, ldc);
+  auto check_strided_footprint = [](std::size_t stored_rows, std::size_t stored_cols,
+                                    std::size_t ld) {
+    if (ld < stored_cols) {
+      throw std::invalid_argument("CPU compensated GEMM received invalid leading dimension");
+    }
+    if (stored_rows == 0 || stored_cols == 0) return;
+    const std::size_t max_elems = std::numeric_limits<std::size_t>::max() / sizeof(double);
+    const std::size_t last_row = stored_rows - 1;
+    if (last_row > 0 && ld > max_elems / last_row) {
+      throw std::length_error("CPU compensated GEMM strided matrix footprint overflows size_t");
+    }
+    const std::size_t row_span = last_row * ld;
+    if (stored_cols > max_elems - row_span) {
+      throw std::length_error("CPU compensated GEMM strided matrix footprint overflows size_t");
+    }
+  };
+  check_strided_footprint(m, n, ldc);
   if (k == 0 || alpha == 0.0) {
     for (std::size_t i = 0; i < m; ++i) {
       double* row = c + i * ldc;
@@ -1374,9 +1389,8 @@ void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t
     return;
   }
   if (!a || !b) throw std::invalid_argument("CPU compensated GEMM received null input storage");
-  if (lda < (trans_a ? m : k) || ldb < (trans_b ? k : n)) {
-    throw std::invalid_argument("CPU compensated GEMM received invalid input leading dimension");
-  }
+  check_strided_footprint(trans_a ? k : m, trans_a ? m : k, lda);
+  check_strided_footprint(trans_b ? n : k, trans_b ? k : n, ldb);
   const std::size_t mk = checked_matrix_elements(m, k);
   const std::size_t nk = checked_matrix_elements(n, k);
   const std::size_t mn = checked_matrix_elements(m, n);

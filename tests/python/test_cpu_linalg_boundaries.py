@@ -59,6 +59,7 @@ def boundary_binary(
         "tiny_spectrum",
         "compensated_gemm_cancellation",
         "compensated_gemm_alpha_zero",
+        "compensated_gemm_stride_overflow",
     ],
 )
 def test_cpu_linalg_boundary(boundary_binary: Path, mode: str) -> None:

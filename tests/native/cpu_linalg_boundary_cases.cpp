@@ -216,7 +216,8 @@ int main(int argc, char** argv) {
       for (std::size_t j = 0; j < n; ++j) {
         const double expected = 0.5 * 5.0 + 2.0 * (1.0 + 0.01 * static_cast<double>(i)) *
                                                 (1.0 + 0.5 * static_cast<double>(j));
-        if (std::abs(c_mat[i * n + j] - expected) > 1.0e-13) return 1;
+        if (!std::isfinite(c_mat[i * n + j]) || std::abs(c_mat[i * n + j] - expected) > 1.0e-13)
+          return 1;
       }
     }
     return 0;
@@ -228,6 +229,16 @@ int main(int argc, char** argv) {
     out = nan;
     cpu_gemm_compensated(false, false, 1, 1, 0, 1.0, nullptr, 0, nullptr, 1, 0.0, &out, 1);
     return out == 0.0 ? 0 : 1;
+  }
+  if (mode == "compensated_gemm_stride_overflow") {
+    const std::size_t huge_ld = std::numeric_limits<std::size_t>::max() / sizeof(double) + 1;
+    double out[2]{0.0, 0.0};
+    try {
+      cpu_gemm_compensated(false, false, 2, 1, 1, 1.0, &a, huge_ld, &b, 1, 0.0, out, 1);
+    } catch (const std::length_error&) {
+      return 0;
+    }
+    return 1;
   }
   return 2;
 }

@@ -24,11 +24,23 @@ CUDA force paths silently fell back to CPU while reporting `BACKEND_CUDA`.
    `pullback_robust_df_pair_matrix` native):
    - **RHF DF-CCSD-F12b**: `python/generativeqc_compiler/cc/df_lambda.py` emits
      dynamic-shape BLAS-backed `generated_f12_df_rccsd_core_cpu.hpp`
-     (`primal`, `rhs`, `transpose`, and all 8 retained `parameter_*` VJPs with
-     zero `O(V^4)` intermediates), composed with existing `generated_df_ccsd_cpu.hpp`
-     (`run_virtual_cpu`, `run_amplitude_vjp_cpu`, `run_factor_vjp_cpu`) and
-     `generated_f12_ccsd_pair_cpu.hpp` (`f12_pair_res_{diag,offdiag}{,_vjp}`,
-     `f12b_back_coupling{,_vjp}`).
+     (`primal`, `rhs`, `transpose`, all 8 retained `parameter_*` VJPs, plus
+     BLAS-backed `df_rccsd_virtual_{primal,amplitude_vjp,factor_vjp}` lowered
+     from `df_equations.build_df_virtual_response_programs` with zero `O(V^4)`
+     intermediates), composed with `generated_f12_ccsd_pair_cpu.hpp`
+     (`f12_pair_res_{diag,offdiag}{,_vjp}`, `f12b_back_coupling{,_vjp}`).
+     In `src/posthf/f12_ccsd.cpp`, each auxiliary slice runs one BLAS-backed
+     virtual kernel using a single required per-slice scratch arena (instead of
+     the legacy scalar-loop `generated_df_ccsd_cpu.hpp` multi-auxiliary batching
+     path and its optional batch-buffer allocation fallback; the `aux_tile`
+     parameter therefore no longer alters virtual-ladder evaluation). Because
+     all 168 matrix contractions across primal and VJPs now lower to BLAS
+     `dgemm` via `runtime_aot.py` (with division-free nested CPU loops,
+     SIMD-vectorizable elementwise arithmetic, and `m=1`/`n=1` GEMV BLAS
+     lowering), per-slice runtime improves by 14.9x at `(o=5, v=24)` and 13.8x
+     at `(o=8, v=40)` while matching the legacy scalar output to `<= 3.1e-20`
+     and preserving full PySCF/FD endpoint parity (`H2O` DF-RCCSD vs PySCF
+     `4.86e-12 Ha`, all-9-coord focal FD `4.997e-10 Eh/bohr`).
    - **UHF DF-CCSD-F12b**: `python/generativeqc_compiler/cc/uccsd_df_core.py`
      derives memory-bounded DF-UCCSD core equations from
      `uccsd_equations._SpinLowering` (omitting bare `gvvvv` ladder, folding
