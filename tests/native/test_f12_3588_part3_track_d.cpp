@@ -335,7 +335,24 @@ void test_mixed_ae_ecp_brf_and_fi() {
     }
     require(threw_full, std::string(tc.name) + " must reject FullX2c1e on mixed AE/ECP system");
 
-    // 2. Exact dh/dR and ΔSR forces for BOTH DluLocalR and DluMolecularR!
+    // 2. Verify DLU modes keep scalar-ECP centers contracted (1-to-1 identity block in
+    // contraction) while decontracting all-electron centers (#3602 §3b):
+    // Atom 0 (Br/I ECP): 3s + 3p + 2d = 22 contracted AOs (must stay 22, not 31 decontracted).
+    // Atom 1 (F AE): 6 unique s primitives + 4 unique p primitives = 18 decontracted AOs.
+    // Total working dimension = 22 + 18 = 40.
+    for (auto v : {generativeqc::integrals::X2c1eVariant::DluLocalR,
+                   generativeqc::integrals::X2c1eVariant::DluMolecularR}) {
+      generativeqc::integrals::X2c1eOptions xopts{};
+      xopts.variant = v;
+      xopts.uncontract = true;
+      const auto st = generativeqc::integrals::build_x2c_1e_state(obs, false, xopts);
+      require(st.nbf == 30 && st.nbf_decoupled == 40,
+              std::string(tc.name) + " (" + variant_name(v) +
+                  ") expected nbf=30 and contracted-ECP nbf_decoupled=40, got nbf=" +
+                  std::to_string(st.nbf) + " nbf_decoupled=" + std::to_string(st.nbf_decoupled));
+    }
+
+    // 3. Exact dh/dR and ΔSR forces for BOTH DluLocalR and DluMolecularR!
     for (auto v : {generativeqc::integrals::X2c1eVariant::DluLocalR,
                    generativeqc::integrals::X2c1eVariant::DluMolecularR}) {
       verify_x2c_hcore_derivative_fd(tc.name, obs, v, {2, 5}, 1.0e-9);
