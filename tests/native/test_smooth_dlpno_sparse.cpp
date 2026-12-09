@@ -1088,14 +1088,13 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
     require(r_c6.stats.global_setup_bytes == 0,
             "C6 standalone local MP2 should have zero global post-HF setup bytes");
 
-    // Exhaustive reference scoring all O*(O+1)/2 pairs with identical pair_lo/pair_hi:
+    // Exhaustive reference scoring all O*(O+1)/2 pairs with identical pair_lo/pair_hi.
+    // Spatial pair_weight depends solely on localized occupied Mulliken populations d_atom
+    // and pair_lo/pair_hi (independent of PAO/local-fit domains), so keep PAO/local-fit off
+    // in the dense reference to avoid 325 dense O(naux^3 + V^3) decompositions under coverage CI.
     SmoothSpatialDlpnoOptions ref_c6_opts{};
-    ref_c6_opts.enable_pao_domain = opts_c6.enable_pao_domain;
-    ref_c6_opts.pao_lo = opts_c6.pao_lo;
-    ref_c6_opts.pao_hi = opts_c6.pao_hi;
-    ref_c6_opts.enable_local_fitting = opts_c6.enable_local_fitting;
-    ref_c6_opts.fit_lo = opts_c6.fit_lo;
-    ref_c6_opts.fit_hi = opts_c6.fit_hi;
+    ref_c6_opts.enable_pao_domain = false;
+    ref_c6_opts.enable_local_fitting = false;
     ref_c6_opts.enable_pair_screening = true;
     ref_c6_opts.pair_lo = opts_c6.pair_lo;
     ref_c6_opts.pair_hi = opts_c6.pair_hi;
