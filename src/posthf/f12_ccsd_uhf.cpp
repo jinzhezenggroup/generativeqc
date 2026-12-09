@@ -3768,9 +3768,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
           pack_grad(bt1a, bt1b, bt2aa, bt2ab, bt2bb, y, 1.0);
         });
-    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_memory_budget_bytes > 0
-                                                     ? options.mp2_f12.host_memory_budget_bytes
-                                                     : (options.mp2_f12.host_budget_mib << 20);
+    const std::size_t lambda_host_budget_bytes = resolve_f12_host_budget_bytes(
+        options.mp2_f12.host_budget_mib, options.mp2_f12.host_memory_budget_bytes);
 
     // Helper: pull back bar_c_aa, bar_c_bb, bar_c_ab into RI cotangents.
     auto pullback_c_uhf = [&](const std::vector<double>& bc_aa, const std::vector<double>& bc_bb,
@@ -4108,31 +4107,36 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       }
     };
 
+    const bool need_mp2_cabs_forces = !options.skip_mp2_cabs_force_pullback;
+    const bool need_delta_cc_forces = !options.skip_delta_ccsd_force_pullback;
+
     // 10a. Solve delta_ccsd_f12b Lambda-equations: A^T lambda_cc = -grad_t_cc.
-    if (pack_dim > 0) {
-      std::vector<double> rhs_cc(pack_dim, 0.0);
-      pack_grad(grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, rhs_cc, -1.0);
-      const auto lam_cc_res = detail::solve_lambda_budgeted_diis_or_gmres(
-          lambda_problem, rhs_cc, diag_precond, lambda_host_budget_bytes);
-      if (!lam_cc_res.converged) {
-        throw std::runtime_error(
-            std::string("open-shell UCCSD-F12b Lambda solver did not converge: ") +
-            lam_cc_res.status_detail);
+    if (need_delta_cc_forces) {
+      if (pack_dim > 0) {
+        std::vector<double> rhs_cc(pack_dim, 0.0);
+        pack_grad(grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, rhs_cc, -1.0);
+        const auto lam_cc_res = detail::solve_lambda_budgeted_diis_or_gmres(
+            lambda_problem, rhs_cc, diag_precond, lambda_host_budget_bytes);
+        if (!lam_cc_res.converged) {
+          throw std::runtime_error(
+              std::string("open-shell UCCSD-F12b Lambda solver did not converge: ") +
+              lam_cc_res.status_detail);
+        }
+        std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
+        unpack_lambda(lam_cc_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
+        std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
+        eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb, aux_tile, d1a,
+                       d1b, d2aa, d2ab, d2bb, &bg_delta_cc);
+        apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, nullptr, nullptr, &bar_c_aa_cc, &bar_c_bb_cc,
+                          &bar_c_ab_cc, &bar_v_aa_cc, &bar_v_bb_cc, &bar_v_ab_cc, &bar_v_vo_aa_cc,
+                          &bar_v_vo_bb_cc, &bar_v_vo_ab_cc, &bar_v_ov_ab_cc);
       }
-      std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
-      unpack_lambda(lam_cc_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
-      std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
-      eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb, aux_tile, d1a,
-                     d1b, d2aa, d2ab, d2bb, &bg_delta_cc);
-      apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, nullptr, nullptr, &bar_c_aa_cc, &bar_c_bb_cc,
-                        &bar_c_ab_cc, &bar_v_aa_cc, &bar_v_bb_cc, &bar_v_ab_cc, &bar_v_vo_aa_cc,
-                        &bar_v_vo_bb_cc, &bar_v_vo_ab_cc, &bar_v_ov_ab_cc);
-    }
-    pullback_uccsd_integrals(g, bg_delta_cc, n_ri, *delta_cc_cot, plan);
-    if (ccsd_f12_coupling) {
-      pullback_c_uhf(bar_c_aa_cc, bar_c_bb_cc, bar_c_ab_cc, *delta_cc_cot);
-      pullback_v_uhf(bar_v_aa_cc, bar_v_bb_cc, bar_v_ab_cc, bar_v_vo_aa_cc, bar_v_vo_bb_cc,
-                     bar_v_vo_ab_cc, bar_v_ov_ab_cc, *delta_cc_cot);
+      pullback_uccsd_integrals(g, bg_delta_cc, n_ri, *delta_cc_cot, plan);
+      if (ccsd_f12_coupling) {
+        pullback_c_uhf(bar_c_aa_cc, bar_c_bb_cc, bar_c_ab_cc, *delta_cc_cot);
+        pullback_v_uhf(bar_v_aa_cc, bar_v_bb_cc, bar_v_ab_cc, bar_v_vo_aa_cc, bar_v_vo_bb_cc,
+                       bar_v_vo_ab_cc, bar_v_ov_ab_cc, *delta_cc_cot);
+      }
     }
 
     // 10b. Solve (T)/(T+) Lambda-equations if triples requested.
@@ -4169,10 +4173,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       }
     }
 
-    // 10c. Pull back each component to exact Cartesian forces (-dE/dR).
+    // 10c. Pull back each requested component to exact Cartesian forces (-dE/dR).
     const std::size_t ncoord = session.ncoord();
     res.hf_forces = session.hf_forces();
-    if (options.enable_f12) {
+    if (options.enable_f12 && need_mp2_cabs_forces) {
       MolecularF12UhfRiCotangents cabs_cot(oa_full, ob_full, n_ri, n_aux);
       cabs_cot.bar_fock_alpha = bar_fock_cabs_a;
       cabs_cot.bar_fock_beta = bar_fock_cabs_b;
@@ -4182,8 +4186,16 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       res.cabs_singles_forces.assign(ncoord, 0.0);
       res.mp2_f12_correction_forces.assign(ncoord, 0.0);
     }
-    res.mp2_ordinary_forces = session.pullback_forces(*mp2_ord_cot, total_work);
-    res.delta_ccsd_f12b_forces = session.pullback_forces(*delta_cc_cot, total_work);
+    if (need_mp2_cabs_forces) {
+      res.mp2_ordinary_forces = session.pullback_forces(*mp2_ord_cot, total_work);
+    } else {
+      res.mp2_ordinary_forces.assign(ncoord, 0.0);
+    }
+    if (need_delta_cc_forces) {
+      res.delta_ccsd_f12b_forces = session.pullback_forces(*delta_cc_cot, total_work);
+    } else {
+      res.delta_ccsd_f12b_forces.assign(ncoord, 0.0);
+    }
     if (triples_cot.has_value()) {
       res.triples_forces = session.pullback_forces(*triples_cot, total_work);
     } else {

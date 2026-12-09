@@ -938,7 +938,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
         vin.raw_coulomb_right = raw_right.data();
         const auto vout =
             vtile_aot::run_cc_f12_v_tile_cpu(n_mo_full, n_aux, left, right, vin, vtile_arena.data(),
-                                             vtile_arena.size(), &dispatch_ccsd_gemm);
+                                             vtile_arena.size(), &dispatch_ccsd_pair_gemm);
         total_work += vtile_aot::cc_f12_v_tile_contraction_work(n_mo_full, n_aux, left, right);
         for (std::size_t al = 0; al < left; ++al) {
           for (std::size_t bl = 0; bl < right; ++bl) {
@@ -990,7 +990,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
   if (cuda_device_id >= 0 && options.enable_f12) {
     cuda_mp2_pairs = detail::eval_rhf_mp2_f12_pairs_cuda(
         cuda_device_id, state, fock_ri, exchange_ri, active_occ, {}, true, need_mp2_cabs_forces,
-        need_mp2_cabs_forces ? &(*mp2_f12_cot) : nullptr, total_work);
+        need_mp2_cabs_forces ? &(*mp2_f12_cot) : nullptr,
+        options.mp2_f12.device_memory_budget_bytes, total_work);
   }
 #endif
 
@@ -2373,15 +2374,18 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
         if (run_tplus_scaling) {
 #if GENERATIVEQC_HAS_CUDA
           if (cuda_device_id >= 0) {
+            const bool need_primal_tp = !cuda_mp2_pairs.has_value();
             const auto cuda_tp_pairs = detail::eval_rhf_mp2_f12_pairs_cuda(
                 cuda_device_id, state, fock_ri, exchange_ri, active_occ, tplus_res.f12_cotangent,
-                true, true, &(*triples_cot), total_work);
+                need_primal_tp, true, &(*triples_cot), options.mp2_f12.device_memory_budget_bytes,
+                total_work);
+            const auto& tp_primal_src = need_primal_tp ? cuda_tp_pairs : *cuda_mp2_pairs;
             std::vector<double> bar_g(vv, 0.0);
             for (std::size_t i = 0; i < n_occ; ++i) {
               const std::size_t i_full = active_occ[i];
               const double w_mp2_ii = tplus_res.mp2_cotangent[i];
-              const auto& g_ii = cuda_tp_pairs.g[i * n_occ + i];
-              const auto& inv_ii = cuda_tp_pairs.inv_gap[i * n_occ + i];
+              const auto& g_ii = tp_primal_src.g[i * n_occ + i];
+              const auto& inv_ii = tp_primal_src.inv_gap[i * n_occ + i];
               for (std::size_t a = 0; a < n_vir; ++a) {
                 for (std::size_t b = 0; b < n_vir; ++b) {
                   const std::size_t ab = a * n_vir + b;
@@ -2400,8 +2404,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
                 const std::size_t j_full = active_occ[j];
                 const double w_mp2_ij =
                     0.5 * (tplus_res.mp2_cotangent[i] + tplus_res.mp2_cotangent[j]);
-                const auto& g_ij = cuda_tp_pairs.g[i * n_occ + j];
-                const auto& inv_ij = cuda_tp_pairs.inv_gap[i * n_occ + j];
+                const auto& g_ij = tp_primal_src.g[i * n_occ + j];
+                const auto& inv_ij = tp_primal_src.inv_gap[i * n_occ + j];
                 std::fill(bar_g.begin(), bar_g.end(), 0.0);
                 for (std::size_t a = 0; a < n_vir; ++a) {
                   for (std::size_t b = 0; b < n_vir; ++b) {
@@ -2797,9 +2801,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
           apply_f12_pair_res_vjp(l1, l2, &bt1_span, nullptr, nullptr, nullptr, nullptr);
           pack_rhf_grad(bt1, bt2, y, 1.0);
         });
-    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_memory_budget_bytes > 0
-                                                     ? options.mp2_f12.host_memory_budget_bytes
-                                                     : (options.mp2_f12.host_budget_mib << 20);
+    const std::size_t lambda_host_budget_bytes = resolve_f12_host_budget_bytes(
+        options.mp2_f12.host_budget_mib, options.mp2_f12.host_memory_budget_bytes);
 
     // Helper: pull back raw pair bar_c_raw[i*n_occ+j] (i <= j) into bar_fock + bar_fit_corr +
     // bar_raw_f12 + bar_metric_f12.
@@ -2903,7 +2906,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
             vin.raw_coulomb_right = raw_right.data();
             const auto vout = vtile_aot::run_cc_f12_v_tile_vjp_cpu(
                 n_mo_full, n_aux, left, right, vin, vtile_arena.data(), vtile_arena.size(),
-                &dispatch_ccsd_gemm);
+                &dispatch_ccsd_pair_gemm);
             total_work +=
                 vtile_aot::cc_f12_v_tile_vjp_contraction_work(n_mo_full, n_aux, left, right);
             for (std::size_t p = 0; p < n_aux; ++p) {

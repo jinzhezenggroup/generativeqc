@@ -177,9 +177,26 @@ inline double min_finite_val(std::span<const double> v, const char* msg) {
   return m;
 }
 
+struct CudaStreamOwner {
+  cudaStream_t handle{nullptr};
+  CudaStreamOwner() = default;
+  ~CudaStreamOwner() noexcept {
+    if (handle != nullptr) {
+      (void)cudaStreamSynchronize(handle);
+      cudaStreamDestroy(handle);
+    }
+  }
+  CudaStreamOwner(const CudaStreamOwner&) = delete;
+  CudaStreamOwner& operator=(const CudaStreamOwner&) = delete;
+};
+
 struct CudaStreamContext {
   runtime::CudaDeviceScope device_scope;
   runtime::CudaStackGrowthScope stack_growth;
+  // Declared before blas_ctx and d_nonfinite so reverse-order teardown always
+  // frees device buffers and destroys the cuBLAS handle before destroying stream,
+  // including when construction throws partway through.
+  CudaStreamOwner stream_owner;
   cudaStream_t stream{nullptr};
   tensor::CudaContractionContext blas_ctx;
   CcDeviceBuffer<int> d_nonfinite;
@@ -188,12 +205,11 @@ struct CudaStreamContext {
       : device_scope(device_id,
                      [](cudaError_t err) { check_cuda(err, "CUDA device scope (CCSD)"); }) {
     static_cast<void>(stack_growth.begin());
-    check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+    check_cuda(cudaStreamCreateWithFlags(&stream_owner.handle, cudaStreamNonBlocking),
                "cudaStreamCreateWithFlags");
+    stream = stream_owner.handle;
     if (!blas_ctx.prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
         blas_ctx.handle() == nullptr) {
-      cudaStreamDestroy(stream);
-      stream = nullptr;
       throw std::runtime_error("failed to prepare CUDA contraction context for CCSD");
     }
     d_nonfinite = CcDeviceBuffer<int>(1);
@@ -205,7 +221,6 @@ struct CudaStreamContext {
     if (stream != nullptr) {
       (void)cudaStreamSynchronize(stream);
       blas_ctx.reset();
-      cudaStreamDestroy(stream);
     }
   }
 

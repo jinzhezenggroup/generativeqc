@@ -82,7 +82,8 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     int device_id, const PreparedMolecularF12State& state, std::span<const double> fock_ri,
     std::span<const double> exchange_ri, const std::vector<std::size_t>& active_occ,
     std::span<const double> w_f12_occ, bool need_primal_blocks, bool run_vjp,
-    MolecularF12RiCotangents* vjp_cot_out, std::size_t& work_acc);
+    MolecularF12RiCotangents* vjp_cot_out, std::size_t device_memory_budget_bytes,
+    std::size_t& work_acc);
 
 /**
  * Device-resident CUDA engine for closed-shell DF-RCCSD, Lambda Jacobian-transpose-vector

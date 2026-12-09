@@ -325,48 +325,73 @@ EcpData checked_ecp_integrals(const core::System& system, bool derivatives) {
     // Steep remote CABS/OBS pairs (e.g. BrF cc-pVQZ-PP-F12 with complete OptRI) may need
     // one step finer radial/angular resolution within the validated CPU quadrature domain
     // while enforcing the exact same two-grid convergence tolerance.
-    auto spd_coarse =
-        ecp_integrals_impl(full_spd_sys, generated::ecp_coarse_radial_points,
-                           generated::ecp_coarse_polar_points, derivatives, true, &is_high_ao);
-    auto spd_fine =
-        ecp_integrals_impl(full_spd_sys, generated::ecp_refined_radial_points,
-                           generated::ecp_refined_polar_points, derivatives, true, &is_high_ao);
-    std::size_t wi = 0, wj = 0;
-    double wdiff = 0.0;
-    if (!ecp_grid_pair_high_l_accepted(spd_coarse, spd_fine, is_high_ao, &wi, &wj, &wdiff)) {
-      spd_coarse = ecp_integrals_impl(full_spd_sys, 320U, 64U, derivatives, true, &is_high_ao);
-      spd_fine = ecp_integrals_impl(full_spd_sys, 448U, 88U, derivatives, true, &is_high_ao);
+    // Register retained buffers with the resource observer and drop old grids before retry
+    // and before Gaussian evaluation so peak memory never exceeds 3 live EcpData objects.
+    const auto ecp_data_bytes = [](const EcpData& d) {
+      return runtime::vector_capacities(d.local, d.nonlocal, d.local_derivative,
+                                        d.nonlocal_derivative);
+    };
+    {
+      runtime::CpuRetainedCapacity retain_out(ecp_data_bytes(out));
+      auto spd_coarse =
+          ecp_integrals_impl(full_spd_sys, generated::ecp_coarse_radial_points,
+                             generated::ecp_coarse_polar_points, derivatives, true, &is_high_ao);
+      EcpData spd_fine;
+      {
+        runtime::CpuRetainedCapacity retain_coarse(ecp_data_bytes(spd_coarse));
+        spd_fine =
+            ecp_integrals_impl(full_spd_sys, generated::ecp_refined_radial_points,
+                               generated::ecp_refined_polar_points, derivatives, true, &is_high_ao);
+      }
+      std::size_t wi = 0, wj = 0;
+      double wdiff = 0.0;
       if (!ecp_grid_pair_high_l_accepted(spd_coarse, spd_fine, is_high_ao, &wi, &wj, &wdiff)) {
-        throw std::runtime_error(
-            "ECP quadrature convergence gate failed on high-l (l > 3) block (i=" +
-            std::to_string(wi) + ", j=" + std::to_string(wj) + ", max_diff=" +
-            std::to_string(wdiff) + "); this input is outside the validated execution domain");
+        // Release the initial grid pair before allocating the finer (320,64)/(448,88) retry pair.
+        spd_coarse = EcpData{};
+        spd_fine = EcpData{};
+        spd_coarse = ecp_integrals_impl(full_spd_sys, 320U, 64U, derivatives, true, &is_high_ao);
+        {
+          runtime::CpuRetainedCapacity retain_coarse_retry(ecp_data_bytes(spd_coarse));
+          spd_fine = ecp_integrals_impl(full_spd_sys, 448U, 88U, derivatives, true, &is_high_ao);
+        }
+        if (!ecp_grid_pair_high_l_accepted(spd_coarse, spd_fine, is_high_ao, &wi, &wj, &wdiff)) {
+          throw std::runtime_error(
+              "ECP quadrature convergence gate failed on high-l (l > 3) block (i=" +
+              std::to_string(wi) + ", j=" + std::to_string(wj) + ", max_diff=" +
+              std::to_string(wdiff) + "); this input is outside the validated execution domain");
+        }
       }
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-      for (std::size_t j = 0; j < n; ++j) {
-        if (!is_high_ao[i] && !is_high_ao[j]) continue;
-        const std::size_t idx = i * n + j;
-        out.local[idx] += spd_fine.local[idx];
-        out.nonlocal[idx] += spd_fine.nonlocal[idx];
+      spd_coarse = EcpData{};
+      for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < n; ++j) {
+          if (!is_high_ao[i] && !is_high_ao[j]) continue;
+          const std::size_t idx = i * n + j;
+          out.local[idx] += spd_fine.local[idx];
+          out.nonlocal[idx] += spd_fine.nonlocal[idx];
+        }
       }
-    }
-    if (derivatives) {
-      for (std::size_t c = 0; c < ncoord; ++c) {
-        const std::size_t base = c * mat;
-        for (std::size_t i = 0; i < n; ++i) {
-          for (std::size_t j = 0; j < n; ++j) {
-            if (!is_high_ao[i] && !is_high_ao[j]) continue;
-            const std::size_t idx = base + i * n + j;
-            out.local_derivative[idx] += spd_fine.local_derivative[idx];
-            out.nonlocal_derivative[idx] += spd_fine.nonlocal_derivative[idx];
+      if (derivatives) {
+        for (std::size_t c = 0; c < ncoord; ++c) {
+          const std::size_t base = c * mat;
+          for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+              if (!is_high_ao[i] && !is_high_ao[j]) continue;
+              const std::size_t idx = base + i * n + j;
+              out.local_derivative[idx] += spd_fine.local_derivative[idx];
+              out.nonlocal_derivative[idx] += spd_fine.nonlocal_derivative[idx];
+            }
           }
         }
       }
+      // spd_fine goes out of scope and frees its buffers before Gaussian evaluation below.
     }
 
-    // Evaluate s/p/d channels on the (l <= 4, l <= 4) sub-block analytically to machine precision.
-    const auto low_gauss = gaussian_ecp_integrals(low_l_gauss_sys, derivatives);
+    // Evaluate s/p/d channels on the (l <= 3, l <= 3) sub-block analytically to machine precision.
+    EcpData low_gauss;
+    {
+      runtime::CpuRetainedCapacity retain_out(ecp_data_bytes(out));
+      low_gauss = gaussian_ecp_integrals(low_l_gauss_sys, derivatives);
+    }
     const std::size_t n_low = low_ao_to_full.size();
     const std::size_t mat_low = n_low * n_low;
     for (std::size_t ia = 0; ia < n_low; ++ia) {
@@ -429,19 +454,39 @@ std::size_t ecp_workspace_capacity(const core::System& system) {
   core::System grid_sys;
   if (split_power_two_ecp_terms(system, gauss_sys, grid_sys))
     return std::max(bytes, gaussian_ecp_workspace_capacity(gauss_sys, true));
+  if (is_qualified_small_core_mdf_ecp_system(system)) {
+    core::System low_l_gauss_sys;
+    core::System full_spd_sys;
+    core::System full_hi_chan_sys;
+    std::vector<std::size_t> low_ao_to_full;
+    std::vector<bool> is_high_ao;
+    if (split_power_two_high_l_ecp(system, low_l_gauss_sys, full_spd_sys, full_hi_chan_sys,
+                                   low_ao_to_full, is_high_ao)) {
+      const auto out_bytes =
+          runtime::size_mul(2 * sizeof(double),
+                            runtime::size_mul(runtime::size_mul(ao_count, ao_count), coordinates));
+      const auto retry_bytes =
+          checked_ecp_cpu_grid_derivative_capacity(ao_count, system.atoms.size());
+      const auto gauss_bytes =
+          runtime::size_add(out_bytes, gaussian_ecp_workspace_capacity(low_l_gauss_sys, true));
+      return std::max(bytes, std::max(retry_bytes, gauss_bytes));
+    }
+  }
   return bytes;
 }
 
 std::size_t checked_ecp_cpu_grid_derivative_capacity(std::size_t aos, std::size_t atoms) {
   using runtime::size_add;
   using runtime::size_mul;
-  const auto polar = generated::ecp_refined_polar_points;
-  const auto radial = generated::ecp_refined_radial_points;
+  // Cover the worst-case polar=88/radial=448 MDF high-l retry peak (3 live EcpData objects:
+  // accumulated output + coarse grid + fine grid) as well as standard two-grid execution.
+  const std::size_t polar = std::max<std::size_t>(generated::ecp_refined_polar_points, 88U);
+  const std::size_t radial = std::max<std::size_t>(generated::ecp_refined_radial_points, 448U);
   const auto points = size_mul(2 * polar, polar);
   const auto slots = size_add(1, size_mul(3, atoms));
-  // Both grids retain value/derivative panels; only the active radial layer
+  // Up to three grids/outputs retain value/derivative panels; only the active radial layer
   // retains AO/projection jets. There is no CUDA radial-tile staging.
-  auto bytes = size_mul(4 * sizeof(double), size_mul(size_mul(aos, aos), slots));
+  auto bytes = size_mul(6 * sizeof(double), size_mul(size_mul(aos, aos), slots));
   bytes = size_add(
       bytes, size_mul(sizeof(ecp_grid_cpu::Jet), size_mul(aos, size_add(points, projector_count))));
   bytes = size_add(bytes, size_mul(sizeof(EcpSpherePoint), points));

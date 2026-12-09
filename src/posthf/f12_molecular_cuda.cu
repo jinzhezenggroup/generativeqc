@@ -397,8 +397,28 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   const std::size_t aux_ri = n_aux * n_ri;
 
   if (options.device_memory_budget_bytes > 0) {
-    const std::size_t req_device_bytes =
-        sizeof(double) * (4 * aux_sq + 2 * n_ri_sq + 6 * (na + nb) * aux_ri);
+    std::size_t req_elems = 4 * aux_sq + 2 * n_ri_sq + 6 * (na + nb) * aux_ri;
+    if (options.compute_forces) {
+      namespace ss_aot_b = generativeqc::f12::same_spin_cuda_generated;
+      namespace os_aot_b = generativeqc::f12::opp_spin_cuda_generated;
+      // Two DeviceUhfRiCotangents (d_mp2_cot + d_f12_cot) plus peak pair VJP arena.
+      const std::size_t cot_elems = 2 * (5 * n_ri_sq + 6 * (na + nb) * aux_ri + 4 * aux_sq);
+      std::size_t pair_arena = 0;
+      if (na >= 2) {
+        pair_arena = std::max(
+            pair_arena, ss_aot_b::mp2_f12_same_spin_vjp_arena_elements(na, va, n_cabs, n_aux));
+      }
+      if (nb >= 2) {
+        pair_arena = std::max(
+            pair_arena, ss_aot_b::mp2_f12_same_spin_vjp_arena_elements(nb, vb, n_cabs, n_aux));
+      }
+      if (na > 0 && nb > 0) {
+        pair_arena = std::max(pair_arena, os_aot_b::mp2_f12_opp_spin_vjp_arena_elements(
+                                              na, nb, va, vb, n_cabs, n_aux));
+      }
+      req_elems += cot_elems + pair_arena;
+    }
+    const std::size_t req_device_bytes = sizeof(double) * req_elems;
     if (req_device_bytes > options.device_memory_budget_bytes) {
       throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                                 "CUDA UHF DF-MP2-F12 device memory budget exceeded: required " +
@@ -944,9 +964,22 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
 
   if (options.device_memory_budget_bytes > 0) {
     namespace cabs_aot_budget = generativeqc::f12::cabs_cuda_generated;
-    const std::size_t req_device_bytes =
-        sizeof(double) * (cabs_aot_budget::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk) +
-                          3 * n_ri_sq + 4 * aux_sq + 6 * n_occ * aux_ri);
+    std::size_t req_elems =
+        cabs_aot_budget::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk) + 3 * n_ri_sq +
+        4 * aux_sq + 6 * n_occ * aux_ri;
+    if (options.compute_forces) {
+      namespace pair_aot_b = generativeqc::f12::mp2_pair_cuda_generated;
+      // DeviceRhfRiCotangents(false) + DeviceRhfRiCotangents(true) + d_bar_g + peak pair VJP arena.
+      const std::size_t cot_elems = 3 * n_ri_sq + 8 * n_occ * aux_ri + 4 * aux_sq + n_vir * n_vir;
+      std::size_t pair_arena =
+          pair_aot_b::mp2_f12_diag_vjp_arena_elements(n_occ, n_vir, n_cabs, n_aux);
+      if (n_occ > 1) {
+        pair_arena = std::max(pair_arena, pair_aot_b::mp2_f12_offdiag_vjp_arena_elements(
+                                              n_occ, n_vir, n_cabs, n_aux));
+      }
+      req_elems += cot_elems + pair_arena;
+    }
+    const std::size_t req_device_bytes = sizeof(double) * req_elems;
     if (req_device_bytes > options.device_memory_budget_bytes) {
       throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                                 "CUDA RHF DF-MP2-F12 device memory budget exceeded: required " +

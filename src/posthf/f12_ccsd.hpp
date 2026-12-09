@@ -73,9 +73,12 @@ struct MolecularDfCcsdF12Options {
   /** When only triples forces are consumed (e.g. focal triples slots or internal (T+) sub-call),
    * skip solving the CCSD-energy Lambda system and pulling back delta_ccsd_f12b forces. */
   bool skip_delta_ccsd_force_pullback{false};
-  /** CCSD amplitude residual RMS convergence threshold. */
+  /** CCSD amplitude residual RMS convergence threshold. Effective threshold is capped at
+   * `std::min(amplitude_tolerance, 1.0e-11)` for both energy-only and force runs so finite
+   * differences and analytic gradients share identical amplitude convergence. */
   double amplitude_tolerance{1.0e-10};
-  /** CCSD correlation energy convergence threshold (Hartree). */
+  /** CCSD correlation energy convergence threshold (Hartree). Effective threshold is capped at
+   * `std::min(energy_tolerance, 1.0e-12)` for both energy-only and force runs. */
   double energy_tolerance{1.0e-10};
   /** Maximum CCSD amplitude iterations. */
   std::size_t max_iterations{128};

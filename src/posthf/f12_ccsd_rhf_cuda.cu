@@ -756,7 +756,8 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     int device_id, const PreparedMolecularF12State& state, std::span<const double> fock_ri,
     std::span<const double> exchange_ri, const std::vector<std::size_t>& active_occ,
     std::span<const double> w_f12_occ, bool need_primal_blocks, bool run_vjp,
-    MolecularF12RiCotangents* vjp_cot_out, std::size_t& work_acc) {
+    MolecularF12RiCotangents* vjp_cot_out, std::size_t device_memory_budget_bytes,
+    std::size_t& work_acc) {
   namespace pair_aot = generativeqc::f12::mp2_pair_cuda_generated;
   const std::size_t n_occ = active_occ.size();
   const std::size_t n_occ_full = state.n_occ;
@@ -768,6 +769,7 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
   const std::size_t ri_sq = n_ri * n_ri;
   const std::size_t aux_sq = n_aux * n_aux;
   const std::size_t aux_occ_ri = n_aux * n_occ_full * n_ri;
+  const bool run_primal = need_primal_blocks || !run_vjp;
 
   RhfMp2F12PairsCudaOutput out{};
   out.pair_energy.assign(n_occ * n_occ, 0.0);
@@ -778,6 +780,35 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     out.c_exchange.resize(n_occ * n_occ);
   }
   if (n_occ == 0) return out;
+
+  std::size_t arena_elems = 0;
+  if (run_primal) {
+    arena_elems =
+        std::max(pair_aot::mp2_f12_diag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux),
+                 pair_aot::mp2_f12_offdiag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux));
+  }
+  if (run_vjp) {
+    arena_elems = std::max(
+        arena_elems,
+        std::max(pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux),
+                 pair_aot::mp2_f12_offdiag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux)));
+  }
+
+  // Enforce explicit caller device memory cap before allocating any device buffers.
+  if (device_memory_budget_bytes > 0) {
+    std::size_t req_elems =
+        2 * ri_sq + 4 * aux_sq + 6 * n_occ * n_aux * n_ri + n_occ * n_occ_full + arena_elems;
+    if (run_vjp) {
+      req_elems += 2 * ri_sq + 6 * aux_occ_ri + 4 * aux_sq + n_occ * n_occ;
+    }
+    const std::size_t req_bytes = req_elems * sizeof(double);
+    if (req_bytes > device_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "CUDA RHF MP2-F12 pair device memory budget exceeded: required " +
+                                    std::to_string(req_bytes) + " bytes > budget " +
+                                    std::to_string(device_memory_budget_bytes) + " bytes");
+    }
+  }
 
   CudaStreamContext ctx(device_id);
   const auto d_fock = upload_span(fock_ri, ctx.stream);
@@ -803,15 +834,6 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     d_sel[i] = upload_span(sel_h, ctx.stream);
   }
 
-  std::size_t arena_elems =
-      std::max(pair_aot::mp2_f12_diag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux),
-               pair_aot::mp2_f12_offdiag_arena_elements(n_occ_full, n_vir, n_cabs, n_aux));
-  if (run_vjp) {
-    arena_elems = std::max(
-        arena_elems,
-        std::max(pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux),
-                 pair_aot::mp2_f12_offdiag_vjp_arena_elements(n_occ_full, n_vir, n_cabs, n_aux)));
-  }
   CcDeviceBuffer<double> d_arena(arena_elems);
 
   // Device-resident cotangent accumulators (zero per-pair VJP D2H).
@@ -860,19 +882,21 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     din.raw_f12_squared_i = d_raw_f12_sq[i].data();
     din.select_i = d_sel[i].data();
 
-    const auto dout = pair_aot::run_mp2_f12_diag_cuda(
-        n_occ_full, n_vir, n_cabs, n_aux, din, d_arena.data(), d_arena.size(),
-        ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
-    work_acc += pair_aot::mp2_f12_diag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
-    download_into(std::span<double>(&out.pair_energy[i * n_occ + i], 1), dout.pair_energy,
-                  ctx.stream);
-    if (need_primal_blocks) {
-      out.g[i * n_occ + i].resize(vv);
-      out.inv_gap[i * n_occ + i].resize(vv);
-      out.c_direct[i * n_occ + i].resize(vv);
-      download_into(out.g[i * n_occ + i], dout.g, ctx.stream);
-      download_into(out.inv_gap[i * n_occ + i], dout.inverse_gap, ctx.stream);
-      download_into(out.c_direct[i * n_occ + i], dout.c_direct, ctx.stream);
+    if (run_primal) {
+      const auto dout = pair_aot::run_mp2_f12_diag_cuda(
+          n_occ_full, n_vir, n_cabs, n_aux, din, d_arena.data(), d_arena.size(),
+          ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+      work_acc += pair_aot::mp2_f12_diag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+      download_into(std::span<double>(&out.pair_energy[i * n_occ + i], 1), dout.pair_energy,
+                    ctx.stream);
+      if (need_primal_blocks) {
+        out.g[i * n_occ + i].resize(vv);
+        out.inv_gap[i * n_occ + i].resize(vv);
+        out.c_direct[i * n_occ + i].resize(vv);
+        download_into(out.g[i * n_occ + i], dout.g, ctx.stream);
+        download_into(out.inv_gap[i * n_occ + i], dout.inverse_gap, ctx.stream);
+        download_into(out.c_direct[i * n_occ + i], dout.c_direct, ctx.stream);
+      }
     }
 
     if (run_vjp) {
@@ -939,21 +963,23 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
       oin.select_i = d_sel[i].data();
       oin.select_j = d_sel[j].data();
 
-      const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(
-          n_occ_full, n_vir, n_cabs, n_aux, oin, d_arena.data(), d_arena.size(),
-          ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
-      work_acc += pair_aot::mp2_f12_offdiag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
-      download_into(std::span<double>(&out.pair_energy[i * n_occ + j], 1), oout.pair_energy,
-                    ctx.stream);
-      if (need_primal_blocks) {
-        out.g[i * n_occ + j].resize(vv);
-        out.inv_gap[i * n_occ + j].resize(vv);
-        out.c_direct[i * n_occ + j].resize(vv);
-        out.c_exchange[i * n_occ + j].resize(vv);
-        download_into(out.g[i * n_occ + j], oout.g, ctx.stream);
-        download_into(out.inv_gap[i * n_occ + j], oout.inverse_gap, ctx.stream);
-        download_into(out.c_direct[i * n_occ + j], oout.c_direct, ctx.stream);
-        download_into(out.c_exchange[i * n_occ + j], oout.c_exchange, ctx.stream);
+      if (run_primal) {
+        const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(
+            n_occ_full, n_vir, n_cabs, n_aux, oin, d_arena.data(), d_arena.size(),
+            ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+        work_acc += pair_aot::mp2_f12_offdiag_contraction_work(n_occ_full, n_vir, n_cabs, n_aux);
+        download_into(std::span<double>(&out.pair_energy[i * n_occ + j], 1), oout.pair_energy,
+                      ctx.stream);
+        if (need_primal_blocks) {
+          out.g[i * n_occ + j].resize(vv);
+          out.inv_gap[i * n_occ + j].resize(vv);
+          out.c_direct[i * n_occ + j].resize(vv);
+          out.c_exchange[i * n_occ + j].resize(vv);
+          download_into(out.g[i * n_occ + j], oout.g, ctx.stream);
+          download_into(out.inv_gap[i * n_occ + j], oout.inverse_gap, ctx.stream);
+          download_into(out.c_direct[i * n_occ + j], oout.c_direct, ctx.stream);
+          download_into(out.c_exchange[i * n_occ + j], oout.c_exchange, ctx.stream);
+        }
       }
 
       if (run_vjp) {
