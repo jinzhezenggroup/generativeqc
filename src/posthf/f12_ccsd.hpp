@@ -11,13 +11,42 @@
 
 namespace generativeqc::f12 {
 
-/** Selectable perturbative triples model paired with DF-CCSD-F12b (#3202, #3206). */
+/** Selectable perturbative triples model paired with DF-CCSD-F12b (#3202, #3206, #3602). */
 enum class F12TriplesModel {
   None = 0,
   ConventionalT = 1,
   TPlus = 2,
   KohnTf12EnergyOnly = 3,
+  /** Kállay (T+) using conventional DF-CCSD amplitudes scaled by same-slot MP2-F12 q_i (#3602). */
+  TPlusConventionalAmplitudes = 4,
 };
+
+/** Effective perturbative triples model actually executed (#3602 §2/§3a/§6). */
+enum class F12EffectiveTriplesModel {
+  None = 0,
+  ConventionalT = 1,
+  TPlusF12CoupledAmplitudes = 2,
+  TPlusConventionalAmplitudes = 3,
+  KohnTf12EnergyOnly = 4,
+};
+
+/** Return the canonical snake_case name of an effective triples model (#3602 §2/§3a/§6). */
+[[nodiscard]] inline const char* f12_effective_triples_model_name(
+    F12EffectiveTriplesModel model) noexcept {
+  switch (model) {
+    case F12EffectiveTriplesModel::None:
+      return "none";
+    case F12EffectiveTriplesModel::ConventionalT:
+      return "conventional_t";
+    case F12EffectiveTriplesModel::TPlusF12CoupledAmplitudes:
+      return "tplus_f12_coupled_amplitudes";
+    case F12EffectiveTriplesModel::TPlusConventionalAmplitudes:
+      return "tplus_conventional_amplitudes";
+    case F12EffectiveTriplesModel::KohnTf12EnergyOnly:
+      return "kohn_tf12_energy_only";
+  }
+  return "none";
+}
 
 /** Configuration for a native closed-shell DF-CCSD-F12b calculation (#3201, #3202).
  *
@@ -34,6 +63,10 @@ struct MolecularDfCcsdF12Options {
   bool enable_f12{true};
   /** Perturbative triples model evaluated on the converged CCSD(-F12b) amplitudes. */
   F12TriplesModel triples_model{F12TriplesModel::None};
+  /** When `triples_model == TPlusConventionalAmplitudes` and only the triples energy/forces are
+   * needed (e.g. an independent focal `triples_slot`), skip solving the separate F12b-coupled
+   * CCSD amplitudes so only conventional DF-CCSD + MP2-F12 weights are solved (#3602 §3a). */
+  bool skip_f12_ccsd_amplitudes{false};
   /** CCSD amplitude residual RMS convergence threshold. */
   double amplitude_tolerance{1.0e-10};
   /** CCSD correlation energy convergence threshold (Hartree). */
@@ -60,16 +93,28 @@ struct MolecularDfCcsdF12Result {
   /** Perturbative triples energy according to `options.triples_model`. */
   double conventional_triples_energy{0.0};
   double triples_energy{0.0};
+  /** Effective triples model actually executed (#3602 §2/§3a/§6). */
+  F12EffectiveTriplesModel effective_triples_model{F12EffectiveTriplesModel::None};
   /** Energy-only RHF Köhn (T)-F12 component breakdown & explicit truncation name (#3588 1.3a). */
   double kohn_tf12_vir_coupling_energy{0.0};
   double kohn_tf12_cabs_triples_energy{0.0};
   std::string kohn_tf12_truncation;
-  /** Per-active-occupied-orbital Kállay (T+) diagnostics (#3588 1.3b).
-   * For RHF: length n_active_occ. For UHF: concatenated [alpha (n_act_a) | beta (n_act_b)]. */
+  /** Per-active-occupied-orbital Kállay (T+) diagnostics (#3588 1.3b, #3602 §3a).
+   * Concatenated vectors preserve backward compatibility; spin-resolved `_alpha` / `_beta`
+   * vectors expose exact per-spin, orbital-ordered decomposition (RHF stores spatial orbitals
+   * in `_alpha` and leaves `_beta` empty). */
   std::vector<double> tplus_mp2_occ;
   std::vector<double> tplus_f12_occ;
   std::vector<double> tplus_triples_occ;
   std::vector<double> tplus_scale_factors;
+  std::vector<double> tplus_mp2_occ_alpha;
+  std::vector<double> tplus_f12_occ_alpha;
+  std::vector<double> tplus_triples_occ_alpha;
+  std::vector<double> tplus_scale_factors_alpha;
+  std::vector<double> tplus_mp2_occ_beta;
+  std::vector<double> tplus_f12_occ_beta;
+  std::vector<double> tplus_triples_occ_beta;
+  std::vector<double> tplus_scale_factors_beta;
   double total_energy{0.0};
   bool is_unrestricted{false};
   std::size_t n_occ{0};
@@ -116,6 +161,9 @@ struct MolecularDfCcsdF12Result {
   /** Zero-iteration reference frontier orbital energies, UHF spin, and stability (#3528, #3588). */
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  double homo_energy_alpha{0.0};
+  double homo_energy_beta{0.0};
+  bool has_spin_resolved_homo{false};
   double s_squared{0.0};
   double spin_contamination{0.0};
   std::size_t stability_restarts{0};
@@ -123,6 +171,8 @@ struct MolecularDfCcsdF12Result {
   std::optional<scf::UhfStabilityResult> external_stability;
   std::vector<std::size_t> frozen_occupied_indices;
   std::vector<std::size_t> frozen_occupied_indices_beta;
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
 };
 
 /** Execute native closed-shell RHF or open-shell UHF DF-CCSD-F12b (and optional (T)/(T+)/

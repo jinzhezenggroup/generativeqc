@@ -282,7 +282,52 @@ enum {
   GENERATIVEQC_F12_TRIPLES_NONE = 0,
   GENERATIVEQC_F12_TRIPLES_CONVENTIONAL_T = 1,
   GENERATIVEQC_F12_TRIPLES_TPLUS = 2,
-  GENERATIVEQC_F12_TRIPLES_KOHN_TF12_ENERGY_ONLY = 3
+  GENERATIVEQC_F12_TRIPLES_KOHN_TF12_ENERGY_ONLY = 3,
+  /** Kállay (T+) using conventional DF-CCSD amplitudes scaled by same-slot MP2-F12 q_i (#3602). */
+  GENERATIVEQC_F12_TRIPLES_TPLUS_CONVENTIONAL_AMPLITUDES = 4
+};
+
+/** Effective perturbative triples model actually executed by a focal transaction (#3602 §2/§6). */
+typedef int32_t generativeqc_f12_effective_triples_model;
+enum {
+  GENERATIVEQC_F12_EFFECTIVE_TRIPLES_NONE = 0,
+  GENERATIVEQC_F12_EFFECTIVE_TRIPLES_CONVENTIONAL_T = 1,
+  GENERATIVEQC_F12_EFFECTIVE_TRIPLES_TPLUS_F12_COUPLED = 2,
+  GENERATIVEQC_F12_EFFECTIVE_TRIPLES_TPLUS_CONVENTIONAL_AMPLITUDES = 3,
+  GENERATIVEQC_F12_EFFECTIVE_TRIPLES_KOHN_TF12_ENERGY_ONLY = 4
+};
+
+/** Effective frozen-core selection method recorded per executed focal slot (#3602 §6). */
+typedef int32_t generativeqc_f12_frozen_core_selection_method;
+enum {
+  GENERATIVEQC_F12_FROZEN_SELECT_NUMERIC_COUNT = 0,
+  GENERATIVEQC_F12_FROZEN_SELECT_ENERGY_ORDERED_POLICY = 1,
+  GENERATIVEQC_F12_FROZEN_SELECT_SHELL_CHARACTER_POLICY = 2,
+  GENERATIVEQC_F12_FROZEN_SELECT_EXPLICIT_INDICES = 3
+};
+
+/** Seeger-Pople orbital stability status recorded per executed focal slot (#3602 §6). */
+typedef int32_t generativeqc_f12_stability_status;
+enum {
+  GENERATIVEQC_F12_STABILITY_NOT_CHECKED = 0,
+  GENERATIVEQC_F12_STABILITY_CERTIFIED_STABLE = 1,
+  GENERATIVEQC_F12_STABILITY_UNSTABLE = 2,
+  GENERATIVEQC_F12_STABILITY_INCONCLUSIVE_SUBSPACE_LIMIT = 3
+};
+
+/** Selector for sanity-gate diagnostic message lists in `generativeqc_f12_focal_report_v1`. */
+typedef int32_t generativeqc_f12_sanity_list_kind;
+enum {
+  GENERATIVEQC_F12_SANITY_LIST_QUARANTINE_REASONS = 0,
+  GENERATIVEQC_F12_SANITY_LIST_WARNINGS = 1,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_A_HARD = 2,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_A_WARNINGS = 3,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_B_HARD = 4,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_B_WARNINGS = 5,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_C_HARD = 6,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_C_WARNINGS = 7,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_D_HARD = 8,
+  GENERATIVEQC_F12_SANITY_LIST_GATE_D_WARNINGS = 9
 };
 
 /** Spin-free scalar-relativistic X2C-1e Hamiltonian variant for ΔSR slots. */
@@ -458,6 +503,162 @@ GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_execute_v1(
     generativeqc_f12_focal_result_v1* output, size_t component_capacity,
     generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
     double* component_forces);
+
+/** Versioned v2 focal request extending v1 with caller host/device memory budgets (#3602 §5/§6). */
+typedef struct generativeqc_f12_focal_request_v2 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_f12_focal_request_v1 base;
+  /** Optional host RAM budget in bytes (0 = auto-size to available physical host RAM). */
+  uint64_t host_memory_budget_bytes;
+  /** Optional device VRAM budget in bytes (0 = auto-size to available physical device VRAM). */
+  uint64_t device_memory_budget_bytes;
+} generativeqc_f12_focal_request_v2;
+
+/** Opaque per-call focal diagnostic report handle with explicit caller-owned lifetime (#3602 §6).
+ */
+typedef struct generativeqc_f12_focal_report_v1 generativeqc_f12_focal_report_v1;
+
+/** High-level summary of sanity-gate ledger, UHF HOMO, triples model, and slot counts (#3602 §6).
+ */
+typedef struct generativeqc_f12_focal_report_summary_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t sanity_passed;
+  uint32_t sanity_quarantined;
+  uint32_t hf_unbound_anion;
+  uint32_t has_primary_external_stability;
+  generativeqc_f12_stability_status primary_external_stability_status;
+  uint32_t has_spin_resolved_homo;
+  uint64_t n_valence_electrons;
+  double primary_external_lowest_eigenvalue;
+  double homo_alpha;
+  double homo_beta;
+  generativeqc_f12_effective_triples_model effective_triples_model;
+  uint32_t reserved;
+  /** Null-terminated canonical effective triples model name. */
+  char effective_triples_model_name[64];
+  /** Null-terminated Köhn (T)-F12 truncation descriptor (empty when Köhn (T)-F12 did not run). */
+  char kohn_tf12_truncation[64];
+  /** Null-terminated focal slot name described by the single-endpoint (T+) arrays (empty if none).
+   */
+  char tplus_decomposition_slot[32];
+  /** Linear weight of `tplus_decomposition_slot` in the assembled triples energy. */
+  double tplus_decomposition_weight;
+  size_t quarantine_reason_count;
+  size_t warning_count;
+  size_t gate_a_hard_count;
+  size_t gate_a_warning_count;
+  size_t gate_b_hard_count;
+  size_t gate_b_warning_count;
+  size_t gate_c_hard_count;
+  size_t gate_c_warning_count;
+  size_t gate_d_hard_count;
+  size_t gate_d_warning_count;
+  size_t check_status_count;
+  size_t slot_count;
+  size_t tplus_alpha_count;
+  size_t tplus_beta_count;
+} generativeqc_f12_focal_report_summary_v1;
+
+/** One entry of the per-check sanity-gate execution ledger (#3602 §6).
+ * All string pointers are owned by the parent `generativeqc_f12_focal_report_v1`.
+ */
+typedef struct generativeqc_f12_sanity_check_status_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t executed;
+  uint32_t passed;
+  const char* check_name;
+  const char* missing_inputs;
+  const char* detail;
+} generativeqc_f12_sanity_check_status_v1;
+
+/** Per-slot SCF stability, cross-basis projection, split HF, and frozen-core record (#3602 §6).
+ * `slot_name` is owned by the parent `generativeqc_f12_focal_report_v1`.
+ */
+typedef struct generativeqc_f12_focal_slot_report_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  const char* slot_name;
+  int32_t cardinal;
+  uint32_t is_unrestricted;
+  uint32_t warm_started;
+  uint32_t stability_checked;
+  generativeqc_f12_stability_status internal_stability_status;
+  uint32_t has_df_hf_energy;
+  uint32_t has_hf_cabs_energy;
+  generativeqc_f12_frozen_core_selection_method frozen_selection_method;
+  uint32_t has_boundary_shell_gap;
+  uint32_t reserved;
+  uint64_t stability_restarts;
+  /** Minimum occupied-subspace singular value (0.0 when `warm_started == 0`). */
+  double projection_min_singular_value;
+  /** Beta minimum singular value for UHF (0.0 when `warm_started == 0` or RHF). */
+  double projection_min_singular_value_beta;
+  double internal_lowest_eigenvalue;
+  double df_hf_energy;
+  double hf_cabs_energy;
+  double boundary_shell_gap_eh;
+  size_t frozen_alpha_count;
+  size_t frozen_beta_count;
+} generativeqc_f12_focal_slot_report_v1;
+
+/** @native-contract generativeqc_f12_focal_execute_v2
+ * @behavior Execute a canonical layered F12 focal-point transaction with optional caller memory
+ * budgets and optional per-call opaque diagnostic report handle (`out_report`).
+ * @inputs Validated context, current-ABI v2 request (including embedded v1 base request), v1
+ * summary result buffer, optional component/force buffers matching v1 rules, and optional
+ * `out_report` pointer receiving a caller-owned opaque handle on success.
+ * @outputs Writes v1 result/components/forces identically to v1 and, when `out_report != NULL`,
+ * allocates an independent per-call `generativeqc_f12_focal_report_v1*` owning all structured
+ * sanity-gate, stability, split-HF, frozen-core, and (T+) metadata.
+ * @lifetime Caller owns `*out_report` and must release it with
+ * `generativeqc_f12_focal_report_destroy_v1`. No context-wide or thread-local state is shared.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_execute_v2(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v2* request,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
+    double* component_forces, generativeqc_f12_focal_report_v1** out_report);
+
+/** Release an opaque per-call focal diagnostic report handle (NULL-safe). */
+GENERATIVEQC_API void generativeqc_f12_focal_report_destroy_v1(
+    generativeqc_f12_focal_report_v1* report);
+
+/** Read the top-level summary from an opaque focal diagnostic report. */
+GENERATIVEQC_API generativeqc_status
+generativeqc_f12_focal_report_get_summary_v1(const generativeqc_f12_focal_report_v1* report,
+                                             generativeqc_f12_focal_report_summary_v1* summary);
+
+/** Return a null-terminated sanity-gate message at `index` in `list_kind` (NULL if invalid). */
+GENERATIVEQC_API const char* generativeqc_f12_focal_report_get_sanity_message_v1(
+    const generativeqc_f12_focal_report_v1* report, generativeqc_f12_sanity_list_kind list_kind,
+    size_t index);
+
+/** Read the per-check sanity-gate ledger entry at `index`. */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_check_status_v1(
+    const generativeqc_f12_focal_report_v1* report, size_t index,
+    generativeqc_f12_sanity_check_status_v1* out_status);
+
+/** Read the per-slot stability, split-HF, and frozen-core metadata record at `slot_index`. */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_slot_v1(
+    const generativeqc_f12_focal_report_v1* report, size_t slot_index,
+    generativeqc_f12_focal_slot_report_v1* out_slot);
+
+/** Copy resolved frozen orbital indices for `slot_index` (`is_beta != 0` for UHF beta channel). */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_slot_frozen_indices_v1(
+    const generativeqc_f12_focal_report_v1* report, size_t slot_index, uint32_t is_beta,
+    size_t capacity, uint64_t* out_indices, size_t* out_count);
+
+/** Copy spin- and orbital-ordered per-occupied (T+) decomposition vectors (`M_i`, `F_i`,
+ * `E_i^(T)`, `q_i`) for alpha/RHF (`is_beta == 0`) or UHF beta (`is_beta != 0`).
+ * Any output vector pointer may be NULL if that array is not needed.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_tplus_orbitals_v1(
+    const generativeqc_f12_focal_report_v1* report, uint32_t is_beta, size_t capacity,
+    double* out_mp2_occ, double* out_f12_occ, double* out_triples_occ, double* out_scale_factors,
+    size_t* out_count);
 
 #ifdef __cplusplus
 }
