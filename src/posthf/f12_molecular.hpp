@@ -141,6 +141,15 @@ struct MolecularDfMp2F12Options {
    * rotation cotangent d/dU_loc are computed on the same prepared F12 bundle when compute_forces
    * is true. Closed-shell CPU RHF only; open-shell UHF CPU and CUDA fail closed if set. */
   std::function<std::vector<double>(const std::vector<double>&)> f12_orbital_weight_callback{};
+  /** Allow an empty CABS basis (`cabs_system.shells.empty()`) for non-F12 conventional CCSD/(T)
+   * slots so callers need not supply an unused OptRI basis (#3602 §3a). */
+  bool allow_empty_cabs{false};
+  /** Skip F12 geminal integral construction when only conventional Coulomb DF is needed
+   * (non-F12 CCSD/(T) slots, #3602 §3a). */
+  bool skip_f12_geminals{false};
+  /** Optional host/device memory budgets in bytes (0 = auto, #3602 §5). */
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -188,6 +197,10 @@ struct MolecularDfMp2F12Result {
   std::vector<double> orbital_energies_obs;
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  /** Spin-resolved HOMO energies for UHF (`has_spin_resolved_homo == true`, #3602 §6). */
+  double homo_energy_alpha{0.0};
+  double homo_energy_beta{0.0};
+  bool has_spin_resolved_homo{false};
   /** Exact UHF expectation value <S^2> and spin contamination <S^2> - S(S+1) (0 for RHF, #3588). */
   double s_squared{0.0};
   double spin_contamination{0.0};
@@ -199,6 +212,9 @@ struct MolecularDfMp2F12Result {
   /** Resolved frozen canonical occupied indices (alpha/RHF and UHF beta, #3588 2.2a). */
   std::vector<std::size_t> frozen_occupied_indices;
   std::vector<std::size_t> frozen_occupied_indices_beta;
+  /** Measured minimum frozen/active orbital-energy boundary gap in Eh (#3602 §6). */
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
   /** Per-active-orbital F12/3C(FIX) energies F_i [n_occ - n_frozen_core] in the active occupied
    * frame (canonical when active_occupied_rotation is empty, summing to f12_correction_energy;
    * semicanonical diagonal-Fock approximation in the rotated frame when active_occupied_rotation
@@ -304,6 +320,8 @@ inline void validate_frozen_core_orbital_gap(std::size_t n_occ_full,
 struct ResolvedMolecularOccupiedSpace {
   std::vector<std::size_t> active_indices;
   std::vector<std::size_t> frozen_indices;
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
 };
 
 /** Resolve active and frozen occupied canonical indices from explicit indices, a policy
@@ -344,6 +362,12 @@ struct ResolvedMolecularOccupiedSpace {
         }
       }
     }
+    if (const auto gap =
+            measure_frozen_core_boundary_gap_eh(orbital_energies, n_occ_full, out.frozen_indices);
+        gap.has_value()) {
+      out.has_boundary_shell_gap = true;
+      out.boundary_shell_gap_eh = *gap;
+    }
     return out;
   }
   if (policy.has_value()) {
@@ -357,6 +381,12 @@ struct ResolvedMolecularOccupiedSpace {
         throw std::invalid_argument(std::string(label) +
                                     ": frozen-core selection leaves zero active occupied orbitals");
       }
+      if (const auto gap =
+              measure_frozen_core_boundary_gap_eh(orbital_energies, n_occ_full, out.frozen_indices);
+          gap.has_value()) {
+        out.has_boundary_shell_gap = true;
+        out.boundary_shell_gap_eh = *gap;
+      }
       return out;
     }
     n_frozen_core = f12_frozen_core_orbitals_for_system(obs_system, *policy);
@@ -368,6 +398,12 @@ struct ResolvedMolecularOccupiedSpace {
   if (n_frozen_core > 0 && min_gap_eh > 0.0 && !orbital_energies.empty()) {
     (void)check_frozen_core_shell_gap_cpu(orbital_energies, n_frozen_core, n_occ_full, min_gap_eh,
                                           true, spin_label);
+  }
+  if (const auto gap =
+          measure_frozen_core_boundary_gap_eh(orbital_energies, n_occ_full, out.frozen_indices);
+      gap.has_value()) {
+    out.has_boundary_shell_gap = true;
+    out.boundary_shell_gap_eh = *gap;
   }
   return out;
 }
@@ -548,6 +584,9 @@ struct PreparedMolecularUhfF12State {
   bool used_inverse_cholesky_whitening{false};
   double homo_energy{0.0};
   double lumo_energy{0.0};
+  double homo_energy_alpha{0.0};
+  double homo_energy_beta{0.0};
+  bool has_spin_resolved_homo{false};
   double s_squared{0.0};
   double spin_contamination{0.0};
   std::size_t stability_restarts{0};

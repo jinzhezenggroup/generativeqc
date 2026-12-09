@@ -1826,7 +1826,56 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
         "Köhn (T)-F12 is defined only for closed-shell RHF singlets (#3202); "
         "use ConventionalT or TPlus for open-shell UHF");
   }
+  if (options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !options.enable_f12) {
+    throw std::invalid_argument(
+        "F12TriplesModel::TPlusConventionalAmplitudes requires enable_f12=true for MP2-F12 "
+        "scaling weights (#3602)");
+  }
+  if (options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !options.skip_f12_ccsd_amplitudes) {
+    MolecularDfCcsdF12Options f12_opts = options;
+    f12_opts.triples_model = F12TriplesModel::None;
+    auto res =
+        compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system, f12_opts);
+
+    MolecularDfCcsdF12Options tp_opts = options;
+    tp_opts.skip_f12_ccsd_amplitudes = true;
+    auto tp =
+        compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system, tp_opts);
+
+    res.conventional_triples_energy = tp.conventional_triples_energy;
+    res.triples_energy = tp.triples_energy;
+    res.effective_triples_model = tp.effective_triples_model;
+    res.tplus_mp2_occ = std::move(tp.tplus_mp2_occ);
+    res.tplus_f12_occ = std::move(tp.tplus_f12_occ);
+    res.tplus_triples_occ = std::move(tp.tplus_triples_occ);
+    res.tplus_scale_factors = std::move(tp.tplus_scale_factors);
+    res.tplus_mp2_occ_alpha = std::move(tp.tplus_mp2_occ_alpha);
+    res.tplus_f12_occ_alpha = std::move(tp.tplus_f12_occ_alpha);
+    res.tplus_triples_occ_alpha = std::move(tp.tplus_triples_occ_alpha);
+    res.tplus_scale_factors_alpha = std::move(tp.tplus_scale_factors_alpha);
+    res.tplus_mp2_occ_beta = std::move(tp.tplus_mp2_occ_beta);
+    res.tplus_f12_occ_beta = std::move(tp.tplus_f12_occ_beta);
+    res.tplus_triples_occ_beta = std::move(tp.tplus_triples_occ_beta);
+    res.tplus_scale_factors_beta = std::move(tp.tplus_scale_factors_beta);
+    res.triples_telemetry = tp.triples_telemetry;
+    res.total_energy += res.triples_energy;
+    res.contraction_work += tp.contraction_work;
+    if (options.mp2_f12.compute_forces) {
+      res.triples_forces = std::move(tp.triples_forces);
+      for (std::size_t c = 0; c < res.total_forces.size(); ++c) {
+        res.total_forces[c] += res.triples_forces[c];
+      }
+    }
+    return res;
+  }
+
   const bool compute_forces = options.mp2_f12.compute_forces;
+  const bool ccsd_f12_coupling =
+      options.enable_f12 &&
+      !(options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+        options.skip_f12_ccsd_amplitudes);
   const auto& plan = options.mp2_f12.linalg_plan;
   ScopedUccsdLinalgPlan scoped_plan(plan);
 
@@ -1837,6 +1886,10 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   // 1. Prepare shared open-shell DF-UHF + CABS+ + correlation DF session.
   MolecularDfMp2F12Options mp2_opts = options.mp2_f12;
   mp2_opts.unrestricted = true;
+  if (!options.enable_f12) {
+    mp2_opts.allow_empty_cabs = true;
+    mp2_opts.skip_f12_geminals = true;
+  }
   const auto session = MolecularUhfF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
                                                             compute_forces, mp2_opts);
   const auto& state = session.state();
@@ -2257,11 +2310,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               e_cc_ij -= 0.5 * ((gv + cv) * (gv + cv) - gv * gv) * inv_g;
             }
             if (compute_forces) {
-              // -E_mp2_ref_ij = +0.5 * (gv + cv)^2 / gap.
-              const double mv = gv + cv;
+              // -E_mp2_ref_ij = +0.5 * (gv + 1_ccsd_f12 * cv)^2 / gap.
+              const double c_eff = ccsd_f12_coupling ? cv : 0.0;
+              const double mv = gv + c_eff;
               const double dmv = mv * inv_g;
               bar_goovv_delta[idx] += dmv;
-              if (options.enable_f12) bar_c_from_mp2[idx] += dmv;
+              if (ccsd_f12_coupling) bar_c_from_mp2[idx] += dmv;
               const double bgap = -0.5 * mv * mv * inv_g * inv_g;
               auto& bf = is_alpha ? delta_cc_cot->bar_fock_alpha : delta_cc_cot->bar_fock_beta;
               bf[(o_full + a) * n_ri + (o_full + a)] += bgap;
@@ -2430,10 +2484,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
               e_cc_ij -= ((gv + cv) * (gv + cv) - gv * gv) * inv_g;
             }
             if (compute_forces) {
-              const double mv = gv + cv;
+              const double c_eff = ccsd_f12_coupling ? cv : 0.0;
+              const double mv = gv + c_eff;
               const double dmv = 2.0 * mv * inv_g;
               bg_delta_cc.bar_goovv_ab[idx] += dmv;
-              if (options.enable_f12) bar_c_ab_from_mp2[idx] += dmv;
+              if (ccsd_f12_coupling) bar_c_ab_from_mp2[idx] += dmv;
               const double bgap = -mv * mv * inv_g * inv_g;
               delta_cc_cot->bar_fock_alpha[(oa_full + a) * n_ri + (oa_full + a)] += bgap;
               delta_cc_cot->bar_fock_beta[(ob_full + b) * n_ri + (ob_full + b)] += bgap;
@@ -2587,7 +2642,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       for (std::size_t a = 0; a < va; ++a)
         for (std::size_t b = 0; b < va; ++b) {
           const std::size_t idx = ((i * oa + j) * va + a) * va + b;
-          const double num = g.goovv_aa[idx] + (options.enable_f12 ? c_aa[idx] : 0.0);
+          const double num = g.goovv_aa[idx] + (ccsd_f12_coupling ? c_aa[idx] : 0.0);
           t2aa[idx] = num / (eps_oa[i] + eps_oa[j] - eps_va[a] - eps_va[b]);
         }
   for (std::size_t i = 0; i < ob; ++i)
@@ -2595,7 +2650,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       for (std::size_t a = 0; a < vb; ++a)
         for (std::size_t b = 0; b < vb; ++b) {
           const std::size_t idx = ((i * ob + j) * vb + a) * vb + b;
-          const double num = g.goovv_bb[idx] + (options.enable_f12 ? c_bb[idx] : 0.0);
+          const double num = g.goovv_bb[idx] + (ccsd_f12_coupling ? c_bb[idx] : 0.0);
           t2bb[idx] = num / (eps_ob[i] + eps_ob[j] - eps_vb[a] - eps_vb[b]);
         }
   for (std::size_t i = 0; i < oa; ++i)
@@ -2603,7 +2658,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       for (std::size_t a = 0; a < va; ++a)
         for (std::size_t b = 0; b < vb; ++b) {
           const std::size_t idx = ((i * ob + j) * va + a) * vb + b;
-          const double num = g.goovv_ab[idx] + (options.enable_f12 ? c_ab[idx] : 0.0);
+          const double num = g.goovv_ab[idx] + (ccsd_f12_coupling ? c_ab[idx] : 0.0);
           t2ab[idx] = num / (eps_oa[i] + eps_ob[j] - eps_va[a] - eps_vb[b]);
         }
 
@@ -2629,7 +2684,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   namespace f12_ss_aot = generativeqc::f12::ucc_f12_ss_aot;
   namespace f12_ab_aot = generativeqc::f12::ucc_f12_ab_aot;
   std::vector<double> f12_ss_a_arena(
-      options.enable_f12 && oa > 0 && va > 0
+      ccsd_f12_coupling && oa > 0 && va > 0
           ? std::max({f12_ss_aot::ucc_f12_ss_res_arena_elements(oa, va),
                       f12_ss_aot::ucc_f12_ss_res_vjp_arena_elements(oa, va),
                       f12_ss_aot::ucc_f12_ss_ene_arena_elements(oa, va),
@@ -2637,7 +2692,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           : 0,
       0.0);
   std::vector<double> f12_ss_b_arena(
-      options.enable_f12 && ob > 0 && vb > 0
+      ccsd_f12_coupling && ob > 0 && vb > 0
           ? std::max({f12_ss_aot::ucc_f12_ss_res_arena_elements(ob, vb),
                       f12_ss_aot::ucc_f12_ss_res_vjp_arena_elements(ob, vb),
                       f12_ss_aot::ucc_f12_ss_ene_arena_elements(ob, vb),
@@ -2645,7 +2700,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           : 0,
       0.0);
   std::vector<double> f12_ab_arena(
-      options.enable_f12 && oa > 0 && ob > 0 && va > 0 && vb > 0
+      ccsd_f12_coupling && oa > 0 && ob > 0 && va > 0 && vb > 0
           ? std::max({f12_ab_aot::ucc_f12_ab_res_arena_elements(oa, ob, va, vb),
                       f12_ab_aot::ucc_f12_ab_res_vjp_arena_elements(oa, ob, va, vb),
                       f12_ab_aot::ucc_f12_ab_ene_arena_elements(oa, ob, va, vb),
@@ -2658,7 +2713,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     double e_conv = 0.0;
     eval_uccsd_residuals_aot(g, t1a, t1b, t2aa, t2ab, t2bb, aux_tile, e_conv, r1a, r1b, r2aa, r2ab,
                              r2bb, total_work);
-    if (options.enable_f12) {
+    if (ccsd_f12_coupling) {
       if (oa > 0 && va > 0) {
         f12_ss_aot::ucc_f12_ss_res_Inputs in{};
         in.c_ss = c_aa.data();
@@ -2839,7 +2894,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<double> bar_c_bb_cc = bar_c_bb_from_mp2;
   std::vector<double> bar_c_ab_cc = bar_c_ab_from_mp2;
   std::vector<double> bar_v_aa_cc(s_t2aa, 0.0), bar_v_bb_cc(s_t2bb, 0.0), bar_v_ab_cc(s_t2ab, 0.0);
-  const bool f12_force_cot = options.enable_f12 && compute_forces;
+  const bool f12_force_cot = ccsd_f12_coupling && compute_forces;
   std::vector<double> bar_v_vo_aa_cc(f12_force_cot ? oa * oa * va * oa : 0, 0.0);
   std::vector<double> bar_v_vo_bb_cc(f12_force_cot ? ob * ob * vb * ob : 0, 0.0);
   std::vector<double> bar_v_vo_ab_cc(f12_force_cot ? oa * ob * va * ob : 0, 0.0);
@@ -2852,7 +2907,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                            grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, &bg_delta_cc,
                            total_work);
   }
-  if (options.enable_f12) {
+  if (ccsd_f12_coupling) {
     const double one = 1.0;
     if (oa > 0 && va > 0) {
       f12_ss_aot::ucc_f12_ss_ene_Inputs ein{};
@@ -2976,22 +3031,39 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   }
 
   const double e_cc_f12b =
-      options.enable_f12 ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
-                         : e_cc_conv;
-  const double e_mp2_ref = options.enable_f12 ? (mp2_ord_energy + mp2_f12_energy) : mp2_ord_energy;
+      ccsd_f12_coupling ? (e_cc_conv + f12_uncoupled_energy + e_c_couple + e_v_couple + e_s_couple)
+                        : e_cc_conv;
+  const double e_mp2_ref = ccsd_f12_coupling ? (mp2_ord_energy + mp2_f12_energy) : mp2_ord_energy;
 
-  // 8. Optional spin-blocked UHF perturbative triples: ConventionalT or TPlus (#3202, #3530).
+  // 8. Optional spin-blocked UHF perturbative triples: ConventionalT or TPlus (#3202, #3530,
+  // #3602).
+  const bool run_tplus_scaling =
+      options.enable_f12 && (options.triples_model == F12TriplesModel::TPlus ||
+                             options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes);
+  F12EffectiveTriplesModel effective_triples_report = F12EffectiveTriplesModel::None;
+  if (options.triples_model == F12TriplesModel::ConventionalT) {
+    effective_triples_report = F12EffectiveTriplesModel::ConventionalT;
+  } else if (options.triples_model == F12TriplesModel::TPlus) {
+    effective_triples_report = options.enable_f12
+                                   ? F12EffectiveTriplesModel::TPlusF12CoupledAmplitudes
+                                   : F12EffectiveTriplesModel::ConventionalT;
+  } else if (options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes) {
+    effective_triples_report = F12EffectiveTriplesModel::TPlusConventionalAmplitudes;
+  }
   double e_t_conv = 0.0;
   double e_triples = 0.0;
   std::vector<double> tplus_mp2_out;
   std::vector<double> tplus_f12_out;
   std::vector<double> tplus_triples_out;
   std::vector<double> tplus_scales_out;
+  std::vector<double> tplus_mp2_a_out, tplus_f12_a_out, tplus_t_a_out, tplus_q_a_out;
+  std::vector<double> tplus_mp2_b_out, tplus_f12_b_out, tplus_t_b_out, tplus_q_b_out;
   std::array<double, 16> telemetry{};
   std::optional<MolecularF12UhfRiCotangents> triples_cot;
   std::vector<double> grad_t1a_t, grad_t1b_t, grad_t2aa_t, grad_t2ab_t, grad_t2bb_t;
   if (options.triples_model == F12TriplesModel::ConventionalT ||
-      options.triples_model == F12TriplesModel::TPlus) {
+      options.triples_model == F12TriplesModel::TPlus ||
+      options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes) {
     // Forward pass: get exact sector energies and per-occupied-orbital (T) partition.
     const auto t_fwd = run_uhf_spin_blocked_triples(g, eps_oa, eps_va, eps_ob, eps_vb, t1a, t1b,
                                                     t2aa, t2ab, t2bb, nullptr, plan);
@@ -3005,22 +3077,25 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
 
     std::vector<double> w_t_a(oa, 1.0), w_t_b(ob, 1.0);
     std::optional<TPlusResult> tplus_res;
-    if (options.triples_model == F12TriplesModel::TPlus && options.enable_f12) {
+    if (run_tplus_scaling) {
       std::vector<double> mp2_all(oa + ob, 0.0), f12_all(oa + ob, 0.0), t_all(oa + ob, 0.0);
       std::unique_ptr<bool[]> inactive(new bool[oa + ob]{});
+      // Structural inactivity contract (#3602 §3a): an orbital is inactive only when its spin
+      // block has zero correlation partners or zero virtuals; an active orbital with M_i == 0.0
+      // (even if F_i == E_i^(T) == 0.0) must be rejected by compute_tplus_correction_cpu.
+      const bool alpha_structurally_inactive = (va == 0 || ((oa > 0 ? (oa - 1) : 0) + ob) == 0);
+      const bool beta_structurally_inactive = (vb == 0 || ((ob > 0 ? (ob - 1) : 0) + oa) == 0);
       for (std::size_t i = 0; i < oa; ++i) {
         mp2_all[i] = e_mp2_occ_a[i];
         f12_all[i] = e_f12_occ_a[i];
         t_all[i] = t_fwd.e_occ_alpha[i];
-        if (mp2_all[i] == 0.0 && f12_all[i] == 0.0 && t_all[i] == 0.0) inactive[i] = true;
+        inactive[i] = alpha_structurally_inactive;
       }
       for (std::size_t i = 0; i < ob; ++i) {
         mp2_all[oa + i] = e_mp2_occ_b[i];
         f12_all[oa + i] = e_f12_occ_b[i];
         t_all[oa + i] = t_fwd.e_occ_beta[i];
-        if (mp2_all[oa + i] == 0.0 && f12_all[oa + i] == 0.0 && t_all[oa + i] == 0.0) {
-          inactive[oa + i] = true;
-        }
+        inactive[oa + i] = beta_structurally_inactive;
       }
       tplus_res = compute_tplus_correction_cpu(mp2_all, f12_all, t_all,
                                                std::span<const bool>(inactive.get(), oa + ob));
@@ -3036,17 +3111,35 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     tplus_f12_out.reserve(oa + ob);
     tplus_triples_out.reserve(oa + ob);
     tplus_scales_out.reserve(oa + ob);
+    tplus_mp2_a_out.reserve(oa);
+    tplus_f12_a_out.reserve(oa);
+    tplus_t_a_out.reserve(oa);
+    tplus_q_a_out.reserve(oa);
+    tplus_mp2_b_out.reserve(ob);
+    tplus_f12_b_out.reserve(ob);
+    tplus_t_b_out.reserve(ob);
+    tplus_q_b_out.reserve(ob);
     for (std::size_t i = 0; i < oa; ++i) {
+      const double f_a = options.enable_f12 ? e_f12_occ_a[i] : 0.0;
       tplus_mp2_out.push_back(e_mp2_occ_a[i]);
-      tplus_f12_out.push_back(options.enable_f12 ? e_f12_occ_a[i] : 0.0);
+      tplus_f12_out.push_back(f_a);
       tplus_triples_out.push_back(t_fwd.e_occ_alpha[i]);
       tplus_scales_out.push_back(w_t_a[i]);
+      tplus_mp2_a_out.push_back(e_mp2_occ_a[i]);
+      tplus_f12_a_out.push_back(f_a);
+      tplus_t_a_out.push_back(t_fwd.e_occ_alpha[i]);
+      tplus_q_a_out.push_back(w_t_a[i]);
     }
     for (std::size_t i = 0; i < ob; ++i) {
+      const double f_b = options.enable_f12 ? e_f12_occ_b[i] : 0.0;
       tplus_mp2_out.push_back(e_mp2_occ_b[i]);
-      tplus_f12_out.push_back(options.enable_f12 ? e_f12_occ_b[i] : 0.0);
+      tplus_f12_out.push_back(f_b);
       tplus_triples_out.push_back(t_fwd.e_occ_beta[i]);
       tplus_scales_out.push_back(w_t_b[i]);
+      tplus_mp2_b_out.push_back(e_mp2_occ_b[i]);
+      tplus_f12_b_out.push_back(f_b);
+      tplus_t_b_out.push_back(t_fwd.e_occ_beta[i]);
+      tplus_q_b_out.push_back(w_t_b[i]);
     }
 
     if (compute_forces) {
@@ -3289,10 +3382,19 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   res.delta_ccsd_f12b_energy = e_cc_f12b - e_mp2_ref;
   res.conventional_triples_energy = e_t_conv;
   res.triples_energy = e_triples;
+  res.effective_triples_model = effective_triples_report;
   res.tplus_mp2_occ = std::move(tplus_mp2_out);
   res.tplus_f12_occ = std::move(tplus_f12_out);
   res.tplus_triples_occ = std::move(tplus_triples_out);
   res.tplus_scale_factors = std::move(tplus_scales_out);
+  res.tplus_mp2_occ_alpha = std::move(tplus_mp2_a_out);
+  res.tplus_f12_occ_alpha = std::move(tplus_f12_a_out);
+  res.tplus_triples_occ_alpha = std::move(tplus_t_a_out);
+  res.tplus_scale_factors_alpha = std::move(tplus_q_a_out);
+  res.tplus_mp2_occ_beta = std::move(tplus_mp2_b_out);
+  res.tplus_f12_occ_beta = std::move(tplus_f12_b_out);
+  res.tplus_triples_occ_beta = std::move(tplus_t_b_out);
+  res.tplus_scale_factors_beta = std::move(tplus_q_b_out);
   res.total_energy =
       res.hf_energy + res.cabs_singles_energy + res.ccsd_f12b_corr_energy + res.triples_energy;
   res.n_occ = oa_full;
@@ -3319,12 +3421,26 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   res.obs_overlap = state.obs_overlap;
   res.homo_energy = state.homo_energy;
   res.lumo_energy = state.lumo_energy;
+  res.homo_energy_alpha = state.homo_energy_alpha;
+  res.homo_energy_beta = state.homo_energy_beta;
+  res.has_spin_resolved_homo = state.has_spin_resolved_homo;
   res.s_squared = state.s_squared;
   res.spin_contamination = state.spin_contamination;
   res.stability_restarts = state.stability_restarts;
   res.internal_stability = state.internal_stability;
   res.frozen_occupied_indices = occ_space_a.frozen_indices;
   res.frozen_occupied_indices_beta = occ_space_b.frozen_indices;
+  if (occ_space_a.has_boundary_shell_gap && occ_space_b.has_boundary_shell_gap) {
+    res.has_boundary_shell_gap = true;
+    res.boundary_shell_gap_eh =
+        std::min(occ_space_a.boundary_shell_gap_eh, occ_space_b.boundary_shell_gap_eh);
+  } else if (occ_space_a.has_boundary_shell_gap) {
+    res.has_boundary_shell_gap = true;
+    res.boundary_shell_gap_eh = occ_space_a.boundary_shell_gap_eh;
+  } else if (occ_space_b.has_boundary_shell_gap) {
+    res.has_boundary_shell_gap = true;
+    res.boundary_shell_gap_eh = occ_space_b.boundary_shell_gap_eh;
+  }
 
   // 10. Analytic nuclear forces via antisymmetric-packed UHF Lambda-GMRES + AOT pullbacks + UHF
   // CPHF.
@@ -3449,7 +3565,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                                  std::vector<double>* bv_ab, std::vector<double>* bv_vo_aa,
                                  std::vector<double>* bv_vo_bb, std::vector<double>* bv_vo_ab,
                                  std::vector<double>* bv_ov_ab) {
-      if (!options.enable_f12) return;
+      if (!ccsd_f12_coupling) return;
       if (oa > 0 && va > 0) {
         f12_ss_aot::ucc_f12_ss_res_vjp_Inputs vin{};
         vin.bar_r1_f12 = l1a.data();
@@ -3657,7 +3773,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                               const std::vector<double>& bv_vo_ab,
                               const std::vector<double>& bv_ov_ab,
                               MolecularF12UhfRiCotangents& cot) {
-      if (!options.enable_f12) return;
+      if (!ccsd_f12_coupling) return;
       auto pb_v_tile = [&](const std::vector<std::size_t>& left_idx,
                            const std::vector<std::size_t>& right_idx,
                            const std::vector<double>& gem_obs, const std::vector<double>& fit_l_obs,
@@ -3883,7 +3999,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                         &bar_v_vo_bb_cc, &bar_v_vo_ab_cc, &bar_v_ov_ab_cc);
     }
     pullback_uccsd_integrals(g, bg_delta_cc, n_ri, *delta_cc_cot, plan);
-    if (options.enable_f12) {
+    if (ccsd_f12_coupling) {
       pullback_c_uhf(bar_c_aa_cc, bar_c_bb_cc, bar_c_ab_cc, *delta_cc_cot);
       pullback_v_uhf(bar_v_aa_cc, bar_v_bb_cc, bar_v_ab_cc, bar_v_vo_aa_cc, bar_v_vo_bb_cc,
                      bar_v_vo_ab_cc, bar_v_ov_ab_cc, *delta_cc_cot);
@@ -3907,7 +4023,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
                              aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_t_lam, total_work);
       pullback_uccsd_integrals(g, bg_t_lam, n_ri, *triples_cot, plan);
-      if (options.enable_f12) {
+      if (ccsd_f12_coupling) {
         std::vector<double> bc_aa_t(s_t2aa, 0.0), bc_bb_t(s_t2bb, 0.0), bc_ab_t(s_t2ab, 0.0);
         std::vector<double> bv_aa_t(s_t2aa, 0.0), bv_bb_t(s_t2bb, 0.0), bv_ab_t(s_t2ab, 0.0);
         std::vector<double> bv_vo_aa_t(oa * oa * va * oa, 0.0);
