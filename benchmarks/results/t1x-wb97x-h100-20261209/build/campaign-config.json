@@ -1,0 +1,45 @@
+{
+ "schema": "generativeqc.t1x-dft-pilot-config.v1",
+ "source": "/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/source",
+ "source_revision": "0f79e8c2f80a186ba1d2b0f636bfad522f964796",
+ "native_source_identity": "e802b23aa6fd89850887f16cc6a6d15eba1621eaf8aa94f55bf95364b9e56a25",
+ "library_sha256": "129a8425b0e60a2470e7c9ae3af9dafdd29a90f327d0588af1b152f9ea81c6f6",
+ "profiles": [
+  "b3lyp_rks",
+  "wb97mv_rks",
+  "libxc_262154_rks"
+ ],
+ "pci": "0000:AB:00.0",
+ "interpreters": {
+  "gqc": "${R}/../h100-portability/20261027-fd06/env/bin/python",
+  "gpu4pyscf": "${R}/../h100-portability/20261027-fd06/env/bin/python"
+ },
+ "environment": {
+  "PYTHONPATH": "/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/source:/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/source/python",
+  "OMP_NUM_THREADS": "1",
+  "OPENBLAS_NUM_THREADS": "1",
+  "MKL_NUM_THREADS": "1",
+  "NUMEXPR_NUM_THREADS": "1",
+  "PYTHONNOUSERSITE": "1",
+  "PYTHONDONTWRITEBYTECODE": "1",
+  "SCCACHE_DIR": "/tmp/gqc-remeasure-on-G-0f79e8c2f/runtime-sccache",
+  "PATH": "${R}/../h100-portability/20261027-fd06/env/bin:${R}/../h100-portability/20261027-fd06/env/bin:/opt/generativeqc-reuse/cuda-12.9/bin:/usr/bin:/bin"
+ },
+ "arm_environment": {
+  "gqc": {
+   "GENERATIVEQC_LIBRARY": "/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/build/libgenerativeqc.so",
+   "GENERATIVEQC_PROFILE": "off",
+   "LD_LIBRARY_PATH": "/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/build:${R}/../h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+  },
+  "gpu4pyscf": {
+   "PYTHONPATH": "${R}/g4p-latest-20261202/site:/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/source:/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/source/python",
+   "LD_LIBRARY_PATH": "${R}/g4p-latest-20261202/site/cutensor/lib:${R}/g4p-latest-20261202/site/gpu4pyscf/lib:${R}/g4p-latest-20261202/site/gpu4pyscf/lib/deps/lib:${R}/../h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+  }
+ },
+ "qz_instance_name": null,
+ "library_file": "/tmp/gqc-remeasure-on-G-0f79e8c2f/snapshot/build/libgenerativeqc.so.0.1.0",
+ "gpu4pyscf_override": {
+  "site": "${R}/g4p-latest-20261202/site",
+  "label": "latest-20261202"
+ }
+}
