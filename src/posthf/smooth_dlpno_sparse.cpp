@@ -1715,6 +1715,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   double e_mp2_retained = 0.0;
   std::size_t pno_rank_sum = 0;
   std::size_t pno_state_bytes = 0;
+  std::size_t diag_retained_bytes = 0;
   std::size_t remaining_pao_bytes = pair_state_bytes;
 
   if (options.export_pair_diagnostics) {
@@ -1781,6 +1782,14 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       sp.r_pno = 0;
       ++stats.weak_mp2_pairs;
       if (options.export_pair_diagnostics) {
+        const std::size_t this_diag_bytes =
+            checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size(), sizeof(double),
+                             "weak pair diagnostic bytes");
+        check_host_budget(checked_add_size(base_df_bytes + remaining_pao_bytes + pno_state_bytes,
+                                           checked_add_size(diag_retained_bytes, this_diag_bytes,
+                                                            "retained diagnostics"),
+                                           "weak pair diagnostic export"),
+                          options.host_memory_budget_bytes, "pair diagnostics export");
         SparsePairDiagnostic diag{};
         diag.i = sp.i;
         diag.j = sp.j;
@@ -1799,6 +1808,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         diag.mp2_pair_energy_pao = sp.mp2_pair_energy_pao;
         diag.mp2_pair_energy_pno = 0.0;
         result.pair_diagnostics.push_back(std::move(diag));
+        diag_retained_bytes =
+            checked_add_size(diag_retained_bytes, this_diag_bytes, "retained diagnostics");
       }
       sp.p_pao.clear();
       sp.p_pao.shrink_to_fit();
@@ -1871,9 +1882,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       // BEFORE allocating while current and unprocessed PAO blocks remain live.
       const std::size_t new_pno_bytes = (n_vir * r + 3 * r * r) * sizeof(double);
       const std::size_t compact_ws_bytes = (2 * d * r + 2 * d * d) * sizeof(double);
-      check_host_budget(
-          base_df_bytes + remaining_pao_bytes + pno_state_bytes + new_pno_bytes + compact_ws_bytes,
-          options.host_memory_budget_bytes, "PNO compaction");
+      check_host_budget(base_df_bytes + remaining_pao_bytes + pno_state_bytes +
+                            diag_retained_bytes + new_pno_bytes + compact_ws_bytes,
+                        options.host_memory_budget_bytes, "PNO compaction");
       std::vector<double> u_keep(d * r, 0.0);
       for (std::size_t a = 0; a < d; ++a) {
         for (std::size_t col = 0; col < r; ++col) {
@@ -1927,6 +1938,14 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     }
 
     if (options.export_pair_diagnostics) {
+      const std::size_t this_diag_bytes =
+          checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size(), sizeof(double),
+                           "pair diagnostic bytes");
+      check_host_budget(checked_add_size(base_df_bytes + remaining_pao_bytes + pno_state_bytes,
+                                         checked_add_size(diag_retained_bytes, this_diag_bytes,
+                                                          "retained diagnostics"),
+                                         "pair diagnostic export"),
+                        options.host_memory_budget_bytes, "pair diagnostics export");
       SparsePairDiagnostic diag{};
       diag.i = sp.i;
       diag.j = sp.j;
@@ -1947,6 +1966,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       diag.mp2_pair_energy_pao = sp.mp2_pair_energy_pao;
       diag.mp2_pair_energy_pno = sp.mp2_pair_energy_pno;
       result.pair_diagnostics.push_back(std::move(diag));
+      diag_retained_bytes =
+          checked_add_size(diag_retained_bytes, this_diag_bytes, "retained diagnostics");
     }
 
     // Release temporary PAO arrays immediately to keep peak host memory bounded!
@@ -1981,7 +2002,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       stats.strong_ccsd_pairs > 0
           ? static_cast<double>(pno_rank_sum) / static_cast<double>(stats.strong_ccsd_pairs)
           : 0.0;
-  stats.peak_pair_state_bytes = std::max(stats.peak_pair_state_bytes, pno_state_bytes);
+  stats.peak_pair_state_bytes =
+      std::max(stats.peak_pair_state_bytes, pno_state_bytes + diag_retained_bytes);
+  base_df_bytes = checked_add_size(base_df_bytes, diag_retained_bytes, "retained diagnostics");
   check_host_budget(base_df_bytes + pno_state_bytes, options.host_memory_budget_bytes,
                     "compressed PNO pairs");
   timing.lmp2_and_pno_sec = elapsed_sec(t_lmp2_start, Clock::now());
@@ -2267,7 +2290,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   const std::size_t ccsd_scratch_bytes =
       (naux * oo + 2 * naux * ov + naux * vv + n_mo * n_mo + 3 * (ov + t2_packed_len)) *
       sizeof(double);
-  const std::size_t ccsd_base_live =
+  std::size_t ccsd_base_live =
       checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + ccsd_scratch_bytes,
                        ao_ring_bytes, "CCSD live working set");
   check_host_budget(ccsd_base_live, options.host_memory_budget_bytes, "CCSD working set");
@@ -2627,13 +2650,34 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         stats.contraction_flops += 2 * naux * (nk * r * n_vir + r * r * nk);
       } else {
         // Project cached local half-transformed 3-center slices directly onto C_pno = C_vir * Q_p
-        // (eliminating global e3_ov), accounting for full live CCSD bytes in host budget.
+        // (eliminating global e3_ov), accounting for full live CCSD + DIIS bytes in host budget
+        // and updating DIIS capacity if the cache grows.
         const std::size_t old_3c_bytes = local_3c.storage_bytes;
-        local_3c.ensure_aux_for_orbs(sp.fit.active_aux, act_k,
-                                     ref_live_bytes + global_setup_bytes + pno_state_bytes +
-                                         bvv_pno_bytes + ccsd_scratch_bytes,
+        const std::size_t diis_live_bytes =
+            checked_mul_size(2 * ccsd_diis_vecs.size(), ccsd_dof_bytes, "CCSD DIIS live bytes");
+        const std::size_t other_live_bytes = checked_add_size(
+            ref_live_bytes + global_setup_bytes + diag_retained_bytes + pno_state_bytes +
+                bvv_pno_bytes + ccsd_scratch_bytes,
+            checked_add_size(ao_ring_bytes, diis_live_bytes, "CCSD AO-ring + DIIS"),
+            "CCSD Stage 4 other live bytes");
+        local_3c.ensure_aux_for_orbs(sp.fit.active_aux, act_k, other_live_bytes,
                                      stats.contraction_flops);
-        base_df_bytes += (local_3c.storage_bytes - old_3c_bytes);
+        const std::size_t added_3c_bytes = local_3c.storage_bytes - old_3c_bytes;
+        if (added_3c_bytes > 0) {
+          base_df_bytes = checked_add_size(base_df_bytes, added_3c_bytes, "Stage 4 local 3c");
+          ccsd_base_live =
+              checked_add_size(ccsd_base_live, added_3c_bytes, "Stage 4 CCSD live set");
+          if (options.host_memory_budget_bytes > 0 && ccsd_dof_bytes > 0) {
+            check_host_budget(ccsd_base_live, options.host_memory_budget_bytes,
+                              "CCSD working set after local 3c growth");
+            const std::size_t avail = options.host_memory_budget_bytes - ccsd_base_live;
+            max_ccsd_diis = std::min<std::size_t>(max_ccsd_diis, avail / (2 * ccsd_dof_bytes));
+            while (ccsd_diis_vecs.size() > max_ccsd_diis) {
+              ccsd_diis_vecs.erase(ccsd_diis_vecs.begin());
+              ccsd_diis_errs.erase(ccsd_diis_errs.begin());
+            }
+          }
+        }
         std::vector<double> c_pno(nbf * r, 0.0);
         tensor::cpu_gemm('N', 'N', nbf, r, n_vir, c_vir.data(), sp.q_pno.data(), c_pno.data(), 1.0,
                          0.0, plan);
@@ -3385,7 +3429,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       std::copy_n(dt1.data(), ov, err.data());
       std::copy_n(dt2_packed.data(), t2_packed_len, err.data() + ov);
 
-      if (ccsd_diis_vecs.size() == max_ccsd_diis) {
+      while (ccsd_diis_vecs.size() >= max_ccsd_diis) {
         ccsd_diis_vecs.erase(ccsd_diis_vecs.begin());
         ccsd_diis_errs.erase(ccsd_diis_errs.begin());
       }
