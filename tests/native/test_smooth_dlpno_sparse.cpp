@@ -11,6 +11,7 @@
 #include "core/types.hpp"
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_sparse.hpp"
+#include "posthf/smooth_dlpno_spatial.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 
 namespace {
@@ -21,10 +22,13 @@ using generativeqc::core::Shell;
 using generativeqc::core::System;
 using generativeqc::local_cc::compute_smooth_local_triples_cpu;
 using generativeqc::local_cc::compute_smooth_pno_ccsd_cpu;
+using generativeqc::local_cc::compute_smooth_spatial_dlpno_cpu;
 using generativeqc::local_cc::compute_sparse_dlpno_cpu;
 using generativeqc::local_cc::SmoothLocalTriplesOptions;
+using generativeqc::local_cc::SmoothMp2Mode;
 using generativeqc::local_cc::SmoothPnoCcsdOptions;
 using generativeqc::local_cc::SmoothPnoMode;
+using generativeqc::local_cc::SmoothSpatialDlpnoOptions;
 using generativeqc::local_cc::SmoothTriplesModel;
 using generativeqc::local_cc::SparseDlpnoOptions;
 using generativeqc::local_cc::SparseDlpnoResult;
@@ -887,6 +891,242 @@ void test_review_guard_and_invariance_regressions() {
   }
 }
 
+/** Verify #3605 §6.2: conservative candidate generation, local 3-center provider block/LMP2/
+ *  pair-energy/weak-recovery parity against matched dense evaluation, standalone MP2 == CC-off
+ *  baseline with zero CC weights preserving nonzero MP2, and zero-weight pruning value + 1st
+ *  derivative invariance. */
+void test_local_candidates_3c_provider_and_zero_weight_invariance() {
+  std::cout << "[Test 7] #3605 §6.2: Conservative candidates, local 3c blocks, MP2 baseline & "
+               "zero-weight pruning...\n";
+
+  // (7a) Fixed-domain H2O with active local fitting: compare sparse integral blocks K_p, LMP2
+  //      amplitudes T0_p, per-pair MP2 energies, weak/discarded recovery, and total MP2 against a
+  //      matched dense reference (compute_smooth_spatial_dlpno_cpu) & standalone vs CC-off.
+  {
+    const auto [obs, aux] = build_system_pair(h2o_atoms());
+
+    // Matched dense evaluation with local fitting ON, PAO domain OFF, full-parent MP2.
+    SmoothSpatialDlpnoOptions dense_mp2_opts{};
+    dense_mp2_opts.enable_pao_domain = false;
+    dense_mp2_opts.enable_local_fitting = true;
+    dense_mp2_opts.fit_lo = 0.05;
+    dense_mp2_opts.fit_hi = 0.85;
+    dense_mp2_opts.fit_gamma = 0.25;
+    dense_mp2_opts.enable_pair_screening = false;
+    dense_mp2_opts.mp2_mode = SmoothMp2Mode::FullParent;
+    dense_mp2_opts.include_ccsd = false;
+    dense_mp2_opts.ccsd_options.localize_occupied = true;
+    dense_mp2_opts.ccsd_options.mode = SmoothPnoMode::FullCanonical;
+    dense_mp2_opts.ccsd_options.compute_forces = true;
+    const auto dense_ref = compute_smooth_spatial_dlpno_cpu(obs, aux, dense_mp2_opts);
+
+    // Standalone sparse local MP2 (include_ccsd=false): skips b_can and all global post-HF 3c!
+    SparseDlpnoOptions sp_mp2_opts{};
+    sp_mp2_opts.mode = SmoothPnoMode::SmoothQuintic;
+    sp_mp2_opts.pno_lo = 1.0e-5;
+    sp_mp2_opts.pno_hi = 1.0e-4;
+    sp_mp2_opts.localize_occupied = true;
+    sp_mp2_opts.enable_pao_domain = false;
+    sp_mp2_opts.enable_local_fitting = true;
+    sp_mp2_opts.fit_lo = 0.05;
+    sp_mp2_opts.fit_hi = 0.85;
+    sp_mp2_opts.fit_gamma = 0.25;
+    sp_mp2_opts.enable_pair_screening = false;
+    sp_mp2_opts.enable_pair_energy_screening = true;
+    sp_mp2_opts.pair_energy_lo = 1.0e-3;
+    sp_mp2_opts.pair_energy_hi = 3.0e-3;
+    sp_mp2_opts.include_ccsd = false;
+    sp_mp2_opts.export_pair_diagnostics = true;
+    sp_mp2_opts.lmp2_tolerance = 1.0e-12;
+    const auto sp_mp2 = compute_sparse_dlpno_cpu(obs, aux, sp_mp2_opts);
+
+    require(
+        sp_mp2.stats.global_setup_bytes == 0,
+        "Standalone local MP2 with full-rank metric must allocate 0 global post-HF setup bytes");
+    require(sp_mp2.stats.local_3c_blocks_built > 0 && sp_mp2.stats.local_3c_storage_bytes > 0,
+            "Standalone local MP2 must record non-zero local 3-center block storage");
+
+    const double d_mp2_dense = std::abs(sp_mp2.mp2_corr_energy - dense_ref.mp2_corr_energy);
+    require(d_mp2_dense < 1.0e-11,
+            "Sparse local-fit MP2 baseline differed from matched dense MP2 by " +
+                std::to_string(d_mp2_dense));
+
+    // Verify per-orbital MP2 energy sum and exact weak/discarded PNO recovery accounting.
+    std::vector<double> sp_orb_mp2(sp_mp2.stats.n_act_occ, 0.0);
+    double sum_pair_pao = 0.0;
+    double sum_pair_pno = 0.0;
+    std::size_t n_weak_pairs = 0;
+    for (const auto& pd : sp_mp2.pair_diagnostics) {
+      sum_pair_pao += pd.mp2_pair_energy_pao;
+      sum_pair_pno += pd.mp2_pair_energy_pno;
+      sp_orb_mp2[pd.i] += 0.5 * pd.mp2_pair_energy_pao;
+      sp_orb_mp2[pd.j] += 0.5 * pd.mp2_pair_energy_pao;
+      if (pd.is_weak_mp2_only) ++n_weak_pairs;
+      require(!pd.k_pao.empty() && !pd.t0_pao.empty(),
+              "Exported pair diagnostic missing K_pao or T0_pao block");
+    }
+    require(n_weak_pairs > 0, "Expected at least one weak MP2-only pair under pair_energy_lo=1e-3");
+    require(std::abs(sum_pair_pao - sp_mp2.mp2_corr_energy) < 1.0e-12,
+            "Pair MP2 energies failed to sum to total MP2 correlation energy");
+    require(std::abs((sum_pair_pao - sum_pair_pno) - sp_mp2.mp2_pno_recovery_energy) < 1.0e-12,
+            "MP2 weak/discarded recovery energy mismatch");
+    double max_orb_diff = 0.0;
+    for (std::size_t i = 0; i < sp_mp2.stats.n_act_occ; ++i) {
+      max_orb_diff =
+          std::max(max_orb_diff, std::abs(sp_orb_mp2[i] - dense_ref.orbital_mp2_energies[i]));
+    }
+    require(max_orb_diff < 1.0e-10,
+            "Sparse vs dense per-orbital MP2 energy mismatch: " + std::to_string(max_orb_diff));
+
+    // Verify sparse-path K_pao and T0_pao consistency between standalone local-fit MP2 and the
+    // CC-enabled zero-CC-weight path (independent dense energy/orbital/force parity is verified
+    // above against compute_smooth_spatial_dlpno_cpu).
+    SparseDlpnoOptions sp_zero_cc = sp_mp2_opts;
+    sp_zero_cc.include_ccsd = true;
+    sp_zero_cc.pno_lo = 1.0e2;  // above every PNO occupation => w_pno == 0 everywhere
+    sp_zero_cc.pno_hi = 2.0e2;
+    sp_zero_cc.pair_energy_lo = 1.0e2;
+    sp_zero_cc.pair_energy_hi = 2.0e2;
+    sp_zero_cc.ccsd_amplitude_tolerance = 1.0e-11;
+    sp_zero_cc.ccsd_energy_tolerance = 1.0e-12;
+    const auto sp_zcc = compute_sparse_dlpno_cpu(obs, aux, sp_zero_cc);
+
+    require(std::abs(sp_zcc.mp2_corr_energy - sp_mp2.mp2_corr_energy) < 1.0e-12,
+            "CC-enabled zero-weight run changed MP2 baseline");
+    require(std::abs(sp_zcc.ccsd_corr_energy - sp_mp2.mp2_corr_energy) < 1.0e-11,
+            "Zero CC weight failed to preserve nonzero MP2 correlation energy");
+    require(std::abs(sp_zcc.local_cc_increment_energy) < 1.0e-11,
+            "Zero CC weight produced nonzero CC increment");
+
+    double max_k_diff = 0.0;
+    double max_t0_diff = 0.0;
+    require(sp_zcc.pair_diagnostics.size() == sp_mp2.pair_diagnostics.size(),
+            "Pair count mismatch between standalone MP2 and zero-CC run");
+    for (std::size_t p = 0; p < sp_mp2.pair_diagnostics.size(); ++p) {
+      const auto& a = sp_mp2.pair_diagnostics[p];
+      const auto& b = sp_zcc.pair_diagnostics[p];
+      require(a.i == b.i && a.j == b.j && a.k_pao.size() == b.k_pao.size() &&
+                  a.t0_pao.size() == b.t0_pao.size(),
+              "Pair block shape mismatch");
+      for (std::size_t idx = 0; idx < a.k_pao.size(); ++idx) {
+        max_k_diff = std::max(max_k_diff, std::abs(a.k_pao[idx] - b.k_pao[idx]));
+        max_t0_diff = std::max(max_t0_diff, std::abs(a.t0_pao[idx] - b.t0_pao[idx]));
+      }
+    }
+    require(max_k_diff < 1.0e-13 && max_t0_diff < 1.0e-12,
+            "Local 3c provider K_pao/T0_pao differed between standalone and CC paths");
+
+    // (7b) Verify zero-weight pruning preserves BOTH energy AND directional first derivative
+    //      against matched dense analytic force (drop_zero_weight_sparse=false vs true AND sparse).
+    auto shift_z = [](std::vector<Atom> a, std::size_t atom_idx, double dz) {
+      a[atom_idx].position[2] += dz;
+      return build_system_pair(a);
+    };
+    SmoothSpatialDlpnoOptions dense_no_drop = dense_mp2_opts;
+    dense_no_drop.drop_zero_weight_sparse = false;
+    const auto dense_full_w = compute_smooth_spatial_dlpno_cpu(obs, aux, dense_no_drop);
+    require(std::abs(dense_full_w.total_energy - dense_ref.total_energy) < 1.0e-13,
+            "drop_zero_weight_sparse changed dense energy");
+    double max_df_prune = 0.0;
+    for (std::size_t c = 0; c < dense_ref.total_forces.size(); ++c) {
+      max_df_prune = std::max(max_df_prune,
+                              std::abs(dense_full_w.total_forces[c] - dense_ref.total_forces[c]));
+    }
+    require(max_df_prune < 1.0e-12, "drop_zero_weight_sparse changed dense analytic force by " +
+                                        std::to_string(max_df_prune));
+
+    // Directional Richardson FD on sparse standalone local MP2 energy (which prunes exact-zero
+    // auxiliaries in LocalThreeCenterProvider) vs dense analytic MP2+HF force on O_z (coord 2).
+    const double h1 = 1.0e-3;
+    const double h2 = 5.0e-4;
+    auto eval_sp_e = [&](double dz) {
+      const auto [o, a] = shift_z(h2o_atoms(), 0, dz);
+      SparseDlpnoOptions o_e = sp_mp2_opts;
+      o_e.export_pair_diagnostics = false;
+      return compute_sparse_dlpno_cpu(o, a, o_e);
+    };
+    const auto ep1 = eval_sp_e(+h1), em1 = eval_sp_e(-h1);
+    const auto ep2 = eval_sp_e(+h2), em2 = eval_sp_e(-h2);
+    const double f_mp2_rich = (4.0 * (-(ep2.mp2_corr_energy - em2.mp2_corr_energy) / (2.0 * h2)) -
+                               (-(ep1.mp2_corr_energy - em1.mp2_corr_energy) / (2.0 * h1))) /
+                              3.0;
+    const double f_tot_rich = (4.0 * (-(ep2.total_energy - em2.total_energy) / (2.0 * h2)) -
+                               (-(ep1.total_energy - em1.total_energy) / (2.0 * h1))) /
+                              3.0;
+    const double err_f_mp2 = std::abs(f_mp2_rich - dense_ref.mp2_forces[2]);
+    const double err_f_tot = std::abs(f_tot_rich - dense_ref.total_forces[2]);
+    require(err_f_mp2 < 1.0e-8 && err_f_tot < 1.0e-8,
+            "Sparse zero-weight-pruned directional derivative disagreed with dense analytic force "
+            "(err_mp2=" +
+                std::to_string(err_f_mp2) + ", err_tot=" + std::to_string(err_f_tot) + ")");
+
+    std::cout << std::scientific << std::setprecision(3)
+              << "  H2O local-fit MP2 parity: |dE|=" << d_mp2_dense << " max|dOrb|=" << max_orb_diff
+              << " max|dK|=" << max_k_diff << " max|dT0|=" << max_t0_diff
+              << " zero-wt |dF_mp2|=" << err_f_mp2 << " |dF_tot|=" << err_f_tot
+              << " local_3c_blocks=" << sp_mp2.stats.local_3c_blocks_built << " ("
+              << sp_mp2.stats.local_3c_storage_bytes
+              << " B, global_setup=" << sp_mp2.stats.global_setup_bytes << " B)\n";
+  }
+
+  // (7c) Conservative candidate generator on C6 alkane: strictly fewer visited pairs than
+  //      O*(O+1)/2 while matching the exact retained (i, j) pair set of an exhaustive dense
+  //      scoring reference with the same pair_lo and pair_hi (zero false negatives)!
+  {
+    const auto [obs_c6, aux_c6] = build_system_pair(linear_alkane_atoms(6));
+    auto opts_c6 =
+        make_local_sparse_options(SmoothPnoMode::SmoothQuintic, 1.0e-6, SmoothTriplesModel::None);
+    opts_c6.include_ccsd = false;
+    opts_c6.pair_lo = 1.0e-3;
+    opts_c6.pair_hi = 1.0e-2;
+    opts_c6.export_pair_diagnostics = true;
+    const auto r_c6 = compute_sparse_dlpno_cpu(obs_c6, aux_c6, opts_c6);
+    require(r_c6.stats.visited_candidate_pairs < r_c6.stats.total_unique_pairs,
+            "Conservative candidate generator did not prune distant C6 pairs");
+    require(r_c6.stats.active_unique_pairs <= r_c6.stats.visited_candidate_pairs,
+            "Active pair count exceeded visited candidates");
+    require(r_c6.stats.global_setup_bytes == 0,
+            "C6 standalone local MP2 should have zero global post-HF setup bytes");
+
+    // Exhaustive reference scoring all O*(O+1)/2 pairs with identical pair_lo/pair_hi.
+    // Spatial pair_weight depends solely on localized occupied Mulliken populations d_atom
+    // and pair_lo/pair_hi (independent of PAO/local-fit domains), so keep PAO/local-fit off
+    // in the dense reference to avoid 325 dense O(naux^3 + V^3) decompositions under coverage CI.
+    SmoothSpatialDlpnoOptions ref_c6_opts{};
+    ref_c6_opts.enable_pao_domain = false;
+    ref_c6_opts.enable_local_fitting = false;
+    ref_c6_opts.enable_pair_screening = true;
+    ref_c6_opts.pair_lo = opts_c6.pair_lo;
+    ref_c6_opts.pair_hi = opts_c6.pair_hi;
+    ref_c6_opts.mp2_mode = SmoothMp2Mode::FullParent;
+    ref_c6_opts.include_ccsd = false;
+    ref_c6_opts.ccsd_options.localize_occupied = true;
+    ref_c6_opts.ccsd_options.compute_forces = false;
+    const auto ref_c6 = compute_smooth_spatial_dlpno_cpu(obs_c6, aux_c6, ref_c6_opts);
+
+    std::vector<std::pair<std::size_t, std::size_t>> sparse_pairs, dense_pairs;
+    for (const auto& pd : r_c6.pair_diagnostics) sparse_pairs.emplace_back(pd.i, pd.j);
+    for (const auto& pd : ref_c6.pair_diagnostics) {
+      if (pd.i <= pd.j && pd.pair_weight > 0.0) dense_pairs.emplace_back(pd.i, pd.j);
+    }
+    std::sort(sparse_pairs.begin(), sparse_pairs.end());
+    std::sort(dense_pairs.begin(), dense_pairs.end());
+    require(sparse_pairs == dense_pairs,
+            "C6 conservative candidate generator retained pair set differed from exhaustive "
+            "dense pair-screening reference (sparse=" +
+                std::to_string(sparse_pairs.size()) +
+                ", dense=" + std::to_string(dense_pairs.size()) + ")");
+    std::cout << "  C6 candidate pruning: visited=" << r_c6.stats.visited_candidate_pairs << "/"
+              << r_c6.stats.total_unique_pairs << " active=" << r_c6.stats.active_unique_pairs
+              << " max_occ_nbrs=" << r_c6.stats.max_occ_neighbors << " mean_pao=" << std::fixed
+              << std::setprecision(2) << r_c6.stats.mean_pao_dim
+              << " mean_fit=" << r_c6.stats.mean_fit_dim
+              << " local_3c_blocks=" << r_c6.stats.local_3c_blocks_built << " ("
+              << (static_cast<double>(r_c6.stats.local_3c_storage_bytes) / 1024.0)
+              << " KiB, global_setup=" << r_c6.stats.global_setup_bytes << " B)\n";
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -896,6 +1136,7 @@ int main() {
     test_fragment_additivity();
     test_host_memory_budget_fail_closed();
     test_review_guard_and_invariance_regressions();
+    test_local_candidates_3c_provider_and_zero_weight_invariance();
     test_alkane_chain_scaling_and_memory();
 #if GENERATIVEQC_HAS_CUDA
     if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {

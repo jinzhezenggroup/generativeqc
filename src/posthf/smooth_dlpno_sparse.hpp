@@ -105,6 +105,9 @@ struct SparseDlpnoOptions {
   std::size_t ccsd_max_iterations{100};
   double t1_tolerance{1.0e-9};
   std::size_t t1_max_iterations{60};
+  /** Export per-pair local domains, integral blocks, LMP2 amplitudes, and pair energies for
+   *  matched-dense parity audits (disabled by default to avoid extra host memory on large runs). */
+  bool export_pair_diagnostics{false};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -112,6 +115,9 @@ struct SparseDlpnoOptions {
 struct SparseDlpnoTimingBreakdown {
   double df_rhf_sec{0.0};
   double localization_sec{0.0};
+  double candidate_gen_sec{0.0};
+  double global_setup_sec{0.0};
+  double local_3c_build_sec{0.0};
   double domain_and_fit_sec{0.0};
   double lmp2_and_pno_sec{0.0};
   double ccsd_sec{0.0};
@@ -127,11 +133,15 @@ struct SparseDlpnoWorkStats {
   std::size_t n_frozen_core{0};
   std::size_t n_act_occ{0};
   std::size_t n_vir{0};
+  std::size_t total_unique_pairs{0};
   std::size_t candidate_unique_pairs{0};
+  std::size_t visited_candidate_pairs{0};
   std::size_t active_unique_pairs{0};
   std::size_t strong_ccsd_pairs{0};
   std::size_t weak_mp2_pairs{0};
   std::size_t screened_out_pairs{0};
+  std::size_t max_occ_neighbors{0};
+  double mean_occ_neighbors{0.0};
   std::size_t candidate_unique_triples{0};
   std::size_t active_unique_triples{0};
   std::size_t max_pao_dim{0};
@@ -142,6 +152,9 @@ struct SparseDlpnoWorkStats {
   double mean_pno_rank{0.0};
   std::size_t max_tno_rank{0};
   double mean_tno_rank{0.0};
+  std::size_t local_3c_blocks_built{0};
+  std::size_t local_3c_storage_bytes{0};
+  std::size_t global_setup_bytes{0};
   std::size_t peak_pair_state_bytes{0};
   std::size_t peak_triples_bytes{0};
   std::size_t gpu_bucket_count{0};
@@ -149,6 +162,28 @@ struct SparseDlpnoWorkStats {
   double gpu_padding_overhead_ratio{1.0};
   std::size_t contraction_flops{0};
   bool used_cuda{false};
+};
+
+/** Optional per-pair local block export (populated only when export_pair_diagnostics == true). */
+struct SparsePairDiagnostic {
+  std::size_t i{0};
+  std::size_t j{0};
+  double w_pair{1.0};
+  double w_cc_pair{1.0};
+  std::size_t d_pao{0};
+  std::size_t m_fit{0};
+  std::size_t r_pno{0};
+  bool use_global_df{false};
+  bool is_weak_mp2_only{false};
+  std::vector<std::size_t> active_pao_atoms;
+  std::vector<std::size_t> active_fit_aux;
+  std::vector<double> p_pao;   // [n_vir, d_pao]
+  std::vector<double> k_pao;   // [d_pao, d_pao]
+  std::vector<double> t0_pao;  // [d_pao, d_pao]
+  std::vector<double> pno_occ;
+  std::vector<double> w_pno;
+  double mp2_pair_energy_pao{0.0};
+  double mp2_pair_energy_pno{0.0};
 };
 
 /** Complete energy breakdown, convergence telemetry, timings, and work statistics. */
@@ -171,6 +206,7 @@ struct SparseDlpnoResult {
 
   SparseDlpnoTimingBreakdown timing{};
   SparseDlpnoWorkStats stats{};
+  std::vector<SparsePairDiagnostic> pair_diagnostics;
 };
 
 /** Execute bounded sparse-block Smooth/Hard DLPNO-MP2/CCSD/(T0)/(T1) on CPU. */
