@@ -23,6 +23,7 @@
 #include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
+#include "posthf/f12_linear_solver_utils.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "response/linear_problem.hpp"
 #include "response/native_gmres.hpp"
@@ -1553,27 +1554,34 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   std::optional<MolecularF12RiCotangents> triples_cot;
   const auto& b_oo = df_g.b_oo;
   const auto& b_vv = df_g.b_vv;
-  std::vector<double> v_vvvo_raw, v_ooov_raw, v_vvvo;
+  std::vector<double> v_ooov_raw;
   if (effective_triples_model != F12TriplesModel::None) {
-    v_vvvo_raw.assign(vv * ov, 0.0);
     v_ooov_raw.assign(oo * ov, 0.0);
-    tensor::cpu_gemm('T', 'N', vv, ov, n_aux, b_vv.data(), b_ov.data(), v_vvvo_raw.data(), 1.0, 0.0,
-                     plan);
     tensor::cpu_gemm('T', 'N', oo, ov, n_aux, b_oo.data(), b_ov.data(), v_ooov_raw.data(), 1.0, 0.0,
                      plan);
-    v_vvvo.assign(vv * n_vir * n_occ, 0.0);
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t b = 0; b < n_vir; ++b) {
-        for (std::size_t cc = 0; cc < n_vir; ++cc) {
-          for (std::size_t i = 0; i < n_occ; ++i) {
-            v_vvvo[((a * n_vir + b) * n_vir + cc) * n_occ + i] =
-                v_vvvo_raw[(a * n_vir + b) * ov + (i * n_vir + cc)];
+
+    if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+      // Build single-copy v_vvvo only when energy-only Köhn (T)-F12 is explicitly requested.
+      std::vector<double> v_vvvo(vv * n_vir * n_occ, 0.0);
+      {
+        std::vector<double> b_ov_i(n_aux * n_vir, 0.0);
+        std::vector<double> v_slab(n_vir * vv, 0.0);
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t p = 0; p < n_aux; ++p) {
+            std::copy_n(b_ov.data() + p * ov + i * n_vir, n_vir, b_ov_i.data() + p * n_vir);
+          }
+          tensor::cpu_gemm('T', 'N', n_vir, vv, n_aux, b_ov_i.data(), b_vv.data(), v_slab.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t cc = 0; cc < n_vir; ++cc) {
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                v_vvvo[((a * n_vir + b) * n_vir + cc) * n_occ + i] =
+                    v_slab[(cc * n_vir + a) * n_vir + b];
+              }
+            }
           }
         }
       }
-    }
-
-    if (effective_triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
       // Truncated RHF singlet Köhn (T)-F12 (#3202, #3588 1.3a):
       // Canonicalize the CABS-CABS Fock block so CABS triples denominators are invariant under
       // arbitrary CABS orbital rotations and rigid 3D motions, then assemble both:
@@ -1777,20 +1785,11 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     } else {
       // Compiler-emitted BLAS-backed S3-symmetric RHF (T)/(T+) per-triple primal + VJP
       // (`generated_f12_rhf_triples_cpu.hpp`), evaluated over the ordered triangle i <= j <= k
-      // with exact 1/3/6 multiplicity.
+      // with exact 1/3/6 multiplicity and ZERO full O(O V^3) allocation (#3602 §5.3):
+      // per-occupied slabs v_p[a, b, d] = (pa|bd) = (B_ov[:, p, :])^T * B_vv are streamed on demand
+      // in O(V^3) scratch and pulled back directly into bar_b_ov / bar_b_vv per occupied index.
       namespace t_aot = generativeqc::cc::rhf_triples_aot;
       const std::size_t vvv = vv * n_vir;
-      std::vector<double> v_ovvv(n_occ * vvv, 0.0);
-      for (std::size_t b = 0; b < n_vir; ++b) {
-        for (std::size_t d = 0; d < n_vir; ++d) {
-          for (std::size_t a = 0; a < n_vir; ++a) {
-            for (std::size_t p = 0; p < n_occ; ++p) {
-              v_ovvv[((p * n_vir + a) * n_vir + b) * n_vir + d] =
-                  v_vvvo[((b * n_vir + d) * n_vir + a) * n_occ + p];
-            }
-          }
-        }
-      }
       std::vector<double> vo_oov(oo * ov, 0.0);
       for (std::size_t l = 0; l < n_occ; ++l) {
         for (std::size_t p = 0; p < n_occ; ++p) {
@@ -1814,6 +1813,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
       }
 
+      auto build_rhf_ovvv_slab = [&](std::size_t occ_idx, std::vector<double>& b_ov_p,
+                                     std::vector<double>& v_slab) {
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          std::copy_n(b_ov.data() + p * ov + occ_idx * n_vir, n_vir, b_ov_p.data() + p * n_vir);
+        }
+        tensor::cpu_gemm('T', 'N', n_vir, vv, n_aux, b_ov_p.data(), b_vv.data(), v_slab.data(), 1.0,
+                         0.0, plan);
+      };
+
       auto check_rhf_triple_denom = [&](double e_ijk) {
         for (std::size_t a = 0; a < n_vir; ++a) {
           for (std::size_t b = 0; b < n_vir; ++b) {
@@ -1831,9 +1839,17 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
       std::vector<double> e_t_occ(n_occ, 0.0);
       std::vector<double> t_arena(t_aot::rhf_triple_primal_arena_elements(n_occ, n_vir), 0.0);
       const std::size_t work_per_triple = t_aot::rhf_triple_primal_contraction_work(n_occ, n_vir);
+      std::vector<double> b_ov_i(n_aux * n_vir, 0.0), b_ov_j(n_aux * n_vir, 0.0),
+          b_ov_k(n_aux * n_vir, 0.0);
+      std::vector<double> v_i(vvv, 0.0), v_j(vvv, 0.0), v_k(vvv, 0.0);
       for (std::size_t i = 0; i < n_occ; ++i) {
+        build_rhf_ovvv_slab(i, b_ov_i, v_i);
         for (std::size_t j = i; j < n_occ; ++j) {
+          if (j != i) build_rhf_ovvv_slab(j, b_ov_j, v_j);
+          const double* vj_ptr = (j == i) ? v_i.data() : v_j.data();
           for (std::size_t k = j; k < n_occ; ++k) {
+            if (k != j) build_rhf_ovvv_slab(k, b_ov_k, v_k);
+            const double* vk_ptr = (k == j) ? vj_ptr : v_k.data();
             const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
             const double e_ijk = eps_occ[i] + eps_occ[j] + eps_occ[k];
             check_rhf_triple_denom(e_ijk);
@@ -1855,9 +1871,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             tin.t2_jk = t2.data() + (j * n_occ + k) * vv;
             tin.t2_ki = t2.data() + (k * n_occ + i) * vv;
             tin.t2_kj = t2.data() + (k * n_occ + j) * vv;
-            tin.v_i = v_ovvv.data() + i * vvv;
-            tin.v_j = v_ovvv.data() + j * vvv;
-            tin.v_k = v_ovvv.data() + k * vvv;
+            tin.v_i = v_i.data();
+            tin.v_j = vj_ptr;
+            tin.v_k = vk_ptr;
             tin.vo_ij = vo_oov.data() + (i * n_occ + j) * ov;
             tin.vo_ik = vo_oov.data() + (i * n_occ + k) * ov;
             tin.vo_ji = vo_oov.data() + (j * n_occ + i) * ov;
@@ -1899,18 +1915,51 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
 
         std::vector<double> bar_ovov_oo(oo * vv, 0.0);
-        std::vector<double> bar_v_ovvv(n_occ * vvv, 0.0);
         std::vector<double> bar_vo_oov(oo * ov, 0.0);
+        std::vector<double> bar_b_ov_t(n_aux * ov, 0.0);
+        std::vector<double> bar_b_vv_t(n_aux * vv, 0.0);
+        std::vector<double> bar_b_oo_t(n_aux * oo, 0.0);
+        std::vector<double> bar_b_ov_p_buf(n_aux * n_vir, 0.0);
+        std::vector<double> bar_v_i(vvv, 0.0), bar_v_j(vvv, 0.0), bar_v_k(vvv, 0.0);
         std::vector<double> vjp_arena(t_aot::rhf_triple_vjp_arena_elements(n_occ, n_vir), 0.0);
         const std::size_t vjp_work_per_triple =
             t_aot::rhf_triple_vjp_contraction_work(n_occ, n_vir);
         auto axpy = [](double* dst, const double* src, std::size_t n) {
           for (std::size_t idx = 0; idx < n; ++idx) dst[idx] += src[idx];
         };
+        auto pullback_rhf_ovvv_slab = [&](std::size_t occ_idx, const std::vector<double>& b_ov_p,
+                                          const std::vector<double>& bar_v_p) {
+          if (n_vir == 0 || n_aux == 0) return;
+          // v_p[n_vir, vv] = b_ov_p^T * b_vv ->
+          //   bar_b_ov_p = b_vv * bar_v_p^T, bar_b_vv_t += b_ov_p * bar_v_p.
+          tensor::cpu_gemm('N', 'T', n_aux, n_vir, vv, b_vv.data(), bar_v_p.data(),
+                           bar_b_ov_p_buf.data(), 1.0, 0.0, plan);
+          for (std::size_t p = 0; p < n_aux; ++p) {
+            double* dst = bar_b_ov_t.data() + p * ov + occ_idx * n_vir;
+            const double* src = bar_b_ov_p_buf.data() + p * n_vir;
+            for (std::size_t a = 0; a < n_vir; ++a) dst[a] += src[a];
+          }
+          tensor::cpu_gemm('N', 'N', n_aux, vv, n_vir, b_ov_p.data(), bar_v_p.data(),
+                           bar_b_vv_t.data(), 1.0, 1.0, plan);
+        };
 
         for (std::size_t i = 0; i < n_occ; ++i) {
+          build_rhf_ovvv_slab(i, b_ov_i, v_i);
+          std::fill(bar_v_i.begin(), bar_v_i.end(), 0.0);
           for (std::size_t j = i; j < n_occ; ++j) {
+            if (j != i) {
+              build_rhf_ovvv_slab(j, b_ov_j, v_j);
+              std::fill(bar_v_j.begin(), bar_v_j.end(), 0.0);
+            }
+            const double* vj_ptr = (j == i) ? v_i.data() : v_j.data();
+            double* bvj_ptr = (j == i) ? bar_v_i.data() : bar_v_j.data();
             for (std::size_t k = j; k < n_occ; ++k) {
+              if (k != j) {
+                build_rhf_ovvv_slab(k, b_ov_k, v_k);
+                std::fill(bar_v_k.begin(), bar_v_k.end(), 0.0);
+              }
+              const double* vk_ptr = (k == j) ? vj_ptr : v_k.data();
+              double* bvk_ptr = (k == j) ? bvj_ptr : bar_v_k.data();
               const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
               const double w_ijk =
                   (effective_triples_model == F12TriplesModel::TPlus)
@@ -1939,9 +1988,9 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               vin.t2_jk = t2.data() + (j * n_occ + k) * vv;
               vin.t2_ki = t2.data() + (k * n_occ + i) * vv;
               vin.t2_kj = t2.data() + (k * n_occ + j) * vv;
-              vin.v_i = v_ovvv.data() + i * vvv;
-              vin.v_j = v_ovvv.data() + j * vvv;
-              vin.v_k = v_ovvv.data() + k * vvv;
+              vin.v_i = v_i.data();
+              vin.v_j = vj_ptr;
+              vin.v_k = vk_ptr;
               vin.vo_ij = vo_oov.data() + (i * n_occ + j) * ov;
               vin.vo_ik = vo_oov.data() + (i * n_occ + k) * ov;
               vin.vo_ji = vo_oov.data() + (j * n_occ + i) * ov;
@@ -1975,17 +2024,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
               axpy(grad_t2_t.data() + (j * n_occ + k) * vv, vout.bar_t2_jk, vv);
               axpy(grad_t2_t.data() + (k * n_occ + i) * vv, vout.bar_t2_ki, vv);
               axpy(grad_t2_t.data() + (k * n_occ + j) * vv, vout.bar_t2_kj, vv);
-              axpy(bar_v_ovvv.data() + i * vvv, vout.bar_v_i, vvv);
-              axpy(bar_v_ovvv.data() + j * vvv, vout.bar_v_j, vvv);
-              axpy(bar_v_ovvv.data() + k * vvv, vout.bar_v_k, vvv);
+              axpy(bar_v_i.data(), vout.bar_v_i, vvv);
+              axpy(bvj_ptr, vout.bar_v_j, vvv);
+              axpy(bvk_ptr, vout.bar_v_k, vvv);
               axpy(bar_vo_oov.data() + (i * n_occ + j) * ov, vout.bar_vo_ij, ov);
               axpy(bar_vo_oov.data() + (i * n_occ + k) * ov, vout.bar_vo_ik, ov);
               axpy(bar_vo_oov.data() + (j * n_occ + i) * ov, vout.bar_vo_ji, ov);
               axpy(bar_vo_oov.data() + (j * n_occ + k) * ov, vout.bar_vo_jk, ov);
               axpy(bar_vo_oov.data() + (k * n_occ + i) * ov, vout.bar_vo_ki, ov);
               axpy(bar_vo_oov.data() + (k * n_occ + j) * ov, vout.bar_vo_kj, ov);
+              if (k != j) pullback_rhf_ovvv_slab(k, b_ov_k, bar_v_k);
             }
+            if (j != i) pullback_rhf_ovvv_slab(j, b_ov_j, bar_v_j);
           }
+          pullback_rhf_ovvv_slab(i, b_ov_i, bar_v_i);
         }
 
         // Symmetrize grad_t2_t[i, j, a, b] under (i, a) <-> (j, b) to match RHF T2 symmetry.
@@ -2014,17 +2066,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
             }
           }
         }
-        std::vector<double> bar_v_vvvo(vv * n_vir * n_occ, 0.0);
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          for (std::size_t d = 0; d < n_vir; ++d) {
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              for (std::size_t p = 0; p < n_occ; ++p) {
-                bar_v_vvvo[((b * n_vir + d) * n_vir + a) * n_occ + p] =
-                    bar_v_ovvv[((p * n_vir + a) * n_vir + b) * n_vir + d];
-              }
-            }
-          }
-        }
         std::vector<double> bar_v_ooov(oo * ov, 0.0);
         for (std::size_t l = 0; l < n_occ; ++l) {
           for (std::size_t p = 0; p < n_occ; ++p) {
@@ -2037,21 +2078,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           }
         }
 
-        // Pull back bar_ovov_t, bar_v_vvvo, bar_v_ooov into triples_cot->bar_b_mo_corr.
-        std::vector<double> bar_v_vvvo_raw(vv * ov, 0.0);
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            for (std::size_t cc = 0; cc < n_vir; ++cc) {
-              for (std::size_t i = 0; i < n_occ; ++i) {
-                bar_v_vvvo_raw[(a * n_vir + b) * ov + (i * n_vir + cc)] =
-                    bar_v_vvvo[((a * n_vir + b) * n_vir + cc) * n_occ + i];
-              }
-            }
-          }
-        }
-        std::vector<double> bar_b_ov_t(n_aux * ov, 0.0);
-        std::vector<double> bar_b_vv_t(n_aux * vv, 0.0);
-        std::vector<double> bar_b_oo_t(n_aux * oo, 0.0);
+        // Pull back bar_ovov_t and bar_v_ooov into triples_cot->bar_b_mo_corr
+        // (ovvv cotangents were already streamed directly into bar_b_ov_t / bar_b_vv_t above).
         std::vector<double> sym_ovov_t(ov * ov, 0.0);
         for (std::size_t p = 0; p < ov; ++p) {
           for (std::size_t q = 0; q < ov; ++q) {
@@ -2060,10 +2088,6 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         }
         tensor::cpu_gemm('N', 'N', n_aux, ov, ov, b_ov.data(), sym_ovov_t.data(), bar_b_ov_t.data(),
                          1.0, 1.0, plan);
-        tensor::cpu_gemm('N', 'T', n_aux, vv, ov, b_ov.data(), bar_v_vvvo_raw.data(),
-                         bar_b_vv_t.data(), 1.0, 1.0, plan);
-        tensor::cpu_gemm('N', 'N', n_aux, ov, vv, b_vv.data(), bar_v_vvvo_raw.data(),
-                         bar_b_ov_t.data(), 1.0, 1.0, plan);
         tensor::cpu_gemm('N', 'T', n_aux, oo, ov, b_ov.data(), bar_v_ooov.data(), bar_b_oo_t.data(),
                          1.0, 1.0, plan);
         tensor::cpu_gemm('N', 'N', n_aux, ov, oo, b_oo.data(), bar_v_ooov.data(), bar_b_ov_t.data(),
@@ -2456,20 +2480,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
           apply_f12_pair_res_vjp(l1, l2, &bt1_span, nullptr, nullptr, nullptr, nullptr);
           pack_rhf_grad(bt1, bt2, y, 1.0);
         });
-    constexpr std::size_t kLambdaWorkspaceBudgetBytes = 1024ULL << 20;
-    response::GmresOptions gmres_opts{};
-    gmres_opts.relative_tolerance = 1.0e-12;
-    gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.max_workspace_bytes = kLambdaWorkspaceBudgetBytes;
-    gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * pack_dim);
-    std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
-    gmres_opts.restart = restart;
-    auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
-    while (lambda_plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 8) {
-      restart = std::max<std::size_t>(8, restart / 2);
-      gmres_opts.restart = restart;
-      lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
-    }
+    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_budget_mib << 20;
 
     // Helper: pull back raw pair bar_c_raw[i*n_occ+j] (i <= j) into bar_fock + bar_fit_corr +
     // bar_raw_f12 + bar_metric_f12.
@@ -2664,12 +2675,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     // 8a. Solve CCSD-F12b Lambda-equations: A^T lambda_cc = -grad_t_cc.
     std::vector<double> rhs_cc(pack_dim, 0.0);
     pack_rhf_grad(grad_t1_cc, grad_t2_cc, rhs_cc, -1.0);
-    const auto lam_cc_res =
-        response::solve_response(lambda_plan, lambda_problem, rhs_cc, {}, diag_precond);
-    if (!lam_cc_res.converged()) {
+    const auto lam_cc_res = detail::solve_lambda_budgeted_diis_or_gmres(
+        lambda_problem, rhs_cc, diag_precond, lambda_host_budget_bytes);
+    if (!lam_cc_res.converged) {
       throw std::runtime_error(
           std::string("closed-shell CCSD-F12b Lambda solver did not converge: ") +
-          response::gmres_status_name(lam_cc_res.status));
+          lam_cc_res.status_detail);
     }
     std::vector<double> lam_cc_1, lam_cc_2;
     unpack_rhf_lambda(lam_cc_res.solution, lam_cc_1, lam_cc_2);
@@ -2691,12 +2702,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
         effective_triples_model == F12TriplesModel::TPlus) {
       std::vector<double> rhs_t(pack_dim, 0.0);
       pack_rhf_grad(grad_t1_t, grad_t2_t, rhs_t, -1.0);
-      const auto lam_t_res =
-          response::solve_response(lambda_plan, lambda_problem, rhs_t, {}, diag_precond);
-      if (!lam_t_res.converged()) {
+      const auto lam_t_res = detail::solve_lambda_budgeted_diis_or_gmres(
+          lambda_problem, rhs_t, diag_precond, lambda_host_budget_bytes);
+      if (!lam_t_res.converged) {
         throw std::runtime_error(
             std::string("closed-shell (T)/(T+) Lambda solver did not converge: ") +
-            response::gmres_status_name(lam_t_res.status));
+            lam_t_res.status_detail);
       }
       std::vector<double> lam_t_1, lam_t_2;
       unpack_rhf_lambda(lam_t_res.solution, lam_t_1, lam_t_2);

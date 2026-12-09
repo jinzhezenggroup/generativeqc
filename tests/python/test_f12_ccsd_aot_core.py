@@ -15,7 +15,9 @@ from generativeqc_compiler.cc.df_lambda import (
 from generativeqc_compiler.cc.doubles import build_ccsd_program
 from generativeqc_compiler.cc.uccsd_df_core import (
     build_df_uccsd_core_program,
+    build_df_uccsd_ovvv_tile_program,
     emit_df_uccsd_core_aot_cpu,
+    emit_df_uccsd_core_aot_cuda,
 )
 from generativeqc_compiler.cc.uccsd_equations import (
     build_program as build_full_uccsd_program,
@@ -47,8 +49,8 @@ def _asym4_vv(arr: np.ndarray) -> np.ndarray:
 
 
 def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
-    """Verify memory-bounded DF-UCCSD core matches uccsd_equations (gvvvv=0) and passes FD VJP."""
-    oa, ob, va, vb = 2, 3, 5, 4
+    """Verify O(O^2 V^2)-bounded DF-UCCSD core + ovvv tile match full oracle and pass FD VJP."""
+    oa, ob, va, vb, naux = 2, 3, 5, 4, 6
     rng = np.random.default_rng(3588)
 
     t1a = rng.normal(size=(oa, va)) * 0.1
@@ -60,7 +62,20 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
     def sym2(x: np.ndarray) -> np.ndarray:
         return 0.5 * (x + x.T)
 
-    # Canonical spin-blocks consumed by build_df_uccsd_core_program.
+    # DF factors for auxiliary-tiled ovvv terms (zero O(OV^3) allocation).
+    ba_ov = rng.normal(size=(naux, oa, va))
+    bb_ov = rng.normal(size=(naux, ob, vb))
+    ba_vv = rng.normal(size=(naux, va, va))
+    ba_vv = 0.5 * (ba_vv + ba_vv.transpose(0, 2, 1))
+    bb_vv = rng.normal(size=(naux, vb, vb))
+    bb_vv = 0.5 * (bb_vv + bb_vv.transpose(0, 2, 1))
+
+    govvv_aa = _asym4_vv(2.0 * np.einsum("Pme,Pbf->mbef", ba_ov, ba_vv))
+    govvv_bb = _asym4_vv(2.0 * np.einsum("Pme,Pbf->mbef", bb_ov, bb_vv))
+    govvv_ab = np.einsum("Pme,Pbf->mbef", ba_ov, bb_vv)
+    govvv_ba = np.einsum("Pme,Pbf->mbef", bb_ov, ba_vv)
+
+    # Canonical spin-blocks consumed by build_df_uccsd_core_program (ZERO govvv).
     canonical = {
         "t1a": t1a,
         "t1b": t1b,
@@ -87,19 +102,41 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
         "govov_bb": rng.normal(size=(ob, vb, ob, vb)),
         "govov_ab": rng.normal(size=(oa, vb, oa, vb)),
         "govov_ba": rng.normal(size=(ob, va, ob, va)),
-        "govvv_aa": _asym4_vv(rng.normal(size=(oa, va, va, va))),
-        "govvv_bb": _asym4_vv(rng.normal(size=(ob, vb, vb, vb))),
-        "govvv_ab": rng.normal(size=(oa, vb, va, vb)),
-        "govvv_ba": rng.normal(size=(ob, va, vb, va)),
     }
 
     df_prog = build_df_uccsd_core_program(oa, ob, va, vb)
-    # Audit memory-bounded invariant: no 4-virtual node anywhere in DF-UCCSD core.
+    # Audit memory-bounded invariant: no 3-virtual or 4-virtual node anywhere in DF-UCCSD core.
     for node in df_prog.live_nodes:
         vir_axes = sum(idx.space.kind == "virtual" for idx in node.spec.indices)
-        assert vir_axes <= 3, f"unexpected {vir_axes}-virtual node in DF-UCCSD core"
+        assert vir_axes <= 2, f"unexpected {vir_axes}-virtual node in DF-UCCSD core"
 
     df_out = execute(df_prog, canonical).outputs
+
+    # Accumulate DF-factorized ovvv terms across two auxiliary tiles.
+    tile_sum = {
+        k: np.zeros_like(df_out[k]) for k in ("r1a", "r1b", "r2aa", "r2ab", "r2bb")
+    }
+    for s, e in ((0, 2), (2, naux)):
+        ovvv_prog = build_df_uccsd_ovvv_tile_program(oa, ob, va, vb, e - s)
+        for node in ovvv_prog.live_nodes:
+            vir_axes = sum(idx.space.kind == "virtual" for idx in node.spec.indices)
+            assert vir_axes <= 2, f"unexpected {vir_axes}-virtual node in ovvv tile"
+        tout = execute(
+            ovvv_prog,
+            {
+                "t1a": t1a,
+                "t1b": t1b,
+                "t2aa": t2aa,
+                "t2ab": t2ab,
+                "t2bb": t2bb,
+                "ba_ov": ba_ov[s:e],
+                "ba_vv": ba_vv[s:e],
+                "bb_ov": bb_ov[s:e],
+                "bb_vv": bb_vv[s:e],
+            },
+        ).outputs
+        for k in tile_sum:
+            tile_sum[k] += tout[k]
 
     # Build full uccsd_equations oracle inputs with gvvvv = 0.
     full_prog = build_full_uccsd_program(oa, ob, va, vb)
@@ -139,12 +176,12 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
         "govov_baba": canonical["govov_ba"],
         "govov_abba": -canonical["goovv_ab"].transpose(0, 3, 1, 2),
         "govov_baab": -canonical["goovv_ab"].transpose(1, 2, 0, 3),
-        "govvv_aaaa": canonical["govvv_aa"],
-        "govvv_bbbb": canonical["govvv_bb"],
-        "govvv_abab": canonical["govvv_ab"],
-        "govvv_abba": -canonical["govvv_ab"].transpose(0, 1, 3, 2),
-        "govvv_baba": canonical["govvv_ba"],
-        "govvv_baab": -canonical["govvv_ba"].transpose(0, 1, 3, 2),
+        "govvv_aaaa": govvv_aa,
+        "govvv_bbbb": govvv_bb,
+        "govvv_abab": govvv_ab,
+        "govvv_abba": -govvv_ab.transpose(0, 1, 3, 2),
+        "govvv_baba": govvv_ba,
+        "govvv_baab": -govvv_ba.transpose(0, 1, 3, 2),
         "gvvvv_aaaa": np.zeros((va, va, va, va)),
         "gvvvv_bbbb": np.zeros((vb, vb, vb, vb)),
         "gvvvv_abab": np.zeros((va, vb, va, vb)),
@@ -153,10 +190,14 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
         "gvvvv_baba": np.zeros((vb, va, vb, va)),
     }
     full_out = execute(full_prog, full_inputs).outputs
-    for key in ("correlation_energy", "r1a", "r1b", "r2aa", "r2bb", "r2ab"):
-        max_err = float(np.max(np.abs(df_out[key] - full_out[key])))
-        assert max_err < 1.0e-14, (
-            f"DF-UCCSD core mismatch vs full oracle on {key}: {max_err}"
+    assert (
+        abs(float(df_out["correlation_energy"] - full_out["correlation_energy"]))
+        < 1.0e-14
+    )
+    for key in ("r1a", "r1b", "r2aa", "r2bb", "r2ab"):
+        max_err = float(np.max(np.abs((df_out[key] + tile_sum[key]) - full_out[key])))
+        assert max_err < 1.0e-13, (
+            f"DF-UCCSD core + ovvv tile mismatch vs full oracle on {key}: {max_err}"
         )
 
     # Verify transpose_program VJP (amplitudes + parameters) against central FD.
@@ -187,7 +228,7 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
         )
 
     eps = 1.0e-6
-    for name in ("t1a", "t2aa", "t2ab", "fov_a", "goovv_aa", "govvv_ab"):
+    for name in ("t1a", "t2aa", "t2ab", "fov_a", "goovv_aa", "govov_ab"):
         d = rng.normal(size=canonical[name].shape)
         if name in ("t2aa", "goovv_aa"):
             d = _asym4_oovv(d)
@@ -197,6 +238,42 @@ def test_df_uccsd_core_matches_full_uccsd_oracle_and_fd_vjp() -> None:
         ana = float(np.sum(vjp_out["bar_" + name] * d))
         assert abs(fd - ana) < 1.0e-8 * (1.0 + abs(fd)), (
             f"FD mismatch on {name}: {fd} vs {ana}"
+        )
+
+    # Also verify ovvv tile VJP (amplitudes + DF factors) against central FD.
+    ovvv_prog = build_df_uccsd_ovvv_tile_program(oa, ob, va, vb, naux)
+    ovvv_vjp = transpose_program(ovvv_prog, tuple(ovvv_prog.outputs)).program
+    ovvv_in = {
+        "t1a": t1a,
+        "t1b": t1b,
+        "t2aa": t2aa,
+        "t2ab": t2ab,
+        "t2bb": t2bb,
+        "ba_ov": ba_ov,
+        "ba_vv": ba_vv,
+        "bb_ov": bb_ov,
+        "bb_vv": bb_vv,
+    }
+    ovvv_vjp_out = execute(
+        ovvv_vjp,
+        {
+            k: {**ovvv_in, **cot}[k]
+            for k in (n.attrs["name"] for n in ovvv_vjp.live_nodes if n.op == "input")
+        },
+    ).outputs
+
+    def ovvv_loss(inp: dict[str, np.ndarray]) -> float:
+        out = execute(ovvv_prog, inp).outputs
+        return float(sum(np.sum(cot[f"bar_{k}"] * out[k]) for k in ovvv_prog.outputs))
+
+    for name in ("t1a", "t2aa", "t2ab", "ba_ov", "ba_vv", "bb_ov", "bb_vv"):
+        d = rng.normal(size=ovvv_in[name].shape)
+        p_in = dict(ovvv_in, **{name: ovvv_in[name] + eps * d})
+        m_in = dict(ovvv_in, **{name: ovvv_in[name] - eps * d})
+        fd = (ovvv_loss(p_in) - ovvv_loss(m_in)) / (2.0 * eps)
+        ana = float(np.sum(ovvv_vjp_out["bar_" + name] * d))
+        assert abs(fd - ana) < 1.0e-8 * (1.0 + abs(fd)), (
+            f"ovvv tile FD mismatch on {name}: {fd} vs {ana}"
         )
 
 
@@ -344,7 +421,14 @@ def test_aot_emitters_and_standalone_compiler_import() -> None:
     assert "run_df_uccsd_core_primal_cpu" in ucc_hdr
     assert "run_df_uccsd_core_amp_vjp_cpu" in ucc_hdr
     assert "run_df_uccsd_core_param_vjp_cpu" in ucc_hdr
+    assert "run_df_uccsd_ovvv_tile_primal_cpu" in ucc_hdr
+    assert "run_df_uccsd_ovvv_tile_amp_vjp_cpu" in ucc_hdr
+    assert "run_df_uccsd_ovvv_tile_factor_vjp_cpu" in ucc_hdr
     assert "flat %" not in ucc_hdr
+    ucc_cuda_hdr = emit_df_uccsd_core_aot_cuda()
+    assert "run_df_uccsd_core_primal_cuda" in ucc_cuda_hdr
+    assert "run_df_uccsd_ovvv_tile_primal_cuda" in ucc_cuda_hdr
+    assert "flat %" not in ucc_cuda_hdr
 
     assert "run_ucc_f12_ss_res_cpu" in emit_uccsd_f12_ss_aot_cpu()
     assert "run_ucc_f12_ss_res_cuda" in emit_uccsd_f12_ss_aot_cuda()

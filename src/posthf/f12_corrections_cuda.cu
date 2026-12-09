@@ -16,6 +16,7 @@
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_corrections.hpp"
+#include "posthf/f12_linear_solver_utils.hpp"
 #include "response/resident_krylov.hpp"
 #include "response/resident_minres.hpp"
 #include "response/solve.hpp"
@@ -1959,27 +1960,21 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
                   (ref.eps_beta[pa] - ref.eps_beta[i]) * x[ov_a + i * vb + a] + gb[pa * n_mo + i];
             }
         }};
-    response::GmresOptions gmres_options{};
-    gmres_options.relative_tolerance = 1.0e-12;
-    gmres_options.absolute_tolerance = 1.0e-14;
-    gmres_options.restart = std::min<std::size_t>(std::max<std::size_t>(ov_tot, 1), 64);
-    gmres_options.max_iterations = std::max<std::size_t>(256, 4 * ov_tot);
-    const auto response_plan = response::prepare_response(cphf_problem, gmres_options);
-    const auto response_result =
-        response::solve_response(response_plan, cphf_problem, rhs_z, {}, diag_precond);
-    if (!response_result.converged()) {
+    const auto cphf_res =
+        detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_z, 0, true);
+    if (!cphf_res.converged) {
       throw std::runtime_error(std::string("CUDA UHF CPHF Z-vector solve did not converge: ") +
-                               response::gmres_status_name(response_result.status));
+                               response::gmres_status_name(cphf_res.gmres_status));
     }
     for (std::size_t i = 0; i < oa; ++i)
       for (std::size_t a = 0; a < va; ++a) {
-        const double val = 0.5 * response_result.solution[i * va + a];
+        const double val = 0.5 * cphf_res.solution[i * va + a];
         p2_a[i * n_mo + (oa + a)] = val;
         p2_a[(oa + a) * n_mo + i] = val;
       }
     for (std::size_t i = 0; i < ob; ++i)
       for (std::size_t a = 0; a < vb; ++a) {
-        const double val = 0.5 * response_result.solution[ov_a + i * vb + a];
+        const double val = 0.5 * cphf_res.solution[ov_a + i * vb + a];
         p2_b[i * n_mo + (ob + a)] = val;
         p2_b[(ob + a) * n_mo + i] = val;
       }

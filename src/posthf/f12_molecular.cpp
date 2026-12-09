@@ -851,7 +851,8 @@ namespace {
 
 using detail::FullMolecularF12Bundle;
 
-void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle,
+void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle, const core::System& obs_system,
+                                  const core::System& df_aux_system,
                                   const tensor::CpuLinalgPlan& plan) {
   const std::size_t n_aux = bundle.state.n_aux;
   const std::size_t n_obs_ao = bundle.n_obs_ao;
@@ -859,24 +860,42 @@ void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle,
   const std::size_t n_mo = bundle.n_mo_obs;
   const auto& df_corr = bundle.df_coul_corr();
   const auto& metric_corr = bundle.coul_metric_corr();
-  if (df_corr.three_center.empty()) {
-    throw std::invalid_argument(
-        "populate_obs_corr_df_tensors requires untiled correlation DF storage "
-        "(host_budget_mib / max_aux_tile_rows tiled storage is not supported for CCSD/triples)");
-  }
   bundle.raw_coul_obs.assign(n_aux * n_mo * n_mo, 0.0);
   std::vector<double> ao_slice(n_obs_ao * n_obs_ao, 0.0);
   std::vector<double> half(n_obs_ao * n_mo, 0.0);
-  for (std::size_t p = 0; p < n_aux; ++p) {
-    for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-      for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
-        ao_slice[mu * n_obs_ao + nu] = df_corr.three_center[(mu * n_ri_ao + nu) * n_aux + p];
+  if (!df_corr.three_center.empty()) {
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+        for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
+          ao_slice[mu * n_obs_ao + nu] = df_corr.three_center[(mu * n_ri_ao + nu) * n_aux + p];
+        }
+      }
+      tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
+                       bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(),
+                       half.data(), bundle.raw_coul_obs.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
+    }
+  } else {
+    // Support host_budget_mib / max_aux_tile_rows auxiliary-row tiling for CCSD and triples
+    // (#3602 §5.4): stream only OBS-only 3-center tiles [n_obs_ao^2, tile.row_count].
+    for (const auto& tile : bundle.corr_aux_tiles) {
+      const auto sub_aux = make_aux_tile_system(df_aux_system, tile);
+      const auto df_tile =
+          integrals::build_density_fitting_integrals(obs_system, sub_aux, false, 0.0);
+      for (std::size_t lp = 0; lp < tile.row_count; ++lp) {
+        for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+          for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
+            ao_slice[mu * n_obs_ao + nu] =
+                df_tile.three_center[(mu * n_obs_ao + nu) * tile.row_count + lp];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
+                         bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm(
+            'T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(), half.data(),
+            bundle.raw_coul_obs.data() + (tile.row_begin + lp) * n_mo * n_mo, 1.0, 0.0, plan);
       }
     }
-    tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
-                     bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(),
-                     half.data(), bundle.raw_coul_obs.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
   }
   bundle.b_mo_corr.assign(n_aux * n_mo * n_mo, 0.0);
   tensor::cpu_gemm('N', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
@@ -1271,7 +1290,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
 
   bundle.linalg_plan = options.linalg_plan;
   if (build_obs_corr_df) {
-    populate_obs_corr_df_tensors(bundle, options.linalg_plan);
+    populate_obs_corr_df_tensors(bundle, obs_system, df_aux_system, options.linalg_plan);
   }
   if (include_derivatives) {
     bundle.obs_system = obs_system;

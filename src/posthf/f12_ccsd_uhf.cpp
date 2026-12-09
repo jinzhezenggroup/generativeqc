@@ -24,6 +24,7 @@
 #include "f12/generated_f12_uhf_triples_ss_cpu.hpp"
 #include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_corrections.hpp"
+#include "posthf/f12_linear_solver_utils.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "response/linear_problem.hpp"
@@ -314,12 +315,11 @@ struct UccsdIntegrals {
   // Spin-blocked Fock matrices in OBS MO basis.
   std::vector<double> foo_a, fov_a, fvv_a;
   std::vector<double> foo_b, fov_b, fvv_b;
-  // Antisymmetrized physicists' integrals <pq||rs> = (pr|qs) - (ps|qr).
+  // Antisymmetrized physicists' integrals <pq||rs> = (pr|qs) - (ps|qr) (ZERO O(OV^3) govvv!).
   std::vector<double> goooo_aa, goooo_bb, goooo_ab;            // [o,o,o,o]
   std::vector<double> gooov_aa, gooov_bb, gooov_ab, gooov_ba;  // [o,o,o,v]
   std::vector<double> goovv_aa, goovv_bb, goovv_ab;            // [o,o,v,v]
   std::vector<double> govov_aa, govov_bb, govov_ab, govov_ba;  // [o,v,o,v]
-  std::vector<double> govvv_aa, govvv_bb, govvv_ab, govvv_ba;  // [o,v,v,v]
 };
 
 UccsdIntegrals build_uccsd_integrals(
@@ -436,11 +436,6 @@ UccsdIntegrals build_uccsd_integrals(
   const auto c_oovv_bb = df_chem(g.bb_oo, ob * ob, g.bb_vv, vb * vb);
   const auto c_oovv_ab = df_chem(g.ba_oo, oa * oa, g.bb_vv, vb * vb);
   const auto c_oovv_ba = df_chem(g.bb_oo, ob * ob, g.ba_vv, va * va);
-
-  const auto c_ovvv_aa = df_chem(g.ba_ov, oa * va, g.ba_vv, va * va);
-  const auto c_ovvv_bb = df_chem(g.bb_ov, ob * vb, g.bb_vv, vb * vb);
-  const auto c_ovvv_ab = df_chem(g.ba_ov, oa * va, g.bb_vv, vb * vb);
-  const auto c_ovvv_ba = df_chem(g.bb_ov, ob * vb, g.ba_vv, va * va);
 
   // goooo: <mn||ij> = (mi|nj) - (mj|ni) for same spin, (mi|nj) for ab.
   g.goooo_aa.assign(oa * oa * oa * oa, 0.0);
@@ -566,41 +561,6 @@ UccsdIntegrals build_uccsd_integrals(
           g.govov_ba[((m * va + b) * ob + j) * va + e] =
               c_oovv_ba[(m * ob + j) * (va * va) + (b * va + e)];
 
-  // govvv: <mb||ef> = (me|bf) - (mf|be) for same spin, (me|bf) for ab/ba.
-  g.govvv_aa.assign(oa * va * va * va, 0.0);
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t f = 0; f < va; ++f)
-          g.govvv_aa[((m * va + b) * va + e) * va + f] =
-              c_ovvv_aa[(m * va + e) * (va * va) + (b * va + f)] -
-              c_ovvv_aa[(m * va + f) * (va * va) + (b * va + e)];
-
-  g.govvv_bb.assign(ob * vb * vb * vb, 0.0);
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t f = 0; f < vb; ++f)
-          g.govvv_bb[((m * vb + b) * vb + e) * vb + f] =
-              c_ovvv_bb[(m * vb + e) * (vb * vb) + (b * vb + f)] -
-              c_ovvv_bb[(m * vb + f) * (vb * vb) + (b * vb + e)];
-
-  g.govvv_ab.assign(oa * vb * va * vb, 0.0);
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t f = 0; f < vb; ++f)
-          g.govvv_ab[((m * vb + b) * va + e) * vb + f] =
-              c_ovvv_ab[(m * va + e) * (vb * vb) + (b * vb + f)];
-
-  g.govvv_ba.assign(ob * va * vb * va, 0.0);
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t f = 0; f < va; ++f)
-          g.govvv_ba[((m * va + b) * vb + e) * va + f] =
-              c_ovvv_ba[(m * vb + e) * (va * va) + (b * va + f)];
-
   return g;
 }
 
@@ -611,7 +571,7 @@ struct UccsdIntegralCotangents {
   std::vector<double> bar_gooov_aa, bar_gooov_bb, bar_gooov_ab, bar_gooov_ba;
   std::vector<double> bar_goovv_aa, bar_goovv_bb, bar_goovv_ab;
   std::vector<double> bar_govov_aa, bar_govov_bb, bar_govov_ab, bar_govov_ba;
-  std::vector<double> bar_govvv_aa, bar_govvv_bb, bar_govvv_ab, bar_govvv_ba;
+  std::vector<double> bar_ba_ov, bar_bb_ov;
   std::vector<double> bar_ba_vv, bar_bb_vv;
 
   explicit UccsdIntegralCotangents(const UccsdIntegrals& g)
@@ -635,10 +595,8 @@ struct UccsdIntegralCotangents {
         bar_govov_bb(g.govov_bb.size(), 0.0),
         bar_govov_ab(g.govov_ab.size(), 0.0),
         bar_govov_ba(g.govov_ba.size(), 0.0),
-        bar_govvv_aa(g.govvv_aa.size(), 0.0),
-        bar_govvv_bb(g.govvv_bb.size(), 0.0),
-        bar_govvv_ab(g.govvv_ab.size(), 0.0),
-        bar_govvv_ba(g.govvv_ba.size(), 0.0),
+        bar_ba_ov(g.ba_ov.size(), 0.0),
+        bar_bb_ov(g.bb_ov.size(), 0.0),
         bar_ba_vv(g.ba_vv.size(), 0.0),
         bar_bb_vv(g.bb_vv.size(), 0.0) {}
 };
@@ -693,10 +651,6 @@ void pullback_uccsd_integrals(const UccsdIntegrals& g, const UccsdIntegralCotang
   std::vector<double> bar_c_oovv_bb(ob * ob * vb * vb, 0.0);
   std::vector<double> bar_c_oovv_ab(oa * oa * vb * vb, 0.0);
   std::vector<double> bar_c_oovv_ba(ob * ob * va * va, 0.0);
-  std::vector<double> bar_c_ovvv_aa(oa * va * va * va, 0.0);
-  std::vector<double> bar_c_ovvv_bb(ob * vb * vb * vb, 0.0);
-  std::vector<double> bar_c_ovvv_ab(oa * va * vb * vb, 0.0);
-  std::vector<double> bar_c_ovvv_ba(ob * vb * va * va, 0.0);
 
   for (std::size_t m = 0; m < oa; ++m)
     for (std::size_t n = 0; n < oa; ++n)
@@ -802,40 +756,11 @@ void pullback_uccsd_integrals(const UccsdIntegrals& g, const UccsdIntegralCotang
           bar_c_oovv_ba[(m * ob + j) * (va * va) + (b * va + e)] +=
               bg.bar_govov_ba[((m * va + b) * ob + j) * va + e];
 
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t f = 0; f < va; ++f) {
-          const double v = bg.bar_govvv_aa[((m * va + b) * va + e) * va + f];
-          bar_c_ovvv_aa[(m * va + e) * (va * va) + (b * va + f)] += v;
-          bar_c_ovvv_aa[(m * va + f) * (va * va) + (b * va + e)] -= v;
-        }
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t f = 0; f < vb; ++f) {
-          const double v = bg.bar_govvv_bb[((m * vb + b) * vb + e) * vb + f];
-          bar_c_ovvv_bb[(m * vb + e) * (vb * vb) + (b * vb + f)] += v;
-          bar_c_ovvv_bb[(m * vb + f) * (vb * vb) + (b * vb + e)] -= v;
-        }
-  for (std::size_t m = 0; m < oa; ++m)
-    for (std::size_t b = 0; b < vb; ++b)
-      for (std::size_t e = 0; e < va; ++e)
-        for (std::size_t f = 0; f < vb; ++f)
-          bar_c_ovvv_ab[(m * va + e) * (vb * vb) + (b * vb + f)] +=
-              bg.bar_govvv_ab[((m * vb + b) * va + e) * vb + f];
-  for (std::size_t m = 0; m < ob; ++m)
-    for (std::size_t b = 0; b < va; ++b)
-      for (std::size_t e = 0; e < vb; ++e)
-        for (std::size_t f = 0; f < va; ++f)
-          bar_c_ovvv_ba[(m * vb + e) * (va * va) + (b * va + f)] +=
-              bg.bar_govvv_ba[((m * va + b) * vb + e) * va + f];
-
   std::vector<double> bar_ba_oo(n_aux * oa * oa, 0.0);
-  std::vector<double> bar_ba_ov(n_aux * oa * va, 0.0);
+  std::vector<double> bar_ba_ov = bg.bar_ba_ov;
   std::vector<double> bar_ba_vv = bg.bar_ba_vv;
   std::vector<double> bar_bb_oo(n_aux * ob * ob, 0.0);
-  std::vector<double> bar_bb_ov(n_aux * ob * vb, 0.0);
+  std::vector<double> bar_bb_ov = bg.bar_bb_ov;
   std::vector<double> bar_bb_vv = bg.bar_bb_vv;
 
   auto pb_chem = [&](const std::vector<double>& lhs, std::size_t n1, const std::vector<double>& rhs,
@@ -865,11 +790,6 @@ void pullback_uccsd_integrals(const UccsdIntegrals& g, const UccsdIntegralCotang
   pb_chem(g.bb_oo, ob * ob, g.bb_vv, vb * vb, bar_c_oovv_bb, bar_bb_oo, bar_bb_vv);
   pb_chem(g.ba_oo, oa * oa, g.bb_vv, vb * vb, bar_c_oovv_ab, bar_ba_oo, bar_bb_vv);
   pb_chem(g.bb_oo, ob * ob, g.ba_vv, va * va, bar_c_oovv_ba, bar_bb_oo, bar_ba_vv);
-
-  pb_chem(g.ba_ov, oa * va, g.ba_vv, va * va, bar_c_ovvv_aa, bar_ba_ov, bar_ba_vv);
-  pb_chem(g.bb_ov, ob * vb, g.bb_vv, vb * vb, bar_c_ovvv_bb, bar_bb_ov, bar_bb_vv);
-  pb_chem(g.ba_ov, oa * va, g.bb_vv, vb * vb, bar_c_ovvv_ab, bar_ba_ov, bar_bb_vv);
-  pb_chem(g.bb_ov, ob * vb, g.ba_vv, va * va, bar_c_ovvv_ba, bar_bb_ov, bar_ba_vv);
 
   for (std::size_t p = 0; p < n_aux; ++p) {
     double* dsta = cot.bar_b_mo_corr_alpha.data() + p * n_mo * n_mo;
@@ -946,7 +866,7 @@ void eval_uccsd_residuals_aot(const UccsdIntegrals& g, const std::vector<double>
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_aot;
   const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb, n_aux = g.n_aux;
 
-  std::vector<double> core_arena(core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb),
+  std::vector<double> core_arena(core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb, 0),
                                  0.0);
   core_aot::df_uccsd_core_primal_Inputs cin{};
   cin.foo_a = g.foo_a.data();
@@ -969,18 +889,14 @@ void eval_uccsd_residuals_aot(const UccsdIntegrals& g, const std::vector<double>
   cin.govov_ab = g.govov_ab.data();
   cin.govov_ba = g.govov_ba.data();
   cin.govov_bb = g.govov_bb.data();
-  cin.govvv_aa = g.govvv_aa.data();
-  cin.govvv_ab = g.govvv_ab.data();
-  cin.govvv_ba = g.govvv_ba.data();
-  cin.govvv_bb = g.govvv_bb.data();
   cin.t1a = t1a.data();
   cin.t1b = t1b.data();
   cin.t2aa = t2aa.data();
   cin.t2ab = t2ab.data();
   cin.t2bb = t2bb.data();
-  const auto cout = core_aot::run_df_uccsd_core_primal_cpu(oa, ob, va, vb, cin, core_arena.data(),
-                                                           core_arena.size(), &dispatch_uccsd_gemm);
-  work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb);
+  const auto cout = core_aot::run_df_uccsd_core_primal_cpu(
+      oa, ob, va, vb, 0, cin, core_arena.data(), core_arena.size(), &dispatch_uccsd_gemm);
+  work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb, 0);
   e_conv_out = *cout.correlation_energy;
   r1a.assign(cout.r1a, cout.r1a + oa * va);
   r1b.assign(cout.r1b, cout.r1b + ob * vb);
@@ -992,10 +908,33 @@ void eval_uccsd_residuals_aot(const UccsdIntegrals& g, const std::vector<double>
     std::vector<double> tau_aa, tau_ab, tau_bb;
     build_uhf_tau(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
     const std::size_t slice_max = std::min(aux_tile, n_aux);
-    std::vector<double> arena(
-        ladder_aot::ucc_df_ladder_primal_arena_elements(oa, ob, va, vb, slice_max), 0.0);
+    const std::size_t tile_arena_sz =
+        std::max(ladder_aot::ucc_df_ladder_primal_arena_elements(oa, ob, va, vb, slice_max),
+                 core_aot::df_uccsd_ovvv_tile_primal_arena_elements(oa, ob, va, vb, slice_max));
+    std::vector<double> arena(tile_arena_sz, 0.0);
     for (std::size_t p0 = 0; p0 < n_aux; p0 += aux_tile) {
       const std::size_t ps = std::min(aux_tile, n_aux - p0);
+      // 1. Auxiliary-tiled DF-factorized govvv terms (ZERO O(O V^3) allocation, #3602 §5.3).
+      core_aot::df_uccsd_ovvv_tile_primal_Inputs oin{};
+      oin.ba_ov = g.ba_ov.data() + p0 * oa * va;
+      oin.ba_vv = g.ba_vv.data() + p0 * va * va;
+      oin.bb_ov = g.bb_ov.data() + p0 * ob * vb;
+      oin.bb_vv = g.bb_vv.data() + p0 * vb * vb;
+      oin.t1a = t1a.data();
+      oin.t1b = t1b.data();
+      oin.t2aa = t2aa.data();
+      oin.t2ab = t2ab.data();
+      oin.t2bb = t2bb.data();
+      const auto oout = core_aot::run_df_uccsd_ovvv_tile_primal_cpu(
+          oa, ob, va, vb, ps, oin, arena.data(), arena.size(), &dispatch_uccsd_gemm);
+      work_acc += core_aot::df_uccsd_ovvv_tile_primal_contraction_work(oa, ob, va, vb, ps);
+      for (std::size_t k = 0; k < r1a.size(); ++k) r1a[k] += oout.r1a[k];
+      for (std::size_t k = 0; k < r1b.size(); ++k) r1b[k] += oout.r1b[k];
+      for (std::size_t k = 0; k < r2aa.size(); ++k) r2aa[k] += oout.r2aa[k];
+      for (std::size_t k = 0; k < r2ab.size(); ++k) r2ab[k] += oout.r2ab[k];
+      for (std::size_t k = 0; k < r2bb.size(); ++k) r2bb[k] += oout.r2bb[k];
+
+      // 2. Auxiliary-tiled bare 4-virtual gvvvv ladder (ZERO O(V^4) allocation).
       ladder_aot::ucc_df_ladder_primal_Inputs lin{};
       lin.fit_left_alpha = g.ba_vv.data() + p0 * va * va;
       lin.fit_left_beta = g.bb_vv.data() + p0 * vb * vb;
@@ -1034,7 +973,7 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
   const bool do_p = (bg != nullptr);
 
   {
-    std::vector<double> amp_arena(core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb),
+    std::vector<double> amp_arena(core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb, 0),
                                   0.0);
     core_aot::df_uccsd_core_amp_vjp_Inputs ain{};
     ain.bar_correlation_energy = &bar_energy;
@@ -1063,18 +1002,14 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
     ain.govov_ab = g.govov_ab.data();
     ain.govov_ba = g.govov_ba.data();
     ain.govov_bb = g.govov_bb.data();
-    ain.govvv_aa = g.govvv_aa.data();
-    ain.govvv_ab = g.govvv_ab.data();
-    ain.govvv_ba = g.govvv_ba.data();
-    ain.govvv_bb = g.govvv_bb.data();
     ain.t1a = t1a.data();
     ain.t1b = t1b.data();
     ain.t2aa = t2aa.data();
     ain.t2ab = t2ab.data();
     ain.t2bb = t2bb.data();
     const auto aout = core_aot::run_df_uccsd_core_amp_vjp_cpu(
-        oa, ob, va, vb, ain, amp_arena.data(), amp_arena.size(), &dispatch_uccsd_gemm);
-    work_acc += core_aot::df_uccsd_core_amp_vjp_contraction_work(oa, ob, va, vb);
+        oa, ob, va, vb, 0, ain, amp_arena.data(), amp_arena.size(), &dispatch_uccsd_gemm);
+    work_acc += core_aot::df_uccsd_core_amp_vjp_contraction_work(oa, ob, va, vb, 0);
     bar_t1a.assign(aout.bar_t1a, aout.bar_t1a + oa * va);
     bar_t1b.assign(aout.bar_t1b, aout.bar_t1b + ob * vb);
     bar_t2aa.assign(aout.bar_t2aa, aout.bar_t2aa + oa * oa * va * va);
@@ -1084,7 +1019,7 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
 
   if (do_p) {
     std::vector<double> param_arena(
-        core_aot::df_uccsd_core_param_vjp_arena_elements(oa, ob, va, vb), 0.0);
+        core_aot::df_uccsd_core_param_vjp_arena_elements(oa, ob, va, vb, 0), 0.0);
     core_aot::df_uccsd_core_param_vjp_Inputs pin{};
     pin.bar_correlation_energy = &bar_energy;
     pin.bar_r1a = bar_r1a.data();
@@ -1098,8 +1033,8 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
     pin.t2ab = t2ab.data();
     pin.t2bb = t2bb.data();
     const auto pout = core_aot::run_df_uccsd_core_param_vjp_cpu(
-        oa, ob, va, vb, pin, param_arena.data(), param_arena.size(), &dispatch_uccsd_gemm);
-    work_acc += core_aot::df_uccsd_core_param_vjp_contraction_work(oa, ob, va, vb);
+        oa, ob, va, vb, 0, pin, param_arena.data(), param_arena.size(), &dispatch_uccsd_gemm);
+    work_acc += core_aot::df_uccsd_core_param_vjp_contraction_work(oa, ob, va, vb, 0);
     auto accum = [](std::vector<double>& dst, const double* src) {
       for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += src[k];
     };
@@ -1123,10 +1058,6 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
     accum(bg->bar_govov_ab, pout.bar_govov_ab);
     accum(bg->bar_govov_ba, pout.bar_govov_ba);
     accum(bg->bar_govov_bb, pout.bar_govov_bb);
-    accum(bg->bar_govvv_aa, pout.bar_govvv_aa);
-    accum(bg->bar_govvv_ab, pout.bar_govvv_ab);
-    accum(bg->bar_govvv_ba, pout.bar_govvv_ba);
-    accum(bg->bar_govvv_bb, pout.bar_govvv_bb);
   }
 
   if (n_aux > 0) {
@@ -1135,16 +1066,80 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
       build_uhf_tau(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
     }
     const std::size_t slice_max = std::min(aux_tile, n_aux);
-    const std::size_t tau_arena_sz =
-        ladder_aot::ucc_df_ladder_tau_vjp_arena_elements(oa, ob, va, vb, slice_max);
-    const std::size_t fac_arena_sz =
-        do_p ? ladder_aot::ucc_df_ladder_factor_vjp_arena_elements(oa, ob, va, vb, slice_max) : 0;
-    std::vector<double> arena(std::max(tau_arena_sz, fac_arena_sz), 0.0);
+    std::size_t tile_arena_sz =
+        std::max(ladder_aot::ucc_df_ladder_tau_vjp_arena_elements(oa, ob, va, vb, slice_max),
+                 core_aot::df_uccsd_ovvv_tile_amp_vjp_arena_elements(oa, ob, va, vb, slice_max));
+    if (do_p) {
+      tile_arena_sz = std::max(tile_arena_sz, ladder_aot::ucc_df_ladder_factor_vjp_arena_elements(
+                                                  oa, ob, va, vb, slice_max));
+      tile_arena_sz = std::max(
+          tile_arena_sz,
+          core_aot::df_uccsd_ovvv_tile_factor_vjp_arena_elements(oa, ob, va, vb, slice_max));
+    }
+    std::vector<double> arena(tile_arena_sz, 0.0);
     std::vector<double> bar_tau_aa(oa * oa * va * va, 0.0);
     std::vector<double> bar_tau_ab(oa * ob * va * vb, 0.0);
     std::vector<double> bar_tau_bb(ob * ob * vb * vb, 0.0);
     for (std::size_t p0 = 0; p0 < n_aux; p0 += aux_tile) {
       const std::size_t ps = std::min(aux_tile, n_aux - p0);
+      // 1. Auxiliary-tiled DF-factorized govvv amplitude & factor VJPs (ZERO O(O V^3)).
+      core_aot::df_uccsd_ovvv_tile_amp_vjp_Inputs oain{};
+      oain.ba_ov = g.ba_ov.data() + p0 * oa * va;
+      oain.ba_vv = g.ba_vv.data() + p0 * va * va;
+      oain.bb_ov = g.bb_ov.data() + p0 * ob * vb;
+      oain.bb_vv = g.bb_vv.data() + p0 * vb * vb;
+      oain.bar_r1a = bar_r1a.data();
+      oain.bar_r1b = bar_r1b.data();
+      oain.bar_r2aa = bar_r2aa.data();
+      oain.bar_r2ab = bar_r2ab.data();
+      oain.bar_r2bb = bar_r2bb.data();
+      oain.t1a = t1a.data();
+      oain.t1b = t1b.data();
+      oain.t2aa = t2aa.data();
+      oain.t2ab = t2ab.data();
+      oain.t2bb = t2bb.data();
+      const auto oaout = core_aot::run_df_uccsd_ovvv_tile_amp_vjp_cpu(
+          oa, ob, va, vb, ps, oain, arena.data(), arena.size(), &dispatch_uccsd_gemm);
+      work_acc += core_aot::df_uccsd_ovvv_tile_amp_vjp_contraction_work(oa, ob, va, vb, ps);
+      for (std::size_t k = 0; k < bar_t1a.size(); ++k) bar_t1a[k] += oaout.bar_t1a[k];
+      for (std::size_t k = 0; k < bar_t1b.size(); ++k) bar_t1b[k] += oaout.bar_t1b[k];
+      for (std::size_t k = 0; k < bar_t2aa.size(); ++k) bar_t2aa[k] += oaout.bar_t2aa[k];
+      for (std::size_t k = 0; k < bar_t2ab.size(); ++k) bar_t2ab[k] += oaout.bar_t2ab[k];
+      for (std::size_t k = 0; k < bar_t2bb.size(); ++k) bar_t2bb[k] += oaout.bar_t2bb[k];
+      if (do_p) {
+        core_aot::df_uccsd_ovvv_tile_factor_vjp_Inputs ofin{};
+        ofin.ba_ov = oain.ba_ov;
+        ofin.ba_vv = oain.ba_vv;
+        ofin.bb_ov = oain.bb_ov;
+        ofin.bb_vv = oain.bb_vv;
+        ofin.bar_r1a = bar_r1a.data();
+        ofin.bar_r1b = bar_r1b.data();
+        ofin.bar_r2aa = bar_r2aa.data();
+        ofin.bar_r2ab = bar_r2ab.data();
+        ofin.bar_r2bb = bar_r2bb.data();
+        ofin.t1a = t1a.data();
+        ofin.t1b = t1b.data();
+        ofin.t2aa = t2aa.data();
+        ofin.t2ab = t2ab.data();
+        ofin.t2bb = t2bb.data();
+        const auto ofout = core_aot::run_df_uccsd_ovvv_tile_factor_vjp_cpu(
+            oa, ob, va, vb, ps, ofin, arena.data(), arena.size(), &dispatch_uccsd_gemm);
+        work_acc += core_aot::df_uccsd_ovvv_tile_factor_vjp_contraction_work(oa, ob, va, vb, ps);
+        for (std::size_t k = 0; k < ps * oa * va; ++k) {
+          bg->bar_ba_ov[p0 * oa * va + k] += ofout.bar_ba_ov[k];
+        }
+        for (std::size_t k = 0; k < ps * va * va; ++k) {
+          bg->bar_ba_vv[p0 * va * va + k] += ofout.bar_ba_vv[k];
+        }
+        for (std::size_t k = 0; k < ps * ob * vb; ++k) {
+          bg->bar_bb_ov[p0 * ob * vb + k] += ofout.bar_bb_ov[k];
+        }
+        for (std::size_t k = 0; k < ps * vb * vb; ++k) {
+          bg->bar_bb_vv[p0 * vb * vb + k] += ofout.bar_bb_vv[k];
+        }
+      }
+
+      // 2. Auxiliary-tiled bare 4-virtual gvvvv ladder VJPs.
       ladder_aot::ucc_df_ladder_tau_vjp_Inputs tin{};
       tin.bar_r2aa = bar_r2aa.data();
       tin.bar_r2ab = bar_r2ab.data();
@@ -1254,8 +1249,7 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
     const std::vector<double>& t1a, const std::vector<double>& t1b, const std::vector<double>& t2aa,
     const std::vector<double>& t2ab, const std::vector<double>& t2bb, UhfTriplesAdjoint* adj,
     const tensor::CpuLinalgPlan& plan) {
-  (void)plan;
-  const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb;
+  const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb, n_aux = g.n_aux;
   UhfTriplesEvalResult out;
   out.e_occ_alpha.assign(oa, 0.0);
   out.e_occ_beta.assign(ob, 0.0);
@@ -1276,147 +1270,252 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
     }
   };
 
-  // Channels 0 (aaa) and 3 (bbb): compiler-emitted TensorIR AOT same-spin triples + VJP.
-  namespace ss_aot = generativeqc::cc::uhf_triples_ss_aot;
-  auto eval_same_spin_sector =
-      [&](std::size_t o, std::size_t v, const std::vector<double>& eps_o,
-          const std::vector<double>& eps_v, const std::vector<double>& t1,
-          const std::vector<double>& t2, const std::vector<double>& fov,
-          const std::vector<double>& goovv, const std::vector<double>& gooov,
-          const std::vector<double>& govvv, std::vector<double>& e_occ_spin, std::size_t sec_idx,
-          std::span<const double> w_occ, std::vector<double>* bt1, std::vector<double>* bt2,
-          std::vector<double>* bfoo, std::vector<double>* bfov, std::vector<double>* bfvv,
-          std::vector<double>* bgoovv, std::vector<double>* bgooov, std::vector<double>* bgovvv) {
-        if (o < 3 || v < 3) return;
-        const std::size_t vv = v * v;
-        const std::size_t vvv = v * vv;
-        const std::size_t ov = o * v;
-        std::vector<double> p_arena(ss_aot::uhf_triple_ss_primal_arena_elements(o, v), 0.0);
-        std::vector<double> v_arena(do_rev ? ss_aot::uhf_triple_ss_vjp_arena_elements(o, v) : 0,
-                                    0.0);
-        const std::size_t p_work = ss_aot::uhf_triple_ss_primal_contraction_work(o, v);
-        const std::size_t v_work = do_rev ? ss_aot::uhf_triple_ss_vjp_contraction_work(o, v) : 0;
-
-        for (std::size_t i = 0; i < o; ++i) {
-          for (std::size_t j = i + 1; j < o; ++j) {
-            for (std::size_t k = j + 1; k < o; ++k) {
-              out.sector_triples[sec_idx] += 1.0;
-              const double e_o_sum = eps_o[i] + eps_o[j] + eps_o[k];
-              check_denom_3d(e_o_sum, eps_v, eps_v, eps_v,
-                             "singular or non-finite same-spin triples energy denominator");
-              ss_aot::uhf_triple_ss_primal_Inputs pin{};
-              pin.e_o_sum = &e_o_sum;
-              pin.eps_v = eps_v.data();
-              pin.fov_i = fov.data() + i * v;
-              pin.fov_j = fov.data() + j * v;
-              pin.fov_k = fov.data() + k * v;
-              pin.gooov_ij = gooov.data() + (i * o + j) * ov;
-              pin.gooov_jk = gooov.data() + (j * o + k) * ov;
-              pin.gooov_ki = gooov.data() + (k * o + i) * ov;
-              pin.goovv_ij = goovv.data() + (i * o + j) * vv;
-              pin.goovv_jk = goovv.data() + (j * o + k) * vv;
-              pin.goovv_ki = goovv.data() + (k * o + i) * vv;
-              pin.govvv_i = govvv.data() + i * vvv;
-              pin.govvv_j = govvv.data() + j * vvv;
-              pin.govvv_k = govvv.data() + k * vvv;
-              pin.t1_i = t1.data() + i * v;
-              pin.t1_j = t1.data() + j * v;
-              pin.t1_k = t1.data() + k * v;
-              pin.t2_i = t2.data() + i * o * vv;
-              pin.t2_j = t2.data() + j * o * vv;
-              pin.t2_k = t2.data() + k * o * vv;
-              pin.t2_ij = t2.data() + (i * o + j) * vv;
-              pin.t2_jk = t2.data() + (j * o + k) * vv;
-              pin.t2_ki = t2.data() + (k * o + i) * vv;
-              const auto pout = ss_aot::run_uhf_triple_ss_primal_cpu(
-                  o, v, pin, p_arena.data(), p_arena.size(), &dispatch_uccsd_gemm);
-              out.work += p_work;
-              const double e_ijk = pout.e_triple[0];
-              out.sector_energies[sec_idx] += e_ijk;
-              out.e_total += e_ijk;
-              e_occ_spin[i] += e_ijk / 3.0;
-              e_occ_spin[j] += e_ijk / 3.0;
-              e_occ_spin[k] += e_ijk / 3.0;
-
-              if (do_rev) {
-                const double w_ijk = (w_occ[i] + w_occ[j] + w_occ[k]) / 3.0;
-                ss_aot::uhf_triple_ss_vjp_Inputs vin{};
-                vin.bar_e_triple = &w_ijk;
-                vin.e_o_sum = pin.e_o_sum;
-                vin.eps_v = pin.eps_v;
-                vin.fov_i = pin.fov_i;
-                vin.fov_j = pin.fov_j;
-                vin.fov_k = pin.fov_k;
-                vin.gooov_ij = pin.gooov_ij;
-                vin.gooov_jk = pin.gooov_jk;
-                vin.gooov_ki = pin.gooov_ki;
-                vin.goovv_ij = pin.goovv_ij;
-                vin.goovv_jk = pin.goovv_jk;
-                vin.goovv_ki = pin.goovv_ki;
-                vin.govvv_i = pin.govvv_i;
-                vin.govvv_j = pin.govvv_j;
-                vin.govvv_k = pin.govvv_k;
-                vin.t1_i = pin.t1_i;
-                vin.t1_j = pin.t1_j;
-                vin.t1_k = pin.t1_k;
-                vin.t2_i = pin.t2_i;
-                vin.t2_j = pin.t2_j;
-                vin.t2_k = pin.t2_k;
-                vin.t2_ij = pin.t2_ij;
-                vin.t2_jk = pin.t2_jk;
-                vin.t2_ki = pin.t2_ki;
-                const auto vout = ss_aot::run_uhf_triple_ss_vjp_cpu(
-                    o, v, vin, v_arena.data(), v_arena.size(), &dispatch_uccsd_gemm);
-                out.work += v_work;
-                const double be = vout.bar_e_o_sum[0];
-                (*bfoo)[i * o + i] += be;
-                (*bfoo)[j * o + j] += be;
-                (*bfoo)[k * o + k] += be;
-                for (std::size_t a = 0; a < v; ++a) (*bfvv)[a * v + a] += vout.bar_eps_v[a];
-                axpy(bfov->data() + i * v, vout.bar_fov_i, v);
-                axpy(bfov->data() + j * v, vout.bar_fov_j, v);
-                axpy(bfov->data() + k * v, vout.bar_fov_k, v);
-                axpy(bgooov->data() + (i * o + j) * ov, vout.bar_gooov_ij, ov);
-                axpy(bgooov->data() + (j * o + k) * ov, vout.bar_gooov_jk, ov);
-                axpy(bgooov->data() + (k * o + i) * ov, vout.bar_gooov_ki, ov);
-                axpy(bgoovv->data() + (i * o + j) * vv, vout.bar_goovv_ij, vv);
-                axpy(bgoovv->data() + (j * o + k) * vv, vout.bar_goovv_jk, vv);
-                axpy(bgoovv->data() + (k * o + i) * vv, vout.bar_goovv_ki, vv);
-                axpy(bgovvv->data() + i * vvv, vout.bar_govvv_i, vvv);
-                axpy(bgovvv->data() + j * vvv, vout.bar_govvv_j, vvv);
-                axpy(bgovvv->data() + k * vvv, vout.bar_govvv_k, vvv);
-                axpy(bt1->data() + i * v, vout.bar_t1_i, v);
-                axpy(bt1->data() + j * v, vout.bar_t1_j, v);
-                axpy(bt1->data() + k * v, vout.bar_t1_k, v);
-                axpy(bt2->data() + i * o * vv, vout.bar_t2_i, o * vv);
-                axpy(bt2->data() + j * o * vv, vout.bar_t2_j, o * vv);
-                axpy(bt2->data() + k * o * vv, vout.bar_t2_k, o * vv);
-                axpy(bt2->data() + (i * o + j) * vv, vout.bar_t2_ij, vv);
-                axpy(bt2->data() + (j * o + k) * vv, vout.bar_t2_jk, vv);
-                axpy(bt2->data() + (k * o + i) * vv, vout.bar_t2_ki, vv);
-              }
-            }
+  // Stream single-occupied O(V^3) govvv slab directly from DF factors (b_ov_s, b_vv_t) without
+  // materializing any O(OV^3) tensor:
+  //   same_spin: g_m[b, e, f] = (m e | b f) - (m f | b e), shape [v, v, v]
+  //   opp_spin:  g_m[b, e, f] = (m_s e_s | b_t f_t),      shape [v_t, v_s, v_t]
+  auto build_govvv_slab = [&](std::size_t o_s, std::size_t v_s, std::size_t v_t, std::size_t m,
+                              bool same_spin, const std::vector<double>& b_ov_s,
+                              const std::vector<double>& b_vv_t, std::vector<double>& b_ov_m,
+                              std::vector<double>& c_m, std::vector<double>& g_m) {
+    b_ov_m.resize(n_aux * v_s);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      std::copy_n(b_ov_s.data() + (p * o_s + m) * v_s, v_s, b_ov_m.data() + p * v_s);
+    }
+    const std::size_t vtt = v_t * v_t;
+    c_m.assign(v_s * vtt, 0.0);
+    if (v_s > 0 && vtt > 0 && n_aux > 0) {
+      tensor::cpu_gemm('T', 'N', v_s, vtt, n_aux, b_ov_m.data(), b_vv_t.data(), c_m.data(), 1.0,
+                       0.0, plan);
+    }
+    g_m.resize(v_t * v_s * v_t);
+    if (same_spin) {
+      for (std::size_t b = 0; b < v_t; ++b) {
+        for (std::size_t e = 0; e < v_s; ++e) {
+          for (std::size_t f = 0; f < v_t; ++f) {
+            g_m[(b * v_s + e) * v_t + f] =
+                c_m[(e * v_t + b) * v_t + f] - c_m[(f * v_t + b) * v_t + e];
           }
         }
-      };
+      }
+    } else {
+      for (std::size_t b = 0; b < v_t; ++b) {
+        for (std::size_t e = 0; e < v_s; ++e) {
+          for (std::size_t f = 0; f < v_t; ++f) {
+            g_m[(b * v_s + e) * v_t + f] = c_m[(e * v_t + b) * v_t + f];
+          }
+        }
+      }
+    }
+  };
+
+  auto pullback_govvv_slab = [&](std::size_t o_s, std::size_t v_s, std::size_t v_t, std::size_t m,
+                                 bool same_spin, const std::vector<double>& bar_g_m,
+                                 const std::vector<double>& b_ov_m,
+                                 const std::vector<double>& b_vv_t, std::vector<double>& bar_c_m,
+                                 std::vector<double>& bar_b_ov_m, std::vector<double>& bar_b_ov_s,
+                                 std::vector<double>& bar_b_vv_t) {
+    const std::size_t vtt = v_t * v_t;
+    bar_c_m.assign(v_s * vtt, 0.0);
+    if (same_spin) {
+      for (std::size_t b = 0; b < v_t; ++b) {
+        for (std::size_t e = 0; e < v_s; ++e) {
+          for (std::size_t f = 0; f < v_t; ++f) {
+            const double val = bar_g_m[(b * v_s + e) * v_t + f];
+            bar_c_m[(e * v_t + b) * v_t + f] += val;
+            bar_c_m[(f * v_t + b) * v_t + e] -= val;
+          }
+        }
+      }
+    } else {
+      for (std::size_t b = 0; b < v_t; ++b) {
+        for (std::size_t e = 0; e < v_s; ++e) {
+          for (std::size_t f = 0; f < v_t; ++f) {
+            bar_c_m[(e * v_t + b) * v_t + f] = bar_g_m[(b * v_s + e) * v_t + f];
+          }
+        }
+      }
+    }
+    if (v_s == 0 || vtt == 0 || n_aux == 0) return;
+    bar_b_ov_m.assign(n_aux * v_s, 0.0);
+    tensor::cpu_gemm('N', 'T', n_aux, v_s, vtt, b_vv_t.data(), bar_c_m.data(), bar_b_ov_m.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      double* dst = bar_b_ov_s.data() + (p * o_s + m) * v_s;
+      const double* src = bar_b_ov_m.data() + p * v_s;
+      for (std::size_t e = 0; e < v_s; ++e) dst[e] += src[e];
+    }
+    tensor::cpu_gemm('N', 'N', n_aux, vtt, v_s, b_ov_m.data(), bar_c_m.data(), bar_b_vv_t.data(),
+                     1.0, 1.0, plan);
+  };
+
+  // Channels 0 (aaa) and 3 (bbb): compiler-emitted TensorIR AOT same-spin triples + VJP.
+  namespace ss_aot = generativeqc::cc::uhf_triples_ss_aot;
+  auto eval_same_spin_sector = [&](std::size_t o, std::size_t v, const std::vector<double>& eps_o,
+                                   const std::vector<double>& eps_v, const std::vector<double>& t1,
+                                   const std::vector<double>& t2, const std::vector<double>& fov,
+                                   const std::vector<double>& goovv,
+                                   const std::vector<double>& gooov,
+                                   const std::vector<double>& b_ov, const std::vector<double>& b_vv,
+                                   std::vector<double>& e_occ_spin, std::size_t sec_idx,
+                                   std::span<const double> w_occ, std::vector<double>* bt1,
+                                   std::vector<double>* bt2, std::vector<double>* bfoo,
+                                   std::vector<double>* bfov, std::vector<double>* bfvv,
+                                   std::vector<double>* bgoovv, std::vector<double>* bgooov,
+                                   std::vector<double>* bar_b_ov, std::vector<double>* bar_b_vv) {
+    if (o < 3 || v < 3) return;
+    const std::size_t vv = v * v;
+    const std::size_t vvv = v * vv;
+    const std::size_t ov = o * v;
+    std::vector<double> p_arena(ss_aot::uhf_triple_ss_primal_arena_elements(o, v), 0.0);
+    std::vector<double> v_arena(do_rev ? ss_aot::uhf_triple_ss_vjp_arena_elements(o, v) : 0, 0.0);
+    const std::size_t p_work = ss_aot::uhf_triple_ss_primal_contraction_work(o, v);
+    const std::size_t v_work = do_rev ? ss_aot::uhf_triple_ss_vjp_contraction_work(o, v) : 0;
+
+    // Per-occupied O(V^3) scratch slabs (never allocate O(OV^3)).
+    std::vector<double> b_ov_i, b_ov_j, b_ov_k, c_tmp, bar_c_tmp, bar_b_ov_tmp;
+    std::vector<double> g_i, g_j, g_k;
+    std::vector<double> bg_i(do_rev ? vvv : 0, 0.0);
+    std::vector<double> bg_j(do_rev ? vvv : 0, 0.0);
+    std::vector<double> bg_k(do_rev ? vvv : 0, 0.0);
+
+    for (std::size_t i = 0; i < o; ++i) {
+      build_govvv_slab(o, v, v, i, true, b_ov, b_vv, b_ov_i, c_tmp, g_i);
+      if (do_rev) std::fill(bg_i.begin(), bg_i.end(), 0.0);
+      for (std::size_t j = i + 1; j < o; ++j) {
+        build_govvv_slab(o, v, v, j, true, b_ov, b_vv, b_ov_j, c_tmp, g_j);
+        if (do_rev) std::fill(bg_j.begin(), bg_j.end(), 0.0);
+        for (std::size_t k = j + 1; k < o; ++k) {
+          build_govvv_slab(o, v, v, k, true, b_ov, b_vv, b_ov_k, c_tmp, g_k);
+          out.sector_triples[sec_idx] += 1.0;
+          const double e_o_sum = eps_o[i] + eps_o[j] + eps_o[k];
+          check_denom_3d(e_o_sum, eps_v, eps_v, eps_v,
+                         "singular or non-finite same-spin triples energy denominator");
+          ss_aot::uhf_triple_ss_primal_Inputs pin{};
+          pin.e_o_sum = &e_o_sum;
+          pin.eps_v = eps_v.data();
+          pin.fov_i = fov.data() + i * v;
+          pin.fov_j = fov.data() + j * v;
+          pin.fov_k = fov.data() + k * v;
+          pin.gooov_ij = gooov.data() + (i * o + j) * ov;
+          pin.gooov_jk = gooov.data() + (j * o + k) * ov;
+          pin.gooov_ki = gooov.data() + (k * o + i) * ov;
+          pin.goovv_ij = goovv.data() + (i * o + j) * vv;
+          pin.goovv_jk = goovv.data() + (j * o + k) * vv;
+          pin.goovv_ki = goovv.data() + (k * o + i) * vv;
+          pin.govvv_i = g_i.data();
+          pin.govvv_j = g_j.data();
+          pin.govvv_k = g_k.data();
+          pin.t1_i = t1.data() + i * v;
+          pin.t1_j = t1.data() + j * v;
+          pin.t1_k = t1.data() + k * v;
+          pin.t2_i = t2.data() + i * o * vv;
+          pin.t2_j = t2.data() + j * o * vv;
+          pin.t2_k = t2.data() + k * o * vv;
+          pin.t2_ij = t2.data() + (i * o + j) * vv;
+          pin.t2_jk = t2.data() + (j * o + k) * vv;
+          pin.t2_ki = t2.data() + (k * o + i) * vv;
+          const auto pout = ss_aot::run_uhf_triple_ss_primal_cpu(
+              o, v, pin, p_arena.data(), p_arena.size(), &dispatch_uccsd_gemm);
+          out.work += p_work;
+          const double e_ijk = pout.e_triple[0];
+          out.sector_energies[sec_idx] += e_ijk;
+          out.e_total += e_ijk;
+          e_occ_spin[i] += e_ijk / 3.0;
+          e_occ_spin[j] += e_ijk / 3.0;
+          e_occ_spin[k] += e_ijk / 3.0;
+
+          if (do_rev) {
+            const double w_ijk = (w_occ[i] + w_occ[j] + w_occ[k]) / 3.0;
+            ss_aot::uhf_triple_ss_vjp_Inputs vin{};
+            vin.bar_e_triple = &w_ijk;
+            vin.e_o_sum = pin.e_o_sum;
+            vin.eps_v = pin.eps_v;
+            vin.fov_i = pin.fov_i;
+            vin.fov_j = pin.fov_j;
+            vin.fov_k = pin.fov_k;
+            vin.gooov_ij = pin.gooov_ij;
+            vin.gooov_jk = pin.gooov_jk;
+            vin.gooov_ki = pin.gooov_ki;
+            vin.goovv_ij = pin.goovv_ij;
+            vin.goovv_jk = pin.goovv_jk;
+            vin.goovv_ki = pin.goovv_ki;
+            vin.govvv_i = pin.govvv_i;
+            vin.govvv_j = pin.govvv_j;
+            vin.govvv_k = pin.govvv_k;
+            vin.t1_i = pin.t1_i;
+            vin.t1_j = pin.t1_j;
+            vin.t1_k = pin.t1_k;
+            vin.t2_i = pin.t2_i;
+            vin.t2_j = pin.t2_j;
+            vin.t2_k = pin.t2_k;
+            vin.t2_ij = pin.t2_ij;
+            vin.t2_jk = pin.t2_jk;
+            vin.t2_ki = pin.t2_ki;
+            const auto vout = ss_aot::run_uhf_triple_ss_vjp_cpu(
+                o, v, vin, v_arena.data(), v_arena.size(), &dispatch_uccsd_gemm);
+            out.work += v_work;
+            const double be = vout.bar_e_o_sum[0];
+            (*bfoo)[i * o + i] += be;
+            (*bfoo)[j * o + j] += be;
+            (*bfoo)[k * o + k] += be;
+            for (std::size_t a = 0; a < v; ++a) (*bfvv)[a * v + a] += vout.bar_eps_v[a];
+            axpy(bfov->data() + i * v, vout.bar_fov_i, v);
+            axpy(bfov->data() + j * v, vout.bar_fov_j, v);
+            axpy(bfov->data() + k * v, vout.bar_fov_k, v);
+            axpy(bgooov->data() + (i * o + j) * ov, vout.bar_gooov_ij, ov);
+            axpy(bgooov->data() + (j * o + k) * ov, vout.bar_gooov_jk, ov);
+            axpy(bgooov->data() + (k * o + i) * ov, vout.bar_gooov_ki, ov);
+            axpy(bgoovv->data() + (i * o + j) * vv, vout.bar_goovv_ij, vv);
+            axpy(bgoovv->data() + (j * o + k) * vv, vout.bar_goovv_jk, vv);
+            axpy(bgoovv->data() + (k * o + i) * vv, vout.bar_goovv_ki, vv);
+            axpy(bg_i.data(), vout.bar_govvv_i, vvv);
+            axpy(bg_j.data(), vout.bar_govvv_j, vvv);
+            std::copy_n(vout.bar_govvv_k, vvv, bg_k.data());
+            pullback_govvv_slab(o, v, v, k, true, bg_k, b_ov_k, b_vv, bar_c_tmp, bar_b_ov_tmp,
+                                *bar_b_ov, *bar_b_vv);
+            axpy(bt1->data() + i * v, vout.bar_t1_i, v);
+            axpy(bt1->data() + j * v, vout.bar_t1_j, v);
+            axpy(bt1->data() + k * v, vout.bar_t1_k, v);
+            axpy(bt2->data() + i * o * vv, vout.bar_t2_i, o * vv);
+            axpy(bt2->data() + j * o * vv, vout.bar_t2_j, o * vv);
+            axpy(bt2->data() + k * o * vv, vout.bar_t2_k, o * vv);
+            axpy(bt2->data() + (i * o + j) * vv, vout.bar_t2_ij, vv);
+            axpy(bt2->data() + (j * o + k) * vv, vout.bar_t2_jk, vv);
+            axpy(bt2->data() + (k * o + i) * vv, vout.bar_t2_ki, vv);
+          }
+        }
+        if (do_rev) {
+          pullback_govvv_slab(o, v, v, j, true, bg_j, b_ov_j, b_vv, bar_c_tmp, bar_b_ov_tmp,
+                              *bar_b_ov, *bar_b_vv);
+        }
+      }
+      if (do_rev) {
+        pullback_govvv_slab(o, v, v, i, true, bg_i, b_ov_i, b_vv, bar_c_tmp, bar_b_ov_tmp,
+                            *bar_b_ov, *bar_b_vv);
+      }
+    }
+  };
 
   // Channel 0: aaa
   eval_same_spin_sector(
-      oa, va, eps_oa, eps_va, t1a, t2aa, g.fov_a, g.goovv_aa, g.gooov_aa, g.govvv_aa,
+      oa, va, eps_oa, eps_va, t1a, t2aa, g.fov_a, g.goovv_aa, g.gooov_aa, g.ba_ov, g.ba_vv,
       out.e_occ_alpha, 0, do_rev ? adj->w_occ_alpha : std::span<const double>{},
       do_rev ? &adj->bar_t1a : nullptr, do_rev ? &adj->bar_t2aa : nullptr,
       do_rev ? &adj->bg->bar_foo_a : nullptr, do_rev ? &adj->bg->bar_fov_a : nullptr,
       do_rev ? &adj->bg->bar_fvv_a : nullptr, do_rev ? &adj->bg->bar_goovv_aa : nullptr,
-      do_rev ? &adj->bg->bar_gooov_aa : nullptr, do_rev ? &adj->bg->bar_govvv_aa : nullptr);
+      do_rev ? &adj->bg->bar_gooov_aa : nullptr, do_rev ? &adj->bg->bar_ba_ov : nullptr,
+      do_rev ? &adj->bg->bar_ba_vv : nullptr);
 
   // Channel 3: bbb
   eval_same_spin_sector(
-      ob, vb, eps_ob, eps_vb, t1b, t2bb, g.fov_b, g.goovv_bb, g.gooov_bb, g.govvv_bb,
+      ob, vb, eps_ob, eps_vb, t1b, t2bb, g.fov_b, g.goovv_bb, g.gooov_bb, g.bb_ov, g.bb_vv,
       out.e_occ_beta, 3, do_rev ? adj->w_occ_beta : std::span<const double>{},
       do_rev ? &adj->bar_t1b : nullptr, do_rev ? &adj->bar_t2bb : nullptr,
       do_rev ? &adj->bg->bar_foo_b : nullptr, do_rev ? &adj->bg->bar_fov_b : nullptr,
       do_rev ? &adj->bg->bar_fvv_b : nullptr, do_rev ? &adj->bg->bar_goovv_bb : nullptr,
-      do_rev ? &adj->bg->bar_gooov_bb : nullptr, do_rev ? &adj->bg->bar_govvv_bb : nullptr);
+      do_rev ? &adj->bg->bar_gooov_bb : nullptr, do_rev ? &adj->bg->bar_bb_ov : nullptr,
+      do_rev ? &adj->bg->bar_bb_vv : nullptr);
 
   // Channels 1 (aab) and 2 (abb via exact alpha<->beta spin flip): compiler-emitted TensorIR AOT
   // mixed-spin triples + VJP (`generated_f12_uhf_triples_aab_cpu.hpp`).
@@ -1430,18 +1529,19 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
           const std::vector<double>& t2_mm, const std::vector<double>& t2_mn,
           const std::vector<double>& goovv_mm, const std::vector<double>& goovv_mn,
           const std::vector<double>& gooov_mm, const std::vector<double>& gooov_mn,
-          const std::vector<double>& gooov_nm, const std::vector<double>& govvv_mm,
-          const std::vector<double>& govvv_mn, const std::vector<double>& govvv_nm,
-          std::vector<double>& e_occ_maj, std::vector<double>& e_occ_min, std::size_t sec_idx,
-          std::span<const double> w_maj, std::span<const double> w_min,
-          std::vector<double>* bt1_maj, std::vector<double>* bt1_min, std::vector<double>* bfov_maj,
-          std::vector<double>* bfov_min, std::vector<double>* bfoo_maj,
-          std::vector<double>* bfoo_min, std::vector<double>* bfvv_maj,
-          std::vector<double>* bfvv_min, std::vector<double>* bt2_mm, std::vector<double>* bt2_mn,
-          std::vector<double>* bgoovv_mm, std::vector<double>* bgoovv_mn,
-          std::vector<double>* bgooov_mm, std::vector<double>* bgooov_mn,
-          std::vector<double>* bgooov_nm, std::vector<double>* bgovvv_mm,
-          std::vector<double>* bgovvv_mn, std::vector<double>* bgovvv_nm) {
+          const std::vector<double>& gooov_nm, const std::vector<double>& b_ov_maj,
+          const std::vector<double>& b_vv_maj, const std::vector<double>& b_ov_min,
+          const std::vector<double>& b_vv_min, std::vector<double>& e_occ_maj,
+          std::vector<double>& e_occ_min, std::size_t sec_idx, std::span<const double> w_maj,
+          std::span<const double> w_min, std::vector<double>* bt1_maj, std::vector<double>* bt1_min,
+          std::vector<double>* bfov_maj, std::vector<double>* bfov_min,
+          std::vector<double>* bfoo_maj, std::vector<double>* bfoo_min,
+          std::vector<double>* bfvv_maj, std::vector<double>* bfvv_min, std::vector<double>* bt2_mm,
+          std::vector<double>* bt2_mn, std::vector<double>* bgoovv_mm,
+          std::vector<double>* bgoovv_mn, std::vector<double>* bgooov_mm,
+          std::vector<double>* bgooov_mn, std::vector<double>* bgooov_nm,
+          std::vector<double>* bar_b_ov_maj, std::vector<double>* bar_b_vv_maj,
+          std::vector<double>* bar_b_ov_min, std::vector<double>* bar_b_vv_min) {
         if (omaj < 2 || omin < 1 || vmaj < 2 || vmin < 1) return;
         const std::size_t vmm = vmaj * vmaj;
         const std::size_t vmn = vmaj * vmin;
@@ -1471,9 +1571,32 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
         const std::size_t v_work =
             do_rev ? aab_aot::uhf_triple_aab_vjp_contraction_work(omaj, omin, vmaj, vmin) : 0;
 
+        // Per-occupied O(V^3) scratch slabs (ZERO O(OV^3) storage!).
+        std::vector<double> b_ov_i, b_ov_j, b_ov_k, c_tmp, bar_c_tmp, bar_b_ov_tmp;
+        std::vector<double> g_aa_i, g_ab_i, g_aa_j, g_ab_j, g_ba_k;
+        std::vector<double> bg_aa_i(do_rev ? vmmm : 0, 0.0);
+        std::vector<double> bg_ab_i(do_rev ? vmn_n : 0, 0.0);
+        std::vector<double> bg_aa_j(do_rev ? vmmm : 0, 0.0);
+        std::vector<double> bg_ab_j(do_rev ? vmn_n : 0, 0.0);
+        std::vector<double> bg_ba_k(do_rev ? vnm_m : 0, 0.0);
+
         for (std::size_t i = 0; i < omaj; ++i) {
+          build_govvv_slab(omaj, vmaj, vmaj, i, true, b_ov_maj, b_vv_maj, b_ov_i, c_tmp, g_aa_i);
+          build_govvv_slab(omaj, vmaj, vmin, i, false, b_ov_maj, b_vv_min, b_ov_i, c_tmp, g_ab_i);
+          if (do_rev) {
+            std::fill(bg_aa_i.begin(), bg_aa_i.end(), 0.0);
+            std::fill(bg_ab_i.begin(), bg_ab_i.end(), 0.0);
+          }
           for (std::size_t j = i + 1; j < omaj; ++j) {
+            build_govvv_slab(omaj, vmaj, vmaj, j, true, b_ov_maj, b_vv_maj, b_ov_j, c_tmp, g_aa_j);
+            build_govvv_slab(omaj, vmaj, vmin, j, false, b_ov_maj, b_vv_min, b_ov_j, c_tmp, g_ab_j);
+            if (do_rev) {
+              std::fill(bg_aa_j.begin(), bg_aa_j.end(), 0.0);
+              std::fill(bg_ab_j.begin(), bg_ab_j.end(), 0.0);
+            }
             for (std::size_t k = 0; k < omin; ++k) {
+              build_govvv_slab(omin, vmin, vmaj, k, false, b_ov_min, b_vv_maj, b_ov_k, c_tmp,
+                               g_ba_k);
               out.sector_triples[sec_idx] += 1.0;
               const double eo_sum = eps_omaj[i] + eps_omaj[j] + eps_omin[k];
               check_denom_3d(eo_sum, eps_vmaj, eps_vmaj, eps_vmin,
@@ -1493,11 +1616,11 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
               pin.goovv_aa_ij = goovv_mm.data() + (i * omaj + j) * vmm;
               pin.goovv_ab_ik = goovv_mn.data() + (i * omin + k) * vmn;
               pin.goovv_ab_jk = goovv_mn.data() + (j * omin + k) * vmn;
-              pin.govvv_aa_i = govvv_mm.data() + i * vmmm;
-              pin.govvv_aa_j = govvv_mm.data() + j * vmmm;
-              pin.govvv_ab_i = govvv_mn.data() + i * vmn_n;
-              pin.govvv_ab_j = govvv_mn.data() + j * vmn_n;
-              pin.govvv_ba_k = govvv_nm.data() + k * vnm_m;
+              pin.govvv_aa_i = g_aa_i.data();
+              pin.govvv_aa_j = g_aa_j.data();
+              pin.govvv_ab_i = g_ab_i.data();
+              pin.govvv_ab_j = g_ab_j.data();
+              pin.govvv_ba_k = g_ba_k.data();
               pin.t1a_i = t1_maj.data() + i * vmaj;
               pin.t1a_j = t1_maj.data() + j * vmaj;
               pin.t1b_k = t1_min.data() + k * vmin;
@@ -1579,11 +1702,13 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
                 axpy(bgoovv_mm->data() + (i * omaj + j) * vmm, vout.bar_goovv_aa_ij, vmm);
                 axpy(bgoovv_mn->data() + (i * omin + k) * vmn, vout.bar_goovv_ab_ik, vmn);
                 axpy(bgoovv_mn->data() + (j * omin + k) * vmn, vout.bar_goovv_ab_jk, vmn);
-                axpy(bgovvv_mm->data() + i * vmmm, vout.bar_govvv_aa_i, vmmm);
-                axpy(bgovvv_mm->data() + j * vmmm, vout.bar_govvv_aa_j, vmmm);
-                axpy(bgovvv_mn->data() + i * vmn_n, vout.bar_govvv_ab_i, vmn_n);
-                axpy(bgovvv_mn->data() + j * vmn_n, vout.bar_govvv_ab_j, vmn_n);
-                axpy(bgovvv_nm->data() + k * vnm_m, vout.bar_govvv_ba_k, vnm_m);
+                axpy(bg_aa_i.data(), vout.bar_govvv_aa_i, vmmm);
+                axpy(bg_aa_j.data(), vout.bar_govvv_aa_j, vmmm);
+                axpy(bg_ab_i.data(), vout.bar_govvv_ab_i, vmn_n);
+                axpy(bg_ab_j.data(), vout.bar_govvv_ab_j, vmn_n);
+                std::copy_n(vout.bar_govvv_ba_k, vnm_m, bg_ba_k.data());
+                pullback_govvv_slab(omin, vmin, vmaj, k, false, bg_ba_k, b_ov_k, b_vv_maj,
+                                    bar_c_tmp, bar_b_ov_tmp, *bar_b_ov_min, *bar_b_vv_maj);
                 axpy(bt1_maj->data() + i * vmaj, vout.bar_t1a_i, vmaj);
                 axpy(bt1_maj->data() + j * vmaj, vout.bar_t1a_j, vmaj);
                 axpy(bt1_min->data() + k * vmin, vout.bar_t1b_k, vmin);
@@ -1597,6 +1722,18 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
                 axpy(bt2_mn_by_k.data() + k * omaj * vmn, vout.bar_t2ab_k, omaj * vmn);
               }
             }
+            if (do_rev) {
+              pullback_govvv_slab(omaj, vmaj, vmaj, j, true, bg_aa_j, b_ov_j, b_vv_maj, bar_c_tmp,
+                                  bar_b_ov_tmp, *bar_b_ov_maj, *bar_b_vv_maj);
+              pullback_govvv_slab(omaj, vmaj, vmin, j, false, bg_ab_j, b_ov_j, b_vv_min, bar_c_tmp,
+                                  bar_b_ov_tmp, *bar_b_ov_maj, *bar_b_vv_min);
+            }
+          }
+          if (do_rev) {
+            pullback_govvv_slab(omaj, vmaj, vmaj, i, true, bg_aa_i, b_ov_i, b_vv_maj, bar_c_tmp,
+                                bar_b_ov_tmp, *bar_b_ov_maj, *bar_b_vv_maj);
+            pullback_govvv_slab(omaj, vmaj, vmin, i, false, bg_ab_i, b_ov_i, b_vv_min, bar_c_tmp,
+                                bar_b_ov_tmp, *bar_b_ov_maj, *bar_b_vv_min);
           }
         }
         if (do_rev) {
@@ -1612,8 +1749,8 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
   // Channel 1: aab (direct)
   eval_mixed_sector(
       oa, ob, va, vb, eps_oa, eps_ob, eps_va, eps_vb, t1a, t1b, g.fov_a, g.fov_b, t2aa, t2ab,
-      g.goovv_aa, g.goovv_ab, g.gooov_aa, g.gooov_ab, g.gooov_ba, g.govvv_aa, g.govvv_ab,
-      g.govvv_ba, out.e_occ_alpha, out.e_occ_beta, 1,
+      g.goovv_aa, g.goovv_ab, g.gooov_aa, g.gooov_ab, g.gooov_ba, g.ba_ov, g.ba_vv, g.bb_ov,
+      g.bb_vv, out.e_occ_alpha, out.e_occ_beta, 1,
       do_rev ? adj->w_occ_alpha : std::span<const double>{},
       do_rev ? adj->w_occ_beta : std::span<const double>{}, do_rev ? &adj->bar_t1a : nullptr,
       do_rev ? &adj->bar_t1b : nullptr, do_rev ? &adj->bg->bar_fov_a : nullptr,
@@ -1623,8 +1760,8 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
       do_rev ? &adj->bar_t2ab : nullptr, do_rev ? &adj->bg->bar_goovv_aa : nullptr,
       do_rev ? &adj->bg->bar_goovv_ab : nullptr, do_rev ? &adj->bg->bar_gooov_aa : nullptr,
       do_rev ? &adj->bg->bar_gooov_ab : nullptr, do_rev ? &adj->bg->bar_gooov_ba : nullptr,
-      do_rev ? &adj->bg->bar_govvv_aa : nullptr, do_rev ? &adj->bg->bar_govvv_ab : nullptr,
-      do_rev ? &adj->bg->bar_govvv_ba : nullptr);
+      do_rev ? &adj->bg->bar_ba_ov : nullptr, do_rev ? &adj->bg->bar_ba_vv : nullptr,
+      do_rev ? &adj->bg->bar_bb_ov : nullptr, do_rev ? &adj->bg->bar_bb_vv : nullptr);
 
   // Channel 2: abb via exact alpha<->beta spin-flip of the aab AOT kernel.
   if (ob >= 2 && oa >= 1 && vb >= 2 && va >= 1) {
@@ -1646,8 +1783,8 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
     std::vector<double> bgoovv_ba(do_rev ? ob * oa * vb * va : 0, 0.0);
     eval_mixed_sector(
         ob, oa, vb, va, eps_ob, eps_oa, eps_vb, eps_va, t1b, t1a, g.fov_b, g.fov_a, t2bb, t2ba,
-        g.goovv_bb, goovv_ba, g.gooov_bb, g.gooov_ba, g.gooov_ab, g.govvv_bb, g.govvv_ba,
-        g.govvv_ab, out.e_occ_beta, out.e_occ_alpha, 2,
+        g.goovv_bb, goovv_ba, g.gooov_bb, g.gooov_ba, g.gooov_ab, g.bb_ov, g.bb_vv, g.ba_ov,
+        g.ba_vv, out.e_occ_beta, out.e_occ_alpha, 2,
         do_rev ? adj->w_occ_beta : std::span<const double>{},
         do_rev ? adj->w_occ_alpha : std::span<const double>{}, do_rev ? &adj->bar_t1b : nullptr,
         do_rev ? &adj->bar_t1a : nullptr, do_rev ? &adj->bg->bar_fov_b : nullptr,
@@ -1657,8 +1794,8 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
         do_rev ? &bt2_ba : nullptr, do_rev ? &adj->bg->bar_goovv_bb : nullptr,
         do_rev ? &bgoovv_ba : nullptr, do_rev ? &adj->bg->bar_gooov_bb : nullptr,
         do_rev ? &adj->bg->bar_gooov_ba : nullptr, do_rev ? &adj->bg->bar_gooov_ab : nullptr,
-        do_rev ? &adj->bg->bar_govvv_bb : nullptr, do_rev ? &adj->bg->bar_govvv_ba : nullptr,
-        do_rev ? &adj->bg->bar_govvv_ab : nullptr);
+        do_rev ? &adj->bg->bar_bb_ov : nullptr, do_rev ? &adj->bg->bar_bb_vv : nullptr,
+        do_rev ? &adj->bg->bar_ba_ov : nullptr, do_rev ? &adj->bg->bar_ba_vv : nullptr);
     if (do_rev) {
       for (std::size_t i = 0; i < oa; ++i) {
         for (std::size_t k = 0; k < ob; ++k) {
@@ -3387,20 +3524,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
           pack_grad(bt1a, bt1b, bt2aa, bt2ab, bt2bb, y, 1.0);
         });
-    constexpr std::size_t kLambdaWorkspaceBudgetBytes = 1024ULL << 20;
-    response::GmresOptions gmres_opts{};
-    gmres_opts.relative_tolerance = 1.0e-12;
-    gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.max_workspace_bytes = kLambdaWorkspaceBudgetBytes;
-    gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * pack_dim);
-    std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(pack_dim, 1), 64);
-    gmres_opts.restart = restart;
-    auto lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
-    while (lambda_plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 8) {
-      restart = std::max<std::size_t>(8, restart / 2);
-      gmres_opts.restart = restart;
-      lambda_plan = response::prepare_response(lambda_problem, gmres_opts);
-    }
+    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_budget_mib << 20;
 
     // Helper: pull back bar_c_aa, bar_c_bb, bar_c_ab into RI cotangents.
     auto pullback_c_uhf = [&](const std::vector<double>& bc_aa, const std::vector<double>& bc_bb,
@@ -3742,12 +3866,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     if (pack_dim > 0) {
       std::vector<double> rhs_cc(pack_dim, 0.0);
       pack_grad(grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, rhs_cc, -1.0);
-      const auto lam_cc_res =
-          response::solve_response(lambda_plan, lambda_problem, rhs_cc, {}, diag_precond);
-      if (!lam_cc_res.converged()) {
+      const auto lam_cc_res = detail::solve_lambda_budgeted_diis_or_gmres(
+          lambda_problem, rhs_cc, diag_precond, lambda_host_budget_bytes);
+      if (!lam_cc_res.converged) {
         throw std::runtime_error(
             std::string("open-shell UCCSD-F12b Lambda solver did not converge: ") +
-            response::gmres_status_name(lam_cc_res.status));
+            lam_cc_res.status_detail);
       }
       std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
       unpack_lambda(lam_cc_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
@@ -3769,12 +3893,12 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     if (triples_cot.has_value() && pack_dim > 0) {
       std::vector<double> rhs_t(pack_dim, 0.0);
       pack_grad(grad_t1a_t, grad_t1b_t, grad_t2aa_t, grad_t2ab_t, grad_t2bb_t, rhs_t, -1.0);
-      const auto lam_t_res =
-          response::solve_response(lambda_plan, lambda_problem, rhs_t, {}, diag_precond);
-      if (!lam_t_res.converged()) {
+      const auto lam_t_res = detail::solve_lambda_budgeted_diis_or_gmres(
+          lambda_problem, rhs_t, diag_precond, lambda_host_budget_bytes);
+      if (!lam_t_res.converged) {
         throw std::runtime_error(
             std::string("open-shell UHF (T)/(T+) Lambda solver did not converge: ") +
-            response::gmres_status_name(lam_t_res.status));
+            lam_t_res.status_detail);
       }
       std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
       unpack_lambda(lam_t_res.solution, l1a, l1b, l2aa, l2ab, l2bb);

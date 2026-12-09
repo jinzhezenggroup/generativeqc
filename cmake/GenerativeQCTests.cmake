@@ -182,6 +182,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3588_part6_sec43_forces_tests
                        tests/native/test_f12_3588_part6_sec43_forces.cpp)
     set_tests_properties(generativeqc_f12_3588_part6_sec43_forces_tests PROPERTIES TIMEOUT 420)
+    generativeqc_native_test(generativeqc_f12_3602_part4_scaling_tests
+                       tests/native/test_f12_3602_part4_scaling.cpp)
+    set_tests_properties(generativeqc_f12_3602_part4_scaling_tests PROPERTIES TIMEOUT 420)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
@@ -275,6 +278,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_f12_3588_part6_sec43_forces_tests
                        tests/native/test_f12_3588_part6_sec43_forces.cpp)
     set_tests_properties(generativeqc_f12_3588_part6_sec43_forces_tests PROPERTIES TIMEOUT 420)
+    generativeqc_native_test(generativeqc_f12_3602_part4_scaling_tests
+                       tests/native/test_f12_3602_part4_scaling.cpp)
+    set_tests_properties(generativeqc_f12_3602_part4_scaling_tests PROPERTIES TIMEOUT 420)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_phase1_tests PROPERTIES TIMEOUT 900)

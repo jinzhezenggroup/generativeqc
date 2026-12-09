@@ -20,6 +20,7 @@
 #include "integrals/f12_geminal.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_linear_solver_utils.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "response/linear_problem.hpp"
@@ -1927,19 +1928,13 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
             }
           }
         });
-    response::GmresOptions gmres_opts{};
-    gmres_opts.relative_tolerance = 1.0e-12;
-    gmres_opts.absolute_tolerance = 1.0e-14;
-    gmres_opts.restart = std::min<std::size_t>(std::max<std::size_t>(ov_tot, 1), 64);
-    gmres_opts.max_iterations = std::max<std::size_t>(256, 4 * ov_tot);
-    const auto gmres_plan = response::prepare_response(cphf_problem, gmres_opts);
-    const auto gmres_res =
-        response::solve_response(gmres_plan, cphf_problem, rhs_vo, {}, diag_precond);
-    if (!gmres_res.converged()) {
+    const auto cphf_res =
+        detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_vo, 0, true);
+    if (!cphf_res.converged) {
       throw std::runtime_error(std::string("open-shell DF-UHF CPHF failed to converge: ") +
-                               response::gmres_status_name(gmres_res.status));
+                               response::gmres_status_name(cphf_res.gmres_status));
     }
-    z_vo.assign(gmres_res.solution.begin(), gmres_res.solution.end());
+    z_vo.assign(cphf_res.solution.begin(), cphf_res.solution.end());
   }
 
   for (std::size_t a = 0; a < n_vir_a; ++a) {
