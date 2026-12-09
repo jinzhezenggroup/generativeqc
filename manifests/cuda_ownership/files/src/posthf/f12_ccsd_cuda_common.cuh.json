@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_ccsd_cuda_common.cuh",
+  "reason": "Shared CUDA device-buffer RAII, CudaContractionContext/CudaDenseOperations orchestration, and stream-synchronized finite checks for generated F12 CCSD/(T)/(T+) AOT headers; no handwritten scientific residuals or adjoints.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

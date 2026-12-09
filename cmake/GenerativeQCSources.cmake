@@ -155,6 +155,8 @@ function(generativeqc_add_posthf_cc_sources target)
       src/cc/df_source_cuda.cu
       src/posthf/df_mo_response.cu
       src/posthf/df_factor_blocks.cu
+      src/posthf/f12_ccsd_rhf_cuda.cu
+      src/posthf/f12_ccsd_uhf_cuda.cu
       src/posthf/f12_corrections_cuda.cu
       src/posthf/f12_molecular_cuda.cu
       src/posthf/f12_runtime_cuda.cu

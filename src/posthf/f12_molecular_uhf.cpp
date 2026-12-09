@@ -196,6 +196,47 @@ void apply_uhf_coulomb_metric_inverse(const integrals::DensityFittingMetricFacto
                                       const tensor::CpuLinalgPlan& plan) {
   const std::size_t naux = factor.dimension;
   if (cols == 0 || naux == 0) return;
+  // Match the RHF inverse-Cholesky compensated path when cond(J) > 1e7 so
+  // W^T (W * rhs) avoids FP64 cancellation on ill-conditioned RI/JKFIT metrics.
+  if (factor.used_inverse_cholesky) {
+    const double* w = factor.inverse_square_root.data();
+    constexpr std::size_t kScratchBytes = 4ULL * 1024ULL * 1024ULL;
+    const std::size_t max_block_cols =
+        std::max<std::size_t>(1, kScratchBytes / (naux * sizeof(CompensatedDouble)));
+    std::vector<CompensatedDouble> whitened_blk(naux * std::min(cols, max_block_cols));
+    for (std::size_t c0 = 0; c0 < cols; c0 += max_block_cols) {
+      const std::size_t blk = std::min(max_block_cols, cols - c0);
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* wp = w + p * naux;
+        CompensatedDouble* w_row = whitened_blk.data() + p * blk;
+        for (std::size_t j = 0; j < blk; ++j) {
+          CompensatedDouble acc{};
+          const std::size_t c = c0 + j;
+          for (std::size_t q = 0; q <= p; ++q) {
+            if (wp[q] != 0.0) dd_fma(acc, wp[q], rhs[q * cols + c]);
+          }
+          w_row[j] = acc;
+        }
+      }
+      for (std::size_t q = 0; q < naux; ++q) {
+        double* out_row = out + q * cols + c0;
+        for (std::size_t j = 0; j < blk; ++j) {
+          CompensatedDouble acc{};
+          for (std::size_t p = q; p < naux; ++p) {
+            const double wpq = w[p * naux + q];
+            if (wpq != 0.0) {
+              const auto& wv = whitened_blk[p * blk + j];
+              dd_fma(acc, wpq, wv.hi);
+              if (wv.lo != 0.0) dd_fma(acc, wpq, wv.lo);
+            }
+          }
+          const double val = alpha * (acc.hi + acc.lo);
+          out_row[j] = (beta == 0.0) ? val : (beta * out_row[j] + val);
+        }
+      }
+    }
+    return;
+  }
   if (cols == 1) {
     std::vector<double> whitened(naux, 0.0);
     tensor::cpu_gemv('N', naux, naux, factor.inverse_square_root.data(), rhs, whitened.data(), 1.0,
