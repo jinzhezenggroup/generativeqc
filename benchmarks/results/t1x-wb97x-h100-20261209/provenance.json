@@ -1,0 +1,168 @@
+{
+ "schema": "t1x-wb97x-g-provenance/1",
+ "note": "The run archives below hold every per-configuration record. They are not published here; the pilot directory keeps them under stage2/round2/remeasure-G/results/attempts/.",
+ "run_archives": [
+  {
+   "run": "measure-l3",
+   "step": "measure",
+   "path": "${ATTEMPTS}/measure-l3--20261209a/measure-records.tar.gz",
+   "bytes": 4439882,
+   "sha256": "71d9f011a9d228fbd7bf8d1554e68ca7c05422f21187b4cad26f2b574965cce8"
+  },
+  {
+   "run": "measure-l3",
+   "step": "startup-empty",
+   "path": "${ATTEMPTS}/measure-l3--20261209a/startup-empty-records.tar.gz",
+   "bytes": 261997,
+   "sha256": "51522057d7511681a1813d9329adb0cae11d51512e400ac094f63342abb42db8"
+  },
+  {
+   "run": "measure-l3",
+   "step": "startup-warm",
+   "path": "${ATTEMPTS}/measure-l3--20261209a/startup-warm-records.tar.gz",
+   "bytes": 254578,
+   "sha256": "49ec111908ca92e2d389707ebea61e32f5450a4e93dc09f99a65eceffa4743c0"
+  },
+  {
+   "run": "measure-l3",
+   "step": "threads-1",
+   "path": "${ATTEMPTS}/measure-l3--20261209a/threads-1-records.tar.gz",
+   "bytes": 260874,
+   "sha256": "60732de0d2d044f11df50db0cfb8d26e6b2eaf8143262bf4ef9c7fbd523b56a6"
+  },
+  {
+   "run": "measure-l3",
+   "step": "threads-8",
+   "path": "${ATTEMPTS}/measure-l3--20261209a/threads-8-records.tar.gz",
+   "bytes": 260741,
+   "sha256": "2f06028e68eabc5fb49ff5506c44a8f16bb88db104a8988c0b370ed9dcb2c332"
+  },
+  {
+   "run": "measure-l5",
+   "step": "measure",
+   "path": "${ATTEMPTS}/measure-l5--20261209a/measure-records.tar.gz",
+   "bytes": 4500138,
+   "sha256": "3a1a52c8bf65f27caeaaddafc57fdb0bcdd5bac4bcc3c169698206b6e8a3391a"
+  },
+  {
+   "run": "measure-l5",
+   "step": "startup-empty",
+   "path": "${ATTEMPTS}/measure-l5--20261209a/startup-empty-records.tar.gz",
+   "bytes": 267135,
+   "sha256": "32b5767bd078c88f7d19970b8bba80d7f127b1c9e12d9323753630c3182d98c4"
+  },
+  {
+   "run": "measure-l5",
+   "step": "startup-warm",
+   "path": "${ATTEMPTS}/measure-l5--20261209a/startup-warm-records.tar.gz",
+   "bytes": 259107,
+   "sha256": "424204888c61a0a823f66c5fda59c23657cff7a23628da46a485cb894c282f37"
+  },
+  {
+   "run": "extension-l3",
+   "step": "extension",
+   "path": "${ATTEMPTS}/extension-l3--20261209a/extension-records.tar.gz",
+   "bytes": 3487759,
+   "sha256": "cf7a971be51c5804d9fe4a6c7afb3671820a6d7a7567abb06909484cd6563689"
+  },
+  {
+   "run": "extension-l5",
+   "step": "extension",
+   "path": "${ATTEMPTS}/extension-l5--20261209a/extension-records.tar.gz",
+   "bytes": 3523747,
+   "sha256": "fe10922fc52eaf586677e455cda81741a63ca0574b1f04917699b8820a024df8"
+  }
+ ],
+ "relativized_originals": [
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/prelaunch/nb5-build/build-remeasure-on-G.json",
+   "output_file": "build/build.json",
+   "bytes": 7641,
+   "sha256": "aeea238c682734aab3588df47935ca90bc2a87cf128ac09dc32e0e1aa2354b2d"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/prelaunch/nb5-build/campaign-config-remeasure-on-G.json",
+   "output_file": "build/campaign-config.json",
+   "bytes": 3036,
+   "sha256": "38468ddd9ec1565cb794a6dc78ab215d4c5b16c3968bde9b42dceffbf17da65a"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/prelaunch/nb5-build/reference-environment-remeasure-on-G.json",
+   "output_file": "build/reference-environment.json",
+   "bytes": 1335,
+   "sha256": "8a20ef5591ec38d891cd47676a8aaca731020b63b295bc93425f3b0be4d9ab9c"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/scripts/run-remeasure-G.sh",
+   "output_file": "tools/run-remeasure-G.sh",
+   "bytes": 10274,
+   "sha256": "9a174ee4ec0b0d281eb30cdda6132073b8626158904dfc40d893ef7520b58cc6"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/results/analysis/measure-l3/dataset_hours.json",
+   "output_file": "l3/dataset_hours.json.xz",
+   "bytes": 2644,
+   "sha256": "b65212642816d7c9fa4b65ff99e6e236481492b7c715707bb6411f83570281fa"
+  },
+  {
+   "source_file": "${ATTEMPTS}/measure-l3--20261209a/job-context.txt",
+   "output_file": "receipts/measure-l3/job-context.txt",
+   "bytes": 776,
+   "sha256": "ff7c44b2c376a8d4118b1bfdabcd0482df0b9157826d36b77a7a1b038da96add"
+  },
+  {
+   "source_file": "${ATTEMPTS}/measure-l3--20261209a/inputs-check.json",
+   "output_file": "receipts/measure-l3/inputs-check.json",
+   "bytes": 175,
+   "sha256": "c1e26f80f9f8e4679e173aab2cc742ac25ba19d260b0a721df17ead0668fe3bd"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/results/analysis/measure-l5/dataset_hours.json",
+   "output_file": "l5/dataset_hours.json.xz",
+   "bytes": 2639,
+   "sha256": "7f46671f50642c42c0b69388e631a5011a1afada8fd83b60c824f99bfe4f12ad"
+  },
+  {
+   "source_file": "${ATTEMPTS}/measure-l5--20261209a/job-context.txt",
+   "output_file": "receipts/measure-l5/job-context.txt",
+   "bytes": 776,
+   "sha256": "e1759157b0b6116c5014e0846224ed0a15bd69519816034d64c080823f57097b"
+  },
+  {
+   "source_file": "${ATTEMPTS}/measure-l5--20261209a/inputs-check.json",
+   "output_file": "receipts/measure-l5/inputs-check.json",
+   "bytes": 175,
+   "sha256": "c1e26f80f9f8e4679e173aab2cc742ac25ba19d260b0a721df17ead0668fe3bd"
+  },
+  {
+   "source_file": "${ATTEMPTS}/extension-l3--20261209a/job-context.txt",
+   "output_file": "receipts/extension-l3/job-context.txt",
+   "bytes": 780,
+   "sha256": "117324ad51029984fc837087a3057d662e623131874c03377483fd2781769fca"
+  },
+  {
+   "source_file": "${ATTEMPTS}/extension-l3--20261209a/inputs-check.json",
+   "output_file": "receipts/extension-l3/inputs-check.json",
+   "bytes": 186,
+   "sha256": "87ec9a63de091886d170573a1853135b9be9445487979ab599d279e38ea4131b"
+  },
+  {
+   "source_file": "${ATTEMPTS}/extension-l5--20261209a/job-context.txt",
+   "output_file": "receipts/extension-l5/job-context.txt",
+   "bytes": 776,
+   "sha256": "5c97112253a0fd145bfbf6a952884fa38e58a338d81e7faf640fc04511811c27"
+  },
+  {
+   "source_file": "${ATTEMPTS}/extension-l5--20261209a/inputs-check.json",
+   "output_file": "receipts/extension-l5/inputs-check.json",
+   "bytes": 186,
+   "sha256": "87ec9a63de091886d170573a1853135b9be9445487979ab599d279e38ea4131b"
+  },
+  {
+   "source_file": "${PILOT}/stage2/round2/remeasure-G/results/activity/activity-wb97x-remeasure-G.json",
+   "output_file": "activity/activity-wb97x-remeasure-G.json",
+   "bytes": 10831,
+   "sha256": "00f1539c4159248118b2b9e35f84e782fd61a62d1ba729aa43c14aaf2adb35b1"
+  }
+ ]
+}
