@@ -108,6 +108,9 @@ struct SparseDlpnoOptions {
   /** Export per-pair local domains, integral blocks, LMP2 amplitudes, and pair energies for
    *  matched-dense parity audits (disabled by default to avoid extra host memory on large runs). */
   bool export_pair_diagnostics{false};
+  /** Export converged localized CCSD operands, residuals, intermediate Fock blocks, and
+   *  cross-pair transfer adjacency needed for adjoint/Lambda differentiation (#3605 §6.3-§6.4). */
+  bool export_ccsd_adjoint_state{false};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -155,6 +158,16 @@ struct SparseDlpnoWorkStats {
   std::size_t local_3c_blocks_built{0};
   std::size_t local_3c_storage_bytes{0};
   std::size_t global_setup_bytes{0};
+  std::size_t ccsd_transferred_elements{0};
+  std::size_t ccsd_local_contraction_flops{0};
+  double ccsd_sec_per_iter{0.0};
+  std::size_t ccsd_max_active_aux{0};
+  double ccsd_mean_active_aux{0.0};
+  std::size_t ccsd_max_active_occ_loc{0};
+  double ccsd_mean_active_occ_loc{0.0};
+  std::size_t ccsd_max_pno_overlap_neighbors{0};
+  double ccsd_mean_pno_overlap_neighbors{0.0};
+  bool ccsd_used_localized_dressing{false};
   std::size_t peak_pair_state_bytes{0};
   std::size_t peak_triples_bytes{0};
   std::size_t gpu_bucket_count{0};
@@ -186,6 +199,22 @@ struct SparsePairDiagnostic {
   double mp2_pair_energy_pno{0.0};
 };
 
+/** Converged localized CCSD operands, intermediate blocks, residuals, and cross-pair transfer
+ *  maps exposed for matched-dense parity audits and reverse-mode Lambda differentiation. */
+struct SparseCcsdAdjointState {
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_aux{0};
+  std::vector<double> t1;                                   // [n_occ, n_vir]
+  std::vector<double> r1_final;                             // [n_occ, n_vir]
+  std::vector<double> f_oo_final;                           // [n_occ, n_occ]
+  std::vector<std::vector<double>> f_vv_pairs;              // per pair [r_p, r_p] = Q_p^T F_vv Q_p
+  std::vector<std::vector<double>> t2_pno;                  // per pair [r_p, r_p]
+  std::vector<std::vector<double>> r2_pno_final;            // per pair [r_p, r_p]
+  std::vector<std::vector<double>> q_pno;                   // per pair [n_vir, r_p]
+  std::vector<std::vector<std::size_t>> overlapping_pairs;  // cross-pair PNO transfer graph
+};
+
 /** Complete energy breakdown, convergence telemetry, timings, and work statistics. */
 struct SparseDlpnoResult {
   double hf_energy{0.0};
@@ -207,6 +236,7 @@ struct SparseDlpnoResult {
   SparseDlpnoTimingBreakdown timing{};
   SparseDlpnoWorkStats stats{};
   std::vector<SparsePairDiagnostic> pair_diagnostics;
+  SparseCcsdAdjointState ccsd_adjoint_state{};
 };
 
 /** Execute bounded sparse-block Smooth/Hard DLPNO-MP2/CCSD/(T0)/(T1) on CPU. */

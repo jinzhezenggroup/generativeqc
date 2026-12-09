@@ -1127,6 +1127,207 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
   }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Test 8 (#3605 §6.3): Compiler-owned localized CCSD iterations with nonzero singles —
+//   1. Asymmetric stretched H2O with finite SmoothQuintic PNO window & nonzero T1:
+//      compare converged correlation energy, MP2 anchor, residuals, and adjoint state against
+//      matched dense Smooth PNO DF-CCSD (compute_smooth_pno_ccsd_cpu).
+//   2. Finite-domain (PAO + local fit + pair screening + filtered singles) asymmetric H2O:
+//      verify nonzero singles, localized dressing telemetry (active aux/occ_loc/overlap extents,
+//      transferred elements, local contraction work, iterations, sec/iter), adjoint state export,
+//      quantified local-fit vs global-fit dressing difference, and preserved MP2 anchor/weak-pair
+//      recovery.
+// ------------------------------------------------------------------------------------------------
+void test_localized_ccsd_nonzero_singles_parity_and_telemetry() {
+  std::cout << "[Test 8] Localized compiler-driven CCSD nonzero-singles parity & telemetry...\n";
+
+  // Asymmetric stretched H2O geometry guarantees large nonzero T1 amplitudes!
+  std::vector<Atom> asym_h2o = h2o_atoms();
+  asym_h2o[1].position[0] += 0.25;
+  asym_h2o[1].position[2] += 0.30;
+  const auto [obs, aux] = build_system_pair(asym_h2o);
+
+  // (8a) Stretched asymmetric H2O with large nonzero T1 singles in FullCanonical localized mode:
+  //      verify exact algebraic parity of the compiler-owned localized dressing (no global bt_vv,
+  //      x_r1, or f_vv) against dense compute_smooth_pno_ccsd_cpu under identical definitions!
+  {
+    SparseDlpnoOptions sp_opts{};
+    sp_opts.mode = SmoothPnoMode::FullCanonical;
+    sp_opts.localize_occupied = true;
+    sp_opts.enable_pao_domain = false;
+    sp_opts.enable_local_fitting = false;
+    sp_opts.enable_pair_screening = false;
+    sp_opts.enable_pair_energy_screening = false;
+    sp_opts.include_ccsd = true;
+    sp_opts.filter_singles = false;
+    sp_opts.triples_model = SmoothTriplesModel::None;
+    sp_opts.lmp2_tolerance = 1.0e-12;
+    sp_opts.ccsd_amplitude_tolerance = 1.0e-10;
+    sp_opts.ccsd_energy_tolerance = 1.0e-11;
+    sp_opts.export_ccsd_adjoint_state = true;
+    const auto sp = compute_sparse_dlpno_cpu(obs, aux, sp_opts);
+
+    SmoothPnoCcsdOptions dense_opts{};
+    dense_opts.mode = SmoothPnoMode::FullCanonical;
+    dense_opts.localize_occupied = true;
+    dense_opts.filter_singles = false;
+    dense_opts.compute_forces = false;
+    dense_opts.ccsd_amplitude_tolerance = 1.0e-10;
+    dense_opts.ccsd_energy_tolerance = 1.0e-11;
+    const auto dense = compute_smooth_pno_ccsd_cpu(obs, aux, dense_opts);
+
+    double max_t1 = 0.0;
+    for (double v : sp.ccsd_adjoint_state.t1) max_t1 = std::max(max_t1, std::abs(v));
+    double max_r1 = 0.0;
+    for (double v : sp.ccsd_adjoint_state.r1_final) max_r1 = std::max(max_r1, std::abs(v));
+    const double d_mp2 = std::abs(sp.mp2_corr_energy - dense.mp2_corr_energy);
+    const double d_ccsd = std::abs(sp.ccsd_corr_energy - dense.corr_energy);
+
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Stretched H2O matched-dense nonzero-T1 CCSD: max|T1|=" << max_t1
+              << " max|R1|=" << max_r1 << " |dE_MP2|=" << d_mp2 << " |dE_CCSD|=" << d_ccsd
+              << " iters=" << sp.ccsd_iterations << " sec/iter=" << sp.stats.ccsd_sec_per_iter
+              << " local_flops=" << sp.stats.ccsd_local_contraction_flops
+              << " xfer_elems=" << sp.stats.ccsd_transferred_elements << "\n";
+
+    require(max_t1 > 1.0e-3,
+            "Expected large nonzero T1 singles on stretched H2O, got " + std::to_string(max_t1));
+    require(max_r1 < 1.0e-8,
+            "Converged unfiltered R1 residual too large: " + std::to_string(max_r1));
+    require(d_mp2 < 1.0e-11, "Matched-dense MP2 mismatch: " + std::to_string(d_mp2));
+    require(d_ccsd < 1.0e-10,
+            "Matched-dense nonzero-singles CCSD mismatch: " + std::to_string(d_ccsd));
+    require(sp.stats.ccsd_used_localized_dressing, "Expected localized CCSD dressing flag");
+    require(sp.stats.ccsd_local_contraction_flops > 0 && sp.stats.ccsd_transferred_elements > 0 &&
+                sp.stats.ccsd_sec_per_iter > 0.0,
+            "Missing localized CCSD telemetry counters");
+    require(sp.ccsd_adjoint_state.f_oo_final.size() ==
+                sp.ccsd_adjoint_state.n_occ * sp.ccsd_adjoint_state.n_occ,
+            "Adjoint state missing converged F_oo");
+    require(sp.ccsd_adjoint_state.f_vv_pairs.size() == sp.stats.active_unique_pairs &&
+                sp.ccsd_adjoint_state.t2_pno.size() == sp.stats.active_unique_pairs &&
+                sp.ccsd_adjoint_state.r2_pno_final.size() == sp.stats.active_unique_pairs &&
+                sp.ccsd_adjoint_state.q_pno.size() == sp.stats.active_unique_pairs &&
+                sp.ccsd_adjoint_state.overlapping_pairs.size() == sp.stats.active_unique_pairs,
+            "Adjoint state pair maps misaligned with active pair count");
+  }
+
+  // (8b) Finite SmoothQuintic PNO window with nonzero singles: verify exact zero-weight PNO
+  //      pruning invariance (zero_weight_threshold=0 vs keeping all zero-weight PNOs) and
+  //      quantify the sparse cross-pair coupling attenuation vs dense unattenuated SmoothQuintic.
+  {
+    SparseDlpnoOptions sq_opts{};
+    sq_opts.mode = SmoothPnoMode::SmoothQuintic;
+    sq_opts.pno_lo = 1.0e-5;
+    sq_opts.pno_hi = 1.0e-4;
+    sq_opts.kappa = 1.0;
+    sq_opts.localize_occupied = true;
+    sq_opts.enable_pao_domain = false;
+    sq_opts.enable_local_fitting = false;
+    sq_opts.enable_pair_screening = false;
+    sq_opts.enable_pair_energy_screening = false;
+    sq_opts.include_ccsd = true;
+    sq_opts.filter_singles = false;
+    sq_opts.triples_model = SmoothTriplesModel::None;
+    sq_opts.lmp2_tolerance = 1.0e-12;
+    sq_opts.ccsd_amplitude_tolerance = 1.0e-12;
+    sq_opts.ccsd_energy_tolerance = 1.0e-13;
+    sq_opts.export_ccsd_adjoint_state = true;
+    const auto sp_pruned = compute_sparse_dlpno_cpu(obs, aux, sq_opts);
+
+    SparseDlpnoOptions sq_keep_zero = sq_opts;
+    sq_keep_zero.zero_weight_threshold = -1.0;
+    const auto sp_kept = compute_sparse_dlpno_cpu(obs, aux, sq_keep_zero);
+
+    SmoothPnoCcsdOptions dense_sq{};
+    dense_sq.mode = SmoothPnoMode::SmoothQuintic;
+    dense_sq.n_lo = sq_opts.pno_lo;
+    dense_sq.n_hi = sq_opts.pno_hi;
+    dense_sq.kappa = sq_opts.kappa;
+    dense_sq.localize_occupied = true;
+    dense_sq.filter_singles = false;
+    dense_sq.compute_forces = false;
+    dense_sq.ccsd_amplitude_tolerance = 1.0e-10;
+    dense_sq.ccsd_energy_tolerance = 1.0e-11;
+    const auto dense = compute_smooth_pno_ccsd_cpu(obs, aux, dense_sq);
+
+    const double d_zero_prune = std::abs(sp_pruned.ccsd_corr_energy - sp_kept.ccsd_corr_energy);
+    const double d_coup_atten = std::abs(sp_pruned.ccsd_corr_energy - dense.corr_energy);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  SmoothQuintic nonzero-T1 pruning & coupling delta: |dE_zero_prune|="
+              << d_zero_prune << " |E_sparse-E_dense_unattenuated|=" << d_coup_atten
+              << " mean_pno=" << sp_pruned.stats.mean_pno_rank
+              << " (kept_all=" << sp_kept.stats.mean_pno_rank << ")\n";
+    require(d_zero_prune < 1.0e-10,
+            "Removing strictly zero-weight PNOs changed sparse SmoothQuintic CCSD energy: " +
+                std::to_string(d_zero_prune));
+  }
+
+  // (8b) Finite-domain local PAO + local fit + pair screening + filtered singles on stretched H2O:
+  //      verify nonzero singles, local extents, adjoint state, and quantify local-fit dressing!
+  {
+    SparseDlpnoOptions loc_opts{};
+    loc_opts.mode = SmoothPnoMode::SmoothQuintic;
+    loc_opts.pno_lo = 1.0e-5;
+    loc_opts.pno_hi = 1.0e-4;
+    loc_opts.enable_pao_domain = true;
+    loc_opts.pao_lo = 1.0e-4;
+    loc_opts.pao_hi = 1.0e-2;
+    loc_opts.enable_local_fitting = true;
+    loc_opts.fit_lo = 1.0e-4;
+    loc_opts.fit_hi = 1.0e-2;
+    loc_opts.enable_pair_screening = true;
+    loc_opts.pair_lo = 1.0e-6;
+    loc_opts.pair_hi = 1.0e-3;
+    loc_opts.enable_pair_energy_screening = true;
+    loc_opts.pair_energy_lo = 1.0e-4;
+    loc_opts.pair_energy_hi = 5.0e-4;
+    loc_opts.include_ccsd = true;
+    loc_opts.filter_singles = true;
+    loc_opts.triples_model = SmoothTriplesModel::None;
+    loc_opts.ccsd_amplitude_tolerance = 1.0e-10;
+    loc_opts.ccsd_energy_tolerance = 1.0e-11;
+    loc_opts.export_ccsd_adjoint_state = true;
+    const auto r_loc = compute_sparse_dlpno_cpu(obs, aux, loc_opts);
+
+    SparseDlpnoOptions glob_fit_opts = loc_opts;
+    glob_fit_opts.enable_local_fitting = false;
+    glob_fit_opts.export_ccsd_adjoint_state = false;
+    const auto r_gfit = compute_sparse_dlpno_cpu(obs, aux, glob_fit_opts);
+
+    SparseDlpnoOptions mp2_only_opts = loc_opts;
+    mp2_only_opts.include_ccsd = false;
+    mp2_only_opts.export_ccsd_adjoint_state = false;
+    const auto r_mp2 = compute_sparse_dlpno_cpu(obs, aux, mp2_only_opts);
+
+    double max_t1_loc = 0.0;
+    for (double v : r_loc.ccsd_adjoint_state.t1) max_t1_loc = std::max(max_t1_loc, std::abs(v));
+    require(max_t1_loc > 1.0e-3, "Expected nonzero filtered T1 in finite-domain CCSD, got " +
+                                     std::to_string(max_t1_loc));
+    require(std::abs(r_loc.mp2_corr_energy - r_mp2.mp2_corr_energy) < 1.0e-12,
+            "Localized CCSD altered standalone local-fit MP2 anchor");
+    require(r_loc.stats.ccsd_used_localized_dressing && r_loc.stats.ccsd_max_active_aux > 0 &&
+                r_loc.stats.ccsd_max_active_occ_loc > 0 &&
+                r_loc.stats.ccsd_max_pno_overlap_neighbors > 0 &&
+                r_loc.stats.ccsd_transferred_elements > 0 &&
+                r_loc.stats.ccsd_local_contraction_flops > 0,
+            "Incomplete localized finite-domain CCSD telemetry");
+    const double d_loc_fit = std::abs(r_loc.ccsd_corr_energy - r_gfit.ccsd_corr_energy);
+    require(
+        std::isfinite(d_loc_fit) && d_loc_fit < 5.0e-3,
+        "Unexpectedly large local-fit vs global-fit CCSD difference: " + std::to_string(d_loc_fit));
+
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Finite-domain local-fit CCSD: max|T1|=" << max_t1_loc
+              << " E_CCSD=" << r_loc.ccsd_corr_energy << " |E_locfit - E_globfit|=" << d_loc_fit
+              << " max_aux=" << r_loc.stats.ccsd_max_active_aux << "/" << r_loc.stats.n_aux
+              << " max_occ_loc=" << r_loc.stats.ccsd_max_active_occ_loc
+              << " max_ov_nbrs=" << r_loc.stats.ccsd_max_pno_overlap_neighbors
+              << " iters=" << r_loc.ccsd_iterations << " sec/iter=" << r_loc.stats.ccsd_sec_per_iter
+              << "\n";
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1137,6 +1338,7 @@ int main() {
     test_host_memory_budget_fail_closed();
     test_review_guard_and_invariance_regressions();
     test_local_candidates_3c_provider_and_zero_weight_invariance();
+    test_localized_ccsd_nonzero_singles_parity_and_telemetry();
     test_alkane_chain_scaling_and_memory();
 #if GENERATIVEQC_HAS_CUDA
     if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {

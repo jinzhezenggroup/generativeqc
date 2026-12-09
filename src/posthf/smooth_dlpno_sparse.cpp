@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "f12/generated_smooth_sparse_cc_cpu.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 
 namespace generativeqc::local_cc {
@@ -21,6 +22,54 @@ namespace {
 
 using namespace detail;
 using Clock = std::chrono::steady_clock;
+
+// Thread-local CpuLinalgPlan binding so compiler-generated smooth_sparse_cc_aot HostGemmFn
+// callbacks dispatch directly into generativeqc::tensor::cpu_gemm without closure overhead.
+thread_local const tensor::CpuLinalgPlan* g_sparse_cc_linalg_plan = nullptr;
+
+class ScopedSparseCcLinalgPlan {
+ public:
+  explicit ScopedSparseCcLinalgPlan(const tensor::CpuLinalgPlan& plan) noexcept
+      : previous_(g_sparse_cc_linalg_plan) {
+    g_sparse_cc_linalg_plan = &plan;
+  }
+  ~ScopedSparseCcLinalgPlan() noexcept { g_sparse_cc_linalg_plan = previous_; }
+  ScopedSparseCcLinalgPlan(const ScopedSparseCcLinalgPlan&) = delete;
+  ScopedSparseCcLinalgPlan& operator=(const ScopedSparseCcLinalgPlan&) = delete;
+
+ private:
+  const tensor::CpuLinalgPlan* previous_;
+};
+
+void dispatch_sparse_aot_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
+                              std::size_t k, double alpha, const double* a, std::size_t lda,
+                              const double* b, std::size_t ldb, double beta, double* c,
+                              std::size_t ldc) {
+  const std::size_t expected_lda = trans_a ? m : k;
+  const std::size_t expected_ldb = trans_b ? k : n;
+  if (lda == expected_lda && ldb == expected_ldb && ldc == n) {
+    const tensor::CpuLinalgPlan default_plan{};
+    const tensor::CpuLinalgPlan& plan =
+        g_sparse_cc_linalg_plan != nullptr ? *g_sparse_cc_linalg_plan : default_plan;
+    tensor::cpu_gemm(trans_a ? 'T' : 'N', trans_b ? 'T' : 'N', m, n, k, a, b, c, alpha, beta, plan);
+    return;
+  }
+  for (std::size_t i = 0; i < m; ++i) {
+    for (std::size_t j = 0; j < n; ++j) {
+      double acc = 0.0;
+      for (std::size_t p = 0; p < k; ++p) {
+        const double av = trans_a ? a[p * lda + i] : a[i * lda + p];
+        const double bv = trans_b ? b[j * ldb + p] : b[p * ldb + j];
+        acc += av * bv;
+      }
+      c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * acc;
+    }
+  }
+}
+
+void ensure_aot_arena(std::vector<double>& arena, std::size_t required) {
+  if (arena.size() < required) arena.resize(required, 0.0);
+}
 
 double elapsed_sec(Clock::time_point t0, Clock::time_point t1) noexcept {
   return std::chrono::duration<double>(t1 - t0).count();
@@ -2270,26 +2319,76 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       for (std::size_t idx = 0; idx < r * r; ++idx) out[idx] = w_p * sp.t2_pno[idx];
     }
   };
+  // Smoothly attenuate intra-pair T2 contractions (PP ladder, W_kl_ij, F_vv * T) by
+  // w_pno[a]*w_pno[b] in SmoothQuintic so removing a strictly zero-weight PNO direction (w_pno ==
+  // 0) preserves the residual and converged energy identically to machine precision (strictly C2 at
+  // pno_lo).
+  auto build_self_weighted_t2 = [&](const SparsePair& sp, std::vector<double>& out) {
+    const std::size_t r = sp.r_pno;
+    out.assign(r * r, 0.0);
+    if (r == 0) return;
+    if (options.mode == SmoothPnoMode::SmoothQuintic) {
+      for (std::size_t a = 0; a < r; ++a) {
+        const double wa = sp.w_pno[a];
+        for (std::size_t b = 0; b < r; ++b) {
+          out[a * r + b] = wa * sp.w_pno[b] * sp.t2_pno[a * r + b];
+        }
+      }
+    } else {
+      out = sp.t2_pno;
+    }
+  };
 
-  // Preflight CCSD live working set (dressed 3-index DF, X_r1, AO-ring caches, residuals, and
-  // DIIS history).
+  // Record cross-pair PNO overlap neighbor telemetry for #3605 §6.3.
+  {
+    std::size_t n_ov_active = 0;
+    std::size_t sum_ov_nbrs = 0;
+    std::size_t sum_aux_cc = 0;
+    for (std::size_t p = 0; p < n_pairs; ++p) {
+      if (pairs[p].r_pno == 0) continue;
+      ++n_ov_active;
+      const std::size_t deg = overlapping_pairs[p].size();
+      stats.ccsd_max_pno_overlap_neighbors = std::max(stats.ccsd_max_pno_overlap_neighbors, deg);
+      sum_ov_nbrs += deg;
+      const std::size_t m_aux = pairs[p].fit.use_global_df ? naux : pairs[p].fit.active_aux.size();
+      stats.ccsd_max_active_aux = std::max(stats.ccsd_max_active_aux, m_aux);
+      sum_aux_cc += m_aux;
+    }
+    if (n_ov_active > 0) {
+      stats.ccsd_mean_pno_overlap_neighbors =
+          static_cast<double>(sum_ov_nbrs) / static_cast<double>(n_ov_active);
+      stats.ccsd_mean_active_aux =
+          static_cast<double>(sum_aux_cc) / static_cast<double>(n_ov_active);
+    }
+  }
+
+  // Preflight CCSD live working set (localized pair-X, dressed OO/VO DF, AO-ring caches,
+  // residuals, and DIIS history — zero global bt_vv[naux, V, V], x_r1[naux, O, V], or f_vv[V, V]).
   const bool use_ao_ring = options.enable_pao_domain && !u_v.empty();
   std::size_t ao_ring_bytes = 0;
-  if (use_ao_ring) {
-    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
-      if (pairs[pid].r_pno == 0) continue;
-      ao_ring_bytes = checked_add_size(
-          ao_ring_bytes, checked_mul_size(nbf * pairs[pid].r_pno, sizeof(double), "u_pno bytes"),
-          "CCSD u_pno bytes");
+  std::size_t pair_x_bytes = 0;
+  for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+    const std::size_t r = pairs[pid].r_pno;
+    if (r == 0) continue;
+    const std::size_t mult = (pairs[pid].i == pairs[pid].j) ? 1 : 2;
+    pair_x_bytes = checked_add_size(
+        pair_x_bytes, checked_mul_size(mult * naux * r, sizeof(double), "CCSD pair_x bytes"),
+        "CCSD pair_x total bytes");
+    if (use_ao_ring) {
+      ao_ring_bytes =
+          checked_add_size(ao_ring_bytes, checked_mul_size(nbf * r, sizeof(double), "u_pno bytes"),
+                           "CCSD u_pno bytes");
     }
+  }
+  if (use_ao_ring) {
     ao_ring_bytes = checked_add_size(
         ao_ring_bytes, checked_mul_size(n_occ * naux * nbf, sizeof(double), "b_ov_u bytes"),
         "CCSD AO-ring bytes");
   }
   const std::size_t ccsd_dof_bytes = (ov + t2_packed_len) * sizeof(double);
-  const std::size_t ccsd_scratch_bytes =
-      (naux * oo + 2 * naux * ov + naux * vv + n_mo * n_mo + 3 * (ov + t2_packed_len)) *
-      sizeof(double);
+  const std::size_t ccsd_scratch_bytes = checked_add_size(
+      (naux * oo + naux * ov + n_mo * n_mo + 3 * (ov + t2_packed_len)) * sizeof(double),
+      pair_x_bytes, "CCSD scratch bytes");
   std::size_t ccsd_base_live =
       checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + ccsd_scratch_bytes,
                        ao_ring_bytes, "CCSD live working set");
@@ -2303,12 +2402,22 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   std::vector<double> t1(ov, 0.0);
   std::vector<std::vector<double>> ccsd_diis_vecs, ccsd_diis_errs;
 
-  // Reusable iteration scratch buffers (all at most O(N^3) memory, NEVER O^2 V^2).
+  // Reusable iteration scratch buffers (localized: NO global bt_vv, NO global x_r1, NO global
+  // f_vv).
   std::vector<double> bt_oo(naux * oo, 0.0);
   std::vector<double> bt_vo(naux * ov, 0.0);
-  std::vector<double> bt_vv(naux * vv, 0.0);
   std::vector<double> f_t(n_mo * n_mo, 0.0);
-  std::vector<double> x_r1(naux * ov, 0.0);
+  std::vector<std::vector<double>> x_pair_ij(n_pairs), x_pair_ji(n_pairs);
+  std::vector<std::vector<double>> f_vv_pairs(n_pairs);
+  std::vector<std::vector<double>> xa_q(n_pairs), xb_q(n_pairs);
+  std::vector<std::vector<double>> bvo_q_i(n_pairs), bvo_q_j(n_pairs);
+  std::vector<double> aot_arena;
+  std::vector<double> r1_last(ov, 0.0);
+  std::vector<double> f_oo_last(oo, 0.0);
+  std::vector<std::vector<double>> r2_pno_last(n_pairs);
+  std::size_t dress_occ_loc_sum = 0;
+  std::size_t dress_occ_loc_count = 0;
+  ScopedSparseCcLinalgPlan scoped_aot_plan(plan);
 
   auto eval_ccsd_corr_energy = [&]() {
     double e_t2 = 0.0;
@@ -2335,7 +2444,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     double e_t1t1 = 0.0;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
-      if (sp.r_pno == 0) continue;
+      const double w_cc = pair_cc_weight(sp);
+      if (w_cc <= 0.0) continue;
       const double mult = (sp.i == sp.j) ? 1.0 : 2.0;
       double acc = 0.0;
       for (std::size_t p = 0; p < naux; ++p) {
@@ -2343,7 +2453,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         acc += 2.0 * vp[sp.i * n_occ + sp.i] * vp[sp.j * n_occ + sp.j] -
                vp[sp.i * n_occ + sp.j] * vp[sp.j * n_occ + sp.i];
       }
-      e_t1t1 += mult * pair_cc_weight(sp) * acc;
+      e_t1t1 += mult * w_cc * acc;
     }
     return e_t2 + e_t1t1 + result.mp2_pno_recovery_energy;
   };
@@ -2370,7 +2480,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         double rmax = 0.0;
         for (std::size_t a = 0; a < sp.r_pno; ++a)
           rmax = std::max(rmax, std::abs(u_pno[pid][mu * sp.r_pno + a]));
-        if (rmax > 1.0e-10) ao_pno_u[pid].push_back(mu);
+        if (rmax > 1.0e-12) ao_pno_u[pid].push_back(mu);
       }
       stats.contraction_flops += 2 * nbf * sp.r_pno * n_vir;
     }
@@ -2388,23 +2498,28 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 #endif
 
   for (std::size_t iter = 1; iter <= options.ccsd_max_iterations; ++iter) {
+    namespace sparse_aot = generativeqc::cc::smooth_sparse_cc_aot;
+    double max_abs_t1 = 0.0;
+    for (double v : t1) max_abs_t1 = std::max(max_abs_t1, std::abs(v));
+    const bool t1_nonzero = max_abs_t1 > 1.0e-15;
+
     // ------------------------------------------------------------------------------------------
-    // Step 4.1: Update T1-dressed 3-index DF factors (bt_oo, bt_vo, bt_vv) and Fock matrix f_t.
+    // Step 4.1: Update T1-dressed 3-index DF factors (bt_oo, bt_vo) and Fock matrix f_t WITHOUT
+    // materializing global bt_vv[naux, V, V]:
     //   bt_oo[P, i, j] = b_oo[P, i, j] + sum_a b_ov[P, i, a] * t1[j, a]
-    //   bt_ov[P, i, a] = b_ov[P, i, a] (constant)
-    //   bt_vv[P, a, b] = b_vv[P, a, b] - sum_k t1[k, a] * b_ov[P, k, b]
     //   bt_vo[P, a, i] = b_ov[P, i, a] + sum_b b_vv[P, a, b] * t1[i, b]
     //                                  - sum_k t1[k, a] * bt_oo[P, k, i]
+    //   f_t[vv] Coulomb term uses the exact identity:
+    //     sum_P c2[P] * bt_vv[P] = sum_P c2[P] * b_vv[P] - T1^T * (sum_P c2[P] * b_ov[P]).
     // ------------------------------------------------------------------------------------------
     bt_oo = b_oo;
-    tensor::cpu_gemm('N', 'T', naux * n_occ, n_occ, n_vir, b_ov.data(), t1.data(), bt_oo.data(),
-                     1.0, 1.0, plan);
-    stats.contraction_flops += 2 * naux * oo * n_vir;
+    if (t1_nonzero) {
+      tensor::cpu_gemm('N', 'T', naux * n_occ, n_occ, n_vir, b_ov.data(), t1.data(), bt_oo.data(),
+                       1.0, 1.0, plan);
+      stats.contraction_flops += 2 * naux * oo * n_vir;
+    }
 
-    bt_vv = b_vv;
     for (std::size_t p = 0; p < naux; ++p) {
-      tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_occ, t1.data(), b_ov.data() + p * ov,
-                       bt_vv.data() + p * vv, -1.0, 1.0, plan);
       double* bvo_p = bt_vo.data() + p * ov;
       const double* bov_p = b_ov.data() + p * ov;
       for (std::size_t a = 0; a < n_vir; ++a) {
@@ -2412,12 +2527,16 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           bvo_p[a * n_occ + i] = bov_p[i * n_vir + a];
         }
       }
-      tensor::cpu_gemm('N', 'T', n_vir, n_occ, n_vir, b_vv.data() + p * vv, t1.data(), bvo_p, 1.0,
-                       1.0, plan);
-      tensor::cpu_gemm('T', 'N', n_vir, n_occ, n_occ, t1.data(), bt_oo.data() + p * oo, bvo_p, -1.0,
-                       1.0, plan);
+      if (t1_nonzero) {
+        tensor::cpu_gemm('N', 'T', n_vir, n_occ, n_vir, b_vv.data() + p * vv, t1.data(), bvo_p, 1.0,
+                         1.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, n_occ, n_occ, t1.data(), bt_oo.data() + p * oo, bvo_p,
+                         -1.0, 1.0, plan);
+      }
     }
-    stats.contraction_flops += 2 * naux * (vv * n_occ + vv * n_occ + ov * n_occ);
+    if (t1_nonzero) {
+      stats.contraction_flops += 2 * naux * (vv * n_occ + ov * n_occ);
+    }
 
     // Exact T1-dressed Fock matrix f_t = L_bra^T h_eff L_ket + sum_P (2 tr_oo bt[P] - bt_o * bt_o).
     {
@@ -2439,15 +2558,16 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                        0.0, plan);
       stats.contraction_flops += 4 * n_mo * n_mo * n_mo;
 
+      std::vector<double> c2_vec(naux, 0.0);
       std::vector<double> bt_col_o(n_mo * n_occ, 0.0), bt_row_o(n_occ * n_mo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
         const double* boo = bt_oo.data() + p * oo;
         const double* bov = b_ov.data() + p * ov;
         const double* bvo = bt_vo.data() + p * ov;
-        const double* bvv_p = bt_vv.data() + p * vv;
         double tr_oo = 0.0;
         for (std::size_t k = 0; k < n_occ; ++k) tr_oo += boo[k * n_occ + k];
         const double c2 = 2.0 * tr_oo;
+        c2_vec[p] = c2;
         for (std::size_t i = 0; i < n_occ; ++i) {
           for (std::size_t j = 0; j < n_occ; ++j) {
             const double v = boo[i * n_occ + j];
@@ -2464,67 +2584,92 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             bt_col_o[(n_occ + a) * n_occ + i] = v_vo;
           }
         }
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            f_t[(n_occ + a) * n_mo + (n_occ + b)] += c2 * bvv_p[a * n_vir + b];
-          }
-        }
         tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_occ, bt_col_o.data(), bt_row_o.data(), f_t.data(),
                          -1.0, 1.0, plan);
       }
-      stats.contraction_flops += 2 * naux * n_mo * n_mo * n_occ;
+      // Exact Coulomb contribution to f_t[vv] without forming global bt_vv:
+      std::vector<double> j_vv(vv, 0.0);
+      tensor::cpu_gemv('T', naux, vv, b_vv.data(), c2_vec.data(), j_vv.data(), 1.0, 0.0, plan);
+      if (t1_nonzero) {
+        std::vector<double> j_ov(ov, 0.0);
+        tensor::cpu_gemv('T', naux, ov, b_ov.data(), c2_vec.data(), j_ov.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_occ, t1.data(), j_ov.data(), j_vv.data(), -1.0,
+                         1.0, plan);
+        stats.contraction_flops += 2 * (naux * ov + vv * n_occ);
+      }
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          f_t[(n_occ + a) * n_mo + (n_occ + b)] += j_vv[a * n_vir + b];
+        }
+      }
+      stats.contraction_flops += 2 * naux * (n_mo * n_mo * n_occ + vv);
     }
 
     // ------------------------------------------------------------------------------------------
-    // Step 4.2: Form shared sparse intermediate X_r1[P, i, a] = sum_{j in N(i), b} U2[i,j,a,b]
-    // * b_ov[P, j, b]. Reused across R1 (vvov & ooov), F_vv, F_oo, and Coulomb W1 ring!
+    // Step 4.2: Form localized pair-PNO X blocks via compiler-generated AOT kernel
+    //   x_pair_ij[pid][P, a_p] = sum_{b_p} (B_ov[P, j, :] Q_p)[b_p] * u_c[a_p, b_p]
+    //   x_pair_ji[pid][P, a_p] = sum_{b_p} (B_ov[P, i, :] Q_p)[b_p] * u_c[b_p, a_p]
+    // eliminating global x_r1[naux, O, V]!
     // ------------------------------------------------------------------------------------------
-    std::fill(x_r1.begin(), x_r1.end(), 0.0);
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
+      x_pair_ij[pid].clear();
+      x_pair_ji[pid].clear();
       if (r == 0) continue;
-      const std::size_t rr = r * r;
       const double w_cc = pair_cc_weight(sp);
       if (w_cc <= 0.0) continue;
-      // u_ij[a, b] = 2 T_c[a, b] - T_c[b, a] using smoothly attenuated coupled T2 so both
-      // pair_energy_lo and pno_lo cutoffs remain C2-continuous in X_r1.
+
       std::vector<double> t_c;
       build_coupled_t2(sp, t_c);
-      std::vector<double> u_ij(rr, 0.0);
-      for (std::size_t a = 0; a < r; ++a) {
-        for (std::size_t b = 0; b < r; ++b) {
-          u_ij[a * r + b] = 2.0 * t_c[a * r + b] - t_c[b * r + a];
-        }
-      }
 
-      auto accum_dir = [&](std::size_t occ_a, std::size_t occ_b, bool transpose_u) {
-        std::vector<double> b_occ(naux * n_vir, 0.0);
-        for (std::size_t p = 0; p < naux; ++p) {
-          std::copy_n(b_ov.data() + (p * n_occ + occ_b) * n_vir, n_vir, b_occ.data() + p * n_vir);
+      auto project_b_ov_pair = [&](std::size_t occ_b, std::vector<double>& bq) {
+        bq.assign(naux * r, 0.0);
+        if (use_ao_ring && !ao_pno_u[pid].empty() && ao_pno_u[pid].size() < n_vir) {
+          const auto& aos = ao_pno_u[pid];
+          const std::size_t m_ao = aos.size();
+          std::vector<double> b_sub(naux * m_ao, 0.0), u_sub(m_ao * r, 0.0);
+          for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t u = 0; u < m_ao; ++u) {
+              b_sub[p * m_ao + u] = b_ov_u[occ_b][p * nbf + aos[u]];
+            }
+          }
+          for (std::size_t u = 0; u < m_ao; ++u) {
+            std::copy_n(u_pno[pid].data() + aos[u] * r, r, u_sub.data() + u * r);
+          }
+          tensor::cpu_gemm('N', 'N', naux, r, m_ao, b_sub.data(), u_sub.data(), bq.data(), 1.0, 0.0,
+                           plan);
+          stats.contraction_flops += 2 * naux * m_ao * r;
+        } else {
+          tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_ov_by_occ[occ_b].data(), sp.q_pno.data(),
+                           bq.data(), 1.0, 0.0, plan);
+          stats.contraction_flops += 2 * naux * n_vir * r;
         }
-        std::vector<double> bq(naux * r, 0.0);
-        tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_occ.data(), sp.q_pno.data(), bq.data(), 1.0,
-                         0.0, plan);
-        std::vector<double> bqu(naux * r, 0.0);
-        // Want bqu[P, a_tilde] = sum_{b_tilde} u_dir[a_tilde, b_tilde] * bq[P, b_tilde]
-        //                      = bq * u_dir^T.
-        const char trans_u = transpose_u ? 'N' : 'T';
-        tensor::cpu_gemm('N', trans_u, naux, r, r, bq.data(), u_ij.data(), bqu.data(), 1.0, 0.0,
-                         plan);
-        std::vector<double> lifted(naux * n_vir, 0.0);
-        tensor::cpu_gemm('N', 'T', naux, n_vir, r, bqu.data(), sp.q_pno.data(), lifted.data(), 1.0,
-                         0.0, plan);
-        for (std::size_t p = 0; p < naux; ++p) {
-          double* dst = x_r1.data() + (p * n_occ + occ_a) * n_vir;
-          const double* src = lifted.data() + p * n_vir;
-          for (std::size_t a = 0; a < n_vir; ++a) dst[a] += src[a];
-        }
-        stats.contraction_flops += 2 * naux * (n_vir * r + r * r + n_vir * r);
       };
 
-      accum_dir(sp.i, sp.j, false);
-      if (sp.i != sp.j) accum_dir(sp.j, sp.i, true);
+      const std::size_t req_x = sparse_aot::sparse_cc_pair_x_block_arena_elements(naux, 1, r, 1);
+      ensure_aot_arena(aot_arena, req_x);
+      std::vector<double> bq;
+      project_b_ov_pair(sp.j, bq);
+      const auto x_out_ij = sparse_aot::run_sparse_cc_pair_x_block_cpu(
+          naux, 1, r, 1,
+          sparse_aot::sparse_cc_pair_x_block_Inputs{.b_ov_q = bq.data(), .t_c = t_c.data()},
+          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+      x_pair_ij[pid].assign(x_out_ij.x_dir, x_out_ij.x_dir + naux * r);
+      const std::size_t work_x = sparse_aot::sparse_cc_pair_x_block_contraction_work(naux, 1, r, 1);
+      stats.ccsd_local_contraction_flops += work_x;
+      stats.contraction_flops += work_x;
+
+      if (sp.i != sp.j) {
+        project_b_ov_pair(sp.i, bq);
+        const auto x_out_ji = sparse_aot::run_sparse_cc_pair_x_block_cpu(
+            naux, 1, r, 1,
+            sparse_aot::sparse_cc_pair_x_block_Inputs{.b_ov_q = bq.data(), .t_c = t_c.data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        x_pair_ji[pid].assign(x_out_ji.x_rev, x_out_ji.x_rev + naux * r);
+        stats.ccsd_local_contraction_flops += work_x;
+        stats.contraction_flops += work_x;
+      }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -2564,38 +2709,266 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       add_ft_u2(sp.i, sp.j, false);
       if (sp.i != sp.j) add_ft_u2(sp.j, sp.i, true);
     }
-    // Terms: + sum_{P, b} X_r1[P, i, b] bt_vv[P, a, b] - sum_{P, k} bt_oo[P, k, i] X_r1[P, k, a]
-    for (std::size_t p = 0; p < naux; ++p) {
-      tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_vir, x_r1.data() + p * ov, bt_vv.data() + p * vv,
-                       r1.data(), 1.0, 1.0, plan);
-      tensor::cpu_gemm('T', 'N', n_occ, n_vir, n_occ, bt_oo.data() + p * oo, x_r1.data() + p * ov,
-                       r1.data(), -1.0, 1.0, plan);
-    }
-    stats.contraction_flops += 2 * naux * (ov * n_vir + oo * n_vir);
-
-    // F_vv[a, c] = F_t[a, c] - sum_{P, k} X_r1[P, k, a] * b_ov[P, k, c]
-    std::vector<double> f_vv(vv, 0.0);
+    // Initialize per-pair f_vv_pairs[pid] = Q_p^T F_t[vv] Q_p and Coulomb-ring projections.
+    std::vector<double> f_t_vv(vv, 0.0);
     for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t c = 0; c < n_vir; ++c) {
-        f_vv[a * n_vir + c] = f_t[(n_occ + a) * n_mo + (n_occ + c)];
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        f_t_vv[a * n_vir + b] = f_t[(n_occ + a) * n_mo + (n_occ + b)];
       }
     }
-    tensor::cpu_gemm('T', 'N', n_vir, n_vir, naux * n_occ, x_r1.data(), b_ov.data(), f_vv.data(),
-                     -1.0, 1.0, plan);
-    stats.contraction_flops += 2 * vv * naux * n_occ;
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      const auto& sp = pairs[pid];
+      const std::size_t r = sp.r_pno;
+      if (r == 0) {
+        f_vv_pairs[pid].clear();
+        xa_q[pid].clear();
+        xb_q[pid].clear();
+        continue;
+      }
+      f_vv_pairs[pid].assign(r * r, 0.0);
+      std::vector<double> tmp_vr(n_vir * r, 0.0);
+      tensor::cpu_gemm('N', 'N', n_vir, r, n_vir, f_t_vv.data(), sp.q_pno.data(), tmp_vr.data(),
+                       1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', r, r, n_vir, sp.q_pno.data(), tmp_vr.data(),
+                       f_vv_pairs[pid].data(), 1.0, 0.0, plan);
+      stats.contraction_flops += 2 * (vv * r + n_vir * r * r);
+      xa_q[pid].assign(naux * r, 0.0);
+      xb_q[pid].assign(naux * r, 0.0);
+    }
 
-    // F_oo[k, i] = F_t[k, i] + sum_{P, c} b_ov[P, k, c] * X_r1[P, i, c]
+    // Stream ONE orbital k at a time (ZERO global x_r1[naux, O, V], ZERO global f_vv[V, V],
+    // ZERO global bt_vv[naux, V, V]!) for dF_oo, R1, F_vv_p, and Coulomb-ring xa_q/xb_q.
+    std::vector<double> df_oo(oo, 0.0);
+    std::vector<double> x_k_vir(naux * n_vir, 0.0);
+    std::vector<double> bt_oo_k(naux * n_occ, 0.0);
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      std::vector<std::pair<std::size_t, bool>> k_terms;
+      for (std::size_t l : cc_neighbors[k]) {
+        const std::size_t qid = cc_pair_lookup[k * n_occ + l];
+        if (qid == kInvalidPair) continue;
+        const bool use_ij = (k <= l);
+        const auto& x_blk = use_ij ? x_pair_ij[qid] : x_pair_ji[qid];
+        if (!x_blk.empty()) k_terms.emplace_back(qid, use_ij);
+      }
+      if (k_terms.empty()) continue;
+
+      std::vector<std::size_t> ao_k_set;
+      std::vector<std::size_t> ao_k_pos;
+      bool use_loc_ao_k = false;
+      std::vector<double> x_k_ao;
+      if (use_ao_ring) {
+        std::vector<bool> mark(nbf, false);
+        for (const auto& [qid, use_ij] : k_terms) {
+          (void)use_ij;
+          for (std::size_t mu : ao_pno_u[qid]) mark[mu] = true;
+        }
+        ao_k_pos.assign(nbf, kInvalidPair);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          if (mark[mu]) {
+            ao_k_pos[mu] = ao_k_set.size();
+            ao_k_set.push_back(mu);
+          }
+        }
+        use_loc_ao_k = !ao_k_set.empty() && (ao_k_set.size() < n_vir);
+      }
+
+      if (use_loc_ao_k) {
+        const std::size_t m_ao_k = ao_k_set.size();
+        x_k_ao.assign(naux * m_ao_k, 0.0);
+        for (const auto& [qid, use_ij] : k_terms) {
+          const auto& x_blk = use_ij ? x_pair_ij[qid] : x_pair_ji[qid];
+          const std::size_t rq = pairs[qid].r_pno;
+          std::vector<double> u_sub(m_ao_k * rq, 0.0);
+          for (std::size_t mu : ao_pno_u[qid]) {
+            const std::size_t pos = ao_k_pos[mu];
+            std::copy_n(u_pno[qid].data() + mu * rq, rq, u_sub.data() + pos * rq);
+          }
+          tensor::cpu_gemm('N', 'T', naux, m_ao_k, rq, x_blk.data(), u_sub.data(), x_k_ao.data(),
+                           1.0, 1.0, plan);
+          stats.contraction_flops += 2 * naux * m_ao_k * rq;
+        }
+        std::vector<double> uv_sub(m_ao_k * n_vir, 0.0);
+        for (std::size_t u = 0; u < m_ao_k; ++u) {
+          std::copy_n(u_v.data() + ao_k_set[u] * n_vir, n_vir, uv_sub.data() + u * n_vir);
+        }
+        tensor::cpu_gemm('N', 'N', naux, n_vir, m_ao_k, x_k_ao.data(), uv_sub.data(),
+                         x_k_vir.data(), 1.0, 0.0, plan);
+        stats.contraction_flops += 2 * naux * m_ao_k * n_vir;
+
+        for (std::size_t m = 0; m < n_occ; ++m) {
+          double acc = 0.0;
+          for (std::size_t p = 0; p < naux; ++p) {
+            const double* bm = b_ov_u[m].data() + p * nbf;
+            const double* xk = x_k_ao.data() + p * m_ao_k;
+            for (std::size_t u = 0; u < m_ao_k; ++u) acc += bm[ao_k_set[u]] * xk[u];
+          }
+          df_oo[m * n_occ + k] += acc;
+        }
+        stats.contraction_flops += 2 * n_occ * naux * m_ao_k;
+      } else {
+        std::fill(x_k_vir.begin(), x_k_vir.end(), 0.0);
+        for (const auto& [qid, use_ij] : k_terms) {
+          const auto& x_blk = use_ij ? x_pair_ij[qid] : x_pair_ji[qid];
+          const std::size_t rq = pairs[qid].r_pno;
+          tensor::cpu_gemm('N', 'T', naux, n_vir, rq, x_blk.data(), pairs[qid].q_pno.data(),
+                           x_k_vir.data(), 1.0, 1.0, plan);
+          stats.contraction_flops += 2 * naux * n_vir * rq;
+        }
+        for (std::size_t m = 0; m < n_occ; ++m) {
+          double acc = 0.0;
+          const double* bm = b_ov_by_occ[m].data();
+          for (std::size_t u = 0; u < naux * n_vir; ++u) acc += bm[u] * x_k_vir[u];
+          df_oo[m * n_occ + k] += acc;
+        }
+        stats.contraction_flops += 2 * n_occ * naux * n_vir;
+      }
+
+      // R1[i, a] -= sum_P bt_oo[P, k, i] * X_r1[P, k, a]
+      for (std::size_t p = 0; p < naux; ++p) {
+        std::copy_n(bt_oo.data() + p * oo + k * n_occ, n_occ, bt_oo_k.data() + p * n_occ);
+      }
+      tensor::cpu_gemm('T', 'N', n_occ, n_vir, naux, bt_oo_k.data(), x_k_vir.data(), r1.data(),
+                       -1.0, 1.0, plan);
+      stats.contraction_flops += 2 * naux * n_occ * n_vir;
+
+      // R1[k, a] += sum_{P, b} X_r1[P, k, b] * b_vv[P, b, a] via compiler-generated AOT kernel.
+      const std::size_t req_r1 =
+          sparse_aot::sparse_cc_pair_r1_dress_arena_elements(naux, 1, n_vir, n_vir);
+      ensure_aot_arena(aot_arena, req_r1);
+      const auto r1_out = sparse_aot::run_sparse_cc_pair_r1_dress_cpu(
+          naux, 1, n_vir, n_vir,
+          sparse_aot::sparse_cc_pair_r1_dress_Inputs{.bt_vv_pi = b_vv.data(),
+                                                     .x_pno = x_k_vir.data()},
+          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+      for (std::size_t a = 0; a < n_vir; ++a) r1[k * n_vir + a] += r1_out.r1_i[a];
+      const std::size_t work_r1 =
+          sparse_aot::sparse_cc_pair_r1_dress_contraction_work(naux, 1, n_vir, n_vir);
+      stats.ccsd_local_contraction_flops += work_r1;
+      stats.contraction_flops += work_r1;
+
+      // Localized F_vv_p[pid] update via compiler-generated AOT kernel & Coulomb-ring xa_q/xb_q!
+      for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+        const auto& sp = pairs[pid];
+        const std::size_t r = sp.r_pno;
+        if (r == 0) continue;
+
+        if (use_loc_ao_k) {
+          const auto& aos_p = ao_pno_u[pid];
+          std::vector<std::size_t> ov_pos_k;
+          std::vector<std::size_t> ov_ao;
+          ov_pos_k.reserve(std::min(ao_k_set.size(), aos_p.size()));
+          ov_ao.reserve(std::min(ao_k_set.size(), aos_p.size()));
+          for (std::size_t mu : aos_p) {
+            const std::size_t pos = ao_k_pos[mu];
+            if (pos != kInvalidPair) {
+              ov_pos_k.push_back(pos);
+              ov_ao.push_back(mu);
+            }
+          }
+          const std::size_t m_ov = ov_ao.size();
+          if (m_ov == 0) continue;
+
+          const std::size_t m_ao_k = ao_k_set.size();
+          std::vector<double> x_ov(naux * m_ov, 0.0), u_ov(m_ov * r, 0.0);
+          for (std::size_t p = 0; p < naux; ++p) {
+            const double* xk = x_k_ao.data() + p * m_ao_k;
+            double* dst = x_ov.data() + p * m_ov;
+            for (std::size_t idx = 0; idx < m_ov; ++idx) dst[idx] = xk[ov_pos_k[idx]];
+          }
+          for (std::size_t idx = 0; idx < m_ov; ++idx) {
+            std::copy_n(u_pno[pid].data() + ov_ao[idx] * r, r, u_ov.data() + idx * r);
+          }
+
+          const std::size_t m_ao_p = aos_p.size();
+          std::vector<double> b_sub(naux * m_ao_p, 0.0), u_sub(m_ao_p * r, 0.0),
+              b_kp(naux * r, 0.0);
+          for (std::size_t p = 0; p < naux; ++p) {
+            const double* bk = b_ov_u[k].data() + p * nbf;
+            double* dst = b_sub.data() + p * m_ao_p;
+            for (std::size_t idx = 0; idx < m_ao_p; ++idx) dst[idx] = bk[aos_p[idx]];
+          }
+          for (std::size_t idx = 0; idx < m_ao_p; ++idx) {
+            std::copy_n(u_pno[pid].data() + aos_p[idx] * r, r, u_sub.data() + idx * r);
+          }
+          tensor::cpu_gemm('N', 'N', naux, r, m_ao_p, b_sub.data(), u_sub.data(), b_kp.data(), 1.0,
+                           0.0, plan);
+          stats.contraction_flops += 2 * naux * m_ao_p * r;
+
+          const std::size_t req_fvv =
+              sparse_aot::sparse_cc_pair_fvv_update_arena_elements(naux, 1, r, m_ov);
+          ensure_aot_arena(aot_arena, req_fvv);
+          const auto fvv_out = sparse_aot::run_sparse_cc_pair_fvv_update_cpu(
+              naux, 1, r, m_ov,
+              sparse_aot::sparse_cc_pair_fvv_update_Inputs{
+                  .b_ov_kp = b_kp.data(), .s_qp = u_ov.data(), .x_q = x_ov.data()},
+              aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+          for (std::size_t idx = 0; idx < r * r; ++idx) {
+            f_vv_pairs[pid][idx] += fvv_out.dfvv_p[idx];
+          }
+          const std::size_t work_fvv =
+              sparse_aot::sparse_cc_pair_fvv_update_contraction_work(naux, 1, r, m_ov);
+          stats.ccsd_local_contraction_flops += work_fvv;
+          stats.contraction_flops += work_fvv;
+          stats.ccsd_transferred_elements += m_ov * r;
+
+          if (k == sp.i || k == sp.j) {
+            std::vector<double> x_proj(naux * r, 0.0);
+            tensor::cpu_gemm('N', 'N', naux, r, m_ov, x_ov.data(), u_ov.data(), x_proj.data(), 1.0,
+                             0.0, plan);
+            if (k == sp.i) xa_q[pid] = x_proj;
+            if (k == sp.j) xb_q[pid] = x_proj;
+            stats.contraction_flops += 2 * naux * m_ov * r;
+          }
+        } else {
+          std::vector<double> b_kp(naux * r, 0.0);
+          tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_ov_by_occ[k].data(), sp.q_pno.data(),
+                           b_kp.data(), 1.0, 0.0, plan);
+          stats.contraction_flops += 2 * naux * n_vir * r;
+
+          const std::size_t req_fvv =
+              sparse_aot::sparse_cc_pair_fvv_update_arena_elements(naux, 1, r, n_vir);
+          ensure_aot_arena(aot_arena, req_fvv);
+          const auto fvv_out = sparse_aot::run_sparse_cc_pair_fvv_update_cpu(
+              naux, 1, r, n_vir,
+              sparse_aot::sparse_cc_pair_fvv_update_Inputs{
+                  .b_ov_kp = b_kp.data(), .s_qp = sp.q_pno.data(), .x_q = x_k_vir.data()},
+              aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+          for (std::size_t idx = 0; idx < r * r; ++idx) {
+            f_vv_pairs[pid][idx] += fvv_out.dfvv_p[idx];
+          }
+          const std::size_t work_fvv =
+              sparse_aot::sparse_cc_pair_fvv_update_contraction_work(naux, 1, r, n_vir);
+          stats.ccsd_local_contraction_flops += work_fvv;
+          stats.contraction_flops += work_fvv;
+          stats.ccsd_transferred_elements += n_vir * r;
+
+          if (k == sp.i || k == sp.j) {
+            std::vector<double> x_proj(naux * r, 0.0);
+            tensor::cpu_gemm('N', 'N', naux, r, n_vir, x_k_vir.data(), sp.q_pno.data(),
+                             x_proj.data(), 1.0, 0.0, plan);
+            if (k == sp.i) xa_q[pid] = x_proj;
+            if (k == sp.j) xb_q[pid] = x_proj;
+            stats.contraction_flops += 2 * naux * n_vir * r;
+          }
+        }
+      }
+    }
+
+    // Exact -T1 dressing part of X_r1 * bt_vv^T in R1 without forming global bt_vv:
+    //   -sum_{P, b, k} X_r1[P, i, b] * b_ov[P, k, b] * t1[k, a] = -sum_k df_oo[k, i] * t1[k, a].
+    if (t1_nonzero) {
+      tensor::cpu_gemm('T', 'N', n_occ, n_vir, n_occ, df_oo.data(), t1.data(), r1.data(), -1.0, 1.0,
+                       plan);
+      stats.contraction_flops += 2 * oo * n_vir;
+    }
+
+    // F_oo[k, i] = F_t[k, i] + dF_oo[k, i]
     std::vector<double> f_oo(oo, 0.0);
     for (std::size_t k = 0; k < n_occ; ++k) {
       for (std::size_t i = 0; i < n_occ; ++i) {
-        f_oo[k * n_occ + i] = f_t[k * n_mo + i];
+        f_oo[k * n_occ + i] = f_t[k * n_mo + i] + df_oo[k * n_occ + i];
       }
     }
-    for (std::size_t p = 0; p < naux; ++p) {
-      tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, b_ov.data() + p * ov, x_r1.data() + p * ov,
-                       f_oo.data(), 1.0, 1.0, plan);
-    }
-    stats.contraction_flops += 2 * naux * oo * n_vir;
 
     // ------------------------------------------------------------------------------------------
     // Step 4.4: Sparse PNO-projected R2[p] for each active unique pair p = (i <= j).
@@ -2606,14 +2979,15 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     }
 
     // (4.4a) 4-virtual PP DF ladder: R2_pp[p] = sum_{q in A_p} bt_vv_p[q] * T_p * bt_vv_p[q]^T.
-    // Build T1-dressed local-fit bt_vv_p[q] = b_vv_pno0[q] - sum_k (T1 Q_p)^T[k] (L_fit e3_ov Q_p).
+    // Build T1-dressed local-fit bt_vv_p via compiler-generated run_sparse_cc_pair_dress_bvv_cpu
+    // strictly on the pair's active auxiliaries m and active occupied neighbors act_k.
     auto build_dressed_bvv_pair = [&](std::size_t pid, std::vector<double>& bt_vv_p,
                                       std::size_t extra_live_bytes = 0) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
       const std::size_t m = sp.fit.active_aux.size();
       bt_vv_p = sp.b_vv_pno0;
-      if (r == 0 || m == 0) return;
+      if (r == 0 || m == 0 || !t1_nonzero) return;
 
       // T1_q [n_occ, r] = T1 * Q_p.
       std::vector<double> t1_q(n_occ * r, 0.0);
@@ -2631,28 +3005,30 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       if (act_k.empty()) return;
 
       const std::size_t nk = act_k.size();
+      stats.ccsd_max_active_occ_loc = std::max(stats.ccsd_max_active_occ_loc, nk);
+      dress_occ_loc_sum += nk;
+      ++dress_occ_loc_count;
       std::vector<double> t1_act(nk * r, 0.0);
       for (std::size_t idx = 0; idx < nk; ++idx) {
         std::copy_n(t1_q.data() + act_k[idx] * r, r, t1_act.data() + idx * r);
       }
 
+      std::vector<double> b_ov_loc_kq(m * nk * r, 0.0);
       if (sp.fit.use_global_df) {
-        std::vector<double> bov_k(nk * n_vir, 0.0), bov_kq(nk * r, 0.0);
+        std::vector<double> bov_k(nk * n_vir, 0.0);
         for (std::size_t p = 0; p < naux; ++p) {
           for (std::size_t idx = 0; idx < nk; ++idx) {
             std::copy_n(b_ov.data() + (p * n_occ + act_k[idx]) * n_vir, n_vir,
                         bov_k.data() + idx * n_vir);
           }
-          tensor::cpu_gemm('N', 'N', nk, r, n_vir, bov_k.data(), sp.q_pno.data(), bov_kq.data(),
-                           1.0, 0.0, plan);
-          tensor::cpu_gemm('T', 'N', r, r, nk, t1_act.data(), bov_kq.data(),
-                           bt_vv_p.data() + p * r * r, -1.0, 1.0, plan);
+          tensor::cpu_gemm('N', 'N', nk, r, n_vir, bov_k.data(), sp.q_pno.data(),
+                           b_ov_loc_kq.data() + p * nk * r, 1.0, 0.0, plan);
         }
-        stats.contraction_flops += 2 * naux * (nk * r * n_vir + r * r * nk);
+        stats.contraction_flops += 2 * naux * nk * r * n_vir;
       } else {
         // Project cached local half-transformed 3-center slices directly onto C_pno = C_vir * Q_p
         // (eliminating global e3_ov), accounting for full live CCSD + DIIS bytes in host budget
-        // and updating DIIS capacity if the cache grows.
+        // and updating DIIS capacity if the cache grows, then apply L_fit [m, m].
         const std::size_t old_3c_bytes = local_3c.storage_bytes;
         const std::size_t diis_live_bytes =
             checked_mul_size(2 * ccsd_diis_vecs.size(), ccsd_dof_bytes, "CCSD DIIS live bytes");
@@ -2687,26 +3063,31 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                          0.0, plan);
         stats.contraction_flops += 2 * nbf * r * n_vir;
         std::vector<double> eov_kq;
-        std::vector<double> delta_raw(m * r * r, 0.0);
+        std::vector<double> eov_raw(m * nk * r, 0.0);
         for (std::size_t idx = 0; idx < nk; ++idx) {
           local_3c.project_ov(act_k[idx], sp.fit.active_aux, c_pno, r, eov_kq,
                               stats.contraction_flops);
-          const double* tk = t1_act.data() + idx * r;
           for (std::size_t q = 0; q < m; ++q) {
-            const double* eq = eov_kq.data() + q * r;
-            double* dst = delta_raw.data() + q * r * r;
-            for (std::size_t a = 0; a < r; ++a) {
-              const double ta = tk[a];
-              for (std::size_t b = 0; b < r; ++b) {
-                dst[a * r + b] += ta * eq[b];
-              }
-            }
+            std::copy_n(eov_kq.data() + q * r, r, eov_raw.data() + (q * nk + idx) * r);
           }
         }
-        tensor::cpu_gemm('N', 'N', m, r * r, m, sp.fit.l_fit.data(), delta_raw.data(),
-                         bt_vv_p.data(), -1.0, 1.0, plan);
-        stats.contraction_flops += 2 * m * r * r * nk + 2 * m * m * r * r;
+        tensor::cpu_gemm('N', 'N', m, nk * r, m, sp.fit.l_fit.data(), eov_raw.data(),
+                         b_ov_loc_kq.data(), 1.0, 0.0, plan);
+        stats.contraction_flops += 2 * m * m * nk * r;
       }
+
+      const std::size_t req_dr = sparse_aot::sparse_cc_pair_dress_bvv_arena_elements(m, nk, r, 1);
+      ensure_aot_arena(aot_arena, req_dr);
+      const auto dr_out = sparse_aot::run_sparse_cc_pair_dress_bvv_cpu(
+          m, nk, r, 1,
+          sparse_aot::sparse_cc_pair_dress_bvv_Inputs{
+              .b_ov_q = b_ov_loc_kq.data(), .b_vv0 = sp.b_vv_pno0.data(), .t1_q = t1_act.data()},
+          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+      bt_vv_p.assign(dr_out.bt_vv, dr_out.bt_vv + m * r * r);
+      const std::size_t work_dr =
+          sparse_aot::sparse_cc_pair_dress_bvv_contraction_work(m, nk, r, 1);
+      stats.ccsd_local_contraction_flops += work_dr;
+      stats.contraction_flops += work_dr;
     };
 
 #if GENERATIVEQC_HAS_CUDA
@@ -2818,9 +3199,11 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const std::size_t m = sp.fit.active_aux.size();
           build_dressed_bvv_pair(pid, bt_vv_p, live_bucket_host_bytes);
 
+          std::vector<double> t2_self;
+          build_self_weighted_t2(sp, t2_self);
           double* dst_t = b.t2.data() + slot * rr_pad;
           for (std::size_t a = 0; a < r; ++a) {
-            std::copy_n(sp.t2_pno.data() + a * r, r, dst_t + a * b.r_pad);
+            std::copy_n(t2_self.data() + a * r, r, dst_t + a * b.r_pad);
           }
           double* dst_b = b.b_vv.data() + slot * mrr_pad;
           for (std::size_t q = 0; q < m; ++q) {
@@ -2863,21 +3246,35 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         const std::size_t m = sp.fit.active_aux.size();
         if (r == 0 || m == 0) continue;
         build_dressed_bvv_pair(pid, bt_vv_p);
-        std::vector<double> tmp(r * r, 0.0);
-        for (std::size_t q = 0; q < m; ++q) {
-          const double* bq = bt_vv_p.data() + q * r * r;
-          tensor::cpu_gemm('N', 'N', r, r, r, bq, sp.t2_pno.data(), tmp.data(), 1.0, 0.0, plan);
-          tensor::cpu_gemm('N', 'T', r, r, r, tmp.data(), bq, r2_pno[pid].data(), 1.0, 1.0, plan);
+        std::vector<double> t2_self;
+        build_self_weighted_t2(sp, t2_self);
+        const std::size_t req_pp = sparse_aot::sparse_cc_pair_pp_ladder_arena_elements(m, 1, r, 1);
+        ensure_aot_arena(aot_arena, req_pp);
+        const auto pp_out = sparse_aot::run_sparse_cc_pair_pp_ladder_cpu(
+            m, 1, r, 1,
+            sparse_aot::sparse_cc_pair_pp_ladder_Inputs{.bt_vv = bt_vv_p.data(),
+                                                        .t2 = t2_self.data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        for (std::size_t idx = 0; idx < r * r; ++idx) {
+          r2_pno[pid][idx] += pp_out.r_pp[idx];
         }
-        stats.contraction_flops += 4 * m * r * r * r;
+        const std::size_t work_pp =
+            sparse_aot::sparse_cc_pair_pp_ladder_contraction_work(m, 1, r, 1);
+        stats.ccsd_local_contraction_flops += work_pp;
+        stats.contraction_flops += work_pp;
       }
     }
 
     // (4.4b) Direct g_vovo[a, i, b, j] = sum_P bt_vo[P, a, i] * bt_vo[P, b, j] projected to Q_p.
+    // Cache bvo_q_i[pid] and bvo_q_j[pid] for direct reuse in the Coulomb ring (4.4d).
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
-      if (r == 0) continue;
+      if (r == 0) {
+        bvo_q_i[pid].clear();
+        bvo_q_j[pid].clear();
+        continue;
+      }
       std::vector<double> vi(naux * n_vir, 0.0), vj(naux * n_vir, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
         const double* bvo_p = bt_vo.data() + p * ov;
@@ -2886,19 +3283,20 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           if (sp.i != sp.j) vj[p * n_vir + a] = bvo_p[a * n_occ + sp.j];
         }
       }
-      std::vector<double> vi_q(naux * r, 0.0);
-      tensor::cpu_gemm('N', 'N', naux, r, n_vir, vi.data(), sp.q_pno.data(), vi_q.data(), 1.0, 0.0,
-                       plan);
+      bvo_q_i[pid].assign(naux * r, 0.0);
+      tensor::cpu_gemm('N', 'N', naux, r, n_vir, vi.data(), sp.q_pno.data(), bvo_q_i[pid].data(),
+                       1.0, 0.0, plan);
       if (sp.i == sp.j) {
-        tensor::cpu_gemm('T', 'N', r, r, naux, vi_q.data(), vi_q.data(), r2_pno[pid].data(), 1.0,
-                         1.0, plan);
+        bvo_q_j[pid] = bvo_q_i[pid];
+        tensor::cpu_gemm('T', 'N', r, r, naux, bvo_q_i[pid].data(), bvo_q_i[pid].data(),
+                         r2_pno[pid].data(), 1.0, 1.0, plan);
         stats.contraction_flops += 2 * naux * (r * n_vir + r * r);
       } else {
-        std::vector<double> vj_q(naux * r, 0.0);
-        tensor::cpu_gemm('N', 'N', naux, r, n_vir, vj.data(), sp.q_pno.data(), vj_q.data(), 1.0,
-                         0.0, plan);
-        tensor::cpu_gemm('T', 'N', r, r, naux, vi_q.data(), vj_q.data(), r2_pno[pid].data(), 1.0,
-                         1.0, plan);
+        bvo_q_j[pid].assign(naux * r, 0.0);
+        tensor::cpu_gemm('N', 'N', naux, r, n_vir, vj.data(), sp.q_pno.data(), bvo_q_j[pid].data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', r, r, naux, bvo_q_i[pid].data(), bvo_q_j[pid].data(),
+                         r2_pno[pid].data(), 1.0, 1.0, plan);
         stats.contraction_flops += 2 * naux * (2 * r * n_vir + r * r);
       }
     }
@@ -2938,9 +3336,11 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       std::vector<double> b_kq(n_loc_occ * naux * r, 0.0);
       tensor::cpu_gemm('N', 'N', n_loc_occ * naux, r, n_vir, b_in.data(), sp.q_pno.data(),
                        b_kq.data(), 1.0, 0.0, plan);
+      std::vector<double> t2_self;
+      build_self_weighted_t2(sp, t2_self);
       std::vector<double> b_kqt(n_loc_occ * naux * r, 0.0);
-      tensor::cpu_gemm('N', 'N', n_loc_occ * naux, r, r, b_kq.data(), sp.t2_pno.data(),
-                       b_kqt.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', n_loc_occ * naux, r, r, b_kq.data(), t2_self.data(), b_kqt.data(),
+                       1.0, 0.0, plan);
       stats.contraction_flops += 2 * n_loc_occ * naux * (r * n_vir + r * r);
 
       auto eval_w_kl_ij = [&](std::size_t k, std::size_t l) {
@@ -2963,34 +3363,58 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         const auto& s_pq = get_pno_overlap(pid, qid);
         std::vector<double> sq_tc;
         build_coupled_t2(sq, sq_tc);
-        std::vector<double> tmp(r * rq, 0.0);
 
         const double w_kl = eval_w_kl_ij(sq.i, sq.j);
         if (std::abs(w_kl) > 1.0e-16) {
-          tensor::cpu_gemm('N', 'N', r, rq, rq, s_pq.data(), sq_tc.data(), tmp.data(), 1.0, 0.0,
-                           plan);
-          tensor::cpu_gemm('N', 'T', r, r, rq, tmp.data(), s_pq.data(), r2_pno[pid].data(), w_kl,
-                           1.0, plan);
-          stats.contraction_flops += 2 * (r * rq * rq + r * r * rq);
+          const std::size_t req_tr =
+              sparse_aot::sparse_cc_pair_transfer_contract_arena_elements(1, 1, r, rq);
+          ensure_aot_arena(aot_arena, req_tr);
+          const auto tr_out = sparse_aot::run_sparse_cc_pair_transfer_contract_cpu(
+              1, 1, r, rq,
+              sparse_aot::sparse_cc_pair_transfer_contract_Inputs{.m_q = sq_tc.data(),
+                                                                  .s_pq = s_pq.data()},
+              aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+          for (std::size_t idx = 0; idx < r * r; ++idx) {
+            r2_pno[pid][idx] += w_kl * tr_out.y_p[idx];
+          }
+          const std::size_t work_tr =
+              sparse_aot::sparse_cc_pair_transfer_contract_contraction_work(1, 1, r, rq);
+          stats.ccsd_local_contraction_flops += work_tr;
+          stats.contraction_flops += work_tr;
+          stats.ccsd_transferred_elements += r * rq;
         }
         if (sq.i != sq.j) {
           const double w_lk = eval_w_kl_ij(sq.j, sq.i);
           if (std::abs(w_lk) > 1.0e-16) {
-            tensor::cpu_gemm('N', 'T', r, rq, rq, s_pq.data(), sq_tc.data(), tmp.data(), 1.0, 0.0,
-                             plan);
-            tensor::cpu_gemm('N', 'T', r, r, rq, tmp.data(), s_pq.data(), r2_pno[pid].data(), w_lk,
-                             1.0, plan);
-            stats.contraction_flops += 2 * (r * rq * rq + r * r * rq);
+            std::vector<double> sq_tc_t(rq * rq, 0.0);
+            for (std::size_t a = 0; a < rq; ++a) {
+              for (std::size_t b = 0; b < rq; ++b) sq_tc_t[a * rq + b] = sq_tc[b * rq + a];
+            }
+            const std::size_t req_tr =
+                sparse_aot::sparse_cc_pair_transfer_contract_arena_elements(1, 1, r, rq);
+            ensure_aot_arena(aot_arena, req_tr);
+            const auto tr_out = sparse_aot::run_sparse_cc_pair_transfer_contract_cpu(
+                1, 1, r, rq,
+                sparse_aot::sparse_cc_pair_transfer_contract_Inputs{.m_q = sq_tc_t.data(),
+                                                                    .s_pq = s_pq.data()},
+                aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+            for (std::size_t idx = 0; idx < r * r; ++idx) {
+              r2_pno[pid][idx] += w_lk * tr_out.y_p[idx];
+            }
+            const std::size_t work_tr =
+                sparse_aot::sparse_cc_pair_transfer_contract_contraction_work(1, 1, r, rq);
+            stats.ccsd_local_contraction_flops += work_tr;
+            stats.contraction_flops += work_tr;
+            stats.ccsd_transferred_elements += r * rq;
           }
         }
       }
     }
 
     // (4.4d) Symmetrized R2_half[i, j] + R2_half[j, i]^T terms:
-    //   1. F_vv * T_ij  and  -sum_{k in N(j)} F_oo[k, i] * T_kj
-    //   2. Coulomb + g_voov ring via shared X_r1: X_r1[:, i, :] * (bt_vo[:, :, j] + 0.5 X_r1[:, j])
+    //   1. Localized F_vv_p[pid] * T_ij  and  -sum_{k in N(j)} F_oo[k, i] * T_kj
+    //   2. Coulomb + g_voov ring via compiler-generated run_sparse_cc_pair_coulomb_ring_cpu
     //   3. Bare g_vvoo + Exchange W1/W2 ring over 2-hop active pairs (k, j) (O(N) pairs!).
-    // First accumulate the local (1) and (2) parts into r2_half_ij and r2_half_ji per unique pair.
     std::vector<std::vector<double>> h_ij(n_pairs), h_ji(n_pairs);
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
@@ -2999,22 +3423,18 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       h_ij[pid].assign(r * r, 0.0);
       if (sp.i != sp.j) h_ji[pid].assign(r * r, 0.0);
 
-      // F_vv projected to Q_p: f_vv_p = Q_p^T F_vv Q_p [r, r].
-      std::vector<double> tmp_vr(n_vir * r, 0.0), fvv_p(r * r, 0.0);
-      tensor::cpu_gemm('N', 'N', n_vir, r, n_vir, f_vv.data(), sp.q_pno.data(), tmp_vr.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('T', 'N', r, r, n_vir, sp.q_pno.data(), tmp_vr.data(), fvv_p.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('N', 'N', r, r, r, fvv_p.data(), sp.t2_pno.data(), h_ij[pid].data(), 1.0,
-                       1.0, plan);
+      // Localized F_vv_p[pid] * T_p (zero global f_vv[V, V]!).
+      std::vector<double> t2_self;
+      build_self_weighted_t2(sp, t2_self);
+      tensor::cpu_gemm('N', 'N', r, r, r, f_vv_pairs[pid].data(), t2_self.data(), h_ij[pid].data(),
+                       1.0, 1.0, plan);
       if (sp.i != sp.j) {
-        tensor::cpu_gemm('N', 'T', r, r, r, fvv_p.data(), sp.t2_pno.data(), h_ji[pid].data(), 1.0,
-                         1.0, plan);
+        tensor::cpu_gemm('N', 'T', r, r, r, f_vv_pairs[pid].data(), t2_self.data(),
+                         h_ji[pid].data(), 1.0, 1.0, plan);
       }
-      stats.contraction_flops +=
-          2 * (n_vir * n_vir * r + n_vir * r * r + (sp.i == sp.j ? 1 : 2) * r * r * r);
+      stats.contraction_flops += 2 * (sp.i == sp.j ? 1 : 2) * r * r * r;
 
-      // -sum_{k in cc_neighbors[occ_b]} F_oo[k, i] T_kj.
+      // -sum_{k in cc_neighbors[occ_b]} F_oo[k, i] T_kj via compiler-generated transfer kernel.
       auto add_foo_term = [&](std::size_t occ_a, std::size_t occ_b, std::vector<double>& h_dst) {
         for (std::size_t k : cc_neighbors[occ_b]) {
           const double fki = f_oo[k * n_occ + occ_a];
@@ -3028,43 +3448,59 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const auto& s_pq = get_pno_overlap(pid, qid);
           std::vector<double> sq_tc;
           build_coupled_t2(sq, sq_tc);
-          std::vector<double> tmp(r * rq, 0.0);
-          const char trans_t = (k <= occ_b) ? 'N' : 'T';
-          tensor::cpu_gemm('N', trans_t, r, rq, rq, s_pq.data(), sq_tc.data(), tmp.data(), 1.0, 0.0,
-                           plan);
-          tensor::cpu_gemm('N', 'T', r, r, rq, tmp.data(), s_pq.data(), h_dst.data(), -fki, 1.0,
-                           plan);
-          stats.contraction_flops += 2 * (r * rq * rq + r * r * rq);
+          std::vector<double> sq_dir(rq * rq, 0.0);
+          if (k <= occ_b) {
+            sq_dir = std::move(sq_tc);
+          } else {
+            for (std::size_t a = 0; a < rq; ++a) {
+              for (std::size_t b = 0; b < rq; ++b) sq_dir[a * rq + b] = sq_tc[b * rq + a];
+            }
+          }
+          const std::size_t req_tr =
+              sparse_aot::sparse_cc_pair_transfer_contract_arena_elements(1, 1, r, rq);
+          ensure_aot_arena(aot_arena, req_tr);
+          const auto tr_out = sparse_aot::run_sparse_cc_pair_transfer_contract_cpu(
+              1, 1, r, rq,
+              sparse_aot::sparse_cc_pair_transfer_contract_Inputs{.m_q = sq_dir.data(),
+                                                                  .s_pq = s_pq.data()},
+              aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+          for (std::size_t idx = 0; idx < r * r; ++idx) {
+            h_dst[idx] -= fki * tr_out.y_p[idx];
+          }
+          const std::size_t work_tr =
+              sparse_aot::sparse_cc_pair_transfer_contract_contraction_work(1, 1, r, rq);
+          stats.ccsd_local_contraction_flops += work_tr;
+          stats.contraction_flops += work_tr;
+          stats.ccsd_transferred_elements += r * rq;
         }
       };
       add_foo_term(sp.i, sp.j, h_ij[pid]);
       if (sp.i != sp.j) add_foo_term(sp.j, sp.i, h_ji[pid]);
 
-      // Coulomb + g_voov ring via shared X_r1:
-      //   H_coul[occ_a, occ_b] = (X_r1[:, occ_a, :] Q_p)^T * ((bt_vo[:, :, occ_b] + 0.5 X_r1[:,
-      //   occ_b, :]) Q_p).
-      auto add_coul_ring = [&](std::size_t occ_a, std::size_t occ_b, std::vector<double>& h_dst) {
-        std::vector<double> xa(naux * n_vir, 0.0), yb(naux * n_vir, 0.0);
-        for (std::size_t p = 0; p < naux; ++p) {
-          const double* xr_a = x_r1.data() + (p * n_occ + occ_a) * n_vir;
-          const double* xr_b = x_r1.data() + (p * n_occ + occ_b) * n_vir;
-          const double* bvo_p = bt_vo.data() + p * ov;
-          std::copy_n(xr_a, n_vir, xa.data() + p * n_vir);
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            yb[p * n_vir + b] = bvo_p[b * n_occ + occ_b] + 0.5 * xr_b[b];
-          }
-        }
-        std::vector<double> xa_q(naux * r, 0.0), yb_q(naux * r, 0.0);
-        tensor::cpu_gemm('N', 'N', naux, r, n_vir, xa.data(), sp.q_pno.data(), xa_q.data(), 1.0,
-                         0.0, plan);
-        tensor::cpu_gemm('N', 'N', naux, r, n_vir, yb.data(), sp.q_pno.data(), yb_q.data(), 1.0,
-                         0.0, plan);
-        tensor::cpu_gemm('T', 'N', r, r, naux, xa_q.data(), yb_q.data(), h_dst.data(), 1.0, 1.0,
-                         plan);
-        stats.contraction_flops += 2 * naux * (2 * r * n_vir + r * r);
-      };
-      add_coul_ring(sp.i, sp.j, h_ij[pid]);
-      if (sp.i != sp.j) add_coul_ring(sp.j, sp.i, h_ji[pid]);
+      // Coulomb + g_voov ring via compiler-generated run_sparse_cc_pair_coulomb_ring_cpu!
+      const std::size_t req_cr =
+          sparse_aot::sparse_cc_pair_coulomb_ring_arena_elements(naux, 1, r, 1);
+      ensure_aot_arena(aot_arena, req_cr);
+      const auto cr_ij = sparse_aot::run_sparse_cc_pair_coulomb_ring_cpu(
+          naux, 1, r, 1,
+          sparse_aot::sparse_cc_pair_coulomb_ring_Inputs{
+              .bvo_q = bvo_q_j[pid].data(), .xa_q = xa_q[pid].data(), .xb_q = xb_q[pid].data()},
+          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+      for (std::size_t idx = 0; idx < r * r; ++idx) h_ij[pid][idx] += cr_ij.h_coul[idx];
+      const std::size_t work_cr =
+          sparse_aot::sparse_cc_pair_coulomb_ring_contraction_work(naux, 1, r, 1);
+      stats.ccsd_local_contraction_flops += work_cr;
+      stats.contraction_flops += work_cr;
+      if (sp.i != sp.j) {
+        const auto cr_ji = sparse_aot::run_sparse_cc_pair_coulomb_ring_cpu(
+            naux, 1, r, 1,
+            sparse_aot::sparse_cc_pair_coulomb_ring_Inputs{
+                .bvo_q = bvo_q_i[pid].data(), .xa_q = xb_q[pid].data(), .xb_q = xa_q[pid].data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        for (std::size_t idx = 0; idx < r * r; ++idx) h_ji[pid][idx] += cr_ji.h_coul[idx];
+        stats.ccsd_local_contraction_flops += work_cr;
+        stats.contraction_flops += work_cr;
+      }
     }
 
     // (4.4e) Outer-k BLAS-3 sparse exchange W1_ex and full W2 ring contractions.
@@ -3215,12 +3651,20 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           }
         }
 
-        // 2) Add bare g_vvoo[b, c, k, j] and contract w1_ex_j[s], w2_j[s] into common strong
-        //    neighbors i in cc_neighbors[j] ∩ cc_neighbors[k].
+        // 2) Add bare g_vvoo[b, c, k, j] = sum_P m_kj[P] * bt_vv[P, b, c] WITHOUT global bt_vv
+        //    (via exact identity b_vv^T m_kj - T1^T (b_ov^T m_kj)) and contract w1_ex_j[s],
+        //    w2_j[s] via compiler-generated run_sparse_cc_pair_exchange_ring_cpu!
+        std::vector<double> m_ov(ov, 0.0);
         for (std::size_t s = 0; s < nj; ++s) {
           const std::size_t j = j_list[s];
           for (std::size_t p = 0; p < naux; ++p) m_kj[p] = bt_oo[p * oo + k * n_occ + j];
-          tensor::cpu_gemv('T', naux, vv, bt_vv.data(), m_kj.data(), g_bc.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemv('T', naux, vv, b_vv.data(), m_kj.data(), g_bc.data(), 1.0, 0.0, plan);
+          if (t1_nonzero) {
+            tensor::cpu_gemv('T', naux, ov, b_ov.data(), m_kj.data(), m_ov.data(), 1.0, 0.0, plan);
+            tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_occ, t1.data(), m_ov.data(), g_bc.data(),
+                             -1.0, 1.0, plan);
+            stats.contraction_flops += 2 * (naux * ov + vv * n_occ);
+          }
           if (do_loc_k) {
             std::vector<double> ug(m_k * n_vir, 0.0), ugu(mk_sq, 0.0);
             tensor::cpu_gemm('N', 'N', m_k, n_vir, n_vir, uv_sub.data(), g_bc.data(), ug.data(),
@@ -3253,7 +3697,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             const auto& sp_ik = pairs[pid_ik];
             const std::size_t r_ij = sp_ij.r_pno;
             const std::size_t r_ik = sp_ik.r_pno;
-            if (r_ij == 0 || r_ik == 0) continue;
+            if (r_ij == 0 || r_ik == 0 || pair_cc_weight(sp_ik) <= 0.0) continue;
 
             std::vector<double> q_ij_loc, q_ik_loc;
             const double* q_ij_ptr = sp_ij.q_pno.data();
@@ -3279,39 +3723,38 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
             const auto& s_ij_ik = get_pno_overlap(pid_ij, pid_ik);
 
-            // Directed T_{ik} and U_{ik}, smoothly weighted for both pair_energy_lo and pno_lo.
+            // Directed T_{ik}, smoothly weighted for both pair_energy_lo and pno_lo.
             std::vector<double> tc_ik;
             build_coupled_t2(sp_ik, tc_ik);
-            std::vector<double> t_ik(r_ik * r_ik, 0.0), u_ik(r_ik * r_ik, 0.0);
+            std::vector<double> t_ik(r_ik * r_ik, 0.0);
             for (std::size_t a = 0; a < r_ik; ++a) {
               for (std::size_t c = 0; c < r_ik; ++c) {
-                const double t_val = (i <= k) ? tc_ik[a * r_ik + c] : tc_ik[c * r_ik + a];
-                const double t_tr = (i <= k) ? tc_ik[c * r_ik + a] : tc_ik[a * r_ik + c];
-                t_ik[a * r_ik + c] = t_val;
-                u_ik[a * r_ik + c] = 2.0 * t_val - t_tr;
+                t_ik[a * r_ik + c] = (i <= k) ? tc_ik[a * r_ik + c] : tc_ik[c * r_ik + a];
               }
             }
 
-            // ring1 into H[i, j]: S_{ij, ik} * (u_ik * w1_p - t_ik * w2_p).
-            std::vector<double> mid(r_ik * r_ij, 0.0);
-            tensor::cpu_gemm('N', 'N', r_ik, r_ij, r_ik, u_ik.data(), w1_p.data(), mid.data(), 1.0,
-                             0.0, plan);
-            tensor::cpu_gemm('N', 'N', r_ik, r_ij, r_ik, t_ik.data(), w2_p.data(), mid.data(), -1.0,
-                             1.0, plan);
+            // Execute ring1 (into H[i, j]) & ring2 (into H[j, i]) via compiler AOT kernel!
+            const std::size_t req_ex =
+                sparse_aot::sparse_cc_pair_exchange_ring_arena_elements(1, 1, r_ij, r_ik);
+            ensure_aot_arena(aot_arena, req_ex);
+            const auto ex_out = sparse_aot::run_sparse_cc_pair_exchange_ring_cpu(
+                1, 1, r_ij, r_ik,
+                sparse_aot::sparse_cc_pair_exchange_ring_Inputs{.s_pq = s_ij_ik.data(),
+                                                                .t_q = t_ik.data(),
+                                                                .w1_qp = w1_p.data(),
+                                                                .w2_qp = w2_p.data()},
+                aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
             std::vector<double>& h_dst_ij = (i <= j) ? h_ij[pid_ij] : h_ji[pid_ij];
-            tensor::cpu_gemm('N', 'N', r_ij, r_ij, r_ik, s_ij_ik.data(), mid.data(),
-                             h_dst_ij.data(), 1.0, 1.0, plan);
-
-            // ring2 into H[j, i]: -S_{ij, ik} * (t_ik^T * w2_p) because ring2[(i,a),(j,b)] adds
-            // to r2_half[(j,a),(i,b)]!
-            tensor::cpu_gemm('T', 'N', r_ik, r_ij, r_ik, t_ik.data(), w2_p.data(), mid.data(), -1.0,
-                             0.0, plan);
             std::vector<double>& h_dst_ji = (j <= i) ? h_ij[pid_ij] : h_ji[pid_ij];
-            tensor::cpu_gemm('N', 'N', r_ij, r_ij, r_ik, s_ij_ik.data(), mid.data(),
-                             h_dst_ji.data(), 1.0, 1.0, plan);
-
-            stats.contraction_flops += 2 * (2 * n_vir * n_vir * r_ij + 2 * r_ik * r_ij * n_vir +
-                                            3 * r_ik * r_ik * r_ij + 2 * r_ij * r_ij * r_ik);
+            for (std::size_t idx = 0; idx < r_ij * r_ij; ++idx) {
+              h_dst_ij[idx] += ex_out.h_ij[idx];
+              h_dst_ji[idx] += ex_out.h_ji[idx];
+            }
+            const std::size_t work_ex =
+                sparse_aot::sparse_cc_pair_exchange_ring_contraction_work(1, 1, r_ij, r_ik);
+            stats.ccsd_local_contraction_flops += work_ex;
+            stats.contraction_flops += 2 * (2 * m_k * m_k * r_ij + 2 * r_ik * r_ij * m_k) + work_ex;
+            stats.ccsd_transferred_elements += r_ij * r_ik;
           }
         }
       }
@@ -3431,6 +3874,11 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     if (res_rms < options.ccsd_amplitude_tolerance && d_e < options.ccsd_energy_tolerance) {
       converged_energy = curr_energy;
       ccsd_converged = true;
+      if (options.export_ccsd_adjoint_state) {
+        r1_last = r1;
+        f_oo_last = f_oo;
+        r2_pno_last = r2_pno;
+      }
       break;
     }
     prev_energy = curr_energy;
@@ -3482,6 +3930,32 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   result.ccsd_corr_energy = converged_energy;
   result.local_cc_increment_energy = result.ccsd_corr_energy - result.mp2_corr_energy;
   timing.ccsd_sec = elapsed_sec(t_ccsd_start, Clock::now());
+  stats.ccsd_used_localized_dressing = true;
+  stats.ccsd_sec_per_iter = (result.ccsd_iterations > 0)
+                                ? (timing.ccsd_sec / static_cast<double>(result.ccsd_iterations))
+                                : 0.0;
+  if (dress_occ_loc_count > 0) {
+    stats.ccsd_mean_active_occ_loc =
+        static_cast<double>(dress_occ_loc_sum) / static_cast<double>(dress_occ_loc_count);
+  }
+  if (options.export_ccsd_adjoint_state) {
+    auto& st = result.ccsd_adjoint_state;
+    st.n_occ = n_occ;
+    st.n_vir = n_vir;
+    st.n_aux = naux;
+    st.t1 = t1;
+    st.r1_final = std::move(r1_last);
+    st.f_oo_final = std::move(f_oo_last);
+    st.f_vv_pairs = std::move(f_vv_pairs);
+    st.r2_pno_final = std::move(r2_pno_last);
+    st.t2_pno.resize(n_pairs);
+    st.q_pno.resize(n_pairs);
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      st.t2_pno[pid] = pairs[pid].t2_pno;
+      st.q_pno[pid] = pairs[pid].q_pno;
+    }
+    st.overlapping_pairs = overlapping_pairs;
+  }
 
   // Release Stage 4 CCSD scratch, DIIS history, and PNO overlap cache before Stage 5 triples so
   // they do not remain live alongside TNO/T3 allocations.
@@ -3493,12 +3967,24 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   bt_oo.shrink_to_fit();
   bt_vo.clear();
   bt_vo.shrink_to_fit();
-  bt_vv.clear();
-  bt_vv.shrink_to_fit();
   f_t.clear();
   f_t.shrink_to_fit();
-  x_r1.clear();
-  x_r1.shrink_to_fit();
+  x_pair_ij.clear();
+  x_pair_ij.shrink_to_fit();
+  x_pair_ji.clear();
+  x_pair_ji.shrink_to_fit();
+  f_vv_pairs.clear();
+  f_vv_pairs.shrink_to_fit();
+  xa_q.clear();
+  xa_q.shrink_to_fit();
+  xb_q.clear();
+  xb_q.shrink_to_fit();
+  bvo_q_i.clear();
+  bvo_q_i.shrink_to_fit();
+  bvo_q_j.clear();
+  bvo_q_j.shrink_to_fit();
+  aot_arena.clear();
+  aot_arena.shrink_to_fit();
   pno_overlaps.clear();
   u_pno.clear();
   u_pno.shrink_to_fit();
