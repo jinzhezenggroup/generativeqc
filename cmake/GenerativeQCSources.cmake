@@ -143,6 +143,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/posthf/smooth_dlpno_spatial.cpp
     src/posthf/smooth_dlpno_triples.cpp
     src/posthf/smooth_dlpno_uhf.cpp
+    src/posthf/smooth_dlpno_local_f12.cpp
     src/posthf/smooth_dlpno_focal.cpp
     src/posthf/smooth_dlpno_sparse.cpp
     src/posthf/mp2_derivative_cuda.cpp

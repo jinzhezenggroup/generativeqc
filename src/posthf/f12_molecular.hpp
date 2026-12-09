@@ -518,6 +518,13 @@ struct MolecularF12RiCotangents {
   std::vector<double> bar_b_mo_corr;
   std::vector<double> bar_fit_coul_obs;
   std::vector<double> bar_raw_coul_obs;
+  /** Optional extra cotangents for pair-local F12/CCSD-F12b domain, metric, CABS+, and CPL
+   * pullbacks (#3605 §6.6-§6.7). Leave empty when unused. */
+  std::vector<double> bar_metric_corr_extra;  // [n_aux, n_aux]
+  std::vector<double> bar_c_ri_extra;         // [n_ri_ao, n_ri]
+  std::vector<double> bar_s_ri_ao_extra;      // [n_ri_ao, n_ri_ao]
+  std::vector<double> bar_c_obs_extra;        // [n_obs_ao, n_mo_obs]
+  std::vector<double> bar_s_obs_ao_extra;     // [n_obs_ao, n_obs_ao]
 
   MolecularF12RiCotangents() = default;
   MolecularF12RiCotangents(std::size_t n_occ, std::size_t n_ri, std::size_t n_aux)
@@ -551,10 +558,18 @@ class MolecularF12ForceSession {
   [[nodiscard]] static MolecularF12ForceSession prepare(
       const core::System& obs_system, const core::System& cabs_system,
       const core::System& df_aux_system, bool with_derivatives,
-      const MolecularDfMp2F12Options& options = {}, bool build_obs_corr_df = true);
+      const MolecularDfMp2F12Options& options = {}, bool build_obs_corr_df = true,
+      bool retain_local_f12_domain_data = false);
 
   [[nodiscard]] const PreparedMolecularF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;
+  [[nodiscard]] std::size_t n_ri_ao() const noexcept;
+  [[nodiscard]] std::size_t n_cabs_ao() const noexcept;
+  [[nodiscard]] const std::vector<double>& c_ri() const;
+  [[nodiscard]] const std::vector<double>& s_ri() const;
+  [[nodiscard]] const std::vector<double>& corr_coulomb_metric() const;
+  [[nodiscard]] const std::vector<double>& corr_coulomb_metric_whitener() const;
+  [[nodiscard]] std::size_t corr_coulomb_metric_rank() const noexcept;
   [[nodiscard]] const std::vector<double>& raw_coul_obs() const;
   [[nodiscard]] const std::vector<double>& b_mo_corr() const;
   [[nodiscard]] const std::vector<double>& fit_coul_obs() const;

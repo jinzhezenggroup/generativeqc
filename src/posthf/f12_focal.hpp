@@ -81,6 +81,15 @@ struct F12FocalSmoothDlpnoOptions {
   double triple_fit_lo{1.0e-4};
   double triple_fit_hi{1.0e-2};
   double triple_fit_gamma{1.0};
+  /** Route closed-shell RHF F12 slots through native Pair-Local MP2-F12/3C(FIX) & Local
+   * CCSD-F12b (`compute_smooth_pair_local_f12_cpu`) instead of the hybrid molecular-F12 +
+   * conventional local-CC route (#3605 §6.6-§6.7). */
+  bool use_pair_local_f12{false};
+  bool enable_local_cabs{false};
+  double cabs_lo{1.0e-4};
+  double cabs_hi{1.0e-2};
+  /** Use matched two-sided local ΔCV when delta_cv_slot is provided (#3605 §6.7). */
+  bool use_local_delta_cv{false};
 };
 
 /** Componentwise F12 focal-point transaction request (#3206).
@@ -354,6 +363,12 @@ struct F12FocalResult {
   bool used_smooth_dlpno{false};
   /** Explicit provenance flag when Smooth DLPNO uses molecular F12 + conventional local CC. */
   bool is_hybrid_f12_conventional_cc{false};
+  /** Explicit provenance flag when Smooth DLPNO uses native pair-local MP2-F12 & CCSD-F12b. */
+  bool is_pair_local_f12{false};
+  /** True when Smooth DLPNO ΔCV used the matched two-sided local CV/valence difference. */
+  bool used_local_delta_cv{false};
+  /** Machine-readable identity of the Smooth DLPNO F12/CC method executed. */
+  std::string smooth_f12_method_identity;
   std::vector<F12FocalComponentRecord> components;
   std::size_t contraction_work{0};
   /** Reference primary-slot state for same-root displacement validation (#3206). */

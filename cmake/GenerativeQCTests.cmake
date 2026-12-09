@@ -212,6 +212,9 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_sparse.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
+                       tests/native/test_smooth_dlpno_local_f12.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
     # Partition the crossing audit across three CTest invocations so full coverage (including
@@ -307,6 +310,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
+                       tests/native/test_smooth_dlpno_local_f12.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_audit_crossings_tests
                        tests/native/test_smooth_dlpno_audit_crossings.cpp)
     # Partition the crossing audit across three CTest invocations so full coverage (including
