@@ -1,0 +1,3 @@
+calls F 42 G 42 errors G 0
+max |E_G - E_F| = 2.84e-13 Eh
+iteration/Fock/selection differences: 0
