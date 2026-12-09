@@ -414,7 +414,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
       }
       if (na > 0 && nb > 0) {
         pair_arena = std::max(pair_arena, os_aot_b::mp2_f12_opp_spin_vjp_arena_elements(
-                                              na, nb, va, vb, n_cabs, n_aux));
+                                              na, nb, n_mo_obs, n_ri, n_aux));
       }
       req_elems += cot_elems + pair_arena;
     }
