@@ -796,7 +796,7 @@ macro(generativeqc_add_native_tests)
     add_executable(generativeqc_dft_cuda_tests tests/native/test_dft_cuda.cu
       src/dft/cuda_xc.cpp src/dft/cuda_quadrature.cu src/runtime/cuda_device_facts.cpp
       src/runtime/cuda_component_trace.cpp
-      "${GENERATIVEQC_GRID_SOURCE}"
+      $<TARGET_OBJECTS:generativeqc_grid_policy_cuda>
       $<TARGET_OBJECTS:generativeqc_libxc_semilocal_cuda>
       $<TARGET_OBJECTS:generativeqc_dft_grid_test_objects>
       $<TARGET_OBJECTS:generativeqc_dft_xc_test_objects>)
@@ -841,7 +841,7 @@ macro(generativeqc_add_native_tests)
       "${GENERATIVEQC_ONE_ELECTRON_ST_CPU_HEADER}"
       "${GENERATIVEQC_DF_VALUE_CPU_HEADER}"
       "${GENERATIVEQC_DF_DERIVATIVE_CPU_HEADER}"
-      "${GENERATIVEQC_GRID_SOURCE}"
+      $<TARGET_OBJECTS:generativeqc_grid_policy_cuda>
       $<TARGET_OBJECTS:generativeqc_libxc_semilocal_cuda>
       $<TARGET_OBJECTS:generativeqc_dft_grid_test_objects>
       src/dft/cosx_reference.cpp

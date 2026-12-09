@@ -62,16 +62,23 @@ function(generativeqc_cuda_host_archive target output)
     list(APPEND arguments --generate-code "${code}")
   endforeach()
 
+  # Attach nvprune as a POST_BUILD step with BYPRODUCTS instead of an
+  # add_custom_target(${target}_host_artifact) wrapper. A UTILITY custom target
+  # referenced via add_dependencies() on a linked library is promoted by
+  # CMake/Ninja into every downstream target's cmake_object_order_depends_*
+  # barrier, serializing all downstream .cu/.cpp compilation behind this
+  # archive's device link. POST_BUILD + BYPRODUCTS preserves exact link-time
+  # ordering (downstream links wait on the pruned archive) while allowing
+  # downstream object compilation to run in parallel.
   set(archive "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>/${target}.a")
-  add_custom_command(OUTPUT "${archive}"
+  add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>"
     COMMAND "${GENERATIVEQC_NVPRUNE}" --no-relocatable-elf ${arguments}
             "$<TARGET_FILE:${target}>" --output-file "${archive}.tmp"
     COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
-    DEPENDS ${target} "$<TARGET_FILE:${target}>" "${GENERATIVEQC_NVPRUNE}"
+    BYPRODUCTS "${archive}"
     COMMENT "Removing resolved device-link inputs from ${target} host archive"
     VERBATIM)
-  add_custom_target(${target}_host_artifact DEPENDS "${archive}")
   add_library(${target}_host STATIC IMPORTED GLOBAL)
   set_target_properties(${target}_host PROPERTIES
     IMPORTED_LINK_INTERFACE_LANGUAGES CUDA
@@ -89,7 +96,7 @@ function(generativeqc_cuda_host_archive target output)
     set_property(TARGET ${target}_host PROPERTY IMPORTED_LOCATION
       "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/${CMAKE_BUILD_TYPE}/${target}.a")
   endif()
-  add_dependencies(${target}_host ${target}_host_artifact)
+  add_dependencies(${target}_host ${target})
   set(${output} "${target}_host" PARENT_SCOPE)
 endfunction()
 

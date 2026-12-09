@@ -2,8 +2,24 @@
 
 #include <type_traits>
 
+// Partition value and derivative DF source kernels into disjoint whole-program
+// TUs on NVIDIA builds while keeping single-TU compilation as the default when
+// neither macro is defined (e.g. Apple/CuMetal or standalone probes).
+#if !defined(GENERATIVEQC_DF_SOURCE_PART_VALUE) && !defined(GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE)
+#define GENERATIVEQC_DF_SOURCE_PART_VALUE 1
+#define GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE 1
+#endif
+#ifndef GENERATIVEQC_DF_SOURCE_PART_VALUE
+#define GENERATIVEQC_DF_SOURCE_PART_VALUE 0
+#endif
+#ifndef GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE
+#define GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE 0
+#endif
+
 #include "generated_df_derivative_policy.cuh"
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
 #include "generated_df_policy.cuh"
+#endif
 #include "molecule/basis.hpp"
 #include "runtime/cuda_gaussian_products.cuh"
 #include "scf/cuda/df_source_kernels.hpp"
@@ -11,9 +27,40 @@
 
 namespace generativeqc::scf::cuda_execution {
 
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
 unsigned resolve_cuda_df_source_value_mapping(unsigned requested, bool transformed) noexcept {
   return generated_df_policy::ValueSourceSchedule::resolve(requested, transformed);
 }
+#endif
+
+namespace df_source_kernels_partition {
+
+void launch_build_cuda_df_integrals_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t orbital_count, std::size_t auxiliary_count, std::size_t dummy_index,
+    std::size_t metric_elements, std::size_t three_center_elements, std::size_t system_base,
+    std::size_t launch_batch_size, std::int64_t derivative_coordinate, double* metric,
+    double* three_center);
+
+void launch_build_cuda_df_metric_source_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t cartesian_orbital_count, std::size_t cartesian_auxiliary_count,
+    std::size_t public_naux, std::size_t dummy_index, std::size_t system,
+    std::size_t auxiliary_row_begin, std::size_t auxiliary_row_count,
+    std::int64_t derivative_coordinate, const DfPublicAoExpansion* auxiliary_to_cartesian,
+    double* output, unsigned mapping);
+
+void launch_build_cuda_df_transformed_tile_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t cartesian_orbital_count, std::size_t cartesian_auxiliary_count,
+    std::size_t public_nbf, std::size_t public_naux, std::size_t dummy_index, std::size_t system,
+    std::size_t pair_begin, std::size_t pair_count, std::size_t auxiliary_begin,
+    std::size_t auxiliary_count, std::int64_t derivative_coordinate,
+    const DfPublicAoExpansion* orbital_to_cartesian,
+    const DfPublicAoExpansion* auxiliary_to_cartesian, const double* inverse_square_root,
+    bool apply_metric_transform, double* output, unsigned mapping);
+
+}  // namespace df_source_kernels_partition
 
 /** Generated-policy basis traversal and bounded public-layout contractions, extracted from direct
  * HF without introducing a second scientific implementation. */
@@ -42,10 +89,10 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
                               std::int64_t coordinate, unsigned lane = 0U, unsigned lanes = 1U) {
   (void)dummy;
   namespace products = runtime::cuda_gaussian_products;
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
   using ValuePolicy = std::conditional_t<Compensated, generated_df_policy::CompensatedValue<Math>,
                                          generated_df_policy::ValueMath<Math>>;
-  using Policy =
-      std::conditional_t<Derivative, generated_df_policy::AuxiliaryHighDerivative, ValuePolicy>;
+#endif
   constexpr unsigned rank = Metric ? 2 : 3;
   const auto basis = df_basis_view(batch);
   const std::int64_t base = static_cast<std::int64_t>(system) * batch.nbf;
@@ -107,38 +154,60 @@ __device__ auto contracted_df(const DeviceBatch& batch, std::int32_t system, std
         const double log_bound = log(35.0) + log(c0_max) + log(c1_max) - 1.5 * log(sum_min) +
                                  6.0 * log(1.0 + r) + log(deriv_scale) + aux_log;
         if (isfinite(log_bound) && (e0_min * e1_min / sum_min) * r2 - fmax(0.0, log_bound) > 58.0) {
-          if constexpr (Derivative)
+          if constexpr (Derivative) {
             return 0.0;
-          else
+          } else {
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
             return typename ValuePolicy::Accumulator(0.0);
+#else
+            return 0.0;
+#endif
+          }
         }
       }
     }
   }
   if (batch.df_range_omega > 0.0) {
     if constexpr (Derivative) {
+#if GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE
       const auto result =
           products::contract<generated_df_policy::LongRangeDerivative, kMaximumAoExpansionTerms>(
               factors, batch.positions, lane, lanes, {batch.df_range_omega});
       return products::coordinate(factors, result, coordinate);
+#else
+      return 0.0;
+#endif
     } else {
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
       const auto value =
           products::contract<generated_df_policy::LongRangeValue, kMaximumAoExpansionTerms>(
               factors, batch.positions, lane, lanes, {batch.df_range_omega});
       return typename ValuePolicy::Accumulator(value);
+#else
+      return 0.0;
+#endif
     }
   }
   if constexpr (Derivative) {
+#if GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE
     bool affected = false;
     for (unsigned slot = 0; slot < rank; ++slot)
       affected = affected || basis.shell_atoms[basis.ao_shells[factors[slot].ao]] == coordinate / 3;
     if (!affected) return 0.0;
     const auto result =
-        products::contract<Policy, kMaximumAoExpansionTerms>(factors, batch.positions, lane, lanes);
+        products::contract<generated_df_policy::AuxiliaryHighDerivative, kMaximumAoExpansionTerms>(
+            factors, batch.positions, lane, lanes);
     return products::coordinate(factors, result, coordinate);
+#else
+    return 0.0;
+#endif
   } else {
-    return products::contract<Policy, kMaximumAoExpansionTerms>(factors, batch.positions, lane,
-                                                                lanes);
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
+    return products::contract<ValuePolicy, kMaximumAoExpansionTerms>(factors, batch.positions, lane,
+                                                                     lanes);
+#else
+    return 0.0;
+#endif
   }
 }
 
@@ -221,7 +290,11 @@ __global__ void build_cuda_df_transformed_tile_kernel(
     const DfPublicAoExpansion* auxiliary_to_cartesian, const double* inverse_square_root,
     bool apply_metric_transform, double* output, unsigned mapping = 0U,
     double* low_output = nullptr, bool packed_pairs = false) {
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
   using Value = std::conditional_t<Compensated, generated_df::fp64_expansion::Wide, double>;
+#else
+  using Value = double;
+#endif
   const unsigned lanes = !Derivative && mapping == 2U ? 32U : 1U;
   const unsigned lane = threadIdx.x % lanes;
   const std::size_t element =
@@ -325,8 +398,12 @@ __global__ void build_cuda_df_transformed_tile_kernel(
   // contractions do not leave most of the warp idle. Raw tiles have only one
   // source term and keep their full primitive-product partition. Every lane
   // still reaches the final output reduction, including ragged source tails.
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
   constexpr unsigned source_primitive_lanes =
       generated_df_policy::ValueSourceSchedule::primitive_lanes;
+#else
+  constexpr unsigned source_primitive_lanes = 1U;
+#endif
   static_assert(source_primitive_lanes && source_primitive_lanes <= 32U &&
                 !(source_primitive_lanes & (source_primitive_lanes - 1U)));
   const unsigned primitive_lanes =
@@ -371,10 +448,12 @@ __global__ void build_cuda_df_transformed_tile_kernel(
     if (lane == 0U)
       output[(pair - pair_begin) * auxiliary_count + (auxiliary - auxiliary_begin)] = value;
   } else {
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
     // One lane per raw output. Preserve both components until the first MO
     // contraction; no second primitive traversal or resident raw tensor.
     output[element] = value.hi;
     low_output[element] = value.lo;
+#endif
   }
 }
 
@@ -439,6 +518,7 @@ __global__ void build_cuda_df_metric_source_kernel(
 
 }  // namespace
 
+#if GENERATIVEQC_DF_SOURCE_PART_VALUE
 void launch_build_cuda_df_integrals_kernel(
     bool derivative, dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream,
     DeviceBatch batch, std::size_t orbital_count, std::size_t auxiliary_count,
@@ -446,9 +526,10 @@ void launch_build_cuda_df_integrals_kernel(
     std::size_t system_base, std::size_t launch_batch_size, std::int64_t derivative_coordinate,
     double* metric, double* three_center, unsigned math, unsigned lanes) {
   if (derivative) {
-    build_cuda_df_integrals_kernel<true><<<grid, block, shared_bytes, stream>>>(
-        batch, orbital_count, auxiliary_count, dummy_index, metric_elements, three_center_elements,
-        system_base, launch_batch_size, derivative_coordinate, metric, three_center);
+    df_source_kernels_partition::launch_build_cuda_df_integrals_derivative(
+        grid, block, shared_bytes, stream, batch, orbital_count, auxiliary_count, dummy_index,
+        metric_elements, three_center_elements, system_base, launch_batch_size,
+        derivative_coordinate, metric, three_center);
   } else {
     const auto launch = [&]<unsigned Math>() {
       const auto schedule = [&]<unsigned Lanes>() {
@@ -499,10 +580,10 @@ void launch_build_cuda_df_metric_source_kernel(
     std::int64_t derivative_coordinate, const DfPublicAoExpansion* auxiliary_to_cartesian,
     double* output, unsigned mapping) {
   if (derivative) {
-    build_cuda_df_metric_source_kernel<true><<<grid, block, shared_bytes, stream>>>(
-        batch, cartesian_orbital_count, cartesian_auxiliary_count, public_naux, dummy_index, system,
-        auxiliary_row_begin, auxiliary_row_count, derivative_coordinate, auxiliary_to_cartesian,
-        output, mapping);
+    df_source_kernels_partition::launch_build_cuda_df_metric_source_derivative(
+        grid, block, shared_bytes, stream, batch, cartesian_orbital_count,
+        cartesian_auxiliary_count, public_naux, dummy_index, system, auxiliary_row_begin,
+        auxiliary_row_count, derivative_coordinate, auxiliary_to_cartesian, output, mapping);
   } else {
     build_cuda_df_metric_source_kernel<false><<<grid, block, shared_bytes, stream>>>(
         batch, cartesian_orbital_count, cartesian_auxiliary_count, public_naux, dummy_index, system,
@@ -527,11 +608,11 @@ void launch_build_cuda_df_transformed_tile_kernel(
         dummy_index, system, pair_begin, pair_count, auxiliary_begin, auxiliary_count, -1,
         orbital_to_cartesian, auxiliary_to_cartesian, nullptr, false, output, 0, low_output);
   } else if (derivative) {
-    build_cuda_df_transformed_tile_kernel<true><<<grid, block, shared_bytes, stream>>>(
-        batch, cartesian_orbital_count, cartesian_auxiliary_count, public_nbf, public_naux,
-        dummy_index, system, pair_begin, pair_count, auxiliary_begin, auxiliary_count,
-        derivative_coordinate, orbital_to_cartesian, auxiliary_to_cartesian, inverse_square_root,
-        apply_metric_transform, output, mapping);
+    df_source_kernels_partition::launch_build_cuda_df_transformed_tile_derivative(
+        grid, block, shared_bytes, stream, batch, cartesian_orbital_count,
+        cartesian_auxiliary_count, public_nbf, public_naux, dummy_index, system, pair_begin,
+        pair_count, auxiliary_begin, auxiliary_count, derivative_coordinate, orbital_to_cartesian,
+        auxiliary_to_cartesian, inverse_square_root, apply_metric_transform, output, mapping);
   } else {
     const auto launch = [&]<unsigned Math>() {
       build_cuda_df_transformed_tile_kernel<false, Math><<<grid, block, shared_bytes, stream>>>(
@@ -550,5 +631,52 @@ void launch_build_cuda_df_transformed_tile_kernel(
       launch.template operator()<0>();
   }
 }
+#endif
+
+#if GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE
+namespace df_source_kernels_partition {
+
+void launch_build_cuda_df_integrals_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t orbital_count, std::size_t auxiliary_count, std::size_t dummy_index,
+    std::size_t metric_elements, std::size_t three_center_elements, std::size_t system_base,
+    std::size_t launch_batch_size, std::int64_t derivative_coordinate, double* metric,
+    double* three_center) {
+  build_cuda_df_integrals_kernel<true><<<grid, block, shared_bytes, stream>>>(
+      batch, orbital_count, auxiliary_count, dummy_index, metric_elements, three_center_elements,
+      system_base, launch_batch_size, derivative_coordinate, metric, three_center);
+}
+
+void launch_build_cuda_df_metric_source_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t cartesian_orbital_count, std::size_t cartesian_auxiliary_count,
+    std::size_t public_naux, std::size_t dummy_index, std::size_t system,
+    std::size_t auxiliary_row_begin, std::size_t auxiliary_row_count,
+    std::int64_t derivative_coordinate, const DfPublicAoExpansion* auxiliary_to_cartesian,
+    double* output, unsigned mapping) {
+  build_cuda_df_metric_source_kernel<true><<<grid, block, shared_bytes, stream>>>(
+      batch, cartesian_orbital_count, cartesian_auxiliary_count, public_naux, dummy_index, system,
+      auxiliary_row_begin, auxiliary_row_count, derivative_coordinate, auxiliary_to_cartesian,
+      output, mapping);
+}
+
+void launch_build_cuda_df_transformed_tile_derivative(
+    dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, DeviceBatch batch,
+    std::size_t cartesian_orbital_count, std::size_t cartesian_auxiliary_count,
+    std::size_t public_nbf, std::size_t public_naux, std::size_t dummy_index, std::size_t system,
+    std::size_t pair_begin, std::size_t pair_count, std::size_t auxiliary_begin,
+    std::size_t auxiliary_count, std::int64_t derivative_coordinate,
+    const DfPublicAoExpansion* orbital_to_cartesian,
+    const DfPublicAoExpansion* auxiliary_to_cartesian, const double* inverse_square_root,
+    bool apply_metric_transform, double* output, unsigned mapping) {
+  build_cuda_df_transformed_tile_kernel<true><<<grid, block, shared_bytes, stream>>>(
+      batch, cartesian_orbital_count, cartesian_auxiliary_count, public_nbf, public_naux,
+      dummy_index, system, pair_begin, pair_count, auxiliary_begin, auxiliary_count,
+      derivative_coordinate, orbital_to_cartesian, auxiliary_to_cartesian, inverse_square_root,
+      apply_metric_transform, output, mapping);
+}
+
+}  // namespace df_source_kernels_partition
+#endif
 
 }  // namespace generativeqc::scf::cuda_execution

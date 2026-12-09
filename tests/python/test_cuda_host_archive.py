@@ -184,6 +184,23 @@ def test_closed_archive_preserves_executable_images(
     original = directory / ("Release/liboriginal.a" if multi else "liboriginal.a")
     selected = Path((directory / "selected-Release.txt").read_text())
     assert selected != original
+    # Downstream object compilation must not wait on the pruned host archive or
+    # a utility wrapper target; only the final host link consumes the archive.
+    ninja_files = [
+        directory / "build.ninja",
+        *sorted(directory.glob("CMakeFiles/impl-*.ninja")),
+    ]
+    order_lines = [
+        line
+        for ninja_file in ninja_files
+        if ninja_file.is_file()
+        for line in ninja_file.read_text().splitlines()
+        if line.startswith("build cmake_object_order_depends_target_probe")
+    ]
+    assert order_lines
+    for line in order_lines:
+        assert "original_host_artifact" not in line
+        assert "cuda-host/" not in line
     assert selected.stat().st_size <= original.stat().st_size
     if any(not value.endswith("-virtual") for value in architectures.split(";")):
         assert selected.stat().st_size < original.stat().st_size
