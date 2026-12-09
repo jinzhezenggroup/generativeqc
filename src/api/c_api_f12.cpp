@@ -237,6 +237,7 @@ generativeqc_status convert_basis_slot(const generativeqc_f12_basis_slot_v1* c_s
   } else {
     out.cabs_system = out.obs_system;
     out.cabs_system.shells.clear();
+    out.cabs_system.ecp_terms.clear();
   }
   out.df_aux_system = c_slot->auxiliary_system->data;
   if (c_slot->jk_auxiliary_system != nullptr) {

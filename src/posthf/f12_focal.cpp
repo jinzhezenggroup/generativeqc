@@ -1511,27 +1511,39 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     dst = dst.has_value() ? std::max(*dst, v) : v;
   };
   auto run_cc_slot = [&](const std::string& slot_name, const F12BasisSlot& slot, bool enable_f12,
-                         F12TriplesModel triples_mode,
-                         bool skip_f12_ccsd_amplitudes = false) -> MolecularDfCcsdF12Result {
+                         F12TriplesModel triples_mode, bool skip_f12_ccsd_amplitudes = false,
+                         bool skip_delta_ccsd_forces = false) -> MolecularDfCcsdF12Result {
     MolecularDfCcsdF12Options cc_opts{};
     cc_opts.mp2_f12 = make_mp2_options(slot, request, request.compute_forces, use_uhf, false);
     cc_opts.enable_f12 = enable_f12;
     cc_opts.triples_model = triples_mode;
     cc_opts.skip_f12_ccsd_amplitudes = skip_f12_ccsd_amplitudes;
+    cc_opts.skip_mp2_cabs_force_pullback = true;
+    cc_opts.skip_delta_ccsd_force_pullback = skip_delta_ccsd_forces;
     core::System empty_cabs_sys;
     const core::System* cabs_ptr = &slot.cabs_system;
     if (!enable_f12 && slot.cabs_system.atoms.empty() && slot.cabs_system.shells.empty()) {
       empty_cabs_sys = slot.obs_system;
       empty_cabs_sys.shells.clear();
+      empty_cabs_sys.ecp_terms.clear();
       cabs_ptr = &empty_cabs_sys;
     }
     double sigma_a = 0.0, sigma_b = 0.0;
     bool warm_used = false;
     populate_warm_start(cc_opts.mp2_f12, slot.obs_system, sigma_a, sigma_b, warm_used);
+    auto eval_cc_once = [&]() {
+#ifdef GENERATIVEQC_HAS_CUDA
+      if (use_cuda) {
+        return compute_molecular_df_ccsd_f12b_cuda_device(slot.obs_system, *cabs_ptr,
+                                                          slot.df_aux_system, cc_opts, device_id);
+      }
+#endif
+      return compute_molecular_df_ccsd_f12b_cpu(slot.obs_system, *cabs_ptr, slot.df_aux_system,
+                                                cc_opts);
+    };
     MolecularDfCcsdF12Result cc_res;
     try {
-      cc_res = compute_molecular_df_ccsd_f12b_cpu(slot.obs_system, *cabs_ptr, slot.df_aux_system,
-                                                  cc_opts);
+      cc_res = eval_cc_once();
     } catch (const std::runtime_error&) {
       if (!warm_used) {
         throw;
@@ -1542,8 +1554,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       warm_used = false;
       sigma_a = 0.0;
       sigma_b = 0.0;
-      cc_res = compute_molecular_df_ccsd_f12b_cpu(slot.obs_system, *cabs_ptr, slot.df_aux_system,
-                                                  cc_opts);
+      cc_res = eval_cc_once();
     }
     out.contraction_work += cc_res.contraction_work;
     update_max_opt(out.diagnostics.t1_diagnostic, cc_res.t1_diagnostic);
@@ -1634,7 +1645,6 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     }
   };
 
-  const F12ExecutionBackends cpu_backends{};
   auto slot_aux_jk_count = [](const F12BasisSlot& slot) -> std::size_t {
     return slot.df_jk_aux_system.has_value() ? molecule::ao_count(*slot.df_jk_aux_system)
                                              : molecule::ao_count(slot.df_aux_system);
@@ -1653,13 +1663,13 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       out.delta_ccsd_f12b_energy = cc_lo.delta_ccsd_f12b_energy;
       push_component("delta_ccsd_f12b", 1.0, cc_lo.delta_ccsd_f12b_energy,
                      cc_lo.delta_ccsd_f12b_forces, request.ccsd_slot->cardinal, cc_lo.n_obs_ao,
-                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cpu_backends);
+                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cc_lo.execution_backends);
       if (cc_tmode != F12TriplesModel::None) {
         record_triples_metadata(cc_lo, "triples", 1.0);
         out.triples_energy = cc_lo.triples_energy;
         push_component("triples", 1.0, cc_lo.triples_energy, cc_lo.triples_forces,
                        request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
-                       cc_lo_aux_jk, cpu_backends);
+                       cc_lo_aux_jk, cc_lo.execution_backends);
       }
     } else {
       const auto cc_hi =
@@ -1672,10 +1682,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
           w_cc_low * cc_lo.delta_ccsd_f12b_energy + w_cc_hi * cc_hi.delta_ccsd_f12b_energy;
       push_component("delta_ccsd_f12b_low", w_cc_low, cc_lo.delta_ccsd_f12b_energy,
                      cc_lo.delta_ccsd_f12b_forces, request.ccsd_slot->cardinal, cc_lo.n_obs_ao,
-                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cpu_backends);
+                     cc_lo.n_cabs, cc_lo_aux, cc_lo_aux_jk, cc_lo.execution_backends);
       push_component("delta_ccsd_f12b_high", w_cc_hi, cc_hi.delta_ccsd_f12b_energy,
                      cc_hi.delta_ccsd_f12b_forces, request.high_ccsd_slot->cardinal, cc_hi.n_obs_ao,
-                     cc_hi.n_cabs, cc_hi_aux, cc_hi_aux_jk, cpu_backends);
+                     cc_hi.n_cabs, cc_hi_aux, cc_hi_aux_jk, cc_hi.execution_backends);
       if (cc_tmode != F12TriplesModel::None) {
         if (w_trip_hi == 0.0 && w_trip_low != 0.0) {
           record_triples_metadata(cc_lo, "triples_low", w_trip_low);
@@ -1685,10 +1695,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
         out.triples_energy = w_trip_low * cc_lo.triples_energy + w_trip_hi * cc_hi.triples_energy;
         push_component("triples_low", w_trip_low, cc_lo.triples_energy, cc_lo.triples_forces,
                        request.ccsd_slot->cardinal, cc_lo.n_obs_ao, cc_lo.n_cabs, cc_lo_aux,
-                       cc_lo_aux_jk, cpu_backends);
+                       cc_lo_aux_jk, cc_lo.execution_backends);
         push_component("triples_high", w_trip_hi, cc_hi.triples_energy, cc_hi.triples_forces,
                        request.high_ccsd_slot->cardinal, cc_hi.n_obs_ao, cc_hi.n_cabs, cc_hi_aux,
-                       cc_hi_aux_jk, cpu_backends);
+                       cc_hi_aux_jk, cc_hi.execution_backends);
       }
     }
   }
@@ -1698,7 +1708,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     const bool skip_f12_cc =
         (request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes);
     const auto t_lo = run_cc_slot("triples", *request.triples_slot, request.triples_enable_f12,
-                                  request.triples_model, skip_f12_cc);
+                                  request.triples_model, skip_f12_cc, true);
     const std::size_t t_lo_aux = molecule::ao_count(request.triples_slot->df_aux_system);
     const std::size_t t_lo_aux_jk = slot_aux_jk_count(*request.triples_slot);
     record_cc_gate_metrics(request.triples_slot->cardinal, request.triples_enable_f12,
@@ -1708,10 +1718,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       out.triples_energy = t_lo.triples_energy;
       push_component("triples", 1.0, t_lo.triples_energy, t_lo.triples_forces,
                      request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,
-                     t_lo_aux_jk, cpu_backends);
+                     t_lo_aux_jk, t_lo.execution_backends);
     } else {
-      const auto t_hi = run_cc_slot("high_triples", *request.high_triples_slot,
-                                    request.triples_enable_f12, request.triples_model, skip_f12_cc);
+      const auto t_hi =
+          run_cc_slot("high_triples", *request.high_triples_slot, request.triples_enable_f12,
+                      request.triples_model, skip_f12_cc, true);
       const std::size_t t_hi_aux = molecule::ao_count(request.high_triples_slot->df_aux_system);
       const std::size_t t_hi_aux_jk = slot_aux_jk_count(*request.high_triples_slot);
       record_cc_gate_metrics(request.high_triples_slot->cardinal, request.triples_enable_f12,
@@ -1724,10 +1735,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       out.triples_energy = w_trip_low * t_lo.triples_energy + w_trip_hi * t_hi.triples_energy;
       push_component("triples_low", w_trip_low, t_lo.triples_energy, t_lo.triples_forces,
                      request.triples_slot->cardinal, t_lo.n_obs_ao, t_lo.n_cabs, t_lo_aux,
-                     t_lo_aux_jk, cpu_backends);
+                     t_lo_aux_jk, t_lo.execution_backends);
       push_component("triples_high", w_trip_hi, t_hi.triples_energy, t_hi.triples_forces,
                      request.high_triples_slot->cardinal, t_hi.n_obs_ao, t_hi.n_cabs, t_hi_aux,
-                     t_hi_aux_jk, cpu_backends);
+                     t_hi_aux_jk, t_hi.execution_backends);
     }
   }
 

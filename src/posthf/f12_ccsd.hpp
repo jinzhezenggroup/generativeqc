@@ -67,6 +67,12 @@ struct MolecularDfCcsdF12Options {
    * needed (e.g. an independent focal `triples_slot`), skip solving the separate F12b-coupled
    * CCSD amplitudes so only conventional DF-CCSD + MP2-F12 weights are solved (#3602 §3a). */
   bool skip_f12_ccsd_amplitudes{false};
+  /** When only delta_ccsd_f12b / triples forces are consumed (e.g. focal ccsd/triples slots),
+   * skip pulling back unused CABS-singles, ordinary-MP2, and MP2-F12 force components. */
+  bool skip_mp2_cabs_force_pullback{false};
+  /** When only triples forces are consumed (e.g. focal triples slots or internal (T+) sub-call),
+   * skip solving the CCSD-energy Lambda system and pulling back delta_ccsd_f12b forces. */
+  bool skip_delta_ccsd_force_pullback{false};
   /** CCSD amplitude residual RMS convergence threshold. */
   double amplitude_tolerance{1.0e-10};
   /** CCSD correlation energy convergence threshold (Hartree). */
@@ -173,6 +179,8 @@ struct MolecularDfCcsdF12Result {
   std::vector<std::size_t> frozen_occupied_indices_beta;
   bool has_boundary_shell_gap{false};
   double boundary_shell_gap_eh{0.0};
+  /** Per-stage executed backends (energy, response/Lambda, force pullback). */
+  F12ExecutionBackends execution_backends{};
 };
 
 /** Execute native closed-shell RHF or open-shell UHF DF-CCSD-F12b (and optional (T)/(T+)/
@@ -189,6 +197,15 @@ struct MolecularDfCcsdF12Result {
 [[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const MolecularDfCcsdF12Options& options = {});
+
+#ifdef GENERATIVEQC_HAS_CUDA
+/** Execute closed-shell RHF or open-shell UHF DF-CCSD-F12b, Lambda, and (T)/(T+) on CUDA
+ * via build-time compiler-generated CUDA AOT kernels and cuBLAS (#3602 §4). */
+[[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cuda_device(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, const MolecularDfCcsdF12Options& options = {},
+    int device_id = 0);
+#endif
 
 }  // namespace generativeqc::f12
 

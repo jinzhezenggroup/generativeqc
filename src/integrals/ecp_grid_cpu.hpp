@@ -36,8 +36,10 @@ struct SecondJet {
 };
 
 /** Common normalized public-AO view for the raw and directional CPU consumers. */
-inline std::vector<AO> orbitals(const core::System& system) {
-  const unsigned max_orbital_angular = integrals::is_qualified_small_core_mdf_ecp_system(system)
+inline std::vector<AO> orbitals(const core::System& system,
+                                bool qualified_small_core_mdf_override = false) {
+  const unsigned max_orbital_angular = (qualified_small_core_mdf_override ||
+                                        integrals::is_qualified_small_core_mdf_ecp_system(system))
                                            ? std::min(6U, generated::ecp_max_orbital_angular)
                                            : std::min(3U, generated::ecp_max_orbital_angular);
   std::vector<AO> result;
@@ -88,7 +90,7 @@ template <bool Second = false, class Consumer>
 void layer(const core::System& system, std::span<const AO> aos, const EcpRadialPoint& radial,
            std::span<const EcpSpherePoint> sphere, std::size_t center, bool derivatives,
            std::conditional_t<Second, SecondScratch, Scratch>& scratch, Consumer&& consume,
-           EcpDirectionWork* work = nullptr) {
+           EcpDirectionWork* work = nullptr, const std::vector<bool>* require_ao_mask = nullptr) {
   constexpr auto projectors = generated::ecp_projector_count;
   if (work) {
     work->radial_layers = runtime::size_add(work->radial_layers, 1);
@@ -128,6 +130,7 @@ void layer(const core::System& system, std::span<const AO> aos, const EcpRadialP
   }
   for (std::size_t first = 0; first < count; ++first)
     for (std::size_t second = 0; second <= first; ++second) {
+      if (require_ao_mask && !(*require_ao_mask)[first] && !(*require_ao_mask)[second]) continue;
       double parts[2][Second ? 43 : 10];
       generated::ecp_contract_potentials(
           potentials, sphere.data(), points, scratch.values.data() + first * points,

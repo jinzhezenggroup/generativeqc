@@ -23,6 +23,7 @@
 #include "f12/generated_f12_uhf_triples_aab_cpu.hpp"
 #include "f12/generated_f12_uhf_triples_ss_cpu.hpp"
 #include "posthf/f12_ccsd.hpp"
+#include "posthf/f12_ccsd_cuda_kernels.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "posthf/f12_molecular.hpp"
@@ -1820,7 +1821,8 @@ namespace detail {
 
 MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     const core::System& obs_system, const core::System& cabs_system,
-    const core::System& df_aux_system, const MolecularDfCcsdF12Options& options) {
+    const core::System& df_aux_system, const MolecularDfCcsdF12Options& options,
+    int cuda_device_id) {
   if (options.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
     throw std::invalid_argument(
         "Köhn (T)-F12 is defined only for closed-shell RHF singlets (#3202); "
@@ -1836,13 +1838,13 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       !options.skip_f12_ccsd_amplitudes) {
     MolecularDfCcsdF12Options f12_opts = options;
     f12_opts.triples_model = F12TriplesModel::None;
-    auto res =
-        compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system, f12_opts);
+    auto res = compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
+                                                      f12_opts, cuda_device_id);
 
     MolecularDfCcsdF12Options tp_opts = options;
     tp_opts.skip_f12_ccsd_amplitudes = true;
-    auto tp =
-        compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system, tp_opts);
+    auto tp = compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
+                                                     tp_opts, cuda_device_id);
 
     res.conventional_triples_energy = tp.conventional_triples_energy;
     res.triples_energy = tp.triples_energy;
@@ -1977,6 +1979,137 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   const UccsdIntegrals g =
       build_uccsd_integrals(active_occ_a, active_occ_b, oa_full, ob_full, va, vb, n_aux, n_ri,
                             state.fock_ri_alpha, state.fock_ri_beta, b_mo_a, b_mo_b, plan);
+#ifdef GENERATIVEQC_HAS_CUDA
+  std::unique_ptr<detail::UhfCcsdCudaEngine> cuda_engine;
+  if (cuda_device_id >= 0) {
+    detail::UccsdIntegralsView view{};
+    view.oa = g.oa;
+    view.ob = g.ob;
+    view.va = g.va;
+    view.vb = g.vb;
+    view.n_aux = g.n_aux;
+    view.foo_a = g.foo_a;
+    view.fov_a = g.fov_a;
+    view.fvv_a = g.fvv_a;
+    view.foo_b = g.foo_b;
+    view.fov_b = g.fov_b;
+    view.fvv_b = g.fvv_b;
+    view.goooo_aa = g.goooo_aa;
+    view.goooo_bb = g.goooo_bb;
+    view.goooo_ab = g.goooo_ab;
+    view.gooov_aa = g.gooov_aa;
+    view.gooov_bb = g.gooov_bb;
+    view.gooov_ab = g.gooov_ab;
+    view.gooov_ba = g.gooov_ba;
+    view.goovv_aa = g.goovv_aa;
+    view.goovv_bb = g.goovv_bb;
+    view.goovv_ab = g.goovv_ab;
+    view.govov_aa = g.govov_aa;
+    view.govov_bb = g.govov_bb;
+    view.govov_ab = g.govov_ab;
+    view.govov_ba = g.govov_ba;
+    view.ba_ov = g.ba_ov;
+    view.ba_vv = g.ba_vv;
+    view.bb_ov = g.bb_ov;
+    view.bb_vv = g.bb_vv;
+    cuda_engine = std::make_unique<detail::UhfCcsdCudaEngine>(cuda_device_id, view);
+  }
+  auto make_bg_view = [](UccsdIntegralCotangents& bg) {
+    detail::UccsdIntegralCotangentsView v{};
+    v.bar_foo_a = bg.bar_foo_a;
+    v.bar_fov_a = bg.bar_fov_a;
+    v.bar_fvv_a = bg.bar_fvv_a;
+    v.bar_foo_b = bg.bar_foo_b;
+    v.bar_fov_b = bg.bar_fov_b;
+    v.bar_fvv_b = bg.bar_fvv_b;
+    v.bar_goooo_aa = bg.bar_goooo_aa;
+    v.bar_goooo_bb = bg.bar_goooo_bb;
+    v.bar_goooo_ab = bg.bar_goooo_ab;
+    v.bar_gooov_aa = bg.bar_gooov_aa;
+    v.bar_gooov_bb = bg.bar_gooov_bb;
+    v.bar_gooov_ab = bg.bar_gooov_ab;
+    v.bar_gooov_ba = bg.bar_gooov_ba;
+    v.bar_goovv_aa = bg.bar_goovv_aa;
+    v.bar_goovv_bb = bg.bar_goovv_bb;
+    v.bar_goovv_ab = bg.bar_goovv_ab;
+    v.bar_govov_aa = bg.bar_govov_aa;
+    v.bar_govov_bb = bg.bar_govov_bb;
+    v.bar_govov_ab = bg.bar_govov_ab;
+    v.bar_govov_ba = bg.bar_govov_ba;
+    v.bar_ba_ov = bg.bar_ba_ov;
+    v.bar_ba_vv = bg.bar_ba_vv;
+    v.bar_bb_ov = bg.bar_bb_ov;
+    v.bar_bb_vv = bg.bar_bb_vv;
+    return v;
+  };
+#else
+  (void)cuda_device_id;
+#endif
+  auto eval_uccsd_res = [&](const std::vector<double>& t1a_in, const std::vector<double>& t1b_in,
+                            const std::vector<double>& t2aa_in, const std::vector<double>& t2ab_in,
+                            const std::vector<double>& t2bb_in, std::size_t tile, double& e_out,
+                            std::vector<double>& r1a_o, std::vector<double>& r1b_o,
+                            std::vector<double>& r2aa_o, std::vector<double>& r2ab_o,
+                            std::vector<double>& r2bb_o) {
+#ifdef GENERATIVEQC_HAS_CUDA
+    if (cuda_engine) {
+      cuda_engine->eval_residuals(t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in, tile, e_out, r1a_o,
+                                  r1b_o, r2aa_o, r2ab_o, r2bb_o, total_work);
+      return;
+    }
+#endif
+    eval_uccsd_residuals_aot(g, t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in, tile, e_out, r1a_o,
+                             r1b_o, r2aa_o, r2ab_o, r2bb_o, total_work);
+  };
+  auto eval_uccsd_vjp = [&](const std::vector<double>& t1a_in, const std::vector<double>& t1b_in,
+                            const std::vector<double>& t2aa_in, const std::vector<double>& t2ab_in,
+                            const std::vector<double>& t2bb_in, double bar_e,
+                            const std::vector<double>& br1a, const std::vector<double>& br1b,
+                            const std::vector<double>& br2aa, const std::vector<double>& br2ab,
+                            const std::vector<double>& br2bb, std::size_t tile,
+                            std::vector<double>& bt1a_o, std::vector<double>& bt1b_o,
+                            std::vector<double>& bt2aa_o, std::vector<double>& bt2ab_o,
+                            std::vector<double>& bt2bb_o, UccsdIntegralCotangents* bg_ptr) {
+#ifdef GENERATIVEQC_HAS_CUDA
+    if (cuda_engine) {
+      std::optional<detail::UccsdIntegralCotangentsView> bg_v;
+      if (bg_ptr != nullptr) bg_v.emplace(make_bg_view(*bg_ptr));
+      cuda_engine->eval_residual_vjp(t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in, bar_e, br1a, br1b,
+                                     br2aa, br2ab, br2bb, tile, bt1a_o, bt1b_o, bt2aa_o, bt2ab_o,
+                                     bt2bb_o, bg_v ? &(*bg_v) : nullptr, total_work);
+      return;
+    }
+#endif
+    uccsd_residual_vjp_aot(g, t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in, bar_e, br1a, br1b, br2aa,
+                           br2ab, br2bb, tile, bt1a_o, bt1b_o, bt2aa_o, bt2ab_o, bt2bb_o, bg_ptr,
+                           total_work);
+  };
+  auto eval_uhf_triples =
+      [&](const std::vector<double>& eps_oa_in, const std::vector<double>& eps_va_in,
+          const std::vector<double>& eps_ob_in, const std::vector<double>& eps_vb_in,
+          const std::vector<double>& t1a_in, const std::vector<double>& t1b_in,
+          const std::vector<double>& t2aa_in, const std::vector<double>& t2ab_in,
+          const std::vector<double>& t2bb_in, UhfTriplesAdjoint* adj_ptr) -> UhfTriplesEvalResult {
+#ifdef GENERATIVEQC_HAS_CUDA
+    if (cuda_engine) {
+      UhfTriplesEvalResult res_t{};
+      std::optional<detail::UccsdIntegralCotangentsView> bg_v;
+      if (adj_ptr != nullptr && adj_ptr->bg != nullptr) bg_v.emplace(make_bg_view(*adj_ptr->bg));
+      cuda_engine->eval_triples(
+          eps_oa_in, eps_va_in, eps_ob_in, eps_vb_in, t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in,
+          g.fov_a, g.fov_b, adj_ptr != nullptr,
+          adj_ptr ? adj_ptr->w_occ_alpha : std::span<const double>{},
+          adj_ptr ? adj_ptr->w_occ_beta : std::span<const double>{}, res_t.e_total,
+          res_t.sector_energies, res_t.sector_triples, res_t.e_occ_alpha, res_t.e_occ_beta,
+          adj_ptr ? &adj_ptr->bar_t1a : nullptr, adj_ptr ? &adj_ptr->bar_t1b : nullptr,
+          adj_ptr ? &adj_ptr->bar_t2aa : nullptr, adj_ptr ? &adj_ptr->bar_t2ab : nullptr,
+          adj_ptr ? &adj_ptr->bar_t2bb : nullptr, bg_v ? &(*bg_v) : nullptr, res_t.work);
+      return res_t;
+    }
+#endif
+    return run_uhf_spin_blocked_triples(g, eps_oa_in, eps_va_in, eps_ob_in, eps_vb_in, t1a_in,
+                                        t1b_in, t2aa_in, t2ab_in, t2bb_in, adj_ptr, plan);
+  };
   std::vector<double> eps_oa(oa, 0.0), eps_va(va, 0.0), eps_ob(ob, 0.0), eps_vb(vb, 0.0);
   for (std::size_t i = 0; i < oa; ++i) {
     eps_oa[i] = state.fock_ri_alpha[active_occ_a[i] * n_ri + active_occ_a[i]];
@@ -2663,10 +2796,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
         }
 
   const std::size_t aux_tile = std::max<std::size_t>(1, options.ladder_aux_tile);
-  const double amp_tol =
-      compute_forces ? std::min(options.amplitude_tolerance, 1.0e-11) : options.amplitude_tolerance;
-  const double eng_tol =
-      compute_forces ? std::min(options.energy_tolerance, 1.0e-12) : options.energy_tolerance;
+  const double amp_tol = std::min(options.amplitude_tolerance, 1.0e-11);
+  const double eng_tol = std::min(options.energy_tolerance, 1.0e-12);
 
   const std::size_t s_t1a = t1a.size(), s_t1b = t1b.size(), s_t2aa = t2aa.size(),
                     s_t2ab = t2ab.size(), s_t2bb = t2bb.size();
@@ -2711,8 +2842,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::vector<double> r1a, r1b, r2aa, r2ab, r2bb;
   for (std::size_t iter = 1; iter <= options.max_iterations; ++iter) {
     double e_conv = 0.0;
-    eval_uccsd_residuals_aot(g, t1a, t1b, t2aa, t2ab, t2bb, aux_tile, e_conv, r1a, r1b, r2aa, r2ab,
-                             r2bb, total_work);
+    eval_uccsd_res(t1a, t1b, t2aa, t2ab, t2bb, aux_tile, e_conv, r1a, r1b, r2aa, r2ab, r2bb);
     if (ccsd_f12_coupling) {
       if (oa > 0 && va > 0) {
         f12_ss_aot::ucc_f12_ss_res_Inputs in{};
@@ -2903,9 +3033,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   if (compute_forces) {
     const std::vector<double> z1a(s_t1a, 0.0), z1b(s_t1b, 0.0), z2aa(s_t2aa, 0.0),
         z2ab(s_t2ab, 0.0), z2bb(s_t2bb, 0.0);
-    uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 1.0, z1a, z1b, z2aa, z2ab, z2bb, aux_tile,
-                           grad_t1a, grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, &bg_delta_cc,
-                           total_work);
+    eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 1.0, z1a, z1b, z2aa, z2ab, z2bb, aux_tile, grad_t1a,
+                   grad_t1b, grad_t2aa, grad_t2ab, grad_t2bb, &bg_delta_cc);
   }
   if (ccsd_f12_coupling) {
     const double one = 1.0;
@@ -3065,8 +3194,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       options.triples_model == F12TriplesModel::TPlus ||
       options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes) {
     // Forward pass: get exact sector energies and per-occupied-orbital (T) partition.
-    const auto t_fwd = run_uhf_spin_blocked_triples(g, eps_oa, eps_va, eps_ob, eps_vb, t1a, t1b,
-                                                    t2aa, t2ab, t2bb, nullptr, plan);
+    const auto t_fwd =
+        eval_uhf_triples(eps_oa, eps_va, eps_ob, eps_vb, t1a, t1b, t2aa, t2ab, t2bb, nullptr);
     e_t_conv = t_fwd.e_total;
     total_work += t_fwd.work;
     for (std::size_t s = 0; s < 4; ++s) {
@@ -3162,8 +3291,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       t_adj.bg = &bg_t;
       t_adj.w_occ_alpha = w_t_a;
       t_adj.w_occ_beta = w_t_b;
-      (void)run_uhf_spin_blocked_triples(g, eps_oa, eps_va, eps_ob, eps_vb, t1a, t1b, t2aa, t2ab,
-                                         t2bb, &t_adj, plan);
+      (void)eval_uhf_triples(eps_oa, eps_va, eps_ob, eps_vb, t1a, t1b, t2aa, t2ab, t2bb, &t_adj);
       grad_t1a_t = std::move(t_adj.bar_t1a);
       grad_t1b_t = std::move(t_adj.bar_t1b);
       grad_t2aa_t = std::move(t_adj.bar_t2aa);
@@ -3634,13 +3762,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
           unpack_lambda(x, l1a, l1b, l2aa, l2ab, l2bb);
           std::vector<double> bt1a, bt1b, bt2aa, bt2ab, bt2bb;
-          uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
-                                 aux_tile, bt1a, bt1b, bt2aa, bt2ab, bt2bb, nullptr, total_work);
+          eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb, aux_tile,
+                         bt1a, bt1b, bt2aa, bt2ab, bt2bb, nullptr);
           apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, &bt1a, &bt1b, nullptr, nullptr, nullptr,
                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
           pack_grad(bt1a, bt1b, bt2aa, bt2ab, bt2bb, y, 1.0);
         });
-    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_budget_mib << 20;
+    const std::size_t lambda_host_budget_bytes = options.mp2_f12.host_memory_budget_bytes > 0
+                                                     ? options.mp2_f12.host_memory_budget_bytes
+                                                     : (options.mp2_f12.host_budget_mib << 20);
 
     // Helper: pull back bar_c_aa, bar_c_bb, bar_c_ab into RI cotangents.
     auto pullback_c_uhf = [&](const std::vector<double>& bc_aa, const std::vector<double>& bc_bb,
@@ -3992,8 +4122,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       std::vector<double> l1a, l1b, l2aa, l2ab, l2bb;
       unpack_lambda(lam_cc_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
       std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
-      uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
-                             aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_delta_cc, total_work);
+      eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb, aux_tile, d1a,
+                     d1b, d2aa, d2ab, d2bb, &bg_delta_cc);
       apply_f12_res_vjp(l1a, l1b, l2aa, l2ab, l2bb, nullptr, nullptr, &bar_c_aa_cc, &bar_c_bb_cc,
                         &bar_c_ab_cc, &bar_v_aa_cc, &bar_v_bb_cc, &bar_v_ab_cc, &bar_v_vo_aa_cc,
                         &bar_v_vo_bb_cc, &bar_v_vo_ab_cc, &bar_v_ov_ab_cc);
@@ -4020,8 +4150,8 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       unpack_lambda(lam_t_res.solution, l1a, l1b, l2aa, l2ab, l2bb);
       std::vector<double> d1a, d1b, d2aa, d2ab, d2bb;
       UccsdIntegralCotangents bg_t_lam(g);
-      uccsd_residual_vjp_aot(g, t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb,
-                             aux_tile, d1a, d1b, d2aa, d2ab, d2bb, &bg_t_lam, total_work);
+      eval_uccsd_vjp(t1a, t1b, t2aa, t2ab, t2bb, 0.0, l1a, l1b, l2aa, l2ab, l2bb, aux_tile, d1a,
+                     d1b, d2aa, d2ab, d2bb, &bg_t_lam);
       pullback_uccsd_integrals(g, bg_t_lam, n_ri, *triples_cot, plan);
       if (ccsd_f12_coupling) {
         std::vector<double> bc_aa_t(s_t2aa, 0.0), bc_bb_t(s_t2bb, 0.0), bc_ab_t(s_t2ab, 0.0);
@@ -4068,6 +4198,18 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   }
 
   res.contraction_work = total_work;
+#ifdef GENERATIVEQC_HAS_CUDA
+  if (cuda_engine) {
+    if (compute_forces) {
+      res.execution_backends =
+          F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
+                               core::kHybridCudaBackend, core::kHybridCudaBackend};
+    } else {
+      res.execution_backends = F12ExecutionBackends{core::kCudaBackend, core::kCudaBackend,
+                                                    core::kCudaBackend, core::kCpuReferenceBackend};
+    }
+  }
+#endif
   return res;
 }
 

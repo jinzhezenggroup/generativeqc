@@ -2355,7 +2355,9 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         const std::size_t nbf_est = molecule::ao_count(obs_system);
         const std::size_t max_naux =
             std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
-        const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+        // Concurrent live device allocations: d_jinv_jk [naux^2] + d_raw_a_jk + d_b_ao_jk.
+        const std::size_t req_bytes =
+            sizeof(double) * (2 * nbf_est * nbf_est * max_naux + max_naux * max_naux);
         if (options.host_memory_budget_bytes > 0 && req_bytes > options.host_memory_budget_bytes) {
           throw generativeqc::Error(
               GENERATIVEQC_STATUS_OUT_OF_MEMORY,
@@ -2707,7 +2709,9 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         const std::size_t nbf_est = x2c.nbf;
         const std::size_t max_naux =
             std::max(molecule::ao_count(jk_aux_system), molecule::ao_count(df_aux_system));
-        const std::size_t req_bytes = 2 * sizeof(double) * nbf_est * nbf_est * max_naux;
+        // Concurrent live device allocations: d_jinv_jk [naux^2] + d_raw_a_jk + d_b_ao_jk.
+        const std::size_t req_bytes =
+            sizeof(double) * (2 * nbf_est * nbf_est * max_naux + max_naux * max_naux);
         if (options.host_memory_budget_bytes > 0 && req_bytes > options.host_memory_budget_bytes) {
           throw generativeqc::Error(
               GENERATIVEQC_STATUS_OUT_OF_MEMORY,

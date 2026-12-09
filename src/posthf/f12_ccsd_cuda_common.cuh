@@ -1,0 +1,210 @@
+#pragma once
+
+#include <cublas_v2.h>
+#include <cuda_runtime_api.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "runtime/cuda_device_scope.hpp"
+#include "runtime/cuda_stack_lease.hpp"
+#include "tensor/cuda_contraction.cuh"
+
+namespace generativeqc::f12::detail::cc_cuda {
+
+inline void check_cuda(cudaError_t status, const char* context) {
+  if (status != cudaSuccess) {
+    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
+  }
+}
+
+inline void check_cublas(cublasStatus_t status, const char* context) {
+  if (status != CUBLAS_STATUS_SUCCESS) {
+    throw std::runtime_error(std::string(context) + ": cuBLAS error " +
+                             std::to_string(static_cast<int>(status)));
+  }
+}
+
+template <typename T>
+class CcDeviceBuffer {
+ public:
+  CcDeviceBuffer() = default;
+  explicit CcDeviceBuffer(std::size_t count) : count_(count) {
+    if (count_ == 0) return;
+    if (count_ > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+      throw std::length_error("CcDeviceBuffer byte size overflow");
+    }
+    check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
+  }
+  ~CcDeviceBuffer() noexcept {
+    if (ptr_ != nullptr) {
+      cudaFree(ptr_);
+    }
+  }
+  CcDeviceBuffer(const CcDeviceBuffer&) = delete;
+  CcDeviceBuffer& operator=(const CcDeviceBuffer&) = delete;
+  CcDeviceBuffer(CcDeviceBuffer&& other) noexcept
+      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
+  CcDeviceBuffer& operator=(CcDeviceBuffer&& other) noexcept {
+    if (this != &other) {
+      if (ptr_ != nullptr) cudaFree(ptr_);
+      ptr_ = std::exchange(other.ptr_, nullptr);
+      count_ = std::exchange(other.count_, 0);
+    }
+    return *this;
+  }
+
+  void ensure_capacity(std::size_t count) {
+    if (count <= count_) return;
+    CcDeviceBuffer<T> next(count);
+    *this = std::move(next);
+  }
+
+  T* data() noexcept { return ptr_; }
+  const T* data() const noexcept { return ptr_; }
+  std::size_t size() const noexcept { return count_; }
+
+ private:
+  T* ptr_{nullptr};
+  std::size_t count_{0};
+};
+
+inline CcDeviceBuffer<double> make_zero_buf(std::size_t count, cudaStream_t stream) {
+  CcDeviceBuffer<double> buf(count);
+  if (count > 0) {
+    check_cuda(cudaMemsetAsync(buf.data(), 0, count * sizeof(double), stream),
+               "cudaMemsetAsync zero");
+  }
+  return buf;
+}
+
+inline CcDeviceBuffer<double> upload_span(std::span<const double> src, cudaStream_t stream) {
+  CcDeviceBuffer<double> buf(src.size());
+  if (!src.empty()) {
+    check_cuda(cudaMemcpyAsync(buf.data(), src.data(), src.size() * sizeof(double),
+                               cudaMemcpyHostToDevice, stream),
+               "cudaMemcpyAsync H2D");
+  }
+  return buf;
+}
+
+inline void upload_into(CcDeviceBuffer<double>& dst, std::span<const double> src,
+                        cudaStream_t stream) {
+  dst.ensure_capacity(src.size());
+  if (!src.empty()) {
+    check_cuda(cudaMemcpyAsync(dst.data(), src.data(), src.size() * sizeof(double),
+                               cudaMemcpyHostToDevice, stream),
+               "cudaMemcpyAsync H2D");
+  }
+}
+
+inline void download_into(std::span<double> dst, const double* src, cudaStream_t stream) {
+  if (!dst.empty()) {
+    check_cuda(cudaMemcpyAsync(dst.data(), src, dst.size() * sizeof(double), cudaMemcpyDeviceToHost,
+                               stream),
+               "cudaMemcpyAsync D2H");
+  }
+}
+
+static __global__ void k_cc_axpy(double* dst, const double* src, std::size_t n) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx < n) {
+    dst[idx] += src[idx];
+  }
+}
+
+static __global__ void k_cc_accum_diag_o_triple(const double* bar_e_o_sum, std::size_t i,
+                                                std::size_t j, std::size_t k, double* d_bar_eo_maj,
+                                                double* d_bar_eo_min) {
+  if (threadIdx.x == 0 && blockIdx.x == 0) {
+    const double be = bar_e_o_sum[0];
+    d_bar_eo_maj[i] += be;
+    d_bar_eo_maj[j] += be;
+    d_bar_eo_min[k] += be;
+  }
+}
+
+inline void launch_axpy(double* dst, const double* src, std::size_t n, cudaStream_t stream) {
+  if (n == 0) return;
+  constexpr unsigned int kThreads = 256;
+  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
+  k_cc_axpy<<<blocks, kThreads, 0, stream>>>(dst, src, n);
+}
+
+inline void check_denom_3d_fast(double eo_sum, std::span<const double> ev0,
+                                std::span<const double> ev1, std::span<const double> ev2,
+                                double min_ev0, double min_ev1, double min_ev2, const char* msg) {
+  if (!std::isfinite(eo_sum)) throw std::invalid_argument(msg);
+  if (eo_sum < min_ev0 + min_ev1 + min_ev2 - 1.0e-12) return;
+  for (double a : ev0) {
+    for (double b : ev1) {
+      for (double c : ev2) {
+        const double d = eo_sum - a - b - c;
+        if (!std::isfinite(d) || std::abs(d) <= 1.0e-12) throw std::invalid_argument(msg);
+      }
+    }
+  }
+}
+
+inline double min_finite_val(std::span<const double> v, const char* msg) {
+  double m = std::numeric_limits<double>::infinity();
+  for (double x : v) {
+    if (!std::isfinite(x)) throw std::invalid_argument(msg);
+    m = std::min(m, x);
+  }
+  return m;
+}
+
+struct CudaStreamContext {
+  runtime::CudaDeviceScope device_scope;
+  runtime::CudaStackGrowthScope stack_growth;
+  cudaStream_t stream{nullptr};
+  tensor::CudaContractionContext blas_ctx;
+  CcDeviceBuffer<int> d_nonfinite;
+
+  explicit CudaStreamContext(int device_id)
+      : device_scope(device_id,
+                     [](cudaError_t err) { check_cuda(err, "CUDA device scope (CCSD)"); }) {
+    static_cast<void>(stack_growth.begin());
+    check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+               "cudaStreamCreateWithFlags");
+    if (!blas_ctx.prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
+        blas_ctx.handle() == nullptr) {
+      cudaStreamDestroy(stream);
+      stream = nullptr;
+      throw std::runtime_error("failed to prepare CUDA contraction context for CCSD");
+    }
+    d_nonfinite = CcDeviceBuffer<int>(1);
+    check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream),
+               "cudaMemsetAsync nonfinite");
+  }
+
+  ~CudaStreamContext() noexcept {
+    if (stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+      blas_ctx.reset();
+      cudaStreamDestroy(stream);
+    }
+  }
+
+  void sync_and_check_finite(const char* label) {
+    int nf = 0;
+    check_cuda(
+        cudaMemcpyAsync(&nf, d_nonfinite.data(), sizeof(int), cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync nonfinite");
+    check_cuda(cudaStreamSynchronize(stream), label);
+    if (nf != 0) {
+      throw std::runtime_error(std::string(label) + ": non-finite device value detected");
+    }
+  }
+};
+
+}  // namespace generativeqc::f12::detail::cc_cuda

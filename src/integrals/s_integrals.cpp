@@ -134,9 +134,41 @@ std::size_t checked_sum(std::size_t a, std::size_t b) {
 // The dynamic recurrence interpreter remains structurally independent of the
 // unrolled integral DAG. Its scalar channels are compiler-differentiated too;
 // storage and recurrence traversal do not own a second set of chain rules.
+// Small-buffer derivative storage avoids billions of heap allocations in 2c/3c/4c
+// nuclear derivative loops (ncoord <= 12) while keeping arbitrary ncoord > 12 exact.
+struct SmallDerivativeVec {
+  static constexpr std::size_t kInlineCap = 12;
+  std::size_t n_{0};
+  double inline_data_[kInlineCap]{};
+  std::vector<double> heap_data_;
+
+  SmallDerivativeVec() = default;
+  SmallDerivativeVec(std::size_t n, double fill) : n_(n) {
+    if (n_ <= kInlineCap) {
+      for (std::size_t i = 0; i < n_; ++i) inline_data_[i] = fill;
+    } else {
+      heap_data_.assign(n_, fill);
+    }
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept { return n_; }
+  [[nodiscard]] bool empty() const noexcept { return n_ == 0; }
+  double* data() noexcept { return n_ <= kInlineCap ? inline_data_ : heap_data_.data(); }
+  const double* data() const noexcept {
+    return n_ <= kInlineCap ? inline_data_ : heap_data_.data();
+  }
+  double* begin() noexcept { return data(); }
+  double* end() noexcept { return data() + n_; }
+  const double* begin() const noexcept { return data(); }
+  const double* end() const noexcept { return data() + n_; }
+  double& operator[](std::size_t i) noexcept { return data()[i]; }
+  const double& operator[](std::size_t i) const noexcept { return data()[i]; }
+  operator std::vector<double>() const { return std::vector<double>(data(), data() + n_); }
+};
+
 struct Jet {
   double value{};
-  std::vector<double> derivative;
+  SmallDerivativeVec derivative;
 
   Jet() = default;
   Jet(double v, std::size_t ncoord) : value(v), derivative(ncoord, 0.0) {}
@@ -153,9 +185,12 @@ Jet binary_operation(const Jet& a, const Jet& b) {
   Jet out(Operation::primal(a.value, b.value), a.derivative.size());
   if (!out.derivative.empty()) {
     const Operation operation(a.value, b.value);
-    for (std::size_t coordinate = 0; coordinate < out.derivative.size(); ++coordinate) {
-      out.derivative[coordinate] =
-          operation.tangent(a.derivative[coordinate], b.derivative[coordinate]);
+    const std::size_t n = out.derivative.size();
+    const double* ad = a.derivative.data();
+    const double* bd = b.derivative.data();
+    double* od = out.derivative.data();
+    for (std::size_t coordinate = 0; coordinate < n; ++coordinate) {
+      od[coordinate] = operation.tangent(ad[coordinate], bd[coordinate]);
     }
   }
   return out;
@@ -166,8 +201,11 @@ Jet unary_operation(const Jet& input) {
   Jet out(Operation::primal(input.value), input.derivative.size());
   if (!out.derivative.empty()) {
     const Operation operation(input.value);
-    for (std::size_t coordinate = 0; coordinate < out.derivative.size(); ++coordinate) {
-      out.derivative[coordinate] = operation.tangent(input.derivative[coordinate]);
+    const std::size_t n = out.derivative.size();
+    const double* id = input.derivative.data();
+    double* od = out.derivative.data();
+    for (std::size_t coordinate = 0; coordinate < n; ++coordinate) {
+      od[coordinate] = operation.tangent(id[coordinate]);
     }
   }
   return out;
@@ -186,8 +224,28 @@ Jet operator/(const Jet& a, const Jet& b) {
   return binary_operation<generated_scalar_ad::Divide>(a, b);
 }
 
-Jet operator*(double a, const Jet& b) { return Jet(a, b.derivative.size()) * b; }
-Jet operator/(const Jet& a, double b) { return a / Jet(b, a.derivative.size()); }
+Jet operator*(double a, const Jet& b) {
+  const std::size_t n = b.derivative.size();
+  Jet out(a * b.value, n);
+  if (n > 0) {
+    const double* bd = b.derivative.data();
+    double* od = out.derivative.data();
+    for (std::size_t coordinate = 0; coordinate < n; ++coordinate)
+      od[coordinate] = a * bd[coordinate];
+  }
+  return out;
+}
+Jet operator/(const Jet& a, double b) {
+  const std::size_t n = a.derivative.size();
+  Jet out(a.value / b, n);
+  if (n > 0) {
+    const double* ad = a.derivative.data();
+    double* od = out.derivative.data();
+    for (std::size_t coordinate = 0; coordinate < n; ++coordinate)
+      od[coordinate] = ad[coordinate] / b;
+  }
+  return out;
+}
 Jet operator/(double a, const Jet& b) { return Jet(a, b.derivative.size()) / b; }
 
 Jet exp(const Jet& input) { return unary_operation<generated_scalar_ad::Exp>(input); }
