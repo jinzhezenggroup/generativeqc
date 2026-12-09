@@ -212,6 +212,9 @@ struct SparseReverseState {
   const std::vector<SparseTriple>* triples{nullptr};
   const std::map<std::tuple<std::size_t, std::size_t, std::size_t>, std::size_t>* triple_lookup{
       nullptr};
+#if GENERATIVEQC_HAS_CUDA
+  SparseCudaContext* cuda_ctx{nullptr};
+#endif
 };
 
 /** Compute exact relaxed analytic Cartesian nuclear forces (-dE/dR) for the converged sparse

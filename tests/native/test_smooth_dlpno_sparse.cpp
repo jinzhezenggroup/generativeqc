@@ -483,14 +483,25 @@ void test_cuda_bucketed_parity_and_budget() {
   const double d_t0 = std::abs(r_gpu.triples_energy - r_cpu.triples_energy);
   std::cout << "  C4H10 CPU vs CUDA: dCCSD=" << std::scientific << std::setprecision(3) << d_cc
             << " dT0=" << d_t0 << " buckets=" << r_gpu.stats.gpu_bucket_count
+            << " fwd_batches=" << r_gpu.stats.cuda_forward_batches
+            << " fwd_kernels=" << r_gpu.stats.cuda_forward_kernels
+            << " h2d_B=" << r_gpu.stats.cuda_h2d_bytes << " d2h_B=" << r_gpu.stats.cuda_d2h_bytes
+            << " syncs=" << r_gpu.stats.cuda_sync_count
+            << " dev_peak_B=" << r_gpu.stats.cuda_peak_device_bytes
             << " pad_overhead=" << std::fixed << std::setprecision(2)
             << r_gpu.stats.gpu_padding_overhead_ratio
             << "x | CCSD time CPU=" << std::setprecision(3) << r_cpu.timing.ccsd_sec
             << "s GPU=" << r_gpu.timing.ccsd_sec << "s\n";
 
-  require(r_gpu.stats.used_cuda, "CUDA execution flag not set");
+  require(r_gpu.stats.used_cuda && r_gpu.stats.execution_backend == "cuda",
+          "CUDA execution backend/flag not set");
   require(r_gpu.stats.gpu_bucket_count > 0, "Expected non-zero GPU bucket count");
   require(r_gpu.stats.gpu_triples_batches > 0, "Expected molecular CUDA triples batch dispatch");
+  require(r_gpu.stats.cuda_forward_batches > 0 && r_gpu.stats.cuda_forward_kernels > 0 &&
+              r_gpu.stats.cuda_forward_flops > 0 && r_gpu.stats.cuda_h2d_bytes > 0 &&
+              r_gpu.stats.cuda_d2h_bytes > 0 && r_gpu.stats.cuda_sync_count > 0 &&
+              r_gpu.stats.cuda_peak_device_bytes > 0 && !r_gpu.stats.cpu_reference_stages.empty(),
+          "Expected complete forward CUDA telemetry counters on C4H10");
   require(d_cc < 1.0e-11, "CPU vs CUDA CCSD parity exceeded 1e-11 Eh");
   require(d_t0 < 1.0e-11, "CPU vs CUDA (T0) parity exceeded 1e-11 Eh");
 

@@ -2347,7 +2347,12 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
                                    bool need_integral_vjp, std::vector<double>& bar_t1_out,
                                    std::vector<std::vector<double>>& bar_t2_out,
                                    SparseCcsdAdjointOut* pno_adj_out,
-                                   SparseOrbitalDomainCotangents* cot_out, std::size_t& flops_acc) {
+                                   SparseOrbitalDomainCotangents* cot_out, std::size_t& flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                                   ,
+                                   SparseCudaTelemetry* rev_cuda_tel = nullptr
+#endif
+) {
   namespace sparse_aot = generativeqc::cc::smooth_sparse_cc_aot;
   const auto& ref = *st.ref;
   const auto& plan = options.linalg_plan;
@@ -2816,43 +2821,86 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
   // --------------------------------------------------------------------------------------------
   // Reverse Step 4.4d: Coulomb ring, F_oo transfer, F_vv * T2_self!
   // --------------------------------------------------------------------------------------------
+#if GENERATIVEQC_HAS_CUDA
+  if (options.use_cuda) {
+    std::vector<SparseCudaCoulombRingVjpItem> crv_items;
+    crv_items.reserve(2 * n_pairs);
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      const auto& sp = pairs[pid];
+      const std::size_t r = sp.r_pno;
+      if (r == 0) continue;
+      auto& bar_bvo_j_dst = (sp.i == sp.j) ? bar_bvo_q_i[pid] : bar_bvo_q_j[pid];
+      crv_items.push_back(SparseCudaCoulombRingVjpItem{
+          .n_aux = naux,
+          .r = r,
+          .bar_h_coul = bar_h_ij[pid].data(),
+          .bvo_q = c.bvo_q_j[pid].data(),
+          .xa_q = c.xa_q[pid].data(),
+          .xb_q = c.xb_q[pid].data(),
+          .bar_bvo_q_out = bar_bvo_j_dst.data(),
+          .bar_xa_q_out = bar_xa_q[pid].data(),
+          .bar_xb_q_out = bar_xb_q[pid].data(),
+      });
+      if (sp.i != sp.j) {
+        crv_items.push_back(SparseCudaCoulombRingVjpItem{
+            .n_aux = naux,
+            .r = r,
+            .bar_h_coul = bar_h_ji[pid].data(),
+            .bvo_q = c.bvo_q_i[pid].data(),
+            .xa_q = c.xb_q[pid].data(),
+            .xb_q = c.xa_q[pid].data(),
+            .bar_bvo_q_out = bar_bvo_q_i[pid].data(),
+            .bar_xa_q_out = bar_xb_q[pid].data(),
+            .bar_xb_q_out = bar_xa_q[pid].data(),
+        });
+      }
+    }
+    flops_acc += run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
+        crv_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+  }
+#endif
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
     const auto& sp = pairs[pid];
     const std::size_t r = sp.r_pno;
     if (r == 0) continue;
 
-    // Reverse Coulomb ring via compiler-generated run_sparse_cc_pair_coulomb_ring_vjp_cpu!
-    const std::size_t req_crv =
-        sparse_aot::sparse_cc_pair_coulomb_ring_vjp_arena_elements(naux, 1, r, 1);
-    ensure_arena(aot_arena, req_crv);
-    const auto crv_ij = sparse_aot::run_sparse_cc_pair_coulomb_ring_vjp_cpu(
-        naux, 1, r, 1,
-        sparse_aot::sparse_cc_pair_coulomb_ring_vjp_Inputs{.bar_h_coul = bar_h_ij[pid].data(),
-                                                           .bvo_q = c.bvo_q_j[pid].data(),
-                                                           .xa_q = c.xa_q[pid].data(),
-                                                           .xb_q = c.xb_q[pid].data()},
-        aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
-    auto& bar_bvo_j_dst = (sp.i == sp.j) ? bar_bvo_q_i[pid] : bar_bvo_q_j[pid];
-    for (std::size_t u = 0; u < naux * r; ++u) {
-      bar_bvo_j_dst[u] += crv_ij.bar_bvo_q[u];
-      bar_xa_q[pid][u] += crv_ij.bar_xa_q[u];
-      bar_xb_q[pid][u] += crv_ij.bar_xb_q[u];
-    }
-    flops_acc += sparse_aot::sparse_cc_pair_coulomb_ring_vjp_contraction_work(naux, 1, r, 1);
-    if (sp.i != sp.j) {
-      const auto crv_ji = sparse_aot::run_sparse_cc_pair_coulomb_ring_vjp_cpu(
+#if GENERATIVEQC_HAS_CUDA
+    if (!options.use_cuda)
+#endif
+    {
+      // Reverse Coulomb ring via compiler-generated run_sparse_cc_pair_coulomb_ring_vjp_cpu!
+      const std::size_t req_crv =
+          sparse_aot::sparse_cc_pair_coulomb_ring_vjp_arena_elements(naux, 1, r, 1);
+      ensure_arena(aot_arena, req_crv);
+      const auto crv_ij = sparse_aot::run_sparse_cc_pair_coulomb_ring_vjp_cpu(
           naux, 1, r, 1,
-          sparse_aot::sparse_cc_pair_coulomb_ring_vjp_Inputs{.bar_h_coul = bar_h_ji[pid].data(),
-                                                             .bvo_q = c.bvo_q_i[pid].data(),
-                                                             .xa_q = c.xb_q[pid].data(),
-                                                             .xb_q = c.xa_q[pid].data()},
+          sparse_aot::sparse_cc_pair_coulomb_ring_vjp_Inputs{.bar_h_coul = bar_h_ij[pid].data(),
+                                                             .bvo_q = c.bvo_q_j[pid].data(),
+                                                             .xa_q = c.xa_q[pid].data(),
+                                                             .xb_q = c.xb_q[pid].data()},
           aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+      auto& bar_bvo_j_dst = (sp.i == sp.j) ? bar_bvo_q_i[pid] : bar_bvo_q_j[pid];
       for (std::size_t u = 0; u < naux * r; ++u) {
-        bar_bvo_q_i[pid][u] += crv_ji.bar_bvo_q[u];
-        bar_xb_q[pid][u] += crv_ji.bar_xa_q[u];
-        bar_xa_q[pid][u] += crv_ji.bar_xb_q[u];
+        bar_bvo_j_dst[u] += crv_ij.bar_bvo_q[u];
+        bar_xa_q[pid][u] += crv_ij.bar_xa_q[u];
+        bar_xb_q[pid][u] += crv_ij.bar_xb_q[u];
       }
       flops_acc += sparse_aot::sparse_cc_pair_coulomb_ring_vjp_contraction_work(naux, 1, r, 1);
+      if (sp.i != sp.j) {
+        const auto crv_ji = sparse_aot::run_sparse_cc_pair_coulomb_ring_vjp_cpu(
+            naux, 1, r, 1,
+            sparse_aot::sparse_cc_pair_coulomb_ring_vjp_Inputs{.bar_h_coul = bar_h_ji[pid].data(),
+                                                               .bvo_q = c.bvo_q_i[pid].data(),
+                                                               .xa_q = c.xb_q[pid].data(),
+                                                               .xb_q = c.xa_q[pid].data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        for (std::size_t u = 0; u < naux * r; ++u) {
+          bar_bvo_q_i[pid][u] += crv_ji.bar_bvo_q[u];
+          bar_xb_q[pid][u] += crv_ji.bar_xa_q[u];
+          bar_xa_q[pid][u] += crv_ji.bar_xb_q[u];
+        }
+        flops_acc += sparse_aot::sparse_cc_pair_coulomb_ring_vjp_contraction_work(naux, 1, r, 1);
+      }
     }
 
     // Reverse -sum_k F_oo[k, occ_a] * (S_pq * T_dir * S_pq^T) via transfer_contract_vjp!
@@ -3068,6 +3116,35 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
   // --------------------------------------------------------------------------------------------
   // Reverse Step 4.4b (bt_vo^T bt_vo) & Step 4.4a (PP ladder + dress_bvv via compiler VJPs)!
   // --------------------------------------------------------------------------------------------
+#if GENERATIVEQC_HAS_CUDA
+  std::vector<std::vector<double>> cuda_bar_bt_vv(options.use_cuda ? n_pairs : 0);
+  std::vector<std::vector<double>> cuda_bar_t2_pp(options.use_cuda ? n_pairs : 0);
+  if (options.use_cuda) {
+    std::vector<std::vector<double>> t2_self_cache(n_pairs);
+    std::vector<SparseCudaPpLadderVjpItem> pp_items;
+    pp_items.reserve(n_pairs);
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      const auto& sp = pairs[pid];
+      const std::size_t r = sp.r_pno;
+      const std::size_t m = sp.fit.active_aux.size();
+      if (r == 0 || m == 0) continue;
+      build_self_weighted_t2(sp, t2_self_cache[pid]);
+      cuda_bar_bt_vv[pid].assign(m * r * r, 0.0);
+      cuda_bar_t2_pp[pid].assign(r * r, 0.0);
+      pp_items.push_back(SparseCudaPpLadderVjpItem{
+          .m_aux = m,
+          .r = r,
+          .bar_r_pp = bar_r2_in[pid].data(),
+          .bt_vv = c.bt_vv_p[pid].data(),
+          .t2 = t2_self_cache[pid].data(),
+          .bar_bt_vv_out = cuda_bar_bt_vv[pid].data(),
+          .bar_t2_out = cuda_bar_t2_pp[pid].data(),
+      });
+    }
+    flops_acc += run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
+        pp_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+  }
+#endif
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
     const auto& sp = pairs[pid];
     const std::size_t r = sp.r_pno;
@@ -3107,23 +3184,31 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
     pull_bvo_q(sp.i, bar_bvo_q_i[pid]);
     if (sp.i != sp.j) pull_bvo_q(sp.j, bar_bvo_q_j[pid]);
 
-    // 4.4a: PP ladder via run_sparse_cc_pair_pp_ladder_vjp_cpu & dress_bvv_vjp_cpu!
+    // 4.4a: PP ladder via run_sparse_cc_pair_pp_ladder_vjp_{cpu,cuda} & dress_bvv_vjp_cpu!
     if (m > 0) {
-      std::vector<double> t2_self;
-      build_self_weighted_t2(sp, t2_self);
-      const std::size_t req_ppv =
-          sparse_aot::sparse_cc_pair_pp_ladder_vjp_arena_elements(m, 1, r, 1);
-      ensure_arena(aot_arena, req_ppv);
-      const auto ppv = sparse_aot::run_sparse_cc_pair_pp_ladder_vjp_cpu(
-          m, 1, r, 1,
-          sparse_aot::sparse_cc_pair_pp_ladder_vjp_Inputs{.bar_r_pp = bar_r2_in[pid].data(),
-                                                          .bt_vv = c.bt_vv_p[pid].data(),
-                                                          .t2 = t2_self.data()},
-          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
-      flops_acc += sparse_aot::sparse_cc_pair_pp_ladder_vjp_contraction_work(m, 1, r, 1);
-      accum_bar_t2_self(pid, ppv.bar_t2);
-
-      std::vector<double> bar_bt_vv(ppv.bar_bt_vv, ppv.bar_bt_vv + m * r * r);
+      std::vector<double> bar_bt_vv;
+#if GENERATIVEQC_HAS_CUDA
+      if (options.use_cuda) {
+        accum_bar_t2_self(pid, cuda_bar_t2_pp[pid].data());
+        bar_bt_vv = std::move(cuda_bar_bt_vv[pid]);
+      } else
+#endif
+      {
+        std::vector<double> t2_self;
+        build_self_weighted_t2(sp, t2_self);
+        const std::size_t req_ppv =
+            sparse_aot::sparse_cc_pair_pp_ladder_vjp_arena_elements(m, 1, r, 1);
+        ensure_arena(aot_arena, req_ppv);
+        const auto ppv = sparse_aot::run_sparse_cc_pair_pp_ladder_vjp_cpu(
+            m, 1, r, 1,
+            sparse_aot::sparse_cc_pair_pp_ladder_vjp_Inputs{.bar_r_pp = bar_r2_in[pid].data(),
+                                                            .bt_vv = c.bt_vv_p[pid].data(),
+                                                            .t2 = t2_self.data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        flops_acc += sparse_aot::sparse_cc_pair_pp_ladder_vjp_contraction_work(m, 1, r, 1);
+        accum_bar_t2_self(pid, ppv.bar_t2);
+        bar_bt_vv.assign(ppv.bar_bt_vv, ppv.bar_bt_vv + m * r * r);
+      }
       std::vector<double> bar_b_vv0(m * r * r, 0.0);
       std::vector<double> bar_l_fit_pair(sp.fit.use_global_df ? 0 : (m * m), 0.0);
 
@@ -3586,47 +3671,114 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
   }
 
   // --------------------------------------------------------------------------------------------
-  // Reverse Step 4.2: x_pair_ij/ji via run_sparse_cc_pair_x_block_vjp_cpu!
+  // Reverse Step 4.2: x_pair_ij/ji via run_sparse_cc_pair_x_block_vjp_{cpu,cuda}!
   // --------------------------------------------------------------------------------------------
-  for (std::size_t pid = 0; pid < n_pairs; ++pid) {
-    const auto& sp = pairs[pid];
-    const std::size_t r = sp.r_pno;
-    if (r == 0 || pair_cc_weight(sp) <= 0.0) continue;
-    std::vector<double> t_c;
-    build_coupled_t2(sp, t_c);
-    std::vector<double> zero_x(naux * r, 0.0), bq(naux * r, 0.0);
-
-    auto rev_x_dir = [&](std::size_t occ_b, const std::vector<double>& bar_x_dir,
-                         const std::vector<double>& bar_x_rev) {
-      tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_ov_by_occ[occ_b].data(), sp.q_pno.data(),
-                       bq.data(), 1.0, 0.0, plan);
-      const std::size_t req_xv =
-          sparse_aot::sparse_cc_pair_x_block_vjp_arena_elements(naux, 1, r, 1);
-      ensure_arena(aot_arena, req_xv);
-      const auto xv = sparse_aot::run_sparse_cc_pair_x_block_vjp_cpu(
-          naux, 1, r, 1,
-          sparse_aot::sparse_cc_pair_x_block_vjp_Inputs{.b_ov_q = bq.data(),
-                                                        .bar_x_dir = bar_x_dir.data(),
-                                                        .bar_x_rev = bar_x_rev.data(),
-                                                        .t_c = t_c.data()},
-          aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
-      flops_acc += sparse_aot::sparse_cc_pair_x_block_vjp_contraction_work(naux, 1, r, 1);
-      accum_bar_tc(pid, xv.bar_t_c, false);
+#if GENERATIVEQC_HAS_CUDA
+  if (options.use_cuda) {
+    struct XDirJob {
+      std::size_t pid{0};
+      std::size_t occ_b{0};
+      std::vector<double> bq;
+      std::vector<double> zero_x;
+      std::vector<double> t_c;
+      std::vector<double> bar_b_ov_q;
+      std::vector<double> bar_t_c;
+    };
+    std::vector<XDirJob> jobs;
+    jobs.reserve(2 * n_pairs);
+    std::vector<SparseCudaXBlockVjpItem> xv_items;
+    xv_items.reserve(2 * n_pairs);
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      const auto& sp = pairs[pid];
+      const std::size_t r = sp.r_pno;
+      if (r == 0 || pair_cc_weight(sp) <= 0.0) continue;
+      auto push_job = [&](std::size_t occ_b, bool is_dir) {
+        XDirJob jb{};
+        jb.pid = pid;
+        jb.occ_b = occ_b;
+        jb.bq.assign(naux * r, 0.0);
+        jb.zero_x.assign(naux * r, 0.0);
+        build_coupled_t2(sp, jb.t_c);
+        tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_ov_by_occ[occ_b].data(), sp.q_pno.data(),
+                         jb.bq.data(), 1.0, 0.0, plan);
+        jb.bar_b_ov_q.assign(naux * r, 0.0);
+        jb.bar_t_c.assign(r * r, 0.0);
+        jobs.push_back(std::move(jb));
+        auto& ref_j = jobs.back();
+        xv_items.push_back(SparseCudaXBlockVjpItem{
+            .n_aux = naux,
+            .r = r,
+            .b_ov_q = ref_j.bq.data(),
+            .bar_x_dir = is_dir ? bar_x_pair_ij[pid].data() : ref_j.zero_x.data(),
+            .bar_x_rev = is_dir ? ref_j.zero_x.data() : bar_x_pair_ji[pid].data(),
+            .t_c = ref_j.t_c.data(),
+            .bar_b_ov_q_out = ref_j.bar_b_ov_q.data(),
+            .bar_t_c_out = ref_j.bar_t_c.data(),
+        });
+      };
+      push_job(sp.j, true);
+      if (sp.i != sp.j) push_job(sp.i, false);
+    }
+    flops_acc += run_sparse_dlpno_x_block_vjp_batch_cuda(
+        xv_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    for (const auto& jb : jobs) {
+      const auto& sp = pairs[jb.pid];
+      const std::size_t r = sp.r_pno;
+      accum_bar_tc(jb.pid, jb.bar_t_c.data(), false);
       if (need_integral_vjp) {
-        tensor::cpu_gemm('T', 'N', n_vir, r, naux, b_ov_by_occ[occ_b].data(), xv.bar_b_ov_q,
-                         pno_adj_out->bar_q_pno[pid].data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, r, naux, b_ov_by_occ[jb.occ_b].data(),
+                         jb.bar_b_ov_q.data(), pno_adj_out->bar_q_pno[jb.pid].data(), 1.0, 1.0,
+                         plan);
         std::vector<double> bar_bo(naux * n_vir, 0.0);
-        tensor::cpu_gemm('N', 'T', naux, n_vir, r, xv.bar_b_ov_q, sp.q_pno.data(), bar_bo.data(),
-                         1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', naux, n_vir, r, jb.bar_b_ov_q.data(), sp.q_pno.data(),
+                         bar_bo.data(), 1.0, 0.0, plan);
         for (std::size_t p = 0; p < naux; ++p) {
-          double* dst = cot_out->bar_b_ov.data() + (p * n_occ + occ_b) * n_vir;
+          double* dst = cot_out->bar_b_ov.data() + (p * n_occ + jb.occ_b) * n_vir;
           for (std::size_t a = 0; a < n_vir; ++a) dst[a] += bar_bo[p * n_vir + a];
         }
       }
-    };
-    rev_x_dir(sp.j, bar_x_pair_ij[pid], zero_x);
-    if (sp.i != sp.j) rev_x_dir(sp.i, zero_x, bar_x_pair_ji[pid]);
-  }
+    }
+  } else
+#endif
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      const auto& sp = pairs[pid];
+      const std::size_t r = sp.r_pno;
+      if (r == 0 || pair_cc_weight(sp) <= 0.0) continue;
+      std::vector<double> t_c;
+      build_coupled_t2(sp, t_c);
+      std::vector<double> zero_x(naux * r, 0.0), bq(naux * r, 0.0);
+
+      auto rev_x_dir = [&](std::size_t occ_b, const std::vector<double>& bar_x_dir,
+                           const std::vector<double>& bar_x_rev) {
+        tensor::cpu_gemm('N', 'N', naux, r, n_vir, b_ov_by_occ[occ_b].data(), sp.q_pno.data(),
+                         bq.data(), 1.0, 0.0, plan);
+        const std::size_t req_xv =
+            sparse_aot::sparse_cc_pair_x_block_vjp_arena_elements(naux, 1, r, 1);
+        ensure_arena(aot_arena, req_xv);
+        const auto xv = sparse_aot::run_sparse_cc_pair_x_block_vjp_cpu(
+            naux, 1, r, 1,
+            sparse_aot::sparse_cc_pair_x_block_vjp_Inputs{.b_ov_q = bq.data(),
+                                                          .bar_x_dir = bar_x_dir.data(),
+                                                          .bar_x_rev = bar_x_rev.data(),
+                                                          .t_c = t_c.data()},
+            aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
+        flops_acc += sparse_aot::sparse_cc_pair_x_block_vjp_contraction_work(naux, 1, r, 1);
+        accum_bar_tc(pid, xv.bar_t_c, false);
+        if (need_integral_vjp) {
+          tensor::cpu_gemm('T', 'N', n_vir, r, naux, b_ov_by_occ[occ_b].data(), xv.bar_b_ov_q,
+                           pno_adj_out->bar_q_pno[pid].data(), 1.0, 1.0, plan);
+          std::vector<double> bar_bo(naux * n_vir, 0.0);
+          tensor::cpu_gemm('N', 'T', naux, n_vir, r, xv.bar_b_ov_q, sp.q_pno.data(), bar_bo.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t p = 0; p < naux; ++p) {
+            double* dst = cot_out->bar_b_ov.data() + (p * n_occ + occ_b) * n_vir;
+            for (std::size_t a = 0; a < n_vir; ++a) dst[a] += bar_bo[p * n_vir + a];
+          }
+        }
+      };
+      rev_x_dir(sp.j, bar_x_pair_ij[pid], zero_x);
+      if (sp.i != sp.j) rev_x_dir(sp.i, zero_x, bar_x_pair_ji[pid]);
+    }
 
   // --------------------------------------------------------------------------------------------
   // Reverse Step 4.1: f_t, bt_vo, bt_oo -> bar_t1_out, bar_b_oo, bar_b_ov, bar_b_vv, bar_f_loc!
@@ -3830,7 +3982,12 @@ void solve_sparse_ccsd_lambda_and_pullback(
     const SparseCcsdForwardCache& c, const std::vector<double>& rhs_t1,
     const std::vector<std::vector<double>>& rhs_t2, SparseCcsdAdjointOut& pno_adj,
     SparseOrbitalDomainCotangents& cot, std::size_t& lam_iters_out, double& lam_rms_out,
-    std::size_t& flops_acc) {
+    std::size_t& flops_acc
+#if GENERATIVEQC_HAS_CUDA
+    ,
+    SparseCudaTelemetry* rev_cuda_tel = nullptr
+#endif
+) {
   const auto& plan = options.linalg_plan;
   const auto& pairs = *st.pairs;
   const std::size_t n_pairs = pairs.size();
@@ -3970,7 +4127,12 @@ void solve_sparse_ccsd_lambda_and_pullback(
     std::vector<std::vector<double>> br2, diag_t2, bar_t2;
     apply_residual_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
     eval_sparse_ccsd_residual_vjp(st, options, c, br1, br2, /*need_integral_vjp=*/false, bar_t1,
-                                  bar_t2, nullptr, nullptr, flops_acc);
+                                  bar_t2, nullptr, nullptr, flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                                  ,
+                                  rev_cuda_tel
+#endif
+    );
 
     double rsq = 0.0;
     std::vector<double> dlam1(ov, 0.0), lam1_next(ov, 0.0);
@@ -4097,7 +4259,12 @@ void solve_sparse_ccsd_lambda_and_pullback(
   std::vector<std::vector<double>> br2, diag_t2, bar_t2_chk;
   apply_residual_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
   eval_sparse_ccsd_residual_vjp(st, options, c, br1, br2, /*need_integral_vjp=*/true, bar_t1_chk,
-                                bar_t2_chk, &pno_adj, &cot, flops_acc);
+                                bar_t2_chk, &pno_adj, &cot, flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                                ,
+                                rev_cuda_tel
+#endif
+  );
 
   // Pull back explicit Step 4.5 weights & T0_pno & Q_ii projections into pno_adj and cot!
   // (a) Singles filter F1 = Q_ii diag((1-w)*kappa) Q_ii^T t1 + (I - Q_ii Q_ii^T) kappa t1
@@ -4278,7 +4445,12 @@ double vjp_rect_3leg(const std::vector<double>& s_mat, std::size_t rt, std::size
  *  run_smooth_triples_apply_q_vjp_cpu! */
 void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOptions& options,
                              SparseCcsdAdjointOut& trip_adj, SparseOrbitalDomainCotangents& cot,
-                             std::size_t& t1_lam_iters_out, std::size_t& flops_acc) {
+                             std::size_t& t1_lam_iters_out, std::size_t& flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                             ,
+                             SparseCudaTelemetry* rev_cuda_tel = nullptr
+#endif
+) {
   namespace t_aot = generativeqc::cc::smooth_local_triples_aot;
   const auto& ref = *st.ref;
   const auto& plan = options.linalg_plan;
@@ -4374,28 +4546,60 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
     bar_t3_direct[tid].assign(rt3, 0.0);
     bar_w_bar[tid].assign(rt3, 0.0);
     bar_v_bar[tid].assign(rt3, 0.0);
-
-    // Primal energy for bar_w_trip[tid] + compiler-generated spin_energy_vjp for (bar_t3,
-    // bar_v_bar).
-    const std::size_t req_e = t_aot::smooth_triples_spin_energy_arena_elements(rt);
-    const std::size_t req_ev = t_aot::smooth_triples_spin_energy_vjp_arena_elements(rt);
-    ensure_arena(t_arena, std::max(req_e, req_ev));
-    const auto e_out = t_aot::run_smooth_triples_spin_energy_cpu(
-        rt,
-        t_aot::smooth_triples_spin_energy_Inputs{.t = tr.t3_block.data(), .v = tr.v_block.data()},
-        t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-    bar_w_trip[tid] += tr.mult * e_out.energy[0];
-
-    const double bar_e = tr.mult * tr.w_trip;
-    const auto ev_out = t_aot::run_smooth_triples_spin_energy_vjp_cpu(
-        rt,
-        t_aot::smooth_triples_spin_energy_vjp_Inputs{
-            .bar_energy = &bar_e, .t = tr.t3_block.data(), .v = tr.v_block.data()},
-        t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-    flops_acc += t_aot::smooth_triples_spin_energy_vjp_contraction_work(rt);
-    std::copy_n(ev_out.bar_t, rt3, bar_t3_direct[tid].data());
-    std::copy_n(ev_out.bar_v, rt3, bar_v_bar[tid].data());
   }
+#if GENERATIVEQC_HAS_CUDA
+  if (options.use_cuda && n_triples > 0) {
+    std::vector<double> t_energies(n_triples, 0.0);
+    std::vector<SparseCudaTriplesSpinEnergyVjpItem> ev_items;
+    ev_items.reserve(n_triples);
+    for (std::size_t tid = 0; tid < n_triples; ++tid) {
+      const auto& tr = triples[tid];
+      if (tr.r_tno == 0) continue;
+      ev_items.push_back(SparseCudaTriplesSpinEnergyVjpItem{
+          .rt = tr.r_tno,
+          .bar_energy = tr.mult * tr.w_trip,
+          .t3 = tr.t3_block.data(),
+          .v3 = tr.v_block.data(),
+          .energy_out = &t_energies[tid],
+          .bar_t3_out = bar_t3_direct[tid].data(),
+          .bar_v3_out = bar_v_bar[tid].data(),
+      });
+    }
+    flops_acc += run_sparse_dlpno_triples_spin_energy_batch_cuda(
+        ev_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    for (std::size_t tid = 0; tid < n_triples; ++tid) {
+      if (triples[tid].r_tno == 0) continue;
+      bar_w_trip[tid] += triples[tid].mult * t_energies[tid];
+    }
+  } else
+#endif
+    for (std::size_t tid = 0; tid < n_triples; ++tid) {
+      const auto& tr = triples[tid];
+      const std::size_t rt = tr.r_tno;
+      if (rt == 0) continue;
+      const std::size_t rt3 = rt * rt * rt;
+
+      // Primal energy for bar_w_trip[tid] + compiler-generated spin_energy_vjp for (bar_t3,
+      // bar_v_bar).
+      const std::size_t req_e = t_aot::smooth_triples_spin_energy_arena_elements(rt);
+      const std::size_t req_ev = t_aot::smooth_triples_spin_energy_vjp_arena_elements(rt);
+      ensure_arena(t_arena, std::max(req_e, req_ev));
+      const auto e_out = t_aot::run_smooth_triples_spin_energy_cpu(
+          rt,
+          t_aot::smooth_triples_spin_energy_Inputs{.t = tr.t3_block.data(), .v = tr.v_block.data()},
+          t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+      bar_w_trip[tid] += tr.mult * e_out.energy[0];
+
+      const double bar_e = tr.mult * tr.w_trip;
+      const auto ev_out = t_aot::run_smooth_triples_spin_energy_vjp_cpu(
+          rt,
+          t_aot::smooth_triples_spin_energy_vjp_Inputs{
+              .bar_energy = &bar_e, .t = tr.t3_block.data(), .v = tr.v_block.data()},
+          t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+      flops_acc += t_aot::smooth_triples_spin_energy_vjp_contraction_work(rt);
+      std::copy_n(ev_out.bar_t, rt3, bar_t3_direct[tid].data());
+      std::copy_n(ev_out.bar_v, rt3, bar_v_bar[tid].data());
+    }
 
   // 2. Differentiate (T0) or solve iterative (T1) sparse linear adjoint system!
   if (options.triples_model == SmoothTriplesModel::LocalT0) {
@@ -4896,24 +5100,54 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         }
       }
 
-      const std::size_t req_qv = t_aot::smooth_triples_apply_q_vjp_arena_elements(rt);
-      ensure_arena(t_arena, req_qv);
-      const auto qvw = t_aot::run_smooth_triples_apply_q_vjp_cpu(
-          rt,
-          t_aot::smooth_triples_apply_q_vjp_Inputs{
-              .bar_y = bar_w_bar[tid].data(), .q = tr.w_tno_semi.data(), .x = w_raw.data()},
-          t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-      for (std::size_t u = 0; u < rt2; ++u) bar_w_tno_semi[tid][u] += qvw.bar_q[u];
-      bar_w_raw.assign(qvw.bar_x, qvw.bar_x + rt3);
+#if GENERATIVEQC_HAS_CUDA
+      if (options.use_cuda) {
+        std::vector<SparseCudaTriplesApplyQItem> aq_items;
+        aq_items.reserve(2);
+        bar_w_raw.assign(rt3, 0.0);
+        bar_v_raw.assign(rt3, 0.0);
+        aq_items.push_back(SparseCudaTriplesApplyQItem{
+            .rt = rt,
+            .q = tr.w_tno_semi.data(),
+            .x = w_raw.data(),
+            .bar_y = bar_w_bar[tid].data(),
+            .y_out = nullptr,
+            .bar_q_out = bar_w_tno_semi[tid].data(),
+            .bar_x_out = bar_w_raw.data(),
+        });
+        aq_items.push_back(SparseCudaTriplesApplyQItem{
+            .rt = rt,
+            .q = tr.w_tno_semi.data(),
+            .x = v_raw.data(),
+            .bar_y = bar_v_bar[tid].data(),
+            .y_out = nullptr,
+            .bar_q_out = bar_w_tno_semi[tid].data(),
+            .bar_x_out = bar_v_raw.data(),
+        });
+        flops_acc += run_sparse_dlpno_triples_apply_q_batch_cuda(
+            aq_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+      } else
+#endif
+      {
+        const std::size_t req_qv = t_aot::smooth_triples_apply_q_vjp_arena_elements(rt);
+        ensure_arena(t_arena, req_qv);
+        const auto qvw = t_aot::run_smooth_triples_apply_q_vjp_cpu(
+            rt,
+            t_aot::smooth_triples_apply_q_vjp_Inputs{
+                .bar_y = bar_w_bar[tid].data(), .q = tr.w_tno_semi.data(), .x = w_raw.data()},
+            t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+        for (std::size_t u = 0; u < rt2; ++u) bar_w_tno_semi[tid][u] += qvw.bar_q[u];
+        bar_w_raw.assign(qvw.bar_x, qvw.bar_x + rt3);
 
-      const auto qvv = t_aot::run_smooth_triples_apply_q_vjp_cpu(
-          rt,
-          t_aot::smooth_triples_apply_q_vjp_Inputs{
-              .bar_y = bar_v_bar[tid].data(), .q = tr.w_tno_semi.data(), .x = v_raw.data()},
-          t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
-      for (std::size_t u = 0; u < rt2; ++u) bar_w_tno_semi[tid][u] += qvv.bar_q[u];
-      bar_v_raw.assign(qvv.bar_x, qvv.bar_x + rt3);
-      flops_acc += 2 * t_aot::smooth_triples_apply_q_vjp_contraction_work(rt);
+        const auto qvv = t_aot::run_smooth_triples_apply_q_vjp_cpu(
+            rt,
+            t_aot::smooth_triples_apply_q_vjp_Inputs{
+                .bar_y = bar_v_bar[tid].data(), .q = tr.w_tno_semi.data(), .x = v_raw.data()},
+            t_arena.data(), t_arena.size(), &dispatch_smooth_gemm);
+        for (std::size_t u = 0; u < rt2; ++u) bar_w_tno_semi[tid][u] += qvv.bar_q[u];
+        bar_v_raw.assign(qvv.bar_x, qvv.bar_x + rt3);
+        flops_acc += 2 * t_aot::smooth_triples_apply_q_vjp_contraction_work(rt);
+      }
     }
 
     // Reverse disconnected T1 term: v_raw = w_raw + g_ij t1_k + g_ik t1_j + g_jk t1_i.
@@ -5397,6 +5631,27 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
   const std::size_t oo = n_occ * n_occ;
   const std::size_t ov = n_occ * n_vir;
   std::size_t rev_flops = 0;
+#if GENERATIVEQC_HAS_CUDA
+  SparseCudaTelemetry rev_cuda_tel{};
+  auto flush_rev_cuda_telemetry = [&]() {
+    result.stats.cuda_reverse_batches += rev_cuda_tel.batches;
+    result.stats.cuda_reverse_kernels += rev_cuda_tel.kernels;
+    result.stats.cuda_reverse_flops += rev_cuda_tel.flops;
+    result.stats.cuda_h2d_bytes += rev_cuda_tel.h2d_bytes;
+    result.stats.cuda_d2h_bytes += rev_cuda_tel.d2h_bytes;
+    result.stats.cuda_sync_count += rev_cuda_tel.sync_count;
+    result.stats.cuda_peak_device_bytes =
+        std::max(result.stats.cuda_peak_device_bytes, rev_cuda_tel.peak_device_bytes);
+    result.timing.cuda_h2d_sec += rev_cuda_tel.h2d_sec;
+    result.timing.cuda_kernel_sec += rev_cuda_tel.kernel_sec;
+    result.timing.cuda_d2h_sec += rev_cuda_tel.d2h_sec;
+    result.timing.cuda_sync_sec += rev_cuda_tel.sync_sec;
+    if (rev_cuda_tel.batches > 0) {
+      result.stats.used_cuda = true;
+      result.stats.execution_backend = "cuda";
+    }
+  };
+#endif
   std::size_t rev_peak_bytes = 0;
   auto estimate_cot_bytes = [&](bool inc_cc) {
     std::size_t elems = st.n_mo * st.n_mo + n_vir + st.nbf * n_occ + st.nbf * n_vir +
@@ -5580,7 +5835,12 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
 
   solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, de_dt1, de_dt2, pno_adj_cc, cot_cc,
                                         result.ccsd_lambda_iterations,
-                                        result.ccsd_lambda_residual_norm, rev_flops);
+                                        result.ccsd_lambda_residual_norm, rev_flops
+#if GENERATIVEQC_HAS_CUDA
+                                        ,
+                                        &rev_cuda_tel
+#endif
+  );
   result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_rev, Clock::now());
 
   const auto t_lmp2_cc = Clock::now();
@@ -5612,7 +5872,12 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     auto pno_adj_trip = init_pno_adj();
 
     pullback_sparse_triples(st, options, pno_adj_trip, cot_trip, result.triples_lambda_iterations,
-                            rev_flops);
+                            rev_flops
+#if GENERATIVEQC_HAS_CUDA
+                            ,
+                            &rev_cuda_tel
+#endif
+    );
     result.timing.reverse_triples_sec = elapsed_sec(t_trip_rev, Clock::now());
 
     // Relax triples (bar_t1, bar_t2_pno) through the sparse CCSD Lambda operator!
@@ -5621,7 +5886,12 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     double trip_cc_lam_rms = 0.0;
     solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, pno_adj_trip.bar_t1,
                                           pno_adj_trip.bar_t2_pno, pno_adj_trip, cot_trip,
-                                          trip_cc_lam_iters, trip_cc_lam_rms, rev_flops);
+                                          trip_cc_lam_iters, trip_cc_lam_rms, rev_flops
+#if GENERATIVEQC_HAS_CUDA
+                                          ,
+                                          &rev_cuda_tel
+#endif
+    );
     result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_trip, Clock::now());
 
     const auto t_lmp2_trip = Clock::now();
@@ -5650,6 +5920,9 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
         result.mp2_forces[c] + result.cc_increment_forces[c] + result.triples_forces[c];
     result.total_forces[c] = result.hf_forces[c] + result.corr_forces[c];
   }
+#if GENERATIVEQC_HAS_CUDA
+  if (options.use_cuda) flush_rev_cuda_telemetry();
+#endif
   result.stats.reverse_contraction_flops = rev_flops;
   result.stats.reverse_peak_bytes = rev_peak_bytes;
   result.timing.reverse_total_sec = elapsed_sec(t_rev_start, Clock::now());

@@ -453,6 +453,120 @@ void test_frozen_core_and_truncated_metric_fd() {
           "FrozenCore+TruncMetric T1 FD exceeded 1e-6 Eh/bohr");
 }
 
+#if GENERATIVEQC_HAS_CUDA
+void test_cuda_sparse_ef_parity_and_directional_fd() {
+  std::cout << "[Test 6] #3605 §6.5 Live CUDA sparse E+F forward/reverse CPU-vs-GPU parity & FD..."
+            << std::endl;
+  const auto atoms = make_stretched_h2o_atoms();
+  const std::vector<double> dir = {0.0, 0.0, 0.0, 0.0, 0.8, 0.6, 0.0, -0.25, 0.45};
+  auto [obs, aux] = make_system(atoms, "6-31g", "def2-svp-rifit");
+
+  for (SmoothTriplesModel tm : {SmoothTriplesModel::LocalT0, SmoothTriplesModel::LocalT1}) {
+    SparseDlpnoOptions opts_cpu{};
+    opts_cpu.mode = SmoothPnoMode::SmoothQuintic;
+    opts_cpu.pno_lo = 1.0e-5;
+    opts_cpu.pno_hi = 5.0e-4;
+    opts_cpu.localize_occupied = true;
+    opts_cpu.enable_pao_domain = true;
+    opts_cpu.pao_lo = 1.0e-4;
+    opts_cpu.pao_hi = 5.0e-2;
+    opts_cpu.enable_local_fitting = true;
+    opts_cpu.fit_lo = 1.0e-3;
+    opts_cpu.fit_hi = 2.0e-1;
+    opts_cpu.enable_pair_screening = true;
+    opts_cpu.pair_lo = 1.0e-4;
+    opts_cpu.pair_hi = 5.0e-1;
+    opts_cpu.enable_pair_energy_screening = true;
+    opts_cpu.pair_energy_lo = 1.0e-4;
+    opts_cpu.pair_energy_hi = 5.0e-3;
+    opts_cpu.include_ccsd = true;
+    opts_cpu.filter_singles = true;
+    opts_cpu.triples_model = tm;
+    opts_cpu.enable_tno_filter = true;
+    opts_cpu.tno_lo = 1.0e-5;
+    opts_cpu.tno_hi = 5.0e-4;
+    opts_cpu.enable_triple_screening = true;
+    opts_cpu.triple_lo = 1.0e-5;
+    opts_cpu.triple_hi = 5.0e-2;
+    opts_cpu.lmp2_tolerance = 1.0e-12;
+    opts_cpu.lmp2_adjoint_tolerance = 1.0e-12;
+    opts_cpu.ccsd_amplitude_tolerance = 1.0e-11;
+    opts_cpu.ccsd_energy_tolerance = 1.0e-12;
+    opts_cpu.ccsd_lambda_tolerance = 1.0e-11;
+    opts_cpu.t1_tolerance = 1.0e-11;
+    opts_cpu.t1_adjoint_tolerance = 1.0e-11;
+    opts_cpu.use_cuda = false;
+    opts_cpu.compute_forces = true;
+    const auto r_cpu = compute_sparse_dlpno_cpu(obs, aux, opts_cpu);
+
+    auto opts_gpu = opts_cpu;
+    opts_gpu.use_cuda = true;
+    const auto r_gpu = compute_sparse_dlpno_cpu(obs, aux, opts_gpu);
+
+    auto max_vec_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+      require(a.size() == b.size(), "force vector size mismatch");
+      double m = 0.0;
+      for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+      return m;
+    };
+    const double d_e = std::abs(r_gpu.total_energy - r_cpu.total_energy);
+    const double d_f_mp2 = max_vec_diff(r_gpu.mp2_forces, r_cpu.mp2_forces);
+    const double d_f_cc = max_vec_diff(r_gpu.cc_increment_forces, r_cpu.cc_increment_forces);
+    const double d_f_tr = max_vec_diff(r_gpu.triples_forces, r_cpu.triples_forces);
+    const double d_f_tot = max_vec_diff(r_gpu.total_forces, r_cpu.total_forces);
+
+    // Independent directional FD strictly using GPU E-only evaluations vs GPU analytic forces!
+    auto opts_gpu_fd = opts_gpu;
+    opts_gpu_fd.compute_forces = false;
+    const auto fd_gpu = verify_directional_fd(atoms, dir, "6-31g", "def2-svp-rifit", opts_gpu_fd);
+
+    const std::string tag = (tm == SmoothTriplesModel::LocalT0) ? "T0" : "T1";
+    std::cout << std::scientific << std::setprecision(3) << "  CUDA " << tag
+              << " CPU-vs-GPU: |dE|=" << d_e << " max|dF|(MP2=" << d_f_mp2 << ", CC_inc=" << d_f_cc
+              << ", " << tag << "=" << d_f_tr << ", TOT=" << d_f_tot
+              << ") | GPU_FD(MP2=" << fd_gpu.mp2_err << ", CC_inc=" << fd_gpu.cc_inc_err << ", "
+              << tag << "=" << fd_gpu.trip_err << ", TOT=" << fd_gpu.total_err
+              << ") | fwd(b=" << r_gpu.stats.cuda_forward_batches
+              << ",k=" << r_gpu.stats.cuda_forward_kernels
+              << ") rev(b=" << r_gpu.stats.cuda_reverse_batches
+              << ",k=" << r_gpu.stats.cuda_reverse_kernels << ") h2d=" << r_gpu.stats.cuda_h2d_bytes
+              << "B d2h=" << r_gpu.stats.cuda_d2h_bytes
+              << "B peak=" << r_gpu.stats.cuda_peak_device_bytes
+              << "B sync=" << r_gpu.stats.cuda_sync_count
+              << " cpu_ref=" << r_gpu.stats.cpu_reference_stages << "\n";
+
+    require(r_gpu.stats.used_cuda && r_gpu.stats.execution_backend == "cuda",
+            "GPU E+F did not report cuda backend");
+    require(r_gpu.stats.cuda_forward_batches > 0 && r_gpu.stats.cuda_forward_kernels > 0 &&
+                r_gpu.stats.cuda_forward_flops > 0 && r_gpu.stats.cuda_reverse_batches > 0 &&
+                r_gpu.stats.cuda_reverse_kernels > 0 && r_gpu.stats.cuda_reverse_flops > 0 &&
+                r_gpu.stats.cuda_h2d_bytes > 0 && r_gpu.stats.cuda_d2h_bytes > 0 &&
+                r_gpu.stats.cuda_sync_count > 0 && r_gpu.stats.cuda_peak_device_bytes > 0 &&
+                !r_gpu.stats.cpu_reference_stages.empty(),
+            "Incomplete GPU forward/reverse telemetry on " + tag);
+    require(d_e < 1.0e-12 && d_f_mp2 < 1.0e-11 && d_f_cc < 1.0e-10 && d_f_tr < 1.0e-10 &&
+                d_f_tot < 1.0e-10,
+            "CPU vs GPU E+F parity failed on " + tag);
+    require(fd_gpu.mp2_err < 1.0e-6 && fd_gpu.cc_inc_err < 1.0e-6 && fd_gpu.trip_err < 1.0e-6 &&
+                fd_gpu.total_err < 1.0e-6,
+            "GPU independent directional FD exceeded 1e-6 Eh/bohr on " + tag);
+
+    if (tm == SmoothTriplesModel::LocalT0) {
+      // Fail-closed tiny device budget rejection check on E+F path.
+      auto opts_tiny = opts_gpu;
+      opts_tiny.device_memory_budget_bytes = 64;
+      bool threw = false;
+      try {
+        (void)compute_sparse_dlpno_cpu(obs, aux, opts_tiny);
+      } catch (const std::runtime_error& e) {
+        threw = std::string(e.what()).find("device_memory_budget_bytes") != std::string::npos;
+      }
+      require(threw, "Expected fail-closed device_memory_budget_bytes error on GPU E+F");
+    }
+  }
+}
+#endif
+
 void test_tracked_fixed_window_edge_continuity() {
   std::cout << "[Test 4] #3605 §6.4 Tracked fixed-window LiH edge continuity & sparse E+F FD..."
             << std::endl;
@@ -520,6 +634,13 @@ int main() {
     test_overlapping_spatial_pno_tno_screening_fd();
     test_tracked_fixed_window_edge_continuity();
     test_frozen_core_and_truncated_metric_fd();
+#if GENERATIVEQC_HAS_CUDA
+    if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
+      test_cuda_sparse_ef_parity_and_directional_fd();
+    } else {
+      std::cout << "[Test 6] Skipped live CUDA sparse E+F test (no visible CUDA device).\n";
+    }
+#endif
     std::cout << "ALL test_smooth_dlpno_sparse_forces TESTS PASSED!" << std::endl;
     return 0;
   } catch (const std::exception& e) {
