@@ -44,6 +44,8 @@ struct LocalFitMetricCache {
   std::vector<double> j_act;                // [m, m]
   std::vector<double> z_act;                // M_act^{-1} W_act [m, m]
   std::vector<double> k_fit_act;            // W_act M_act^{-1} W_act [m, m]
+  std::size_t metric_rank{0};
+  double min_pivot_sq{0.0};
 };
 
 LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std::size_t naux,
@@ -84,6 +86,12 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
   // Fall back to spectral pseudoinverse only if M_act is not numerically SPD.
   std::vector<double> chol = m_mat;
   if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
+    out.metric_rank = m;
+    out.min_pivot_sq = chol[0] * chol[0];
+    for (std::size_t a = 1; a < m; ++a) {
+      const double diag_sq = chol[a * m + a] * chol[a * m + a];
+      if (diag_sq < out.min_pivot_sq) out.min_pivot_sq = diag_sq;
+    }
     out.z_act.assign(m * m, 0.0);
     for (std::size_t a = 0; a < m; ++a) {
       out.z_act[a * m + a] = out.w_act[a];
@@ -126,6 +134,16 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
   std::vector<double> v_scaled(mnz * mnz, 0.0);
   const double max_eval = eig.values.empty() ? 0.0 : eig.values.back();
   const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
+  out.metric_rank = 0;
+  out.min_pivot_sq = 0.0;
+  for (std::size_t k = 0; k < mnz; ++k) {
+    if (eig.values[k] > cut) {
+      if (out.metric_rank == 0 || eig.values[k] < out.min_pivot_sq) {
+        out.min_pivot_sq = eig.values[k];
+      }
+      ++out.metric_rank;
+    }
+  }
   for (std::size_t r = 0; r < mnz; ++r) {
     for (std::size_t k = 0; k < mnz; ++k) {
       const double inv_l = (eig.values[k] > cut) ? (1.0 / eig.values[k]) : 0.0;
@@ -493,6 +511,9 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
 
   std::vector<std::vector<double>> w_fit_ij(oo, std::vector<double>(naux, 1.0));
   std::vector<LocalFitMetricCache> fit_caches(ccopts.compute_forces ? oo : 0);
+  std::vector<std::size_t> fit_metric_ranks(oo, ref.j_kept.size());
+  std::vector<double> fit_metric_min_diags(
+      oo, ref.j_kept.empty() ? 0.0 : ref.j_eig.values[ref.j_kept.front()]);
   std::vector<double> k_loc(oo * vv, 0.0);
   std::vector<double> k_sp(oo * vv, 0.0);
 
@@ -524,6 +545,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         LocalFitMetricCache fc_tmp =
             build_local_fit_metric(ref.df.metric, naux, w_fit_ij[ij], options.fit_gamma,
                                    options.drop_zero_weight_sparse, plan);
+        fit_metric_ranks[ij] = fc_tmp.metric_rank;
+        fit_metric_min_diags[ij] = fc_tmp.min_pivot_sq;
         const LocalFitMetricCache& fc =
             ccopts.compute_forces ? (fit_caches[ij] = std::move(fc_tmp)) : fc_tmp;
         const std::size_t m = fc.active_indices.size();
@@ -958,6 +981,8 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   res.localization_rotation = u_loc;
   res.orbital_mp2_energies = orbital_mp2_energies;
   res.canonical_mo_coeffs = ref.c_mo;
+  res.localized_occ_coeffs = l_occ;
+  res.global_metric_rank = ref.j_kept.size();
   res.obs_overlap = ref.one_e.overlap;
   res.scf_density = scf_density;
 
@@ -973,12 +998,22 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
           if (d_atom[i * n_atoms + atom] >= options.pao_hi ||
               d_atom[j * n_atoms + atom] >= options.pao_hi) {
             ++diag.hard_pao_count;
+            diag.hard_pao_members.push_back(mu);
           }
-          if (w_pao_ij[ij][mu] > 0.0) ++diag.active_pao_count;
+          if (w_pao_ij[ij][mu] > 0.0) {
+            ++diag.active_pao_count;
+            diag.active_pao_members.push_back(mu);
+          }
         }
       } else {
         diag.hard_pao_count = nbf;
         diag.active_pao_count = nbf;
+        diag.hard_pao_members.resize(nbf);
+        diag.active_pao_members.resize(nbf);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          diag.hard_pao_members[mu] = mu;
+          diag.active_pao_members[mu] = mu;
+        }
       }
       if (options.enable_local_fitting) {
         for (std::size_t p = 0; p < naux; ++p) {
@@ -986,17 +1021,31 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
           if (d_atom[i * n_atoms + atom] >= options.fit_hi ||
               d_atom[j * n_atoms + atom] >= options.fit_hi) {
             ++diag.hard_fit_count;
+            diag.hard_fit_members.push_back(p);
           }
-          if (w_fit_ij[ij][p] > 0.0) ++diag.active_fit_count;
+          if (w_fit_ij[ij][p] > 0.0) {
+            ++diag.active_fit_count;
+            diag.active_fit_members.push_back(p);
+          }
         }
       } else {
         diag.hard_fit_count = naux;
         diag.active_fit_count = naux;
+        diag.hard_fit_members.resize(naux);
+        diag.active_fit_members.resize(naux);
+        for (std::size_t p = 0; p < naux; ++p) {
+          diag.hard_fit_members[p] = p;
+          diag.active_fit_members[p] = p;
+        }
       }
+      diag.fit_metric_rank = fit_metric_ranks[ij];
+      diag.fit_metric_min_diag = fit_metric_min_diags[ij];
       diag.pair_strength = s_pair[ij];
       diag.pair_weight = w_pair[ij];
       diag.hard_pair_kept = !options.enable_pair_screening || (s_pair[ij] >= options.pair_hi);
       diag.pno_occupations = pair_eigs[ij].values;
+      diag.mp2_pno_weights.reserve(pair_eigs[ij].values.size());
+      diag.cc_pno_weights.reserve(pair_eigs[ij].values.size());
       if (options.enable_pao_domain && options.use_pao_spectral_quintic) {
         for (double ev : a_pao_eigs[ij].values) {
           if (ev >= options.pao_spec_hi) ++diag.pao_gram_hard_rank;
@@ -1005,22 +1054,34 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
         diag.pao_gram_hard_rank = n_vir;
       }
       for (double occ_n : pair_eigs[ij].values) {
-        if (options.mp2_mode == SmoothMp2Mode::FullParent || occ_n >= mp2_n_hi) {
+        double wm = 1.0;
+        if (options.mp2_mode == SmoothMp2Mode::FullParent) {
+          wm = 1.0;
           ++diag.mp2_hard_pno_rank;
-        }
-        if (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno) {
-          const double wm = quintic_smoothstep(occ_n, mp2_n_lo, mp2_n_hi);
+        } else if (options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno) {
+          if (occ_n >= mp2_n_hi) ++diag.mp2_hard_pno_rank;
+          wm = quintic_smoothstep(occ_n, mp2_n_lo, mp2_n_hi);
           if (wm > 1.0e-3 && wm < 1.0 - 1.0e-3) ++diag.mp2_partial_pno_count;
+        } else {
+          wm = (occ_n >= mp2_n_hi) ? 1.0 : 0.0;
+          if (occ_n >= mp2_n_hi) ++diag.mp2_hard_pno_rank;
         }
+        diag.mp2_pno_weights.push_back(wm);
+        double wc = 0.0;
         if (options.include_ccsd) {
-          if (ccopts.mode == SmoothPnoMode::FullCanonical || occ_n >= cc_n_hi) {
+          if (ccopts.mode == SmoothPnoMode::FullCanonical) {
+            wc = 1.0;
             ++diag.cc_hard_pno_rank;
-          }
-          if (ccopts.mode == SmoothPnoMode::SmoothQuintic) {
-            const double w = quintic_smoothstep(occ_n, cc_n_lo, cc_n_hi);
-            if (w > 1.0e-3 && w < 1.0 - 1.0e-3) ++diag.cc_partial_pno_count;
+          } else if (ccopts.mode == SmoothPnoMode::SmoothQuintic) {
+            if (occ_n >= cc_n_hi) ++diag.cc_hard_pno_rank;
+            wc = quintic_smoothstep(occ_n, cc_n_lo, cc_n_hi);
+            if (wc > 1.0e-3 && wc < 1.0 - 1.0e-3) ++diag.cc_partial_pno_count;
+          } else {
+            wc = (occ_n >= cc_n_hi) ? 1.0 : 0.0;
+            if (occ_n >= cc_n_hi) ++diag.cc_hard_pno_rank;
           }
         }
+        diag.cc_pno_weights.push_back(wc);
       }
       res.pair_diagnostics.push_back(std::move(diag));
     }

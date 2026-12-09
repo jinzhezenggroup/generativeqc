@@ -56,9 +56,12 @@ struct SmoothDfRhfRef {
   integrals::DensityFittingIntegralData df;
 };
 
-/** Converge closed-shell DF-RHF reference with cached J^{-1/2} and S eigensystems. */
+/** Converge closed-shell DF-RHF reference with cached J^{-1/2} and S eigensystems.
+ *  When build_canonical_b_mo is false, skips the global O(naux * nbf * n_mo^2) MO 3-index
+ *  transform so local-fitting-only post-HF paths avoid constructing ref.b_can. */
 SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System& aux_system,
-                              bool include_derivatives, const SmoothPnoCcsdOptions& opts);
+                              bool include_derivatives, const SmoothPnoCcsdOptions& opts,
+                              bool build_canonical_b_mo = true);
 
 /** Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k in kept}
  * (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv, returns symmetric bar_J including all

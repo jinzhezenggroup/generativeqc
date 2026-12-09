@@ -99,6 +99,12 @@ struct SmoothSpatialPairDiagnostic {
   std::size_t active_pao_count{0};  // count(w_pao[ij] > 0)
   std::size_t hard_fit_count{0};    // count(d_atom_i >= fit_hi or d_atom_j >= fit_hi)
   std::size_t active_fit_count{0};  // count(w_fit[ij] > 0)
+  std::vector<std::size_t> hard_pao_members;
+  std::vector<std::size_t> active_pao_members;
+  std::vector<std::size_t> hard_fit_members;
+  std::vector<std::size_t> active_fit_members;
+  std::size_t fit_metric_rank{0};
+  double fit_metric_min_diag{0.0};
   double pair_strength{0.0};
   double pair_weight{1.0};
   bool hard_pair_kept{true};
@@ -108,6 +114,8 @@ struct SmoothSpatialPairDiagnostic {
   std::size_t cc_partial_pno_count{0};
   std::size_t pao_gram_hard_rank{0};
   std::vector<double> pno_occupations;
+  std::vector<double> mp2_pno_weights;
+  std::vector<double> cc_pno_weights;
 };
 
 /** Complete energy, componentwise analytic forces, and spatial/PNO diagnostics. */
@@ -136,10 +144,12 @@ struct SmoothSpatialDlpnoResult {
   std::size_t lambda_iterations{0};
   double cpl_residual_norm{0.0};
   std::vector<double> localization_rotation;  // [n_active_occ, n_active_occ]
-  std::vector<double> orbital_mp2_energies;   // [n_active_occ], sums to mp2_corr_energy
-  std::vector<double> canonical_mo_coeffs;    // [nbf, n_occ + n_vir]
-  std::vector<double> obs_overlap;            // [nbf, nbf]
-  std::vector<double> scf_density;            // [nbf, nbf] = C_occ C_occ^T
+  std::vector<double> localized_occ_coeffs;   // [nbf, n_active_occ]
+  std::size_t global_metric_rank{0};
+  std::vector<double> orbital_mp2_energies;  // [n_active_occ], sums to mp2_corr_energy
+  std::vector<double> canonical_mo_coeffs;   // [nbf, n_occ + n_vir]
+  std::vector<double> obs_overlap;           // [nbf, nbf]
+  std::vector<double> scf_density;           // [nbf, nbf] = C_occ C_occ^T
   std::vector<SmoothSpatialPairDiagnostic> pair_diagnostics;
   std::size_t contraction_work{0};
 };

@@ -180,7 +180,8 @@ double pm_gradient_max(const std::vector<double>& q_ops, std::size_t n_atoms, st
 
 // Closed-shell DF-RHF reference with cached symmetric metric eigendecomposition for Daleckii-Krein.
 SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System& aux_system,
-                              bool include_derivatives, const SmoothPnoCcsdOptions& opts) {
+                              bool include_derivatives, const SmoothPnoCcsdOptions& opts,
+                              bool build_canonical_b_mo) {
   if (obs_system.multiplicity != 1) {
     throw std::invalid_argument("SmoothPnoCcsd currently requires closed-shell multiplicity=1");
   }
@@ -466,14 +467,17 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
     throw std::runtime_error(oss.str());
   }
 
-  // Transform whitened DF tensor to canonical MO basis: b_can [naux, n_mo, n_mo].
-  std::vector<double> b_can(naux * n_mo * n_mo, 0.0);
-  std::vector<double> half(nbf * n_mo, 0.0);
-  for (std::size_t p = 0; p < naux; ++p) {
-    const double* bp = b_ao.data() + p * nbf_sq;
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, c_mo.data(), half.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, c_mo.data(), half.data(),
-                     b_can.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
+  // Transform whitened DF tensor to canonical MO basis: b_can [naux, n_mo, n_mo] only when needed.
+  std::vector<double> b_can;
+  if (build_canonical_b_mo) {
+    b_can.assign(naux * n_mo * n_mo, 0.0);
+    std::vector<double> half(nbf * n_mo, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* bp = b_ao.data() + p * nbf_sq;
+      tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, bp, c_mo.data(), half.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, c_mo.data(), half.data(),
+                       b_can.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
+    }
   }
 
   SmoothDfRhfRef ref;
