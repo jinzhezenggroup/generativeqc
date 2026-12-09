@@ -105,6 +105,15 @@ struct SparseDlpnoOptions {
   std::size_t ccsd_max_iterations{100};
   double t1_tolerance{1.0e-9};
   std::size_t t1_max_iterations{60};
+  /** Compute exact relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr) of the sparse
+   *  molecular energy (including HF, local MP2, sparse CCSD Lambda, and sparse (T0)/(T1)). */
+  bool compute_forces{false};
+  double lmp2_adjoint_tolerance{1.0e-11};
+  std::size_t lmp2_adjoint_max_iterations{100};
+  double ccsd_lambda_tolerance{1.0e-9};
+  std::size_t ccsd_lambda_max_iterations{120};
+  double t1_adjoint_tolerance{1.0e-9};
+  std::size_t t1_adjoint_max_iterations{80};
   /** Export per-pair local domains, integral blocks, LMP2 amplitudes, and pair energies for
    *  matched-dense parity audits (disabled by default to avoid extra host memory on large runs). */
   bool export_pair_diagnostics{false};
@@ -125,6 +134,11 @@ struct SparseDlpnoTimingBreakdown {
   double lmp2_and_pno_sec{0.0};
   double ccsd_sec{0.0};
   double triples_sec{0.0};
+  double reverse_triples_sec{0.0};
+  double reverse_ccsd_lambda_sec{0.0};
+  double reverse_lmp2_sec{0.0};
+  double reverse_cphf_cpl_sec{0.0};
+  double reverse_total_sec{0.0};
   double total_sec{0.0};
 };
 
@@ -174,6 +188,10 @@ struct SparseDlpnoWorkStats {
   std::size_t gpu_triples_batches{0};
   double gpu_padding_overhead_ratio{1.0};
   std::size_t contraction_flops{0};
+  std::size_t reverse_contraction_flops{0};
+  std::size_t reverse_peak_bytes{0};
+  double cpl_residual_norm{0.0};
+  std::string execution_backend{"cpu"};
   bool used_cuda{false};
 };
 
@@ -232,6 +250,18 @@ struct SparseDlpnoResult {
   std::size_t ccsd_iterations{0};
   double ccsd_residual_norm{0.0};
   std::size_t triples_iterations{0};
+  std::size_t lmp2_adjoint_iterations{0};
+  std::size_t ccsd_lambda_iterations{0};
+  double ccsd_lambda_residual_norm{0.0};
+  std::size_t triples_lambda_iterations{0};
+
+  // Relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr, length 3*natoms when computed):
+  std::vector<double> hf_forces;
+  std::vector<double> mp2_forces;
+  std::vector<double> cc_increment_forces;
+  std::vector<double> triples_forces;
+  std::vector<double> corr_forces;
+  std::vector<double> total_forces;
 
   SparseDlpnoTimingBreakdown timing{};
   SparseDlpnoWorkStats stats{};

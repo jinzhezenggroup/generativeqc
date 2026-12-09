@@ -212,6 +212,10 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_sparse.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_sparse_forces_tests
+                       tests/native/test_smooth_dlpno_sparse_forces.cpp
+                       LIBRARIES CUDA::cudart CUDA::cublas)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_forces_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
                        tests/native/test_smooth_dlpno_local_f12.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
@@ -310,6 +314,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_sparse_forces_tests
+                       tests/native/test_smooth_dlpno_sparse_forces.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_forces_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
                        tests/native/test_smooth_dlpno_local_f12.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
