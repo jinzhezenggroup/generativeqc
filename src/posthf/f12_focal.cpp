@@ -888,6 +888,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       sreq.high_ccsd_slot = to_smooth_slot(*request.high_ccsd_slot);
     }
     sreq.enable_f12 = request.ccsd_enable_f12 || !request.primary_slot.cabs_system.shells.empty();
+    sreq.use_pair_local_f12 = sd.use_pair_local_f12;
+    sreq.enable_local_cabs = !sd.full_canonical && sd.enable_local_cabs;
+    sreq.cabs_lo = sd.cabs_lo;
+    sreq.cabs_hi = sd.cabs_hi;
+    sreq.use_local_delta_cv = sd.use_local_delta_cv;
     sreq.include_ccsd = request.ccsd_slot.has_value() || request.high_ccsd_slot.has_value();
     const bool use_tplus = sreq.include_ccsd && (request.triples_model == F12TriplesModel::TPlus) &&
                            request.ccsd_enable_f12;
@@ -1022,6 +1027,9 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     out.is_unrestricted = sres.provenance.is_open_shell_uhf;
     out.used_smooth_dlpno = true;
     out.is_hybrid_f12_conventional_cc = sres.provenance.is_hybrid_f12_conventional_cc;
+    out.is_pair_local_f12 = sres.provenance.is_pair_local_f12;
+    out.used_local_delta_cv = sres.provenance.used_local_delta_cv;
+    out.smooth_f12_method_identity = sres.provenance.f12_method_identity;
     out.contraction_work = sres.provenance.contraction_work;
     out.slot_continuity_states = sres.slot_continuity_states;
     if (!out.slot_continuity_states.empty()) {
@@ -1054,8 +1062,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       scf_opts.stability = request.stability_options;
       scf_opts.stability.linalg_plan = request.linalg_plan;
       scf_opts.linalg_plan = request.linalg_plan;
-      const auto solved = scf::run_df_rhf_with_stability_cpu(
-          request.primary_slot.obs_system, request.primary_slot.df_aux_system, scf_opts);
+      const core::System& jk_aux_stab = request.primary_slot.df_jk_aux_system.has_value()
+                                            ? *request.primary_slot.df_jk_aux_system
+                                            : request.primary_slot.df_aux_system;
+      const auto solved = scf::run_df_rhf_with_stability_cpu(request.primary_slot.obs_system,
+                                                             jk_aux_stab, scf_opts);
       out.diagnostics.homo_energy = solved.homo_energy;
       out.diagnostics.lumo_energy = solved.lumo_energy;
       out.diagnostics.primary_stability_restarts = solved.stability_restarts;

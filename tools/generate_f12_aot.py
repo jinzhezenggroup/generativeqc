@@ -35,6 +35,10 @@ from generativeqc_compiler.cc.f12_triples_aot import (
     emit_uhf_triples_ss_aot_cpu,
     emit_uhf_triples_ss_aot_cuda,
 )
+from generativeqc_compiler.cc.smooth_local_f12 import (
+    emit_smooth_local_f12_aot_cpu,
+    emit_smooth_local_f12_aot_cuda,
+)
 from generativeqc_compiler.cc.smooth_local_triples import (
     emit_smooth_local_triples_aot_cpu,
     emit_smooth_local_triples_aot_cuda,
@@ -141,6 +145,7 @@ CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_df_ump2_opp_cpu.hpp", emit_df_ump2_opp_spin_aot_cpu),
     ("generated_f12_focal_combine_cpu.hpp", emit_focal_linear_combine_aot_cpu),
     ("generated_smooth_pno_cpu.hpp", emit_smooth_pno_aot_cpu),
+    ("generated_smooth_local_f12_cpu.hpp", emit_smooth_local_f12_aot_cpu),
     ("generated_smooth_spatial_cpu.hpp", emit_smooth_spatial_aot_cpu),
     ("generated_smooth_local_triples_cpu.hpp", emit_smooth_local_triples_aot_cpu),
     ("generated_smooth_uhf_pno_cpu.hpp", emit_smooth_uhf_pno_aot_cpu),
@@ -179,6 +184,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_df_ump2_opp_cuda.cuh", emit_df_ump2_opp_spin_aot_cuda),
     ("generated_f12_focal_combine_cuda.cuh", emit_focal_linear_combine_aot_cuda),
     ("generated_smooth_pno_cuda.cuh", emit_smooth_pno_aot_cuda),
+    ("generated_smooth_local_f12_cuda.cuh", emit_smooth_local_f12_aot_cuda),
     ("generated_smooth_spatial_cuda.cuh", emit_smooth_spatial_aot_cuda),
     ("generated_smooth_local_triples_cuda.cuh", emit_smooth_local_triples_aot_cuda),
     ("generated_smooth_uhf_pno_cuda.cuh", emit_smooth_uhf_pno_aot_cuda),

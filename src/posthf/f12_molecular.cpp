@@ -909,7 +909,8 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
                                                        const core::System& df_aux_system,
                                                        bool include_derivatives,
                                                        const MolecularDfMp2F12Options& options,
-                                                       bool build_obs_corr_df = false) {
+                                                       bool build_obs_corr_df = false,
+                                                       bool retain_local_f12_domain_data = false) {
   validate_matching_atoms(obs_system, cabs_system, "CABS");
   validate_matching_atoms(obs_system, df_aux_system, "DF auxiliary");
   integrals::validate_f12_ecp_assignment(obs_system, cabs_system, df_aux_system);
@@ -1307,7 +1308,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     bundle.jk_aux_system = jk_aux_system;
     bundle.df_aux_system = df_aux_system;
     bundle.slater = slater;
-  } else {
+  } else if (!retain_local_f12_domain_data) {
     // Release force-only AO/frame intermediates so energy-only calls retain only `bundle.state`.
     bundle.ri_one_e = {};
     bundle.df_coul_jk = {};
@@ -1327,6 +1328,32 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
     bundle.mv.shrink_to_fit();
     bundle.c_ri.clear();
     bundle.c_ri.shrink_to_fit();
+    bundle.c_occ_ri.clear();
+    bundle.c_occ_ri.shrink_to_fit();
+    bundle.raw_coulomb_jk_occ.clear();
+    bundle.raw_coulomb_jk_occ.shrink_to_fit();
+    bundle.raw_coulomb_corr_occ.clear();
+    bundle.raw_coulomb_corr_occ.shrink_to_fit();
+  } else {
+    // Pair-local energy-only F12 needs only c_ri, ri_one_e.overlap, and the correlation Coulomb
+    // metric / factor; release unused 3c AO blocks and CABS eigendecomposition intermediates.
+    bundle.ri_one_e.hcore.clear();
+    bundle.ri_one_e.hcore.shrink_to_fit();
+    bundle.df_coul_jk.three_center.clear();
+    bundle.df_coul_jk.three_center.shrink_to_fit();
+    bundle.df_coul_corr_storage.three_center.clear();
+    bundle.df_coul_corr_storage.three_center.shrink_to_fit();
+    bundle.s_ox.clear();
+    bundle.s_ox.shrink_to_fit();
+    bundle.m_proj.clear();
+    bundle.m_proj.shrink_to_fit();
+    bundle.cabs_eig = {};
+    bundle.kept_cabs.clear();
+    bundle.kept_cabs.shrink_to_fit();
+    bundle.v_cabs.clear();
+    bundle.v_cabs.shrink_to_fit();
+    bundle.mv.clear();
+    bundle.mv.shrink_to_fit();
     bundle.c_occ_ri.clear();
     bundle.c_occ_ri.shrink_to_fit();
     bundle.raw_coulomb_jk_occ.clear();
@@ -2019,6 +2046,16 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
     }
   };
 
+  if (!cot.bar_metric_corr_extra.empty()) {
+    if (cot.bar_metric_corr_extra.size() != n_aux * n_aux) {
+      throw std::invalid_argument(
+          "MolecularF12RiCotangents::bar_metric_corr_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_aux * n_aux; ++k) {
+      bar_metric_corr[k] += cot.bar_metric_corr_extra[k];
+    }
+  }
+
   if (any_nonzero(bar_metric_corr) || any_nonzero(bar_raw_coul_corr) ||
       !bar_raw_obs_total.empty()) {
     if (!tile_corr) {
@@ -2129,6 +2166,30 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
                             cot.bar_metric_f12_over_r);
   pullback_geminal_operator(integrals::GeminalProduct::gradient_product, cot.bar_raw_comm,
                             cot.bar_metric_comm);
+
+  if (!cot.bar_c_ri_extra.empty()) {
+    if (cot.bar_c_ri_extra.size() != n_ri_ao * n_ri) {
+      throw std::invalid_argument("MolecularF12RiCotangents::bar_c_ri_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_ri_ao * n_ri; ++k) {
+      bar_c_ri[k] += cot.bar_c_ri_extra[k];
+    }
+  }
+  if (!cot.bar_s_ri_ao_extra.empty()) {
+    const std::size_t n_ri_ao_sq = n_ri_ao * n_ri_ao;
+    if (cot.bar_s_ri_ao_extra.size() != n_ri_ao_sq) {
+      throw std::invalid_argument(
+          "MolecularF12RiCotangents::bar_s_ri_ao_extra has unexpected size");
+    }
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* ds = bundle.ri_one_e.overlap_derivative.data() + coord * n_ri_ao_sq;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < n_ri_ao_sq; ++k) {
+        acc += cot.bar_s_ri_ao_extra[k] * ds[k];
+      }
+      grad[coord] += acc;
+    }
+  }
 
   // Step 4: Exact CABS+ frame pullback: bar_c_ri -> (bar_c_obs, bar_s_ri).
   // When both OBS and CABS are full-rank and the CABS cotangent is subspace-invariant
@@ -2284,6 +2345,15 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
         }
       }
       grad[coord] += acc;
+    }
+  }
+
+  if (!cot.bar_c_obs_extra.empty()) {
+    if (cot.bar_c_obs_extra.size() != n_obs_ao * n_mo_obs) {
+      throw std::invalid_argument("MolecularF12RiCotangents::bar_c_obs_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_obs_ao * n_mo_obs; ++k) {
+      bar_c_obs[k] += cot.bar_c_obs_extra[k];
     }
   }
 
@@ -2470,6 +2540,15 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
                    bundle.rhf.mo_coefficients.data(), bar_s_obs_ao.data(), 1.0, 0.0, plan);
 
   const std::size_t n_obs_ao_sq = n_obs_ao * n_obs_ao;
+  if (!cot.bar_s_obs_ao_extra.empty()) {
+    if (cot.bar_s_obs_ao_extra.size() != n_obs_ao_sq) {
+      throw std::invalid_argument(
+          "MolecularF12RiCotangents::bar_s_obs_ao_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_obs_ao_sq; ++k) {
+      bar_s_obs_ao[k] += cot.bar_s_obs_ao_extra[k];
+    }
+  }
   for (std::size_t coord = 0; coord < ncoord; ++coord) {
     const double* ds = bundle.rhf.one_e.overlap_derivative.data() + coord * n_obs_ao_sq;
     double acc = 0.0;
@@ -2613,14 +2692,31 @@ MolecularF12ForceSession MolecularF12ForceSession::prepare(const core::System& o
                                                            const core::System& df_aux_system,
                                                            bool with_derivatives,
                                                            const MolecularDfMp2F12Options& options,
-                                                           bool build_obs_corr_df) {
-  auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(build_full_molecular_f12_bundle(
-      obs_system, cabs_system, df_aux_system, with_derivatives, options, build_obs_corr_df));
+                                                           bool build_obs_corr_df,
+                                                           bool retain_local_f12_domain_data) {
+  auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(
+      build_full_molecular_f12_bundle(obs_system, cabs_system, df_aux_system, with_derivatives,
+                                      options, build_obs_corr_df, retain_local_f12_domain_data));
   return MolecularF12ForceSession(std::move(bundle));
 }
 
 const PreparedMolecularF12State& MolecularF12ForceSession::state() const { return impl_->state; }
 std::size_t MolecularF12ForceSession::ncoord() const noexcept { return impl_->ncoord; }
+std::size_t MolecularF12ForceSession::n_ri_ao() const noexcept { return impl_->n_ri_ao; }
+std::size_t MolecularF12ForceSession::n_cabs_ao() const noexcept { return impl_->n_cabs_ao; }
+const std::vector<double>& MolecularF12ForceSession::c_ri() const { return impl_->c_ri; }
+const std::vector<double>& MolecularF12ForceSession::s_ri() const {
+  return impl_->ri_one_e.overlap;
+}
+const std::vector<double>& MolecularF12ForceSession::corr_coulomb_metric() const {
+  return impl_->df_coul_corr().metric;
+}
+const std::vector<double>& MolecularF12ForceSession::corr_coulomb_metric_whitener() const {
+  return impl_->coul_metric_corr().inverse_square_root;
+}
+std::size_t MolecularF12ForceSession::corr_coulomb_metric_rank() const noexcept {
+  return impl_->coul_metric_corr().effective_rank;
+}
 const std::vector<double>& MolecularF12ForceSession::raw_coul_obs() const {
   return impl_->raw_coul_obs;
 }

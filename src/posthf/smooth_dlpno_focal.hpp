@@ -71,6 +71,18 @@ struct SmoothDlpnoFocalRequest {
 
   /** Enable matched CABS singles + F12/3C(FIX) geminal correction when cabs_system is supplied. */
   bool enable_f12{true};
+  /** Route closed-shell RHF F12 slots through the native Pair-Local MP2-F12/3C(FIX) + Local
+   * CCSD-F12b solver (`compute_smooth_pair_local_f12_cpu`) instead of the hybrid molecular-F12 +
+   * conventional local-CC recipe (#3605 §6.6-§6.7). Supports distinct `df_jk_aux_system` and
+   * returns exact matched `E_local_CCSD-F12b(B_CC) - E_matched_local_MP2-F12(B_CC)`. */
+  bool use_pair_local_f12{false};
+  /** Enable smooth basis-invariant pair-local CABS+ projector (when `use_pair_local_f12`). */
+  bool enable_local_cabs{false};
+  double cabs_lo{1.0e-4};
+  double cabs_hi{1.0e-2};
+  /** Evaluate closed-shell RHF ΔCV as a matched two-sided local CV minus local valence difference
+   * in the same CV basis, determinant, and local fitting model (#3605 §6.7). */
+  bool use_local_delta_cv{false};
   /** Include local CCSD increment (set false for standalone local MP2[-F12] focal recipes). */
   bool include_ccsd{true};
   /** Local perturbative triples / (T+) model. */
@@ -118,6 +130,16 @@ struct SmoothDlpnoFocalProvenance {
   /** Explicitly true when F12 is active alongside conventional local CCSD increments
    * (hybrid recipe: molecular DF-MP2-F12/3C(FIX) + conventional local CCSD increment). */
   bool is_hybrid_f12_conventional_cc{false};
+  /** Explicitly true when F12 slots ran through the native pair-local MP2-F12/3C(FIX) & local
+   * CCSD-F12b solver (#3605 §6.6-§6.7). Mutually exclusive with `is_hybrid_f12_conventional_cc`. */
+  bool is_pair_local_f12{false};
+  /** True when ΔCV used the matched two-sided local CV/valence difference (#3605 §6.7). */
+  bool used_local_delta_cv{false};
+  /** Machine-readable identity of the active F12 / correlation recipe. */
+  std::string f12_method_identity;
+  /** Per-slot solver identities and execution backends recorded in evaluation order. */
+  std::vector<std::string> slot_solver_identities;
+  std::vector<std::string> slot_backends;
   bool cbs_hf_mp2_active{false};
   bool cbs_ccsd_active{false};
   bool has_ecp{false};
