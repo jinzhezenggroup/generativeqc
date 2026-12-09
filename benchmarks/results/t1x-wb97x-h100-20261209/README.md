@@ -175,6 +175,7 @@ The next table gives each arm's steady throughput on G relative to F (`estimate.
 ## Files
 
 - **`l3/`, `l5/`, `extension/l{3,5}/`:** frozen-tool outputs, as `.json.xz`.
+  - `check` is the integrity check of the run's archives (identities, return codes, cache modes). It passed in all four runs, and `prepare_bundle.py` publishes nothing from a run whose check did not pass.
   - `stream_analyze` holds the per-stream statistics. The frozen `dataset_estimate`, applied to them and to the manifest, reproduces `estimate`. For the extension block the frozen `stream_analyze` writes no `dataset_estimate`, so the same function's output is copied under that key.
   - `engine_agreement` holds the per-configuration agreement with GPU4PySCF.
   - `fallback_accounting` and `route_counters` (S5, S7), `device_memory` (S8) and `label_comparison` (S11).
@@ -187,6 +188,7 @@ The next table gives each arm's steady throughput on G relative to F (`estimate.
 - **`activity/`:** S9. The CPU notebook's instance name is replaced by `cpu-notebook`.
 - **`protocol/ADDENDUM23-remeasure-on-G.md`:** the changes from the build-F protocol. The rest of the protocol is in `../t1x-wb97x-h100-20261208/protocol/`.
 - **`tools/`:** build G's run launcher, reduction and analysis driver, and comparison script, with `prepare_bundle.py`.
+  - The launcher, reduction and analysis driver are the scripts as run, and they resolve their dependencies in the pilot layout (`stream/` three levels above them). The launcher's original SHA-256 in `provenance.json` equals the one each run recorded in `receipts/<run>/job-context.txt`.
   - The analyzers, the route report, the input check and the sampling manifest are the byte-identical copies in `../t1x-wb97x-h100-20261208/tools/`.
   - `prepare.sh` runs `prepare_bundle.py`, which rebuilds this directory from the pilot checkout, a local copy of the run archives and the build-F publication.
 - **`provenance.json`:** the SHA-256 of every run archive read. It also gives the original SHA-256 of every copied file whose absolute paths were replaced by `${R}` (the campaign root on shared storage) or by a named local root.

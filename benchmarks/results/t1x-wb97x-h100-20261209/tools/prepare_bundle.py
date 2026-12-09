@@ -53,6 +53,7 @@ RUNS = {
     "extension-l5": ("extension", 5, "extension/l5", ("extension",)),
 }
 ANALYSES = {  # published name: file in the frozen analysis output directory
+    "check": "check.json",
     "stream_analyze": "stream_analyze.json",
     "estimate": "estimate.json",
     "engine_agreement": "engine_agreement.json",
@@ -315,6 +316,12 @@ class Bundle:
                 if step == block:
                     roots[name] = root
             published = {}
+            # The integrity check must have passed: outputs of a DESCRIPTIVE=1 analysis after a failed check
+            # are marked CHECK-FAILED and are never published. analysis.exit is not required to be 0,
+            # because an unclassified route readback (S5) makes it nonzero without failing the check.
+            check = json.loads((analysis / name / "check.json").read_text())
+            if check.get("pass") is not True or check.get("problems") or any((analysis / name).glob("*CHECK-FAILED*")):
+                raise ValueError(f"{name}: the integrity check did not pass")
             for key, filename in ANALYSES.items():
                 path = analysis / name / filename
                 if path.is_file():
