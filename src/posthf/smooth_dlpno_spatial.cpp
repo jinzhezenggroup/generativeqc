@@ -46,6 +46,7 @@ struct LocalFitMetricCache {
   std::vector<double> k_fit_act;            // W_act M_act^{-1} W_act [m, m]
   std::size_t metric_rank{0};
   double min_pivot_sq{0.0};
+  std::string metric_path{"empty"};
 };
 
 LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std::size_t naux,
@@ -87,6 +88,7 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
   std::vector<double> chol = m_mat;
   if (tensor::cpu_cholesky_lower(chol.data(), m, plan) == 0) {
     out.metric_rank = m;
+    out.metric_path = "local_cholesky";
     out.min_pivot_sq = chol[0] * chol[0];
     for (std::size_t a = 1; a < m; ++a) {
       const double diag_sq = chol[a * m + a] * chol[a * m + a];
@@ -136,6 +138,7 @@ LocalFitMetricCache build_local_fit_metric(const std::vector<double>& j_ao, std:
   const double cut = std::max(1.0e-14, 1.0e-12 * max_eval);
   out.metric_rank = 0;
   out.min_pivot_sq = 0.0;
+  out.metric_path = "local_spectral_nonzero";
   for (std::size_t k = 0; k < mnz; ++k) {
     if (eig.values[k] > cut) {
       if (out.metric_rank == 0 || eig.values[k] < out.min_pivot_sq) {
@@ -514,6 +517,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   std::vector<std::size_t> fit_metric_ranks(oo, ref.j_kept.size());
   std::vector<double> fit_metric_min_diags(
       oo, ref.j_kept.empty() ? 0.0 : ref.j_eig.values[ref.j_kept.front()]);
+  std::vector<std::string> fit_metric_paths(oo, "global_df");
   std::vector<double> k_loc(oo * vv, 0.0);
   std::vector<double> k_sp(oo * vv, 0.0);
 
@@ -547,6 +551,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
                                    options.drop_zero_weight_sparse, plan);
         fit_metric_ranks[ij] = fc_tmp.metric_rank;
         fit_metric_min_diags[ij] = fc_tmp.min_pivot_sq;
+        fit_metric_paths[ij] = fc_tmp.metric_path;
         const LocalFitMetricCache& fc =
             ccopts.compute_forces ? (fit_caches[ij] = std::move(fc_tmp)) : fc_tmp;
         const std::size_t m = fc.active_indices.size();
@@ -1040,6 +1045,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       }
       diag.fit_metric_rank = fit_metric_ranks[ij];
       diag.fit_metric_min_diag = fit_metric_min_diags[ij];
+      diag.fit_metric_path = fit_metric_paths[ij];
       diag.pair_strength = s_pair[ij];
       diag.pair_weight = w_pair[ij];
       diag.hard_pair_kept = !options.enable_pair_screening || (s_pair[ij] >= options.pair_hi);

@@ -1161,25 +1161,36 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
       make_frozen_opts(false, SmoothMp2Mode::HardMp2Pno, SmoothPnoMode::SmoothQuintic, false);
   const auto opts_canonical = make_canonical();
 
-  // Match occupied orbital index across geometries by maximum AO overlap |L_prev^T S_curr L_curr|.
+  // Match occupied orbital index across geometries using the genuine cross-geometry AO overlap
+  // S(R_curr, R_ref) = integrals::cross_overlap(obs_curr, obs_ref) when obs_ref is provided,
+  // or the ordinary same-geometry overlap curr.obs_overlap when comparing same-geometry controls.
   auto match_orbital_by_overlap = [](const generativeqc::local_cc::SmoothSpatialDlpnoResult& curr,
-                                     const std::vector<double>& l_prev_col,
-                                     std::size_t nbf) -> std::pair<std::size_t, double> {
+                                     const std::vector<double>& l_ref_col, std::size_t nbf,
+                                     const generativeqc::core::System* obs_curr = nullptr,
+                                     const generativeqc::core::System* obs_ref =
+                                         nullptr) -> std::pair<std::size_t, double> {
     const std::size_t n_occ = curr.n_active_occ;
-    std::vector<double> sl_prev(nbf, 0.0);
+    std::vector<double> cross_s;
+    const double* s_mat = curr.obs_overlap.data();
+    if (obs_curr != nullptr && obs_ref != nullptr) {
+      cross_s.assign(nbf * nbf, 0.0);
+      generativeqc::integrals::cross_overlap(*obs_curr, *obs_ref, cross_s);
+      s_mat = cross_s.data();
+    }
+    std::vector<double> sl_ref(nbf, 0.0);
     for (std::size_t mu = 0; mu < nbf; ++mu) {
       double acc = 0.0;
       for (std::size_t nu = 0; nu < nbf; ++nu) {
-        acc += curr.obs_overlap[mu * nbf + nu] * l_prev_col[nu];
+        acc += s_mat[mu * nbf + nu] * l_ref_col[nu];
       }
-      sl_prev[mu] = acc;
+      sl_ref[mu] = acc;
     }
     std::size_t best_orb = 0;
     double best_ov = -1.0;
     for (std::size_t k = 0; k < n_occ; ++k) {
       double dot = 0.0;
       for (std::size_t mu = 0; mu < nbf; ++mu) {
-        dot += sl_prev[mu] * curr.localized_occ_coeffs[mu * n_occ + k];
+        dot += sl_ref[mu] * curr.localized_occ_coeffs[mu * n_occ + k];
       }
       const double a = std::abs(dot);
       if (a > best_ov) {
@@ -1220,7 +1231,7 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
   };
   auto format_vec_dbl = [](const std::vector<double>& v) {
     std::ostringstream oss;
-    oss << "[" << std::scientific << std::setprecision(4);
+    oss << "[" << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (std::size_t k = 0; k < v.size(); ++k) {
       if (k > 0) oss << ",";
       oss << v[k];
@@ -1230,11 +1241,13 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
   };
 
   // Confirmation scan along R in [3.6, 6.6] bohr (step 0.2 bohr) tracking ONE single occupied pair
-  // (the valence bonding pair) by overlap!
+  // (the valence bonding pair) by genuine cross-geometry AO overlap!
   std::vector<double> prev_l_col;
+  generativeqc::core::System prev_obs;
   std::size_t tracked_orb = 0;
   bool seen_entry = false;
   bool seen_partial_overlap = false;
+  int partial_overlap_step = -1;
   bool seen_pao_exit = false;
   bool seen_fit_exit = false;
   bool seen_pair_exit = false;
@@ -1245,6 +1258,8 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
   double r_fit_lo = -1.0, r_fit_hi = -1.0;
   double r_pao_lo = -1.0, r_pao_hi = -1.0;
   double r_pno_lo = -1.0, r_pno_hi = -1.0;
+  std::vector<double> fit_bracket_l_col, pao_bracket_l_col, pno_bracket_l_col;
+  generativeqc::core::System fit_bracket_obs, pao_bracket_obs, pno_bracket_obs;
   double r_partial = -1.0;
   std::size_t prev_hard_fit = 0, prev_hard_pao = 0, prev_hard_pno = 0;
   double prev_r = 0.0;
@@ -1270,14 +1285,16 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
         }
       }
       prev_l_col = extract_orb_col(res_ds, tracked_orb);
+      prev_obs = obs;
     } else {
       const std::size_t nbf = res_ds.localized_occ_coeffs.size() / res_ds.n_active_occ;
-      const auto [matched, ov] = match_orbital_by_overlap(res_ds, prev_l_col, nbf);
+      const auto [matched, ov] = match_orbital_by_overlap(res_ds, prev_l_col, nbf, &obs, &prev_obs);
       tracked_orb = matched;
       ov_match = ov;
       require(ov_match > 0.90,
-              "Tracked occupied orbital overlap dropped below 0.90 during single-pair scan");
+              "Tracked occupied orbital cross-geometry overlap dropped below 0.90 during scan");
       prev_l_col = extract_orb_col(res_ds, tracked_orb);
+      prev_obs = obs;
     }
 
     const std::size_t nbf_curr = res_ds.localized_occ_coeffs.size() / res_ds.n_active_occ;
@@ -1324,7 +1341,8 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
                   << ",\"pao_gram_hard_rank\":" << pd.pao_gram_hard_rank
                   << ",\"hard_fit_members\":" << format_vec_sz(pd.hard_fit_members)
                   << ",\"active_fit_members\":" << format_vec_sz(pd.active_fit_members)
-                  << ",\"fit_metric_rank\":" << pd.fit_metric_rank
+                  << ",\"fit_metric_rank\":" << pd.fit_metric_rank << ",\"fit_metric_path\":\""
+                  << pd.fit_metric_path << "\""
                   << ",\"fit_metric_min_diag\":" << std::scientific << std::setprecision(6)
                   << pd.fit_metric_min_diag << ",\"pair_strength\":" << pd.pair_strength
                   << ",\"pair_weight\":" << pd.pair_weight
@@ -1339,9 +1357,18 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
                   << ",\"F_R_tot\":" << f_tot_r << "},\n";
     }
 
-    // Track entry -> partial overlap -> exit states on THIS SAME PAIR:
+    // Track entry -> partial overlap -> exit states strictly in chronological scan order:
+    // Require full unit weight on the tracked PNO modes at entry (at least one mode at unit weight
+    // in both MP2 and CC PNO filters, with more unit-weight CC modes than at exit).
+    bool has_unit_pno_both = false;
+    for (std::size_t m = 0; m < pd.mp2_pno_weights.size() && m < pd.cc_pno_weights.size(); ++m) {
+      if (pd.mp2_pno_weights[m] >= 1.0 - 1.0e-12 && pd.cc_pno_weights[m] >= 1.0 - 1.0e-12) {
+        has_unit_pno_both = true;
+        break;
+      }
+    }
     if (pd.hard_pao_count == pd.active_pao_count && pd.hard_fit_count == pd.active_fit_count &&
-        pd.pair_weight > 0.999) {
+        pd.pair_weight > 0.999 && has_unit_pno_both && pd.cc_hard_pno_rank >= 2) {
       seen_entry = true;
       pno_rank_at_entry = std::max(pno_rank_at_entry, pd.cc_hard_pno_rank);
       pno_active_at_entry = std::max(pno_active_at_entry, active_pno_cnt);
@@ -1350,28 +1377,40 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
         (pd.hard_pao_count < pd.active_pao_count) && (pd.hard_fit_count < pd.active_fit_count) &&
         (pd.pair_weight > 0.05 && pd.pair_weight < 0.95) && (pd.mp2_partial_pno_count > 0) &&
         (pd.cc_partial_pno_count > 0);
-    if (!seen_partial_overlap && all_partial_same_pair) {
+    if (seen_entry && !seen_partial_overlap && all_partial_same_pair) {
       seen_partial_overlap = true;
+      partial_overlap_step = k;
       r_partial = r;
     }
-    if (seen_entry && pd.active_pao_count < 11) seen_pao_exit = true;
-    if (seen_entry && pd.active_fit_count < 38) seen_fit_exit = true;
-    if (seen_entry && pd.pair_weight == 0.0) seen_pair_exit = true;
-    if (seen_entry && active_pno_cnt < pno_active_at_entry) seen_pno_exit = true;
+    if (seen_partial_overlap && k > partial_overlap_step) {
+      if (pd.active_pao_count < 11) seen_pao_exit = true;
+      if (pd.active_fit_count < 38) seen_fit_exit = true;
+      if (pd.pair_weight == 0.0) seen_pair_exit = true;
+      if (active_pno_cnt < pno_active_at_entry && pd.cc_hard_pno_rank < pno_rank_at_entry) {
+        seen_pno_exit = true;
+      }
+    }
 
-    // Locate separate hard crossings on THIS SAME PAIR under the frozen window:
+    // Locate separate hard crossings on THIS SAME PAIR under the frozen window, saving the local
+    // bracket reference orbital and System for accurate cross-geometry bisection tracking!
     if (k > 0) {
       if (r_fit_lo < 0.0 && pd_dh.hard_fit_count != prev_hard_fit) {
         r_fit_lo = prev_r;
         r_fit_hi = r;
+        fit_bracket_l_col = prev_l_col;
+        fit_bracket_obs = prev_obs;
       }
       if (r_pao_lo < 0.0 && pd_dh.hard_pao_count != prev_hard_pao) {
         r_pao_lo = prev_r;
         r_pao_hi = r;
+        pao_bracket_l_col = prev_l_col;
+        pao_bracket_obs = prev_obs;
       }
       if (r_pno_lo < 0.0 && pd_smhp.cc_hard_pno_rank != prev_hard_pno) {
         r_pno_lo = prev_r;
         r_pno_hi = r;
+        pno_bracket_l_col = prev_l_col;
+        pno_bracket_obs = prev_obs;
       }
     }
     prev_hard_fit = pd_dh.hard_fit_count;
@@ -1390,18 +1429,22 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
   require(r_fit_lo > 0.0 && r_pao_lo > 0.0 && r_pno_lo > 0.0,
           "Single-pair scan did not locate distinct hard fit, PAO, and PNO crossings");
 
-  // Bisect each distinct crossing on the SAME tracked pair to 1e-5 bohr.
+  // Bisect each distinct crossing on the SAME tracked pair to 1e-5 bohr using that bracket's
+  // cross-geometry AO overlap reference and asserting the endpoint metrics strictly differ.
   auto bisect_crossing = [&](double lo, double hi, const SmoothSpatialDlpnoOptions& bopts,
-                             auto metric_fn) {
+                             const std::vector<double>& ref_l_col,
+                             const generativeqc::core::System& ref_obs, auto metric_fn) {
     auto eval_m = [&](double r_val) {
       const auto [o, a] = build_lih_631g(r_val);
       const auto res = compute_smooth_spatial_dlpno_cpu(o, a, bopts);
       const std::size_t nbf_v = res.localized_occ_coeffs.size() / res.n_active_occ;
-      const auto [orb, ov] = match_orbital_by_overlap(res, prev_l_col, nbf_v);
-      require(ov > 0.85, "Bisection orbital match failed");
+      const auto [orb, ov] = match_orbital_by_overlap(res, ref_l_col, nbf_v, &o, &ref_obs);
+      require(ov > 0.90, "Bisection cross-geometry orbital match failed");
       return metric_fn(get_diag_pair(res, orb));
     };
     const std::size_t m_lo = eval_m(lo);
+    const std::size_t m_hi = eval_m(hi);
+    require(m_hi != m_lo, "Bisection bracket has equal endpoint metrics; crossing not bracketed");
     for (int it = 0; it < 15; ++it) {
       const double mid = 0.5 * (lo + hi);
       if (eval_m(mid) == m_lo) {
@@ -1414,17 +1457,17 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
   };
 
   const double r_fit_star =
-      bisect_crossing(r_fit_lo, r_fit_hi, opts_dual_hard,
+      bisect_crossing(r_fit_lo, r_fit_hi, opts_dual_hard, fit_bracket_l_col, fit_bracket_obs,
                       [](const generativeqc::local_cc::SmoothSpatialPairDiagnostic& d) {
                         return d.hard_fit_count;
                       });
   const double r_pao_star =
-      bisect_crossing(r_pao_lo, r_pao_hi, opts_dual_hard,
+      bisect_crossing(r_pao_lo, r_pao_hi, opts_dual_hard, pao_bracket_l_col, pao_bracket_obs,
                       [](const generativeqc::local_cc::SmoothSpatialPairDiagnostic& d) {
                         return d.hard_pao_count;
                       });
   const double r_pno_star =
-      bisect_crossing(r_pno_lo, r_pno_hi, opts_smsp_hpno,
+      bisect_crossing(r_pno_lo, r_pno_hi, opts_smsp_hpno, pno_bracket_l_col, pno_bracket_obs,
                       [](const generativeqc::local_cc::SmoothSpatialPairDiagnostic& d) {
                         return d.cc_hard_pno_rank;
                       });
@@ -1447,7 +1490,9 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
       {"FullCanonical", opts_canonical},
   };
 
-  auto check_crossing = [&](const std::string& tag, double r_star, bool expect_sp_jump,
+  auto check_crossing = [&](const std::string& tag, double r_star,
+                            const std::vector<double>& ref_l_col,
+                            const generativeqc::core::System& ref_obs, bool expect_sp_jump,
                             bool expect_pno_jump) {
     std::cout << "--- Single-Pair Fixed-Window Controls at " << tag << " (R*=" << std::fixed
               << std::setprecision(6) << r_star << " bohr) ---\n";
@@ -1493,6 +1538,10 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
       if (name == "DualSmooth" || name == "FullCanonical") {
         require(std::abs(j_tot.delta_e) + j_tot.unc_e < 1.0e-7,
                 name + " total energy jump exceeded 1e-7 Eh at " + tag);
+        require(std::abs(j_mp2.delta_e) + j_mp2.unc_e < 1.0e-7,
+                name + " MP2 energy jump exceeded 1e-7 Eh at " + tag);
+        require(std::abs(j_cc.delta_e) + j_cc.unc_e < 1.0e-7,
+                name + " CC increment energy jump exceeded 1e-7 Eh at " + tag);
         require(std::abs(j_tot.delta_g) + j_tot.unc_g < 1.0e-6,
                 name + " total force jump exceeded 1e-6 Eh/bohr at " + tag);
         require(std::abs(j_mp2.delta_g) + j_mp2.unc_g < 1.0e-6,
@@ -1512,10 +1561,18 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
       }
 
       if (json_out != nullptr) {
+        const auto [ol0, al0] = build_lih_631g(r_star - offs[0]);
+        const auto [or0, ar0] = build_lih_631g(r_star + offs[0]);
+        (void)al0;
+        (void)ar0;
         const std::size_t nbf_l =
             left_res[0].localized_occ_coeffs.size() / left_res[0].n_active_occ;
-        const auto [ol_id, _1] = match_orbital_by_overlap(left_res[0], prev_l_col, nbf_l);
-        const auto [or_id, _2] = match_orbital_by_overlap(right_res[0], prev_l_col, nbf_l);
+        const auto [ol_id, ov_l] =
+            match_orbital_by_overlap(left_res[0], ref_l_col, nbf_l, &ol0, &ref_obs);
+        const auto [or_id, ov_r] =
+            match_orbital_by_overlap(right_res[0], ref_l_col, nbf_l, &or0, &ref_obs);
+        require(ov_l > 0.90 && ov_r > 0.90,
+                "Crossing archive cross-geometry orbital match failed at " + tag);
         const auto& dl = get_diag_pair(left_res[0], ol_id);
         const auto& dr = get_diag_pair(right_res[0], or_id);
         std::vector<double> rl(j_tot.r_left, j_tot.r_left + 4);
@@ -1524,8 +1581,9 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
         std::vector<double> er(j_tot.e_right_samples, j_tot.e_right_samples + 4);
         (*json_out) << "  {\"record\":\"single_pair_crossing\",\"crossing\":\"" << tag
                     << "\",\"R_star\":" << std::fixed << std::setprecision(10) << r_star
-                    << ",\"method\":\"" << name
-                    << "\",\"left_hard_pao\":" << format_vec_sz(dl.hard_pao_members)
+                    << ",\"method\":\"" << name << "\",\"left_overlap\":" << std::setprecision(8)
+                    << ov_l << ",\"right_overlap\":" << ov_r
+                    << ",\"left_hard_pao\":" << format_vec_sz(dl.hard_pao_members)
                     << ",\"right_hard_pao\":" << format_vec_sz(dr.hard_pao_members)
                     << ",\"left_hard_fit\":" << format_vec_sz(dl.hard_fit_members)
                     << ",\"right_hard_fit\":" << format_vec_sz(dr.hard_fit_members)
@@ -1547,12 +1605,12 @@ void test_lih_single_pair_fixed_window_trajectory(std::ostream* json_out) {
     }
   };
 
-  check_crossing("SinglePair_R_fit_star", r_fit_star, /*expect_sp_jump=*/true,
-                 /*expect_pno_jump=*/false);
-  check_crossing("SinglePair_R_pao_star", r_pao_star, /*expect_sp_jump=*/true,
-                 /*expect_pno_jump=*/false);
-  check_crossing("SinglePair_R_pno_star", r_pno_star, /*expect_sp_jump=*/false,
-                 /*expect_pno_jump=*/true);
+  check_crossing("SinglePair_R_fit_star", r_fit_star, fit_bracket_l_col, fit_bracket_obs,
+                 /*expect_sp_jump=*/true, /*expect_pno_jump=*/false);
+  check_crossing("SinglePair_R_pao_star", r_pao_star, pao_bracket_l_col, pao_bracket_obs,
+                 /*expect_sp_jump=*/true, /*expect_pno_jump=*/false);
+  check_crossing("SinglePair_R_pno_star", r_pno_star, pno_bracket_l_col, pno_bracket_obs,
+                 /*expect_sp_jump=*/false, /*expect_pno_jump=*/true);
 
   // Full 6/6-axis Richardson FD at the simultaneous partial-overlap interior point on THIS SAME
   // PAIR!

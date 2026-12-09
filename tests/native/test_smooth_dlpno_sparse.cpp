@@ -978,8 +978,9 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
     require(max_orb_diff < 1.0e-10,
             "Sparse vs dense per-orbital MP2 energy mismatch: " + std::to_string(max_orb_diff));
 
-    // Verify exact K_pao and T0_pao block parity against independent dense-flag run
-    // (enable_local_fitting=true with include_ccsd=true but all CC weights = 0 -> exact MP2!).
+    // Verify sparse-path K_pao and T0_pao consistency between standalone local-fit MP2 and the
+    // CC-enabled zero-CC-weight path (independent dense energy/orbital/force parity is verified
+    // above against compute_smooth_spatial_dlpno_cpu).
     SparseDlpnoOptions sp_zero_cc = sp_mp2_opts;
     sp_zero_cc.include_ccsd = true;
     sp_zero_cc.pno_lo = 1.0e2;  // above every PNO occupation => w_pno == 0 everywhere
@@ -1068,9 +1069,9 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
               << " B, global_setup=" << sp_mp2.stats.global_setup_bytes << " B)\n";
   }
 
-  // (7c) Conservative candidate generator on C6 alkane: strictly fewer visited pairs than O*(O+1)/2
-  //      while matching exact brute-force pair set (zero false negatives) and reporting local
-  //      sizes!
+  // (7c) Conservative candidate generator on C6 alkane: strictly fewer visited pairs than
+  //      O*(O+1)/2 while matching the exact retained (i, j) pair set of an exhaustive dense
+  //      scoring reference with the same pair_lo and pair_hi (zero false negatives)!
   {
     const auto [obs_c6, aux_c6] = build_system_pair(linear_alkane_atoms(6));
     auto opts_c6 =
@@ -1078,6 +1079,7 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
     opts_c6.include_ccsd = false;
     opts_c6.pair_lo = 1.0e-3;
     opts_c6.pair_hi = 1.0e-2;
+    opts_c6.export_pair_diagnostics = true;
     const auto r_c6 = compute_sparse_dlpno_cpu(obs_c6, aux_c6, opts_c6);
     require(r_c6.stats.visited_candidate_pairs < r_c6.stats.total_unique_pairs,
             "Conservative candidate generator did not prune distant C6 pairs");
@@ -1085,6 +1087,36 @@ void test_local_candidates_3c_provider_and_zero_weight_invariance() {
             "Active pair count exceeded visited candidates");
     require(r_c6.stats.global_setup_bytes == 0,
             "C6 standalone local MP2 should have zero global post-HF setup bytes");
+
+    // Exhaustive reference scoring all O*(O+1)/2 pairs with identical pair_lo/pair_hi:
+    SmoothSpatialDlpnoOptions ref_c6_opts{};
+    ref_c6_opts.enable_pao_domain = opts_c6.enable_pao_domain;
+    ref_c6_opts.pao_lo = opts_c6.pao_lo;
+    ref_c6_opts.pao_hi = opts_c6.pao_hi;
+    ref_c6_opts.enable_local_fitting = opts_c6.enable_local_fitting;
+    ref_c6_opts.fit_lo = opts_c6.fit_lo;
+    ref_c6_opts.fit_hi = opts_c6.fit_hi;
+    ref_c6_opts.enable_pair_screening = true;
+    ref_c6_opts.pair_lo = opts_c6.pair_lo;
+    ref_c6_opts.pair_hi = opts_c6.pair_hi;
+    ref_c6_opts.mp2_mode = SmoothMp2Mode::FullParent;
+    ref_c6_opts.include_ccsd = false;
+    ref_c6_opts.ccsd_options.localize_occupied = true;
+    ref_c6_opts.ccsd_options.compute_forces = false;
+    const auto ref_c6 = compute_smooth_spatial_dlpno_cpu(obs_c6, aux_c6, ref_c6_opts);
+
+    std::vector<std::pair<std::size_t, std::size_t>> sparse_pairs, dense_pairs;
+    for (const auto& pd : r_c6.pair_diagnostics) sparse_pairs.emplace_back(pd.i, pd.j);
+    for (const auto& pd : ref_c6.pair_diagnostics) {
+      if (pd.i <= pd.j && pd.pair_weight > 0.0) dense_pairs.emplace_back(pd.i, pd.j);
+    }
+    std::sort(sparse_pairs.begin(), sparse_pairs.end());
+    std::sort(dense_pairs.begin(), dense_pairs.end());
+    require(sparse_pairs == dense_pairs,
+            "C6 conservative candidate generator retained pair set differed from exhaustive "
+            "dense pair-screening reference (sparse=" +
+                std::to_string(sparse_pairs.size()) +
+                ", dense=" + std::to_string(dense_pairs.size()) + ")");
     std::cout << "  C6 candidate pruning: visited=" << r_c6.stats.visited_candidate_pairs << "/"
               << r_c6.stats.total_unique_pairs << " active=" << r_c6.stats.active_unique_pairs
               << " max_occ_nbrs=" << r_c6.stats.max_occ_neighbors << " mean_pao=" << std::fixed

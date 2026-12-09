@@ -2,6 +2,7 @@
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPATIAL_HPP
 
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -105,6 +106,9 @@ struct SmoothSpatialPairDiagnostic {
   std::vector<std::size_t> active_fit_members;
   std::size_t fit_metric_rank{0};
   double fit_metric_min_diag{0.0};
+  /** Identifies the metric factorization/scope reported by fit_metric_rank/min_diag:
+   *  "global_df", "local_cholesky", "local_spectral_nonzero", or "empty". */
+  std::string fit_metric_path;
   double pair_strength{0.0};
   double pair_weight{1.0};
   bool hard_pair_kept{true};
