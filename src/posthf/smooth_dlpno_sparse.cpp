@@ -2607,7 +2607,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
     // (4.4a) 4-virtual PP DF ladder: R2_pp[p] = sum_{q in A_p} bt_vv_p[q] * T_p * bt_vv_p[q]^T.
     // Build T1-dressed local-fit bt_vv_p[q] = b_vv_pno0[q] - sum_k (T1 Q_p)^T[k] (L_fit e3_ov Q_p).
-    auto build_dressed_bvv_pair = [&](std::size_t pid, std::vector<double>& bt_vv_p) {
+    auto build_dressed_bvv_pair = [&](std::size_t pid, std::vector<double>& bt_vv_p,
+                                      std::size_t extra_live_bytes = 0) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
       const std::size_t m = sp.fit.active_aux.size();
@@ -2656,10 +2657,12 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         const std::size_t diis_live_bytes =
             checked_mul_size(2 * ccsd_diis_vecs.size(), ccsd_dof_bytes, "CCSD DIIS live bytes");
         const std::size_t other_live_bytes = checked_add_size(
-            ref_live_bytes + global_setup_bytes + diag_retained_bytes + pno_state_bytes +
-                bvv_pno_bytes + ccsd_scratch_bytes,
-            checked_add_size(ao_ring_bytes, diis_live_bytes, "CCSD AO-ring + DIIS"),
-            "CCSD Stage 4 other live bytes");
+            checked_add_size(
+                ref_live_bytes + global_setup_bytes + diag_retained_bytes + pno_state_bytes +
+                    bvv_pno_bytes + ccsd_scratch_bytes,
+                checked_add_size(ao_ring_bytes, diis_live_bytes, "CCSD AO-ring + DIIS"),
+                "CCSD Stage 4 base + DIIS live bytes"),
+            extra_live_bytes, "CCSD Stage 4 other live bytes");
         local_3c.ensure_aux_for_orbs(sp.fit.active_aux, act_k, other_live_bytes,
                                      stats.contraction_flops);
         const std::size_t added_3c_bytes = local_3c.storage_bytes - old_3c_bytes;
@@ -2668,8 +2671,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           ccsd_base_live =
               checked_add_size(ccsd_base_live, added_3c_bytes, "Stage 4 CCSD live set");
           if (options.host_memory_budget_bytes > 0 && ccsd_dof_bytes > 0) {
-            check_host_budget(ccsd_base_live, options.host_memory_budget_bytes,
-                              "CCSD working set after local 3c growth");
+            check_host_budget(
+                checked_add_size(ccsd_base_live, extra_live_bytes, "CCSD live set + extra"),
+                options.host_memory_budget_bytes, "CCSD working set after local 3c growth");
             const std::size_t avail = options.host_memory_budget_bytes - ccsd_base_live;
             max_ccsd_diis = std::min<std::size_t>(max_ccsd_diis, avail / (2 * ccsd_dof_bytes));
             while (ccsd_diis_vecs.size() > max_ccsd_diis) {
@@ -2772,8 +2776,12 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                              checked_mul_size(bucket_elems, sizeof(double), "bucket host bytes"),
                              "total CUDA bucket host bytes");
       }
-      check_host_budget(ccsd_base_live + total_bucket_host_bytes, options.host_memory_budget_bytes,
-                        "CUDA ladder bucket host staging");
+      const std::size_t cuda_diis_live =
+          checked_mul_size(2 * ccsd_diis_vecs.size(), ccsd_dof_bytes, "CUDA bucket DIIS live");
+      check_host_budget(
+          checked_add_size(checked_add_size(ccsd_base_live, cuda_diis_live, "CCSD + DIIS"),
+                           total_bucket_host_bytes, "CCSD + DIIS + CUDA buckets"),
+          options.host_memory_budget_bytes, "CUDA ladder bucket host staging");
 
       std::vector<SparseCudaLadderBucket> gpu_buckets;
       std::vector<std::vector<std::size_t>> bucket_pids;
@@ -2781,6 +2789,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       bucket_pids.reserve(bucket_map.size());
 
       std::vector<double> bt_vv_p;
+      std::size_t live_bucket_host_bytes = 0;
       for (const auto& [key, pids] : bucket_map) {
         SparseCudaLadderBucket b{};
         b.n_pairs = pids.size();
@@ -2788,16 +2797,26 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         b.m_pad = key.m_pad;
         const std::size_t rr_pad = checked_mul_size(b.r_pad, b.r_pad, "bucket rr_pad");
         const std::size_t mrr_pad = checked_mul_size(b.m_pad, rr_pad, "bucket mrr_pad");
-        b.b_vv.assign(checked_mul_size(b.n_pairs, mrr_pad, "bucket b_vv"), 0.0);
-        b.t2.assign(checked_mul_size(b.n_pairs, rr_pad, "bucket t2"), 0.0);
-        b.r_pp.assign(checked_mul_size(b.n_pairs, rr_pad, "bucket r_pp"), 0.0);
+        const std::size_t this_bvv_elems = checked_mul_size(b.n_pairs, mrr_pad, "bucket b_vv");
+        const std::size_t this_t2_elems = checked_mul_size(b.n_pairs, rr_pad, "bucket t2");
+        b.b_vv.assign(this_bvv_elems, 0.0);
+        b.t2.assign(this_t2_elems, 0.0);
+        b.r_pp.assign(this_t2_elems, 0.0);
+        live_bucket_host_bytes = checked_add_size(
+            live_bucket_host_bytes,
+            checked_mul_size(
+                checked_add_size(this_bvv_elems,
+                                 checked_mul_size(2, this_t2_elems, "bucket 2*t2_elems"),
+                                 "bucket live elems"),
+                sizeof(double), "bucket live bytes"),
+            "cumulative live CUDA bucket host bytes");
 
         for (std::size_t slot = 0; slot < pids.size(); ++slot) {
           const std::size_t pid = pids[slot];
           const auto& sp = pairs[pid];
           const std::size_t r = sp.r_pno;
           const std::size_t m = sp.fit.active_aux.size();
-          build_dressed_bvv_pair(pid, bt_vv_p);
+          build_dressed_bvv_pair(pid, bt_vv_p, live_bucket_host_bytes);
 
           double* dst_t = b.t2.data() + slot * rr_pad;
           for (std::size_t a = 0; a < r; ++a) {
@@ -3823,10 +3842,10 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       }
       if (any_nonempty_non_unit_triple_fit) {
         const std::size_t old_3c_bytes = local_3c.storage_bytes;
-        local_3c.ensure_orb_aux_map(
-            stage5_req_aux,
-            ref_live_bytes + global_setup_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
-            stats.contraction_flops);
+        local_3c.ensure_orb_aux_map(stage5_req_aux,
+                                    ref_live_bytes + global_setup_bytes + diag_retained_bytes +
+                                        pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
+                                    stats.contraction_flops);
         base_df_bytes += (local_3c.storage_bytes - old_3c_bytes);
       }
     } else if (n_triples > 0) {
