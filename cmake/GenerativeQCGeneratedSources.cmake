@@ -1059,6 +1059,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_ump2_opp_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cpu.hpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_f12_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_spatial_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_triples_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_uhf_pno_cpu.hpp")
@@ -1075,6 +1076,7 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/inventory.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/lambda_equations.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_pno.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_local_f12.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_spatial.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_local_triples.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/smooth_uhf_pno.py"
@@ -1953,6 +1955,7 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_ump2_opp_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_focal_combine_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_pno_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_f12_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_spatial_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_triples_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_uhf_pno_cuda.cuh")

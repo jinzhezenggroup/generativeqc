@@ -14,6 +14,7 @@
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
+#include "posthf/smooth_dlpno_local_f12.hpp"
 
 namespace generativeqc::local_cc {
 namespace {
@@ -162,6 +163,9 @@ struct SlotEval {
   std::vector<double> cc_inc_f;
   std::vector<double> triples_f;
   bool used_f12{false};
+  bool used_pair_local_f12{false};
+  std::string solver_identity;
+  std::string backend_name{"cpu"};
   std::size_t work{0};
 };
 
@@ -320,6 +324,123 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         out.mp2_f12_f[c] = ur.mp2_forces[c] + out.f12_inc_f[c];
         out.cc_inc_f[c] = ur.cc_increment_forces[c];
         out.triples_f[c] = ur.triples_forces[c];
+      }
+    }
+    return out;
+  }
+
+  // Closed-shell RHF Pair-Local MP2-F12/3C(FIX) + Local CCSD-F12b route (#3605 §6.6-§6.7):
+  // computes true pair-local 3C(FIX) and matched E_local_CCSD-F12b(B_CC) -
+  // E_matched_local_MP2-F12(B_CC) on the identical determinant, supporting distinct JK/correlation
+  // auxiliary fits.
+  if (!use_uhf && req.use_pair_local_f12) {
+    const bool f12_available = req.enable_f12 && slot.cabs_system.has_value();
+    if (want_tplus && !f12_available) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal pair-local (T+) requires enable_f12=true and cabs_system on CC slot");
+    }
+    const core::System& cabs_ref =
+        slot.cabs_system.has_value() ? *slot.cabs_system : slot.obs_system;
+    const auto& sp = req.rhf_options.spatial_cc_options;
+    const auto& cc = sp.ccsd_options;
+    SmoothPairLocalF12Options lopts{};
+    if (slot.df_jk_aux_system.has_value()) {
+      lopts.df_jk_aux_system = &(*slot.df_jk_aux_system);
+    }
+    lopts.slater_beta = slot.slater_beta;
+    lopts.metric_relative_threshold = req.metric_relative_threshold;
+    lopts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
+    lopts.n_frozen_core = cc.n_frozen_core;
+    lopts.enable_f12 = f12_available;
+    lopts.include_ccsd = run_ccsd;
+    lopts.compute_forces = compute_forces;
+    lopts.localize_occupied = cc.localize_occupied;
+    lopts.enable_pair_screening = sp.enable_pair_screening;
+    lopts.pair_lo = sp.pair_lo;
+    lopts.pair_hi = sp.pair_hi;
+    lopts.enable_local_fitting = sp.enable_local_fitting;
+    lopts.fit_lo = sp.fit_lo;
+    lopts.fit_hi = sp.fit_hi;
+    lopts.fit_gamma = sp.fit_gamma;
+    lopts.enable_local_cabs = req.enable_local_cabs;
+    lopts.cabs_lo = req.cabs_lo;
+    lopts.cabs_hi = req.cabs_hi;
+    lopts.enable_pno_filter = (cc.mode == SmoothPnoMode::SmoothQuintic);
+    const auto [res_n_lo, res_n_hi] = resolve_smooth_pno_window(cc.preset, cc.n_lo, cc.n_hi);
+    lopts.pno_n_lo = res_n_lo;
+    lopts.pno_n_hi = res_n_hi;
+    lopts.linalg_plan = req.linalg_plan;
+    if (seed_policy == SlotSeedPolicy::UseProjected && warm_density != nullptr &&
+        !warm_density->empty()) {
+      lopts.initial_density = *warm_density;
+    } else if (seed_policy == SlotSeedPolicy::InheritCaller && !cc.initial_density.empty()) {
+      lopts.initial_density = cc.initial_density;
+    }
+
+    const auto lr =
+        compute_smooth_pair_local_f12_cpu(slot.obs_system, cabs_ref, slot.df_aux_system, lopts);
+    out.used_f12 = lr.f12_active;
+    out.used_pair_local_f12 = true;
+    out.solver_identity = lr.method_identity;
+    out.backend_name = lr.backend_name;
+    out.hf_energy = lr.hf_energy;
+    out.n_occ = lr.n_occ_full;
+    out.n_occ_beta = 0;
+    out.n_obs_ao = lr.n_obs_ao;
+    out.cabs_rank = lr.n_cabs;
+    out.mo_coefficients_obs = lr.mo_coefficients_obs;
+    out.hf_cabs_e = lr.hf_energy + lr.cabs_singles_energy;
+    out.mp2_local_e = lr.mp2_ordinary_energy;
+    out.f12_inc_e = lr.mp2_f12_correction_energy;
+    out.mp2_f12_e = lr.local_mp2_f12_energy;
+    out.cc_inc_e = lr.delta_local_ccsd_f12b_energy;
+    out.work += lr.contraction_work;
+    if (compute_forces) {
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        out.hf_cabs_f[c] = lr.hf_forces[c] + lr.cabs_singles_forces[c];
+        out.mp2_local_f[c] = lr.mp2_ordinary_forces[c];
+        out.f12_inc_f[c] = lr.mp2_f12_correction_forces[c];
+        out.mp2_f12_f[c] = lr.local_mp2_f12_forces[c];
+        out.cc_inc_f[c] = lr.delta_local_ccsd_f12b_forces[c];
+      }
+    }
+
+    // Optional local triples / per-occupied (T+) evaluated on the same determinant.
+    if (run_ccsd && t_parent != SmoothTriplesModel::None) {
+      if (slot.df_jk_aux_system.has_value()) {
+        throw std::invalid_argument(
+            "SmoothDlpnoFocal pair-local triples/(T+) currently requires shared JK/corr DF aux");
+      }
+      SmoothLocalTriplesOptions topts = req.rhf_options;
+      topts.model = t_parent;
+      topts.spatial_cc_options.include_ccsd = true;
+      topts.spatial_cc_options.ccsd_options.compute_forces = compute_forces;
+      topts.spatial_cc_options.ccsd_options.metric_relative_threshold =
+          req.metric_relative_threshold;
+      topts.spatial_cc_options.ccsd_options.linalg_plan = req.linalg_plan;
+      if (!lopts.initial_density.empty()) {
+        topts.spatial_cc_options.ccsd_options.initial_density = lopts.initial_density;
+      }
+      if (!want_tplus) {
+        const auto tr =
+            compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
+        out.triples_e = tr.triples_energy;
+        out.work += tr.contraction_work;
+        if (compute_forces) out.triples_f = tr.triples_forces;
+      } else {
+        // Reuse the tested per-occupied RHF (T+) recipe on the identical determinant.
+        SmoothDlpnoFocalRequest hyb_req = req;
+        hyb_req.use_pair_local_f12 = false;
+        const auto hyb_ev = eval_slot(slot, hyb_req, true, t_model, false, compute_forces, true,
+                                      seed_policy, warm_density);
+        out.triples_e = hyb_ev.triples_e;
+        out.triples_f = hyb_ev.triples_f;
+        out.tplus_scale = hyb_ev.tplus_scale;
+        out.tplus_orbital_scales = hyb_ev.tplus_orbital_scales;
+        out.tplus_c_mp2 = hyb_ev.tplus_c_mp2;
+        out.tplus_c_f12 = hyb_ev.tplus_c_f12;
+        out.tplus_c_t = hyb_ev.tplus_c_t;
+        out.work += hyb_ev.work;
       }
     }
     return out;
@@ -635,6 +756,14 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   res.provenance.triples_model = request.triples_model;
   res.provenance.triples_parent_model = parent_triples_model(request.triples_model);
   auto record_slot_prov = [&](const SlotEval& ev) {
+    if (!ev.solver_identity.empty()) {
+      res.provenance.slot_solver_identities.push_back(ev.solver_identity);
+    } else if (ev.used_f12) {
+      res.provenance.slot_solver_identities.push_back("hybrid_molecular_f12_smooth_local");
+    } else {
+      res.provenance.slot_solver_identities.push_back("smooth_local_conventional");
+    }
+    res.provenance.slot_backends.push_back(ev.backend_name);
     if (ev.used_f12) {
       res.provenance.f12_active = true;
       res.provenance.cabs_ranks.push_back(ev.cabs_rank);
@@ -813,7 +942,59 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   // 3. Optional additive ΔCV correction (RHF native #3205 OR UHF same-determinant DF-UMP2 ΔCV!).
   if (request.delta_cv_slot.has_value()) {
     const auto& cv_slot = *request.delta_cv_slot;
-    if (!use_uhf) {
+    if (!use_uhf && request.use_local_delta_cv) {
+      // Matched two-sided local ΔCV: E_local_MP2(n_frozen_cv) - E_local_MP2(n_frozen_valence)
+      // in the identical CV basis, determinant, DF/JK fit, and local domain model (#3605 §6.7).
+      const auto& sp = request.rhf_options.spatial_cc_options;
+      const auto& cc = sp.ccsd_options;
+      SmoothPairLocalF12Options lcv{};
+      if (cv_slot.df_jk_aux_system.has_value()) {
+        lcv.df_jk_aux_system = &(*cv_slot.df_jk_aux_system);
+      } else if (cv_slot.options.df_jk_aux_system != nullptr) {
+        lcv.df_jk_aux_system = cv_slot.options.df_jk_aux_system;
+      }
+      lcv.enable_f12 = false;
+      lcv.include_ccsd = false;
+      lcv.compute_forces = do_forces;
+      lcv.metric_relative_threshold = request.metric_relative_threshold;
+      lcv.cabs_eigenvalue_threshold = request.cabs_eigenvalue_threshold;
+      lcv.localize_occupied = cc.localize_occupied;
+      lcv.enable_pair_screening = sp.enable_pair_screening;
+      lcv.pair_lo = sp.pair_lo;
+      lcv.pair_hi = sp.pair_hi;
+      lcv.enable_local_fitting = sp.enable_local_fitting;
+      lcv.fit_lo = sp.fit_lo;
+      lcv.fit_hi = sp.fit_hi;
+      lcv.fit_gamma = sp.fit_gamma;
+      lcv.linalg_plan = request.linalg_plan;
+      lcv.initial_density = cv_slot.options.initial_density;
+      if (lcv.initial_density.empty()) {
+        lcv.initial_density = try_warm_density(cv_slot.obs_system);
+      }
+      lcv.n_frozen_core = cv_slot.options.n_frozen_cv;
+      const auto r_cv = compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, cv_slot.obs_system,
+                                                          cv_slot.df_aux_system, lcv);
+      lcv.n_frozen_core = cv_slot.options.n_frozen_valence;
+      const auto r_val = compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, cv_slot.obs_system,
+                                                           cv_slot.df_aux_system, lcv);
+      const double hf_diff = std::abs(r_cv.hf_energy - r_val.hf_energy);
+      if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal local delta_cv CV/valence determinant mismatch: |dE_HF| = " +
+            std::to_string(hf_diff));
+      }
+      const double e_dcv = r_cv.mp2_ordinary_energy - r_val.mp2_ordinary_energy;
+      std::vector<double> f_dcv;
+      if (do_forces) {
+        f_dcv.assign(ncoord, 0.0);
+        for (std::size_t c = 0; c < ncoord; ++c) {
+          f_dcv[c] = r_cv.mp2_ordinary_forces[c] - r_val.mp2_ordinary_forces[c];
+        }
+      }
+      res.provenance.contraction_work += r_cv.contraction_work + r_val.contraction_work;
+      res.provenance.used_local_delta_cv = true;
+      push_comp("delta_cv_local", 1.0, e_dcv, f_dcv, res.delta_cv_energy, res.delta_cv_forces);
+    } else if (!use_uhf) {
       f12::F12CorrectionOptions cv_opts = cv_slot.options;
       if (cv_slot.df_jk_aux_system.has_value()) {
         cv_opts.df_jk_aux_system = &(*cv_slot.df_jk_aux_system);
@@ -898,7 +1079,21 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
               sr.delta_sr_total_forces, res.delta_sr_energy, res.delta_sr_forces);
   }
 
-  res.provenance.is_hybrid_f12_conventional_cc = res.provenance.f12_active && request.include_ccsd;
+  res.provenance.is_pair_local_f12 =
+      (!use_uhf && request.use_pair_local_f12 && res.provenance.f12_active);
+  res.provenance.is_hybrid_f12_conventional_cc =
+      res.provenance.f12_active && request.include_ccsd && !res.provenance.is_pair_local_f12;
+  if (res.provenance.is_pair_local_f12) {
+    res.provenance.f12_method_identity =
+        request.include_ccsd ? "pair_local_ccsd_f12b_3c_fix" : "pair_local_mp2_f12_3c_fix";
+  } else if (res.provenance.is_hybrid_f12_conventional_cc) {
+    res.provenance.f12_method_identity = "hybrid_molecular_mp2_f12_conventional_local_cc";
+  } else if (res.provenance.f12_active) {
+    res.provenance.f12_method_identity = "molecular_mp2_f12_local_mp2";
+  } else {
+    res.provenance.f12_method_identity =
+        request.include_ccsd ? "conventional_local_ccsd" : "conventional_local_mp2";
+  }
 
   // 5. Linear focal combination via build-time AOT `f12_focal_combine` kernel!
   const std::size_t ncomp = res.components.size();
