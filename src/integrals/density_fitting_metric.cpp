@@ -351,7 +351,17 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
   const double resolution = 128.0 * std::numeric_limits<double>::epsilon() * largest;
 
   // Attempt 1: full-rank symmetric eigendecomposition J^{-1/2} at primary threshold.
-  if (smallest > cutoff + resolution) {
+  // Restrict dense FP64 symmetric whitening to well-conditioned metrics (cond(J) <= 1e7
+  // and sym_residual <= min(residual_tolerance, 1e-11)). For moderately-to-heavily
+  // ill-conditioned auxiliary bases such as Br/I def2-universal-JKFIT (cond(J) ~ 8e8..1.7e9),
+  // LAPACK dsyevd introduces O(cond(J) * eps) eigenvector/eigenvalue rounding jitter in
+  // dense W = J^{-1/2}, causing ~1e-9 Eh point-to-point energy noise and >1e-7 Eh/bohr
+  // finite-difference force discrepancies (#3602). Upgrading to the DoubleDouble
+  // inverse-Cholesky whitener W = L^{-1} below keeps W^T W = J^{-1} mathematically
+  // identical while preserving full FP64 energy/force smoothness (< 1e-10 Eh/bohr FD).
+  constexpr double kSymWhitenerMaxCondition = 1.0e7;
+  const double sym_residual_limit = std::min(residual_tolerance, 1.0e-11);
+  if (smallest > cutoff + resolution && largest <= kSymWhitenerMaxCondition * smallest) {
     std::vector<double> scaled_vectors(metric_elements, 0.0);
     for (std::size_t item = 0; item < dimension; ++item) {
       const double scale = 1.0 / std::sqrt(eigen.values[item]);
@@ -363,8 +373,8 @@ DensityFittingMetricFactor factor_density_fitting_metric_ri_whitener(
     tensor::cpu_gemm('N', 'T', dimension, dimension, dimension, scaled_vectors.data(),
                      eigen.vectors.data(), w_sym.data(), 1.0, 0.0, plan);
     const double sym_residual =
-        compute_whitening_residual(w_sym, symmetric, dimension, residual_tolerance, plan);
-    if (sym_residual <= residual_tolerance) {
+        compute_whitening_residual(w_sym, symmetric, dimension, sym_residual_limit, plan);
+    if (sym_residual <= sym_residual_limit) {
       DensityFittingMetricFactor result;
       result.dimension = dimension;
       result.effective_rank = dimension;

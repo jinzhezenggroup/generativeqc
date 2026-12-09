@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -712,6 +713,19 @@ class MolecularUhfF12ForceSession {
   explicit MolecularUhfF12ForceSession(std::shared_ptr<detail::FullMolecularUhfF12Bundle> impl);
   std::shared_ptr<detail::FullMolecularUhfF12Bundle> impl_;
 };
+
+/** Resolve the effective F12 host memory budget in bytes from both MiB and byte limits,
+ * enforcing the smaller positive limit and clamping MiB-to-bytes overflow. */
+inline std::size_t resolve_f12_host_budget_bytes(std::size_t host_budget_mib,
+                                                 std::size_t host_memory_budget_bytes) noexcept {
+  const std::size_t mib_bytes = (host_budget_mib > (std::numeric_limits<std::size_t>::max() >> 20))
+                                    ? std::numeric_limits<std::size_t>::max()
+                                    : (host_budget_mib << 20);
+  if (host_memory_budget_bytes > 0 && mib_bytes > 0) {
+    return std::min(host_memory_budget_bytes, mib_bytes);
+  }
+  return (host_memory_budget_bytes > 0) ? host_memory_budget_bytes : mib_bytes;
+}
 
 /** Evaluate end-to-end closed-shell RHF or open-shell UHF DF-MP2-F12/3C(FIX) on CPU using
  * build-time AOT kernels (automatically uses UHF when `obs_system.multiplicity != 1` or

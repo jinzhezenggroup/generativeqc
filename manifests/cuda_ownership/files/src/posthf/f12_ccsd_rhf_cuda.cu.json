@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_ccsd_rhf_cuda.cu",
+  "reason": "Device arena staging, stream orchestration, and CudaDenseOperations DF slab marshalling invoking build-time generated RHF DF-CCSD/Lambda/(T) CUDA AOT headers; zero handwritten scientific CC residuals or adjoints.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

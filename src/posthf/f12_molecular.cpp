@@ -489,17 +489,6 @@ std::size_t shell_ao_width(const core::Shell& shell, core::BasisRepresentation r
   return (rep == core::kSphericalBasis) ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
 }
 
-std::size_t resolve_f12_host_budget_bytes(std::size_t host_budget_mib,
-                                          std::size_t host_memory_budget_bytes) noexcept {
-  const std::size_t mib_bytes = (host_budget_mib > (std::numeric_limits<std::size_t>::max() >> 20))
-                                    ? std::numeric_limits<std::size_t>::max()
-                                    : (host_budget_mib << 20);
-  if (host_memory_budget_bytes > 0 && mib_bytes > 0) {
-    return std::min(host_memory_budget_bytes, mib_bytes);
-  }
-  return (host_memory_budget_bytes > 0) ? host_memory_budget_bytes : mib_bytes;
-}
-
 std::vector<AuxShellTile> plan_auxiliary_shell_tiles(const core::System& aux_system,
                                                      std::size_t n_ri_ao,
                                                      std::size_t host_budget_bytes,

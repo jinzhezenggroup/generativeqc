@@ -423,34 +423,86 @@ void test_cuda_focal_driver() {
             "component " + c.name + " should report CUDA on energy-only GPU focal");
   }
 
-  // 3b. Full layered focal with CC + independent ordinary (T) + forces -> HYBRID_CUDA with exact
-  // per-component CPU vs GPU attribution!
+  // 3b. Full layered focal with CC + independent ordinary (T) + forces -> every component executes
+  // on CUDA (`energy_backend == CUDA`, `overall_backend == CUDA` for E-only, `HYBRID_CUDA` for E+F;
+  // zero `CPU_REFERENCE` fallback for ΔCCSD-F12b or triples, #3602 §4)!
   req.ccsd_slot = F12BasisSlot{b.obs_d, b.cabs_d, b.aux_d, b.jk_d, 2, 1.0};
   req.triples_slot = F12BasisSlot{b.obs_d, b.cabs_d, b.aux_d, b.jk_d, 2, 1.0};
   req.triples_enable_f12 = false;
   req.triples_model = F12TriplesModel::ConventionalT;
+
+  // 3b-i. Energy-only full layered focal on CUDA: pure CUDA across every component!
+  req.compute_forces = false;
+  const auto cpu_full_e = execute_f12_focal_cpu(req);
+  const auto gpu_full_e = execute_f12_focal_cuda_device(req, 0);
+  require_near(gpu_full_e.total_energy, cpu_full_e.total_energy, 1.0e-10,
+               "CUDA UHF full focal E-only");
+  require(gpu_full_e.execution_backends.overall_backend == core::kCudaBackend,
+          "CUDA full layered focal E-only overall_backend must be CUDA");
+  require(gpu_full_e.execution_backends.energy_backend == core::kCudaBackend,
+          "CUDA full layered focal E-only energy_backend must be CUDA");
+  for (const auto& c : gpu_full_e.components) {
+    require(c.execution_backends.overall_backend == core::kCudaBackend,
+            "E-only component " + c.name + " must execute on CUDA");
+  }
+
+  // 3b-ii. Full layered focal E+F on CUDA: every energy stage on CUDA, force pullback HYBRID_CUDA.
   req.compute_forces = true;
   const auto cpu_full = execute_f12_focal_cpu(req);
   const auto gpu_full = execute_f12_focal_cuda_device(req, 0);
   require_near(gpu_full.total_energy, cpu_full.total_energy, 1.0e-10, "CUDA UHF full focal E");
   require_vec_near(gpu_full.total_forces, cpu_full.total_forces, 1.0e-9, "CUDA UHF full focal F");
   require(gpu_full.execution_backends.overall_backend == core::kHybridCudaBackend,
-          "mixed GPU+CPU layered focal overall_backend == HYBRID_CUDA");
-  require(gpu_full.execution_backends.energy_backend == core::kHybridCudaBackend,
-          "mixed GPU(MP2/CV/SR)+CPU(CCSD/T) energy_backend == HYBRID_CUDA");
+          "CUDA layered focal E+F overall_backend == HYBRID_CUDA");
+  require(gpu_full.execution_backends.energy_backend == core::kCudaBackend,
+          "CUDA layered focal E+F energy_backend must be CUDA across all components");
   for (const auto& c : gpu_full.components) {
-    if (c.name == "delta_ccsd_f12b" || c.name == "triples") {
-      require(c.execution_backends.overall_backend == core::kCpuReferenceBackend,
-              "CPU CC/triples component must report CPU_REFERENCE");
-    } else {
-      require(c.execution_backends.energy_backend == core::kCudaBackend,
-              "GPU MP2/CV/SR component " + c.name + " must report energy_backend == CUDA");
-      require(c.execution_backends.force_backend == core::kHybridCudaBackend,
-              "GPU MP2/CV/SR force component " + c.name + " must report force_backend == HYBRID");
-    }
+    require(c.execution_backends.overall_backend != core::kCpuReferenceBackend,
+            "component " + c.name + " must not fall back to CPU_REFERENCE on CUDA");
+    require(c.execution_backends.energy_backend == core::kCudaBackend,
+            "component " + c.name + " must report energy_backend == CUDA");
+    require(c.execution_backends.force_backend == core::kHybridCudaBackend,
+            "component " + c.name + " must report force_backend == HYBRID");
   }
-  std::cout << "[PASS] CUDA layered UHF focal (E+F) E=" << gpu_full.total_energy
-            << " Ha, parity < 1e-9 Eh/bohr, per-component CPU/GPU telemetry verified\n";
+  std::cout << "[PASS] CUDA layered UHF focal (E-only & E+F) E=" << gpu_full.total_energy
+            << " Ha, parity < 1e-9 Eh/bohr, all components (incl. ΔCCSD-F12b & (T)) on CUDA\n";
+
+  // 3c. Direct closed-shell RHF + open-shell UHF CUDA CCSD-F12b + (T)/(T+) E+F parity vs CPU.
+  {
+    const auto b_rhf = make_water_bundle(0, 1);
+    for (auto model : {F12TriplesModel::ConventionalT, F12TriplesModel::TPlus}) {
+      MolecularDfCcsdF12Options cc_opts{};
+      cc_opts.enable_f12 = true;
+      cc_opts.triples_model = model;
+      cc_opts.mp2_f12.compute_forces = true;
+      cc_opts.mp2_f12.n_frozen_core = 1;
+      cc_opts.mp2_f12.slater_beta = 1.0;
+      cc_opts.mp2_f12.df_jk_aux_system = &b_rhf.jk_d;
+      const auto r_cpu =
+          compute_molecular_df_ccsd_f12b_cpu(b_rhf.obs_d, b_rhf.cabs_d, b_rhf.aux_d, cc_opts);
+      const auto r_gpu = compute_molecular_df_ccsd_f12b_cuda_device(b_rhf.obs_d, b_rhf.cabs_d,
+                                                                    b_rhf.aux_d, cc_opts, 0);
+      require_near(r_gpu.total_energy, r_cpu.total_energy, 1.0e-10, "CUDA RHF CCSD-F12b+(T/T+) E");
+      require_vec_near(r_gpu.delta_ccsd_f12b_forces, r_cpu.delta_ccsd_f12b_forces, 1.0e-9,
+                       "CUDA RHF delta_ccsd_f12b F");
+      require_vec_near(r_gpu.triples_forces, r_cpu.triples_forces, 1.0e-9, "CUDA RHF triples F");
+      require(r_gpu.execution_backends.energy_backend == core::kCudaBackend,
+              "CUDA RHF CCSD-F12b+(T/T+) energy_backend == CUDA");
+
+      cc_opts.mp2_f12.unrestricted = true;
+      cc_opts.mp2_f12.df_jk_aux_system = &b.jk_d;
+      const auto u_cpu = compute_molecular_df_ccsd_f12b_cpu(b.obs_d, b.cabs_d, b.aux_d, cc_opts);
+      const auto u_gpu =
+          compute_molecular_df_ccsd_f12b_cuda_device(b.obs_d, b.cabs_d, b.aux_d, cc_opts, 0);
+      require_near(u_gpu.total_energy, u_cpu.total_energy, 1.0e-10, "CUDA UHF UCCSD-F12b+(T/T+) E");
+      require_vec_near(u_gpu.delta_ccsd_f12b_forces, u_cpu.delta_ccsd_f12b_forces, 1.0e-9,
+                       "CUDA UHF delta_ccsd_f12b F");
+      require_vec_near(u_gpu.triples_forces, u_cpu.triples_forces, 1.0e-9, "CUDA UHF triples F");
+      require(u_gpu.execution_backends.energy_backend == core::kCudaBackend,
+              "CUDA UHF UCCSD-F12b+(T/T+) energy_backend == CUDA");
+    }
+    std::cout << "[PASS] Direct CUDA RHF & UHF CCSD-F12b + (T)/(T+) E+F parity vs CPU (<1e-9)\n";
+  }
 #endif
 }
 

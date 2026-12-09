@@ -1447,7 +1447,37 @@ void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t
   auto compute_rows = [&](std::size_t row_begin, std::size_t row_end) {
     for (std::size_t i = row_begin; i < row_end; ++i) {
       const double* ar = a_rows + i * a_stride;
-      for (std::size_t j = 0; j < n; ++j) {
+      std::size_t j = 0;
+      for (; j + 3 < n; j += 4) {
+        const double* br0 = b_rows + (j + 0) * b_stride;
+        const double* br1 = b_rows + (j + 1) * b_stride;
+        const double* br2 = b_rows + (j + 2) * b_stride;
+        const double* br3 = b_rows + (j + 3) * b_stride;
+        CompensatedDouble acc0{}, acc1{}, acc2{}, acc3{};
+        for (std::size_t p = 0; p < k; ++p) {
+          const double ap = ar[p];
+          dd_fma(acc0, ap, br0[p]);
+          dd_fma(acc1, ap, br1[p]);
+          dd_fma(acc2, ap, br2[p]);
+          dd_fma(acc3, ap, br3[p]);
+        }
+        const double s0 = acc0.hi + acc0.lo;
+        const double s1 = acc1.hi + acc1.lo;
+        const double s2 = acc2.hi + acc2.lo;
+        const double s3 = acc3.hi + acc3.lo;
+        if (beta == 0.0) {
+          c[i * ldc + j + 0] = alpha * s0;
+          c[i * ldc + j + 1] = alpha * s1;
+          c[i * ldc + j + 2] = alpha * s2;
+          c[i * ldc + j + 3] = alpha * s3;
+        } else {
+          c[i * ldc + j + 0] = beta * c[i * ldc + j + 0] + alpha * s0;
+          c[i * ldc + j + 1] = beta * c[i * ldc + j + 1] + alpha * s1;
+          c[i * ldc + j + 2] = beta * c[i * ldc + j + 2] + alpha * s2;
+          c[i * ldc + j + 3] = beta * c[i * ldc + j + 3] + alpha * s3;
+        }
+      }
+      for (; j < n; ++j) {
         const double* br = b_rows + j * b_stride;
         CompensatedDouble acc{};
         for (std::size_t p = 0; p < k; ++p) {

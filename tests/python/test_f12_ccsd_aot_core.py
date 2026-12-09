@@ -10,6 +10,7 @@ import numpy as np
 from generativeqc_compiler.cc.df_lambda import (
     RETAINED_PARAMETERS,
     emit_df_rccsd_core_aot_cpu,
+    emit_df_rccsd_core_aot_cuda,
     retained_response_programs,
 )
 from generativeqc_compiler.cc.doubles import build_ccsd_program
@@ -416,6 +417,16 @@ def test_aot_emitters_and_standalone_compiler_import() -> None:
     assert "flat %" not in rcc_hdr
     for name in RETAINED_PARAMETERS:
         assert f"run_df_rccsd_core_parameter_{name}_cpu" in rcc_hdr
+
+    rcc_cuda_hdr = emit_df_rccsd_core_aot_cuda()
+    assert "run_df_rccsd_core_primal_cuda" in rcc_cuda_hdr
+    assert "run_df_rccsd_core_transpose_cuda" in rcc_cuda_hdr
+    assert "run_df_rccsd_virtual_primal_cuda" in rcc_cuda_hdr
+    assert "run_df_rccsd_virtual_amplitude_vjp_cuda" in rcc_cuda_hdr
+    assert "run_df_rccsd_virtual_factor_vjp_cuda" in rcc_cuda_hdr
+    assert "flat %" not in rcc_cuda_hdr
+    for name in RETAINED_PARAMETERS:
+        assert f"run_df_rccsd_core_parameter_{name}_cuda" in rcc_cuda_hdr
 
     ucc_hdr = emit_df_uccsd_core_aot_cpu()
     assert "run_df_uccsd_core_primal_cpu" in ucc_hdr

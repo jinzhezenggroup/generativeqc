@@ -590,7 +590,9 @@ def _df_uccsd_core_aot_functions(backend: str) -> tuple[RuntimeAotFunction, ...]
         ("df_uccsd_ovvv_tile_amp_vjp", ovvv_amp_vjp),
         ("df_uccsd_ovvv_tile_factor_vjp", ovvv_factor_vjp),
     ):
-        prep = prepare_runtime_program(prog, backend=backend)
+        prep = prepare_runtime_program(
+            prog, backend=backend, preserve_reduction_order=False
+        )
         assert_virtual_bounded(prep, max_virtual_rank=2)
         fns.append(RuntimeAotFunction(name, prep))
     return tuple(fns)

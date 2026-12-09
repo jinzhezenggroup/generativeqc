@@ -364,6 +364,18 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
   require(factor.effective_rank == 3, "inverse-Cholesky retry must preserve full rank");
   require(factor.whitening_residual <= 2.0e-7, "inverse-Cholesky residual must satisfy 2e-7 guard");
 
+  // Moderately ill-conditioned metric (cond=1e9, e.g. Br/I def2-universal-JKFIT with
+  // lambda_min/lambda_max = 1e-9 > 1e-10) must also upgrade to DoubleDouble inverse-Cholesky
+  // so FP64 dsyevd eigenvector jitter does not corrupt FD force smoothness (#3602).
+  const auto m_mod_ill = build_sym(1.0e-9, 1.0e-4, 1.0);
+  const auto factor_mod = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      m_mod_ill, 3, 1.0e-10, 1.0e-12, 2.0e-7);
+  require(factor_mod.used_inverse_cholesky,
+          "cond=1e9 metric must upgrade to DoubleDouble inverse-Cholesky whitening");
+  require(factor_mod.effective_rank == 3, "cond=1e9 upgrade must preserve full rank");
+  require(factor_mod.whitening_residual <= 2.0e-7,
+          "cond=1e9 inverse-Cholesky residual must satisfy 2e-7 guard");
+
   // Verify density_fitting_full_rank_inverse_response against FD of tr(C * J^{-1}).
   const std::vector<double> c_mat{0.7, -0.2, 0.3, -0.2, 1.1, 0.15, 0.3, 0.15, 0.9};
   const auto bar_j =

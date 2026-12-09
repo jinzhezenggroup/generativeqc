@@ -1938,6 +1938,8 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_opp_spin_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_v_tile_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ccsd_pair_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cuda.cuh"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_f12_ss_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_f12_ab_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_ucc_df_ladder_cuda.cuh"

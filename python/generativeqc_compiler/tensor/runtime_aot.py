@@ -383,11 +383,7 @@ def _packed_gemm_recipe(
     node: Node, shape_spec: RuntimeShapeSpec
 ) -> _PackedGemmRecipe | None:
     contract: GemmContract | None = gemm_contract(node)
-    if (
-        contract is None
-        or not (contract.m_labels or contract.n_labels)
-        or not contract.k_labels
-    ):
+    if contract is None or not contract.k_labels:
         return None
     if contract.output_labels != contract.c_order:
         return None
@@ -1607,6 +1603,50 @@ def _emit_cuda_node(
         src = node.inputs[0]
         reduced = sorted(node.attrs["axes"])
         kept = [ax for ax in range(len(src.spec.indices)) if ax not in reduced]
+        if not kept and reduced:
+            # Parallelize scalar reductions across a 256-thread block on the innermost
+            # reduced axis for coalesced global reads and tree reduction in shared memory.
+            body = [
+                f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+                "  (void)n;",
+                "  __shared__ double smem[256];",
+                "  double sum = 0.0;",
+            ]
+            src_coords = [""] * len(src.spec.indices)
+            indent = "  "
+            for ax in reduced[:-1]:
+                dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+                body.append(
+                    f"{indent}for (std::size_t c{ax} = 0; c{ax} < ({dim}); ++c{ax}) {{"
+                )
+                src_coords[ax] = f"c{ax}"
+                indent += "  "
+            last_ax = reduced[-1]
+            last_dim = shape_spec.dimension_for_index(src.spec.indices[last_ax])
+            body.append(
+                f"{indent}for (std::size_t c{last_ax} = threadIdx.x; c{last_ax} < ({last_dim}); c{last_ax} += 256U) {{"
+            )
+            src_coords[last_ax] = f"c{last_ax}"
+            indent += "  "
+            src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+            body.append(f"{indent}sum += a0[{src_idx}];")
+            for _ in reduced:
+                indent = indent[:-2]
+                body.append(f"{indent}}}")
+            body += [
+                "  smem[threadIdx.x] = sum;",
+                "  __syncthreads();",
+                "  for (unsigned stride = 128U; stride > 0U; stride >>= 1U) {",
+                "    if (threadIdx.x < stride) smem[threadIdx.x] += smem[threadIdx.x + stride];",
+                "    __syncthreads();",
+                "  }",
+                "  if (threadIdx.x == 0) out[0] = smem[0];",
+                "}",
+            ]
+            kernels.append("\n".join(body))
+            return [
+                f'  if ({size}) {{ {kname}<<<1U, 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA reduce"); }}'
+            ]
         body = [
             f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
@@ -1801,6 +1841,54 @@ def _emit_cuda_node(
         output = tuple(node.attrs["output"])
         dims = _label_dims(node, shape_spec)
         reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        if not output and reduced:
+            # Parallelize scalar einsums across a 256-thread block on the innermost
+            # reduced axis for coalesced reads and shared-memory tree reduction.
+            body = [
+                f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
+                "  (void)n;",
+                "  __shared__ double smem[256];",
+                "  double sum = 0.0;",
+            ]
+            indent = "  "
+            for lbl in reduced[:-1]:
+                dim = dims[lbl]
+                body.append(
+                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
+                )
+                indent += "  "
+            last_lbl = reduced[-1]
+            last_dim = dims[last_lbl]
+            body.append(
+                f"{indent}for (std::size_t l{last_lbl} = threadIdx.x; l{last_lbl} < ({last_dim}); l{last_lbl} += 256U) {{"
+            )
+            indent += "  "
+            factors = []
+            for idx_src, (src, src_labels) in enumerate(
+                zip(node.inputs, labels, strict=True)
+            ):
+                idx = _flat_coords_expr(
+                    [f"l{lbl}" for lbl in src_labels], src.spec, shape_spec
+                )
+                factors.append(f"a{idx_src}[{idx}]")
+            body.append(f"{indent}sum += {' * '.join(factors)};")
+            for _ in reduced:
+                indent = indent[:-2]
+                body.append(f"{indent}}}")
+            body += [
+                "  smem[threadIdx.x] = sum;",
+                "  __syncthreads();",
+                "  for (unsigned stride = 128U; stride > 0U; stride >>= 1U) {",
+                "    if (threadIdx.x < stride) smem[threadIdx.x] += smem[threadIdx.x + stride];",
+                "    __syncthreads();",
+                "  }",
+                f"  if (threadIdx.x == 0) out[0] = {_fraction_hex(node.attrs['coefficient'])} * smem[0];",
+                "}",
+            ]
+            kernels.append("\n".join(body))
+            return [
+                f'  if ({size}) {{ {kname}<<<1U, 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}'
+            ]
         body = [
             f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
