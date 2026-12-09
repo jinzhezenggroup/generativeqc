@@ -212,6 +212,8 @@ struct SparseReverseState {
   const std::vector<SparseTriple>* triples{nullptr};
   const std::map<std::tuple<std::size_t, std::size_t, std::size_t>, std::size_t>* triple_lookup{
       nullptr};
+  /** Live host working-set bytes already retained by the forward state when entering reverse. */
+  std::size_t forward_live_bytes{0};
 #if GENERATIVEQC_HAS_CUDA
   SparseCudaContext* cuda_ctx{nullptr};
 #endif

@@ -5663,41 +5663,50 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     }
     return elems * sizeof(double);
   };
+  auto check_rev_budget = [&](std::size_t concurrent_rev_bytes, const char* stage_label) {
+    rev_peak_bytes = std::max(rev_peak_bytes, concurrent_rev_bytes);
+    const std::size_t total_live = st.forward_live_bytes + concurrent_rev_bytes;
+    if (options.host_memory_budget_bytes > 0 && total_live > options.host_memory_budget_bytes) {
+      throw std::runtime_error(
+          std::string("SparseDlpno host memory budget exceeded at ") + stage_label +
+          ": forward_live=" + std::to_string(st.forward_live_bytes) + " + reverse=" +
+          std::to_string(concurrent_rev_bytes) + " = " + std::to_string(total_live) +
+          " bytes > budget=" + std::to_string(options.host_memory_budget_bytes) + " bytes");
+    }
+  };
   {
     std::size_t lmp2_adj_bytes = estimate_cot_bytes(false);
     for (const auto& sp : *st.pairs) {
       lmp2_adj_bytes += (3 * sp.d_pao * sp.d_pao + n_vir * sp.d_pao) * sizeof(double);
     }
-    rev_peak_bytes = std::max(rev_peak_bytes, lmp2_adj_bytes);
-    if (options.host_memory_budget_bytes > 0 && rev_peak_bytes > options.host_memory_budget_bytes) {
-      throw std::runtime_error(
-          "SparseDlpno host memory budget exceeded at reverse LMP2/CPHF allocation: required=" +
-          std::to_string(rev_peak_bytes) +
-          " bytes > budget=" + std::to_string(options.host_memory_budget_bytes) + " bytes");
-    }
+    check_rev_budget(lmp2_adj_bytes, "reverse LMP2/CPHF allocation");
   }
 
   // 1. Analytic DF-RHF nuclear forces.
   result.hf_forces = compute_df_rhf_forces(ref, plan);
 
   // 2. Standalone local MP2 baseline forces (exact pullback of result.mp2_corr_energy).
-  const auto t_lmp2_rev = Clock::now();
-  SparseOrbitalDomainCotangents cot_mp2;
-  cot_mp2.init(st, /*include_ccsd=*/false);
-  std::size_t lmp2_adj_iters = 0;
-  pullback_lmp2_pno_pao_and_fit(st, options, {}, {}, {}, {}, {}, {}, /*mp2_total_weight=*/1.0,
-                                /*mp2_retained_weight=*/0.0, cot_mp2, lmp2_adj_iters, rev_flops);
-  result.lmp2_adjoint_iterations = lmp2_adj_iters;
-  result.timing.reverse_lmp2_sec += elapsed_sec(t_lmp2_rev, Clock::now());
+  // Scope cot_mp2 so its nbf*nbf*naux buffers are released immediately after MP2 gradient assembly.
+  {
+    const auto t_lmp2_rev = Clock::now();
+    SparseOrbitalDomainCotangents cot_mp2;
+    cot_mp2.init(st, /*include_ccsd=*/false);
+    std::size_t lmp2_adj_iters = 0;
+    pullback_lmp2_pno_pao_and_fit(st, options, {}, {}, {}, {}, {}, {}, /*mp2_total_weight=*/1.0,
+                                  /*mp2_retained_weight=*/0.0, cot_mp2, lmp2_adj_iters, rev_flops);
+    result.lmp2_adjoint_iterations = lmp2_adj_iters;
+    result.timing.reverse_lmp2_sec += elapsed_sec(t_lmp2_rev, Clock::now());
 
-  const auto t_cphf_mp2 = Clock::now();
-  double cpl_res = 0.0;
-  const auto grad_mp2 = assemble_sparse_nuclear_gradient(st, options, cot_mp2, cpl_res, rev_flops);
-  result.timing.reverse_cphf_cpl_sec += elapsed_sec(t_cphf_mp2, Clock::now());
-  result.stats.cpl_residual_norm = cpl_res;
+    const auto t_cphf_mp2 = Clock::now();
+    double cpl_res = 0.0;
+    const auto grad_mp2 =
+        assemble_sparse_nuclear_gradient(st, options, cot_mp2, cpl_res, rev_flops);
+    result.timing.reverse_cphf_cpl_sec += elapsed_sec(t_cphf_mp2, Clock::now());
+    result.stats.cpl_residual_norm = cpl_res;
 
-  result.mp2_forces.assign(ncoord, 0.0);
-  for (std::size_t c = 0; c < ncoord; ++c) result.mp2_forces[c] = -grad_mp2[c];
+    result.mp2_forces.assign(ncoord, 0.0);
+    for (std::size_t c = 0; c < ncoord; ++c) result.mp2_forces[c] = -grad_mp2[c];
+  }
 
   if (!options.include_ccsd) {
     result.cc_increment_forces.assign(ncoord, 0.0);
@@ -5714,26 +5723,17 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
   }
 
   // 3. Sparse CCSD forces via compiler-owned Lambda solver + integral/PNO/PAO/fit pullback!
-  {
-    std::size_t cc_rev_bytes = estimate_cot_bytes(true) + 3 * ov * sizeof(double);
-    for (const auto& sp : *st.pairs) {
-      cc_rev_bytes +=
-          (4 * sp.r_pno * sp.r_pno + 2 * n_vir * sp.r_pno + 4 * naux * sp.r_pno) * sizeof(double);
-    }
-    if (options.triples_model != SmoothTriplesModel::None && st.triples != nullptr) {
-      for (const auto& tr : *st.triples) {
-        const std::size_t rt3 = tr.r_tno * tr.r_tno * tr.r_tno;
-        cc_rev_bytes += 3 * rt3 * sizeof(double);
-      }
-    }
-    rev_peak_bytes = std::max(rev_peak_bytes, cc_rev_bytes);
-    if (options.host_memory_budget_bytes > 0 && rev_peak_bytes > options.host_memory_budget_bytes) {
-      throw std::runtime_error(
-          "SparseDlpno host memory budget exceeded at reverse CCSD/triples allocation: required=" +
-          std::to_string(rev_peak_bytes) +
-          " bytes > budget=" + std::to_string(options.host_memory_budget_bytes) + " bytes");
-    }
+  std::size_t cc_cache_est_bytes =
+      (naux * oo + naux * ov + st.n_mo * st.n_mo + oo) * sizeof(double);
+  std::size_t cc_stage_rev_bytes = estimate_cot_bytes(true) + 3 * ov * sizeof(double);
+  for (const auto& sp : *st.pairs) {
+    const std::size_t m_aux = sp.fit.active_aux.size();
+    cc_cache_est_bytes +=
+        (m_aux * sp.r_pno * sp.r_pno + 4 * naux * sp.r_pno + sp.r_pno * sp.r_pno) * sizeof(double);
+    cc_stage_rev_bytes +=
+        (6 * sp.r_pno * sp.r_pno + 2 * n_vir * sp.r_pno + 4 * naux * sp.r_pno) * sizeof(double);
   }
+  check_rev_budget(cc_cache_est_bytes + cc_stage_rev_bytes, "reverse CCSD Lambda allocation");
   const auto t_cc_rev = Clock::now();
   const auto cc_cache = build_ccsd_forward_cache(st, options, rev_flops);
   const auto& pairs = *st.pairs;
@@ -5763,109 +5763,120 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     return adj;
   };
 
-  SparseOrbitalDomainCotangents cot_cc;
-  cot_cc.init(st, /*include_ccsd=*/true);
-  auto pno_adj_cc = init_pno_adj();
-
-  // Direct derivatives of E_ccsd = e_t2 + e_t1t1 + (e_mp2_total - e_mp2_retained):
-  std::vector<double> de_dt1(ov, 0.0);
-  std::vector<std::vector<double>> de_dt2(n_pairs);
-  for (std::size_t pid = 0; pid < n_pairs; ++pid) {
-    const auto& sp = pairs[pid];
-    const std::size_t r = sp.r_pno;
-    de_dt2[pid].assign(r * r, 0.0);
-    if (r == 0) continue;
-    const double mult = (sp.i == sp.j) ? 1.0 : 2.0;
-    double acc = 0.0;
-    for (std::size_t a = 0; a < r; ++a) {
-      for (std::size_t b = 0; b < r; ++b) {
-        const double t_ab = sp.t2_pno[a * r + b];
-        const double t_ba = sp.t2_pno[b * r + a];
-        const double k_ab = sp.k_pno[a * r + b];
-        const double k_ba = sp.k_pno[b * r + a];
-        const double u_ab = 2.0 * t_ab - t_ba;
-        acc += u_ab * k_ab;
-        const double fac = mult * sp.w_pair;
-        de_dt2[pid][a * r + b] = fac * (2.0 * k_ab - k_ba);
-        pno_adj_cc.bar_k_pno[pid][a * r + b] += fac * u_ab;
-      }
-    }
-    cot_cc.bar_w_pair[pid] += mult * acc;
-  }
-  // Direct derivatives of e_t1t1 = sum_p mult * w_cc * sum_P (2 v_ii v_jj - v_ij v_ji),
-  // where v[P, i, j] = sum_a b_ov[P, i, a] * t1[j, a].
+  // Scope cot_cc and pno_adj_cc so their buffers are released before triples reverse allocates!
   {
-    std::vector<double> v_ij(naux * oo, 0.0), bar_v_ij(naux * oo, 0.0);
-    for (std::size_t p = 0; p < naux; ++p) {
-      tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, st.b_ov->data() + p * ov, st.t1->data(),
-                       v_ij.data() + p * oo, 1.0, 0.0, plan);
-    }
+    SparseOrbitalDomainCotangents cot_cc;
+    cot_cc.init(st, /*include_ccsd=*/true);
+    auto pno_adj_cc = init_pno_adj();
+
+    // Direct derivatives of E_ccsd = e_t2 + e_t1t1 + (e_mp2_total - e_mp2_retained):
+    std::vector<double> de_dt1(ov, 0.0);
+    std::vector<std::vector<double>> de_dt2(n_pairs);
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
-      const double w_cc = pair_cc_weight(sp);
-      if (w_cc <= 0.0) continue;
+      const std::size_t r = sp.r_pno;
+      de_dt2[pid].assign(r * r, 0.0);
+      if (r == 0) continue;
       const double mult = (sp.i == sp.j) ? 1.0 : 2.0;
-      const double fac = mult * w_cc;
       double acc = 0.0;
+      for (std::size_t a = 0; a < r; ++a) {
+        for (std::size_t b = 0; b < r; ++b) {
+          const double t_ab = sp.t2_pno[a * r + b];
+          const double t_ba = sp.t2_pno[b * r + a];
+          const double k_ab = sp.k_pno[a * r + b];
+          const double k_ba = sp.k_pno[b * r + a];
+          const double u_ab = 2.0 * t_ab - t_ba;
+          acc += u_ab * k_ab;
+          const double fac = mult * sp.w_pair;
+          de_dt2[pid][a * r + b] = fac * (2.0 * k_ab - k_ba);
+          pno_adj_cc.bar_k_pno[pid][a * r + b] += fac * u_ab;
+        }
+      }
+      cot_cc.bar_w_pair[pid] += mult * acc;
+    }
+    // Direct derivatives of e_t1t1 = sum_p mult * w_cc * sum_P (2 v_ii v_jj - v_ij v_ji),
+    // where v[P, i, j] = sum_a b_ov[P, i, a] * t1[j, a].
+    {
+      std::vector<double> v_ij(naux * oo, 0.0), bar_v_ij(naux * oo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
-        const double* vp = v_ij.data() + p * oo;
-        double* bvp = bar_v_ij.data() + p * oo;
-        const double vii = vp[sp.i * n_occ + sp.i];
-        const double vjj = vp[sp.j * n_occ + sp.j];
-        const double vij = vp[sp.i * n_occ + sp.j];
-        const double vji = vp[sp.j * n_occ + sp.i];
-        acc += 2.0 * vii * vjj - vij * vji;
-        bvp[sp.i * n_occ + sp.i] += fac * 2.0 * vjj;
-        bvp[sp.j * n_occ + sp.j] += fac * 2.0 * vii;
-        bvp[sp.i * n_occ + sp.j] -= fac * vji;
-        bvp[sp.j * n_occ + sp.i] -= fac * vij;
+        tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, st.b_ov->data() + p * ov, st.t1->data(),
+                         v_ij.data() + p * oo, 1.0, 0.0, plan);
       }
-      if (options.mode != SmoothPnoMode::FullCanonical) {
-        pno_adj_cc.bar_w_cc_pair[pid] += mult * acc;
+      for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+        const auto& sp = pairs[pid];
+        const double w_cc = pair_cc_weight(sp);
+        if (w_cc <= 0.0) continue;
+        const double mult = (sp.i == sp.j) ? 1.0 : 2.0;
+        const double fac = mult * w_cc;
+        double acc = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double* vp = v_ij.data() + p * oo;
+          double* bvp = bar_v_ij.data() + p * oo;
+          const double vii = vp[sp.i * n_occ + sp.i];
+          const double vjj = vp[sp.j * n_occ + sp.j];
+          const double vij = vp[sp.i * n_occ + sp.j];
+          const double vji = vp[sp.j * n_occ + sp.i];
+          acc += 2.0 * vii * vjj - vij * vji;
+          bvp[sp.i * n_occ + sp.i] += fac * 2.0 * vjj;
+          bvp[sp.j * n_occ + sp.j] += fac * 2.0 * vii;
+          bvp[sp.i * n_occ + sp.j] -= fac * vji;
+          bvp[sp.j * n_occ + sp.i] -= fac * vij;
+        }
+        if (options.mode != SmoothPnoMode::FullCanonical) {
+          pno_adj_cc.bar_w_cc_pair[pid] += mult * acc;
+        }
+      }
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double* bvp = bar_v_ij.data() + p * oo;
+        tensor::cpu_gemm('T', 'N', n_occ, n_vir, n_occ, bvp, st.b_ov->data() + p * ov,
+                         de_dt1.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_occ, bvp, st.t1->data(),
+                         cot_cc.bar_b_ov.data() + p * ov, 1.0, 1.0, plan);
       }
     }
-    for (std::size_t p = 0; p < naux; ++p) {
-      const double* bvp = bar_v_ij.data() + p * oo;
-      tensor::cpu_gemm('T', 'N', n_occ, n_vir, n_occ, bvp, st.b_ov->data() + p * ov, de_dt1.data(),
-                       1.0, 1.0, plan);
-      tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_occ, bvp, st.t1->data(),
-                       cot_cc.bar_b_ov.data() + p * ov, 1.0, 1.0, plan);
-    }
-  }
 
-  solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, de_dt1, de_dt2, pno_adj_cc, cot_cc,
-                                        result.ccsd_lambda_iterations,
-                                        result.ccsd_lambda_residual_norm, rev_flops
+    solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, de_dt1, de_dt2, pno_adj_cc, cot_cc,
+                                          result.ccsd_lambda_iterations,
+                                          result.ccsd_lambda_residual_norm, rev_flops
 #if GENERATIVEQC_HAS_CUDA
-                                        ,
-                                        &rev_cuda_tel
+                                          ,
+                                          &rev_cuda_tel
 #endif
-  );
-  result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_rev, Clock::now());
+    );
+    result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_rev, Clock::now());
 
-  const auto t_lmp2_cc = Clock::now();
-  std::size_t lmp2_adj_cc_iters = 0;
-  pullback_lmp2_pno_pao_and_fit(
-      st, options, pno_adj_cc.bar_q_pno, pno_adj_cc.bar_w_pno, pno_adj_cc.bar_pno_occ,
-      pno_adj_cc.bar_k_pno, pno_adj_cc.bar_t0_pno, pno_adj_cc.bar_w_cc_pair,
-      /*mp2_total_weight=*/1.0, /*mp2_retained_weight=*/-1.0, cot_cc, lmp2_adj_cc_iters, rev_flops);
-  result.timing.reverse_lmp2_sec += elapsed_sec(t_lmp2_cc, Clock::now());
+    const auto t_lmp2_cc = Clock::now();
+    std::size_t lmp2_adj_cc_iters = 0;
+    pullback_lmp2_pno_pao_and_fit(st, options, pno_adj_cc.bar_q_pno, pno_adj_cc.bar_w_pno,
+                                  pno_adj_cc.bar_pno_occ, pno_adj_cc.bar_k_pno,
+                                  pno_adj_cc.bar_t0_pno, pno_adj_cc.bar_w_cc_pair,
+                                  /*mp2_total_weight=*/1.0, /*mp2_retained_weight=*/-1.0, cot_cc,
+                                  lmp2_adj_cc_iters, rev_flops);
+    result.timing.reverse_lmp2_sec += elapsed_sec(t_lmp2_cc, Clock::now());
 
-  const auto t_cphf_cc = Clock::now();
-  double cpl_res_cc = 0.0;
-  const auto grad_ccsd =
-      assemble_sparse_nuclear_gradient(st, options, cot_cc, cpl_res_cc, rev_flops);
-  result.timing.reverse_cphf_cpl_sec += elapsed_sec(t_cphf_cc, Clock::now());
-  result.stats.cpl_residual_norm = std::max(result.stats.cpl_residual_norm, cpl_res_cc);
+    const auto t_cphf_cc = Clock::now();
+    double cpl_res_cc = 0.0;
+    const auto grad_ccsd =
+        assemble_sparse_nuclear_gradient(st, options, cot_cc, cpl_res_cc, rev_flops);
+    result.timing.reverse_cphf_cpl_sec += elapsed_sec(t_cphf_cc, Clock::now());
+    result.stats.cpl_residual_norm = std::max(result.stats.cpl_residual_norm, cpl_res_cc);
 
-  result.cc_increment_forces.assign(ncoord, 0.0);
-  for (std::size_t c = 0; c < ncoord; ++c) {
-    result.cc_increment_forces[c] = (-grad_ccsd[c]) - result.mp2_forces[c];
+    result.cc_increment_forces.assign(ncoord, 0.0);
+    for (std::size_t c = 0; c < ncoord; ++c) {
+      result.cc_increment_forces[c] = (-grad_ccsd[c]) - result.mp2_forces[c];
+    }
   }
 
   // 4. Sparse (T0)/(T1) triples forces (relaxed through CCSD Lambda, LMP2/PNO/PAO, CPL, & CPHF)!
   result.triples_forces.assign(ncoord, 0.0);
   if (options.triples_model != SmoothTriplesModel::None && !st.triples->empty()) {
+    std::size_t trip_ws_bytes = 0;
+    for (const auto& tr : *st.triples) {
+      const std::size_t rt3 = tr.r_tno * tr.r_tno * tr.r_tno;
+      trip_ws_bytes += 3 * rt3 * sizeof(double);
+    }
+    check_rev_budget(cc_cache_est_bytes + cc_stage_rev_bytes + trip_ws_bytes,
+                     "reverse triples/Lambda allocation");
     const auto t_trip_rev = Clock::now();
     SparseOrbitalDomainCotangents cot_trip;
     cot_trip.init(st, /*include_ccsd=*/true);

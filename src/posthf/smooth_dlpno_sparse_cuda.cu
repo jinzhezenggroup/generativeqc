@@ -129,12 +129,42 @@ struct SparseCudaContext {
     }
   }
 
-  std::size_t allocated_bytes() const noexcept {
+  std::size_t ladder_bytes() const noexcept {
     return d_b.capacity_bytes() + d_x.capacity_bytes() + d_b_perm.capacity_bytes() +
-           d_x_perm.capacity_bytes() + d_t.capacity_bytes() + d_r.capacity_bytes() +
-           d_lhs.capacity_bytes() + d_rhs.capacity_bytes() + d_out.capacity_bytes() +
-           d_aot_in.capacity_bytes() + d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes() +
-           d_nonfinite.capacity_bytes();
+           d_x_perm.capacity_bytes() + d_t.capacity_bytes() + d_r.capacity_bytes();
+  }
+
+  std::size_t gemm_bytes() const noexcept {
+    return d_lhs.capacity_bytes() + d_rhs.capacity_bytes() + d_out.capacity_bytes();
+  }
+
+  std::size_t aot_bytes() const noexcept {
+    return d_aot_in.capacity_bytes() + d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes();
+  }
+
+  void release_ladder_buffers() noexcept {
+    d_b.release();
+    d_x.release();
+    d_b_perm.release();
+    d_x_perm.release();
+    d_t.release();
+    d_r.release();
+  }
+
+  void release_gemm_buffers() noexcept {
+    d_lhs.release();
+    d_rhs.release();
+    d_out.release();
+  }
+
+  void release_aot_buffers() noexcept {
+    d_aot_in.release();
+    d_aot_out.release();
+    d_aot_arena.release();
+  }
+
+  std::size_t allocated_bytes() const noexcept {
+    return ladder_bytes() + gemm_bytes() + aot_bytes() + d_nonfinite.capacity_bytes();
   }
 
   SparseCudaContext(const SparseCudaContext&) = delete;
@@ -202,6 +232,62 @@ void record_peak(SparseCudaTelemetry* telemetry, std::size_t bytes) noexcept {
   if (telemetry != nullptr) {
     telemetry->peak_device_bytes = std::max(telemetry->peak_device_bytes, bytes);
   }
+}
+
+enum class WorkspaceGroup { Ladder, Gemm, Aot };
+
+/** Return the device budget available for `active_group` after accounting for `d_nonfinite` and
+ *  other retained workspace groups; if `needed_for_one_or_batch` would exceed `budget_bytes`,
+ *  synchronizes the stream and releases inactive workspace groups before checking admission. */
+std::size_t prepare_group_budget(SparseCudaContext* ctx, std::size_t budget_bytes,
+                                 WorkspaceGroup active_group, std::size_t min_needed_bytes,
+                                 const char* label) {
+  if (budget_bytes == 0) return 0;
+  auto group_bytes = [&](WorkspaceGroup g) noexcept -> std::size_t {
+    if (g == WorkspaceGroup::Ladder) return ctx->ladder_bytes();
+    if (g == WorkspaceGroup::Gemm) return ctx->gemm_bytes();
+    return ctx->aot_bytes();
+  };
+  std::size_t other_live = ctx->allocated_bytes() - group_bytes(active_group);
+  if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
+    check_cuda_call(cudaStreamSynchronize(ctx->stream), "cudaStreamSynchronize(budget reclaim)");
+    if (active_group != WorkspaceGroup::Ladder) ctx->release_ladder_buffers();
+    if (active_group != WorkspaceGroup::Gemm) ctx->release_gemm_buffers();
+    if (active_group != WorkspaceGroup::Aot) ctx->release_aot_buffers();
+    other_live = ctx->allocated_bytes() - group_bytes(active_group);
+  }
+  if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
+    check_device_budget_item(checked_add_cu(other_live, min_needed_bytes, "device budget total"),
+                             budget_bytes, label);
+  }
+  return budget_bytes - other_live;
+}
+
+/** Ensure three DeviceBuffers fit within `budget_bytes` including all retained context buffers,
+ *  releasing oversized inactive or same-group buffers before growing if needed. */
+void ensure_three_within_budget(SparseCudaContext* ctx, WorkspaceGroup group,
+                                DeviceBuffer<double>& b0, std::size_t n0, DeviceBuffer<double>& b1,
+                                std::size_t n1, DeviceBuffer<double>& b2, std::size_t n2,
+                                std::size_t budget_bytes, const char* label) {
+  const std::size_t req_bytes =
+      checked_mul_cu(checked_add_cu(checked_add_cu(n0, n1, "buf n0+n1"), n2, "buf n0+n1+n2"),
+                     sizeof(double), "three-buffer req_bytes");
+  if (budget_bytes > 0) {
+    const std::size_t avail = prepare_group_budget(ctx, budget_bytes, group, req_bytes, label);
+    const std::size_t proj_group = std::max(b0.capacity_bytes(), n0 * sizeof(double)) +
+                                   std::max(b1.capacity_bytes(), n1 * sizeof(double)) +
+                                   std::max(b2.capacity_bytes(), n2 * sizeof(double));
+    if (proj_group > avail) {
+      check_cuda_call(cudaStreamSynchronize(ctx->stream),
+                      "cudaStreamSynchronize(same-group reclaim)");
+      b0.release();
+      b1.release();
+      b2.release();
+    }
+  }
+  b0.ensure(n0);
+  b1.ensure(n1);
+  b2.ensure(n2);
 }
 
 /** Fused transpose of two batched [B, m, r, r] row-major tensors into [B, r, m, r] row-major
@@ -295,12 +381,27 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
         checked_mul_cu(elems_per_pair, sizeof(double), "ladder bytes_per_pair");
     std::size_t chunk_pairs = bucket.n_pairs;
     if (device_memory_budget_bytes > 0) {
-      const std::size_t max_pairs = device_memory_budget_bytes / bytes_per_pair;
+      const std::size_t avail =
+          prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Ladder,
+                               bytes_per_pair, "a single ladder pair");
+      const std::size_t max_pairs = avail / bytes_per_pair;
       if (max_pairs == 0) {
-        check_device_budget_item(bytes_per_pair, device_memory_budget_bytes,
-                                 "a single ladder pair");
+        check_device_budget_item(bytes_per_pair + ctx->d_nonfinite.capacity_bytes(),
+                                 device_memory_budget_bytes, "a single ladder pair");
       }
       chunk_pairs = std::min(chunk_pairs, max_pairs);
+      const std::size_t need_mrr_b = checked_mul_cu(chunk_pairs, mrr, "d_b") * sizeof(double);
+      const std::size_t need_rr_b = checked_mul_cu(chunk_pairs, rr, "d_t") * sizeof(double);
+      const std::size_t proj_group = std::max(ctx->d_b.capacity_bytes(), need_mrr_b) +
+                                     std::max(ctx->d_x.capacity_bytes(), need_mrr_b) +
+                                     std::max(ctx->d_b_perm.capacity_bytes(), need_mrr_b) +
+                                     std::max(ctx->d_x_perm.capacity_bytes(), need_mrr_b) +
+                                     std::max(ctx->d_t.capacity_bytes(), need_rr_b) +
+                                     std::max(ctx->d_r.capacity_bytes(), need_rr_b);
+      if (proj_group > avail) {
+        check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(ladder reclaim)");
+        ctx->release_ladder_buffers();
+      }
     }
 
     const int r_i = checked_int_dim(r, "ladder r_pad");
@@ -390,23 +491,20 @@ std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch&
   }
   batch.out.assign(checked_mul_cu(batch.n_items, out_stride, "strided out"), 0.0);
 
-  const std::size_t elems_per = checked_add_cu(
-      checked_add_cu(lhs_stride, rhs_stride, "strided lhs+rhs"), out_stride, "strided elems");
-  const std::size_t bytes_per = checked_mul_cu(elems_per, sizeof(double), "strided bytes_per");
-  std::size_t chunk = batch.n_items;
-  if (device_memory_budget_bytes > 0) {
-    const std::size_t max_items = device_memory_budget_bytes / bytes_per;
-    if (max_items == 0) {
-      check_device_budget_item(bytes_per, device_memory_budget_bytes, "strided GEMM item");
-    }
-    chunk = std::min(chunk, max_items);
-  }
-
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
     owned_ctx = create_sparse_cuda_context();
     ctx = owned_ctx.get();
+  }
+  const std::size_t elems_per = checked_add_cu(
+      checked_add_cu(lhs_stride, rhs_stride, "strided lhs+rhs"), out_stride, "strided elems");
+  const std::size_t bytes_per = checked_mul_cu(elems_per, sizeof(double), "strided bytes_per");
+  std::size_t chunk = batch.n_items;
+  if (device_memory_budget_bytes > 0) {
+    const std::size_t avail = prepare_group_budget(
+        ctx, device_memory_budget_bytes, WorkspaceGroup::Gemm, bytes_per, "strided GEMM item");
+    chunk = std::min(chunk, avail / bytes_per);
   }
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
@@ -417,9 +515,10 @@ std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch&
   const auto rhs_s = static_cast<generativeqc_tensor::I>(rhs_stride);
   const auto out_s = static_cast<generativeqc_tensor::I>(out_stride);
 
-  ctx->d_lhs.ensure(checked_mul_cu(chunk, lhs_stride, "d_lhs"));
-  ctx->d_rhs.ensure(checked_mul_cu(chunk, rhs_stride, "d_rhs"));
-  ctx->d_out.ensure(checked_mul_cu(chunk, out_stride, "d_out"));
+  ensure_three_within_budget(
+      ctx, WorkspaceGroup::Gemm, ctx->d_lhs, checked_mul_cu(chunk, lhs_stride, "d_lhs"), ctx->d_rhs,
+      checked_mul_cu(chunk, rhs_stride, "d_rhs"), ctx->d_out,
+      checked_mul_cu(chunk, out_stride, "d_out"), device_memory_budget_bytes, "strided GEMM chunk");
   record_peak(telemetry, std::max(ctx->allocated_bytes(), chunk * bytes_per));
 
   std::size_t total_flops = 0;
@@ -502,11 +601,13 @@ std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes, "coulomb_ring item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "coulomb_ring item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -534,9 +635,9 @@ std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
       co += it.r * it.r;
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -628,11 +729,13 @@ std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes, "pp_ladder_vjp item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "pp_ladder_vjp item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -660,9 +763,9 @@ std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
       co += mrr + rr;
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -761,11 +864,13 @@ std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes, "coulomb_ring_vjp item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "coulomb_ring_vjp item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -794,9 +899,9 @@ std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
       co += 3 * nr;
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -903,11 +1008,13 @@ std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes, "x_block_vjp item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "x_block_vjp item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -936,9 +1043,9 @@ std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
       co += nr + rr;
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -1041,12 +1148,13 @@ std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes,
-                                   "triples_spin_energy item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "triples_spin_energy item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -1074,9 +1182,9 @@ std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
       co += 1 + (do_vjp ? 2 * rt3 : 0);
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -1191,11 +1299,13 @@ std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
       const std::size_t cand_arena = std::max(max_arena, ar);
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
-      if (device_memory_budget_bytes > 0 && cand_bytes > device_memory_budget_bytes) {
-        if (end == pos) {
-          check_device_budget_item(cand_bytes, device_memory_budget_bytes, "triples_apply_q item");
-        }
-        break;
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_in == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Aot,
+                                       cand_bytes, "triples_apply_q item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->aot_bytes()));
+        if (cand_bytes > avail) break;
       }
       chunk_in += in_e;
       chunk_out += out_e;
@@ -1224,9 +1334,9 @@ std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
       co += is_vjp ? (rt2 + rt3) : rt3;
     }
 
-    ctx->d_aot_in.ensure(chunk_in);
-    ctx->d_aot_out.ensure(chunk_out);
-    ctx->d_aot_arena.ensure(max_arena);
+    ensure_three_within_budget(ctx, WorkspaceGroup::Aot, ctx->d_aot_in, chunk_in, ctx->d_aot_out,
+                               chunk_out, ctx->d_aot_arena, max_arena, device_memory_budget_bytes,
+                               "coulomb_ring chunk");
     record_peak(telemetry, ctx->allocated_bytes());
 
     const auto t_h2d0 = Clock::now();
@@ -1330,6 +1440,12 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
   }
   batch.out.assign(expected_out, 0.0);
 
+  SparseCudaContextPtr owned_ctx;
+  SparseCudaContext* ctx = existing_context;
+  if (ctx == nullptr) {
+    owned_ctx = create_sparse_cuda_context();
+    ctx = owned_ctx.get();
+  }
   const std::size_t elems_per_triple =
       checked_add_cu(checked_add_cu(lhs_stride, rhs_stride, "triples lhs+rhs"), out_stride,
                      "triples elems_per_triple");
@@ -1337,19 +1453,10 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
       checked_mul_cu(elems_per_triple, sizeof(double), "triples bytes_per_triple");
   std::size_t chunk_triples = batch.n_triples;
   if (device_memory_budget_bytes > 0) {
-    const std::size_t max_triples = device_memory_budget_bytes / bytes_per_triple;
-    if (max_triples == 0) {
-      check_device_budget_item(bytes_per_triple, device_memory_budget_bytes,
-                               "a single triple contraction");
-    }
-    chunk_triples = std::min(chunk_triples, max_triples);
-  }
-
-  SparseCudaContextPtr owned_ctx;
-  SparseCudaContext* ctx = existing_context;
-  if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
-    ctx = owned_ctx.get();
+    const std::size_t avail =
+        prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Gemm,
+                             bytes_per_triple, "a single triple contraction");
+    chunk_triples = std::min(chunk_triples, avail / bytes_per_triple);
   }
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
@@ -1361,9 +1468,11 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
   const auto rhs_s = static_cast<generativeqc_tensor::I>(rhs_stride);
   const auto out_s = static_cast<generativeqc_tensor::I>(out_stride);
 
-  ctx->d_lhs.ensure(checked_mul_cu(chunk_triples, lhs_stride, "d_lhs"));
-  ctx->d_rhs.ensure(checked_mul_cu(chunk_triples, rhs_stride, "d_rhs"));
-  ctx->d_out.ensure(checked_mul_cu(chunk_triples, out_stride, "d_out"));
+  ensure_three_within_budget(ctx, WorkspaceGroup::Gemm, ctx->d_lhs,
+                             checked_mul_cu(chunk_triples, lhs_stride, "d_lhs"), ctx->d_rhs,
+                             checked_mul_cu(chunk_triples, rhs_stride, "d_rhs"), ctx->d_out,
+                             checked_mul_cu(chunk_triples, out_stride, "d_out"),
+                             device_memory_budget_bytes, "triples GEMM chunk");
   record_peak(telemetry, std::max(ctx->allocated_bytes(), chunk_triples * bytes_per_triple));
 
   std::size_t total_flops = 0;
