@@ -985,7 +985,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
 
   const bool need_mp2_cabs_forces = compute_forces && !options.skip_mp2_cabs_force_pullback;
   const bool need_delta_cc_forces = compute_forces && !options.skip_delta_ccsd_force_pullback;
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
   std::optional<detail::RhfMp2F12PairsCudaOutput> cuda_mp2_pairs;
   if (cuda_device_id >= 0 && options.enable_f12) {
     cuda_mp2_pairs = detail::eval_rhf_mp2_f12_pairs_cuda(
@@ -1008,7 +1008,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
     const double* c_diag_ptr = nullptr;
     double e_f12_ii = 0.0;
     if (options.enable_f12) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
       if (cuda_mp2_pairs.has_value()) {
         const std::size_t pidx = i * n_occ + i;
         e_f12_ii = cuda_mp2_pairs->pair_energy[pidx];
@@ -1108,7 +1108,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
       if (need_mp2_cabs_forces) accum_bar_g_pair(i_full, i_full, bar_g_ord, *mp2_ord_cot);
       if (need_delta_cc_forces) accum_bar_g_pair(i_full, i_full, bar_g_sub, *delta_cc_cot);
       if (need_mp2_cabs_forces && options.enable_f12
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
           && !cuda_mp2_pairs.has_value()
 #endif
       ) {
@@ -1178,7 +1178,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
       const double* c_exc_ptr = nullptr;
       double e_f12_ij = 0.0;
       if (options.enable_f12) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
         if (cuda_mp2_pairs.has_value()) {
           const std::size_t pidx = i * n_occ + j;
           e_f12_ij = cuda_mp2_pairs->pair_energy[pidx];
@@ -1299,7 +1299,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
         if (need_mp2_cabs_forces) accum_bar_g_pair(i_full, j_full, bar_g_ord, *mp2_ord_cot);
         if (need_delta_cc_forces) accum_bar_g_pair(i_full, j_full, bar_g_sub, *delta_cc_cot);
         if (need_mp2_cabs_forces && options.enable_f12
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
             && !cuda_mp2_pairs.has_value()
 #endif
         ) {
@@ -1374,7 +1374,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
   const auto& b_ov = df_g.b_ov;
   const auto& bare_ovov = df_g.ovov;
 
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<detail::RhfCcsdCudaEngine> cuda_engine;
   if (cuda_device_id >= 0) {
     detail::RccsdDfIntegralsView view{};
@@ -1400,7 +1400,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
   auto eval_rccsd_res = [&](const std::vector<double>& t1_in, const std::vector<double>& t2_in,
                             double& e_out, std::vector<double>& r1_out,
                             std::vector<double>& r2_out) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       cuda_engine->eval_residuals(t1_in, t2_in, e_out, r1_out, r2_out, total_work);
       return;
@@ -1413,7 +1413,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
                             double bar_e, std::span<const double> br1, std::span<const double> br2,
                             std::span<double> bt1_out, std::span<double> bt2_out,
                             MolecularF12RiCotangents* cot_ptr) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       cuda_engine->eval_residual_vjp(t1_in, t2_in, bar_e, br1, br2, bt1_out, bt2_out, cot_ptr,
                                      active_occ, n_occ_full, n_mo_full, n_ri, plan, total_work);
@@ -2073,7 +2073,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
       };
 
       std::vector<double> e_t_occ(n_occ, 0.0);
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
       if (cuda_engine) {
         cuda_engine->eval_triples_primal(eps_occ, eps_vir, t1, t2, ovov_oo, vo_oov, e_t_occ,
                                          e_t_conv, total_work);
@@ -2163,7 +2163,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
         std::vector<double> bar_b_ov_t(n_aux * ov, 0.0);
         std::vector<double> bar_b_vv_t(n_aux * vv, 0.0);
         std::vector<double> bar_b_oo_t(n_aux * oo, 0.0);
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
         if (cuda_engine) {
           std::span<const double> w_span =
               run_tplus_scaling ? std::span<const double>(tplus_res.triples_cotangent)
@@ -2371,7 +2371,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
 
         // For (T+), add orbital-weighted MP2 and F12 pair cotangents via existing AOT pair VJPs!
         if (run_tplus_scaling) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
           if (cuda_device_id >= 0) {
             const auto cuda_tp_pairs = detail::eval_rhf_mp2_f12_pairs_cuda(
                 cuda_device_id, state, fock_ri, exchange_ri, active_occ, tplus_res.f12_cotangent,
@@ -3081,7 +3081,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
   }
 
   res.contraction_work = total_work;
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
   if (cuda_engine) {
     if (compute_forces) {
       res.execution_backends =
@@ -3108,7 +3108,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cpu(
   return compute_molecular_df_ccsd_f12b_impl(obs_system, cabs_system, df_aux_system, options, -1);
 }
 
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
 MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cuda_device(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const MolecularDfCcsdF12Options& options, int device_id) {

@@ -20,6 +20,7 @@
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
+#include "tensor/cuda_dense_operations.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -1084,26 +1085,27 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     d_f12_cot.emplace(n_occ, n_ri, n_aux, /*f12_fields=*/true, stream);
   }
 
-  // Device-side cuBLAS ordinary MP2 pair gradient pullback:
+  // Device-side ordinary MP2 pair gradient pullback through CudaDenseOperations:
   //   bar_fit_corr[p, i, n_occ+a]     += sum_b bar_g[a, b] * raw_j[p, n_occ+b]
   //   bar_raw_coul_corr[p, j, n_occ+b] += sum_a fit_i[p, n_occ+a] * bar_g[a, b]
   const double one = 1.0;
   auto accum_rhf_mp2_ord_3c_grad_gpu = [&](std::size_t i, std::size_t j) {
     if (n_vir == 0 || n_aux == 0) return;
-    check_cublas(
-        cublasDgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(n_vir),
-                    static_cast<int>(n_aux), static_cast<int>(n_vir), &one, d_bar_g.data(),
-                    static_cast<int>(n_vir), d_raw_coul_by_occ[j].data() + n_occ,
-                    static_cast<int>(n_ri), &one, d_mp2_cot->bar_fit_corr.data() + i * n_ri + n_occ,
-                    static_cast<int>(n_occ * n_ri)),
-        "cublasDgemm mp2_ord bar_fit_corr");
-    check_cublas(
-        cublasDgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(n_vir),
-                    static_cast<int>(n_aux), static_cast<int>(n_vir), &one, d_bar_g.data(),
-                    static_cast<int>(n_vir), d_fit_by_occ[i].data() + n_occ, static_cast<int>(n_ri),
-                    &one, d_mp2_cot->bar_raw_coul_corr.data() + j * n_ri + n_occ,
-                    static_cast<int>(n_occ * n_ri)),
-        "cublasDgemm mp2_ord bar_raw_coul_corr");
+    tensor::CudaDenseOperations ops;
+    ops.attach_borrowed(handle);
+    const cublasStatus_t st_fit = ops.product(
+        true, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
+        &one, d_bar_g.data(), static_cast<int>(n_vir), d_raw_coul_by_occ[j].data() + n_occ,
+        static_cast<int>(n_ri), &one, d_mp2_cot->bar_fit_corr.data() + i * n_ri + n_occ,
+        static_cast<int>(n_occ * n_ri));
+    const cublasStatus_t st_raw = ops.product(
+        false, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
+        &one, d_bar_g.data(), static_cast<int>(n_vir), d_fit_by_occ[i].data() + n_occ,
+        static_cast<int>(n_ri), &one, d_mp2_cot->bar_raw_coul_corr.data() + j * n_ri + n_occ,
+        static_cast<int>(n_occ * n_ri));
+    ops.detach_borrowed();
+    check_cublas(st_fit, "CudaDenseOperations::product mp2_ord bar_fit_corr");
+    check_cublas(st_raw, "CudaDenseOperations::product mp2_ord bar_raw_coul_corr");
   };
 
   for (std::size_t ia = 0; ia < n_act; ++ia) {

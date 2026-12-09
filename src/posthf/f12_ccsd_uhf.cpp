@@ -1979,7 +1979,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   const UccsdIntegrals g =
       build_uccsd_integrals(active_occ_a, active_occ_b, oa_full, ob_full, va, vb, n_aux, n_ri,
                             state.fock_ri_alpha, state.fock_ri_beta, b_mo_a, b_mo_b, plan);
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<detail::UhfCcsdCudaEngine> cuda_engine;
   if (cuda_device_id >= 0) {
     detail::UccsdIntegralsView view{};
@@ -2051,7 +2051,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                             std::vector<double>& r1a_o, std::vector<double>& r1b_o,
                             std::vector<double>& r2aa_o, std::vector<double>& r2ab_o,
                             std::vector<double>& r2bb_o) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       cuda_engine->eval_residuals(t1a_in, t1b_in, t2aa_in, t2ab_in, t2bb_in, tile, e_out, r1a_o,
                                   r1b_o, r2aa_o, r2ab_o, r2bb_o, total_work);
@@ -2070,7 +2070,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
                             std::vector<double>& bt1a_o, std::vector<double>& bt1b_o,
                             std::vector<double>& bt2aa_o, std::vector<double>& bt2ab_o,
                             std::vector<double>& bt2bb_o, UccsdIntegralCotangents* bg_ptr) {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       std::optional<detail::UccsdIntegralCotangentsView> bg_v;
       if (bg_ptr != nullptr) bg_v.emplace(make_bg_view(*bg_ptr));
@@ -2090,7 +2090,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           const std::vector<double>& t1a_in, const std::vector<double>& t1b_in,
           const std::vector<double>& t2aa_in, const std::vector<double>& t2ab_in,
           const std::vector<double>& t2bb_in, UhfTriplesAdjoint* adj_ptr) -> UhfTriplesEvalResult {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       UhfTriplesEvalResult res_t{};
       std::optional<detail::UccsdIntegralCotangentsView> bg_v;
@@ -4198,7 +4198,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   }
 
   res.contraction_work = total_work;
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
   if (cuda_engine) {
     if (compute_forces) {
       res.execution_backends =

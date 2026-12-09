@@ -335,20 +335,16 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
         work_acc += core_aot::df_rccsd_core_parameter_oovv_contraction_work(o, v);
         // Row-major: bar_b_oo[n_aux, oo] += b_vv[n_aux, vv] * bar_oovv[oo, vv]^T
         // Col-major: C[oo, n_aux] += bar_oovv_cm^T[oo, vv] * b_vv_cm[vv, n_aux]
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(oo),
-                        static_cast<int>(n_aux), static_cast<int>(vv), &one, oout.bar_oovv,
-                        static_cast<int>(vv), st.d_b_vv.data(), static_cast<int>(vv), &one,
-                        d_bar_b_oo.data(), static_cast<int>(oo)),
-            "cublasDgemm bar_b_oo from oovv");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), true, false, static_cast<int>(oo),
+                    static_cast<int>(n_aux), static_cast<int>(vv), one, oout.bar_oovv,
+                    static_cast<int>(vv), st.d_b_vv.data(), static_cast<int>(vv), one,
+                    d_bar_b_oo.data(), static_cast<int>(oo), "cc_col_gemm bar_b_oo from oovv");
         // Row-major: bar_b_vv[n_aux, vv] += b_oo[n_aux, oo] * bar_oovv[oo, vv]
         // Col-major: C[vv, n_aux] += bar_oovv_cm[vv, oo] * b_oo_cm[oo, n_aux]
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(vv),
-                        static_cast<int>(n_aux), static_cast<int>(oo), &one, oout.bar_oovv,
-                        static_cast<int>(vv), st.d_b_oo.data(), static_cast<int>(oo), &one,
-                        d_bar_b_vv.data(), static_cast<int>(vv)),
-            "cublasDgemm bar_b_vv from oovv");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(vv),
+                    static_cast<int>(n_aux), static_cast<int>(oo), one, oout.bar_oovv,
+                    static_cast<int>(vv), st.d_b_oo.data(), static_cast<int>(oo), one,
+                    d_bar_b_vv.data(), static_cast<int>(vv), "cc_col_gemm bar_b_vv from oovv");
       }
       {
         core_aot::df_rccsd_core_parameter_ovoo_Inputs oin{};
@@ -361,19 +357,15 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
             st.ctx.stream, st.ctx.d_nonfinite.data());
         work_acc += core_aot::df_rccsd_core_parameter_ovoo_contraction_work(o, v);
         // Row-major: bar_b_ov[n_aux, ov] += b_oo[n_aux, oo] * bar_ovoo[ov, oo]^T
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(ov),
-                        static_cast<int>(n_aux), static_cast<int>(oo), &one, oout.bar_ovoo,
-                        static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), &one,
-                        d_bar_b_ov.data(), static_cast<int>(ov)),
-            "cublasDgemm bar_b_ov from ovoo");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), true, false, static_cast<int>(ov),
+                    static_cast<int>(n_aux), static_cast<int>(oo), one, oout.bar_ovoo,
+                    static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), one,
+                    d_bar_b_ov.data(), static_cast<int>(ov), "cc_col_gemm bar_b_ov from ovoo");
         // Row-major: bar_b_oo[n_aux, oo] += b_ov[n_aux, ov] * bar_ovoo[ov, oo]
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(oo),
-                        static_cast<int>(n_aux), static_cast<int>(ov), &one, oout.bar_ovoo,
-                        static_cast<int>(oo), st.d_b_ov.data(), static_cast<int>(ov), &one,
-                        d_bar_b_oo.data(), static_cast<int>(oo)),
-            "cublasDgemm bar_b_oo from ovoo");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(oo),
+                    static_cast<int>(n_aux), static_cast<int>(ov), one, oout.bar_ovoo,
+                    static_cast<int>(oo), st.d_b_ov.data(), static_cast<int>(ov), one,
+                    d_bar_b_oo.data(), static_cast<int>(oo), "cc_col_gemm bar_b_oo from ovoo");
       }
       {
         core_aot::df_rccsd_core_parameter_oooo_Inputs oin{};
@@ -385,18 +377,14 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
             st.ctx.stream, st.ctx.d_nonfinite.data());
         work_acc += core_aot::df_rccsd_core_parameter_oooo_contraction_work(o, v);
         // Row-major: bar_b_oo += b_oo * (bar_oooo + bar_oooo^T)
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(oo),
-                        static_cast<int>(n_aux), static_cast<int>(oo), &one, oout.bar_oooo,
-                        static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), &one,
-                        d_bar_b_oo.data(), static_cast<int>(oo)),
-            "cublasDgemm bar_b_oo from oooo N");
-        check_cublas(
-            cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(oo),
-                        static_cast<int>(n_aux), static_cast<int>(oo), &one, oout.bar_oooo,
-                        static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), &one,
-                        d_bar_b_oo.data(), static_cast<int>(oo)),
-            "cublasDgemm bar_b_oo from oooo T");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(oo),
+                    static_cast<int>(n_aux), static_cast<int>(oo), one, oout.bar_oooo,
+                    static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), one,
+                    d_bar_b_oo.data(), static_cast<int>(oo), "cc_col_gemm bar_b_oo from oooo N");
+        cc_col_gemm(st.ctx.blas_ctx.handle(), true, false, static_cast<int>(oo),
+                    static_cast<int>(n_aux), static_cast<int>(oo), one, oout.bar_oooo,
+                    static_cast<int>(oo), st.d_b_oo.data(), static_cast<int>(oo), one,
+                    d_bar_b_oo.data(), static_cast<int>(oo), "cc_col_gemm bar_b_oo from oooo T");
       }
       for (std::size_t q = 0; q < n_aux; ++q) {
         core_aot::df_rccsd_virtual_factor_vjp_Inputs din{};
@@ -454,12 +442,10 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     auto d_sym_ovov = upload_span(sym_ovov, st.ctx.stream);
     auto d_bar_ov_add = make_zero_buf(n_aux * ov, st.ctx.stream);
     const double one = 1.0, zero = 0.0;
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(ov),
-                    static_cast<int>(n_aux), static_cast<int>(ov), &one, d_sym_ovov.data(),
-                    static_cast<int>(ov), st.d_b_ov.data(), static_cast<int>(ov), &zero,
-                    d_bar_ov_add.data(), static_cast<int>(ov)),
-        "cublasDgemm bar_b_ov from sym_ovov");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(ov),
+                static_cast<int>(n_aux), static_cast<int>(ov), one, d_sym_ovov.data(),
+                static_cast<int>(ov), st.d_b_ov.data(), static_cast<int>(ov), zero,
+                d_bar_ov_add.data(), static_cast<int>(ov), "cc_col_gemm bar_b_ov from sym_ovov");
     std::vector<double> bar_ov_add(n_aux * ov, 0.0);
     download_into(bar_ov_add, d_bar_ov_add.data(), st.ctx.stream);
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(ovov)");
@@ -522,12 +508,10 @@ void RhfCcsdCudaEngine::eval_triples_primal(
 
   const double one = 1.0, zero = 0.0;
   auto build_slab_gpu = [&](std::size_t occ_idx, double* d_v_dst) {
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_T, static_cast<int>(vv),
-                    static_cast<int>(v), static_cast<int>(n_aux), &one, st.d_b_vv.data(),
-                    static_cast<int>(vv), st.d_b_ov.data() + occ_idx * v, static_cast<int>(ov),
-                    &zero, d_v_dst, static_cast<int>(vv)),
-        "cublasDgemm rhf triples v_slab");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, true, static_cast<int>(vv), static_cast<int>(v),
+                static_cast<int>(n_aux), one, st.d_b_vv.data(), static_cast<int>(vv),
+                st.d_b_ov.data() + occ_idx * v, static_cast<int>(ov), zero, d_v_dst,
+                static_cast<int>(vv), "cc_col_gemm rhf triples v_slab");
   };
 
   std::size_t tri_idx = 0;
@@ -635,26 +619,21 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
 
   const double one = 1.0, zero = 0.0;
   auto build_slab_gpu = [&](std::size_t occ_idx, double* d_v_dst) {
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_T, static_cast<int>(vv),
-                    static_cast<int>(v), static_cast<int>(n_aux), &one, st.d_b_vv.data(),
-                    static_cast<int>(vv), st.d_b_ov.data() + occ_idx * v, static_cast<int>(ov),
-                    &zero, d_v_dst, static_cast<int>(vv)),
-        "cublasDgemm rhf triples vjp v_slab");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, true, static_cast<int>(vv), static_cast<int>(v),
+                static_cast<int>(n_aux), one, st.d_b_vv.data(), static_cast<int>(vv),
+                st.d_b_ov.data() + occ_idx * v, static_cast<int>(ov), zero, d_v_dst,
+                static_cast<int>(vv), "cc_col_gemm rhf triples vjp v_slab");
   };
   auto pullback_slab_gpu = [&](std::size_t occ_idx, const double* d_bv) {
     if (n_aux == 0) return;
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(v),
-                    static_cast<int>(n_aux), static_cast<int>(vv), &one, d_bv, static_cast<int>(vv),
-                    st.d_b_vv.data(), static_cast<int>(vv), &one, d_bar_b_ov.data() + occ_idx * v,
-                    static_cast<int>(ov)),
-        "cublasDgemm rhf triples pullback bar_b_ov");
-    check_cublas(cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N,
-                             static_cast<int>(vv), static_cast<int>(n_aux), static_cast<int>(v),
-                             &one, d_bv, static_cast<int>(vv), st.d_b_ov.data() + occ_idx * v,
-                             static_cast<int>(ov), &one, d_bar_b_vv.data(), static_cast<int>(vv)),
-                 "cublasDgemm rhf triples pullback bar_b_vv");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), true, false, static_cast<int>(v), static_cast<int>(n_aux),
+                static_cast<int>(vv), one, d_bv, static_cast<int>(vv), st.d_b_vv.data(),
+                static_cast<int>(vv), one, d_bar_b_ov.data() + occ_idx * v, static_cast<int>(ov),
+                "cc_col_gemm rhf triples pullback bar_b_ov");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(vv),
+                static_cast<int>(n_aux), static_cast<int>(v), one, d_bv, static_cast<int>(vv),
+                st.d_b_ov.data() + occ_idx * v, static_cast<int>(ov), one, d_bar_b_vv.data(),
+                static_cast<int>(vv), "cc_col_gemm rhf triples pullback bar_b_vv");
   };
 
   std::size_t tri_idx = 0;

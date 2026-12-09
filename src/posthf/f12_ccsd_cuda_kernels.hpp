@@ -58,7 +58,7 @@ struct UccsdIntegralCotangentsView {
   std::span<double> bar_bb_ov, bar_bb_vv;
 };
 
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
 
 /** Outputs of compiler-generated CUDA MP2-F12 pair primal evaluation for RHF CCSD-F12b. */
 struct RhfMp2F12PairsCudaOutput {

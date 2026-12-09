@@ -7,6 +7,8 @@ factor derivatives must be supplied by that separate chain exactly once.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from generativeqc_compiler.tensor import (
     Program,
     optimize,
@@ -17,6 +19,12 @@ from generativeqc_compiler.tensor import (
 from .df_equations import build_df_virtual_response_programs
 from .doubles import build_ccsd_program
 from .lambda_equations import AMPLITUDES, PARAMETERS, RESIDUALS, build_parameter_vjp
+
+if TYPE_CHECKING:
+    from generativeqc_compiler.tensor.runtime_aot import (
+        RuntimeAotFunction,
+        RuntimeShapeSpec,
+    )
 
 RETAINED_PARAMETERS = tuple(name for name in PARAMETERS if name not in ("ovvv", "vvvv"))
 
@@ -74,7 +82,7 @@ def retained_response_programs(occupied: int, virtuals: int) -> dict[str, Progra
 
 def _df_rccsd_core_aot_functions(
     backend: str,
-) -> tuple[tuple[object, ...], object]:
+) -> tuple[tuple[RuntimeAotFunction, ...], RuntimeShapeSpec]:
     """Build dynamic-dimension DF-RCCSD core + virtual + Lambda/param VJP AOT specs."""
     from generativeqc_compiler.tensor.runtime_aot import (
         RuntimeAotFunction,

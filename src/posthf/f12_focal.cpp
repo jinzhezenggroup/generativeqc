@@ -1532,7 +1532,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     bool warm_used = false;
     populate_warm_start(cc_opts.mp2_f12, slot.obs_system, sigma_a, sigma_b, warm_used);
     auto eval_cc_once = [&]() {
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
       if (use_cuda) {
         return compute_molecular_df_ccsd_f12b_cuda_device(slot.obs_system, *cabs_ptr,
                                                           slot.df_aux_system, cc_opts, device_id);

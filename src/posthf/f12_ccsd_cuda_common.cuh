@@ -16,6 +16,7 @@
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
+#include "tensor/cuda_dense_operations.hpp"
 
 namespace generativeqc::f12::detail::cc_cuda {
 
@@ -30,6 +31,19 @@ inline void check_cublas(cublasStatus_t status, const char* context) {
     throw std::runtime_error(std::string(context) + ": cuBLAS error " +
                              std::to_string(static_cast<int>(status)));
   }
+}
+
+/// Column-major FP64 GEMM through the shared CudaDenseOperations provider.
+inline void cc_col_gemm(cublasHandle_t handle, bool trans_a, bool trans_b, int m, int n, int k,
+                        double alpha, const double* a, int lda, const double* b, int ldb,
+                        double beta, double* c, int ldc, const char* context) {
+  if (m == 0 || n == 0 || k == 0) return;
+  tensor::CudaDenseOperations ops;
+  ops.attach_borrowed(handle);
+  const cublasStatus_t status =
+      ops.product(trans_a, trans_b, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc);
+  ops.detach_borrowed();
+  check_cublas(status, context);
 }
 
 template <typename T>

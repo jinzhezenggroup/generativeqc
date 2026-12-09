@@ -737,12 +737,10 @@ void UhfCcsdCudaEngine::eval_triples(
                                   double* d_g_dst) {
     const std::size_t vtt = v_t * v_t;
     if (v_s == 0 || vtt == 0 || n_aux == 0) return;
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_T, static_cast<int>(vtt),
-                    static_cast<int>(v_s), static_cast<int>(n_aux), &one, d_b_vv_t,
-                    static_cast<int>(vtt), d_b_ov_s + m * v_s, static_cast<int>(o_s * v_s), &zero,
-                    d_c_tmp.data(), static_cast<int>(vtt)),
-        "cublasDgemm uhf triples govvv slab");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, true, static_cast<int>(vtt), static_cast<int>(v_s),
+                static_cast<int>(n_aux), one, d_b_vv_t, static_cast<int>(vtt), d_b_ov_s + m * v_s,
+                static_cast<int>(o_s * v_s), zero, d_c_tmp.data(), static_cast<int>(vtt),
+                "cc_col_gemm uhf triples govvv slab");
     const std::size_t total = v_t * v_s * v_t;
     constexpr unsigned int kThreads = 256;
     const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
@@ -761,18 +759,14 @@ void UhfCcsdCudaEngine::eval_triples(
     const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
     k_bar_govvv_to_bar_c_slab<<<blocks, kThreads, 0, st.ctx.stream>>>(d_bar_g, d_bar_c_tmp.data(),
                                                                       v_s, v_t, same_spin);
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(v_s),
-                    static_cast<int>(n_aux), static_cast<int>(vtt), &one, d_bar_c_tmp.data(),
-                    static_cast<int>(vtt), d_b_vv_t, static_cast<int>(vtt), &one,
-                    d_bar_b_ov_s + m * v_s, static_cast<int>(o_s * v_s)),
-        "cublasDgemm uhf triples pullback bar_b_ov");
-    check_cublas(
-        cublasDgemm(st.ctx.blas_ctx.handle(), CUBLAS_OP_N, CUBLAS_OP_N, static_cast<int>(vtt),
-                    static_cast<int>(n_aux), static_cast<int>(v_s), &one, d_bar_c_tmp.data(),
-                    static_cast<int>(vtt), d_b_ov_s + m * v_s, static_cast<int>(o_s * v_s), &one,
-                    d_bar_b_vv_t, static_cast<int>(vtt)),
-        "cublasDgemm uhf triples pullback bar_b_vv");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), true, false, static_cast<int>(v_s),
+                static_cast<int>(n_aux), static_cast<int>(vtt), one, d_bar_c_tmp.data(),
+                static_cast<int>(vtt), d_b_vv_t, static_cast<int>(vtt), one, d_bar_b_ov_s + m * v_s,
+                static_cast<int>(o_s * v_s), "cc_col_gemm uhf triples pullback bar_b_ov");
+    cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(vtt),
+                static_cast<int>(n_aux), static_cast<int>(v_s), one, d_bar_c_tmp.data(),
+                static_cast<int>(vtt), d_b_ov_s + m * v_s, static_cast<int>(o_s * v_s), one,
+                d_bar_b_vv_t, static_cast<int>(vtt), "cc_col_gemm uhf triples pullback bar_b_vv");
   };
 
   // Same-spin channels: 0 (aaa) and 3 (bbb).

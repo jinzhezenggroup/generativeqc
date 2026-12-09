@@ -198,7 +198,7 @@ struct MolecularDfCcsdF12Result {
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const MolecularDfCcsdF12Options& options = {});
 
-#ifdef GENERATIVEQC_HAS_CUDA
+#if GENERATIVEQC_HAS_CUDA
 /** Execute closed-shell RHF or open-shell UHF DF-CCSD-F12b, Lambda, and (T)/(T+) on CUDA
  * via build-time compiler-generated CUDA AOT kernels and cuBLAS (#3602 §4). */
 [[nodiscard]] MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_cuda_device(
