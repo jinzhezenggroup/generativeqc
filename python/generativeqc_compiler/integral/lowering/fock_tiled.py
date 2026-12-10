@@ -512,7 +512,7 @@ __device__ __forceinline__ void generated_dppp_subgroup_fock_task(
   __syncwarp(subgroup_mask);
 
   double component_integrals[{components_per_lane}]{{}};
-#pragma unroll
+GENERATIVEQC_PAIR_UNROLL
   for (unsigned local_component = 0U;
        local_component < {components_per_lane}U; ++local_component) {{
     const unsigned candidate_component =
@@ -576,7 +576,7 @@ __device__ __forceinline__ void generated_dppp_subgroup_fock_task(
             generated_dppp_coulomb_states[state], shared.primitive);
       }}
       __syncwarp(subgroup_mask);
-#pragma unroll
+GENERATIVEQC_PAIR_UNROLL
       for (unsigned local_component = 0U;
            local_component < {components_per_lane}U; ++local_component) {{
         const unsigned component =
@@ -595,7 +595,7 @@ __device__ __forceinline__ void generated_dppp_subgroup_fock_task(
     }}
   }}
 
-#pragma unroll
+GENERATIVEQC_PAIR_UNROLL
   for (unsigned local_component = 0U;
        local_component < {components_per_lane}U; ++local_component) {{
     const double component_integral = component_integrals[local_component];

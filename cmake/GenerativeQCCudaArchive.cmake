@@ -62,16 +62,53 @@ function(generativeqc_cuda_host_archive target output)
     list(APPEND arguments --generate-code "${code}")
   endforeach()
 
+  # On Ninja generators, attach nvprune as a POST_BUILD step with BYPRODUCTS
+  # instead of an add_custom_target(${target}_host_artifact) wrapper. A UTILITY
+  # custom target referenced via add_dependencies() on a linked library is
+  # promoted by CMake/Ninja into every downstream target's
+  # cmake_object_order_depends_* barrier, serializing all downstream .cu/.cpp
+  # compilation behind this archive's device link. POST_BUILD + BYPRODUCTS
+  # preserves exact link-time ordering (downstream links wait on the pruned
+  # archive) while allowing downstream object compilation to run in parallel.
+  # A tiny generated host anchor TU tracks ${GENERATIVEQC_NVPRUNE} via
+  # OBJECT_DEPENDS so in-place nvprune updates invalidate the archive step
+  # without restoring a utility barrier. Non-Ninja generators (such as Unix
+  # Makefiles) cannot independently recreate a deleted POST_BUILD byproduct, so
+  # retain the explicit OUTPUT rule there.
   set(archive "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>/${target}.a")
-  add_custom_command(OUTPUT "${archive}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>"
-    COMMAND "${GENERATIVEQC_NVPRUNE}" --no-relocatable-elf ${arguments}
-            "$<TARGET_FILE:${target}>" --output-file "${archive}.tmp"
-    COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
-    DEPENDS ${target} "$<TARGET_FILE:${target}>" "${GENERATIVEQC_NVPRUNE}"
-    COMMENT "Removing resolved device-link inputs from ${target} host archive"
-    VERBATIM)
-  add_custom_target(${target}_host_artifact DEPENDS "${archive}")
+  if(CMAKE_GENERATOR MATCHES "^Ninja")
+    if(CMAKE_CUDA_COMPILER_LOADED)
+      set(nvprune_anchor_ext "cu")
+    else()
+      set(nvprune_anchor_ext "cpp")
+    endif()
+    set(nvprune_anchor "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/${target}_nvprune_dep.${nvprune_anchor_ext}")
+    file(GENERATE OUTPUT "${nvprune_anchor}"
+      CONTENT "// Track nvprune tool modifications for ${target} POST_BUILD pruning.\n")
+    set_property(SOURCE "${nvprune_anchor}" APPEND PROPERTY OBJECT_DEPENDS
+      "${GENERATIVEQC_NVPRUNE}")
+    target_sources(${target} PRIVATE "${nvprune_anchor}")
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>"
+      COMMAND "${GENERATIVEQC_NVPRUNE}" --no-relocatable-elf ${arguments}
+              "$<TARGET_FILE:${target}>" --output-file "${archive}.tmp"
+      COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
+      BYPRODUCTS "${archive}"
+      COMMENT "Removing resolved device-link inputs from ${target} host archive"
+      VERBATIM)
+    set(archive_dependency ${target})
+  else()
+    add_custom_command(OUTPUT "${archive}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>"
+      COMMAND "${GENERATIVEQC_NVPRUNE}" --no-relocatable-elf ${arguments}
+              "$<TARGET_FILE:${target}>" --output-file "${archive}.tmp"
+      COMMAND "${CMAKE_COMMAND}" -E rename "${archive}.tmp" "${archive}"
+      DEPENDS ${target} "$<TARGET_FILE:${target}>" "${GENERATIVEQC_NVPRUNE}"
+      COMMENT "Removing resolved device-link inputs from ${target} host archive"
+      VERBATIM)
+    add_custom_target(${target}_host_artifact DEPENDS "${archive}")
+    set(archive_dependency ${target}_host_artifact)
+  endif()
   add_library(${target}_host STATIC IMPORTED GLOBAL)
   set_target_properties(${target}_host PROPERTIES
     IMPORTED_LINK_INTERFACE_LANGUAGES CUDA
@@ -89,7 +126,7 @@ function(generativeqc_cuda_host_archive target output)
     set_property(TARGET ${target}_host PROPERTY IMPORTED_LOCATION
       "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/${CMAKE_BUILD_TYPE}/${target}.a")
   endif()
-  add_dependencies(${target}_host ${target}_host_artifact)
+  add_dependencies(${target}_host ${archive_dependency})
   set(${output} "${target}_host" PARENT_SCOPE)
 endfunction()
 

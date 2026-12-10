@@ -1265,17 +1265,26 @@ __device__ __forceinline__ void generated_dppp_shell_class_force_task("""
             if value_plan.schedule.kind == ScheduleKind.PACKED_TASKS
             else emit_rys_value_support_cuda(spec, plan.kernel.integral)
         )
-        source += _emit_shell_class_fock_cuda(
+        fock_source = _emit_shell_class_fock_cuda(
             spec,
             value_plan,
             honor_schedule_block_threads=True,
             k_block=CAPABILITY_K_BLOCK_FOCK in selected_capabilities,
         )
         if CAPABILITY_MIXED_FOCK in selected_capabilities:
-            source += _emit_shell_class_mixed_fock_cuda(spec, value_plan)
+            fock_source += _emit_shell_class_mixed_fock_cuda(spec, value_plan)
+        # Resolve pair-term unrolling separately for the force prelude and the
+        # value/Fock consumer so an explicit fock_schedule.unroll_pair_terms=False
+        # is never overwritten by the force schedule's setting.
         source = source.replace(
             "GENERATIVEQC_PAIR_UNROLL",
             "#pragma unroll" if plan.schedule.unroll_pair_terms else "#pragma unroll 1",
+        )
+        source += fock_source.replace(
+            "GENERATIVEQC_PAIR_UNROLL",
+            "#pragma unroll"
+            if value_plan.schedule.unroll_pair_terms
+            else "#pragma unroll 1",
         )
         return _specialize_dppp_identifiers(source, spec)
     if (
@@ -1405,7 +1414,7 @@ __device__ __forceinline__ void generated_dppp_shell_class_force_task("""
             )
             else None
         )
-        source += _emit_shell_class_fock_cuda(
+        fock_source = _emit_shell_class_fock_cuda(
             spec,
             fock_plan,
             honor_schedule_block_threads=fock_schedule is not None,
@@ -1413,13 +1422,24 @@ __device__ __forceinline__ void generated_dppp_shell_class_force_task("""
             k_block=CAPABILITY_K_BLOCK_FOCK in selected_capabilities,
         )
         if CAPABILITY_MIXED_FOCK in selected_capabilities:
-            source += _emit_shell_class_mixed_fock_cuda(
+            fock_source += _emit_shell_class_mixed_fock_cuda(
                 spec,
                 fock_plan,
                 rys_support_integral=rys_support_integral,
             )
+        # Honor fock_plan.schedule.unroll_pair_terms independently of the force
+        # schedule so rolled Fock classes (e.g., dddp, dpdp, ddds) do not suffer
+        # nested force-schedule unroll blowups in cicc/ptxas.
+        fock_pair_unroll = (
+            "#pragma unroll"
+            if fock_plan.schedule.unroll_pair_terms
+            else "#pragma unroll 1"
+        )
+        fock_source = fock_source.replace("GENERATIVEQC_PAIR_UNROLL", fock_pair_unroll)
+    else:
+        fock_source = ""
     pair_unroll = (
         "#pragma unroll" if plan.schedule.unroll_pair_terms else "#pragma unroll 1"
     )
-    source = source.replace("GENERATIVEQC_PAIR_UNROLL", pair_unroll)
+    source = source.replace("GENERATIVEQC_PAIR_UNROLL", pair_unroll) + fock_source
     return _specialize_dppp_identifiers(source, spec)
