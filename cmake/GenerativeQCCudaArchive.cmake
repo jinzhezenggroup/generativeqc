@@ -77,7 +77,12 @@ function(generativeqc_cuda_host_archive target output)
   # retain the explicit OUTPUT rule there.
   set(archive "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/$<CONFIG>/${target}.a")
   if(CMAKE_GENERATOR MATCHES "^Ninja")
-    set(nvprune_anchor "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/${target}_nvprune_dep.cpp")
+    if(CMAKE_CUDA_COMPILER_LOADED)
+      set(nvprune_anchor_ext "cu")
+    else()
+      set(nvprune_anchor_ext "cpp")
+    endif()
+    set(nvprune_anchor "${CMAKE_CURRENT_BINARY_DIR}/cuda-host/${target}_nvprune_dep.${nvprune_anchor_ext}")
     file(GENERATE OUTPUT "${nvprune_anchor}"
       CONTENT "// Track nvprune tool modifications for ${target} POST_BUILD pruning.\n")
     set_property(SOURCE "${nvprune_anchor}" APPEND PROPERTY OBJECT_DEPENDS
