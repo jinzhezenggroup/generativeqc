@@ -2,11 +2,14 @@
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_LOCAL_F12_HPP
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "core/types.hpp"
+#include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_molecular.hpp"
+#include "posthf/smooth_dlpno_triples.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::local_cc {
@@ -41,8 +44,19 @@ struct SmoothPairLocalF12Options {
   double cabs_eigenvalue_threshold{1.0e-8};
   /** Number of lowest canonical occupied spatial orbitals frozen from correlation. */
   std::size_t n_frozen_core{0};
+  /** Optional unified frozen-core shell policy (#3621 §3a, aligned with #3602). */
+  std::optional<f12::F12FrozenCorePolicy> frozen_core_policy;
+  /** Select frozen occupied orbitals by Löwdin `(Z, ecp_core, l)` shell character when
+   * `frozen_core_policy` is set. */
+  bool use_shell_character_frozen_core{false};
+  /** Minimum orbital-energy gap (Eh) across the frozen-core boundary. */
+  double frozen_core_min_shell_gap_eh{f12::kDefaultFrozenCoreMinShellGapEh};
   /** Enable CABS singles and F12/3C(FIX) + F12b geminal couplings. */
   bool enable_f12{true};
+  /** Include F12b geminal terms inside the CCSD amplitude equations. Set false with
+   * `enable_f12 = true` to evaluate `TPlusConventionalAmplitudes` (conventional CC amplitudes
+   * scaled by matched same-slot MP2-F12 ratios) in a single session (#3621 §3a). */
+  bool enable_f12_ccsd_coupling{true};
   /** Solve local CCSD-F12b and return exact matched `delta_local_ccsd_f12b`. */
   bool include_ccsd{true};
   /** Compute relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr). */
@@ -54,6 +68,14 @@ struct SmoothPairLocalF12Options {
   bool enable_pair_screening{false};
   double pair_lo{1.0e-6};
   double pair_hi{1.0e-3};
+
+  /** Smooth C2 PAO virtual domain projector `F_pao[ij] = U_v^T diag(w_pao[ij]) U_v` (#3621 §3a). */
+  bool enable_pao_domain{false};
+  double pao_lo{1.0e-4};
+  double pao_hi{1.0e-2};
+  bool use_pao_spectral_quintic{false};
+  double pao_spec_lo{0.05};
+  double pao_spec_hi{0.25};
 
   /** Smooth embedded pair-local correlation fitting `K_ij = W_ij (W_ij J W_ij + gamma(I-W^2))^-1
    * W_ij`. */
@@ -68,10 +90,35 @@ struct SmoothPairLocalF12Options {
   double cabs_lo{1.0e-4};
   double cabs_hi{1.0e-2};
 
-  /** Smooth C2 quintic spectral PNO virtual projector `P_pno_ij = f(D_ij; pno_n_lo, pno_n_hi)`. */
+  /** Independent smooth C2 quintic spectral MP2-PNO virtual projector (#3621 §3a). */
+  bool enable_mp2_pno{false};
+  double mp2_n_lo{5.0e-9};
+  double mp2_n_hi{1.0e-8};
+
+  /** Smooth C2 quintic spectral CC-PNO virtual projector `P_pno_ij = f(D_ij; pno_n_lo, pno_n_hi)`.
+   */
   bool enable_pno_filter{false};
   double pno_n_lo{1.0e-7};
   double pno_n_hi{3.33e-7};
+  /** Positive energy scale kappa (Eh) for dimensionally consistent anchored singles residual
+   * `(I - W_ii)(kappa * T1_i) + W_ii R1_i^{CC/F12} = 0` (#3621 §2b). */
+  double kappa{1.0};
+
+  /** Optional single-pass local perturbative triples / per-occupied (T+) on the same session
+   * (#3621 §3a). Supports distinct `df_jk_aux_system` and both `TPlusF12CoupledAmplitudes`
+   * and `TPlusConventionalAmplitudes`. */
+  SmoothTriplesModel triples_model{SmoothTriplesModel::None};
+  bool enable_tplus_scaling{false};
+  bool enable_tno_filter{false};
+  double tno_lo{1.0e-7};
+  double tno_hi{1.0e-5};
+  bool enable_triple_screening{false};
+  double triple_lo{1.0e-7};
+  double triple_hi{1.0e-4};
+  bool enable_triple_local_fitting{false};
+  /** Iterative (T1) residual tolerance and maximum iteration cap (#3621 §3a). */
+  double t1_tolerance{1.0e-9};
+  std::size_t t1_max_iterations{80};
 
   /** CCSD and Lambda convergence tolerances (effective caps mirror canonical DF-CCSD-F12b). */
   double amplitude_tolerance{1.0e-10};
@@ -81,6 +128,9 @@ struct SmoothPairLocalF12Options {
 
   /** Optional warm-start AO spin-orbital density for cross-basis same-root SCF locking. */
   std::vector<double> initial_density;
+  /** Optional host/device memory budgets in bytes (0 = unbounded). */
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -101,7 +151,12 @@ struct SmoothPairLocalF12Result {
   double delta_local_ccsd_f12b_energy{0.0};
   /** Total local CCSD-F12b correlation energy (`local_mp2_f12 + delta_local_ccsd_f12b`). */
   double local_ccsd_f12b_corr_energy{0.0};
-  /** Complete electronic energy (`hf + cabs_singles + local_mp2_f12 + delta_local_ccsd_f12b`). */
+  /** Unscaled local perturbative triples energy (`(T0)` or `(T1)`). */
+  double conventional_triples_energy{0.0};
+  /** Effective triples energy (`(T0)`, `(T1)`, or per-orbital Kállay `(T+)`). */
+  double triples_energy{0.0};
+  /** Complete electronic energy (`hf + cabs_singles + local_mp2_f12 + delta_local_ccsd_f12b +
+   * triples`). */
   double total_energy{0.0};
 
   // Relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr, length 3*natoms when
@@ -112,11 +167,15 @@ struct SmoothPairLocalF12Result {
   std::vector<double> mp2_f12_correction_forces;
   std::vector<double> local_mp2_f12_forces;
   std::vector<double> delta_local_ccsd_f12b_forces;
+  std::vector<double> triples_forces;
   std::vector<double> total_forces;
 
   // Dimensions, domain/rank provenance, and solver telemetry:
   std::size_t n_occ_full{0};
   std::size_t n_frozen_core{0};
+  std::vector<std::size_t> frozen_occupied_indices;
+  bool has_boundary_shell_gap{false};
+  double boundary_shell_gap_eh{0.0};
   std::size_t n_act{0};
   std::size_t n_vir{0};
   std::size_t n_cabs{0};
@@ -125,17 +184,32 @@ struct SmoothPairLocalF12Result {
   std::size_t n_obs_ao{0};
   bool separate_jk_fit{false};
   bool f12_active{false};
+  bool f12_ccsd_coupling_active{false};
   bool ccsd_active{false};
   bool localized_occupied{false};
+  bool pao_domain_active{false};
+  bool mp2_pno_active{false};
+  bool cc_pno_active{false};
   std::size_t corr_metric_rank{0};
   double mean_pair_weight{1.0};
   double min_pair_weight{1.0};
+  double mean_pao_rank{0.0};
+  double min_pao_rank{0.0};
   double mean_local_fit_rank{0.0};
   double min_local_fit_rank{0.0};
   double mean_local_cabs_rank{0.0};
   double min_local_cabs_rank{0.0};
+  double mean_mp2_pno_rank{0.0};
+  double min_mp2_pno_rank{0.0};
   double mean_pno_rank{0.0};
   double min_pno_rank{0.0};
+  f12::F12EffectiveTriplesModel effective_triples_model{f12::F12EffectiveTriplesModel::None};
+  double tplus_scale_factor{1.0};
+  std::vector<double> tplus_orbital_scales;
+  std::vector<double> triples_occ_energies;
+  double tplus_cotangent_mp2{0.0};
+  double tplus_cotangent_f12{0.0};
+  double tplus_cotangent_triples{0.0};
   std::size_t ccsd_iterations{0};
   double ccsd_residual_norm{0.0};
   std::size_t lambda_iterations{0};
@@ -143,6 +217,7 @@ struct SmoothPairLocalF12Result {
   double cpl_residual_norm{0.0};
   std::size_t contraction_work{0};
   std::string method_identity;
+  std::string low_order_model_identity;
   std::string backend_name{"cpu"};
 
   // Reference orbitals and overlap for same-root focal continuity checks:

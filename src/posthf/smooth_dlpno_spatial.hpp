@@ -150,10 +150,11 @@ struct SmoothSpatialDlpnoResult {
   std::vector<double> localization_rotation;  // [n_active_occ, n_active_occ]
   std::vector<double> localized_occ_coeffs;   // [nbf, n_active_occ]
   std::size_t global_metric_rank{0};
-  std::vector<double> orbital_mp2_energies;  // [n_active_occ], sums to mp2_corr_energy
-  std::vector<double> canonical_mo_coeffs;   // [nbf, n_occ + n_vir]
-  std::vector<double> obs_overlap;           // [nbf, nbf]
-  std::vector<double> scf_density;           // [nbf, nbf] = C_occ C_occ^T
+  std::vector<double> orbital_mp2_energies;   // [n_active_occ], sums to mp2_corr_energy
+  std::vector<double> canonical_mo_coeffs;    // [nbf, n_occ + n_vir]
+  std::vector<double> canonical_mo_energies;  // [n_occ + n_vir]
+  std::vector<double> obs_overlap;            // [nbf, nbf]
+  std::vector<double> scf_density;            // [nbf, nbf] = C_occ C_occ^T
   std::vector<SmoothSpatialPairDiagnostic> pair_diagnostics;
   std::size_t contraction_work{0};
 };

@@ -464,17 +464,25 @@ void test_public_p4_two_cardinal_pair_local_f12() {
     return req;
   };
 
-  // Verify core-space mismatch guard rejects double-counting attempts.
+  // Verify #3602/#3621 §3a frozen-core contract: COUNT(0) on an additive slot inherits primary
+  // frozen core, while an explicit nonzero mismatch throws std::invalid_argument.
   {
+    auto inherit_req = build_p4_req(atoms, true, false, true);
+    inherit_req.delta_cv_slot->options.n_frozen_valence = 0;
+    const auto inherit_res = f12::execute_f12_focal_cpu(inherit_req);
+    const auto explicit_res = f12::execute_f12_focal_cpu(build_p4_req(atoms, true, false, true));
+    require(std::abs(inherit_res.total_energy - explicit_res.total_energy) < 1.0e-12,
+            "COUNT(0) additive delta_cv slot must inherit primary frozen core");
+
     auto bad_req = build_p4_req(atoms, true, false, true);
-    bad_req.delta_cv_slot->options.n_frozen_valence = 0;
+    bad_req.delta_cv_slot->options.n_frozen_valence = 2;
     bool threw = false;
     try {
       (void)f12::execute_f12_focal_cpu(bad_req);
     } catch (const std::invalid_argument&) {
       threw = true;
     }
-    require(threw, "mismatched delta_cv n_frozen_valence must throw std::invalid_argument");
+    require(threw, "mismatched nonzero delta_cv n_frozen_valence must throw std::invalid_argument");
   }
 
   const auto res_f = f12::execute_f12_focal_cpu(build_p4_req(atoms, true, true, true));

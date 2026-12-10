@@ -755,7 +755,30 @@ F12FocalSanityGateReport evaluate_f12_focal_sanity_gates(const F12FocalSanityGat
   } else {
     record_check("gate_d_spin_contamination", false, true, "spin_contamination", "skipped");
   }
-  if (input.external_stable.has_value()) {
+  if (input.external_stability_status.has_value()) {
+    const auto st = *input.external_stability_status;
+    std::string detail = "external_stable";
+    if (st == scf::OrbitalStabilityStatus::Unstable) {
+      std::string w = "gate_d_rhf_to_uhf_external_unstable";
+      if (input.external_lowest_eigenvalue.has_value() &&
+          std::isfinite(*input.external_lowest_eigenvalue)) {
+        w += "(lambda=" + std::to_string(*input.external_lowest_eigenvalue) + ")";
+      }
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    } else if (st == scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit) {
+      std::string w = "gate_d_rhf_to_uhf_external_inconclusive";
+      if (input.external_lowest_eigenvalue.has_value() &&
+          std::isfinite(*input.external_lowest_eigenvalue)) {
+        w += "(lambda=" + std::to_string(*input.external_lowest_eigenvalue) + ")";
+      }
+      rep.gate_d_warnings.push_back(w);
+      rep.warnings.push_back(w);
+      detail = w;
+    }
+    record_check("gate_d_external_stability", true, true, "", std::move(detail));
+  } else if (input.external_stable.has_value()) {
     std::string detail = "external_stable";
     if (!(*input.external_stable)) {
       std::string w = "gate_d_rhf_to_uhf_external_unstable";
@@ -768,6 +791,8 @@ F12FocalSanityGateReport evaluate_f12_focal_sanity_gates(const F12FocalSanityGat
       detail = w;
     }
     record_check("gate_d_external_stability", true, true, "", std::move(detail));
+  } else if (input.is_unrestricted) {
+    record_check("gate_d_external_stability", false, true, "", "not_applicable_uhf");
   } else {
     record_check("gate_d_external_stability", false, true, "external_stable", "skipped");
   }
@@ -854,12 +879,53 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
   validate_focal_request_geometry(request);
   const bool use_uhf = request.unrestricted || (request.primary_slot.obs_system.multiplicity != 1);
 
+  // Canonical focal requires an explicit ccsd_slot whenever high_ccsd_slot is supplied; Smooth
+  // focal permits omitting ccsd_slot and uses primary_slot as the low CC CBS endpoint.
+  if (!request.smooth_dlpno.enabled && request.high_ccsd_slot.has_value() &&
+      !request.ccsd_slot.has_value()) {
+    throw std::invalid_argument(
+        "F12FocalRequest high_ccsd_slot requires ccsd_slot to be specified");
+  }
+  if (request.high_triples_slot.has_value() && !request.triples_slot.has_value()) {
+    throw std::invalid_argument(
+        "F12FocalRequest high_triples_slot requires triples_slot to be specified");
+  }
+  if (request.triples_slot.has_value() && request.triples_model == F12TriplesModel::None) {
+    throw std::invalid_argument(
+        "F12FocalRequest triples_slot requires triples_model != F12TriplesModel::None");
+  }
+  if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
+    throw std::invalid_argument(
+        "Köhn (T)-F12 is energy-only; use evaluate_focal_richardson_fd_forces_cpu (#3202/#3206)");
+  }
+  if (request.triples_slot.has_value() &&
+      request.triples_model == F12TriplesModel::KohnTf12EnergyOnly && !request.triples_enable_f12) {
+    throw std::invalid_argument(
+        "F12FocalRequest independent triples_slot with KohnTf12EnergyOnly requires "
+        "triples_enable_f12 = true");
+  }
+  if (request.triples_slot.has_value() &&
+      request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !request.triples_enable_f12) {
+    throw std::invalid_argument(
+        "F12FocalRequest independent triples_slot with TPlusConventionalAmplitudes requires "
+        "triples_enable_f12 = true");
+  }
+  if (!request.triples_slot.has_value() &&
+      (request.ccsd_slot.has_value() ||
+       (request.smooth_dlpno.enabled && request.high_ccsd_slot.has_value())) &&
+      request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+      !request.ccsd_enable_f12) {
+    throw std::invalid_argument(
+        "F12FocalRequest same-slot TPlusConventionalAmplitudes requires ccsd_enable_f12 = true");
+  }
+
   // Optional Smooth DLPNO provider dispatch through the unified native local_cc focal engine.
   if (request.smooth_dlpno.enabled) {
     if (request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
       throw std::invalid_argument(
           "F12FocalRequest smooth_dlpno provider does not support KohnTf12EnergyOnly; "
-          "use None, OrdinaryT, or TPlus");
+          "use None, ConventionalT, TPlus, or TPlusConventionalAmplitudes");
     }
     auto to_smooth_slot = [](const F12BasisSlot& s) {
       local_cc::SmoothDlpnoFocalSlot out{};
@@ -879,27 +945,54 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     if (request.high_cardinal_slot.has_value()) {
       sreq.high_cardinal_slot = to_smooth_slot(*request.high_cardinal_slot);
     }
+    sreq.hf_cbs_law = request.hf_cbs_law;
     sreq.hf_cbs_alpha = request.hf_cbs_alpha;
+    sreq.hf_cbs_exponent = request.hf_cbs_exponent;
+    sreq.hf_cbs_weights = request.hf_cbs_weights;
     sreq.corr_cbs_exponent = request.corr_cbs_exponent;
+    sreq.corr_cbs_weights = request.corr_cbs_weights;
     if (request.ccsd_slot.has_value()) {
       sreq.ccsd_slot = to_smooth_slot(*request.ccsd_slot);
     }
     if (request.high_ccsd_slot.has_value()) {
       sreq.high_ccsd_slot = to_smooth_slot(*request.high_ccsd_slot);
     }
-    sreq.enable_f12 = request.ccsd_enable_f12 || !request.primary_slot.cabs_system.shells.empty();
+    sreq.ccsd_enable_f12 = request.ccsd_enable_f12;
+    sreq.ccsd_cbs_exponent = request.ccsd_cbs_exponent;
+    sreq.ccsd_cbs_weights = request.ccsd_cbs_weights;
+    if (request.triples_slot.has_value()) {
+      sreq.triples_slot = to_smooth_slot(*request.triples_slot);
+    }
+    if (request.high_triples_slot.has_value()) {
+      sreq.high_triples_slot = to_smooth_slot(*request.high_triples_slot);
+    }
+    sreq.triples_enable_f12 = request.triples_enable_f12;
+    sreq.triples_cbs_exponent = request.triples_cbs_exponent;
+    sreq.triples_cbs_weights = request.triples_cbs_weights;
+    sreq.enable_f12 = !request.primary_slot.cabs_system.shells.empty();
     sreq.use_pair_local_f12 = sd.use_pair_local_f12;
     sreq.enable_local_cabs = !sd.full_canonical && sd.enable_local_cabs;
     sreq.cabs_lo = sd.cabs_lo;
     sreq.cabs_hi = sd.cabs_hi;
     sreq.use_local_delta_cv = sd.use_local_delta_cv;
     sreq.include_ccsd = request.ccsd_slot.has_value() || request.high_ccsd_slot.has_value();
-    const bool use_tplus = sreq.include_ccsd && (request.triples_model == F12TriplesModel::TPlus) &&
-                           request.ccsd_enable_f12;
-    if (!sreq.include_ccsd) {
+
+    const bool has_triples_target = request.triples_slot.has_value() ||
+                                    request.ccsd_slot.has_value() ||
+                                    request.high_ccsd_slot.has_value();
+    const bool triples_slot_f12 =
+        request.triples_slot.has_value() ? request.triples_enable_f12 : request.ccsd_enable_f12;
+    const bool use_tplus =
+        has_triples_target &&
+        ((request.triples_model == F12TriplesModel::TPlus && triples_slot_f12) ||
+         (request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
+          triples_slot_f12));
+    sreq.tplus_conventional_amplitudes =
+        (request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes);
+    if (!has_triples_target || request.triples_model == F12TriplesModel::None) {
       sreq.triples_model = local_cc::SmoothFocalTriplesModel::None;
     } else if (request.triples_model == F12TriplesModel::ConventionalT ||
-               (request.triples_model == F12TriplesModel::TPlus && !request.ccsd_enable_f12)) {
+               (request.triples_model == F12TriplesModel::TPlus && !triples_slot_f12)) {
       sreq.triples_model = sd.use_local_t1 ? local_cc::SmoothFocalTriplesModel::LocalT1
                                            : local_cc::SmoothFocalTriplesModel::LocalT0;
     } else if (use_tplus) {
@@ -908,17 +1001,30 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     } else {
       sreq.triples_model = local_cc::SmoothFocalTriplesModel::None;
     }
-    // Reconcile top-level and Smooth DLPNO frozen-core counts (#3588): reject conflicting nonzero
-    // settings and enforce ΔCV core-space compatibility against the effective frozen-core count.
-    if (request.n_frozen_core != 0 && sd.n_frozen_core != 0 &&
-        request.n_frozen_core != sd.n_frozen_core) {
+
+    // Reconcile top-level and Smooth DLPNO frozen-core counts/policy (#3588, #3602, #3621 §3a).
+    if (request.frozen_core_policy.has_value() && sd.n_frozen_core != 0) {
+      throw std::invalid_argument(
+          "F12FocalRequest cannot combine request.frozen_core_policy with numeric "
+          "smooth_dlpno.n_frozen_core (" +
+          std::to_string(sd.n_frozen_core) + ")");
+    }
+    if (!request.frozen_core_policy.has_value() && request.n_frozen_core != 0 &&
+        sd.n_frozen_core != 0 && request.n_frozen_core != sd.n_frozen_core) {
       throw std::invalid_argument(
           "F12FocalRequest conflicting frozen-core counts: request.n_frozen_core (" +
           std::to_string(request.n_frozen_core) + ") != smooth_dlpno.n_frozen_core (" +
           std::to_string(sd.n_frozen_core) + ")");
     }
     const std::size_t effective_frozen_core =
-        sd.n_frozen_core != 0 ? sd.n_frozen_core : request.n_frozen_core;
+        request.frozen_core_policy.has_value()
+            ? f12_frozen_core_orbitals_for_system(request.primary_slot.obs_system,
+                                                  *request.frozen_core_policy)
+            : (sd.n_frozen_core != 0 ? sd.n_frozen_core : request.n_frozen_core);
+    sreq.frozen_core_policy = request.frozen_core_policy;
+    sreq.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
+    sreq.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
+
     if (request.d1_quarantine_threshold.has_value() &&
         (!std::isfinite(*request.d1_quarantine_threshold) ||
          *request.d1_quarantine_threshold > 0.0)) {
@@ -926,21 +1032,23 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
           "F12FocalRequest Smooth DLPNO mode does not expose a D1 diagnostic; cannot enforce "
           "d1_quarantine_threshold");
     }
+
+    // Unified #3602 frozen-core validation & COUNT(0) inheritance for ΔCV and ΔSR.
+    F12FocalRequest fc_view = request;
+    if (!fc_view.frozen_core_policy.has_value()) {
+      fc_view.n_frozen_core = effective_frozen_core;
+    }
     if (request.delta_cv_slot.has_value()) {
-      const auto& cv_in = request.delta_cv_slot->options;
-      if (cv_in.frozen_core_policy.has_value() || !cv_in.frozen_valence_indices.empty() ||
-          !cv_in.frozen_valence_indices_beta.empty() || cv_in.use_shell_character_frozen_core) {
-        throw std::invalid_argument(
-            "F12FocalRequest Smooth DLPNO mode does not support policy/explicit valence overrides "
-            "on delta_cv_slot");
-      }
-      if (cv_in.n_frozen_valence != effective_frozen_core) {
-        throw std::invalid_argument(
-            "F12FocalRequest incompatible core spaces for Smooth DLPNO: "
-            "delta_cv_slot.options.n_frozen_valence (" +
-            std::to_string(cv_in.n_frozen_valence) + ") must equal effective frozen-core count (" +
-            std::to_string(effective_frozen_core) + ")");
-      }
+      F12AdditiveSlot cv_resolved = *request.delta_cv_slot;
+      cv_resolved.options = resolve_and_validate_additive_frozen_core(
+          fc_view, *request.delta_cv_slot, "delta_cv_slot");
+      sreq.delta_cv_slot = std::move(cv_resolved);
+    }
+    if (request.delta_sr_slot.has_value()) {
+      F12AdditiveSlot sr_resolved = *request.delta_sr_slot;
+      sr_resolved.options = resolve_and_validate_additive_frozen_core(
+          fc_view, *request.delta_sr_slot, "delta_sr_slot");
+      sreq.delta_sr_slot = std::move(sr_resolved);
     }
     // Configure RHF & UHF Smooth DLPNO options from F12FocalSmoothDlpnoOptions.
     auto& ro = sreq.rhf_options;
@@ -1006,12 +1114,12 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     uo.triple_hi = sd.triple_hi;
 
     sreq.force_uhf = request.unrestricted;
-    sreq.delta_cv_slot = request.delta_cv_slot;
-    sreq.delta_sr_slot = request.delta_sr_slot;
     sreq.compute_forces = request.compute_forces;
     sreq.cross_basis_warm_start = request.cross_basis_warm_start;
     sreq.metric_relative_threshold = request.metric_relative_threshold;
     sreq.cabs_eigenvalue_threshold = request.cabs_eigenvalue_threshold;
+    sreq.host_memory_budget_bytes = request.host_memory_budget_bytes;
+    sreq.device_memory_budget_bytes = request.device_memory_budget_bytes;
     sreq.linalg_plan = request.linalg_plan;
 
     const auto sres = local_cc::execute_smooth_dlpno_focal_cpu(sreq);
@@ -1030,6 +1138,22 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     out.is_pair_local_f12 = sres.provenance.is_pair_local_f12;
     out.used_local_delta_cv = sres.provenance.used_local_delta_cv;
     out.smooth_f12_method_identity = sres.provenance.f12_method_identity;
+    out.smooth_low_order_model_identity = sres.provenance.low_order_model_identity;
+    out.smooth_pao_domain_active = sres.provenance.pao_domain_active;
+    out.smooth_mp2_pno_active = sres.provenance.mp2_pno_active;
+    out.smooth_cc_pno_active = sres.provenance.cc_pno_active;
+    out.smooth_mean_pao_rank = sres.provenance.mean_pao_rank;
+    out.smooth_mean_mp2_pno_rank = sres.provenance.mean_mp2_pno_rank;
+    out.smooth_mean_pno_rank = sres.provenance.mean_pno_rank;
+    out.smooth_mean_local_fit_rank = sres.provenance.mean_local_fit_rank;
+    out.smooth_mean_local_cabs_rank = sres.provenance.mean_local_cabs_rank;
+    out.effective_triples_model = sres.provenance.effective_triples_model;
+    out.tplus_decomposition_slot = sres.provenance.tplus_decomposition_slot;
+    out.tplus_decomposition_weight = sres.provenance.tplus_decomposition_weight;
+    out.tplus_mp2_occ_alpha = sres.provenance.tplus_mp2_occ;
+    out.tplus_f12_occ_alpha = sres.provenance.tplus_f12_occ;
+    out.tplus_triples_occ_alpha = sres.provenance.tplus_triples_occ;
+    out.tplus_scale_factors_alpha = sres.provenance.tplus_orbital_scales;
     out.contraction_work = sres.provenance.contraction_work;
     out.slot_continuity_states = sres.slot_continuity_states;
     if (!out.slot_continuity_states.empty()) {
@@ -1047,9 +1171,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     // never silently ignores enforce_internal_stability / check_external_stability /
     // stability_options.
     F12FocalSanityGateInput gate_in{};
+    gate_in.is_unrestricted = out.is_unrestricted;
     const std::size_t raw_elec = out.is_unrestricted ? (out.primary_n_occ + out.primary_n_occ_beta)
                                                      : (2 * out.primary_n_occ);
-    const std::size_t frz_elec = 2 * request.smooth_dlpno.n_frozen_core;
+    const std::size_t frz_elec = 2 * sres.provenance.n_frozen_core;
     gate_in.n_valence_electrons = raw_elec > frz_elec ? (raw_elec - frz_elec) : 0;
     gate_in.charge = request.primary_slot.obs_system.charge;
     gate_in.d1_quarantine_threshold = request.d1_quarantine_threshold;
@@ -1084,8 +1209,12 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       }
       if (solved.external_stability_checked) {
         out.diagnostics.primary_external_stability = solved.external_stability;
-        gate_in.external_stable =
-            (solved.external_stability.status != scf::OrbitalStabilityStatus::Unstable);
+        gate_in.external_stability_status = solved.external_stability.status;
+        if (solved.external_stability.status == scf::OrbitalStabilityStatus::CertifiedStable) {
+          gate_in.external_stable = true;
+        } else if (solved.external_stability.status == scf::OrbitalStabilityStatus::Unstable) {
+          gate_in.external_stable = false;
+        }
         gate_in.external_lowest_eigenvalue = solved.external_stability.lowest_eigenvalue;
       }
     }
@@ -1114,16 +1243,52 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
         g.cc_inc_t = cc_inc_e;
       }
     };
+    auto make_smooth_backends = [&](const std::string& backend_str) {
+      const core::Backend b = (backend_str == "cuda")          ? core::kCudaBackend
+                              : (backend_str == "hybrid_cuda") ? core::kHybridCudaBackend
+                                                               : core::kCpuReferenceBackend;
+      F12ExecutionBackends eb{};
+      eb.overall_backend = b;
+      eb.energy_backend = b;
+      eb.response_backend = b;
+      eb.force_backend = request.compute_forces ? b : core::kCpuReferenceBackend;
+      return eb;
+    };
     double prim_hf_cabs = 0.0, prim_mp2_f12 = 0.0, hi_hf_cabs = 0.0, hi_mp2_f12 = 0.0;
     bool has_prim_hf = false, has_prim_mp2 = false, has_hi_hf = false, has_hi_mp2 = false;
     double cc_lo_inc = 0.0, cc_hi_inc = 0.0;
     bool has_cc_lo = false, has_cc_hi = false;
+    double tri_lo_e = 0.0, tri_hi_e = 0.0;
+    bool has_tri_lo = false, has_tri_hi = false;
+    bool first_comp = true;
     for (const auto& c : sres.components) {
       F12FocalComponentRecord rec{};
       rec.name = c.name;
       rec.weight = c.weight;
       rec.energy = c.energy;
       rec.forces = c.forces;
+      rec.cardinal = c.cardinal;
+      rec.n_obs_ao = c.n_obs_ao;
+      rec.n_cabs = c.n_cabs;
+      rec.n_aux = c.n_aux;
+      rec.n_aux_jk = c.n_aux_jk;
+      rec.method_identity = c.method_identity;
+      rec.execution_backends = make_smooth_backends(c.backend_name);
+      if (first_comp) {
+        out.execution_backends = rec.execution_backends;
+        first_comp = false;
+      } else {
+        out.execution_backends.energy_backend = merge_f12_backends(
+            out.execution_backends.energy_backend, rec.execution_backends.energy_backend);
+        out.execution_backends.response_backend = merge_f12_backends(
+            out.execution_backends.response_backend, rec.execution_backends.response_backend);
+        if (request.compute_forces) {
+          out.execution_backends.force_backend = merge_f12_backends(
+              out.execution_backends.force_backend, rec.execution_backends.force_backend);
+        }
+        out.execution_backends.overall_backend = merge_f12_backends(
+            out.execution_backends.overall_backend, rec.execution_backends.overall_backend);
+      }
       out.components.push_back(std::move(rec));
       if (c.name == "hf_cabs" || c.name == "hf_cabs_low") {
         prim_hf_cabs = c.energy;
@@ -1143,6 +1308,12 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       } else if (c.name == "local_cc_increment_high") {
         cc_hi_inc = c.energy;
         has_cc_hi = true;
+      } else if (c.name == "local_triples" || c.name == "local_triples_low") {
+        tri_lo_e = c.energy;
+        has_tri_lo = true;
+      } else if (c.name == "local_triples_high") {
+        tri_hi_e = c.energy;
+        has_tri_hi = true;
       }
     }
     if (has_prim_hf && has_prim_mp2) {
@@ -1161,21 +1332,28 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     if (request.high_ccsd_slot.has_value() && has_cc_hi) {
       record_cc_inc(request.high_ccsd_slot->cardinal, cc_hi_inc, gate_in);
     }
+    // Pass ordinary (non-F12) triples endpoints to Gate B (excluding F12-dressed triples).
+    const bool smooth_triples_are_ordinary =
+        !triples_slot_f12 && out.effective_triples_model == F12EffectiveTriplesModel::ConventionalT;
+    if (smooth_triples_are_ordinary && has_tri_lo) {
+      const int tri_lo_cardinal =
+          request.triples_slot.has_value()
+              ? request.triples_slot->cardinal
+              : (request.ccsd_slot.has_value() ? request.ccsd_slot->cardinal
+                                               : request.primary_slot.cardinal);
+      if (tri_lo_cardinal == 2) gate_in.ord_t_d = tri_lo_e;
+      if (tri_lo_cardinal == 3) gate_in.ord_t_t = tri_lo_e;
+    }
+    if (smooth_triples_are_ordinary && has_tri_hi) {
+      const int tri_hi_cardinal =
+          request.high_triples_slot.has_value()
+              ? request.high_triples_slot->cardinal
+              : (request.high_ccsd_slot.has_value() ? request.high_ccsd_slot->cardinal : 0);
+      if (tri_hi_cardinal == 2) gate_in.ord_t_d = tri_hi_e;
+      if (tri_hi_cardinal == 3) gate_in.ord_t_t = tri_hi_e;
+    }
     out.sanity_report = evaluate_f12_focal_sanity_gates(gate_in);
     return out;
-  }
-
-  if (request.high_ccsd_slot.has_value() && !request.ccsd_slot.has_value()) {
-    throw std::invalid_argument(
-        "F12FocalRequest high_ccsd_slot requires ccsd_slot to be specified");
-  }
-  if (request.high_triples_slot.has_value() && !request.triples_slot.has_value()) {
-    throw std::invalid_argument(
-        "F12FocalRequest high_triples_slot requires triples_slot to be specified");
-  }
-  if (request.triples_slot.has_value() && request.triples_model == F12TriplesModel::None) {
-    throw std::invalid_argument(
-        "F12FocalRequest triples_slot requires triples_model != F12TriplesModel::None");
   }
 
   // Unified frozen-core validation & inheritance guard for both ΔCV and ΔSR (#3588, #3602 §2).
@@ -1188,30 +1366,6 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
   if (request.delta_sr_slot.has_value()) {
     resolved_sr_opts =
         resolve_and_validate_additive_frozen_core(request, *request.delta_sr_slot, "delta_sr_slot");
-  }
-
-  if (request.compute_forces && request.triples_model == F12TriplesModel::KohnTf12EnergyOnly) {
-    throw std::invalid_argument(
-        "Köhn (T)-F12 is energy-only; use evaluate_focal_richardson_fd_forces_cpu (#3202/#3206)");
-  }
-  if (request.triples_slot.has_value() &&
-      request.triples_model == F12TriplesModel::KohnTf12EnergyOnly && !request.triples_enable_f12) {
-    throw std::invalid_argument(
-        "F12FocalRequest independent triples_slot with KohnTf12EnergyOnly requires "
-        "triples_enable_f12 = true");
-  }
-  if (request.triples_slot.has_value() &&
-      request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
-      !request.triples_enable_f12) {
-    throw std::invalid_argument(
-        "F12FocalRequest independent triples_slot with TPlusConventionalAmplitudes requires "
-        "triples_enable_f12 = true");
-  }
-  if (!request.triples_slot.has_value() && request.ccsd_slot.has_value() &&
-      request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
-      !request.ccsd_enable_f12) {
-    throw std::invalid_argument(
-        "F12FocalRequest same-slot TPlusConventionalAmplitudes requires ccsd_enable_f12 = true");
   }
 
   const std::size_t n_coords = request.primary_slot.obs_system.atoms.size() * 3;
@@ -1238,6 +1392,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     rec.n_cabs = n_cabs;
     rec.n_aux = n_aux;
     rec.n_aux_jk = n_aux_jk;
+    rec.method_identity = "canonical_" + rec.name;
     rec.execution_backends = backends;
     out.components.push_back(std::move(rec));
   };
@@ -1345,6 +1500,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
           : active_occ_a;
 
   F12FocalSanityGateInput gate_in{};
+  gate_in.is_unrestricted = out.is_unrestricted;
   gate_in.n_valence_electrons = active_occ_a + active_occ_b;
   gate_in.charge = request.primary_slot.obs_system.charge;
   gate_in.homo_energy = low_res.homo_energy;
@@ -1352,8 +1508,12 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
   gate_in.spin_contamination = low_res.spin_contamination;
   gate_in.d1_quarantine_threshold = request.d1_quarantine_threshold;
   if (low_res.external_stability.has_value()) {
-    gate_in.external_stable =
-        (low_res.external_stability->status != scf::OrbitalStabilityStatus::Unstable);
+    gate_in.external_stability_status = low_res.external_stability->status;
+    if (low_res.external_stability->status == scf::OrbitalStabilityStatus::CertifiedStable) {
+      gate_in.external_stable = true;
+    } else if (low_res.external_stability->status == scf::OrbitalStabilityStatus::Unstable) {
+      gate_in.external_stable = false;
+    }
     gate_in.external_lowest_eigenvalue = low_res.external_stability->lowest_eigenvalue;
   }
 

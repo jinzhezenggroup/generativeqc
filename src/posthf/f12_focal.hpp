@@ -196,13 +196,16 @@ struct F12FocalComponentRecord {
   double weight{1.0};
   double energy{0.0};
   std::vector<double> forces;
-  /** Basis identity and per-stage executed backend telemetry for this component (#3588 2.1b/2.3).
-   */
+  /** Basis identity, effective method, and per-stage executed backend telemetry for this component
+   * (#3588 2.1b/2.3, #3621 §3a). */
   int cardinal{0};
   std::size_t n_obs_ao{0};
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_aux_jk{0};
+  /** Executed method identity for this component (populated on both canonical and Smooth routes;
+   * empty only when unavailable). */
+  std::string method_identity;
   F12ExecutionBackends execution_backends{};
 };
 
@@ -302,6 +305,12 @@ struct F12FocalSanityGateInput {
   std::optional<double> max_abs_t1;
   std::optional<double> max_abs_t2;
   std::optional<bool> external_stable;
+  /** Full tri-state external stability status (CertifiedStable, Unstable,
+   * InconclusiveSubspaceLimit) so Inconclusive is never silently collapsed to stable (#3621 §3a).
+   */
+  std::optional<scf::OrbitalStabilityStatus> external_stability_status;
+  /** True for open-shell UHF transactions where RHF->UHF external stability is not applicable. */
+  bool is_unrestricted{false};
   std::optional<double> external_lowest_eigenvalue;
   /** Optional opt-in D1 quarantine cutoff (default unset, #3588 2.2b). */
   std::optional<double> d1_quarantine_threshold;
@@ -369,6 +378,16 @@ struct F12FocalResult {
   bool used_local_delta_cv{false};
   /** Machine-readable identity of the Smooth DLPNO F12/CC method executed. */
   std::string smooth_f12_method_identity;
+  /** Machine-readable identity of the active low-order MP2 / MP2-F12 virtual model (#3621 §3a). */
+  std::string smooth_low_order_model_identity;
+  bool smooth_pao_domain_active{false};
+  bool smooth_mp2_pno_active{false};
+  bool smooth_cc_pno_active{false};
+  double smooth_mean_pao_rank{0.0};
+  double smooth_mean_mp2_pno_rank{0.0};
+  double smooth_mean_pno_rank{0.0};
+  double smooth_mean_local_fit_rank{0.0};
+  double smooth_mean_local_cabs_rank{0.0};
   std::vector<F12FocalComponentRecord> components;
   std::size_t contraction_work{0};
   /** Reference primary-slot state for same-root displacement validation (#3206). */
