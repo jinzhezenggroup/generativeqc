@@ -359,14 +359,12 @@ void pullback_local_fit_factor(
 }
 
 /** Exact reverse-mode pullback of build_compressed_pao_basis. */
-void pullback_compressed_pao_basis(const SparsePaoReverseCache& rev,
-                                   const std::vector<double>& eps_vir,
-                                   const std::vector<double>& u_v, std::size_t n_vir,
-                                   const std::vector<double>& bar_p_pao,
-                                   const std::vector<double>& bar_eps_pao,
-                                   std::vector<double>& bar_eps_vir, std::vector<double>& bar_u_v,
-                                   std::vector<double>& bar_w_pao_ij,
-                                   const tensor::CpuLinalgPlan& plan, std::size_t& flops_acc) {
+void pullback_compressed_pao_basis(
+    const SparsePaoReverseCache& rev, const std::vector<double>& eps_vir,
+    const std::vector<double>& u_v, std::size_t n_vir, const std::vector<double>& bar_p_pao,
+    const std::vector<double>& bar_p_pao_eff, const std::vector<double>& bar_eps_pao,
+    std::vector<double>& bar_eps_vir, std::vector<double>& bar_u_v,
+    std::vector<double>& bar_w_pao_ij, const tensor::CpuLinalgPlan& plan, std::size_t& flops_acc) {
   const std::size_t d = rev.d_pao;
   if (d == 0) return;
   if (rev.all_unit) {
@@ -374,32 +372,78 @@ void pullback_compressed_pao_basis(const SparsePaoReverseCache& rev,
     return;
   }
 
-  // Step 1: Reverse semicanonicalization P_p = P_raw * V_f and F_pao = P_raw^T diag(eps_vir) P_raw.
+  // Step 1: Reverse semicanonicalization P_p = P_raw * V_f, P_p_eff = P_raw_att * V_f, and
+  //   F_pao = P_raw_att^T diag(eps_vir) P_raw_att + diag((1 - s_pao^2) * kSmoothExitFockShift).
   std::vector<double> bar_p_raw(n_vir * d, 0.0);
   std::vector<double> bar_vf(d * d, 0.0);
-  tensor::cpu_gemm('N', 'T', n_vir, d, d, bar_p_pao.data(), rev.f_eig.vectors.data(),
-                   bar_p_raw.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', d, d, n_vir, rev.p_raw.data(), bar_p_pao.data(), bar_vf.data(), 1.0,
-                   0.0, plan);
-  flops_acc += 4 * n_vir * d * d;
+  std::vector<double> bar_s(d, 0.0);
+  if (rev.use_spectral_attenuation) {
+    std::vector<double> bar_p_raw_att(n_vir * d, 0.0);
+    tensor::cpu_gemm('N', 'T', n_vir, d, d, bar_p_pao.data(), rev.f_eig.vectors.data(),
+                     bar_p_raw.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_vir, d, d, bar_p_pao_eff.data(), rev.f_eig.vectors.data(),
+                     bar_p_raw_att.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', d, d, n_vir, rev.p_raw.data(), bar_p_pao.data(), bar_vf.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('T', 'N', d, d, n_vir, rev.p_raw_att.data(), bar_p_pao_eff.data(),
+                     bar_vf.data(), 1.0, 1.0, plan);
+    flops_acc += 8 * n_vir * d * d;
 
-  const auto bar_f_pao = sym_eigen_vjp(rev.f_eig, bar_vf, bar_eps_pao, d, plan, flops_acc);
+    const auto bar_f_pao = sym_eigen_vjp(rev.f_eig, bar_vf, bar_eps_pao, d, plan, flops_acc);
 
-  std::vector<double> p_bf(n_vir * d, 0.0);
-  tensor::cpu_gemm('N', 'N', n_vir, d, d, rev.p_raw.data(), bar_f_pao.data(), p_bf.data(), 1.0, 0.0,
-                   plan);
-  flops_acc += 2 * n_vir * d * d;
-  for (std::size_t a = 0; a < n_vir; ++a) {
-    const double ea = eps_vir[a];
-    double be = 0.0;
-    for (std::size_t col = 0; col < d; ++col) {
-      bar_p_raw[a * d + col] += 2.0 * ea * p_bf[a * d + col];
-      be += rev.p_raw[a * d + col] * p_bf[a * d + col];
+    std::vector<double> pa_bf(n_vir * d, 0.0);
+    tensor::cpu_gemm('N', 'N', n_vir, d, d, rev.p_raw_att.data(), bar_f_pao.data(), pa_bf.data(),
+                     1.0, 0.0, plan);
+    flops_acc += 2 * n_vir * d * d;
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      const double ea = eps_vir[a];
+      double be = 0.0;
+      for (std::size_t col = 0; col < d; ++col) {
+        bar_p_raw_att[a * d + col] += 2.0 * ea * pa_bf[a * d + col];
+        be += rev.p_raw_att[a * d + col] * pa_bf[a * d + col];
+      }
+      bar_eps_vir[a] += be;
     }
-    bar_eps_vir[a] += be;
+    for (std::size_t col = 0; col < d; ++col) {
+      const double sk = rev.s_pao[col];
+      bar_s[col] += -2.0 * kSmoothExitFockShift * sk * bar_f_pao[col * d + col];
+      double dot_p = 0.0;
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        const double bpa = bar_p_raw_att[a * d + col];
+        bar_p_raw[a * d + col] += sk * bpa;
+        dot_p += rev.p_raw[a * d + col] * bpa;
+      }
+      bar_s[col] += dot_p;
+    }
+  } else {
+    std::vector<double> bar_p_tot(n_vir * d, 0.0);
+    for (std::size_t idx = 0; idx < n_vir * d; ++idx) {
+      bar_p_tot[idx] = bar_p_pao[idx] + bar_p_pao_eff[idx];
+    }
+    tensor::cpu_gemm('N', 'T', n_vir, d, d, bar_p_tot.data(), rev.f_eig.vectors.data(),
+                     bar_p_raw.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', d, d, n_vir, rev.p_raw.data(), bar_p_tot.data(), bar_vf.data(), 1.0,
+                     0.0, plan);
+    flops_acc += 4 * n_vir * d * d;
+
+    const auto bar_f_pao = sym_eigen_vjp(rev.f_eig, bar_vf, bar_eps_pao, d, plan, flops_acc);
+
+    std::vector<double> p_bf(n_vir * d, 0.0);
+    tensor::cpu_gemm('N', 'N', n_vir, d, d, rev.p_raw.data(), bar_f_pao.data(), p_bf.data(), 1.0,
+                     0.0, plan);
+    flops_acc += 2 * n_vir * d * d;
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      const double ea = eps_vir[a];
+      double be = 0.0;
+      for (std::size_t col = 0; col < d; ++col) {
+        bar_p_raw[a * d + col] += 2.0 * ea * p_bf[a * d + col];
+        be += rev.p_raw[a * d + col] * p_bf[a * d + col];
+      }
+      bar_eps_vir[a] += be;
+    }
   }
 
-  // Step 2: Reverse P_raw from X [m_ao, n_vir] = diag(sqrt(w_act)) * U_v[act_ao, :].
+  // Step 2: Reverse P_raw and s_pao from X [m_ao, n_vir] = diag(sqrt(w_act)) * U_v[act_ao, :].
   const std::size_t m_ao = rev.act_ao.size();
   std::vector<double> bar_x(m_ao * n_vir, 0.0);
   if (rev.used_compact_gram) {
@@ -431,6 +475,10 @@ void pullback_compressed_pao_basis(const SparsePaoReverseCache& rev,
         dot_z += eig.vectors[r * m_ao + k] * bar_z_scaled[r * d + col];
       }
       bar_lam[k] += -0.5 * inv_s3 * dot_z;
+      if (rev.use_spectral_attenuation && bar_s[col] != 0.0) {
+        bar_lam[k] +=
+            bar_s[col] * quintic_smoothstep_deriv(eig.values[k], rev.spec_lo, rev.spec_hi);
+      }
     }
     const auto bar_g = sym_eigen_vjp(eig, bar_z, bar_lam, m_ao, plan, flops_acc);
     tensor::cpu_gemm('N', 'N', m_ao, n_vir, m_ao, bar_g.data(), rev.x_mat.data(), bar_x.data(), 2.0,
@@ -443,6 +491,15 @@ void pullback_compressed_pao_basis(const SparsePaoReverseCache& rev,
     for (std::size_t a = 0; a < n_vir; ++a) {
       for (std::size_t col = 0; col < d; ++col) {
         bar_va[a * n_vir + rev.kept_pao[col]] += bar_p_raw[a * d + col];
+      }
+    }
+    if (rev.use_spectral_attenuation) {
+      for (std::size_t col = 0; col < d; ++col) {
+        if (bar_s[col] != 0.0) {
+          const std::size_t k = rev.kept_pao[col];
+          bar_lam[k] +=
+              bar_s[col] * quintic_smoothstep_deriv(eig.values[k], rev.spec_lo, rev.spec_hi);
+        }
       }
     }
     const auto bar_a = sym_eigen_vjp(eig, bar_va, bar_lam, n_vir, plan, flops_acc);
@@ -915,12 +972,14 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
   std::vector<std::vector<double>> bar_t0_pao(n_pairs);
   std::vector<std::vector<double>> bar_k_pao(n_pairs);
   std::vector<std::vector<double>> bar_p_pao(n_pairs);
+  std::vector<std::vector<double>> bar_p_pao_eff(n_pairs);
   std::vector<std::vector<double>> bar_eps_pao(n_pairs);
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
     const std::size_t d = pairs[pid].d_pao;
     bar_t0_pao[pid].assign(d * d, 0.0);
     bar_k_pao[pid].assign(d * d, 0.0);
     bar_p_pao[pid].assign(n_vir * d, 0.0);
+    bar_p_pao_eff[pid].assign(n_vir * d, 0.0);
     bar_eps_pao[pid].assign(d, 0.0);
   }
 
@@ -953,122 +1012,186 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
 
     if (d == 0) continue;
 
-    // Direct e_mp2_total contribution: mult * w_pair * <2 T0 - T0^T, K_pao>.
-    if (pair_e_mp2_pao_weight != 0.0) {
-      double e_pao = 0.0;
-      for (std::size_t a = 0; a < d; ++a) {
-        for (std::size_t b = 0; b < d; ++b) {
-          const double t_ab = sp.t0_pao[a * d + b];
-          const double t_ba = sp.t0_pao[b * d + a];
-          const double k_ab = sp.k_pao[a * d + b];
-          const double k_ba = sp.k_pao[b * d + a];
-          const double u_ab = 2.0 * t_ab - t_ba;
-          e_pao += u_ab * k_ab;
-          const double fac = pair_e_mp2_pao_weight * mult * sp.w_pair;
-          bar_k_pao[pid][a * d + b] += fac * u_ab;
-          bar_t0_pao[pid][a * d + b] += fac * (2.0 * k_ab - k_ba);
-        }
-      }
-      cot.bar_w_pair[pid] += pair_e_mp2_pao_weight * mult * e_pao;
-    }
-
-    if (r == 0) continue;
-
-    std::vector<double> bar_kp(r * r, 0.0), bar_t0p(r * r, 0.0);
-    if (!bar_k_pno_in.empty() && !bar_k_pno_in[pid].empty()) bar_kp = bar_k_pno_in[pid];
-    if (!bar_t0_pno_in.empty() && !bar_t0_pno_in[pid].empty()) bar_t0p = bar_t0_pno_in[pid];
-
-    // Direct e_mp2_retained contribution (weight -1 when CCSD active, 0 for MP2-only).
-    if (mp2_retained_weight != 0.0) {
-      double e_pno = 0.0;
-      for (std::size_t a = 0; a < r; ++a) {
-        for (std::size_t b = 0; b < r; ++b) {
-          const double t_ab = sp.t0_pno[a * r + b];
-          const double t_ba = sp.t0_pno[b * r + a];
-          const double k_ab = sp.k_pno[a * r + b];
-          const double k_ba = sp.k_pno[b * r + a];
-          const double u_ab = 2.0 * t_ab - t_ba;
-          e_pno += u_ab * k_ab;
-          const double fac = mp2_retained_weight * mult * sp.w_pair;
-          bar_kp[a * r + b] += fac * u_ab;
-          bar_t0p[a * r + b] += fac * (2.0 * k_ab - k_ba);
-        }
-      }
-      cot.bar_w_pair[pid] += mp2_retained_weight * mult * e_pno;
-    }
-
-    const bool has_bq = !bar_q_pno_in.empty() && !bar_q_pno_in[pid].empty();
-    const bool has_bw = !bar_w_pno_in.empty() && !bar_w_pno_in[pid].empty();
-    const bool has_bo = !bar_pno_occ_in.empty() && !bar_pno_occ_in[pid].empty();
-    double max_pno_cot = 0.0;
-    for (double v : bar_kp) max_pno_cot = std::max(max_pno_cot, std::abs(v));
-    for (double v : bar_t0p) max_pno_cot = std::max(max_pno_cot, std::abs(v));
-    if (has_bq) {
-      for (double v : bar_q_pno_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
-    }
-    if (has_bw) {
-      for (double v : bar_w_pno_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
-    }
-    if (has_bo) {
-      for (double v : bar_pno_occ_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
-    }
-    if (max_pno_cot == 0.0) continue;
-
-    // Pull back Q_p = P_p * U_keep, K_pno = U_keep^T K_pao U_keep, T0_pno = U_keep^T T0_pao U_keep.
-    std::vector<double> bar_u_keep(d * r, 0.0);
-    if (has_bq) {
-      tensor::cpu_gemm('N', 'T', n_vir, d, r, bar_q_pno_in[pid].data(), sp.pno_u_keep.data(),
-                       bar_p_pao[pid].data(), 1.0, 1.0, plan);
-      tensor::cpu_gemm('T', 'N', d, r, n_vir, sp.p_pao.data(), bar_q_pno_in[pid].data(),
-                       bar_u_keep.data(), 1.0, 1.0, plan);
-      flops_acc += 4 * n_vir * d * r;
-    }
-
-    auto pullback_congruence = [&](const std::vector<double>& m_pao,
-                                   const std::vector<double>& bar_m_pno,
-                                   std::vector<double>& bar_m_pao) {
-      std::vector<double> tmp(d * r, 0.0);
-      // bar_m_pao += U * bar_m_pno * U^T
-      tensor::cpu_gemm('N', 'N', d, r, r, sp.pno_u_keep.data(), bar_m_pno.data(), tmp.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('N', 'T', d, d, r, tmp.data(), sp.pno_u_keep.data(), bar_m_pao.data(), 1.0,
-                       1.0, plan);
-      // bar_U += M * U * bar_m_pno^T + M^T * U * bar_m_pno
-      std::vector<double> mu(d * r, 0.0);
-      tensor::cpu_gemm('N', 'N', d, r, d, m_pao.data(), sp.pno_u_keep.data(), mu.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('N', 'T', d, r, r, mu.data(), bar_m_pno.data(), bar_u_keep.data(), 1.0, 1.0,
-                       plan);
-      tensor::cpu_gemm('T', 'N', d, r, d, m_pao.data(), sp.pno_u_keep.data(), mu.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('N', 'N', d, r, r, mu.data(), bar_m_pno.data(), bar_u_keep.data(), 1.0, 1.0,
-                       plan);
-      flops_acc += 2 * (3 * d * r * r + 3 * d * d * r);
-    };
-    pullback_congruence(sp.k_pao, bar_kp, bar_k_pao[pid]);
-    pullback_congruence(sp.t0_pao, bar_t0p, bar_t0_pao[pid]);
-
-    // Pull back (bar_u_keep, bar_w_pno, bar_pno_occ) through D_pao eigendecomposition -> bar_D_pao.
     std::vector<double> bar_v(d * d, 0.0), bar_lam(d, 0.0);
-    for (std::size_t col = 0; col < r; ++col) {
-      const std::size_t k = sp.pno_kept_cols[col];
-      for (std::size_t a = 0; a < d; ++a) bar_v[a * d + k] += bar_u_keep[a * r + col];
-      const double occ_raw = sp.pno_d_eig.values[k];
-      if (occ_raw > 0.0) {
-        if (has_bo) bar_lam[k] += bar_pno_occ_in[pid][col];
-        if (has_bw && options.mode == SmoothPnoMode::SmoothQuintic) {
-          bar_lam[k] += bar_w_pno_in[pid][col] * quintic_smoothstep_deriv(occ_raw, pno_lo, pno_hi);
+    bool need_d_pao_vjp = false;
+
+    // Direct e_mp2_total contribution (either full PAO space or independent MP2-PNO spectral
+    // filter W_mp2 T0 W_mp2).
+    if (pair_e_mp2_pao_weight != 0.0) {
+      if (options.enable_mp2_pno) {
+        const auto& u_mat = sp.pno_d_eig.vectors;
+        std::vector<double> tmp(d * d, 0.0), t0_hat(d * d, 0.0), k_hat(d * d, 0.0);
+        tensor::cpu_gemm('N', 'N', d, d, d, sp.t0_pao.data(), u_mat.data(), tmp.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('T', 'N', d, d, d, u_mat.data(), tmp.data(), t0_hat.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'N', d, d, d, sp.k_pao.data(), u_mat.data(), tmp.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('T', 'N', d, d, d, u_mat.data(), tmp.data(), k_hat.data(), 1.0, 0.0, plan);
+        flops_acc += 8 * d * d * d;
+
+        double e_pao = 0.0;
+        const double fac = pair_e_mp2_pao_weight * mult * sp.w_pair;
+        std::vector<double> bar_k_hat(d * d, 0.0), bar_t0_hat(d * d, 0.0);
+        std::vector<double> bar_w_mp2(d, 0.0);
+        for (std::size_t p = 0; p < d; ++p) {
+          const double wp = sp.mp2_w_pno[p];
+          for (std::size_t q = 0; q < d; ++q) {
+            const double wq = sp.mp2_w_pno[q];
+            const double u_pq = 2.0 * t0_hat[p * d + q] - t0_hat[q * d + p];
+            const double k_pq = k_hat[p * d + q];
+            const double k_qp = k_hat[q * d + p];
+            const double term = u_pq * k_pq;
+            e_pao += (wp * wq) * term;
+            bar_k_hat[p * d + q] += fac * (wp * wq) * u_pq;
+            bar_t0_hat[p * d + q] += fac * (wp * wq) * (2.0 * k_pq - k_qp);
+            bar_w_mp2[p] += fac * wq * term;
+            bar_w_mp2[q] += fac * wp * term;
+          }
         }
+        cot.bar_w_pair[pid] += pair_e_mp2_pao_weight * mult * e_pao;
+
+        auto pullback_full_congruence = [&](const std::vector<double>& m_pao,
+                                            const std::vector<double>& bar_m_hat,
+                                            std::vector<double>& bar_m_pao) {
+          std::vector<double> t_mat(d * d, 0.0), mu_mat(d * d, 0.0);
+          tensor::cpu_gemm('N', 'N', d, d, d, u_mat.data(), bar_m_hat.data(), t_mat.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'T', d, d, d, t_mat.data(), u_mat.data(), bar_m_pao.data(), 1.0,
+                           1.0, plan);
+          tensor::cpu_gemm('N', 'N', d, d, d, m_pao.data(), u_mat.data(), mu_mat.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', d, d, d, mu_mat.data(), bar_m_hat.data(), bar_v.data(), 1.0,
+                           1.0, plan);
+          tensor::cpu_gemm('T', 'N', d, d, d, m_pao.data(), u_mat.data(), mu_mat.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', d, d, d, mu_mat.data(), bar_m_hat.data(), bar_v.data(), 1.0,
+                           1.0, plan);
+          flops_acc += 12 * d * d * d;
+        };
+        pullback_full_congruence(sp.k_pao, bar_k_hat, bar_k_pao[pid]);
+        pullback_full_congruence(sp.t0_pao, bar_t0_hat, bar_t0_pao[pid]);
+        for (std::size_t k = 0; k < d; ++k) {
+          const double occ_raw = sp.pno_d_eig.values[k];
+          if (occ_raw > 0.0 && bar_w_mp2[k] != 0.0) {
+            bar_lam[k] += bar_w_mp2[k] *
+                          quintic_smoothstep_deriv(occ_raw, options.mp2_pno_lo, options.mp2_pno_hi);
+          }
+        }
+        need_d_pao_vjp = true;
+      } else {
+        double e_pao = 0.0;
+        for (std::size_t a = 0; a < d; ++a) {
+          for (std::size_t b = 0; b < d; ++b) {
+            const double t_ab = sp.t0_pao[a * d + b];
+            const double t_ba = sp.t0_pao[b * d + a];
+            const double k_ab = sp.k_pao[a * d + b];
+            const double k_ba = sp.k_pao[b * d + a];
+            const double u_ab = 2.0 * t_ab - t_ba;
+            e_pao += u_ab * k_ab;
+            const double fac = pair_e_mp2_pao_weight * mult * sp.w_pair;
+            bar_k_pao[pid][a * d + b] += fac * u_ab;
+            bar_t0_pao[pid][a * d + b] += fac * (2.0 * k_ab - k_ba);
+          }
+        }
+        cot.bar_w_pair[pid] += pair_e_mp2_pao_weight * mult * e_pao;
       }
     }
-    const auto bar_d_pao = sym_eigen_vjp(sp.pno_d_eig, bar_v, bar_lam, d, plan, flops_acc);
 
-    // Pull back D_pao = scale * (T_tilde^T T0 + T0 T_tilde^T) -> bar_t0_pao.
-    // Note bar_d_pao is symmetric!
-    //   d(tr(B * scale * (T~^T T + T T~^T))) = scale * tr((T B + B T) dT~^T + (T~ B + B T~) dT)
-    //   Wait: T~^T T -> bar_T~ += scale * T * B, bar_T += scale * T~ * B
-    //         T T~^T -> bar_T += scale * B * T~, bar_T~ += scale * B * T
-    //   Then T~ = 2 T - T^T -> bar_T += 2 bar_T~ - bar_T~^T.
+    if (r > 0) {
+      std::vector<double> bar_kp(r * r, 0.0), bar_t0p(r * r, 0.0);
+      if (!bar_k_pno_in.empty() && !bar_k_pno_in[pid].empty()) bar_kp = bar_k_pno_in[pid];
+      if (!bar_t0_pno_in.empty() && !bar_t0_pno_in[pid].empty()) bar_t0p = bar_t0_pno_in[pid];
+
+      // Direct e_mp2_retained contribution (weight -1 when CCSD active, 0 for MP2-only).
+      if (mp2_retained_weight != 0.0) {
+        double e_pno = 0.0;
+        for (std::size_t a = 0; a < r; ++a) {
+          for (std::size_t b = 0; b < r; ++b) {
+            const double t_ab = sp.t0_pno[a * r + b];
+            const double t_ba = sp.t0_pno[b * r + a];
+            const double k_ab = sp.k_pno[a * r + b];
+            const double k_ba = sp.k_pno[b * r + a];
+            const double u_ab = 2.0 * t_ab - t_ba;
+            e_pno += u_ab * k_ab;
+            const double fac = mp2_retained_weight * mult * sp.w_pair;
+            bar_kp[a * r + b] += fac * u_ab;
+            bar_t0p[a * r + b] += fac * (2.0 * k_ab - k_ba);
+          }
+        }
+        cot.bar_w_pair[pid] += mp2_retained_weight * mult * e_pno;
+      }
+
+      const bool has_bq = !bar_q_pno_in.empty() && !bar_q_pno_in[pid].empty();
+      const bool has_bw = !bar_w_pno_in.empty() && !bar_w_pno_in[pid].empty();
+      const bool has_bo = !bar_pno_occ_in.empty() && !bar_pno_occ_in[pid].empty();
+      double max_pno_cot = 0.0;
+      for (double v : bar_kp) max_pno_cot = std::max(max_pno_cot, std::abs(v));
+      for (double v : bar_t0p) max_pno_cot = std::max(max_pno_cot, std::abs(v));
+      if (has_bq) {
+        for (double v : bar_q_pno_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
+      }
+      if (has_bw) {
+        for (double v : bar_w_pno_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
+      }
+      if (has_bo) {
+        for (double v : bar_pno_occ_in[pid]) max_pno_cot = std::max(max_pno_cot, std::abs(v));
+      }
+      if (max_pno_cot > 0.0) {
+        // Pull back Q_p = P_p * U_keep, K_pno = U_keep^T K_pao U_keep,
+        // T0_pno = U_keep^T T0_pao U_keep.
+        std::vector<double> bar_u_keep(d * r, 0.0);
+        if (has_bq) {
+          tensor::cpu_gemm('N', 'T', n_vir, d, r, bar_q_pno_in[pid].data(), sp.pno_u_keep.data(),
+                           bar_p_pao[pid].data(), 1.0, 1.0, plan);
+          tensor::cpu_gemm('T', 'N', d, r, n_vir, sp.p_pao.data(), bar_q_pno_in[pid].data(),
+                           bar_u_keep.data(), 1.0, 1.0, plan);
+          flops_acc += 4 * n_vir * d * r;
+        }
+
+        auto pullback_congruence = [&](const std::vector<double>& m_pao,
+                                       const std::vector<double>& bar_m_pno,
+                                       std::vector<double>& bar_m_pao) {
+          std::vector<double> tmp(d * r, 0.0);
+          tensor::cpu_gemm('N', 'N', d, r, r, sp.pno_u_keep.data(), bar_m_pno.data(), tmp.data(),
+                           1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', d, d, r, tmp.data(), sp.pno_u_keep.data(), bar_m_pao.data(),
+                           1.0, 1.0, plan);
+          std::vector<double> mu(d * r, 0.0);
+          tensor::cpu_gemm('N', 'N', d, r, d, m_pao.data(), sp.pno_u_keep.data(), mu.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'T', d, r, r, mu.data(), bar_m_pno.data(), bar_u_keep.data(), 1.0,
+                           1.0, plan);
+          tensor::cpu_gemm('T', 'N', d, r, d, m_pao.data(), sp.pno_u_keep.data(), mu.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'N', d, r, r, mu.data(), bar_m_pno.data(), bar_u_keep.data(), 1.0,
+                           1.0, plan);
+          flops_acc += 2 * (3 * d * r * r + 3 * d * d * r);
+        };
+        pullback_congruence(sp.k_pao, bar_kp, bar_k_pao[pid]);
+        pullback_congruence(sp.t0_pao, bar_t0p, bar_t0_pao[pid]);
+
+        for (std::size_t col = 0; col < r; ++col) {
+          const std::size_t k = sp.pno_kept_cols[col];
+          for (std::size_t a = 0; a < d; ++a) bar_v[a * d + k] += bar_u_keep[a * r + col];
+          const double occ_raw = sp.pno_d_eig.values[k];
+          if (occ_raw > 0.0) {
+            if (has_bo) bar_lam[k] += bar_pno_occ_in[pid][col];
+            if (has_bw && options.mode == SmoothPnoMode::SmoothQuintic) {
+              bar_lam[k] +=
+                  bar_w_pno_in[pid][col] * quintic_smoothstep_deriv(occ_raw, pno_lo, pno_hi);
+            }
+          }
+        }
+        need_d_pao_vjp = true;
+      }
+    }
+
+    if (!need_d_pao_vjp) continue;
+
+    // Pull back combined MP2-PNO + CC-PNO (bar_v, bar_lam) through D_pao eigendecomposition ->
+    // bar_D_pao -> bar_t0_pao.
+    const auto bar_d_pao = sym_eigen_vjp(sp.pno_d_eig, bar_v, bar_lam, d, plan, flops_acc);
     const double scale = (sp.i == sp.j) ? 0.5 : 1.0;
     std::vector<double> t_tilde(d * d, 0.0);
     for (std::size_t a = 0; a < d; ++a) {
@@ -1188,9 +1311,9 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
             }
           }
           std::vector<double> tmp(n_vir * d, 0.0);
-          tensor::cpu_gemm('N', 'N', n_vir, d, d, sp.p_pao.data(), z_loc.data(), tmp.data(), 1.0,
-                           0.0, plan);
-          tensor::cpu_gemm('N', 'T', n_vir, n_vir, d, tmp.data(), sp.p_pao.data(),
+          tensor::cpu_gemm('N', 'N', n_vir, d, d, sp.p_pao_eff.data(), z_loc.data(), tmp.data(),
+                           1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'T', n_vir, n_vir, d, tmp.data(), sp.p_pao_eff.data(),
                            z_slice.data() + ni * vv, 1.0, 0.0, plan);
           flops_acc += 2 * (n_vir * d * d + vv * d);
         }
@@ -1220,9 +1343,9 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
           const double w_coup = options.enable_pair_screening ? sq.w_pair : 1.0;
           if (w_coup <= 0.0) continue;
           std::vector<double> tmp(n_vir * dq, 0.0), proj(dq * dq, 0.0);
-          tensor::cpu_gemm('N', 'N', n_vir, dq, n_vir, fz_slice.data() + ki * vv, sq.p_pao.data(),
-                           tmp.data(), 1.0, 0.0, plan);
-          tensor::cpu_gemm('T', 'N', dq, dq, n_vir, sq.p_pao.data(), tmp.data(), proj.data(),
+          tensor::cpu_gemm('N', 'N', n_vir, dq, n_vir, fz_slice.data() + ki * vv,
+                           sq.p_pao_eff.data(), tmp.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('T', 'N', dq, dq, n_vir, sq.p_pao_eff.data(), tmp.data(), proj.data(),
                            w_coup, 0.0, plan);
           flops_acc += 2 * (vv * dq + n_vir * dq * dq);
 
@@ -1332,9 +1455,9 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         const double w_coup = options.enable_pair_screening ? sq.w_pair : 1.0;
         std::vector<double> tmp(n_vir * dq, 0.0);
         const char tr_t = (k <= m) ? 'N' : 'T';
-        tensor::cpu_gemm('N', tr_t, n_vir, dq, dq, sq.p_pao.data(), sq.t0_pao.data(), tmp.data(),
-                         1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', n_vir, n_vir, dq, tmp.data(), sq.p_pao.data(),
+        tensor::cpu_gemm('N', tr_t, n_vir, dq, dq, sq.p_pao_eff.data(), sq.t0_pao.data(),
+                         tmp.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', n_vir, n_vir, dq, tmp.data(), sq.p_pao_eff.data(),
                          t_slice_unw.data() + ki * vv, 1.0, 0.0, plan);
         for (std::size_t u = 0; u < vv; ++u) {
           t_slice[ki * vv + u] = w_coup * t_slice_unw[ki * vv + u];
@@ -1353,9 +1476,9 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
             }
           }
         }
-        tensor::cpu_gemm('N', 'N', n_vir, dq, dq, sq.p_pao.data(), z_loc.data(), tmp.data(), 1.0,
-                         0.0, plan);
-        tensor::cpu_gemm('N', 'T', n_vir, n_vir, dq, tmp.data(), sq.p_pao.data(),
+        tensor::cpu_gemm('N', 'N', n_vir, dq, dq, sq.p_pao_eff.data(), z_loc.data(), tmp.data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', n_vir, n_vir, dq, tmp.data(), sq.p_pao_eff.data(),
                          z_slice.data() + ki * vv, 1.0, 0.0, plan);
         flops_acc += 4 * (n_vir * dq * dq + vv * dq);
       }
@@ -1402,26 +1525,26 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
           cot.bar_w_pair[pid] += bw;
         }
 
-        // Source P_pao cotangent: -w_coup * (fz * P * T_dir^T + fz^T * P * T_dir)
+        // Source P_pao_eff cotangent: -w_coup * (fz * P_eff * T_dir^T + fz^T * P_eff * T_dir)
         const double w_coup = options.enable_pair_screening ? sp.w_pair : 1.0;
         if (w_coup > 0.0) {
           std::vector<double> fp(n_vir * d, 0.0);
           const double* fz = fz_slice.data() + idx_i * vv;
           const char tr_t = (o <= m) ? 'N' : 'T';
           const char tr_tt = (o <= m) ? 'T' : 'N';
-          tensor::cpu_gemm('N', 'N', n_vir, d, n_vir, fz, sp.p_pao.data(), fp.data(), 1.0, 0.0,
+          tensor::cpu_gemm('N', 'N', n_vir, d, n_vir, fz, sp.p_pao_eff.data(), fp.data(), 1.0, 0.0,
                            plan);
           tensor::cpu_gemm('N', tr_tt, n_vir, d, d, fp.data(), sp.t0_pao.data(),
-                           bar_p_pao[pid].data(), -w_coup, 1.0, plan);
-          tensor::cpu_gemm('T', 'N', n_vir, d, n_vir, fz, sp.p_pao.data(), fp.data(), 1.0, 0.0,
+                           bar_p_pao_eff[pid].data(), -w_coup, 1.0, plan);
+          tensor::cpu_gemm('T', 'N', n_vir, d, n_vir, fz, sp.p_pao_eff.data(), fp.data(), 1.0, 0.0,
                            plan);
           tensor::cpu_gemm('N', tr_t, n_vir, d, d, fp.data(), sp.t0_pao.data(),
-                           bar_p_pao[pid].data(), -w_coup, 1.0, plan);
+                           bar_p_pao_eff[pid].data(), -w_coup, 1.0, plan);
           flops_acc += 4 * (vv * d + n_vir * d * d);
         }
 
-        // Receiver P_pao cotangent from -<Z_eff, P^T ft_slice P>:
-        //   bar_P -= ft_slice * P * Z_eff^T + ft_slice^T * P * Z_eff.
+        // Receiver P_pao_eff cotangent from -<Z_eff, P_eff^T ft_slice P_eff>:
+        //   bar_P_eff -= ft_slice * P_eff * Z_eff^T + ft_slice^T * P_eff * Z_eff.
         std::vector<double> z_loc(d * d, 0.0);
         if (o < m) {
           z_loc = z_lmp2[pid];
@@ -1438,18 +1561,21 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         }
         std::vector<double> fp(n_vir * d, 0.0);
         const double* ft = ft_slice.data() + idx_i * vv;
-        tensor::cpu_gemm('N', 'N', n_vir, d, n_vir, ft, sp.p_pao.data(), fp.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', n_vir, d, d, fp.data(), z_loc.data(), bar_p_pao[pid].data(),
+        tensor::cpu_gemm('N', 'N', n_vir, d, n_vir, ft, sp.p_pao_eff.data(), fp.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'T', n_vir, d, d, fp.data(), z_loc.data(), bar_p_pao_eff[pid].data(),
                          -1.0, 1.0, plan);
-        tensor::cpu_gemm('T', 'N', n_vir, d, n_vir, ft, sp.p_pao.data(), fp.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'N', n_vir, d, d, fp.data(), z_loc.data(), bar_p_pao[pid].data(),
+        tensor::cpu_gemm('T', 'N', n_vir, d, n_vir, ft, sp.p_pao_eff.data(), fp.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemm('N', 'N', n_vir, d, d, fp.data(), z_loc.data(), bar_p_pao_eff[pid].data(),
                          -1.0, 1.0, plan);
         flops_acc += 4 * (vv * d + n_vir * d * d);
       }
     }
   }
 
-  // 4. Pull back bar_k_pao[pid] (Stage 2 exchange integral assembly) and bar_p_pao / bar_eps_pao.
+  // 4. Pull back bar_k_pao[pid] (Stage 2 exchange integral assembly) and
+  //    bar_p_pao / bar_p_pao_eff / bar_eps_pao.
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
     const auto& sp = pairs[pid];
     const std::size_t d = sp.d_pao;
@@ -1457,11 +1583,11 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
     if (d > 0 && m_aux > 0) {
       if (sp.fit.use_global_df) {
         std::vector<double> bi_p(naux * d, 0.0), bj_p(naux * d, 0.0);
-        tensor::cpu_gemm('N', 'N', naux, d, n_vir, (*st.b_ov_by_occ)[sp.i].data(), sp.p_pao.data(),
-                         bi_p.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', naux, d, n_vir, (*st.b_ov_by_occ)[sp.i].data(),
+                         sp.p_pao_eff.data(), bi_p.data(), 1.0, 0.0, plan);
         if (sp.i != sp.j) {
           tensor::cpu_gemm('N', 'N', naux, d, n_vir, (*st.b_ov_by_occ)[sp.j].data(),
-                           sp.p_pao.data(), bj_p.data(), 1.0, 0.0, plan);
+                           sp.p_pao_eff.data(), bj_p.data(), 1.0, 0.0, plan);
         }
         const double* bjp_ptr = (sp.i == sp.j) ? bi_p.data() : bj_p.data();
         std::vector<double> bar_bi(naux * d, 0.0), bar_bj(naux * d, 0.0);
@@ -1473,12 +1599,12 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         if (sp.i == sp.j) {
           for (std::size_t k = 0; k < naux * d; ++k) bar_bi[k] += bar_bj[k];
         }
-        // Pull back bi_p = b_ov[i] * P_pao -> bar_b_ov, bar_p_pao.
+        // Pull back bi_p = b_ov[i] * P_pao_eff -> bar_b_ov, bar_p_pao_eff.
         auto pull_bov_p = [&](std::size_t occ_idx, const std::vector<double>& bar_b) {
           tensor::cpu_gemm('T', 'N', n_vir, d, naux, (*st.b_ov_by_occ)[occ_idx].data(),
-                           bar_b.data(), bar_p_pao[pid].data(), 1.0, 1.0, plan);
+                           bar_b.data(), bar_p_pao_eff[pid].data(), 1.0, 1.0, plan);
           std::vector<double> bar_bov_o(naux * n_vir, 0.0);
-          tensor::cpu_gemm('N', 'T', naux, n_vir, d, bar_b.data(), sp.p_pao.data(),
+          tensor::cpu_gemm('N', 'T', naux, n_vir, d, bar_b.data(), sp.p_pao_eff.data(),
                            bar_bov_o.data(), 1.0, 0.0, plan);
           for (std::size_t p = 0; p < naux; ++p) {
             double* dst = cot.bar_b_ov.data() + (p * n_occ + occ_idx) * n_vir;
@@ -1490,11 +1616,11 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         pull_bov_p(sp.i, bar_bi);
         if (sp.i != sp.j) pull_bov_p(sp.j, bar_bj);
       } else {
-        // Local DF: c_pao = c_vir * p_pao; ei = <active_aux, i | c_pao>; fi = L_fit * ei;
+        // Local DF: c_pao = c_vir * p_pao_eff; ei = <active_aux, i | c_pao>; fi = L_fit * ei;
         // K_pao = fi^T * fj.
         std::vector<double> c_pao(nbf * d, 0.0);
-        tensor::cpu_gemm('N', 'N', nbf, d, n_vir, st.c_vir->data(), sp.p_pao.data(), c_pao.data(),
-                         1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', nbf, d, n_vir, st.c_vir->data(), sp.p_pao_eff.data(),
+                         c_pao.data(), 1.0, 0.0, plan);
         auto project_ov_raw = [&](std::size_t occ_idx, std::vector<double>& e_out) {
           e_out.assign(m_aux * d, 0.0);
           std::vector<double> l_col(nbf, 0.0), ao_slice(nbf * nbf, 0.0), h_mu(nbf, 0.0);
@@ -1550,11 +1676,11 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
           pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_pao, sp.fit.active_aux, sp.j, d, bar_ej,
                                cot.bar_l_occ, bar_c_pao, cot.bar_3c_ao_extra, plan, flops_acc);
         }
-        // Pull back c_pao = c_vir * p_pao.
-        tensor::cpu_gemm('N', 'T', nbf, n_vir, d, bar_c_pao.data(), sp.p_pao.data(),
+        // Pull back c_pao = c_vir * p_pao_eff.
+        tensor::cpu_gemm('N', 'T', nbf, n_vir, d, bar_c_pao.data(), sp.p_pao_eff.data(),
                          cot.bar_c_vir.data(), 1.0, 1.0, plan);
         tensor::cpu_gemm('T', 'N', n_vir, d, nbf, st.c_vir->data(), bar_c_pao.data(),
-                         bar_p_pao[pid].data(), 1.0, 1.0, plan);
+                         bar_p_pao_eff[pid].data(), 1.0, 1.0, plan);
         flops_acc += 4 * nbf * n_vir * d;
 
         // Pull back bar_l_fit through build_local_fit_factor -> bar_j_ao_extra, bar_w_fit_atom.
@@ -1574,11 +1700,11 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
       }
     }
 
-    // Pull back bar_p_pao, bar_eps_pao through build_compressed_pao_basis.
+    // Pull back bar_p_pao, bar_p_pao_eff, bar_eps_pao through build_compressed_pao_basis.
     std::vector<double> bar_w_pao_ij(nbf, 0.0);
     pullback_compressed_pao_basis(sp.pao_rev, *st.eps_vir, *st.u_v, n_vir, bar_p_pao[pid],
-                                  bar_eps_pao[pid], cot.bar_eps_vir, cot.bar_u_v, bar_w_pao_ij,
-                                  plan, flops_acc);
+                                  bar_p_pao_eff[pid], bar_eps_pao[pid], cot.bar_eps_vir,
+                                  cot.bar_u_v, bar_w_pao_ij, plan, flops_acc);
     if (options.enable_pao_domain && !sp.pao_rev.all_unit && d > 0) {
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         const double bw = bar_w_pao_ij[mu];
@@ -5489,17 +5615,43 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       tensor::cpu_gemm('T', 'N', rt, rt, n_vir, tr.q_raw.data(), bar_q_tno[tid].data(),
                        bar_vf.data(), 1.0, 1.0, plan);
       const auto bar_f_tno = sym_eigen_vjp(tr.f_eig, bar_vf, bar_eps_tno[tid], rt, plan, flops_acc);
-      std::vector<double> q_bf(n_vir * rt, 0.0);
-      tensor::cpu_gemm('N', 'N', n_vir, rt, rt, tr.q_raw.data(), bar_f_tno.data(), q_bf.data(), 1.0,
-                       0.0, plan);
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        const double ea = (*st.eps_vir)[a];
-        double be = 0.0;
-        for (std::size_t col = 0; col < rt; ++col) {
-          bar_q_raw[a * rt + col] += 2.0 * ea * q_bf[a * rt + col];
-          be += tr.q_raw[a * rt + col] * q_bf[a * rt + col];
+      if (tr.use_smooth_w_tno) {
+        std::vector<double> q_raw_att(n_vir * rt, 0.0), q_bf(n_vir * rt, 0.0);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t col = 0; col < rt; ++col) {
+            q_raw_att[a * rt + col] = tr.w_kept[col] * tr.q_raw[a * rt + col];
+          }
         }
-        cot.bar_eps_vir[a] += be;
+        tensor::cpu_gemm('N', 'N', n_vir, rt, rt, q_raw_att.data(), bar_f_tno.data(), q_bf.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          const double ea = (*st.eps_vir)[a];
+          double be = 0.0;
+          for (std::size_t col = 0; col < rt; ++col) {
+            const double bqa = 2.0 * ea * q_bf[a * rt + col];
+            bar_q_raw[a * rt + col] += tr.w_kept[col] * bqa;
+            bar_w_kept[col] += tr.q_raw[a * rt + col] * bqa;
+            be += q_raw_att[a * rt + col] * q_bf[a * rt + col];
+          }
+          cot.bar_eps_vir[a] += be;
+        }
+        for (std::size_t col = 0; col < rt; ++col) {
+          bar_w_kept[col] +=
+              -2.0 * kSmoothExitFockShift * tr.w_kept[col] * bar_f_tno[col * rt + col];
+        }
+      } else {
+        std::vector<double> q_bf(n_vir * rt, 0.0);
+        tensor::cpu_gemm('N', 'N', n_vir, rt, rt, tr.q_raw.data(), bar_f_tno.data(), q_bf.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          const double ea = (*st.eps_vir)[a];
+          double be = 0.0;
+          for (std::size_t col = 0; col < rt; ++col) {
+            bar_q_raw[a * rt + col] += 2.0 * ea * q_bf[a * rt + col];
+            be += tr.q_raw[a * rt + col] * q_bf[a * rt + col];
+          }
+          cot.bar_eps_vir[a] += be;
+        }
       }
 
       // Reverse Q_raw = X_t * Z_scaled, G_t = X_t^T X_t.
@@ -5538,7 +5690,7 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       tensor::cpu_gemm('N', 'N', n_vir, r_sum, r_sum, tr.x_t.data(), bar_gram.data(),
                        bar_x_t.data(), 2.0, 1.0, plan);
 
-      // Reverse X_t stacking into bar_q_pno, bar_pno_occ, bar_w_cc_pair!
+      // Reverse X_t stacking into bar_q_pno, bar_pno_occ, bar_w_pno, bar_w_cc_pair!
       const double inv_sqrt3 = 1.0 / std::sqrt(3.0);
       std::size_t col_off = 0;
       for (std::size_t pid : tr.pids) {
@@ -5548,12 +5700,17 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         const double w_cc_sqrt = std::sqrt(std::max(0.0, w_cc));
         for (std::size_t col = 0; col < sp.r_pno; ++col) {
           const double occ_n = std::max(0.0, sp.pno_occ[col]);
-          const double sn = inv_sqrt3 * w_cc_sqrt * std::sqrt(occ_n);
+          const double sqrt_occ = std::sqrt(occ_n);
+          const double wp = (options.mode == SmoothPnoMode::SmoothQuintic) ? sp.w_pno[col] : 1.0;
+          const double sn = inv_sqrt3 * w_cc_sqrt * wp * sqrt_occ;
           double bar_sn = 0.0;
           for (std::size_t a = 0; a < n_vir; ++a) {
             const double bxt = bar_x_t[a * r_sum + (col_off + col)];
             trip_adj.bar_q_pno[pid][a * sp.r_pno + col] += sn * bxt;
             bar_sn += sp.q_pno[a * sp.r_pno + col] * bxt;
+          }
+          if (options.mode == SmoothPnoMode::SmoothQuintic) {
+            trip_adj.bar_w_pno[pid][col] += bar_sn * (inv_sqrt3 * w_cc_sqrt * sqrt_occ);
           }
           if (occ_n > 0.0 && sn > 0.0) {
             trip_adj.bar_pno_occ[pid][col] += bar_sn * (0.5 * sn / occ_n);
@@ -5677,7 +5834,7 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
   {
     std::size_t lmp2_adj_bytes = estimate_cot_bytes(false);
     for (const auto& sp : *st.pairs) {
-      lmp2_adj_bytes += (3 * sp.d_pao * sp.d_pao + n_vir * sp.d_pao) * sizeof(double);
+      lmp2_adj_bytes += (3 * sp.d_pao * sp.d_pao + 2 * n_vir * sp.d_pao) * sizeof(double);
     }
     check_rev_budget(lmp2_adj_bytes, "reverse LMP2/CPHF allocation");
   }
