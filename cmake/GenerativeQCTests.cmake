@@ -222,6 +222,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
                        tests/native/test_smooth_dlpno_local_f12.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_3621_m1b_tests
+                       tests/native/test_smooth_dlpno_3621_m1b.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_3621_m1b_tests PROPERTIES TIMEOUT 900)
     add_executable(generativeqc_smooth_dlpno_scaling_benchmark EXCLUDE_FROM_ALL
                    benchmarks/smooth_dlpno_scaling.cpp)
     target_link_libraries(generativeqc_smooth_dlpno_scaling_benchmark PRIVATE
@@ -333,6 +336,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_local_f12_tests
                        tests/native/test_smooth_dlpno_local_f12.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_local_f12_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_smooth_dlpno_3621_m1b_tests
+                       tests/native/test_smooth_dlpno_3621_m1b.cpp)
+    set_tests_properties(generativeqc_smooth_dlpno_3621_m1b_tests PROPERTIES TIMEOUT 900)
     add_executable(generativeqc_smooth_dlpno_scaling_benchmark EXCLUDE_FROM_ALL
                    benchmarks/smooth_dlpno_scaling.cpp)
     target_link_libraries(generativeqc_smooth_dlpno_scaling_benchmark PRIVATE generativeqc)

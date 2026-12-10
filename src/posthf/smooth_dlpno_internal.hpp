@@ -165,6 +165,8 @@ struct SmoothTriplesHookInput {
   const std::vector<std::size_t>* j_kept{nullptr};
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
+  /** Optional host-RAM budget in bytes (0 = unbounded). */
+  std::size_t host_memory_budget_bytes{0};
 };
 
 /** Triples energy and raw reverse-mode adjoints returned to the spatial+CCSD relaxation driver. */
@@ -227,6 +229,11 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
     const SmoothSpatialDlpnoOptions& options, const SmoothTriplesHookFn* triples_hook,
     SmoothTriplesHookOutput* triples_summary_out, std::vector<double>* triples_forces_out,
     const SmoothFocalTPlusHookFn* tplus_hook = nullptr);
+
+/** Evaluate local (T0) or (T1) triples and optional reverse-mode adjoints on precomputed
+ * localized amplitudes, integrals, pair densities, and smooth virtual projectors. */
+[[nodiscard]] SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(
+    const SmoothTriplesHookInput& in, const SmoothLocalTriplesOptions& opts, bool need_adjoints);
 
 /** Run closed-shell Smooth DLPNO local triples with an optional focal (T+) hook so per-orbital
  * Kállay (T+) cotangents relax cleanly through CCSD Lambda, Pipek-Mezey CPL, and RHF CPHF. */

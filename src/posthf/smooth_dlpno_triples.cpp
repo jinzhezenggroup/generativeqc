@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <tuple>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "f12/generated_smooth_local_triples_cpu.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 
 namespace generativeqc::local_cc {
@@ -1717,9 +1719,49 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
 
 namespace detail {
 
+SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(const SmoothTriplesHookInput& in,
+                                                            const SmoothLocalTriplesOptions& opts,
+                                                            bool need_adjoints) {
+  if (in.host_memory_budget_bytes > 0 && in.n_occ > 0 && in.n_vir > 0) {
+    auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
+      if (a == 0 || b == 0) return 0;
+      if (a > std::numeric_limits<std::size_t>::max() / b) {
+        return std::numeric_limits<std::size_t>::max();
+      }
+      return a * b;
+    };
+    const std::size_t ooo = checked_mul(checked_mul(in.n_occ, in.n_occ), in.n_occ);
+    const std::size_t vvv = checked_mul(checked_mul(in.n_vir, in.n_vir), in.n_vir);
+    const std::size_t tensor_bytes = checked_mul(checked_mul(ooo, vvv), sizeof(double));
+    // evaluate_local_triples holds w_raw, w_full, v_full, w_bar, v_bar, denom, and t3 (7 O^3V^3
+    // tensors for T0 energy; +2 coupling/residual tensors for LocalT1; +3 adjoint tensors for
+    // forces).
+    const std::size_t base_mult = (opts.model == SmoothTriplesModel::LocalT1) ? 9U : 7U;
+    const std::size_t mult = base_mult + (need_adjoints ? 3U : 0U);
+    const std::size_t req_bytes = checked_mul(mult, tensor_bytes);
+    if (req_bytes > in.host_memory_budget_bytes) {
+      throw generativeqc::Error(
+          GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+          "SmoothLocalTriples host memory budget exceeded before O(O^3 V^3) allocation: required " +
+              std::to_string(req_bytes) + " bytes > budget " +
+              std::to_string(in.host_memory_budget_bytes) + " bytes");
+    }
+  }
+  return evaluate_local_triples(in, opts, need_adjoints);
+}
+
 SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothLocalTriplesOptions& options, const SmoothFocalTPlusHookFn* tplus_hook) {
+  if (options.model == SmoothTriplesModel::LocalT1) {
+    if (!std::isfinite(options.t1_tolerance) || options.t1_tolerance <= 0.0) {
+      throw std::invalid_argument(
+          "SmoothLocalTriples requires positive finite t1_tolerance for LocalT1");
+    }
+    if (options.t1_max_iterations == 0) {
+      throw std::invalid_argument("SmoothLocalTriples requires t1_max_iterations >= 1 for LocalT1");
+    }
+  }
   if (options.enable_tno_filter &&
       (!std::isfinite(options.tno_lo) || !std::isfinite(options.tno_hi) ||
        options.tno_hi <= options.tno_lo)) {
@@ -1775,6 +1817,7 @@ SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
   res.orbital_triples_energies = t_summary.orbital_triples_energies;
   res.localization_rotation = base.localization_rotation;
   res.canonical_mo_coeffs = base.canonical_mo_coeffs;
+  res.canonical_mo_energies = base.canonical_mo_energies;
   res.obs_overlap = base.obs_overlap;
   res.scf_density = base.scf_density;
   res.ccsd_iterations = base.ccsd_iterations;
