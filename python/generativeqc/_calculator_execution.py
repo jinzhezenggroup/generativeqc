@@ -171,6 +171,7 @@ class _CalculatorExecutionMixin:
         ):
             self._capabilities = replace(self._capabilities, supports_batch=False)
         from ._cpu_force_resources import (
+            qualified_all_electron_basis,
             qualified_basis,
             qualified_direct_semilocal_context,
         )
@@ -223,12 +224,22 @@ class _CalculatorExecutionMixin:
             and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
         )
+        automatic_cuda_df = (
+            self._automatic_libxc_name is not None
+            and self._device_name == "cuda"
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and self._dispersion_method_ir is None
+        )
         automatic_cuda_force = False
         if (
             (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
             and self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_FP64
-            and (density_fitting_mode == _native.DENSITY_FITTING_NONE or wb97x_df)
+            and (
+                density_fitting_mode == _native.DENSITY_FITTING_NONE
+                or wb97x_df
+                or automatic_cuda_df
+            )
             and self._ks_options.xc_schedule == "device_fused"
             and not basis_has_ecp
         ):
@@ -247,9 +258,38 @@ class _CalculatorExecutionMixin:
                     self._density_fitting_memory_budget_bytes,
                     self._density_fitting_relative_threshold,
                 )
-                if wb97x_df
+                if (wb97x_df or automatic_cuda_df)
                 else None,
             )
+        automatic_cpu_direct_force = (
+            self._automatic_libxc_name is not None
+            and self._device_name == "cpu"
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._precision_mode == _native.PRECISION_FP64
+            and not basis_has_ecp
+            and self._dispersion_method_ir is None
+            and self._ks_options is not None
+            and self._ks_options.execution_plan.nonlocal_correlation is None
+            and all(
+                term.operator == "full-range"
+                for term in self._ks_options.execution_plan.exchange
+            )
+            and qualified_all_electron_basis(self._basis)
+        )
+        automatic_cpu_df_force = (
+            self._automatic_libxc_name is not None
+            and self._device_name == "cpu"
+            and density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+            and self._precision_mode == _native.PRECISION_FP64
+            and not basis_has_ecp
+            and self._dispersion_method_ir is None
+            and self._ks_options is not None
+            and self._ks_options.execution_plan.nonlocal_correlation is None
+            and all(
+                term.operator == "full-range"
+                for term in self._ks_options.execution_plan.exchange
+            )
+        )
         semilocal_force = (
             (
                 (self._automatic_libxc_name is None and not self._cuda_libxc_recipe)
@@ -382,12 +422,14 @@ class _CalculatorExecutionMixin:
                     and (
                         semilocal_force
                         or automatic_cuda_force
+                        or automatic_cpu_direct_force
                         or cpu_composed_all_electron_force
                         or cuda_hybrid_force
                         or cuda_nonlocal_force
                     )
                 )
-                or (wb97x_df and automatic_cuda_force)
+                or ((wb97x_df or automatic_cuda_df) and automatic_cuda_force)
+                or automatic_cpu_df_force
                 or density_fitted_force
                 or (
                     self._ks_options is not None

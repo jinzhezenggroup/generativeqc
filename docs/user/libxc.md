@@ -112,16 +112,25 @@ result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 ```
 
 CUDA automatic forces currently require strict FP64, device-fused XC,
-all-electron s/p bases, Direct J/K, and three partition iterations.
-The canonical WB97X RKS recipe supports spherical orbital shells through d,
-including spherical 6-31G(d), with Direct or
-[complete RI-J/K](dft_density_fitting.md#cuda-wb97x-rks). Prepared replay
-rechecks the current state and resources. CPU force admission uses the native
-resource estimate. An unsupported force request raises an error.
+all-electron bases, and three partition iterations. Automatic Libxc
+semilocal and full-range global-hybrid programs reuse the shared stationary
+Direct and DF integral owners: Direct forces admit Cartesian and spherical
+orbital shells through d plus spherical f shells (Cartesian f Direct forces
+fail closed), and explicit `density_fitting="cuda"` forces admit Cartesian
+and spherical orbital shells through f (auxiliary through g) when the
+prepared DF metric passes fixed-cutoff response validation. Automatic CPU
+forces similarly support strict-FP64 all-electron Direct and explicit
+`density_fitting="cpu"` orbital shells through f. Range/VV10 catalog
+recipes keep their own basis contract (the canonical WB97X RKS recipe
+supports spherical orbital shells through d, including spherical 6-31G(d),
+with Direct or [complete RI-J/K](dft_density_fitting.md#cuda-wb97x-rks)).
+Prepared replay rechecks the current state and resources. CPU force
+admission uses the native resource estimate. An unsupported force request
+raises an error.
 
 Backend-neutral `method_capabilities()` remains conservatively energy-only.
 `Calculator.capabilities` and the installed native preparation boundary describe
-the selected context. Automatic CUDA DF/ECP forces, Fast/mixed force arithmetic,
+the selected context. Automatic ECP forces, Fast/mixed force arithmetic,
 and automatic response/Hessian/HVP coverage are not implied by semilocal energy
 or first-force success. In particular, the physical empty-spin particle-birth
 guard remains active; pointwise boundary agreement does not qualify a

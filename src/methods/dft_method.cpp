@@ -432,20 +432,20 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // ECP uses the same variational SCF point for second order, but this binding
   // serves standalone forces; never borrow the old or the new point for them.
   if (execution_plan.generated_split_hybrid && !all_electron) return {};
-  // The custom point module supplies feature derivatives only. Reuse the
-  // existing qualified geometry and Direct/DF integral owners (Cartesian and
-  // spherical through d for Direct, spherical f for Direct, and Cartesian or
-  // spherical through f for CUDA DF-J) without widening named automatic
-  // programs.
-  const bool user_fitted = execution_plan.user_point &&
-                           options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
-  const bool user_spherical_f_direct =
-      execution_plan.user_point &&
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE && representation &&
-      *representation == core::kSphericalBasis;
-  const auto point_angular_limit =
-      !execution_plan.user_point ? 1U : ((user_fitted || user_spherical_f_direct) ? 3U : 2U);
   const auto* catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
+  // Automatic Libxc semilocal/global-hybrid and custom user point programs
+  // supply feature derivatives only. They share the qualified stationary
+  // geometry and Direct/DF integral owners: Cartesian and spherical through d
+  // plus spherical f for Direct, and Cartesian or spherical through f for
+  // explicit CUDA DF (keeping range/VV10 catalog recipes on their own contract).
+  const bool automatic_point =
+      static_cast<bool>(execution_plan.automatic_program) && !catalog_recipe;
+  const bool automatic_fitted =
+      automatic_point && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
+  const bool automatic_spherical_f_direct =
+      automatic_point && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+      representation && *representation == core::kSphericalBasis;
+  const auto point_angular_limit = (automatic_fitted || automatic_spherical_f_direct) ? 3U : 2U;
   // WB97X RKS shares the spherical d-shell geometry across radial providers.
   const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
   const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
@@ -455,7 +455,7 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   if ((execution_plan.automatic_program || catalog_recipe) &&
       (!all_electron ||
        (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_wb97x_rks &&
-        !user_fitted) ||
+        !automatic_fitted) ||
        maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
@@ -538,16 +538,17 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       (options.precision_mode == GENERATIVEQC_PRECISION_FP64 || auto_strict) &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const bool exact_spherical_user_xc_f =
-      exact && all_electron && maximum_angular == 3 && execution_plan.user_point &&
-      representation && *representation == core::kSphericalBasis &&
+  const bool exact_spherical_automatic_f =
+      exact && all_electron && maximum_angular == 3 && automatic_point && representation &&
+      *representation == core::kSphericalBasis &&
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const auto maximum_direct_angular =
-      exact && !exact_spherical_pbe_rks_f && !exact_spherical_wb97mv_f && !exact_spherical_user_xc_f
-          ? 2U
-          : 3U;
+  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f &&
+                                              !exact_spherical_wb97mv_f &&
+                                              !exact_spherical_automatic_f
+                                          ? 2U
+                                          : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict && !application &&
@@ -869,7 +870,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                backend == GENERATIVEQC_BACKEND_CUDA &&
                                !execution_plan_.density_fitted_range_exchange &&
                                !ks_is_wb97x_rks(execution_plan_) &&
-                               !(execution_plan_.user_point && execution_plan_.user_stationary))
+                               (dft::generated::host_range_point(execution_plan_.functional) !=
+                                    nullptr ||
+                                !(execution_plan_.user_point
+                                      ? static_cast<bool>(execution_plan_.user_stationary)
+                                      : dft::automatic_stationary_derivative_order(
+                                            ks_xc_functional_code(execution_plan_),
+                                            ks_scf_domain_version(execution_plan_),
+                                            execution_plan_.spin_channels) != 0)))
                           ? 0U
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
@@ -3102,7 +3110,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
          (execution_plan_.density_fitted_range_exchange &&
           !range_correction_->density_fitting_response_valid())))
       return {};
-    if (execution_plan_.user_point &&
+    if (execution_plan_.automatic_program &&
+        !dft::generated::host_range_point(execution_plan_.functional) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
         !fock_.density_fitting_response_valid())
       return {};
