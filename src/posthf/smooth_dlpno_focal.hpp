@@ -151,6 +151,9 @@ struct SmoothDlpnoFocalRequest {
   /** Shared F12 metric and CABS+ thresholds. */
   double metric_relative_threshold{1.0e-10};
   double cabs_eigenvalue_threshold{1.0e-8};
+  /** Optional host/device memory budgets in bytes (0 = unbounded). */
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 

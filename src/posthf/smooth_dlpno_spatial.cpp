@@ -986,6 +986,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
   res.localization_rotation = u_loc;
   res.orbital_mp2_energies = orbital_mp2_energies;
   res.canonical_mo_coeffs = ref.c_mo;
+  res.canonical_mo_energies = ref.eps;
   res.localized_occ_coeffs = l_occ;
   res.global_metric_rank = ref.j_kept.size();
   res.obs_overlap = ref.one_e.overlap;

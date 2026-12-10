@@ -125,6 +125,9 @@ struct SmoothPairLocalF12Options {
 
   /** Optional warm-start AO spin-orbital density for cross-basis same-root SCF locking. */
   std::vector<double> initial_density;
+  /** Optional host/device memory budgets in bytes (0 = unbounded). */
+  std::size_t host_memory_budget_bytes{0};
+  std::size_t device_memory_budget_bytes{0};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 

@@ -89,6 +89,7 @@ struct SmoothLocalTriplesResult {
   std::vector<double> orbital_triples_energies;
   std::vector<double> localization_rotation;
   std::vector<double> canonical_mo_coeffs;
+  std::vector<double> canonical_mo_energies;
   std::vector<double> obs_overlap;
   std::vector<double> scf_density;
   std::size_t ccsd_iterations{0};

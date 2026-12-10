@@ -17,6 +17,7 @@
 #include "f12/generated_f12_robust_df_pair_cpu.hpp"
 #include "f12/generated_smooth_local_f12_cpu.hpp"
 #include "f12/generated_smooth_spatial_cpu.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "posthf/smooth_dlpno.hpp"
@@ -1075,6 +1076,26 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     throw std::invalid_argument(
         "SmoothPairLocalF12Options::triples_model requires include_ccsd = true");
   }
+  auto check_window = [](bool enabled, double lo, double hi, const char* name) {
+    if (!enabled) return;
+    if (!std::isfinite(lo) || !std::isfinite(hi) || !(lo < hi)) {
+      throw std::invalid_argument(std::string("SmoothPairLocalF12Options ") + name +
+                                  " requires finite lo < hi");
+    }
+  };
+  check_window(options.enable_pair_screening, options.pair_lo, options.pair_hi, "pair window");
+  check_window(options.enable_pao_domain, options.pao_lo, options.pao_hi, "PAO window");
+  check_window(options.enable_pao_domain && options.use_pao_spectral_quintic, options.pao_spec_lo,
+               options.pao_spec_hi, "PAO spectral window");
+  check_window(options.enable_local_fitting, options.fit_lo, options.fit_hi, "fit window");
+  check_window(options.enable_local_cabs, options.cabs_lo, options.cabs_hi, "CABS window");
+  check_window(options.enable_mp2_pno, options.mp2_n_lo, options.mp2_n_hi, "MP2-PNO window");
+  check_window(options.include_ccsd && options.enable_pno_filter, options.pno_n_lo,
+               options.pno_n_hi, "CC-PNO window");
+  check_window(options.triples_model != SmoothTriplesModel::None && options.enable_tno_filter,
+               options.tno_lo, options.tno_hi, "TNO window");
+  check_window(options.triples_model != SmoothTriplesModel::None && options.enable_triple_screening,
+               options.triple_lo, options.triple_hi, "triple screening window");
 
   const tensor::CpuLinalgPlan& plan = options.linalg_plan;
   detail::ScopedSmoothPlan scoped_plan(plan);
@@ -1094,6 +1115,8 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   f12_opts.initial_density = options.initial_density;
   f12_opts.skip_f12_geminals = !options.enable_f12;
   f12_opts.allow_empty_cabs = !options.enable_f12;
+  f12_opts.host_memory_budget_bytes = options.host_memory_budget_bytes;
+  f12_opts.device_memory_budget_bytes = options.device_memory_budget_bytes;
   f12_opts.linalg_plan = plan;
 
   const auto session = f12::MolecularF12ForceSession::prepare(
@@ -1123,6 +1146,19 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   const std::size_t ov = n_act * n_vir;
   const std::size_t vv = n_vir * n_vir;
   const std::size_t c_dim = std::max<std::size_t>(1, n_cabs);
+
+  if (options.host_memory_budget_bytes > 0) {
+    const std::size_t n_pairs_est = n_act * (n_act + 1) / 2;
+    const std::size_t req_elems =
+        2 * oo * vv + n_pairs_est * (n_aux * n_ri + n_mo_full * n_mo_full);
+    const std::size_t req_bytes = req_elems * sizeof(double);
+    if (req_bytes > options.host_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                "SmoothPairLocalF12 host memory budget exceeded: required ~" +
+                                    std::to_string(req_bytes) + " bytes > budget " +
+                                    std::to_string(options.host_memory_budget_bytes) + " bytes");
+    }
+  }
 
   const bool f12_active = options.enable_f12 && (n_cabs > 0);
   const std::vector<double>& b_mo_corr = session.b_mo_corr();

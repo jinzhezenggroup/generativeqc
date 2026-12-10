@@ -144,13 +144,6 @@ std::vector<core::Atom> make_asymmetric_h2o() {
   };
 }
 
-std::vector<core::Atom> make_lih(double r_bohr) {
-  return {
-      core::Atom{3, {0.0, 0.0, 0.0}},
-      core::Atom{1, {0.0, 0.0, r_bohr}},
-  };
-}
-
 std::vector<core::Atom> shift_coord(const std::vector<core::Atom>& atoms, std::size_t coord,
                                     double delta) {
   auto out = atoms;

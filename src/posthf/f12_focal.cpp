@@ -1112,6 +1112,8 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     sreq.cross_basis_warm_start = request.cross_basis_warm_start;
     sreq.metric_relative_threshold = request.metric_relative_threshold;
     sreq.cabs_eigenvalue_threshold = request.cabs_eigenvalue_threshold;
+    sreq.host_memory_budget_bytes = request.host_memory_budget_bytes;
+    sreq.device_memory_budget_bytes = request.device_memory_budget_bytes;
     sreq.linalg_plan = request.linalg_plan;
 
     const auto sres = local_cc::execute_smooth_dlpno_focal_cpu(sreq);

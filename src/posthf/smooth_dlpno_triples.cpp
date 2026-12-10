@@ -1781,6 +1781,7 @@ SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
   res.orbital_triples_energies = t_summary.orbital_triples_energies;
   res.localization_rotation = base.localization_rotation;
   res.canonical_mo_coeffs = base.canonical_mo_coeffs;
+  res.canonical_mo_energies = base.canonical_mo_energies;
   res.obs_overlap = base.obs_overlap;
   res.scf_density = base.scf_density;
   res.ccsd_iterations = base.ccsd_iterations;

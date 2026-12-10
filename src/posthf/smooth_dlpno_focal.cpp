@@ -377,8 +377,9 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       throw std::invalid_argument(
           "SmoothDlpnoFocal pair-local (T+) requires F12 enabled and cabs_system on triples slot");
     }
-    const core::System& cabs_ref =
-        slot.cabs_system.has_value() ? *slot.cabs_system : slot.obs_system;
+    core::System empty_cabs = slot.obs_system;
+    empty_cabs.shells.clear();
+    const core::System& cabs_ref = f12_available ? *slot.cabs_system : empty_cabs;
     const auto& sp = req.rhf_options.spatial_cc_options;
     const auto& cc = sp.ccsd_options;
     if (sp.hard_spatial_domain || sp.mp2_mode == SmoothMp2Mode::HardMp2Pno ||
@@ -393,6 +394,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     lopts.slater_beta = slot.slater_beta;
     lopts.metric_relative_threshold = req.metric_relative_threshold;
     lopts.cabs_eigenvalue_threshold = req.cabs_eigenvalue_threshold;
+    lopts.host_memory_budget_bytes = req.host_memory_budget_bytes;
+    lopts.device_memory_budget_bytes = req.device_memory_budget_bytes;
     lopts.n_frozen_core = cc.n_frozen_core;
     lopts.frozen_core_policy = req.frozen_core_policy;
     lopts.use_shell_character_frozen_core = req.use_shell_character_frozen_core;
@@ -550,15 +553,17 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   double cabs_e = 0.0;
   std::vector<double> cabs_f(ncoord, 0.0);
 
-  auto check_prefix_shell_char = [&](const std::vector<double>& c_mo, std::size_t n_occ_full,
+  auto check_prefix_shell_char = [&](const std::vector<double>& c_mo,
+                                     const std::vector<double>& eps_mo, std::size_t n_occ_full,
                                      std::size_t n_mo_full) {
     if (!req.frozen_core_policy.has_value() || !req.use_shell_character_frozen_core) return;
     const std::size_t nbf = c_mo.size() / n_mo_full;
     std::vector<double> s_ao(nbf * nbf, 0.0);
     integrals::cross_overlap(slot.obs_system, slot.obs_system, s_ao);
     const auto occ_sp = f12::resolve_molecular_occupied_space_cpu(
-        slot.obs_system, s_ao, c_mo, {}, n_occ_full, 0, {}, req.frozen_core_policy, true, 0.0,
-        req.linalg_plan, "SmoothDlpnoFocal(hybrid)", false, "rhf");
+        slot.obs_system, s_ao, c_mo, eps_mo, n_occ_full, 0, {}, req.frozen_core_policy, true,
+        req.frozen_core_min_shell_gap_eh, req.linalg_plan, "SmoothDlpnoFocal(hybrid)", false,
+        "rhf");
     bool is_prefix = (occ_sp.frozen_indices.size() == n_frz);
     for (std::size_t k = 0; is_prefix && k < n_frz; ++k) {
       if (occ_sp.frozen_indices[k] != k) is_prefix = false;
@@ -630,7 +635,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       sp_opts.ccsd_options.initial_density.clear();
     }
     const auto sr = compute_smooth_spatial_dlpno_cpu(slot.obs_system, slot.df_aux_system, sp_opts);
-    check_prefix_shell_char(sr.canonical_mo_coeffs, sr.n_occ, sr.n_occ + sr.n_vir);
+    check_prefix_shell_char(sr.canonical_mo_coeffs, sr.canonical_mo_energies, sr.n_occ,
+                            sr.n_occ + sr.n_vir);
     if (do_f12) {
       (void)run_matched_f12(sr.hf_energy, sr.canonical_mo_coeffs, sr.n_occ + sr.n_vir,
                             sr.n_active_occ, sr.scf_density, {}, {});
@@ -673,7 +679,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
   if (!want_tplus) {
     const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
-    check_prefix_shell_char(tr.canonical_mo_coeffs, tr.n_occ, tr.n_occ + tr.n_vir);
+    check_prefix_shell_char(tr.canonical_mo_coeffs, tr.canonical_mo_energies, tr.n_occ,
+                            tr.n_occ + tr.n_vir);
     if (do_f12) {
       (void)run_matched_f12(tr.hf_energy, tr.canonical_mo_coeffs, tr.n_occ + tr.n_vir,
                             tr.n_active_occ, tr.scf_density, {}, {});
@@ -800,7 +807,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
   const auto tr = detail::compute_smooth_local_triples_with_tplus_hook(
       slot.obs_system, slot.df_aux_system, topts, &tplus_hook);
-  check_prefix_shell_char(tr.canonical_mo_coeffs, tr.n_occ, tr.n_occ + tr.n_vir);
+  check_prefix_shell_char(tr.canonical_mo_coeffs, tr.canonical_mo_energies, tr.n_occ,
+                          tr.n_occ + tr.n_vir);
   out.hf_energy = tr.hf_energy;
   out.n_occ = tr.n_occ;
   out.n_occ_beta = 0;
@@ -880,31 +888,67 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
           ? f12::f12_frozen_core_orbitals_for_system(ref_sys, *request.frozen_core_policy)
           : (use_uhf ? request.uhf_options.n_frozen_core
                      : request.rhf_options.spatial_cc_options.ccsd_options.n_frozen_core);
-  if (request.delta_cv_slot.has_value()) {
-    const auto& cv_o = request.delta_cv_slot->options;
-    if (request.frozen_core_policy.has_value()) {
-      if (cv_o.frozen_core_policy.has_value() &&
-          *cv_o.frozen_core_policy != *request.frozen_core_policy) {
-        throw std::invalid_argument(
-            "SmoothDlpnoFocal delta_cv_slot.options.frozen_core_policy conflicts with "
-            "request.frozen_core_policy");
-      }
-      if (!cv_o.frozen_core_policy.has_value() && cv_o.n_frozen_valence != 0 &&
-          cv_o.n_frozen_valence != main_n_frozen_core) {
-        throw std::invalid_argument(
-            "SmoothDlpnoFocal delta_cv_slot.options.n_frozen_valence conflicts with "
-            "request.frozen_core_policy");
-      }
-    } else if (cv_o.frozen_core_policy.has_value()) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal delta_cv_slot.options.frozen_core_policy cannot override numeric "
-          "frozen-core count");
-    } else if (cv_o.n_frozen_valence != main_n_frozen_core) {
-      throw std::invalid_argument(
-          "SmoothDlpnoFocal delta_cv_slot.options.n_frozen_valence (" +
-          std::to_string(cv_o.n_frozen_valence) + ") must match primary frozen-core count (" +
-          std::to_string(main_n_frozen_core) + ") to prevent core-valence double counting");
+  auto resolve_additive_opts = [&](const f12::F12AdditiveSlot& slot,
+                                   const char* slot_label) -> f12::F12CorrectionOptions {
+    const auto& in_opts = slot.options;
+    if (!in_opts.frozen_valence_indices.empty()) {
+      throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                  ".options.frozen_valence_indices cannot override primary "
+                                  "frozen-core space");
     }
+    f12::F12CorrectionOptions resolved = in_opts;
+    if (request.frozen_core_policy.has_value()) {
+      if (in_opts.frozen_core_policy.has_value()) {
+        if (*in_opts.frozen_core_policy != *request.frozen_core_policy) {
+          throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                      ".options.frozen_core_policy conflicts with "
+                                      "request.frozen_core_policy");
+        }
+        if (in_opts.use_shell_character_frozen_core && !request.use_shell_character_frozen_core) {
+          throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                      " shell-character frozen core conflicts with primary");
+        }
+      } else if (in_opts.n_frozen_valence != 0) {
+        throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                    ".options.n_frozen_valence (" +
+                                    std::to_string(in_opts.n_frozen_valence) +
+                                    ") cannot override request.frozen_core_policy with a numeric "
+                                    "count; leave n_frozen_valence=0 to inherit or specify the "
+                                    "matching named policy");
+      }
+      // Inherit or harmonize primary named policy, shell-character setting, and gap guard (#3602).
+      resolved.frozen_core_policy = request.frozen_core_policy;
+      resolved.use_shell_character_frozen_core = request.use_shell_character_frozen_core;
+      resolved.frozen_core_min_shell_gap_eh = request.frozen_core_min_shell_gap_eh;
+    } else if (in_opts.frozen_core_policy.has_value()) {
+      throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                  ".options.frozen_core_policy cannot override numeric "
+                                  "frozen-core count");
+    } else {
+      if (in_opts.use_shell_character_frozen_core) {
+        throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
+                                    " shell-character frozen core requires named "
+                                    "request.frozen_core_policy");
+      }
+      // COUNT(0) inherits primary numeric frozen-core count; explicit nonzero count must match.
+      if (in_opts.n_frozen_valence == 0) {
+        resolved.n_frozen_valence = main_n_frozen_core;
+      } else if (in_opts.n_frozen_valence != main_n_frozen_core) {
+        throw std::invalid_argument(
+            std::string("SmoothDlpnoFocal ") + slot_label + ".options.n_frozen_valence (" +
+            std::to_string(in_opts.n_frozen_valence) + ") must match primary frozen-core count (" +
+            std::to_string(main_n_frozen_core) + ") to prevent core-valence double counting");
+      }
+    }
+    return resolved;
+  };
+  std::optional<f12::F12CorrectionOptions> resolved_cv_opts;
+  if (request.delta_cv_slot.has_value()) {
+    resolved_cv_opts = resolve_additive_opts(*request.delta_cv_slot, "delta_cv_slot");
+  }
+  std::optional<f12::F12CorrectionOptions> resolved_sr_opts;
+  if (request.delta_sr_slot.has_value()) {
+    resolved_sr_opts = resolve_additive_opts(*request.delta_sr_slot, "delta_sr_slot");
   }
 
   SmoothDlpnoFocalResult res{};
@@ -1056,6 +1100,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     try {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
                        slot_enable_f12, triples_only_slot, SlotSeedPolicy::UseProjected, &warm);
+    } catch (const generativeqc::Error&) {
+      throw;
     } catch (const std::runtime_error&) {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
                        slot_enable_f12, triples_only_slot, SlotSeedPolicy::ForceCold, nullptr);
@@ -1144,7 +1190,11 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
                 cc_hi.backend_name);
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         res.provenance.cbs_triples_active = true;
-        record_triples_prov(cc_lo, "ccsd_low", w_tri_lo);
+        if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
+          record_triples_prov(cc_lo, "ccsd_low", w_tri_lo);
+        } else {
+          record_triples_prov(cc_hi, "ccsd_high", w_tri_hi);
+        }
         res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
         res.provenance.tplus_high_orbital_scales = cc_hi.tplus_orbital_scales;
         push_comp("local_triples_low", w_tri_lo, cc_lo.triples_e, cc_lo.triples_f,
@@ -1188,7 +1238,11 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       record_slot_prov(tri_hi);
       push_continuity_state("high_triples", tri_hi);
       res.provenance.contraction_work += tri_hi.work;
-      record_triples_prov(tri_lo, "triples_low", w_tri_lo);
+      if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
+        record_triples_prov(tri_lo, "triples_low", w_tri_lo);
+      } else {
+        record_triples_prov(tri_hi, "triples_high", w_tri_hi);
+      }
       res.provenance.tplus_high_scale_factor = tri_hi.tplus_scale;
       res.provenance.tplus_high_orbital_scales = tri_hi.tplus_orbital_scales;
       push_comp("local_triples_low", w_tri_lo, tri_lo.triples_e, tri_lo.triples_f,
@@ -1253,21 +1307,38 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
           resolve_smooth_mp2_window(sp.mp2_preset, sp.mp2_n_lo, sp.mp2_n_hi);
       lcv.mp2_n_lo = res_mp2_lo;
       lcv.mp2_n_hi = res_mp2_hi;
-      lcv.use_shell_character_frozen_core = cv_slot.options.use_shell_character_frozen_core;
-      lcv.frozen_core_min_shell_gap_eh = cv_slot.options.frozen_core_min_shell_gap_eh;
+      lcv.use_shell_character_frozen_core = resolved_cv_opts->use_shell_character_frozen_core;
+      lcv.frozen_core_min_shell_gap_eh = resolved_cv_opts->frozen_core_min_shell_gap_eh;
+      lcv.host_memory_budget_bytes = request.host_memory_budget_bytes;
+      lcv.device_memory_budget_bytes = request.device_memory_budget_bytes;
       lcv.linalg_plan = request.linalg_plan;
-      lcv.initial_density = cv_slot.options.initial_density;
+      lcv.initial_density = resolved_cv_opts->initial_density;
+      bool injected_warm = false;
       if (lcv.initial_density.empty()) {
         lcv.initial_density = try_warm_density(cv_slot.obs_system);
+        injected_warm = !lcv.initial_density.empty();
       }
-      lcv.n_frozen_core = cv_slot.options.n_frozen_cv;
-      lcv.frozen_core_policy = cv_slot.options.cv_frozen_core_policy;
-      const auto r_cv = compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, cv_slot.obs_system,
-                                                          cv_slot.df_aux_system, lcv);
-      lcv.n_frozen_core = cv_slot.options.n_frozen_valence;
-      lcv.frozen_core_policy = cv_slot.options.frozen_core_policy;
-      const auto r_val = compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, cv_slot.obs_system,
-                                                           cv_slot.df_aux_system, lcv);
+      core::System empty_cabs = cv_slot.obs_system;
+      empty_cabs.shells.clear();
+      auto run_local_cv = [&](SmoothPairLocalF12Options opts) -> SmoothPairLocalF12Result {
+        try {
+          return compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, empty_cabs,
+                                                   cv_slot.df_aux_system, opts);
+        } catch (const generativeqc::Error&) {
+          throw;
+        } catch (const std::runtime_error&) {
+          if (!injected_warm) throw;
+          opts.initial_density.clear();
+          return compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, empty_cabs,
+                                                   cv_slot.df_aux_system, opts);
+        }
+      };
+      lcv.n_frozen_core = resolved_cv_opts->n_frozen_cv;
+      lcv.frozen_core_policy = resolved_cv_opts->cv_frozen_core_policy;
+      const auto r_cv = run_local_cv(lcv);
+      lcv.n_frozen_core = resolved_cv_opts->n_frozen_valence;
+      lcv.frozen_core_policy = resolved_cv_opts->frozen_core_policy;
+      const auto r_val = run_local_cv(lcv);
       const double hf_diff = std::abs(r_cv.hf_energy - r_val.hf_energy);
       if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
         throw std::runtime_error(
@@ -1287,12 +1358,14 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       push_comp("delta_cv_local", 1.0, e_dcv, f_dcv, res.delta_cv_energy, res.delta_cv_forces, 0,
                 cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "pair_local_delta_cv_mp2", r_cv.backend_name);
     } else if (!use_uhf) {
-      f12::F12CorrectionOptions cv_opts = cv_slot.options;
+      f12::F12CorrectionOptions cv_opts = *resolved_cv_opts;
       if (cv_slot.df_jk_aux_system.has_value()) {
         cv_opts.df_jk_aux_system = &(*cv_slot.df_jk_aux_system);
       }
       cv_opts.compute_forces = do_forces;
       cv_opts.metric_relative_threshold = request.metric_relative_threshold;
+      cv_opts.host_memory_budget_bytes = request.host_memory_budget_bytes;
+      cv_opts.device_memory_budget_bytes = request.device_memory_budget_bytes;
       cv_opts.linalg_plan = request.linalg_plan;
       bool injected_warm = false;
       if (cv_opts.initial_density.empty()) {
@@ -1302,6 +1375,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       f12::DeltaCvResult cv{};
       try {
         cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+      } catch (const generativeqc::Error&) {
+        throw;
       } catch (const std::runtime_error&) {
         if (!injected_warm) throw;
         cv_opts.initial_density.clear();
@@ -1323,16 +1398,16 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       u_cv.compute_forces = do_forces;
       u_cv.metric_relative_threshold = request.metric_relative_threshold;
       u_cv.linalg_plan = request.linalg_plan;
-      u_cv.n_frozen_core = cv_slot.options.cv_frozen_core_policy.has_value()
+      u_cv.n_frozen_core = resolved_cv_opts->cv_frozen_core_policy.has_value()
                                ? f12::f12_frozen_core_orbitals_for_system(
-                                     cv_slot.obs_system, *cv_slot.options.cv_frozen_core_policy)
-                               : cv_slot.options.n_frozen_cv;
+                                     cv_slot.obs_system, *resolved_cv_opts->cv_frozen_core_policy)
+                               : resolved_cv_opts->n_frozen_cv;
       const auto r_cv =
           compute_smooth_uhf_dlpno_cpu(cv_slot.obs_system, cv_slot.df_aux_system, u_cv);
-      u_cv.n_frozen_core = cv_slot.options.frozen_core_policy.has_value()
+      u_cv.n_frozen_core = resolved_cv_opts->frozen_core_policy.has_value()
                                ? f12::f12_frozen_core_orbitals_for_system(
-                                     cv_slot.obs_system, *cv_slot.options.frozen_core_policy)
-                               : cv_slot.options.n_frozen_valence;
+                                     cv_slot.obs_system, *resolved_cv_opts->frozen_core_policy)
+                               : resolved_cv_opts->n_frozen_valence;
       const auto r_val =
           compute_smooth_uhf_dlpno_cpu(cv_slot.obs_system, cv_slot.df_aux_system, u_cv);
       const double e_dcv = r_cv.mp2_corr_energy - r_val.mp2_corr_energy;
@@ -1360,7 +1435,7 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
             : (sr_slot.options.df_jk_aux_system != nullptr
                    ? molecule::ao_count(*sr_slot.options.df_jk_aux_system)
                    : sr_n_aux);
-    f12::F12CorrectionOptions sr_opts = sr_slot.options;
+    f12::F12CorrectionOptions sr_opts = *resolved_sr_opts;
     if (sr_slot.df_jk_aux_system.has_value()) {
       sr_opts.df_jk_aux_system = &(*sr_slot.df_jk_aux_system);
     }
@@ -1368,6 +1443,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         use_uhf || sr_opts.unrestricted || (sr_slot.obs_system.multiplicity != 1);
     sr_opts.compute_forces = do_forces;
     sr_opts.metric_relative_threshold = request.metric_relative_threshold;
+    sr_opts.host_memory_budget_bytes = request.host_memory_budget_bytes;
+    sr_opts.device_memory_budget_bytes = request.device_memory_budget_bytes;
     sr_opts.linalg_plan = request.linalg_plan;
     bool injected_warm = false;
     if (!sr_opts.unrestricted && sr_opts.initial_density.empty()) {
@@ -1377,6 +1454,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     f12::DeltaSrResult sr{};
     try {
       sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+    } catch (const generativeqc::Error&) {
+      throw;
     } catch (const std::runtime_error&) {
       if (!injected_warm) throw;
       sr_opts.initial_density.clear();
