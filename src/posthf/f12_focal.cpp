@@ -879,7 +879,10 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
   validate_focal_request_geometry(request);
   const bool use_uhf = request.unrestricted || (request.primary_slot.obs_system.multiplicity != 1);
 
-  if (request.high_ccsd_slot.has_value() && !request.ccsd_slot.has_value()) {
+  // Canonical focal requires an explicit ccsd_slot whenever high_ccsd_slot is supplied; Smooth
+  // focal permits omitting ccsd_slot and uses primary_slot as the low CC CBS endpoint.
+  if (!request.smooth_dlpno.enabled && request.high_ccsd_slot.has_value() &&
+      !request.ccsd_slot.has_value()) {
     throw std::invalid_argument(
         "F12FocalRequest high_ccsd_slot requires ccsd_slot to be specified");
   }
@@ -908,7 +911,9 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
         "F12FocalRequest independent triples_slot with TPlusConventionalAmplitudes requires "
         "triples_enable_f12 = true");
   }
-  if (!request.triples_slot.has_value() && request.ccsd_slot.has_value() &&
+  if (!request.triples_slot.has_value() &&
+      (request.ccsd_slot.has_value() ||
+       (request.smooth_dlpno.enabled && request.high_ccsd_slot.has_value())) &&
       request.triples_model == F12TriplesModel::TPlusConventionalAmplitudes &&
       !request.ccsd_enable_f12) {
     throw std::invalid_argument(
@@ -970,10 +975,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     sreq.cabs_lo = sd.cabs_lo;
     sreq.cabs_hi = sd.cabs_hi;
     sreq.use_local_delta_cv = sd.use_local_delta_cv;
-    sreq.include_ccsd = request.ccsd_slot.has_value();
+    sreq.include_ccsd = request.ccsd_slot.has_value() || request.high_ccsd_slot.has_value();
 
-    const bool has_triples_target =
-        request.triples_slot.has_value() || request.ccsd_slot.has_value();
+    const bool has_triples_target = request.triples_slot.has_value() ||
+                                    request.ccsd_slot.has_value() ||
+                                    request.high_ccsd_slot.has_value();
     const bool triples_slot_f12 =
         request.triples_slot.has_value() ? request.triples_enable_f12 : request.ccsd_enable_f12;
     const bool use_tplus =

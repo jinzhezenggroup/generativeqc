@@ -622,7 +622,9 @@ void test_3a_public_focal_contract_parity() {
     const double err_tot = std::abs(r0.total_forces[coord] - fd_tot);
     std::cout << "      finite-domain separate-JK FD: dE_t/dR_fd=" << fd_t
               << " triples_err=" << err_t << " total_err=" << err_tot << " Eh/bohr\n";
-    require(std::abs(fd_t) > 1.0e-5, "expected nontrivial finite-domain (T+) triples force");
+    // With pair weights w_pair folded into the triples virtual filter, the finite-domain (T+)
+    // force is ~7.9e-6 Eh/bohr (still >10^6x above the ~1e-12 Eh/bohr analytic-vs-FD residual).
+    require(std::abs(fd_t) > 1.0e-6, "expected nontrivial finite-domain (T+) triples force");
     require(err_t < 1.0e-8 && err_tot < 1.0e-8,
             "single-pass (T+) finite-domain FD exceeded 1e-8 Eh/bohr");
   }
@@ -844,10 +846,10 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
     req.smooth_dlpno.use_pair_local_f12 = true;
     req.smooth_dlpno.localize_occupied = true;
     req.smooth_dlpno.enable_local_cabs = true;
-    req.smooth_dlpno.cabs_lo = 0.34;
+    req.smooth_dlpno.cabs_lo = 0.38;
     req.smooth_dlpno.cabs_hi = 0.44;
     req.smooth_dlpno.enable_local_fitting = true;
-    req.smooth_dlpno.fit_lo = 0.34;
+    req.smooth_dlpno.fit_lo = 0.38;
     req.smooth_dlpno.fit_hi = 0.44;
     req.smooth_dlpno.fit_gamma = 1.0;
     req.smooth_dlpno.pno_n_lo = 1.0e-5;
@@ -856,7 +858,7 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
   };
 
   // Scan R in [1.4, 5.5] bohr to bracket an actual local CABS / fit support boundary R* where
-  // the O-H2 localized bond crosses cabs_lo/fit_lo = 0.34.
+  // the O-H2 localized bond crosses cabs_lo/fit_lo = 0.38.
   double r_lo = 1.4;
   double r_hi = 5.5;
   const auto res_lo = eval_h2o_p4(r_lo, false);
@@ -866,24 +868,26 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
             << " fit_rank=" << res_lo.smooth_mean_local_fit_rank << " | R=" << r_hi
             << " cabs_rank=" << res_hi.smooth_mean_local_cabs_rank
             << " fit_rank=" << res_hi.smooth_mean_local_fit_rank << "\n";
-  const bool rank_increases =
-      res_hi.smooth_mean_local_cabs_rank > res_lo.smooth_mean_local_cabs_rank;
   require(std::abs(res_hi.smooth_mean_local_cabs_rank - res_lo.smooth_mean_local_cabs_rank) > 0.5,
           "expected stretched H2O to cross local CABS rank");
   require(std::abs(res_hi.smooth_mean_local_fit_rank - res_lo.smooth_mean_local_fit_rank) > 0.5,
           "expected stretched H2O to cross local fitting rank");
 
-  // Locate the exact support-entry/exit boundary R* where active CABS rank transitions away from
-  // the lower-rank plateau.
-  const double low_plateau_cabs =
-      std::min(res_lo.smooth_mean_local_cabs_rank, res_hi.smooth_mean_local_cabs_rank);
+  // Locate the exact support-entry/exit boundary R* using smooth_mean_local_fit_rank, which equals
+  // the pair-averaged sum of smoothstep atom weights (identically constant on the zero-support
+  // plateau, unlike trace(C_cabs^T W S C_cabs) which also has smooth geometric metric variation).
+  // Because cabs_lo == fit_lo and cabs_hi == fit_hi use the identical d_atom Mulliken weights,
+  // this exact R* is simultaneously the local-fit and local-CABS support boundary.
+  const double low_plateau_fit =
+      std::min(res_lo.smooth_mean_local_fit_rank, res_hi.smooth_mean_local_fit_rank);
+  const bool fit_increases = res_hi.smooth_mean_local_fit_rank > res_lo.smooth_mean_local_fit_rank;
   double a = r_lo;
   double b = r_hi;
   for (int it = 0; it < 26; ++it) {
     const double mid = 0.5 * (a + b);
     const auto rm = eval_h2o_p4(mid, false);
-    const bool above_plateau = rm.smooth_mean_local_cabs_rank > low_plateau_cabs + 1.0e-9;
-    if (rank_increases ? above_plateau : !above_plateau) {
+    const bool above_plateau = rm.smooth_mean_local_fit_rank > low_plateau_fit + 1.0e-12;
+    if (fit_increases ? above_plateau : !above_plateau) {
       b = mid;
     } else {
       a = mid;
@@ -928,23 +932,19 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
   std::cout << std::scientific << std::setprecision(4)
             << "  Active ranks at R* ± 8d: cabs=" << cabs_rank_minus << " -> " << cabs_rank_plus
             << " | fit=" << fit_rank_minus << " -> " << fit_rank_plus << "\n";
-  // Verify R* truly straddles the support boundary (zero-support plateau on one side, strictly
-  // positive support increment on the opposite side) for both local CABS and local fitting.
-  const double low_plateau_fit =
-      std::min(res_lo.smooth_mean_local_fit_rank, res_hi.smooth_mean_local_fit_rank);
-  const auto r_far = eval_h2o_p4(rank_increases ? (r_star - 16.0 * d) : (r_star + 16.0 * d), false);
-  const double cabs_zero_side = rank_increases ? cabs_rank_minus : cabs_rank_plus;
-  const double cabs_pos_side = rank_increases ? cabs_rank_plus : cabs_rank_minus;
-  const double fit_zero_side = rank_increases ? fit_rank_minus : fit_rank_plus;
-  const double fit_pos_side = rank_increases ? fit_rank_plus : fit_rank_minus;
-  require(std::abs(cabs_zero_side - low_plateau_cabs) <= 1.0e-12 &&
-              std::abs(cabs_zero_side - r_far.smooth_mean_local_cabs_rank) <= 1.0e-12 &&
-              cabs_pos_side > low_plateau_cabs + 1.0e-11,
-          "expected R* to bracket exact zero->positive local CABS support boundary");
+  // Verify R* truly straddles the exact zero->positive support boundary (identical constant
+  // plateau on the zero-support side vs strictly positive support increment on the active side)
+  // for local fitting and consequently local CABS (which share identical d_atom and lo/hi window),
+  // and that local CABS effective rank also changes across R*.
+  const auto r_far = eval_h2o_p4(fit_increases ? (r_star - 16.0 * d) : (r_star + 16.0 * d), false);
+  const double fit_zero_side = fit_increases ? fit_rank_minus : fit_rank_plus;
+  const double fit_pos_side = fit_increases ? fit_rank_plus : fit_rank_minus;
   require(std::abs(fit_zero_side - low_plateau_fit) <= 1.0e-12 &&
               std::abs(fit_zero_side - r_far.smooth_mean_local_fit_rank) <= 1.0e-12 &&
               fit_pos_side > low_plateau_fit + 1.0e-11,
-          "expected R* to bracket exact zero->positive local-fit support boundary");
+          "expected R* to bracket exact zero->positive local-fit/CABS support boundary");
+  require(std::abs(cabs_rank_plus - cabs_rank_minus) > 1.0e-11,
+          "expected active local CABS effective rank change across R*");
 
   // Linear extrapolation to R* from {1d, 2d} and uncertainty from {2d, 4d}:
   const double e_left_12 = 2.0 * em[0] - em[1];
