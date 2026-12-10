@@ -331,3 +331,43 @@ def test_custom_canonical_mixed_schedule_keeps_its_existing_precision() -> None:
     start = source.index("float generated_ddds_mixed_component_value(")
     worker = source[start : source.index("\n}", start) + 2]
     assert "const float sign =" in worker
+
+
+def test_fock_schedule_unroll_policy_is_independent_of_force_schedule() -> None:
+    """Honor fock_schedule.unroll_pair_terms separately from the force schedule.
+
+    Classes such as sm_120 dddp/dpdp/ddds request rolled Fock loops alongside
+    unrolled force loops; overwriting Fock's GENERATIVEQC_PAIR_UNROLL with the
+    force schedule causes severe nested-unroll blowup in cicc/ptxas.
+    """
+    profile = resolve_production_profile(MANIFEST, "sm_120")
+    by_name = {item.spec.name: item for item in profile.selections}
+
+    for rolled_class in ("dddp", "dpdp", "ddds"):
+        selection = by_name[rolled_class]
+        assert selection.fock_schedule is not None
+        assert not selection.fock_schedule.unroll_pair_terms
+        source = emit_production_shard((selection,))
+        assert "GENERATIVEQC_PAIR_UNROLL" not in source
+        comp_start = source.index(f"double generated_{rolled_class}_component_value(")
+        comp_body = source[comp_start : source.index("\n}", comp_start) + 2]
+        assert "#pragma unroll 1\n" in comp_body
+        assert "#pragma unroll\n" not in comp_body
+        task_start = source.index(f"void generated_{rolled_class}_subgroup_fock_task(")
+        task_body = source[task_start : source.index("\n}", task_start) + 2]
+        assert "#pragma unroll 1\n  for (unsigned local_component = 0U;" in task_body
+        assert "#pragma unroll\n  for (unsigned local_component = 0U;" not in task_body
+
+    # Classes with unroll_pair_terms=True on their Fock schedule (including all
+    # shard_6 classes) must keep full unrolling unchanged.
+    for unrolled_class in ("ddss", "ddps", "dppp"):
+        selection = by_name[unrolled_class]
+        assert selection.fock_schedule is not None
+        assert selection.fock_schedule.unroll_pair_terms
+        source = emit_production_shard((selection,))
+        task_start = source.index(
+            f"void generated_{unrolled_class}_subgroup_fock_task("
+        )
+        task_body = source[task_start : source.index("\n}", task_start) + 2]
+        assert "#pragma unroll\n  for (unsigned local_component = 0U;" in task_body
+        assert "#pragma unroll 1\n" not in task_body

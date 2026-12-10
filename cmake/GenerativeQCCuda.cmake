@@ -353,7 +353,7 @@ macro(generativeqc_configure_cuda_backend target)
     # Split compilation is useful for syntax/resource experiments on native
     # direct kernels, but NVCC may make different optimization choices.
     # Keep it opt-in so production benchmark binaries remain comparable.
-    set_property(SOURCE ${GENERATIVEQC_DIRECT_NATIVE_SOURCES} src/scf/cuda/direct_angular_force.cu
+    set_property(SOURCE ${GENERATIVEQC_DIRECT_NATIVE_SOURCES} ${_generativeqc_direct_angular_force_sources}
                  APPEND PROPERTY COMPILE_OPTIONS
                  "--split-compile=${GENERATIVEQC_CUDA_SPLIT_COMPILE_THREADS}")
   endif()

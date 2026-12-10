@@ -1782,8 +1782,7 @@ macro(generativeqc_register_cuda_generated_sources target)
     list(APPEND _generativeqc_grid_matrix_args --xc-matrix-tile "${GENERATIVEQC_CUDA_XC_MATRIX_TILE}")
   endif()
   generativeqc_register_generated_sources(
-    TARGET ${target}
-    ADD_TO_TARGET
+    NAME generativeqc_grid_policy_codegen
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_grid_kernels.py"
     OUTPUTS "${GENERATIVEQC_GRID_SOURCE}"
     DEPENDS
@@ -1798,6 +1797,36 @@ macro(generativeqc_register_cuda_generated_sources target)
     ARGS --output "${GENERATIVEQC_GRID_SOURCE}"
       ${_generativeqc_grid_matrix_args} ${_generativeqc_grid_ao_schedule_args}
       ${_generativeqc_split_hybrid_point_args})
+  # Share the single compiled grid-policy object between the main library and
+  # standalone CUDA DFT/COSX test executables so heavy XC point/grid kernels
+  # are not compiled three times in builds with tests enabled.
+  add_library(generativeqc_grid_policy_cuda OBJECT "${GENERATIVEQC_GRID_SOURCE}")
+  add_dependencies(generativeqc_grid_policy_cuda generativeqc_grid_policy_codegen)
+  target_include_directories(generativeqc_grid_policy_cuda PRIVATE
+    "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>"
+    "${GENERATIVEQC_LIBXC_SEMILOCAL_CUDA_DIRECTORY}")
+  target_compile_definitions(generativeqc_grid_policy_cuda PRIVATE
+    "$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>")
+  if(GENERATIVEQC_PYTHON_WHEEL)
+    generativeqc_ensure_cuda_wheel_import_interface()
+    target_link_libraries(generativeqc_grid_policy_cuda PRIVATE generativeqc_cuda_wheel_imports)
+  else()
+    target_link_libraries(generativeqc_grid_policy_cuda PRIVATE CUDA::cudart)
+  endif()
+  set_target_properties(generativeqc_grid_policy_cuda PROPERTIES
+    POSITION_INDEPENDENT_CODE ON CXX_STANDARD 20 CUDA_STANDARD 20
+    CUDA_ARCHITECTURES "${_generativeqc_cuda_compile_architectures}")
+  if(NOT CMAKE_CUDA_COMPILER)
+    # Codegen-only CMake probes enable only CXX while exercising the production
+    # declaration; supply a linker language so OBJECT target generation succeeds.
+    set_target_properties(generativeqc_grid_policy_cuda PROPERTIES LINKER_LANGUAGE CXX)
+  endif()
+  generativeqc_set_cuda_compile_pool(generativeqc_grid_policy_cuda "${_generativeqc_cuda_compile_pool}")
+  if(GENERATIVEQC_CUDA_FAST_COMPILE)
+    target_compile_options(generativeqc_grid_policy_cuda PRIVATE
+      $<$<COMPILE_LANGUAGE:CUDA>:--Ofast-compile=max>)
+  endif()
+  target_sources(${target} PRIVATE $<TARGET_OBJECTS:generativeqc_grid_policy_cuda>)
 
   set(GENERATIVEQC_RCCSD_CUDA_SOURCE
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_rccsd_cuda.cu")

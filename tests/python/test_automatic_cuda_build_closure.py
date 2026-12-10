@@ -25,7 +25,10 @@ def _assert_grid_registry_closure(source: str) -> None:
     for target in re.findall(r"add_executable\((\w+)", source):
         start = source.index(f"add_executable({target}")
         declaration = source[start : source.index(")", start) + 1]
-        if '"${GENERATIVEQC_GRID_SOURCE}"' not in declaration:
+        if (
+            '"${GENERATIVEQC_GRID_SOURCE}"' not in declaration
+            and "$<TARGET_OBJECTS:generativeqc_grid_policy_cuda>" not in declaration
+        ):
             continue
         consumers.append(target)
         block = _target_block(source, target)

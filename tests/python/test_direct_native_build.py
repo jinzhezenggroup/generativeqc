@@ -84,6 +84,37 @@ def test_direct_device_link_preserves_architecture_request(
             "CMakeFiles/generativeqc_direct_angular_force.dir/"
             f"generated/direct_angular_force_{af_part}.cu.o"
         )
+    # DF source value/derivative kernels stay partitioned into two disjoint TUs
+    # on NVIDIA hosts, and generated_grid_policy.cu compiles once as a shared
+    # OBJECT library rather than per-consumer.
+    df_value_cmd = command(
+        "CMakeFiles/generativeqc.dir/src/scf/cuda/df_source_kernels.cu.o"
+    )
+    df_deriv_cmd = command(
+        "CMakeFiles/generativeqc.dir/generated/df_source_derivatives_kernels.cu.o"
+    )
+    assert "GENERATIVEQC_DF_SOURCE_PART_VALUE=1" in df_value_cmd
+    assert "df_source_derivatives_kernels.cu" in df_deriv_cmd
+    assert (
+        "#define GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE 1"
+        in (tmp_path / "generated/df_source_derivatives_kernels.cu").read_text()
+    )
+    assert "-rdc=true" not in command(
+        "CMakeFiles/generativeqc_grid_policy_cuda.dir/"
+        "generated/generated_grid_policy.cu.o"
+    )
+    # Pruned host archives must not serialize downstream object compilation
+    # inside generativeqc via a utility *_host_artifact barrier.
+    build_ninja = (tmp_path / "build.ninja").read_text()
+    order_lines = [
+        line
+        for line in build_ninja.splitlines()
+        if line.startswith("build cmake_object_order_depends_target_generativeqc:")
+    ]
+    assert order_lines
+    for line in order_lines:
+        assert "_host_artifact" not in line
+        assert "cuda-host/" not in line
     host = command("CMakeFiles/generativeqc.dir/src/scf/cuda_rhf.cpp.o")
     assert nvcc not in host
     assert "-rdc=true" not in host

@@ -293,6 +293,18 @@ function(generativeqc_add_integrals_scf_sources target)
       src/scf/cuda/eigensolver_kernels.cu
       src/scf/cuda/explicit_integral_backend.cu
       src/scf/cuda_hf_entry.cpp)
+    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
+      # Partition DF value and derivative source kernels into disjoint
+      # whole-program TUs so the 132K-line derivative policy and 180K-line
+      # value policy compile concurrently with zero duplicated device functions.
+      set_source_files_properties(src/scf/cuda/df_source_kernels.cu PROPERTIES
+        COMPILE_DEFINITIONS "GENERATIVEQC_DF_SOURCE_PART_VALUE=1")
+      set(_generativeqc_df_source_derivatives
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/df_source_derivatives_kernels.cu")
+      file(GENERATE OUTPUT "${_generativeqc_df_source_derivatives}" CONTENT
+        "#define GENERATIVEQC_DF_SOURCE_PART_DERIVATIVE 1\n#include \"scf/cuda/df_source_kernels.cu\"\n")
+      target_sources(${target} PRIVATE "${_generativeqc_df_source_derivatives}")
+    endif()
   else()
     target_sources(${target} PRIVATE
       src/scf/cuda_density_fitting_stub.cpp
