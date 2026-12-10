@@ -15,10 +15,14 @@ from generativeqc_compiler.cc.f12_residual import (
 from generativeqc_compiler.cc.smooth_local_f12 import (
     build_pair_local_cabs_project_program,
     build_pair_local_cabs_project_vjp_program,
+    build_pair_local_f12_anchored_singles_program,
+    build_pair_local_f12_anchored_singles_vjp_program,
     build_pair_local_f12_c_energy_program,
     build_pair_local_f12_c_energy_vjp_program,
     build_pair_local_f12_fit_apply_program,
     build_pair_local_f12_fit_apply_vjp_program,
+    build_pair_local_f12_offdiag_fx_program,
+    build_pair_local_f12_offdiag_fx_vjp_program,
     build_pair_local_f12_res_program,
     build_pair_local_f12_res_vjp_program,
     build_pair_local_f12b_back_coupling_program,
@@ -169,6 +173,65 @@ def test_smooth_local_f12_canonical_recovery_and_vjp() -> None:
             ("w_pair", "p_vir", "c_vv", "t2_ij"),
         )
 
+    # 6. Off-diagonal occupied Fock-X coupling VJP (#3621 §2a)
+    n_obs = n_occ + n_vir
+    fx_p = build_pair_local_f12_offdiag_fx_program(n_obs, n_occ, n_cabs)
+    fx_v = build_pair_local_f12_offdiag_fx_vjp_program(n_obs, n_occ, n_cabs)
+    fx_in = {
+        "f_ik": np.array(-0.17),
+        "w_ij": np.array(0.82),
+        "w_kj": np.array(0.59),
+        "f2_dir": np.array(0.41),
+        "f2_exch": np.array(0.19),
+        "gem_kj_obs": rng.standard_normal((n_obs, n_obs)),
+        "gem_kj_oc": rng.standard_normal((n_occ, n_cabs)),
+        "gem_kj_co": rng.standard_normal((n_cabs, n_occ)),
+        "gem_ij_obs": rng.standard_normal((n_obs, n_obs)),
+        "gem_ij_oc": rng.standard_normal((n_occ, n_cabs)),
+        "gem_ij_co": rng.standard_normal((n_cabs, n_occ)),
+    }
+    _fd_check_vjp(
+        fx_p,
+        fx_v,
+        fx_in,
+        {"energy": np.array(1.0)},
+        tuple(fx_in.keys()),
+    )
+
+    # 7. Dimensionally consistent anchored singles residual: limits + VJP (#3621 §2b)
+    as_p = build_pair_local_f12_anchored_singles_program(n_vir)
+    as_v = build_pair_local_f12_anchored_singles_vjp_program(n_vir)
+    t1_i = rng.standard_normal((n_vir,))
+    r1_tot_i = rng.standard_normal((n_vir,))
+    kappa = np.array(1.35)
+    assert np.allclose(
+        _eval(
+            as_p, {"kappa": kappa, "p_vir": p_id, "t1_i": t1_i, "r1_tot_i": r1_tot_i}
+        )["r1_loc"],
+        r1_tot_i,
+        atol=1e-13,
+    )
+    assert np.allclose(
+        _eval(
+            as_p,
+            {
+                "kappa": kappa,
+                "p_vir": np.zeros((n_vir, n_vir)),
+                "t1_i": t1_i,
+                "r1_tot_i": r1_tot_i,
+            },
+        )["r1_loc"],
+        kappa * t1_i,
+        atol=1e-13,
+    )
+    _fd_check_vjp(
+        as_p,
+        as_v,
+        {"kappa": kappa, "p_vir": p_sym, "t1_i": t1_i, "r1_tot_i": r1_tot_i},
+        {"r1_loc": rng.standard_normal((n_vir,))},
+        ("p_vir", "t1_i", "r1_tot_i"),
+    )
+
 
 def test_smooth_local_f12_aot_emission_cpu_and_cuda() -> None:
     cpu_hdr = emit_smooth_local_f12_aot_cpu()
@@ -181,6 +244,8 @@ def test_smooth_local_f12_aot_emission_cpu_and_cuda() -> None:
         "run_pair_local_f12b_back_coupling",
         "run_pair_local_f12_c_energy_diag",
         "run_pair_local_f12_c_energy_offdiag",
+        "run_pair_local_f12_offdiag_fx",
+        "run_pair_local_f12_anchored_singles",
     ):
         assert f"{fn}_cpu" in cpu_hdr
         assert f"{fn}_vjp_cpu" in cpu_hdr

@@ -1814,7 +1814,7 @@ SmoothSpatialDlpnoResult compute_smooth_spatial_dlpno_with_triples_hook(
       const double f_ii = f_loc[i * n_mo + i];
       if (!use_singles_filter) {
         for (std::size_t a = 0; a < n_vir; ++a) {
-          dl1[i * n_vir + a] = -f1[i * n_vir + a] / (ref.eps[n_occ + a] - f_ii);
+          dl1[i * n_vir + a] = -f1[i * n_vir + a] / (ref.eps[n_occ_tot + a] - f_ii);
         }
       } else {
         tensor::cpu_gemv('T', n_vir, n_vir, weff_eigs[ii].vectors.data(), f1.data() + i * n_vir,

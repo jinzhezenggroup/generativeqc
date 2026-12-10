@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_POSTHF_SMOOTH_DLPNO_FOCAL_HPP
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_FOCAL_HPP
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -56,20 +57,47 @@ struct SmoothDlpnoFocalRequest {
   /** Primary (or lower-cardinal) basis slot for HF[+CABS] and local MP2[-F12]. */
   SmoothDlpnoFocalSlot primary_slot;
   /** Optional higher-cardinal basis slot for two-point CBS extrapolation of HF[+CABS]
-   * (`exp(-alpha * n)`) and local MP2[-F12] (`n^{-p}`). */
+   * and local MP2[-F12]. */
   std::optional<SmoothDlpnoFocalSlot> high_cardinal_slot;
+  /** HF+CABS extrapolation law (default Exponential; InversePower with p=5 matches compiler CBS).
+   */
+  f12::F12HfExtrapolationLaw hf_cbs_law{f12::F12HfExtrapolationLaw::Exponential};
   /** Exponential CBS parameter alpha for HF[+CABS] extrapolation (default 1.63). */
   double hf_cbs_alpha{1.63};
-  /** Power-law CBS exponent p for correlation extrapolation (default 3.0). */
+  /** Inverse-power CBS exponent p for HF[+CABS] when `hf_cbs_law == InversePower` (default 5.0). */
+  double hf_cbs_exponent{5.0};
+  /** Optional explicit `[w_low, w_high]` linear weights overriding HF[+CABS] CBS law. */
+  std::optional<std::array<double, 2>> hf_cbs_weights;
+  /** Power-law CBS exponent p for MP2[-F12] correlation extrapolation (default 3.0). */
   double corr_cbs_exponent{3.0};
+  /** Optional explicit `[w_low, w_high]` linear weights overriding MP2[-F12] CBS law. */
+  std::optional<std::array<double, 2>> corr_cbs_weights;
 
-  /** Optional dedicated slot for local CC increment and local triples (defaults to primary_slot).
-   */
+  /** Optional dedicated slot for local CC increment (and same-slot triples when `triples_slot` is
+   * unset). */
   std::optional<SmoothDlpnoFocalSlot> ccsd_slot;
-  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of local CC + triples. */
+  /** Optional higher-cardinal CC slot for two-point CBS extrapolation of local CC increment. */
   std::optional<SmoothDlpnoFocalSlot> high_ccsd_slot;
+  /** Enable F12 on CC slot(s) independently of primary_slot CABS (#3621 §3a). */
+  bool ccsd_enable_f12{true};
+  /** Power-law CBS exponent p for two-point ΔCC extrapolation (default 3.0). */
+  double ccsd_cbs_exponent{3.0};
+  /** Optional explicit `[w_low, w_high]` linear weights overriding ΔCC CBS law. */
+  std::optional<std::array<double, 2>> ccsd_cbs_weights;
 
-  /** Enable matched CABS singles + F12/3C(FIX) geminal correction when cabs_system is supplied. */
+  /** Optional independent basis slot for local perturbative triples (#3621 §3a). */
+  std::optional<SmoothDlpnoFocalSlot> triples_slot;
+  /** Optional independent higher-cardinal basis slot for two-point CBS extrapolation of triples. */
+  std::optional<SmoothDlpnoFocalSlot> high_triples_slot;
+  /** Enable F12 on independent triples_slot / high_triples_slot (default false). */
+  bool triples_enable_f12{false};
+  /** Power-law CBS exponent p for two-point triples extrapolation (default 3.0). */
+  double triples_cbs_exponent{3.0};
+  /** Optional explicit `[w_low, w_high]` linear weights overriding triples CBS law. */
+  std::optional<std::array<double, 2>> triples_cbs_weights;
+
+  /** Enable matched CABS singles + F12/3C(FIX) geminal correction when cabs_system is supplied
+   * on the primary/high_cardinal slots. */
   bool enable_f12{true};
   /** Route closed-shell RHF F12 slots through the native Pair-Local MP2-F12/3C(FIX) + Local
    * CCSD-F12b solver (`compute_smooth_pair_local_f12_cpu`) instead of the hybrid molecular-F12 +
@@ -87,6 +115,17 @@ struct SmoothDlpnoFocalRequest {
   bool include_ccsd{true};
   /** Local perturbative triples / (T+) model. */
   SmoothFocalTriplesModel triples_model{SmoothFocalTriplesModel::None};
+  /** When true alongside a `(T+)` triples model, use conventional local CCSD amplitudes scaled by
+   * matched same-slot MP2-F12 ratios (`F12EffectiveTriplesModel::TPlusConventionalAmplitudes`)
+   * rather than F12b-coupled amplitudes (`TPlusF12CoupledAmplitudes`) (#3621 §3a). */
+  bool tplus_conventional_amplitudes{false};
+  /** Optional unified frozen-core shell policy (#3621 §3a, aligned with #3602). */
+  std::optional<f12::F12FrozenCorePolicy> frozen_core_policy;
+  /** Select frozen occupied orbitals by Löwdin `(Z, ecp_core, l)` shell character when
+   * `frozen_core_policy` is set. */
+  bool use_shell_character_frozen_core{false};
+  /** Minimum orbital-energy gap (Eh) across the frozen-core boundary. */
+  double frozen_core_min_shell_gap_eh{f12::kDefaultFrozenCoreMinShellGapEh};
 
   /** Closed-shell Smooth DLPNO spatial + PNO + triples options (used when closed-shell &
    * !force_uhf). */
@@ -115,12 +154,20 @@ struct SmoothDlpnoFocalRequest {
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
-/** Per-component energy, weight, and analytic force record emitted by the focal driver. */
+/** Per-component energy, weight, basis/method/backend metadata, and analytic force record emitted
+ * by the focal driver. */
 struct SmoothDlpnoFocalComponent {
   std::string name;
   double weight{1.0};
   double energy{0.0};
   std::vector<double> forces;
+  int cardinal{0};
+  std::size_t n_obs_ao{0};
+  std::size_t n_cabs{0};
+  std::size_t n_aux{0};
+  std::size_t n_aux_jk{0};
+  std::string method_identity;
+  std::string backend_name{"cpu"};
 };
 
 /** Solver and selector provenance recorded with every focal evaluation. */
@@ -137,11 +184,22 @@ struct SmoothDlpnoFocalProvenance {
   bool used_local_delta_cv{false};
   /** Machine-readable identity of the active F12 / correlation recipe. */
   std::string f12_method_identity;
+  /** Machine-readable identity of the active low-order MP2 / MP2-F12 virtual model (#3621 §3a). */
+  std::string low_order_model_identity;
+  bool pao_domain_active{false};
+  bool mp2_pno_active{false};
+  bool cc_pno_active{false};
+  double mean_pao_rank{0.0};
+  double mean_mp2_pno_rank{0.0};
+  double mean_pno_rank{0.0};
+  double mean_local_fit_rank{0.0};
+  double mean_local_cabs_rank{0.0};
   /** Per-slot solver identities and execution backends recorded in evaluation order. */
   std::vector<std::string> slot_solver_identities;
   std::vector<std::string> slot_backends;
   bool cbs_hf_mp2_active{false};
   bool cbs_ccsd_active{false};
+  bool cbs_triples_active{false};
   bool has_ecp{false};
   std::size_t n_frozen_core{0};
   std::vector<std::size_t> cabs_ranks;
@@ -149,6 +207,12 @@ struct SmoothDlpnoFocalProvenance {
   double same_root_max_subspace_error{0.0};
   SmoothFocalTriplesModel triples_model{SmoothFocalTriplesModel::None};
   SmoothTriplesModel triples_parent_model{SmoothTriplesModel::None};
+  f12::F12EffectiveTriplesModel effective_triples_model{f12::F12EffectiveTriplesModel::None};
+  std::string tplus_decomposition_slot;
+  double tplus_decomposition_weight{0.0};
+  std::vector<double> tplus_mp2_occ;
+  std::vector<double> tplus_f12_occ;
+  std::vector<double> tplus_triples_occ;
   double tplus_scale_factor{1.0};
   double tplus_high_scale_factor{1.0};
   std::vector<double> tplus_orbital_scales;

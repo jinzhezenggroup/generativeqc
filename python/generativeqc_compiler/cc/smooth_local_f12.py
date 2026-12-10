@@ -31,17 +31,24 @@ from ..tensor.types import Index, IndexSpace, TensorSpec
 # Pairwise-distinct representative dimensions for unambiguous RuntimeShapeSpec lowering.
 _REP_AUX = 7
 _REP_RI = 6
+_REP_OBS = 5
 _REP_CABS = 4
 _REP_OCC = 2
 _REP_VIR = 3
 
 
 def _spaces(
-    n_aux: int, n_ri: int, n_cabs: int, n_occ: int, n_vir: int
-) -> tuple[IndexSpace, IndexSpace, IndexSpace, IndexSpace, IndexSpace]:
+    n_aux: int,
+    n_ri: int,
+    n_obs: int,
+    n_cabs: int,
+    n_occ: int,
+    n_vir: int,
+) -> tuple[IndexSpace, IndexSpace, IndexSpace, IndexSpace, IndexSpace, IndexSpace]:
     for name, val in (
         ("n_aux", n_aux),
         ("n_ri", n_ri),
+        ("n_obs", n_obs),
         ("n_cabs", n_cabs),
         ("n_occ", n_occ),
         ("n_vir", n_vir),
@@ -51,6 +58,7 @@ def _spaces(
     return (
         IndexSpace("smooth_f12_aux", "auxiliary", n_aux),
         IndexSpace("smooth_f12_ri", "orbital", n_ri),
+        IndexSpace("smooth_f12_obs", "orbital", n_obs),
         IndexSpace("smooth_f12_cabs", "orbital", n_cabs),
         IndexSpace("smooth_f12_occ", "occupied", n_occ),
         IndexSpace("smooth_f12_vir", "virtual", n_vir),
@@ -75,7 +83,7 @@ def build_pair_local_f12_fit_apply_program(n_aux: int, n_ri: int) -> Program:
 
     Computes ``fit_loc[p, r] = sum_q k_fit[p, q] * raw_coul[q, r]``.
     """
-    aux, ri, _, _, _ = _spaces(n_aux, n_ri, _REP_CABS, _REP_OCC, _REP_VIR)
+    aux, ri, _, _, _, _ = _spaces(n_aux, n_ri, _REP_OBS, _REP_CABS, _REP_OCC, _REP_VIR)
     p, q = Index("p", aux), Index("q", aux)
     r = Index("r", ri)
     k_fit = _src("k_fit", p, q)
@@ -107,7 +115,9 @@ def build_pair_local_cabs_project_program(n_aux: int, n_cabs: int) -> Program:
 
     Computes ``y_cabs[p, x] = sum_y x_cabs[p, y] * m_cabs[y, x]``.
     """
-    aux, _, cabs, _, _ = _spaces(n_aux, _REP_RI, n_cabs, _REP_OCC, _REP_VIR)
+    aux, _, _, cabs, _, _ = _spaces(
+        n_aux, _REP_RI, _REP_OBS, n_cabs, _REP_OCC, _REP_VIR
+    )
     p = Index("p", aux)
     y, x = Index("y", cabs), Index("x", cabs)
     x_cabs = _src("x_cabs", p, y)
@@ -146,7 +156,7 @@ def build_pair_local_f12_res_program(
     """
     if type(diagonal) is not bool:
         raise ValueError("diagonal must be a bool")
-    _, _, _, occ, vir = _spaces(_REP_AUX, _REP_RI, _REP_CABS, n_occ, n_vir)
+    _, _, _, _, occ, vir = _spaces(_REP_AUX, _REP_RI, _REP_OBS, _REP_CABS, n_occ, n_vir)
     k = Index("k", occ)
     a, c, d = Index("a", vir), Index("c", vir), Index("d", vir)
     w_pair = _src("w_pair")
@@ -236,7 +246,7 @@ def build_pair_local_f12b_back_coupling_program(n_occ: int, n_vir: int) -> Progr
     Reduces identically to canonical ``f12b_geminal_back_coupling`` when
     ``w_pair = 1`` and ``p_vir = I``.
     """
-    _, _, _, occ, vir = _spaces(_REP_AUX, _REP_RI, _REP_CABS, n_occ, n_vir)
+    _, _, _, _, occ, vir = _spaces(_REP_AUX, _REP_RI, _REP_OBS, _REP_CABS, n_occ, n_vir)
     i, j = Index("i", occ), Index("j", occ)
     a, b, c, d = Index("a", vir), Index("b", vir), Index("c", vir), Index("d", vir)
     w_pair = _src("w_pair")
@@ -285,7 +295,9 @@ def build_pair_local_f12_c_energy_program(n_vir: int, *, diagonal: bool) -> Prog
     """Smooth pair/PNO-weighted C_vv * t2 geminal coupling energy for one pair."""
     if type(diagonal) is not bool:
         raise ValueError("diagonal must be a bool")
-    _, _, _, _, vir = _spaces(_REP_AUX, _REP_RI, _REP_CABS, _REP_OCC, n_vir)
+    _, _, _, _, _, vir = _spaces(
+        _REP_AUX, _REP_RI, _REP_OBS, _REP_CABS, _REP_OCC, n_vir
+    )
     a, b, c, d = Index("a", vir), Index("b", vir), Index("c", vir), Index("d", vir)
     w_pair = _src("w_pair")
     p_vir = _src("p_vir", a, c)
@@ -324,12 +336,143 @@ def build_pair_local_f12_c_energy_vjp_program(n_vir: int, *, diagonal: bool) -> 
     )
 
 
+@lru_cache(maxsize=16)
+def build_pair_local_f12_offdiag_fx_program(
+    n_obs: int, n_occ: int, n_cabs: int
+) -> Program:
+    """Off-diagonal occupied Fock-X coupling for rotation-invariant 3C(FIX) (#3621 §2a).
+
+    For an unordered pair ``i < k`` of active occupied orbitals and an active
+    spectator orbital ``j``, evaluates the three-index off-diagonal Fock-X term
+    missing from single-pair diagonal-Fock 3C(FIX) functionals:
+
+        E_fx(i, k, j) = -F_ik * w_ij * w_kj * (7/8 * X_{kj,ij} + 1/8 * X_{kj,ji})
+
+    where ``X_{kj,ij} = <kj|f^2|ij> - <gem_kj, gem_ij>_{OBS+OC+CO}`` and
+    ``X_{kj,ji} = <kj|f^2|ji> - <gem_kj, gem_ij^T>_{OBS+OC+CO}`` use the full
+    occupied space ``0..n_occ`` (including frozen core) in the RI projector Q_12.
+    Restores exact active occupied-orbital rotation invariance in full support.
+    """
+    _, _, obs, cabs, occ, _ = _spaces(_REP_AUX, _REP_RI, n_obs, n_cabs, n_occ, _REP_VIR)
+    p, q = Index("p", obs), Index("q", obs)
+    m = Index("m", occ)
+    x = Index("x", cabs)
+
+    f_ik = _src("f_ik")
+    w_ij = _src("w_ij")
+    w_kj = _src("w_kj")
+    f2_dir = _src("f2_dir")
+    f2_exch = _src("f2_exch")
+    gem_kj_obs = _src("gem_kj_obs", p, q)
+    gem_kj_oc = _src("gem_kj_oc", m, x)
+    gem_kj_co = _src("gem_kj_co", x, m)
+    gem_ij_obs = _src("gem_ij_obs", p, q)
+    gem_ij_oc = _src("gem_ij_oc", m, x)
+    gem_ij_co = _src("gem_ij_co", x, m)
+
+    x_dir = add(
+        f2_dir,
+        einsum("pq,pq->", gem_kj_obs, gem_ij_obs),
+        einsum("mx,mx->", gem_kj_oc, gem_ij_oc),
+        einsum("xm,xm->", gem_kj_co, gem_ij_co),
+        coefficients=(1, -1, -1, -1),
+    )
+    x_exch = add(
+        f2_exch,
+        einsum("pq,qp->", gem_kj_obs, gem_ij_obs),
+        einsum("mx,xm->", gem_kj_oc, gem_ij_co),
+        einsum("xm,mx->", gem_kj_co, gem_ij_oc),
+        coefficients=(1, -1, -1, -1),
+    )
+    comb = add(x_dir, x_exch, coefficients=(Fraction(-7, 8), Fraction(-1, 8)))
+    scale = einsum(",->", f_ik, einsum(",->", w_ij, w_kj))
+    energy = einsum(",->", scale, comb)
+    return Program(
+        {"energy": energy},
+        provenance={
+            "method": "smooth pair-local 3C(FIX) off-diagonal occupied Fock-X coupling",
+        },
+    )
+
+
+@lru_cache(maxsize=16)
+def build_pair_local_f12_offdiag_fx_vjp_program(
+    n_obs: int, n_occ: int, n_cabs: int
+) -> Program:
+    """Derive exact reverse-mode VJP of the off-diagonal occupied Fock-X coupling."""
+    primal = build_pair_local_f12_offdiag_fx_program(n_obs, n_occ, n_cabs)
+    ins = (
+        "f_ik",
+        "w_ij",
+        "w_kj",
+        "f2_dir",
+        "f2_exch",
+        "gem_kj_obs",
+        "gem_kj_oc",
+        "gem_kj_co",
+        "gem_ij_obs",
+        "gem_ij_oc",
+        "gem_ij_co",
+    )
+    vjp = transpose_program(primal, ("energy",), inputs=ins).program
+    return Program(
+        {f"bar_{name}": vjp.outputs[f"bar_{name}"] for name in ins},
+        provenance={**vjp.provenance, "ad": "reverse_mode_pair_local_f12_offdiag_fx"},
+    )
+
+
+@lru_cache(maxsize=16)
+def build_pair_local_f12_anchored_singles_program(n_vir: int) -> Program:
+    """Dimensionally consistent anchored singles residual for one occupied orbital (#3621 §2b).
+
+    Computes ``r1_loc[a] = (I - p_vir)[a, b] * (kappa * t1[b]) + p_vir[a, b] * r1_tot[b]``
+    using positive energy scale ``kappa`` (Eh) matching the positive virtual-occupied gap
+    sign convention of ``r1_tot`` (``+(eps_a - f_ii) * t1[a]``). Reduces identically to
+    ``r1_tot`` at ``p_vir = I`` and enforces ``t1 = 0`` with Jacobian ``kappa * I`` at
+    ``p_vir = 0``.
+    """
+    _, _, _, _, _, vir = _spaces(
+        _REP_AUX, _REP_RI, _REP_OBS, _REP_CABS, _REP_OCC, n_vir
+    )
+    a, b = Index("a", vir), Index("b", vir)
+    kappa = _src("kappa", differentiable=False)
+    p_vir = _src("p_vir", a, b)
+    t1_i = _src("t1_i", b)
+    r1_tot_i = _src("r1_tot_i", b)
+
+    kappa_t1 = einsum(",b->b", kappa, t1_i)
+    diff = add(r1_tot_i, kappa_t1, coefficients=(1, -1))
+    r1_loc = add(kappa_t1, einsum("ab,b->a", p_vir, diff))
+    return Program(
+        {"r1_loc": r1_loc},
+        provenance={
+            "method": "smooth pair-local CCSD-F12b dimensionally consistent anchored singles",
+        },
+    )
+
+
+@lru_cache(maxsize=16)
+def build_pair_local_f12_anchored_singles_vjp_program(n_vir: int) -> Program:
+    """Derive exact reverse-mode VJP of the anchored singles residual."""
+    primal = build_pair_local_f12_anchored_singles_program(n_vir)
+    ins = ("p_vir", "t1_i", "r1_tot_i")
+    vjp = transpose_program(primal, ("r1_loc",), inputs=ins).program
+    return Program(
+        {f"bar_{name}": vjp.outputs[f"bar_{name}"] for name in ins},
+        provenance={
+            **vjp.provenance,
+            "ad": "reverse_mode_pair_local_f12_anchored_singles",
+        },
+    )
+
+
 def _shape_spec() -> RuntimeShapeSpec:
     return RuntimeShapeSpec.from_spaces(
-        dimensions=("n_aux", "n_ri", "n_cabs", "n_occ", "n_vir"),
+        dimensions=("n_aux", "n_ri", "n_obs", "n_cabs", "n_occ", "n_vir"),
         simple_spaces={
             "smooth_f12_aux": "n_aux",
             "smooth_f12_ri": "n_ri",
+            "smooth_f12_obs": "n_obs",
             "smooth_f12_cabs": "n_cabs",
             "smooth_f12_occ": "n_occ",
             "smooth_f12_vir": "n_vir",
@@ -338,7 +481,14 @@ def _shape_spec() -> RuntimeShapeSpec:
 
 
 def _aot_functions(backend: str) -> tuple[RuntimeAotFunction, ...]:
-    a, r, c, o, v = _REP_AUX, _REP_RI, _REP_CABS, _REP_OCC, _REP_VIR
+    a, r, obs, c, o, v = (
+        _REP_AUX,
+        _REP_RI,
+        _REP_OBS,
+        _REP_CABS,
+        _REP_OCC,
+        _REP_VIR,
+    )
     programs = (
         ("pair_local_f12_fit_apply", build_pair_local_f12_fit_apply_program(a, r)),
         (
@@ -389,6 +539,22 @@ def _aot_functions(backend: str) -> tuple[RuntimeAotFunction, ...]:
         (
             "pair_local_f12_c_energy_offdiag_vjp",
             build_pair_local_f12_c_energy_vjp_program(v, diagonal=False),
+        ),
+        (
+            "pair_local_f12_offdiag_fx",
+            build_pair_local_f12_offdiag_fx_program(obs, o, c),
+        ),
+        (
+            "pair_local_f12_offdiag_fx_vjp",
+            build_pair_local_f12_offdiag_fx_vjp_program(obs, o, c),
+        ),
+        (
+            "pair_local_f12_anchored_singles",
+            build_pair_local_f12_anchored_singles_program(v),
+        ),
+        (
+            "pair_local_f12_anchored_singles_vjp",
+            build_pair_local_f12_anchored_singles_vjp_program(v),
         ),
     )
     return tuple(

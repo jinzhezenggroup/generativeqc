@@ -1717,6 +1717,12 @@ SmoothLocalTriplesResult compute_smooth_local_triples_cpu(
 
 namespace detail {
 
+SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(const SmoothTriplesHookInput& in,
+                                                            const SmoothLocalTriplesOptions& opts,
+                                                            bool need_adjoints) {
+  return evaluate_local_triples(in, opts, need_adjoints);
+}
+
 SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothLocalTriplesOptions& options, const SmoothFocalTPlusHookFn* tplus_hook) {
