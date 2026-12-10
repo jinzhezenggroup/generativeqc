@@ -48,6 +48,29 @@ struct SparseDlpnoOptions {
   double pao_hi{1.0e-2};
   /** Linear-dependency eigenvalue floor for compressed PAO basis P_ij [V, d_ij]. */
   double pao_ortho_threshold{1.0e-10};
+  /** Smooth C2 spectral attenuation window [pao_spec_lo, pao_spec_hi] on PAO Gram eigenvalues
+   *  prior to numerical rank drop at max(pao_ortho_threshold, pao_spec_lo). Modes with
+   *  lambda <= effective_spec_lo have s(lambda) = 0 and decouple C2-smoothly before dropping;
+   *  modes with lambda >= pao_spec_hi retain full unit weight s(lambda) = 1. */
+  double pao_spec_lo{1.0e-10};
+  double pao_spec_hi{1.0e-4};
+
+  /** Hard spatial-domain control (energy-only): replaces C2 quintic spatial weights (PAO atom
+   *  weights, PAO spectral filter, local fitting weights, occupied-pair screening, pair-energy
+   *  screening, and triple screening) with step indicators at the upper thresholds. Analytic
+   *  force requests fail closed when hard_spatial_domain == true. */
+  bool hard_spatial_domain{false};
+
+  // (A2) Optional independent MP2-PNO spectral compression on low-order LMP2 pair energies:
+  /** Apply an independent spectral filter W_mp2 = U diag(w_mp2) U^T to the parent LMP2 pair
+   *  amplitudes T0_pao before forming mp2_corr_energy and mp2_forces. Changing only the CC-PNO
+   *  window [pno_lo, pno_hi] leaves the raw PNO spectrum and low-order MP2 E/F strictly
+   *  invariant. */
+  bool enable_mp2_pno{false};
+  double mp2_pno_lo{5.0e-9};
+  double mp2_pno_hi{1.0e-8};
+  /** Hard MP2-PNO step control at mp2_pno_hi (energy-only; fails closed with compute_forces). */
+  bool hard_mp2_pno{false};
 
   // (B) Smooth local density-fitting metric M_ij = W_ij J W_ij + gamma (I - W_ij^2):
   bool enable_local_fitting{true};
@@ -225,13 +248,31 @@ struct SparsePairDiagnostic {
   bool is_weak_mp2_only{false};
   std::vector<std::size_t> active_pao_atoms;
   std::vector<std::size_t> active_fit_aux;
-  std::vector<double> p_pao;   // [n_vir, d_pao]
-  std::vector<double> k_pao;   // [d_pao, d_pao]
-  std::vector<double> t0_pao;  // [d_pao, d_pao]
+  std::vector<double> p_pao;                 // [n_vir, d_pao]
+  std::vector<double> pao_gram_eigenvalues;  // full Gram/A_ij eigenvalues (ascending)
+  std::vector<double> pao_spec_weights;      // [d_pao] smooth spectral weights s_k
+  std::vector<double> k_pao;                 // [d_pao, d_pao]
+  std::vector<double> t0_pao;                // [d_pao, d_pao]
+  std::vector<double> raw_pno_occ;           // [d_pao] full raw PNO occupation spectrum
+  std::vector<double> mp2_w_pno;             // [d_pao] MP2-PNO weights (when enable_mp2_pno)
   std::vector<double> pno_occ;
   std::vector<double> w_pno;
   double mp2_pair_energy_pao{0.0};
   double mp2_pair_energy_pno{0.0};
+};
+
+/** Optional per-triple TNO/screening diagnostic record (populated when export_pair_diagnostics). */
+struct SparseTripleDiagnostic {
+  std::size_t i{0};
+  std::size_t j{0};
+  std::size_t k{0};
+  double s_ijk{0.0};
+  double w_ijk{1.0};
+  double w_topo{1.0};
+  double w_trip{1.0};
+  std::size_t r_tno{0};
+  std::vector<double> tno_gram_eigenvalues;  // full compact-Gram eigenvalues (ascending)
+  std::vector<double> tno_w_kept;            // [r_tno] kept smooth/hard TNO weights
 };
 
 /** Converged localized CCSD operands, intermediate blocks, residuals, and cross-pair transfer
@@ -283,6 +324,7 @@ struct SparseDlpnoResult {
   SparseDlpnoTimingBreakdown timing{};
   SparseDlpnoWorkStats stats{};
   std::vector<SparsePairDiagnostic> pair_diagnostics;
+  std::vector<SparseTripleDiagnostic> triple_diagnostics;
   SparseCcsdAdjointState ccsd_adjoint_state{};
 };
 

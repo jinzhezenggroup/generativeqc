@@ -14,6 +14,10 @@
 namespace generativeqc::local_cc::sparse_detail {
 
 inline constexpr std::size_t kInvalidPair = std::numeric_limits<std::size_t>::max();
+/** Geometry-independent diagonal Fock shift (Eh) that smoothly decouples exiting PAO/TNO modes
+ *  in attenuated semicanonical Fock matrices without breaking O(d) invariance in degenerate
+ *  subspaces or introducing Schur-complement jumps as smooth spectral weights vanish. */
+inline constexpr double kSmoothExitFockShift = 50.0;
 
 /** Thread-local CpuLinalgPlan RAII binder for smooth_sparse_cc_aot HostGemmFn callbacks. */
 class ScopedSparseCcLinalgPlan {
@@ -81,13 +85,18 @@ LocalFitFactor build_local_fit_factor(const std::vector<double>& j_ao, std::size
 struct SparsePaoReverseCache {
   bool all_unit{false};
   bool used_compact_gram{false};
+  bool use_spectral_attenuation{false};
+  double spec_lo{1.0e-10};
+  double spec_hi{1.0e-4};
   std::size_t d_pao{0};
   std::vector<std::size_t> act_ao;  // [m_ao]
   std::vector<double> w_act;        // [m_ao]
   std::vector<double> x_mat;        // [m_ao, n_vir] = diag(sqrt(w_act)) U_v[act_ao, :]
   tensor::CpuSymmetricEigenResult gram_or_a_eig;
   std::vector<std::size_t> kept_pao;  // [d_pao]
+  std::vector<double> s_pao;          // [d_pao] smooth spectral weights
   std::vector<double> p_raw;          // [n_vir, d_pao]
+  std::vector<double> p_raw_att;      // [n_vir, d_pao] = P_raw * diag(s_pao)
   tensor::CpuSymmetricEigenResult f_eig;
 };
 
@@ -101,16 +110,18 @@ struct SparsePair {
   double w_cc_pair{1.0};
   std::size_t d_pao{0};
   std::vector<std::size_t> active_pao_atoms;
-  std::vector<double> p_pao;    // [n_vir, d_pao]
-  std::vector<double> eps_pao;  // [d_pao]
-  std::vector<double> k_pao;    // [d_pao, d_pao]
-  std::vector<double> t0_pao;   // [d_pao, d_pao]
-  LocalFitFactor fit;           // local DF factor (or global DF flag)
+  std::vector<double> p_pao;      // [n_vir, d_pao] strictly orthonormal PAO basis
+  std::vector<double> p_pao_eff;  // [n_vir, d_pao] smoothly attenuated PAO basis (P_raw_att * V_f)
+  std::vector<double> eps_pao;    // [d_pao]
+  std::vector<double> k_pao;      // [d_pao, d_pao]
+  std::vector<double> t0_pao;     // [d_pao, d_pao]
+  LocalFitFactor fit;             // local DF factor (or global DF flag)
   std::size_t r_pno{0};
   std::vector<double> q_pno;      // [n_vir, r_pno]
   std::vector<double> eps_pno;    // [r_pno]
   std::vector<double> pno_occ;    // [r_pno]
   std::vector<double> w_pno;      // [r_pno]
+  std::vector<double> mp2_w_pno;  // [d_pao] independent MP2-PNO weights when enable_mp2_pno
   std::vector<double> k_pno;      // [r_pno, r_pno]
   std::vector<double> t0_pno;     // [r_pno, r_pno]
   std::vector<double> t2_pno;     // [r_pno, r_pno]
