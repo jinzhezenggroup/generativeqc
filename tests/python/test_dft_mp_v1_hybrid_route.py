@@ -211,8 +211,11 @@ def _promoted(
             else _native.DENSITY_FITTING_NONE
         ),
         "semilocal_force": False,
-        # This probe does not request explicit fitted WB97X.
+        # This probe does not request explicit fitted WB97X or automatic Libxc routes.
         "wb97x_df": False,
+        "automatic_cuda_df": False,
+        "automatic_cpu_direct_force": False,
+        "automatic_cpu_df_force": False,
         # These force-route probes request no application error budget. Resolve
         # its admission through the real helper; AUTO alone must not grant it.
         "fitted_budget": fitted_scf_budget_admitted(owner, None),

@@ -1678,6 +1678,7 @@ def ks_resource_request(
         and model.method_ir.spin == "unpolarized"
     )
     wb97x_df = wb97x_rks and _fitted is not None
+    automatic_df = backend == "cuda" and automatic and _fitted is not None
     automatic_cuda = backend == "cuda" and (automatic or libxc_recipe)
     rvv10 = (
         backend == "cuda"
@@ -1823,6 +1824,7 @@ def ks_resource_request(
                 or split_hybrid_energy
                 or range_pbe
                 or wb97x_df
+                or automatic_df
             )
             or _application_precision_budget is not None
             or (
@@ -1897,7 +1899,7 @@ def ks_resource_request(
             energy_tolerance=energy_tolerance,
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
-            fitted=(_fitted[1], _fitted[2]) if wb97x_df else None,
+            fitted=(_fitted[1], _fitted[2]) if (wb97x_df or automatic_df) else None,
         )
         if libxc_recipe and include_forces and not automatic_cuda_force_model:
             raise NotImplementedError(
@@ -2022,6 +2024,8 @@ def ks_resource_request(
             orbital_limit, auxiliary_limit = (
                 (3, 3)
                 if cpu_fitted
+                else (3, 4)
+                if automatic_df
                 else (2, 4)
                 if wb97x_df
                 else (1, 1)
@@ -2758,6 +2762,11 @@ def ks_resource_request(
                     )
                     if wb97x_df
                     or (wb97x_rks and item["orbital"]["maximum_angular"] == 2)
+                    or (
+                        automatic
+                        and _fitted is None
+                        and item["orbital"]["maximum_angular"] == 3
+                    )
                     else _native_cuda_stationary_inventory(library, item, descriptor)
                     for item in items
                 ]
@@ -2773,7 +2782,7 @@ def ks_resource_request(
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(
                     "automatic CUDA KS forces require a packaged native stationary "
-                    "profile and an admitted all-electron s/p FP64 context"
+                    "profile and an admitted all-electron FP64 context"
                 )
             if (
                 model.has_nondefault_composition

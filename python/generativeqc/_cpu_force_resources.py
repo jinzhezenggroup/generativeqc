@@ -38,7 +38,7 @@ _INVENTORY_BLOCKS = (
 
 
 def qualified_all_electron_basis(basis: typing.Any) -> bool:
-    """Bound direct CPU semilocal promotion to all-electron s/p/d bases."""
+    """Bound direct CPU semilocal promotion to all-electron s/p/d/f bases."""
     if isinstance(basis, BasisSet):
         if any(element.ecp_core_electrons for element in basis.elements):
             return False
@@ -48,12 +48,13 @@ def qualified_all_electron_basis(basis: typing.Any) -> bool:
             shells = iter(basis)
         except TypeError:
             return False
-    return all(shell.angular_momentum <= 2 for shell in shells)
+    return all(shell.angular_momentum <= 3 for shell in shells)
 
 
 def qualified_direct_semilocal_context(calculator: typing.Any) -> bool:
     """One admission predicate for the optional all-electron CPU force owner."""
     from . import _native
+    from .ks import _automatic_semilocal_name
 
     options = calculator._ks_options
     if options is None:
@@ -68,10 +69,9 @@ def qualified_direct_semilocal_context(calculator: typing.Any) -> bool:
         functional = plan.semilocal.functional if plan.semilocal else None
         supported_method = (
             functional is not None
-            and functional.components == ((automatic_name, 1),)
+            and _automatic_semilocal_name(options.method_ir) == automatic_name
             and functional.ingredients
             in (("rho",), ("rho", "sigma"), ("rho", "sigma", "tau"))
-            and len(options.method_ir.primitives) == 1
             and not plan.exchange
             and calculator._precision_mode == _native.PRECISION_FP64
         )

@@ -274,18 +274,23 @@ int main() {
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 27;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::Exact;
-    // The same matching binding cannot widen an automatic program's domain.
-    // Keep the curated ECP/DF positive controls above while exercising both spins.
+    // Automatic Libxc programs share the qualified all-electron Direct (l<=2,
+    // plus spherical l=3) and explicit CUDA DF (l<=3) owners while rejecting ECP
+    // and non-spherical l=3 Direct.
     plan.automatic_program = true;
     options.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::DeviceFused;
     if (select() != expected) return 30;
     if (native_cuda_stationary_binding(plan, options, grid, false, 1, 96, 12)) return 31;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::DensityFitted;
-    if (select()) return 32;
+    if (select() != expected) return 32;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 35;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 4, 96, 12)) return 36;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::Exact;
-    if (native_cuda_stationary_binding(plan, options, grid, true, 2, 96, 12)) return 33;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 2, 96, 12) != expected) return 33;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12)) return 37;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 38;
     if (select() != expected) return 34;
     plan.automatic_program = false;
     const auto mixed = dft::cuda_stationary_capacity(*selected, 2, 2, 2, 4, 2, true);
