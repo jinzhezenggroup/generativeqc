@@ -216,8 +216,19 @@ FockPreparationDiagnostic allocate(DensityFittingTilePlan tiles,
     unit += prepared[call_start:call_end]
     unit += "\nreturn diagnostic;\n}\n}\nusing namespace generativeqc;\n"
     unit += r"""
+namespace generativeqc::dft {
+namespace generated {
+inline const void* host_range_point(int functional) noexcept {
+  return functional == 2 ? reinterpret_cast<const void*>(1) : nullptr;
+}
+}  // namespace generated
+inline unsigned automatic_stationary_derivative_order(int code, unsigned, unsigned) noexcept {
+  return code == 1 ? 1U : 0U;
+}
+}  // namespace generativeqc::dft
 struct NativeKsExecutionPlan {
   unsigned spin_channels=1;
+  int functional=0;
   bool range_exchange=false, cosx_v1=false;
   const void* automatic_program{};
   const void* user_point{};
@@ -225,6 +236,8 @@ struct NativeKsExecutionPlan {
   bool density_fitted_range_exchange=false;
 };
 bool ks_is_wb97x_rks(const NativeKsExecutionPlan&) noexcept { return false; }
+int ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept { return plan.functional; }
+unsigned ks_scf_domain_version(const NativeKsExecutionPlan&) noexcept { return 1U; }
 """
     unit += definition(
         method,
@@ -424,6 +437,14 @@ int main(int argc, char** argv) {
     assert(automatic.impl_->requested_budget == 1U<<30);
     assert(automatic.matches(system,nullptr,strategy,0,1U<<30,0,0));
     assert(!automatic.matches(system,nullptr,strategy,0,1U<<30,0,1));
+    // Stationary-capable automatic Libxc programs retain first-order DF force staging,
+    // while catalog range-point recipes stay at 0 unless explicitly exempted above.
+    execution.functional=1;
+    const auto automatic_stationary=method_prepare(system,execution,strategy);
+    assert(automatic_stationary.impl_->retained_fitted_derivative_order == 1);
+    execution.functional=2;
+    const auto catalog_range=method_prepare(system,execution,strategy);
+    assert(catalog_range.impl_->retained_fitted_derivative_order == 0);
   } else if (mode == "coulomb_planning") {
     const auto dense = DfPairStorage::Dense;
     auto j_only = strategy;

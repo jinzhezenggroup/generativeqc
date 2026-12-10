@@ -438,7 +438,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // geometry and Direct/DF integral owners: Cartesian and spherical through d
   // plus spherical f for Direct, and Cartesian or spherical through f for
   // explicit CUDA DF (keeping range/VV10 catalog recipes on their own contract).
-  const bool automatic_point = execution_plan.automatic_program != nullptr && !catalog_recipe;
+  const bool automatic_point =
+      static_cast<bool>(execution_plan.automatic_program) && !catalog_recipe;
   const bool automatic_fitted =
       automatic_point && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
   const bool automatic_spherical_f_direct =
