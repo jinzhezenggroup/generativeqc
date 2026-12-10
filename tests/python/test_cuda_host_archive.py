@@ -420,3 +420,110 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/flags.txt" "${{compile_opts}}\\n${{link_opts}}
         assert expected_flag is not None
         assert f"$<$<COMPILE_LANGUAGE:CUDA>:{expected_flag}>" in flags
         assert f"$<DEVICE_LINK:{expected_flag}>" in flags
+
+
+@pytest.mark.parametrize("generator", ["Ninja", "Ninja Multi-Config", "Unix Makefiles"])
+def test_host_archive_recovery_and_tool_invalidation(
+    tmp_path: Path,
+    native_cxx: Any,
+    generator: str,
+) -> None:
+    """Verify deleted pruned-archive recovery and in-place nvprune invalidation."""
+    import time
+
+    toolkit = tmp_path / "toolkit"
+    toolkit.mkdir()
+    stamp = tmp_path / "nvprune-stamp.txt"
+    tool = toolkit / "nvprune"
+
+    def write_fake_nvprune(version: str) -> None:
+        tool.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo "fake nvprune"; exit 0; fi\n'
+            'src=""; dst=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    --output-file) dst="$2"; shift 2 ;;\n'
+            "    --generate-code) shift 2 ;;\n"
+            "    --no-relocatable-elf) shift ;;\n"
+            '    *) src="$1"; shift ;;\n'
+            "  esac\n"
+            "done\n"
+            'cp "$src" "$dst"\n'
+            f'printf "%s\\n" "{version}" > "{stamp}"\n'
+        )
+        tool.chmod(0o755)
+
+    write_fake_nvprune("v1")
+    (tmp_path / "owner.cpp").write_text("int owner() { return 42; }\n")
+    (tmp_path / "main.cpp").write_text(
+        "int owner(); int main() { return owner() - 42; }\n"
+    )
+    (tmp_path / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.24)
+project(ArchiveRecoveryProbe LANGUAGES CXX)
+include("{ROOT / "cmake/GenerativeQCCudaArchive.cmake"}")
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_CUDA_COMPILER "{toolkit / "nvcc"}")
+set(CMAKE_CUDA_COMPILER_ID NVIDIA)
+set(GENERATIVEQC_PRUNE_CUDA_ARCHIVES ON)
+add_library(original STATIC owner.cpp)
+set_target_properties(original PROPERTIES
+  CUDA_ARCHITECTURES 120-real
+  CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+generativeqc_cuda_host_archive(original selected)
+set_target_properties(${{selected}} PROPERTIES IMPORTED_LINK_INTERFACE_LANGUAGES CXX)
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE ${{selected}})
+""")
+    build_dir = tmp_path / ("build-" + generator.lower().replace(" ", "-"))
+    cfg_args = (
+        [] if generator == "Ninja Multi-Config" else ["-DCMAKE_BUILD_TYPE=Release"]
+    )
+    build_args = ["--config", "Release"] if generator == "Ninja Multi-Config" else []
+    run(
+        "cmake",
+        "-S",
+        str(tmp_path),
+        "-B",
+        str(build_dir),
+        "-G",
+        generator,
+        f"-DCMAKE_CXX_COMPILER={native_cxx.compiler}",
+        f"-DCMAKE_CXX_COMPILER_LAUNCHER={native_cxx.cache}",
+        *cfg_args,
+    )
+    run("cmake", "--build", str(build_dir), *build_args)
+    pruned = build_dir / "cuda-host" / "Release" / "original.a"
+    assert pruned.is_file()
+    assert stamp.read_text().strip() == "v1"
+
+    # Deleting only the pruned archive must recreate it on rebuild for every generator.
+    pruned.unlink()
+    run("cmake", "--build", str(build_dir), *build_args)
+    assert pruned.is_file()
+
+    # Modifying nvprune in place must re-run the pruning step without touching sources.
+    time.sleep(1.1)
+    write_fake_nvprune("v2")
+    stamp.write_text("stale\n")
+    run("cmake", "--build", str(build_dir), *build_args)
+    assert stamp.read_text().strip() == "v2"
+
+    # Ninja generators must still avoid any downstream utility barrier.
+    if generator.startswith("Ninja"):
+        ninja_files = [
+            build_dir / "build.ninja",
+            *sorted(build_dir.glob("CMakeFiles/impl-*.ninja")),
+        ]
+        order_lines = [
+            line
+            for nf in ninja_files
+            if nf.is_file()
+            for line in nf.read_text().splitlines()
+            if line.startswith("build cmake_object_order_depends_target_app")
+        ]
+        assert order_lines
+        for line in order_lines:
+            assert "original_host_artifact" not in line
+            assert "cuda-host/" not in line
