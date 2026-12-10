@@ -165,6 +165,8 @@ struct SmoothTriplesHookInput {
   const std::vector<std::size_t>* j_kept{nullptr};
   const tensor::CpuLinalgPlan* plan{nullptr};
   std::size_t* work_acc{nullptr};
+  /** Optional host-RAM budget in bytes (0 = unbounded). */
+  std::size_t host_memory_budget_bytes{0};
 };
 
 /** Triples energy and raw reverse-mode adjoints returned to the spatial+CCSD relaxation driver. */

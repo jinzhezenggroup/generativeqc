@@ -116,6 +116,9 @@ struct SmoothPairLocalF12Options {
   double triple_lo{1.0e-7};
   double triple_hi{1.0e-4};
   bool enable_triple_local_fitting{false};
+  /** Iterative (T1) residual tolerance and maximum iteration cap (#3621 §3a). */
+  double t1_tolerance{1.0e-9};
+  std::size_t t1_max_iterations{80};
 
   /** CCSD and Lambda convergence tolerances (effective caps mirror canonical DF-CCSD-F12b). */
   double amplitude_tolerance{1.0e-10};

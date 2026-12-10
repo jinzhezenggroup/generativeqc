@@ -203,6 +203,8 @@ struct F12FocalComponentRecord {
   std::size_t n_cabs{0};
   std::size_t n_aux{0};
   std::size_t n_aux_jk{0};
+  /** Executed method identity for this component (populated on both canonical and Smooth routes;
+   * empty only when unavailable). */
   std::string method_identity;
   F12ExecutionBackends execution_backends{};
 };

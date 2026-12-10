@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <tuple>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "f12/generated_smooth_local_triples_cpu.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 
 namespace generativeqc::local_cc {
@@ -1720,6 +1722,28 @@ namespace detail {
 SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(const SmoothTriplesHookInput& in,
                                                             const SmoothLocalTriplesOptions& opts,
                                                             bool need_adjoints) {
+  if (in.host_memory_budget_bytes > 0 && in.n_occ > 0 && in.n_vir > 0) {
+    auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
+      if (a == 0 || b == 0) return 0;
+      if (a > std::numeric_limits<std::size_t>::max() / b) {
+        return std::numeric_limits<std::size_t>::max();
+      }
+      return a * b;
+    };
+    const std::size_t ooo = checked_mul(checked_mul(in.n_occ, in.n_occ), in.n_occ);
+    const std::size_t vvv = checked_mul(checked_mul(in.n_vir, in.n_vir), in.n_vir);
+    const std::size_t tensor_bytes = checked_mul(checked_mul(ooo, vvv), sizeof(double));
+    // evaluate_local_triples holds w_raw, w_full, v_full, and t3 (plus adjoint copies for forces).
+    const std::size_t mult = need_adjoints ? 6U : 4U;
+    const std::size_t req_bytes = checked_mul(mult, tensor_bytes);
+    if (req_bytes > in.host_memory_budget_bytes) {
+      throw generativeqc::Error(
+          GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+          "SmoothLocalTriples host memory budget exceeded before O(O^3 V^3) allocation: required " +
+              std::to_string(req_bytes) + " bytes > budget " +
+              std::to_string(in.host_memory_budget_bytes) + " bytes");
+    }
+  }
   return evaluate_local_triples(in, opts, need_adjoints);
 }
 

@@ -4,11 +4,13 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "generativeqc/generativeqc.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_corrections.hpp"
@@ -226,6 +228,31 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
                      : req.rhf_options.spatial_cc_options.ccsd_options.n_frozen_core);
   out.n_frozen_core = resolved_n_frz;
 
+  // Enforce explicit host-RAM budget before dense spatial/UHF DF intermediates when the underlying
+  // solver does not expose its own budget knob (checked against size_t overflow).
+  auto preflight_hybrid_host_budget = [&](std::size_t spin_factor, const char* route_label) {
+    if (req.host_memory_budget_bytes == 0) return;
+    auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
+      if (a == 0 || b == 0) return 0;
+      if (a > std::numeric_limits<std::size_t>::max() / b) {
+        return std::numeric_limits<std::size_t>::max();
+      }
+      return a * b;
+    };
+    const std::size_t nbf_est = molecule::ao_count(slot.obs_system);
+    const std::size_t naux_est = molecule::ao_count(slot.df_aux_system);
+    const std::size_t req_bytes = checked_mul(
+        checked_mul(checked_mul(spin_factor, sizeof(double)), checked_mul(nbf_est, nbf_est)),
+        naux_est);
+    if (req_bytes > req.host_memory_budget_bytes) {
+      throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                std::string("SmoothDlpnoFocal ") + route_label +
+                                    " host memory budget exceeded: required ~" +
+                                    std::to_string(req_bytes) + " bytes > budget " +
+                                    std::to_string(req.host_memory_budget_bytes) + " bytes");
+    }
+  };
+
   if (use_uhf) {
     if (want_tplus) {
       throw std::invalid_argument(
@@ -263,6 +290,7 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     uopts.metric_relative_threshold = req.metric_relative_threshold;
     uopts.linalg_plan = req.linalg_plan;
 
+    preflight_hybrid_host_budget(4U, "UHF");
     const auto ur = compute_smooth_uhf_dlpno_cpu(slot.obs_system, slot.df_aux_system, uopts);
     double cabs_e = 0.0;
     std::vector<double> cabs_f(ncoord, 0.0);
@@ -274,6 +302,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       f12_opts.compute_forces = compute_forces;
       f12_opts.unrestricted = true;
       f12_opts.n_frozen_core = 0;
+      f12_opts.host_memory_budget_bytes = req.host_memory_budget_bytes;
+      f12_opts.device_memory_budget_bytes = req.device_memory_budget_bytes;
       f12_opts.linalg_plan = req.linalg_plan;
       const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
                                                             slot.df_aux_system, f12_opts);
@@ -353,6 +383,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     }
     out.solver_identity =
         do_f12 ? "hybrid_molecular_f12_smooth_uhf" : "smooth_local_uhf_conventional";
+    out.low_order_model_identity = (req.uhf_options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno)
+                                       ? "smooth_uhf_mp2_pno"
+                                       : "smooth_uhf_full_parent_mp2";
+    out.pao_domain_active = req.uhf_options.enable_pao_domain;
+    out.mp2_pno_active = (req.uhf_options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno);
+    out.cc_pno_active = run_ccsd && (req.uhf_options.mode == SmoothPnoMode::SmoothQuintic);
     out.work += ur.contraction_work;
     if (compute_forces) {
       for (std::size_t c = 0; c < ncoord; ++c) {
@@ -371,7 +407,11 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   // E_matched_local_MP2-F12(B_CC), and single-pass local triples / (T+) on the identical
   // determinant, supporting distinct JK/correlation auxiliary fits, PAO domains, MP2-PNO, and
   // unified frozen-core policy.
-  if (!use_uhf && req.use_pair_local_f12) {
+  const bool pair_local_supports_triples_fit =
+      !(run_ccsd && t_parent != SmoothTriplesModel::None &&
+        req.rhf_options.enable_triple_local_fitting && !slot.df_jk_aux_system.has_value() &&
+        !(slot_enable_f12 && slot.cabs_system.has_value()));
+  if (!use_uhf && req.use_pair_local_f12 && pair_local_supports_triples_fit) {
     const bool f12_available = slot_enable_f12 && slot.cabs_system.has_value();
     if (want_tplus && !f12_available) {
       throw std::invalid_argument(
@@ -439,6 +479,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     lopts.triple_lo = req.rhf_options.triple_lo;
     lopts.triple_hi = req.rhf_options.triple_hi;
     lopts.enable_triple_local_fitting = req.rhf_options.enable_triple_local_fitting;
+    lopts.t1_tolerance = req.rhf_options.t1_tolerance;
+    lopts.t1_max_iterations = req.rhf_options.t1_max_iterations;
     lopts.linalg_plan = req.linalg_plan;
     if (seed_policy == SlotSeedPolicy::UseProjected && warm_density != nullptr &&
         !warm_density->empty()) {
@@ -599,6 +641,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         if (weight_cb) {
           f12_opts.f12_orbital_weight_callback = std::move(weight_cb);
         }
+        f12_opts.host_memory_budget_bytes = req.host_memory_budget_bytes;
+        f12_opts.device_memory_budget_bytes = req.device_memory_budget_bytes;
         f12_opts.linalg_plan = req.linalg_plan;
         const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
                                                               slot.df_aux_system, f12_opts);
@@ -620,6 +664,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         }
         return fr;
       };
+
+  preflight_hybrid_host_budget(2U, "hybrid");
 
   if (!run_ccsd) {
     SmoothSpatialDlpnoOptions sp_opts = req.rhf_options.spatial_cc_options;
@@ -652,6 +698,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     out.mp2_f12_e = sr.mp2_corr_energy + out.f12_inc_e;
     out.solver_identity =
         do_f12 ? "hybrid_molecular_f12_smooth_local_mp2" : "smooth_local_conventional_mp2";
+    out.low_order_model_identity = (sp_opts.mp2_mode == SmoothMp2Mode::SmoothMp2Pno)
+                                       ? "smooth_spatial_mp2_pno"
+                                       : "smooth_spatial_full_parent_mp2";
+    out.pao_domain_active = sp_opts.enable_pao_domain;
+    out.mp2_pno_active = (sp_opts.mp2_mode == SmoothMp2Mode::SmoothMp2Pno);
+    out.cc_pno_active = false;
     out.work += sr.contraction_work;
     if (compute_forces) {
       for (std::size_t c = 0; c < ncoord; ++c) {
@@ -701,6 +753,15 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     }
     out.solver_identity =
         do_f12 ? "hybrid_molecular_f12_smooth_local_cc" : "smooth_local_conventional_cc";
+    out.low_order_model_identity =
+        (req.rhf_options.spatial_cc_options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno)
+            ? "smooth_spatial_mp2_pno"
+            : "smooth_spatial_full_parent_mp2";
+    out.pao_domain_active = req.rhf_options.spatial_cc_options.enable_pao_domain;
+    out.mp2_pno_active =
+        (req.rhf_options.spatial_cc_options.mp2_mode == SmoothMp2Mode::SmoothMp2Pno);
+    out.cc_pno_active =
+        (req.rhf_options.spatial_cc_options.ccsd_options.mode == SmoothPnoMode::SmoothQuintic);
     out.work += tr.contraction_work;
     if (compute_forces) {
       for (std::size_t c = 0; c < ncoord; ++c) {
@@ -891,7 +952,7 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   auto resolve_additive_opts = [&](const f12::F12AdditiveSlot& slot,
                                    const char* slot_label) -> f12::F12CorrectionOptions {
     const auto& in_opts = slot.options;
-    if (!in_opts.frozen_valence_indices.empty()) {
+    if (!in_opts.frozen_valence_indices.empty() || !in_opts.frozen_valence_indices_beta.empty()) {
       throw std::invalid_argument(std::string("SmoothDlpnoFocal ") + slot_label +
                                   ".options.frozen_valence_indices cannot override primary "
                                   "frozen-core space");
@@ -945,6 +1006,21 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   std::optional<f12::F12CorrectionOptions> resolved_cv_opts;
   if (request.delta_cv_slot.has_value()) {
     resolved_cv_opts = resolve_additive_opts(*request.delta_cv_slot, "delta_cv_slot");
+    const std::size_t n_cv_frozen =
+        resolved_cv_opts->cv_frozen_core_policy.has_value()
+            ? f12::f12_frozen_core_orbitals_for_system(request.delta_cv_slot->obs_system,
+                                                       *resolved_cv_opts->cv_frozen_core_policy)
+            : resolved_cv_opts->n_frozen_cv;
+    const std::size_t n_val_frozen =
+        resolved_cv_opts->frozen_core_policy.has_value()
+            ? f12::f12_frozen_core_orbitals_for_system(request.delta_cv_slot->obs_system,
+                                                       *resolved_cv_opts->frozen_core_policy)
+            : resolved_cv_opts->n_frozen_valence;
+    if (n_cv_frozen > n_val_frozen) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal delta_cv_slot CV frozen-core count (" + std::to_string(n_cv_frozen) +
+          ") must be <= resolved valence frozen-core count (" + std::to_string(n_val_frozen) + ")");
+    }
   }
   std::optional<f12::F12CorrectionOptions> resolved_sr_opts;
   if (request.delta_sr_slot.has_value()) {
@@ -1002,8 +1078,11 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
   const bool cc_on_primary = !request.ccsd_slot.has_value();
   const bool independent_triples = request.triples_slot.has_value();
+  const bool primary_has_cabs = request.primary_slot.cabs_system.has_value();
+  const bool primary_eff_f12 = request.enable_f12 && primary_has_cabs;
+  const bool cc_eff_f12 = request.ccsd_enable_f12 && primary_has_cabs;
   const bool need_separate_primary_cc =
-      cc_on_primary && request.include_ccsd && request.enable_f12 && !request.ccsd_enable_f12;
+      cc_on_primary && request.include_ccsd && (primary_eff_f12 != cc_eff_f12);
   const bool run_cc_in_primary = request.include_ccsd && cc_on_primary && !need_separate_primary_cc;
   const SmoothFocalTriplesModel cc_slot_triples =
       independent_triples ? SmoothFocalTriplesModel::None : request.triples_model;
@@ -1139,18 +1218,25 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
               prim.n_aux_jk, prim.solver_identity, prim.backend_name);
   }
 
-  auto record_triples_prov = [&](const SlotEval& tev, const char* slot_name, double weight) {
+  auto record_triples_prov = [&](const SlotEval& tev, const char* slot_name, double weight,
+                                 const SlotEval* low_scale_src = nullptr) {
     res.provenance.effective_triples_model = tev.effective_triples_model;
-    res.provenance.tplus_scale_factor = tev.tplus_scale;
-    res.provenance.tplus_orbital_scales = tev.tplus_orbital_scales;
-    res.provenance.tplus_decomposition_slot = slot_name;
-    res.provenance.tplus_decomposition_weight = weight;
-    res.provenance.tplus_mp2_occ = tev.tplus_mp2_occ;
-    res.provenance.tplus_f12_occ = tev.tplus_f12_occ;
-    res.provenance.tplus_triples_occ = tev.tplus_triples_occ;
-    res.provenance.tplus_cotangent_mp2 = tev.tplus_c_mp2;
-    res.provenance.tplus_cotangent_f12 = tev.tplus_c_f12;
-    res.provenance.tplus_cotangent_triples = tev.tplus_c_t;
+    const bool is_tplus =
+        tev.effective_triples_model == f12::F12EffectiveTriplesModel::TPlusF12CoupledAmplitudes ||
+        tev.effective_triples_model == f12::F12EffectiveTriplesModel::TPlusConventionalAmplitudes;
+    if (is_tplus) {
+      const SlotEval& low_src = (low_scale_src != nullptr) ? *low_scale_src : tev;
+      res.provenance.tplus_scale_factor = low_src.tplus_scale;
+      res.provenance.tplus_orbital_scales = low_src.tplus_orbital_scales;
+      res.provenance.tplus_decomposition_slot = slot_name;
+      res.provenance.tplus_decomposition_weight = weight;
+      res.provenance.tplus_mp2_occ = tev.tplus_mp2_occ;
+      res.provenance.tplus_f12_occ = tev.tplus_f12_occ;
+      res.provenance.tplus_triples_occ = tev.tplus_triples_occ;
+      res.provenance.tplus_cotangent_mp2 = tev.tplus_c_mp2;
+      res.provenance.tplus_cotangent_f12 = tev.tplus_c_f12;
+      res.provenance.tplus_cotangent_triples = tev.tplus_c_t;
+    }
   };
 
   // 2. Local CCSD increment (single-cardinal or two-point CBS) and optional same-slot triples!
@@ -1191,9 +1277,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         res.provenance.cbs_triples_active = true;
         if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
-          record_triples_prov(cc_lo, "ccsd_low", w_tri_lo);
+          record_triples_prov(cc_lo, "ccsd_low", w_tri_lo, &cc_lo);
         } else {
-          record_triples_prov(cc_hi, "ccsd_high", w_tri_hi);
+          record_triples_prov(cc_hi, "ccsd_high", w_tri_hi, &cc_lo);
         }
         res.provenance.tplus_high_scale_factor = cc_hi.tplus_scale;
         res.provenance.tplus_high_orbital_scales = cc_hi.tplus_orbital_scales;
@@ -1239,9 +1325,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       push_continuity_state("high_triples", tri_hi);
       res.provenance.contraction_work += tri_hi.work;
       if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
-        record_triples_prov(tri_lo, "triples_low", w_tri_lo);
+        record_triples_prov(tri_lo, "triples_low", w_tri_lo, &tri_lo);
       } else {
-        record_triples_prov(tri_hi, "triples_high", w_tri_hi);
+        record_triples_prov(tri_hi, "triples_high", w_tri_hi, &tri_lo);
       }
       res.provenance.tplus_high_scale_factor = tri_hi.tplus_scale;
       res.provenance.tplus_high_orbital_scales = tri_hi.tplus_orbital_scales;

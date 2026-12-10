@@ -155,6 +155,7 @@ double max_abs_diff(const std::vector<double>& a, const std::vector<double>& b) 
   require(a.size() == b.size(), "vector size mismatch in max_abs_diff");
   double m = 0.0;
   for (std::size_t k = 0; k < a.size(); ++k) {
+    require(std::isfinite(a[k]) && std::isfinite(b[k]), "nonfinite entry in max_abs_diff");
     m = std::max(m, std::abs(a[k] - b[k]));
   }
   return m;
@@ -162,7 +163,10 @@ double max_abs_diff(const std::vector<double>& a, const std::vector<double>& b) 
 
 double max_abs_val(const std::vector<double>& a) {
   double m = 0.0;
-  for (double v : a) m = std::max(m, std::abs(v));
+  for (double v : a) {
+    require(std::isfinite(v), "nonfinite entry in max_abs_val");
+    m = std::max(m, std::abs(v));
+  }
   return m;
 }
 
@@ -924,9 +928,23 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
   std::cout << std::scientific << std::setprecision(4)
             << "  Active ranks at R* ± 8d: cabs=" << cabs_rank_minus << " -> " << cabs_rank_plus
             << " | fit=" << fit_rank_minus << " -> " << fit_rank_plus << "\n";
-  require(std::abs(cabs_rank_plus - cabs_rank_minus) > 1.0e-11 &&
-              std::abs(fit_rank_plus - fit_rank_minus) > 1.0e-11,
-          "expected active CABS & local-fit support transition across R*");
+  // Verify R* truly straddles the support boundary (zero-support plateau on one side, strictly
+  // positive support increment on the opposite side) for both local CABS and local fitting.
+  const double low_plateau_fit =
+      std::min(res_lo.smooth_mean_local_fit_rank, res_hi.smooth_mean_local_fit_rank);
+  const auto r_far = eval_h2o_p4(rank_increases ? (r_star - 16.0 * d) : (r_star + 16.0 * d), false);
+  const double cabs_zero_side = rank_increases ? cabs_rank_minus : cabs_rank_plus;
+  const double cabs_pos_side = rank_increases ? cabs_rank_plus : cabs_rank_minus;
+  const double fit_zero_side = rank_increases ? fit_rank_minus : fit_rank_plus;
+  const double fit_pos_side = rank_increases ? fit_rank_plus : fit_rank_minus;
+  require(std::abs(cabs_zero_side - low_plateau_cabs) <= 1.0e-12 &&
+              std::abs(cabs_zero_side - r_far.smooth_mean_local_cabs_rank) <= 1.0e-12 &&
+              cabs_pos_side > low_plateau_cabs + 1.0e-11,
+          "expected R* to bracket exact zero->positive local CABS support boundary");
+  require(std::abs(fit_zero_side - low_plateau_fit) <= 1.0e-12 &&
+              std::abs(fit_zero_side - r_far.smooth_mean_local_fit_rank) <= 1.0e-12 &&
+              fit_pos_side > low_plateau_fit + 1.0e-11,
+          "expected R* to bracket exact zero->positive local-fit support boundary");
 
   // Linear extrapolation to R* from {1d, 2d} and uncertainty from {2d, 4d}:
   const double e_left_12 = 2.0 * em[0] - em[1];

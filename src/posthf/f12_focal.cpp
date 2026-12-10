@@ -1252,6 +1252,8 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     bool has_prim_hf = false, has_prim_mp2 = false, has_hi_hf = false, has_hi_mp2 = false;
     double cc_lo_inc = 0.0, cc_hi_inc = 0.0;
     bool has_cc_lo = false, has_cc_hi = false;
+    double tri_lo_e = 0.0, tri_hi_e = 0.0;
+    bool has_tri_lo = false, has_tri_hi = false;
     bool first_comp = true;
     for (const auto& c : sres.components) {
       F12FocalComponentRecord rec{};
@@ -1300,6 +1302,12 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       } else if (c.name == "local_cc_increment_high") {
         cc_hi_inc = c.energy;
         has_cc_hi = true;
+      } else if (c.name == "local_triples" || c.name == "local_triples_low") {
+        tri_lo_e = c.energy;
+        has_tri_lo = true;
+      } else if (c.name == "local_triples_high") {
+        tri_hi_e = c.energy;
+        has_tri_hi = true;
       }
     }
     if (has_prim_hf && has_prim_mp2) {
@@ -1317,6 +1325,26 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     }
     if (request.high_ccsd_slot.has_value() && has_cc_hi) {
       record_cc_inc(request.high_ccsd_slot->cardinal, cc_hi_inc, gate_in);
+    }
+    // Pass ordinary (non-F12) triples endpoints to Gate B (excluding F12-dressed triples).
+    const bool smooth_triples_are_ordinary =
+        !triples_slot_f12 && out.effective_triples_model == F12EffectiveTriplesModel::ConventionalT;
+    if (smooth_triples_are_ordinary && has_tri_lo) {
+      const int tri_lo_cardinal =
+          request.triples_slot.has_value()
+              ? request.triples_slot->cardinal
+              : (request.ccsd_slot.has_value() ? request.ccsd_slot->cardinal
+                                               : request.primary_slot.cardinal);
+      if (tri_lo_cardinal == 2) gate_in.ord_t_d = tri_lo_e;
+      if (tri_lo_cardinal == 3) gate_in.ord_t_t = tri_lo_e;
+    }
+    if (smooth_triples_are_ordinary && has_tri_hi) {
+      const int tri_hi_cardinal =
+          request.high_triples_slot.has_value()
+              ? request.high_triples_slot->cardinal
+              : (request.high_ccsd_slot.has_value() ? request.high_ccsd_slot->cardinal : 0);
+      if (tri_hi_cardinal == 2) gate_in.ord_t_d = tri_hi_e;
+      if (tri_hi_cardinal == 3) gate_in.ord_t_t = tri_hi_e;
     }
     out.sanity_report = evaluate_f12_focal_sanity_gates(gate_in);
     return out;
@@ -1358,6 +1386,7 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     rec.n_cabs = n_cabs;
     rec.n_aux = n_aux;
     rec.n_aux_jk = n_aux_jk;
+    rec.method_identity = "canonical_" + rec.name;
     rec.execution_backends = backends;
     out.components.push_back(std::move(rec));
   };
