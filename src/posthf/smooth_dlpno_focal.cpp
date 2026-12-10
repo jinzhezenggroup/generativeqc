@@ -407,15 +407,18 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   // E_matched_local_MP2-F12(B_CC), and single-pass local triples / (T+) on the identical
   // determinant, supporting distinct JK/correlation auxiliary fits, PAO domains, MP2-PNO, and
   // unified frozen-core policy.
-  const bool pair_local_supports_triples_fit =
-      !(run_ccsd && t_parent != SmoothTriplesModel::None &&
-        req.rhf_options.enable_triple_local_fitting && !slot.df_jk_aux_system.has_value() &&
-        !(slot_enable_f12 && slot.cabs_system.has_value()));
-  if (!use_uhf && req.use_pair_local_f12 && pair_local_supports_triples_fit) {
+  if (!use_uhf && req.use_pair_local_f12) {
     const bool f12_available = slot_enable_f12 && slot.cabs_system.has_value();
     if (want_tplus && !f12_available) {
       throw std::invalid_argument(
           "SmoothDlpnoFocal pair-local (T+) requires F12 enabled and cabs_system on triples slot");
+    }
+    const bool split_fitted_triples = run_ccsd && t_parent != SmoothTriplesModel::None &&
+                                      req.rhf_options.enable_triple_local_fitting;
+    if (split_fitted_triples && (want_tplus || slot.df_jk_aux_system.has_value())) {
+      throw std::invalid_argument(
+          "SmoothDlpnoFocal enable_triple_local_fitting on pair-local slots is only supported for "
+          "conventional triples with a shared DF auxiliary basis");
     }
     core::System empty_cabs = slot.obs_system;
     empty_cabs.shells.clear();
@@ -478,7 +481,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     lopts.enable_triple_screening = req.rhf_options.enable_triple_screening;
     lopts.triple_lo = req.rhf_options.triple_lo;
     lopts.triple_hi = req.rhf_options.triple_hi;
-    lopts.enable_triple_local_fitting = req.rhf_options.enable_triple_local_fitting;
+    lopts.enable_triple_local_fitting =
+        split_fitted_triples ? false : req.rhf_options.enable_triple_local_fitting;
     lopts.t1_tolerance = req.rhf_options.t1_tolerance;
     lopts.t1_max_iterations = req.rhf_options.t1_max_iterations;
     lopts.linalg_plan = req.linalg_plan;
@@ -491,7 +495,7 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
     const bool split_tplus_conv_amp = run_ccsd && !triples_only_slot && want_tplus &&
                                       req.tplus_conventional_amplitudes && f12_available;
-    if (!split_tplus_conv_amp) {
+    if (!split_tplus_conv_amp && !split_fitted_triples) {
       lopts.triples_model = run_ccsd ? t_parent : SmoothTriplesModel::None;
       lopts.enable_tplus_scaling = run_ccsd && want_tplus;
     } else {
@@ -571,6 +575,35 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       out.work += tpr.contraction_work;
       if (compute_forces) {
         out.triples_f = tpr.triples_forces;
+      }
+    }
+    if (split_fitted_triples) {
+      // Preserve pair-local MP2/MP2-F12 and ΔCC terms while evaluating triple-local-fitted
+      // conventional triples via the spatial triples solver on the identical determinant.
+      preflight_hybrid_host_budget(2U, "fitted-triples");
+      SmoothLocalTriplesOptions topts = req.rhf_options;
+      topts.model = t_parent;
+      topts.spatial_cc_options.include_ccsd = true;
+      topts.spatial_cc_options.ccsd_options.n_frozen_core = resolved_n_frz;
+      topts.spatial_cc_options.ccsd_options.compute_forces = compute_forces;
+      topts.spatial_cc_options.ccsd_options.metric_relative_threshold =
+          req.metric_relative_threshold;
+      topts.spatial_cc_options.ccsd_options.linalg_plan = req.linalg_plan;
+      if (!lopts.initial_density.empty()) {
+        topts.spatial_cc_options.ccsd_options.initial_density = lopts.initial_density;
+      }
+      const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
+      const double hf_diff = std::abs(tr.hf_energy - lr.hf_energy);
+      if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
+        throw std::runtime_error(
+            "SmoothDlpnoFocal fitted-triples/pair-local same-root HF energy mismatch: |dE_HF| = " +
+            std::to_string(hf_diff));
+      }
+      out.triples_e = tr.triples_energy;
+      out.effective_triples_model = f12::F12EffectiveTriplesModel::ConventionalT;
+      out.work += tr.contraction_work;
+      if (compute_forces) {
+        out.triples_f = tr.triples_forces;
       }
     }
     return out;

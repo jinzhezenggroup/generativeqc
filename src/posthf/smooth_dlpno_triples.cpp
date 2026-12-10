@@ -1733,8 +1733,11 @@ SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(const SmoothTriplesH
     const std::size_t ooo = checked_mul(checked_mul(in.n_occ, in.n_occ), in.n_occ);
     const std::size_t vvv = checked_mul(checked_mul(in.n_vir, in.n_vir), in.n_vir);
     const std::size_t tensor_bytes = checked_mul(checked_mul(ooo, vvv), sizeof(double));
-    // evaluate_local_triples holds w_raw, w_full, v_full, and t3 (plus adjoint copies for forces).
-    const std::size_t mult = need_adjoints ? 6U : 4U;
+    // evaluate_local_triples holds w_raw, w_full, v_full, w_bar, v_bar, denom, and t3 (7 O^3V^3
+    // tensors for T0 energy; +2 coupling/residual tensors for LocalT1; +3 adjoint tensors for
+    // forces).
+    const std::size_t base_mult = (opts.model == SmoothTriplesModel::LocalT1) ? 9U : 7U;
+    const std::size_t mult = base_mult + (need_adjoints ? 3U : 0U);
     const std::size_t req_bytes = checked_mul(mult, tensor_bytes);
     if (req_bytes > in.host_memory_budget_bytes) {
       throw generativeqc::Error(
@@ -1750,6 +1753,15 @@ SmoothTriplesHookOutput evaluate_smooth_local_triples_stage(const SmoothTriplesH
 SmoothLocalTriplesResult compute_smooth_local_triples_with_tplus_hook(
     const core::System& obs_system, const core::System& df_aux_system,
     const SmoothLocalTriplesOptions& options, const SmoothFocalTPlusHookFn* tplus_hook) {
+  if (options.model == SmoothTriplesModel::LocalT1) {
+    if (!std::isfinite(options.t1_tolerance) || options.t1_tolerance <= 0.0) {
+      throw std::invalid_argument(
+          "SmoothLocalTriples requires positive finite t1_tolerance for LocalT1");
+    }
+    if (options.t1_max_iterations == 0) {
+      throw std::invalid_argument("SmoothLocalTriples requires t1_max_iterations >= 1 for LocalT1");
+    }
+  }
   if (options.enable_tno_filter &&
       (!std::isfinite(options.tno_lo) || !std::isfinite(options.tno_hi) ||
        options.tno_hi <= options.tno_lo)) {

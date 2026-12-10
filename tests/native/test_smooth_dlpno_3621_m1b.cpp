@@ -834,18 +834,23 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
     };
   };
 
-  auto eval_h2o_p4 = [&](double r_bohr, bool forces) {
+  auto eval_h2o_p4 = [&](double r_bohr, bool forces, bool with_f12 = true) {
     const auto atoms = make_stretched_h2o(r_bohr);
     f12::F12FocalRequest req{};
-    req.primary_slot = make_slot(atoms, "6-31G", 2, true, 1.0, false);
+    req.primary_slot = make_slot(atoms, "6-31G", 2, with_f12, 1.0, false);
+    if (!with_f12) {
+      req.primary_slot.cabs_system = req.primary_slot.obs_system;
+      req.primary_slot.cabs_system.shells.clear();
+    }
     req.ccsd_slot = req.primary_slot;
+    req.ccsd_enable_f12 = with_f12;
     req.n_frozen_core = 1;
     req.compute_forces = forces;
     req.enforce_internal_stability = false;
     req.smooth_dlpno.enabled = true;
     req.smooth_dlpno.use_pair_local_f12 = true;
     req.smooth_dlpno.localize_occupied = true;
-    req.smooth_dlpno.enable_local_cabs = true;
+    req.smooth_dlpno.enable_local_cabs = with_f12;
     req.smooth_dlpno.cabs_lo = 0.38;
     req.smooth_dlpno.cabs_hi = 0.44;
     req.smooth_dlpno.enable_local_fitting = true;
@@ -914,9 +919,11 @@ void test_1_public_p4_f12_cabs_boundary_crossing() {
               "P4 crossing E-only vs E+F mismatch (minus side)");
       require(std::abs(rp_f.total_energy - rp_e.total_energy) < 1.0e-12,
               "P4 crossing E-only vs E+F mismatch (plus side)");
-      require(std::abs(rm_f.mp2_f12_corr_energy) > 1.0e-4 &&
+      const auto rm_nof12 = eval_h2o_p4(r_star - off, false, false);
+      const double isolated_f12_inc = rm_f.mp2_f12_corr_energy - rm_nof12.mp2_f12_corr_energy;
+      require(std::isfinite(isolated_f12_inc) && std::abs(isolated_f12_inc) > 1.0e-4 &&
                   std::abs(rm_f.delta_ccsd_f12b_energy) > 1.0e-5,
-              "expected nonzero F12 and ΔCC at crossing");
+              "expected nonzero isolated F12 increment and ΔCC at crossing");
     }
     if (idx + 1 == mults.size()) {
       cabs_rank_minus = rm_f.smooth_mean_local_cabs_rank;
