@@ -702,7 +702,12 @@ void build_compressed_pao_basis(const std::vector<double>& u_v, std::size_t nbf,
   }
 
   // Exact full virtual space fast path: identity P_p = I_V with canonical virtual energies.
-  if (all_unit) {
+  // When PAO domains are enabled, only take the unit-weight shortcut if the configured spectral
+  // filter also evaluates to exact 1.0 at lambda = 1.0 (pao_ortho_threshold < 1.0 and
+  // pao_spec_hi <= 1.0); otherwise fall through so smooth/hard spectral attenuation is applied.
+  const bool spec_identity_at_unit =
+      !enable_pao_domain || (ortho_threshold < 1.0 && pao_spec_hi <= 1.0);
+  if (all_unit && spec_identity_at_unit) {
     d_pao_out = n_vir;
     p_pao_out.assign(n_vir * n_vir, 0.0);
     for (std::size_t a = 0; a < n_vir; ++a) p_pao_out[a * n_vir + a] = 1.0;
@@ -950,7 +955,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     throw std::invalid_argument(
         "SparseDlpno analytic forces are not supported with hard_mp2_pno=true");
   }
-  if (options.compute_forces && options.mode == SmoothPnoMode::HardPnoMp2Recovery) {
+  if (options.compute_forces && options.include_ccsd &&
+      options.mode == SmoothPnoMode::HardPnoMp2Recovery) {
     throw std::invalid_argument(
         "SparseDlpno analytic forces are not supported with mode=HardPnoMp2Recovery");
   }
@@ -1562,6 +1568,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   std::size_t fit_dim_sum = 0;
   std::size_t pair_state_bytes = 0;
   std::size_t force_retained_bytes = 0;
+  std::size_t diag_retained_bytes = 0;
   auto pao_rev_bytes = [](const SparsePaoReverseCache& c) noexcept -> std::size_t {
     return (c.w_act.size() + c.x_mat.size() + c.gram_or_a_eig.values.size() +
             c.gram_or_a_eig.vectors.size() + c.s_pao.size() + c.p_raw.size() + c.p_raw_att.size() +
@@ -1623,12 +1630,15 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         }
       }
       const std::size_t lfit_ws_mult = retained_sub.truncated ? 8 : 3;
+      const std::size_t pao_diag_est =
+          options.export_pair_diagnostics ? (2 * d_est * sizeof(double)) : 0;
       const std::size_t pao_build_ws =
           (n_vir * d_est + 2 * d_est * d_est + 2 * m_ao_est * m_ao_est +
            lfit_ws_mult * m_fit_est * m_fit_est) *
-          sizeof(double);
+              sizeof(double) +
+          pao_diag_est;
       check_host_budget(base_df_bytes + local_3c.storage_bytes + pair_state_bytes +
-                            force_retained_bytes + pao_build_ws,
+                            force_retained_bytes + diag_retained_bytes + pao_build_ws,
                         options.host_memory_budget_bytes, "compressed PAO and local-fit preflight");
     }
     build_compressed_pao_basis(
@@ -1638,6 +1648,16 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         options.compute_forces ? &sp.pao_rev : nullptr,
         options.export_pair_diagnostics ? &diag_pao_gram_evals[pid] : nullptr,
         options.export_pair_diagnostics ? &diag_pao_spec_weights[pid] : nullptr);
+    if (options.export_pair_diagnostics) {
+      const std::size_t pao_spec_diag_bytes =
+          checked_mul_size(diag_pao_gram_evals[pid].size() + diag_pao_spec_weights[pid].size(),
+                           sizeof(double), "staged PAO spectral diagnostic bytes");
+      diag_retained_bytes = checked_add_size(diag_retained_bytes, pao_spec_diag_bytes,
+                                             "staged PAO spectral diagnostics");
+      check_host_budget(base_df_bytes + local_3c.storage_bytes + pair_state_bytes +
+                            force_retained_bytes + diag_retained_bytes,
+                        options.host_memory_budget_bytes, "staged PAO spectral diagnostics");
+    }
     if (options.compute_forces) {
       force_retained_bytes = checked_add_size(force_retained_bytes, pao_rev_bytes(sp.pao_rev),
                                               "retained PAO reverse cache");
@@ -1653,7 +1673,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       const std::size_t this_fit_bytes = fit_rev_bytes(local_fit);
       // Preflight before moving/retaining local_fit into sp.fit alongside live Stage 2 buffers.
       check_host_budget(base_df_bytes + local_3c.storage_bytes + pair_state_bytes +
-                            force_retained_bytes + this_fit_bytes,
+                            force_retained_bytes + diag_retained_bytes + this_fit_bytes,
                         options.host_memory_budget_bytes, "retained local-fit reverse cache");
       sp.fit = std::move(local_fit);
       force_retained_bytes =
@@ -1674,7 +1694,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
     pair_state_bytes += (2 * n_vir * d + 2 * d * d) * sizeof(double);
     check_host_budget(base_df_bytes + local_3c.storage_bytes + pair_state_bytes +
-                          force_retained_bytes +
+                          force_retained_bytes + diag_retained_bytes +
                           (options.compute_forces ? 0 : m_aux * m_aux * sizeof(double)),
                       options.host_memory_budget_bytes, "compressed PAO pairs");
 
@@ -1986,7 +2006,6 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
   double e_mp2_retained = 0.0;
   std::size_t pno_rank_sum = 0;
   std::size_t pno_state_bytes = 0;
-  std::size_t diag_retained_bytes = 0;
   std::size_t remaining_pao_bytes = pair_state_bytes;
 
   if (options.export_pair_diagnostics) {
@@ -2000,6 +2019,15 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
     if (d == 0) {
       sp.w_cc_pair = 0.0;
       if (options.export_pair_diagnostics) {
+        const std::size_t this_diag_bytes =
+            checked_mul_size(sp.active_pao_atoms.size() + sp.fit.active_aux.size(),
+                             sizeof(std::size_t), "zero-rank pair diagnostic index bytes");
+        check_host_budget(
+            checked_add_size(
+                base_df_bytes + remaining_pao_bytes + pno_state_bytes + force_retained_bytes,
+                checked_add_size(diag_retained_bytes, this_diag_bytes, "retained diagnostics"),
+                "zero-rank pair diagnostic export"),
+            options.host_memory_budget_bytes, "pair diagnostics export");
         SparsePairDiagnostic diag{};
         diag.i = sp.i;
         diag.j = sp.j;
@@ -2012,9 +2040,11 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         diag.is_weak_mp2_only = true;
         diag.active_pao_atoms = sp.active_pao_atoms;
         diag.active_fit_aux = sp.fit.active_aux;
-        diag.pao_gram_eigenvalues = diag_pao_gram_evals[pid];
-        diag.pao_spec_weights = diag_pao_spec_weights[pid];
+        diag.pao_gram_eigenvalues = std::move(diag_pao_gram_evals[pid]);
+        diag.pao_spec_weights = std::move(diag_pao_spec_weights[pid]);
         result.pair_diagnostics.push_back(std::move(diag));
+        diag_retained_bytes =
+            checked_add_size(diag_retained_bytes, this_diag_bytes, "retained diagnostics");
       }
       continue;
     }
@@ -2125,9 +2155,13 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             checked_add_size(force_retained_bytes, pno_rev_b, "retained MP2-PNO reverse cache");
       }
       if (options.export_pair_diagnostics) {
-        const std::size_t this_diag_bytes =
-            checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size(), sizeof(double),
-                             "weak pair diagnostic bytes");
+        const std::size_t this_diag_bytes = checked_add_size(
+            checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size() +
+                                 eig.values.size() + sp.mp2_w_pno.size(),
+                             sizeof(double), "weak pair diagnostic bytes"),
+            checked_mul_size(sp.active_pao_atoms.size() + sp.fit.active_aux.size(),
+                             sizeof(std::size_t), "weak pair diagnostic index bytes"),
+            "weak pair diagnostic total bytes");
         check_host_budget(
             checked_add_size(
                 base_df_bytes + remaining_pao_bytes + pno_state_bytes + force_retained_bytes,
@@ -2147,8 +2181,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         diag.active_pao_atoms = sp.active_pao_atoms;
         diag.active_fit_aux = sp.fit.active_aux;
         diag.p_pao = sp.p_pao;
-        diag.pao_gram_eigenvalues = diag_pao_gram_evals[pid];
-        diag.pao_spec_weights = diag_pao_spec_weights[pid];
+        diag.pao_gram_eigenvalues = std::move(diag_pao_gram_evals[pid]);
+        diag.pao_spec_weights = std::move(diag_pao_spec_weights[pid]);
         diag.k_pao = sp.k_pao;
         diag.t0_pao = sp.t0_pao;
         if (have_pno_eig) diag.raw_pno_occ = eig.values;
@@ -2302,8 +2336,13 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
     if (options.export_pair_diagnostics) {
       const std::size_t this_diag_bytes =
-          checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size(), sizeof(double),
-                           "pair diagnostic bytes");
+          checked_add_size(checked_mul_size(sp.p_pao.size() + sp.k_pao.size() + sp.t0_pao.size() +
+                                                eig.values.size() + sp.mp2_w_pno.size() +
+                                                sp.pno_occ.size() + sp.w_pno.size(),
+                                            sizeof(double), "pair diagnostic bytes"),
+                           checked_mul_size(sp.active_pao_atoms.size() + sp.fit.active_aux.size(),
+                                            sizeof(std::size_t), "pair diagnostic index bytes"),
+                           "pair diagnostic total bytes");
       check_host_budget(
           checked_add_size(
               base_df_bytes + remaining_pao_bytes + pno_state_bytes + force_retained_bytes,
@@ -2323,8 +2362,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       diag.active_pao_atoms = sp.active_pao_atoms;
       diag.active_fit_aux = sp.fit.active_aux;
       diag.p_pao = sp.p_pao;
-      diag.pao_gram_eigenvalues = diag_pao_gram_evals[pid];
-      diag.pao_spec_weights = diag_pao_spec_weights[pid];
+      diag.pao_gram_eigenvalues = std::move(diag_pao_gram_evals[pid]);
+      diag.pao_spec_weights = std::move(diag_pao_spec_weights[pid]);
       diag.k_pao = sp.k_pao;
       diag.t0_pao = sp.t0_pao;
       diag.raw_pno_occ = eig.values;
@@ -4558,15 +4597,42 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           max_gram_ws_bytes = std::max(max_gram_ws_bytes, gram_ws);
         }
       }
-      check_host_budget(checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes,
-                                         checked_add_size(worst_tno_basis_bytes, max_gram_ws_bytes,
-                                                          "TNO bases+gram"),
-                                         "TNO preflight live set"),
-                        options.host_memory_budget_bytes, "TNO basis construction");
+      std::size_t worst_tdiag_bytes = 0;
+      if (options.export_pair_diagnostics) {
+        for (std::size_t tid = 0; tid < n_triples; ++tid) {
+          const auto& tr = triples[tid];
+          std::size_t extra_vecs = 0;
+          if (options.enable_tno_filter && options.mode != SmoothPnoMode::FullCanonical) {
+            const std::size_t pids[3] = {pair_lookup[tr.i * n_occ + tr.j],
+                                         pair_lookup[tr.i * n_occ + tr.k],
+                                         pair_lookup[tr.j * n_occ + tr.k]};
+            std::size_t r_sum = 0;
+            for (std::size_t pid : pids) {
+              if (pid != kInvalidPair) r_sum += pairs[pid].r_pno;
+            }
+            extra_vecs = checked_mul_size(2 * r_sum, sizeof(double), "TNO diagnostic spectra");
+          }
+          worst_tdiag_bytes = checked_add_size(
+              worst_tdiag_bytes,
+              checked_add_size(sizeof(SparseTripleDiagnostic), extra_vecs, "triple diagnostic"),
+              "TNO diagnostic total");
+        }
+      }
+      check_host_budget(
+          checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes,
+                           checked_add_size(checked_add_size(worst_tno_basis_bytes,
+                                                             worst_tdiag_bytes, "TNO bases+diags"),
+                                            max_gram_ws_bytes, "TNO bases+diags+gram"),
+                           "TNO preflight live set"),
+          options.host_memory_budget_bytes, "TNO basis construction");
     }
 
     std::size_t tno_rank_sum = 0;
     std::size_t tno_basis_bytes = 0;
+    std::size_t triple_diag_bytes = 0;
+    if (options.export_pair_diagnostics) {
+      result.triple_diagnostics.reserve(n_triples);
+    }
     for (std::size_t tid = 0; tid < n_triples; ++tid) {
       auto& tr = triples[tid];
       if (!options.enable_tno_filter || options.mode == SmoothPnoMode::FullCanonical) {
@@ -4576,6 +4642,27 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         for (std::size_t a = 0; a < n_vir; ++a) tr.q_tno[a * n_vir + a] = 1.0;
         tr.eps_tno = eps_vir;
         tr.use_smooth_w_tno = false;
+        if (options.export_pair_diagnostics) {
+          const std::size_t this_tdiag_bytes = sizeof(SparseTripleDiagnostic);
+          check_host_budget(
+              checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
+                               checked_add_size(triple_diag_bytes, this_tdiag_bytes,
+                                                "canonical triple diagnostics"),
+                               "canonical triple diagnostic export"),
+              options.host_memory_budget_bytes, "triple diagnostics export");
+          SparseTripleDiagnostic tdiag{};
+          tdiag.i = tr.i;
+          tdiag.j = tr.j;
+          tdiag.k = tr.k;
+          tdiag.s_ijk = tr.s_ijk;
+          tdiag.w_ijk = tr.w_ijk;
+          tdiag.w_topo = tr.w_topo;
+          tdiag.w_trip = tr.w_trip;
+          tdiag.r_tno = n_vir;
+          result.triple_diagnostics.push_back(std::move(tdiag));
+          triple_diag_bytes =
+              checked_add_size(triple_diag_bytes, this_tdiag_bytes, "retained triple diagnostics");
+        }
       } else {
         tr.canonical_tno = false;
         const std::size_t pids[3] = {pair_lookup[tr.i * n_occ + tr.j],
@@ -4591,6 +4678,27 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         tr.r_sum = r_sum;
         if (r_sum == 0) {
           tr.r_tno = 0;
+          if (options.export_pair_diagnostics) {
+            const std::size_t this_tdiag_bytes = sizeof(SparseTripleDiagnostic);
+            check_host_budget(
+                checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
+                                 checked_add_size(triple_diag_bytes, this_tdiag_bytes,
+                                                  "zero-rank triple diagnostics"),
+                                 "zero-rank triple diagnostic export"),
+                options.host_memory_budget_bytes, "triple diagnostics export");
+            SparseTripleDiagnostic tdiag{};
+            tdiag.i = tr.i;
+            tdiag.j = tr.j;
+            tdiag.k = tr.k;
+            tdiag.s_ijk = tr.s_ijk;
+            tdiag.w_ijk = tr.w_ijk;
+            tdiag.w_topo = tr.w_topo;
+            tdiag.w_trip = tr.w_trip;
+            tdiag.r_tno = 0;
+            result.triple_diagnostics.push_back(std::move(tdiag));
+            triple_diag_bytes = checked_add_size(triple_diag_bytes, this_tdiag_bytes,
+                                                 "retained triple diagnostics");
+          }
           continue;
         }
         // Stack X_t [V, r_sum] = (1/sqrt(3)) [Q_ij sqrt(w_ij n_ij) w_pno, ...] weighted by
@@ -4634,9 +4742,13 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         kept.reserve(r_sum);
         w_kept.reserve(r_sum);
         bool any_partial = false;
+        const double tno_eval_floor =
+            (options.mode == SmoothPnoMode::SmoothQuintic && options.tno_lo > 0.0)
+                ? std::min(1.0e-14, 0.5 * options.tno_lo)
+                : (options.tno_hi > 0.0 ? std::min(1.0e-14, 0.5 * options.tno_hi) : 0.0);
         for (std::size_t m = 0; m < r_sum; ++m) {
           const double occ_n = eig.values[m];
-          if (occ_n <= 1.0e-14) continue;
+          if (occ_n <= 0.0 || occ_n <= tno_eval_floor) continue;
           const double w = (options.mode == SmoothPnoMode::SmoothQuintic)
                                ? quintic_smoothstep(occ_n, options.tno_lo, options.tno_hi)
                                : (occ_n >= options.tno_hi ? 1.0 : 0.0);
@@ -4649,6 +4761,17 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         const std::size_t rt = kept.size();
         tr.r_tno = rt;
         if (options.export_pair_diagnostics) {
+          const std::size_t this_tdiag_bytes =
+              checked_add_size(sizeof(SparseTripleDiagnostic),
+                               checked_mul_size(eig.values.size() + w_kept.size(), sizeof(double),
+                                                "filtered triple diagnostic spectra"),
+                               "filtered triple diagnostic total");
+          check_host_budget(
+              checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
+                               checked_add_size(triple_diag_bytes, this_tdiag_bytes,
+                                                "filtered triple diagnostics"),
+                               "filtered triple diagnostic export"),
+              options.host_memory_budget_bytes, "triple diagnostics export");
           SparseTripleDiagnostic tdiag{};
           tdiag.i = tr.i;
           tdiag.j = tr.j;
@@ -4661,6 +4784,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           tdiag.tno_gram_eigenvalues = eig.values;
           tdiag.tno_w_kept = w_kept;
           result.triple_diagnostics.push_back(std::move(tdiag));
+          triple_diag_bytes =
+              checked_add_size(triple_diag_bytes, this_tdiag_bytes, "retained triple diagnostics");
         }
         if (rt == 0) continue;
 
@@ -4855,12 +4980,13 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                                          nbf * (max_rp_est + 2 * max_rt_est);
       trip_wv_local_ws_bytes =
           checked_mul_size(local_ws_elems, sizeof(double), "triple local-fit numerator workspace");
-      check_host_budget(
-          checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + tno_basis_bytes,
-                           checked_add_size(trip_lfit_bytes, trip_wv_local_ws_bytes,
-                                            "triple local-fit AO + workspace"),
-                           "triple local-fit preflight"),
-          options.host_memory_budget_bytes, "triple local-fit AO intermediates and workspace");
+      check_host_budget(checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes +
+                                             tno_basis_bytes + triple_diag_bytes,
+                                         checked_add_size(trip_lfit_bytes, trip_wv_local_ws_bytes,
+                                                          "triple local-fit AO + workspace"),
+                                         "triple local-fit preflight"),
+                        options.host_memory_budget_bytes,
+                        "triple local-fit AO intermediates and workspace");
       for (std::size_t pid = 0; pid < n_pairs; ++pid) {
         const auto& sp = pairs[pid];
         if (sp.r_pno == 0) continue;
@@ -5295,8 +5421,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           checked_add_size(3 * max_rt3 * sizeof(double), wv_ws_bytes, "(T0) stream+wv"),
           "(T0) streaming live bytes");
       stats.peak_triples_bytes = stream_bytes;
-      check_host_budget(base_df_bytes + pno_state_bytes + bvv_pno_bytes + stream_bytes,
-                        options.host_memory_budget_bytes, "streaming (T0) triples");
+      check_host_budget(
+          base_df_bytes + pno_state_bytes + bvv_pno_bytes + triple_diag_bytes + stream_bytes,
+          options.host_memory_budget_bytes, "streaming (T0) triples");
 
       double e_t0 = 0.0;
       std::vector<double> w_bar, v_bar, t3_buf;
@@ -5358,10 +5485,10 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       const std::size_t t1_iter_ws_bytes =
           checked_add_size(checked_mul_size(2, t3_vec_bytes, "(T1) t3_next + dt3_packed"),
                            t1_transform_ws_bytes, "(T1) iterative workspace");
-      const std::size_t t1_base_live =
-          checked_add_size(checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes,
-                                            persistent_t1_bytes, "(T1) base+persistent"),
-                           t1_iter_ws_bytes, "(T1) base+workspace");
+      const std::size_t t1_base_live = checked_add_size(
+          checked_add_size(base_df_bytes + pno_state_bytes + bvv_pno_bytes + triple_diag_bytes,
+                           persistent_t1_bytes, "(T1) base+persistent"),
+          t1_iter_ws_bytes, "(T1) base+workspace");
       check_host_budget(t1_base_live, options.host_memory_budget_bytes,
                         "iterative (T1) compressed T3 blocks and workspace");
       std::size_t max_t1_diis = 6;

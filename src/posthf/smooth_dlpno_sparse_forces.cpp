@@ -5833,9 +5833,19 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
   };
   {
     std::size_t lmp2_adj_bytes = estimate_cot_bytes(false);
+    std::size_t max_d_pao = 0;
     for (const auto& sp : *st.pairs) {
       lmp2_adj_bytes += (3 * sp.d_pao * sp.d_pao + 2 * n_vir * sp.d_pao) * sizeof(double);
+      max_d_pao = std::max(max_d_pao, sp.d_pao);
     }
+    // Account for maximum simultaneous per-pair pullback scratch (bar_v, bar_lam, plus
+    // tmp/t0_hat/k_hat/bar_k_hat/bar_t0_hat/bar_w_mp2 and congruence t_mat/mu_mat when
+    // enable_mp2_pno is active) while per-pair cotangent arrays remain live.
+    const std::size_t mp2_pno_scratch_bytes =
+        (options.enable_mp2_pno ? (8 * max_d_pao * max_d_pao + 2 * max_d_pao)
+                                : (max_d_pao * max_d_pao + max_d_pao)) *
+        sizeof(double);
+    lmp2_adj_bytes += mp2_pno_scratch_bytes;
     check_rev_budget(lmp2_adj_bytes, "reverse LMP2/CPHF allocation");
   }
 

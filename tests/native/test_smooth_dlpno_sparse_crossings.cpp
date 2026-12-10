@@ -352,7 +352,8 @@ void test_lih_pao_rank_crossing() {
     double r_mid = -1.0;
     for (int k = 0; k <= 40; ++k) {
       const double r = 4.5 + (6.20 - 4.5) * static_cast<double>(k) / 40.0;
-      const auto& pd_scan = find_valence_diag_pair(eval_p_e(r));
+      const auto res_scan = eval_p_e(r);
+      const auto& pd_scan = find_valence_diag_pair(res_scan);
       for (double s : pd_scan.pao_spec_weights) {
         if (s > 0.05 && s < 0.95) {
           r_mid = r;
@@ -651,6 +652,22 @@ void test_joint_dual_domain_and_controls() {
     }
     require(threw,
             std::string("Expected fail-closed invalid_argument for compute_forces with ") + label);
+  }
+  // Independent hard_mp2_pno force guard (SmoothQuintic mode, smooth spatial domain):
+  {
+    auto o = make_joint_opts(false, false);
+    o.hard_mp2_pno = true;
+    o.compute_forces = true;
+    auto [obs, aux] = make_system(make_lih_atoms(4.5), "6-31g");
+    bool threw = false;
+    try {
+      (void)compute_sparse_dlpno_cpu(obs, aux, o);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    require(threw,
+            "Expected fail-closed invalid_argument for compute_forces with hard_mp2_pno=true "
+            "under SmoothQuintic mode");
   }
 
   const auto opts_ds = make_joint_opts(false, false);
@@ -1063,8 +1080,9 @@ void test_moving_triple_crossings_t0_and_t1() {
       o.compute_forces = false;
       return compute_sparse_dlpno_cpu(obs, aux, o);
     };
-    // Locate a joint geometry with simultaneous partial w_trip, partial w_tno, and local triple fit
-    // AND bracket a crossing where either active triple count or TNO rank changes!
+    // Locate a joint geometry where the SAME triple has simultaneous partial w_trip and partial
+    // w_tno (with local triple fitting enabled), AND bracket a crossing where either active triple
+    // count or TNO rank changes!
     double r_joint_ov = -1.0;
     double lo = 1.80, hi = 4.20;
     std::pair<std::size_t, std::size_t> prev_sig{};
@@ -1074,15 +1092,22 @@ void test_moving_triple_crossings_t0_and_t1() {
     for (int k = 0; k <= 48; ++k) {
       const double r = 1.80 + (4.20 - 1.80) * static_cast<double>(k) / 48.0;
       const auto res = eval_probe(r);
-      bool part_wt = false, part_tno = false, any_sub_unit_wt = false;
+      bool joint_same_triple = false, any_sub_unit_wt = false;
       for (const auto& td : res.triple_diagnostics) {
-        if (td.w_trip > 1.0e-3 && td.w_trip < 1.0 - 1.0e-3) part_wt = true;
+        const bool td_part_wt = (td.w_trip > 1.0e-3 && td.w_trip < 1.0 - 1.0e-3);
         if (td.w_trip > 0.0 && td.w_trip < 1.0 - 1.0e-12) any_sub_unit_wt = true;
+        bool td_part_tno = false;
         for (double w : td.tno_w_kept) {
-          if (w > 1.0e-3 && w < 1.0 - 1.0e-3) part_tno = true;
+          if (w > 1.0e-3 && w < 1.0 - 1.0e-3) {
+            td_part_tno = true;
+            break;
+          }
+        }
+        if (td_part_wt && td_part_tno) {
+          joint_same_triple = true;
         }
       }
-      if (r_joint_ov < 0.0 && part_wt && part_tno) r_joint_ov = r;
+      if (r_joint_ov < 0.0 && joint_same_triple) r_joint_ov = r;
       const auto sig = std::make_pair(res.stats.active_unique_triples, sum_rtno(res));
       if (k > 0 && !found_cross && sig != prev_sig && (any_sub_unit_wt || prev_part_wt)) {
         lo = prev_r;
