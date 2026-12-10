@@ -105,9 +105,21 @@ struct SparseDlpnoOptions {
   std::size_t ccsd_max_iterations{100};
   double t1_tolerance{1.0e-9};
   std::size_t t1_max_iterations{60};
+  /** Compute exact relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr) of the sparse
+   *  molecular energy (including HF, local MP2, sparse CCSD Lambda, and sparse (T0)/(T1)). */
+  bool compute_forces{false};
+  double lmp2_adjoint_tolerance{1.0e-11};
+  std::size_t lmp2_adjoint_max_iterations{100};
+  double ccsd_lambda_tolerance{1.0e-9};
+  std::size_t ccsd_lambda_max_iterations{120};
+  double t1_adjoint_tolerance{1.0e-9};
+  std::size_t t1_adjoint_max_iterations{80};
   /** Export per-pair local domains, integral blocks, LMP2 amplitudes, and pair energies for
    *  matched-dense parity audits (disabled by default to avoid extra host memory on large runs). */
   bool export_pair_diagnostics{false};
+  /** Export converged localized CCSD operands, residuals, intermediate Fock blocks, and
+   *  cross-pair transfer adjacency needed for adjoint/Lambda differentiation (#3605 §6.3-§6.4). */
+  bool export_ccsd_adjoint_state{false};
   tensor::CpuLinalgPlan linalg_plan{};
 };
 
@@ -122,6 +134,15 @@ struct SparseDlpnoTimingBreakdown {
   double lmp2_and_pno_sec{0.0};
   double ccsd_sec{0.0};
   double triples_sec{0.0};
+  double reverse_triples_sec{0.0};
+  double reverse_ccsd_lambda_sec{0.0};
+  double reverse_lmp2_sec{0.0};
+  double reverse_cphf_cpl_sec{0.0};
+  double reverse_total_sec{0.0};
+  double cuda_h2d_sec{0.0};
+  double cuda_kernel_sec{0.0};
+  double cuda_d2h_sec{0.0};
+  double cuda_sync_sec{0.0};
   double total_sec{0.0};
 };
 
@@ -155,12 +176,39 @@ struct SparseDlpnoWorkStats {
   std::size_t local_3c_blocks_built{0};
   std::size_t local_3c_storage_bytes{0};
   std::size_t global_setup_bytes{0};
+  std::size_t ccsd_transferred_elements{0};
+  std::size_t ccsd_local_contraction_flops{0};
+  double ccsd_sec_per_iter{0.0};
+  std::size_t ccsd_max_active_aux{0};
+  double ccsd_mean_active_aux{0.0};
+  std::size_t ccsd_max_active_occ_loc{0};
+  double ccsd_mean_active_occ_loc{0.0};
+  std::size_t ccsd_max_pno_overlap_neighbors{0};
+  double ccsd_mean_pno_overlap_neighbors{0.0};
+  bool ccsd_used_localized_dressing{false};
   std::size_t peak_pair_state_bytes{0};
   std::size_t peak_triples_bytes{0};
   std::size_t gpu_bucket_count{0};
   std::size_t gpu_triples_batches{0};
   double gpu_padding_overhead_ratio{1.0};
+  std::size_t cuda_forward_batches{0};
+  std::size_t cuda_forward_kernels{0};
+  std::size_t cuda_forward_flops{0};
+  std::size_t cuda_reverse_batches{0};
+  std::size_t cuda_reverse_kernels{0};
+  std::size_t cuda_reverse_flops{0};
+  std::size_t cuda_h2d_bytes{0};
+  std::size_t cuda_d2h_bytes{0};
+  std::size_t cuda_sync_count{0};
+  std::size_t cuda_peak_device_bytes{0};
+  std::size_t cuda_device_budget_bytes{0};
+  std::string cpu_reference_stages{"df_rhf_scf"};
+  std::string cuda_fallback_reason;
   std::size_t contraction_flops{0};
+  std::size_t reverse_contraction_flops{0};
+  std::size_t reverse_peak_bytes{0};
+  double cpl_residual_norm{0.0};
+  std::string execution_backend{"cpu"};
   bool used_cuda{false};
 };
 
@@ -186,6 +234,22 @@ struct SparsePairDiagnostic {
   double mp2_pair_energy_pno{0.0};
 };
 
+/** Converged localized CCSD operands, intermediate blocks, residuals, and cross-pair transfer
+ *  maps exposed for matched-dense parity audits and reverse-mode Lambda differentiation. */
+struct SparseCcsdAdjointState {
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_aux{0};
+  std::vector<double> t1;                                   // [n_occ, n_vir]
+  std::vector<double> r1_final;                             // [n_occ, n_vir]
+  std::vector<double> f_oo_final;                           // [n_occ, n_occ]
+  std::vector<std::vector<double>> f_vv_pairs;              // per pair [r_p, r_p] = Q_p^T F_vv Q_p
+  std::vector<std::vector<double>> t2_pno;                  // per pair [r_p, r_p]
+  std::vector<std::vector<double>> r2_pno_final;            // per pair [r_p, r_p]
+  std::vector<std::vector<double>> q_pno;                   // per pair [n_vir, r_p]
+  std::vector<std::vector<std::size_t>> overlapping_pairs;  // cross-pair PNO transfer graph
+};
+
 /** Complete energy breakdown, convergence telemetry, timings, and work statistics. */
 struct SparseDlpnoResult {
   double hf_energy{0.0};
@@ -203,10 +267,23 @@ struct SparseDlpnoResult {
   std::size_t ccsd_iterations{0};
   double ccsd_residual_norm{0.0};
   std::size_t triples_iterations{0};
+  std::size_t lmp2_adjoint_iterations{0};
+  std::size_t ccsd_lambda_iterations{0};
+  double ccsd_lambda_residual_norm{0.0};
+  std::size_t triples_lambda_iterations{0};
+
+  // Relaxed analytic Cartesian nuclear forces (-dE/dR, Eh/bohr, length 3*natoms when computed):
+  std::vector<double> hf_forces;
+  std::vector<double> mp2_forces;
+  std::vector<double> cc_increment_forces;
+  std::vector<double> triples_forces;
+  std::vector<double> corr_forces;
+  std::vector<double> total_forces;
 
   SparseDlpnoTimingBreakdown timing{};
   SparseDlpnoWorkStats stats{};
   std::vector<SparsePairDiagnostic> pair_diagnostics;
+  SparseCcsdAdjointState ccsd_adjoint_state{};
 };
 
 /** Execute bounded sparse-block Smooth/Hard DLPNO-MP2/CCSD/(T0)/(T1) on CPU. */
@@ -229,6 +306,21 @@ using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContex
 /** Runtime probe returning true iff at least one CUDA device is currently visible. */
 [[nodiscard]] bool has_visible_cuda_device_sparse() noexcept;
 
+/** Cumulative device execution telemetry for stream-ordered forward or reverse CUDA batches. */
+struct SparseCudaTelemetry {
+  std::size_t batches{0};
+  std::size_t kernels{0};
+  std::size_t flops{0};
+  std::size_t h2d_bytes{0};
+  std::size_t d2h_bytes{0};
+  std::size_t sync_count{0};
+  std::size_t peak_device_bytes{0};
+  double h2d_sec{0.0};
+  double kernel_sec{0.0};
+  double d2h_sec{0.0};
+  double sync_sec{0.0};
+};
+
 /** Bucketed CUDA batch payload for sparse particle-particle DF ladder:
  *   For each active pair p in a bucket (padded to rank r_pad, aux m_pad):
  *     R_pp[p] = sum_{q=0}^{m_pad-1} B_vv[p, q] * T[p] * B_vv[p, q]^T.
@@ -249,7 +341,129 @@ struct SparseCudaLadderBucket {
  * per-iteration context creation overhead. Returns contraction FLOPs executed. */
 [[nodiscard]] std::size_t run_sparse_dlpno_ladder_buckets_cuda(
     std::vector<SparseCudaLadderBucket>& buckets, std::size_t device_memory_budget_bytes = 0,
-    SparseCudaContext* existing_context = nullptr);
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Generic strided-batched row-major GEMM payload on GPU (used for local MP2 exchange K_pao,
+ *  correlation integral transforms, and reverse triples numerator contractions). */
+struct SparseCudaStridedGemmBatch {
+  char trans_a{'N'};
+  char trans_b{'N'};
+  std::size_t n_items{0};
+  std::size_t m{0};
+  std::size_t n{0};
+  std::size_t k{0};
+  double alpha{1.0};
+  std::vector<double> lhs;  // [n_items, (trans_a=='N'? m*k : k*m)]
+  std::vector<double> rhs;  // [n_items, (trans_b=='N'? k*n : n*k)]
+  std::vector<double> out;  // [n_items, m*n]
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(
+    SparseCudaStridedGemmBatch& batch, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for localized CCSD forward Coulomb ring:
+ *  computes h_coul[item] via smooth_sparse_cc_cuda_aot::run_sparse_cc_pair_coulomb_ring_cuda. */
+struct SparseCudaCoulombRingItem {
+  std::size_t n_aux{0};
+  std::size_t r{0};
+  const double* bvo_q{nullptr};  // [n_aux, r]
+  const double* xa_q{nullptr};   // [n_aux, r]
+  const double* xb_q{nullptr};   // [n_aux, r]
+  double* h_coul_out{nullptr};   // [r, r] (accumulated +=)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
+    const std::vector<SparseCudaCoulombRingItem>& items, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for localized CCSD reverse PP ladder VJP:
+ *  computes (bar_bt_vv, bar_t2) via
+ * smooth_sparse_cc_cuda_aot::run_sparse_cc_pair_pp_ladder_vjp_cuda. */
+struct SparseCudaPpLadderVjpItem {
+  std::size_t m_aux{0};
+  std::size_t r{0};
+  const double* bar_r_pp{nullptr};  // [r, r]
+  const double* bt_vv{nullptr};     // [m_aux, r, r]
+  const double* t2{nullptr};        // [r, r]
+  double* bar_bt_vv_out{nullptr};   // [m_aux, r, r] (written)
+  double* bar_t2_out{nullptr};      // [r, r] (written)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
+    const std::vector<SparseCudaPpLadderVjpItem>& items, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for localized CCSD reverse Coulomb ring VJP:
+ *  computes (bar_bvo_q, bar_xa_q, bar_xb_q) via
+ *  smooth_sparse_cc_cuda_aot::run_sparse_cc_pair_coulomb_ring_vjp_cuda. */
+struct SparseCudaCoulombRingVjpItem {
+  std::size_t n_aux{0};
+  std::size_t r{0};
+  const double* bar_h_coul{nullptr};  // [r, r]
+  const double* bvo_q{nullptr};       // [n_aux, r]
+  const double* xa_q{nullptr};        // [n_aux, r]
+  const double* xb_q{nullptr};        // [n_aux, r]
+  double* bar_bvo_q_out{nullptr};     // [n_aux, r] (accumulated +=)
+  double* bar_xa_q_out{nullptr};      // [n_aux, r] (accumulated +=)
+  double* bar_xb_q_out{nullptr};      // [n_aux, r] (accumulated +=)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
+    const std::vector<SparseCudaCoulombRingVjpItem>& items,
+    std::size_t device_memory_budget_bytes = 0, SparseCudaContext* existing_context = nullptr,
+    SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for localized CCSD reverse X-block VJP:
+ *  computes (bar_b_ov_q, bar_t_c) via
+ * smooth_sparse_cc_cuda_aot::run_sparse_cc_pair_x_block_vjp_cuda. */
+struct SparseCudaXBlockVjpItem {
+  std::size_t n_aux{0};
+  std::size_t r{0};
+  const double* b_ov_q{nullptr};     // [n_aux, r]
+  const double* bar_x_dir{nullptr};  // [n_aux, r]
+  const double* bar_x_rev{nullptr};  // [n_aux, r]
+  const double* t_c{nullptr};        // [r, r]
+  double* bar_b_ov_q_out{nullptr};   // [n_aux, r] (written)
+  double* bar_t_c_out{nullptr};      // [r, r] (written)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
+    const std::vector<SparseCudaXBlockVjpItem>& items, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for smooth local triples (T0)/(T1) spin energy & VJP:
+ *  dispatches smooth_local_triples_cuda_aot::run_smooth_triples_spin_energy_cuda (and VJP). */
+struct SparseCudaTriplesSpinEnergyVjpItem {
+  std::size_t rt{0};
+  double bar_energy{0.0};
+  const double* t3{nullptr};  // [rt^3]
+  const double* v3{nullptr};  // [rt^3]
+  double* energy_out{nullptr};
+  double* bar_t3_out{nullptr};  // [rt^3] (optional; nullptr skips VJP)
+  double* bar_v3_out{nullptr};  // [rt^3] (optional; nullptr skips VJP)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
+    const std::vector<SparseCudaTriplesSpinEnergyVjpItem>& items,
+    std::size_t device_memory_budget_bytes = 0, SparseCudaContext* existing_context = nullptr,
+    SparseCudaTelemetry* telemetry = nullptr);
+
+/** Compiler-generated CUDA AOT batch for smooth local triples 3-leg Q/W_tno_semi forward & VJP. */
+struct SparseCudaTriplesApplyQItem {
+  std::size_t rt{0};
+  const double* q{nullptr};      // [rt^2]
+  const double* x{nullptr};      // [rt^3]
+  const double* bar_y{nullptr};  // [rt^3] (nullptr -> forward apply_q; non-null -> apply_q_vjp)
+  double* y_out{nullptr};        // [rt^3] (used when bar_y == nullptr)
+  double* bar_q_out{nullptr};    // [rt^2] (accumulated += when bar_y != nullptr)
+  double* bar_x_out{nullptr};    // [rt^3] (written when bar_y != nullptr)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
+    const std::vector<SparseCudaTriplesApplyQItem>& items,
+    std::size_t device_memory_budget_bytes = 0, SparseCudaContext* existing_context = nullptr,
+    SparseCudaTelemetry* telemetry = nullptr);
 
 /** Bucketed CUDA batch payload for sparse local TNO (T0)/(T1) numerator contractions:
  *   For each active triple t (padded to TNO rank r_pad, pair rank r_pair_pad), contracts local
@@ -269,7 +483,7 @@ struct SparseCudaTriplesContractionBatch {
  * SparseCudaContext avoids per-call context creation overhead. */
 [[nodiscard]] std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(
     SparseCudaTriplesContractionBatch& batch, std::size_t device_memory_budget_bytes = 0,
-    SparseCudaContext* existing_context = nullptr);
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
 #endif
 
 }  // namespace generativeqc::local_cc
