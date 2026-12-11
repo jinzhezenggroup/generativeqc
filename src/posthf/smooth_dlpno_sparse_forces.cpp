@@ -3285,15 +3285,41 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
   if (options.use_cuda) {
     const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
     const std::uint64_t btvv_gen = c.cuda_btvv_generation;
-    const bool resident_hit = has_resident_ladder_cuda(st.cuda_ctx, btvv_gen);
+    bool any_need_b_vjp = need_integral_vjp || !c.t1_nonzero;
+    if (!any_need_b_vjp) {
+      for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+        if (pairs[pid].r_pno > 0 && !pairs[pid].fit.active_aux.empty() &&
+            !c.dress_act_k[pid].empty()) {
+          any_need_b_vjp = true;
+          break;
+        }
+      }
+    }
+    const bool resident_hit = has_resident_ladder_vjp_cuda(st.cuda_ctx, btvv_gen, any_need_b_vjp,
+                                                           options.device_memory_budget_bytes);
+    auto checked_mul_fv = [](std::size_t a, std::size_t b, const char* what) -> std::size_t {
+      if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string("SparseDlpno CUDA VJP overflow in ") + what);
+      }
+      return a * b;
+    };
+    auto checked_ceil_fv = [&](std::size_t x, std::size_t a) -> std::size_t {
+      if (x == 0) return 0;
+      if (a - 1 > std::numeric_limits<std::size_t>::max() - x) {
+        throw std::overflow_error("SparseDlpno CUDA VJP bucket alignment overflow");
+      }
+      return checked_mul_fv((x + a - 1) / a, a, "vjp bucket align");
+    };
     std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> bucket_pids;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
       const std::size_t m = sp.fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      const std::size_t r_pad = ((r + align - 1) / align) * align;
-      const std::size_t m_pad = ((m + align - 1) / align) * align;
+      const std::size_t r_pad = checked_ceil_fv(r, align);
+      const std::size_t m_pad = checked_ceil_fv(m, align);
+      const std::size_t rr_chk = checked_mul_fv(r_pad, r_pad, "vjp r_pad^2");
+      (void)checked_mul_fv(m_pad, rr_chk, "vjp m_pad*r_pad^2");
       bucket_pids[{r_pad, m_pad}].push_back(pid);
     }
     std::vector<SparseCudaLadderVjpBucket> vjp_buckets;
@@ -6572,6 +6598,15 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
   SparseCcsdForwardCache cc_cache;
   SparseLocalCcForwardCache local_cc_cache;
   if (st.use_cc_lfit) {
+    if (options.host_memory_budget_bytes > 0) {
+      const std::size_t rev_live = st.forward_live_bytes + cc_cache_est_bytes + cc_stage_rev_bytes;
+      const std::size_t ov_rem = (options.host_memory_budget_bytes > rev_live)
+                                     ? (options.host_memory_budget_bytes - rev_live)
+                                     : 0;
+      st.local_cc_ctx->set_pno_overlap_budget(true, ov_rem);
+    } else {
+      st.local_cc_ctx->set_pno_overlap_budget(false, 0);
+    }
     std::vector<double> r1_tmp, f_oo_tmp;
     std::vector<std::vector<double>> r2_tmp;
     eval_sparse_local_cc_residual(
@@ -6584,6 +6619,7 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
         st.cuda_ctx, &rev_cuda_tel
 #endif
     );
+    st.local_cc_ctx->clear_pno_overlap_cache();
   } else {
     cc_cache = build_ccsd_forward_cache(st, options, rev_flops);
   }

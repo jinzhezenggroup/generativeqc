@@ -251,6 +251,10 @@ struct SmoothPairLocalF12Result {
   /** Per-stage actual executed backends (energy, response/VJP, nuclear forces, overall; #3621 §5).
    */
   f12::F12ExecutionBackends execution_backends{};
+  /** Executed backend attributed specifically to the local CC increment stage (distinguishes a
+   *  CPU dense-CC fallback under a tight device budget from CUDA low-order MP2-F12; #3621 §5). */
+  std::string cc_backend_name{"cpu"};
+  f12::F12ExecutionBackends cc_execution_backends{};
   /** Cumulative CUDA execution telemetry when executed on CUDA (#3621 §5). */
   std::size_t cuda_forward_batches{0};
   std::size_t cuda_forward_kernels{0};

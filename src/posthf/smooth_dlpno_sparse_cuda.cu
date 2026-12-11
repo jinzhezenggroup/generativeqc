@@ -103,13 +103,20 @@ class PinnedHostBuffer {
     release();
     if (count > 0) {
       const std::size_t bytes = count * sizeof(T);
-      if (cudaHostAlloc(reinterpret_cast<void**>(&ptr_), bytes, cudaHostAllocDefault) ==
-          cudaSuccess) {
+      const cudaError_t herr =
+          cudaHostAlloc(reinterpret_cast<void**>(&ptr_), bytes, cudaHostAllocDefault);
+      if (herr == cudaSuccess) {
         pinned_ = true;
         capacity_ = count;
         count_ = count;
         return;
       }
+      if (herr != cudaErrorMemoryAllocation) {
+        throw std::runtime_error(std::string("SparseDlpno CUDA error in cudaHostAlloc: ") +
+                                 cudaGetErrorString(herr));
+      }
+      // Clear the handled out-of-pinned-memory status before falling back to pageable staging.
+      (void)cudaGetLastError();
       fallback_.resize(count);
       ptr_ = fallback_.data();
       pinned_ = false;
@@ -181,6 +188,12 @@ struct SparseCudaContext {
   DeviceBuffer<double> d_exch_e;
   std::vector<std::size_t> resident_exch_offsets;
   std::uint64_t resident_exch_generation{0};
+  // Cached total element count for static exchange-ring tables (avoids rescanning resident_keys
+  // on every per-orbital streamed call when the full table exceeds budget).
+  std::uint64_t cached_exch_size_generation{0};
+  std::size_t cached_exch_table_keys{0};
+  std::size_t cached_exch_table_elems{0};
+  bool cached_exch_table_valid{false};
 
   int device_id{0};
   /** Reusable pinned host staging buffers avoiding pageable H2D/D2H copy bottlenecks. */
@@ -189,7 +202,13 @@ struct SparseCudaContext {
   PinnedHostBuffer<double> h_stage_out0;
   PinnedHostBuffer<double> h_stage_out1;
 
-  SparseCudaContext() {
+  explicit SparseCudaContext(std::size_t budget_bytes = 0) {
+    if (budget_bytes > 0 && sizeof(int) > budget_bytes) {
+      throw std::runtime_error(
+          "SparseDlpno CUDA device_memory_budget_bytes too small for nonfinite audit flag: "
+          "budget=" +
+          std::to_string(budget_bytes) + " bytes");
+    }
     const cudaError_t derr = cudaGetDevice(&device_id);
     if (derr != cudaSuccess) {
       throw std::runtime_error(std::string("SparseDlpno failed to query CUDA device: ") +
@@ -201,9 +220,20 @@ struct SparseCudaContext {
                                cudaGetErrorString(err));
     }
     try {
-      if (!contraction.prepare(stream)) {
+      const std::size_t opt_ws = tensor::CudaContractionContext::kOptionalWorkspaceBytes;
+      const std::size_t req_ws = (budget_bytes == 0 || (budget_bytes > opt_ws + sizeof(int) &&
+                                                        budget_bytes - opt_ws >= (4ULL << 20)))
+                                     ? opt_ws
+                                     : 0;
+      if (!contraction.prepare(stream, req_ws)) {
         throw std::runtime_error(
             "SparseDlpno failed to prepare CudaContractionContext within provider allowance");
+      }
+      if (budget_bytes > 0 && contraction.workspace_bytes() + sizeof(int) > budget_bytes) {
+        throw std::runtime_error(
+            "SparseDlpno CUDA device_memory_budget_bytes exceeded by cuBLAS workspace: workspace=" +
+            std::to_string(contraction.workspace_bytes()) +
+            " bytes, budget=" + std::to_string(budget_bytes) + " bytes");
       }
       d_nonfinite.ensure(1);
     } catch (...) {
@@ -301,9 +331,13 @@ struct SparseCudaContext {
     d_aot_arena.release();
   }
 
+  std::size_t fixed_overhead_bytes() const noexcept {
+    return contraction.workspace_bytes() + d_nonfinite.capacity_bytes();
+  }
+
   std::size_t allocated_bytes() const noexcept {
     return ladder_bytes() + gemm_bytes() + aot_bytes() + resident_ladder_bytes() +
-           resident_exch_bytes() + d_nonfinite.capacity_bytes();
+           resident_exch_bytes() + fixed_overhead_bytes();
   }
 
   SparseCudaContext(const SparseCudaContext&) = delete;
@@ -312,8 +346,12 @@ struct SparseCudaContext {
 
 void SparseCudaContextDeleter::operator()(SparseCudaContext* ptr) const noexcept { delete ptr; }
 
-SparseCudaContextPtr create_sparse_cuda_context() {
-  return SparseCudaContextPtr(new SparseCudaContext());
+SparseCudaContextPtr create_sparse_cuda_context(std::size_t device_memory_budget_bytes) {
+  return SparseCudaContextPtr(new SparseCudaContext(device_memory_budget_bytes));
+}
+
+std::size_t allocated_bytes_sparse_cuda(const SparseCudaContext* ctx) noexcept {
+  return ctx != nullptr ? ctx->allocated_bytes() : 0;
 }
 
 bool has_visible_cuda_device_sparse() noexcept {
@@ -324,6 +362,27 @@ bool has_visible_cuda_device_sparse() noexcept {
 bool has_resident_ladder_cuda(const SparseCudaContext* ctx, std::uint64_t generation) noexcept {
   return ctx != nullptr && generation != 0 && ctx->resident_ladder_generation == generation &&
          !ctx->resident_ladder.empty();
+}
+
+bool has_resident_ladder_vjp_cuda(const SparseCudaContext* ctx, std::uint64_t generation,
+                                  bool need_bar_bt_vv,
+                                  std::size_t device_memory_budget_bytes) noexcept {
+  if (!has_resident_ladder_cuda(ctx, generation)) return false;
+  if (device_memory_budget_bytes == 0) return true;
+  const std::size_t fixed = ctx->resident_ladder_bytes() + ctx->fixed_overhead_bytes();
+  if (fixed > device_memory_budget_bytes) return false;
+  const std::size_t avail = device_memory_budget_bytes - fixed;
+  const std::size_t mrr_bufs = need_bar_bt_vv ? 3 : 1;
+  const std::size_t rr_bufs = need_bar_bt_vv ? 3 : 2;
+  for (const auto& rb : ctx->resident_ladder) {
+    if (rb.n_pairs == 0 || rb.r_pad == 0 || rb.m_pad == 0) continue;
+    const std::size_t rr = rb.r_pad * rb.r_pad;
+    const std::size_t mrr = rb.m_pad * rr;
+    if (mrr > std::numeric_limits<std::size_t>::max() / (mrr_bufs * sizeof(double))) return false;
+    const std::size_t bytes_per_pair = (mrr_bufs * mrr + rr_bufs * rr) * sizeof(double);
+    if (bytes_per_pair > avail) return false;
+  }
+  return true;
 }
 
 namespace {
@@ -338,6 +397,15 @@ void check_cuda_call(cudaError_t err, const char* what) {
   if (err != cudaSuccess) {
     throw std::runtime_error(std::string("SparseDlpno CUDA error in ") + what + ": " +
                              cudaGetErrorString(err));
+  }
+}
+
+void check_finite_host_span(const double* data, std::size_t count, const char* what) {
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!std::isfinite(data[i])) {
+      throw std::runtime_error(std::string("SparseDlpno CUDA non-finite output detected in ") +
+                               what);
+    }
   }
 }
 
@@ -554,7 +622,7 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -616,15 +684,13 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
                                                   sizeof(double), "res work bytes");
     const std::size_t need_all =
         checked_add_cu(total_res_bytes, work_bytes, "resident + work bytes");
-    const std::size_t fixed_with_exch =
-        ctx->resident_exch_bytes() + ctx->d_nonfinite.capacity_bytes();
+    const std::size_t fixed_with_exch = ctx->resident_exch_bytes() + ctx->fixed_overhead_bytes();
     const bool fits_with_exch = (device_memory_budget_bytes == 0) ||
                                 (fixed_with_exch <= device_memory_budget_bytes &&
                                  need_all <= device_memory_budget_bytes - fixed_with_exch);
-    const bool fits_alone =
-        (device_memory_budget_bytes == 0) ||
-        (ctx->d_nonfinite.capacity_bytes() <= device_memory_budget_bytes &&
-         need_all <= device_memory_budget_bytes - ctx->d_nonfinite.capacity_bytes());
+    const bool fits_alone = (device_memory_budget_bytes == 0) ||
+                            (ctx->fixed_overhead_bytes() <= device_memory_budget_bytes &&
+                             need_all <= device_memory_budget_bytes - ctx->fixed_overhead_bytes());
     if (all_have_b && fits_alone) {
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(resident init)");
       ctx->release_resident_ladder();
@@ -851,7 +917,7 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
                                bytes_per_pair, "a single ladder pair");
       const std::size_t max_pairs = avail / bytes_per_pair;
       if (max_pairs == 0) {
-        check_device_budget_item(bytes_per_pair + ctx->d_nonfinite.capacity_bytes(),
+        check_device_budget_item(bytes_per_pair + ctx->fixed_overhead_bytes(),
                                  device_memory_budget_bytes, "a single ladder pair");
       }
       chunk_pairs = std::min(chunk_pairs, max_pairs);
@@ -949,7 +1015,7 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -1007,15 +1073,13 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
         checked_add_cu(work_mrr_mult * max_work_mrr, work_rr_mult * total_rr, "vjp work elems"),
         sizeof(double), "vjp work bytes");
     const std::size_t need_all = checked_add_cu(total_res_bytes, work_bytes, "vjp res+work");
-    const std::size_t fixed_with_exch =
-        ctx->resident_exch_bytes() + ctx->d_nonfinite.capacity_bytes();
+    const std::size_t fixed_with_exch = ctx->resident_exch_bytes() + ctx->fixed_overhead_bytes();
     const bool fits_with_exch = (device_memory_budget_bytes == 0) ||
                                 (fixed_with_exch <= device_memory_budget_bytes &&
                                  need_all <= device_memory_budget_bytes - fixed_with_exch);
-    const bool fits_alone =
-        (device_memory_budget_bytes == 0) ||
-        (ctx->d_nonfinite.capacity_bytes() <= device_memory_budget_bytes &&
-         need_all <= device_memory_budget_bytes - ctx->d_nonfinite.capacity_bytes());
+    const bool fits_alone = (device_memory_budget_bytes == 0) ||
+                            (ctx->fixed_overhead_bytes() <= device_memory_budget_bytes &&
+                             need_all <= device_memory_budget_bytes - ctx->fixed_overhead_bytes());
     if (all_have_b && fits_alone) {
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp res init)");
       ctx->release_resident_ladder();
@@ -1172,6 +1236,7 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
       const auto t_sync0 = Clock::now();
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp res lambda)");
       const auto t_sync1 = Clock::now();
+      check_finite_host_span(host_bt.data(), total_rr, "ladder VJP bar_t2 (resident)");
 
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
         if (!buckets[bi].bar_t2.empty()) {
@@ -1228,8 +1293,8 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
         checked_mul_cu(3, total_rr, "vjp 3*total_rr"), "vjp scratch elems");
     const std::size_t scratch_bytes =
         checked_mul_cu(scratch_elems, sizeof(double), "vjp scratch bytes");
-    const std::size_t live_resident = ctx->resident_ladder_bytes() + ctx->resident_exch_bytes() +
-                                      ctx->d_nonfinite.capacity_bytes();
+    const std::size_t live_resident =
+        ctx->resident_ladder_bytes() + ctx->resident_exch_bytes() + ctx->fixed_overhead_bytes();
     const bool packed_fits = dims_ok && total_rr > 0 &&
                              (device_memory_budget_bytes == 0 ||
                               (live_resident <= device_memory_budget_bytes &&
@@ -1343,6 +1408,10 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
       const auto t_sync0 = Clock::now();
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp packed)");
       const auto t_sync1 = Clock::now();
+      check_finite_host_span(host_bt, total_rr, "ladder VJP bar_t2 (resident packed)");
+      if (total_mrr > 0) {
+        check_finite_host_span(host_bb, total_mrr, "ladder VJP bar_bt_vv (resident packed)");
+      }
 
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
         auto& b = buckets[bi];
@@ -1435,7 +1504,7 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
       }
       chunk_pairs = std::min(chunk_pairs, avail / bytes_per_pair);
       if (chunk_pairs == 0) {
-        check_device_budget_item(bytes_per_pair + ctx->d_nonfinite.capacity_bytes(),
+        check_device_budget_item(bytes_per_pair + ctx->fixed_overhead_bytes(),
                                  device_memory_budget_bytes, "a single ladder VJP pair");
       }
     }
@@ -1574,6 +1643,12 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
       const auto t_sync0 = Clock::now();
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp chunk)");
       const auto t_sync1 = Clock::now();
+      check_finite_host_span(bucket.bar_t2.data() + offset * rr, batch * rr,
+                             "ladder VJP bar_t2 (chunked)");
+      if (bucket.need_bar_bt_vv) {
+        check_finite_host_span(bucket.bar_bt_vv.data() + offset * mrr, batch * mrr,
+                               "ladder VJP bar_bt_vv (chunked)");
+      }
 
       total_flops += flops;
       if (telemetry != nullptr) {
@@ -1611,7 +1686,7 @@ std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch&
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -1698,7 +1773,7 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -1711,16 +1786,25 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
       (exch_e_generation != 0 && ctx->resident_exch_generation == exch_e_generation &&
        ctx->resident_exch_offsets.size() == resident_keys.size() && !resident_keys.empty());
   if (!use_resident && exch_e_generation != 0 && !resident_keys.empty()) {
-    std::size_t total_e_elems = 0;
-    bool all_valid = true;
-    for (const auto& rk : resident_keys) {
-      const std::size_t mr = checked_mul_cu(rk.m, rk.r, "exch key mr");
-      if (mr > 0 && rk.e_kl == nullptr) {
-        all_valid = false;
-        break;
+    if (ctx->cached_exch_size_generation != exch_e_generation ||
+        ctx->cached_exch_table_keys != resident_keys.size()) {
+      std::size_t total_e_elems = 0;
+      bool all_valid = true;
+      for (const auto& rk : resident_keys) {
+        const std::size_t mr = checked_mul_cu(rk.m, rk.r, "exch key mr");
+        if (mr > 0 && rk.e_kl == nullptr) {
+          all_valid = false;
+          break;
+        }
+        total_e_elems = checked_add_cu(total_e_elems, mr, "exch total_e");
       }
-      total_e_elems = checked_add_cu(total_e_elems, mr, "exch total_e");
+      ctx->cached_exch_size_generation = exch_e_generation;
+      ctx->cached_exch_table_keys = resident_keys.size();
+      ctx->cached_exch_table_elems = total_e_elems;
+      ctx->cached_exch_table_valid = all_valid;
     }
+    const std::size_t total_e_elems = ctx->cached_exch_table_elems;
+    const bool all_valid = ctx->cached_exch_table_valid;
     std::size_t max_item_work_elems = 0;
     for (const auto& it : items) {
       if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
@@ -1732,8 +1816,7 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
         checked_mul_cu(total_e_elems, sizeof(double), "exch total_e bytes");
     const std::size_t min_work_bytes =
         checked_mul_cu(max_item_work_elems, sizeof(double), "exch min_work bytes");
-    const std::size_t fixed_other =
-        ctx->resident_ladder_bytes() + ctx->d_nonfinite.capacity_bytes();
+    const std::size_t fixed_other = ctx->resident_ladder_bytes() + ctx->fixed_overhead_bytes();
     const bool fits_resident = all_valid && total_e_elems > 0 &&
                                (device_memory_budget_bytes == 0 ||
                                 (fixed_other <= device_memory_budget_bytes &&
@@ -1766,10 +1849,16 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
                                       cudaMemcpyHostToDevice, stream),
                       "cudaMemcpyAsync(exch resident E_kl H2D)");
       const auto t_u1 = Clock::now();
+      // Synchronize while `host_e` is still alive so the DMA source buffer cannot be freed early,
+      // and publish `resident_exch_generation` only after the transfer succeeds.
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(exch resident E_kl)");
+      const auto t_u2 = Clock::now();
       ctx->resident_exch_generation = exch_e_generation;
       if (telemetry != nullptr) {
         telemetry->h2d_bytes += total_e_bytes;
         telemetry->h2d_sec += elapsed_sec(t_u0, t_u1);
+        ++telemetry->sync_count;
+        telemetry->sync_sec += elapsed_sec(t_u1, t_u2);
       }
       use_resident = true;
     }
@@ -1937,7 +2026,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2067,7 +2156,7 @@ std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2204,7 +2293,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2350,7 +2439,7 @@ std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2491,7 +2580,7 @@ std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2644,7 +2733,7 @@ std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
@@ -2814,7 +2903,7 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
   SparseCudaContextPtr owned_ctx;
   SparseCudaContext* ctx = existing_context;
   if (ctx == nullptr) {
-    owned_ctx = create_sparse_cuda_context();
+    owned_ctx = create_sparse_cuda_context(device_memory_budget_bytes);
     ctx = owned_ctx.get();
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };

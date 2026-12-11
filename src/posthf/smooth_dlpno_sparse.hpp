@@ -349,8 +349,14 @@ struct SparseCudaContextDeleter {
 };
 using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContextDeleter>;
 
-/** Create a prepared stream-bound CUDA contraction context for sparse DLPNO execution. */
-[[nodiscard]] SparseCudaContextPtr create_sparse_cuda_context();
+/** Create a prepared stream-bound CUDA contraction context for sparse DLPNO execution.
+ *  When `device_memory_budget_bytes > 0`, selects the zero-workspace cuBLAS configuration unless
+ *  ample headroom remains above the optional workspace. */
+[[nodiscard]] SparseCudaContextPtr create_sparse_cuda_context(
+    std::size_t device_memory_budget_bytes = 0);
+
+/** Return exact live allocated device bytes held by `ctx` (including cuBLAS workspace). */
+[[nodiscard]] std::size_t allocated_bytes_sparse_cuda(const SparseCudaContext* ctx) noexcept;
 
 /** Runtime probe returning true iff at least one CUDA device is currently visible. */
 [[nodiscard]] bool has_visible_cuda_device_sparse() noexcept;
@@ -359,6 +365,14 @@ using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContex
  *  matching `generation` (> 0), allowing callers to skip host packing and H2D upload of `b_vv`. */
 [[nodiscard]] bool has_resident_ladder_cuda(const SparseCudaContext* ctx,
                                             std::uint64_t generation) noexcept;
+
+/** Return true when `ctx` retains device-resident PP-ladder factors for `generation` AND the
+ *  requested VJP scratch (`need_bar_bt_vv`) fits alongside resident storage within
+ *  `device_memory_budget_bytes` (0 = unlimited). When false, callers must pack host `b_vv` so
+ *  the VJP path can evict resident storage and execute in streaming mode. */
+[[nodiscard]] bool has_resident_ladder_vjp_cuda(
+    const SparseCudaContext* ctx, std::uint64_t generation, bool need_bar_bt_vv,
+    std::size_t device_memory_budget_bytes = 0) noexcept;
 
 /** Cumulative device execution telemetry for stream-ordered forward or reverse CUDA batches. */
 struct SparseCudaTelemetry {

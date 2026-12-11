@@ -58,6 +58,18 @@ struct RhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_b_oo, d_b_ov, d_b_vv;
   CcDeviceBuffer<double> d_t1, d_t2, d_bar_r1, d_bar_r2, d_bar_e;
   CcDeviceBuffer<double> d_arena;
+  std::size_t peak_forward_bytes{0};
+  std::size_t peak_reverse_bytes{0};
+
+  std::size_t base_allocated_bytes() const noexcept {
+    const std::size_t elems = d_foo.size() + d_fov.size() + d_fvv.size() + d_oooo.size() +
+                              d_oovv.size() + d_ovoo.size() + d_ovov.size() + d_ovvo.size() +
+                              d_b_oo.size() + d_b_ov.size() + d_b_vv.size() + d_t1.size() +
+                              d_t2.size() + d_bar_r1.size() + d_bar_r2.size() + d_bar_e.size() +
+                              d_arena.size();
+    return elems * sizeof(double) + ctx.blas_ctx.workspace_bytes() +
+           ctx.d_nonfinite.size() * sizeof(int);
+  }
 
   Impl(int device_id, const RccsdDfIntegralsView& g)
       : ctx(device_id),
@@ -83,6 +95,14 @@ RhfCcsdCudaEngine::RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& 
 
 RhfCcsdCudaEngine::~RhfCcsdCudaEngine() noexcept = default;
 
+std::size_t RhfCcsdCudaEngine::peak_forward_device_bytes() const noexcept {
+  return impl_ != nullptr ? impl_->peak_forward_bytes : 0;
+}
+
+std::size_t RhfCcsdCudaEngine::peak_reverse_device_bytes() const noexcept {
+  return impl_ != nullptr ? impl_->peak_reverse_bytes : 0;
+}
+
 void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<const double> t2,
                                        double& e_conv_out, std::vector<double>& r1_out,
                                        std::vector<double>& r2_out, std::size_t& work_acc) {
@@ -99,6 +119,9 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const std::size_t virt_sz = core_aot::df_rccsd_virtual_primal_arena_elements(o, v);
   const std::size_t core_sz = core_aot::df_rccsd_core_primal_arena_elements(o, v);
   st.d_arena.ensure_capacity(std::max(virt_sz, core_sz));
+  st.peak_forward_bytes =
+      std::max(st.peak_forward_bytes,
+               st.base_allocated_bytes() + (d_df_s.size() + d_df_d.size()) * sizeof(double));
 
   for (std::size_t q = 0; q < n_aux; ++q) {
     core_aot::df_rccsd_virtual_primal_Inputs vin{};
@@ -190,6 +213,9 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     });
   }
   st.d_arena.ensure_capacity(need_arena);
+  st.peak_reverse_bytes =
+      std::max(st.peak_reverse_bytes,
+               st.base_allocated_bytes() + (d_bt1.size() + d_bt2.size()) * sizeof(double));
 
   if (bar_energy != 0.0) {
     core_aot::df_rccsd_core_rhs_Inputs rin{};
@@ -258,6 +284,11 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   auto d_bar_b_oo = make_zero_buf(n_aux * oo, st.ctx.stream);
   auto d_bar_b_ov = make_zero_buf(n_aux * ov, st.ctx.stream);
   auto d_bar_b_vv = make_zero_buf(n_aux * vv, st.ctx.stream);
+  st.peak_reverse_bytes =
+      std::max(st.peak_reverse_bytes,
+               st.base_allocated_bytes() + (d_bt1.size() + d_bt2.size() + d_bar_b_oo.size() +
+                                            d_bar_b_ov.size() + d_bar_b_vv.size()) *
+                                               sizeof(double));
 
   if (has_bar_r) {
     core_aot::df_rccsd_core_parameter_foo_Inputs in{};
@@ -504,6 +535,12 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   // Only 3 per-occupied O(V^3) slabs on GPU (ZERO O(OV^3) allocation!).
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
   st.d_arena.ensure_capacity(t_aot::rhf_triple_primal_arena_elements(o, v));
+  st.peak_forward_bytes =
+      std::max(st.peak_forward_bytes,
+               st.base_allocated_bytes() +
+                   (d_eps_v.size() + d_ovov_oo.size() + d_vo_oov.size() + d_e_ijk.size() +
+                    d_e_tot.size() + d_e_occ.size() + d_v_i.size() + d_v_j.size() + d_v_k.size()) *
+                       sizeof(double));
   const std::size_t work_per_triple = t_aot::rhf_triple_primal_contraction_work(o, v);
 
   const double one = 1.0, zero = 0.0;
@@ -615,6 +652,14 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
   CcDeviceBuffer<double> d_bv_i(vvv), d_bv_j(vvv), d_bv_k(vvv);
   st.d_arena.ensure_capacity(t_aot::rhf_triple_vjp_arena_elements(o, v));
+  st.peak_reverse_bytes = std::max(
+      st.peak_reverse_bytes,
+      st.base_allocated_bytes() +
+          (d_eps_v.size() + d_ovov_oo.size() + d_vo_oov.size() + d_e_ijk.size() + d_bar_e.size() +
+           d_gt1.size() + d_gt2.size() + d_bar_ovov.size() + d_bar_vo.size() + d_bar_b_ov.size() +
+           d_bar_b_vv.size() + d_bar_eo.size() + d_bar_ev.size() + d_v_i.size() + d_v_j.size() +
+           d_v_k.size() + d_bv_i.size() + d_bv_j.size() + d_bv_k.size()) *
+              sizeof(double));
   const std::size_t vjp_work = t_aot::rhf_triple_vjp_contraction_work(o, v);
 
   const double one = 1.0, zero = 0.0;

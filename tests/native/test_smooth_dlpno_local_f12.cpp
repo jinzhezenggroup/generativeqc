@@ -887,13 +887,48 @@ void test_cuda_pair_local_f12_and_focal_parity_fd_and_budget() {
     const auto r_bnd = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, bounded_opts);
     const double de_b = std::abs(r_bnd.total_energy - r_unb.total_energy);
     const double df_b = max_abs_diff(r_bnd.total_forces, r_unb.total_forces);
+
+    // Also test dense-CC path (enable_local_fitting=false, enable_pno_filter=false) at:
+    //  (i) 2 MiB: forces CPU dense-CC fallback cleanly and reports it on cc_execution_backends;
+    //  (ii) 6 MiB: admits RhfCcsdCudaEngine (~4 MiB workspace + integrals) and releases it before
+    //       session.pullback_forces so combined peak stays <= 6 MiB.
+    SmoothPairLocalF12Options dense_opts = opts;
+    dense_opts.enable_local_fitting = false;
+    dense_opts.enable_pno_filter = false;
+    SmoothPairLocalF12Options dense_2m = dense_opts;
+    dense_2m.device_memory_budget_bytes = 2ULL * 1024ULL * 1024ULL;
+    SmoothPairLocalF12Options dense_6m = dense_opts;
+    dense_6m.device_memory_budget_bytes = 6ULL * 1024ULL * 1024ULL;
+    const auto r_dunb = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_opts);
+    const auto r_dfall = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_2m);
+    const auto r_dmid = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_6m);
+    const double de_df = std::abs(r_dfall.total_energy - r_dunb.total_energy);
+    const double df_df = max_abs_diff(r_dfall.total_forces, r_dunb.total_forces);
+    const double de_dm = std::abs(r_dmid.total_energy - r_dunb.total_energy);
+    const double df_dm = max_abs_diff(r_dmid.total_forces, r_dunb.total_forces);
     std::cout << std::scientific << std::setprecision(3)
-              << "  (d) device_memory_budget_bytes: tiny OOM fail-closed OK | 2 MiB bounded parity "
-                 "|dE|="
-              << de_b << " max|dF|=" << df_b << " peak_dev=" << r_bnd.cuda_peak_device_bytes
-              << " B\n";
+              << "  (d) device_memory_budget_bytes: tiny OOM OK | sparse 2 MiB |dE|=" << de_b
+              << " max|dF|=" << df_b << " peak=" << r_bnd.cuda_peak_device_bytes
+              << " B | dense 2 MiB fallback |dE|=" << de_df << " max|dF|=" << df_df
+              << " peak=" << r_dfall.cuda_peak_device_bytes
+              << " B | dense 6 MiB CUDA+pullback |dE|=" << de_dm << " max|dF|=" << df_dm
+              << " peak=" << r_dmid.cuda_peak_device_bytes << " B\n";
     require(de_b < 1.0e-11 && df_b < 1.0e-10,
-            "bounded device_memory_budget_bytes GPU run diverged from unbounded");
+            "2 MiB bounded sparse GPU run diverged from unbounded");
+    require(r_bnd.cuda_peak_device_bytes <= bounded_opts.device_memory_budget_bytes,
+            "2 MiB bounded sparse run exceeded device_memory_budget_bytes");
+    require(de_df < 1.0e-11 && df_df < 1.0e-10,
+            "2 MiB dense CPU-fallback run diverged from unbounded");
+    require(r_dfall.cuda_peak_device_bytes <= dense_2m.device_memory_budget_bytes,
+            "2 MiB dense CPU-fallback run exceeded device_memory_budget_bytes");
+    require(r_dfall.cc_execution_backends.energy_backend == core::kCpuReferenceBackend,
+            "2 MiB tight budget should report CPU dense-CC fallback on cc_execution_backends");
+    require(de_dm < 1.0e-11 && df_dm < 1.0e-10,
+            "6 MiB dense-CUDA+pullback bounded run diverged from unbounded");
+    require(r_dmid.cuda_peak_device_bytes <= dense_6m.device_memory_budget_bytes,
+            "6 MiB dense-CUDA+pullback run exceeded device_memory_budget_bytes");
+    require(r_dmid.cc_execution_backends.energy_backend == core::kCudaBackend,
+            "6 MiB budget should admit dense CUDA CC engine and release it before pullback");
   }
 }
 #endif

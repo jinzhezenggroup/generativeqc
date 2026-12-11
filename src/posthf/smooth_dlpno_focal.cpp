@@ -185,6 +185,9 @@ struct SlotEval {
   std::string low_order_model_identity;
   std::string backend_name{"cpu"};
   f12::F12ExecutionBackends execution_backends{};
+  std::string cc_backend_name;
+  f12::F12ExecutionBackends cc_execution_backends{};
+  bool has_cc_backend{false};
   std::size_t work{0};
   std::size_t corr_work{0};
   SmoothPairLocalF12TimingBreakdown timing{};
@@ -598,6 +601,9 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     out.mean_local_cabs_rank = lr.mean_local_cabs_rank;
     out.backend_name = lr.backend_name;
     out.execution_backends = lr.execution_backends;
+    out.cc_backend_name = lr.cc_backend_name;
+    out.cc_execution_backends = lr.cc_execution_backends;
+    out.has_cc_backend = true;
     out.cuda_forward_batches += lr.cuda_forward_batches;
     out.cuda_forward_kernels += lr.cuda_forward_kernels;
     out.cuda_reverse_batches += lr.cuda_reverse_batches;
@@ -1488,13 +1494,15 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalReq
       push_comp("local_cc_increment_low", w_cc_lo, cc_lo.cc_inc_e, cc_lo.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_lo.cardinal,
                 cc_lo.n_obs_ao, cc_lo.cabs_rank, cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity,
-                cc_lo.backend_name, cc_lo.execution_backends, slot_wall_sec(cc_lo.timing),
-                slot_posthf_sec(cc_lo.timing));
+                cc_lo.has_cc_backend ? cc_lo.cc_backend_name : cc_lo.backend_name,
+                cc_lo.has_cc_backend ? cc_lo.cc_execution_backends : cc_lo.execution_backends,
+                slot_wall_sec(cc_lo.timing), slot_posthf_sec(cc_lo.timing));
       push_comp("local_cc_increment_high", w_cc_hi, cc_hi.cc_inc_e, cc_hi.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_hi.cardinal,
                 cc_hi.n_obs_ao, cc_hi.cabs_rank, cc_hi.n_aux, cc_hi.n_aux_jk, cc_hi.solver_identity,
-                cc_hi.backend_name, cc_hi.execution_backends, slot_wall_sec(cc_hi.timing),
-                slot_posthf_sec(cc_hi.timing));
+                cc_hi.has_cc_backend ? cc_hi.cc_backend_name : cc_hi.backend_name,
+                cc_hi.has_cc_backend ? cc_hi.cc_execution_backends : cc_hi.execution_backends,
+                slot_wall_sec(cc_hi.timing), slot_posthf_sec(cc_hi.timing));
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         res.provenance.cbs_triples_active = true;
         if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
@@ -1517,8 +1525,9 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalReq
       push_comp("local_cc_increment", 1.0, cc_lo.cc_inc_e, cc_lo.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_lo.cardinal,
                 cc_lo.n_obs_ao, cc_lo.cabs_rank, cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity,
-                cc_lo.backend_name, cc_lo.execution_backends, slot_wall_sec(cc_lo.timing),
-                slot_posthf_sec(cc_lo.timing));
+                cc_lo.has_cc_backend ? cc_lo.cc_backend_name : cc_lo.backend_name,
+                cc_lo.has_cc_backend ? cc_lo.cc_execution_backends : cc_lo.execution_backends,
+                slot_wall_sec(cc_lo.timing), slot_posthf_sec(cc_lo.timing));
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         record_triples_prov(cc_lo, "ccsd", 1.0);
         push_comp("local_triples", 1.0, cc_lo.triples_e, cc_lo.triples_f, res.local_triples_energy,

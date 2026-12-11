@@ -379,7 +379,25 @@ struct SparseLocalCcContext {
   mutable std::vector<std::vector<double>> pno_ov_flat;
   mutable std::vector<double> pno_ov_smax;
   mutable std::size_t pno_ov_n_pairs{0};
+  mutable std::size_t pno_ov_bytes{0};
+  mutable bool pno_ov_budget_bounded{false};
+  mutable std::size_t pno_ov_budget_bytes{0};
   std::size_t total_bytes{0};
+
+  void set_pno_overlap_budget(bool bounded, std::size_t budget_bytes) const noexcept {
+    pno_ov_budget_bounded = bounded;
+    pno_ov_budget_bytes = budget_bytes;
+    if (bounded && pno_ov_bytes > budget_bytes) clear_pno_overlap_cache();
+  }
+
+  void clear_pno_overlap_cache() const noexcept {
+    pno_ov_flat.clear();
+    pno_ov_flat.shrink_to_fit();
+    pno_ov_smax.clear();
+    pno_ov_smax.shrink_to_fit();
+    pno_ov_n_pairs = 0;
+    pno_ov_bytes = 0;
+  }
 };
 
 /** Compact O(N) forward cache saved at converged CCSD for exact reverse-mode Lambda & pullback. */

@@ -1748,20 +1748,35 @@ void eval_sparse_local_cc_residual(
   }
 
   // Helper: Flat O(1) PNO overlap cache S_{p, q} = Q_p^T Q_q (plus max|S_{p, q}|), persisted on
-  // ctx across all CCSD iterations because Q_p is static once PNOs are built.
-  if (ctx.pno_ov_n_pairs != n_pairs) {
-    ctx.pno_ov_flat.assign(n_pairs * n_pairs, {});
-    ctx.pno_ov_smax.assign(n_pairs * n_pairs, -1.0);
+  // ctx across CCSD iterations when within host budget; falls back to bounded on-demand scratch
+  // when host_memory_budget_bytes does not leave headroom for the table or a matrix entry (#3621).
+  const bool ov_budget_bounded =
+      ctx.pno_ov_budget_bounded || (options.host_memory_budget_bytes > 0);
+  const std::size_t ov_budget_limit =
+      ctx.pno_ov_budget_bounded ? ctx.pno_ov_budget_bytes : (options.host_memory_budget_bytes / 8);
+  const std::size_t ov_slots = n_pairs * n_pairs;
+  const std::size_t ov_table_bytes = ov_slots * (sizeof(std::vector<double>) + sizeof(double));
+  bool ov_cache_enabled = !ov_budget_bounded || (ov_table_bytes <= ov_budget_limit);
+  if (!ov_cache_enabled) {
+    ctx.clear_pno_overlap_cache();
+  } else if (ctx.pno_ov_n_pairs != n_pairs) {
+    ctx.clear_pno_overlap_cache();
+    ctx.pno_ov_flat.assign(ov_slots, {});
+    ctx.pno_ov_smax.assign(ov_slots, -1.0);
     ctx.pno_ov_n_pairs = n_pairs;
+    ctx.pno_ov_bytes = ov_table_bytes;
   }
   auto& pno_ov_flat = ctx.pno_ov_flat;
   auto& pno_ov_smax = ctx.pno_ov_smax;
-  auto ensure_pno_overlap = [&](std::size_t p1, std::size_t p2) {
-    const std::size_t slot = p1 * n_pairs + p2;
-    if (pno_ov_smax[slot] >= 0.0) return;
+  std::vector<double> pno_ov_scratch;
+  std::size_t scratch_p1 = kInvalidPair;
+  std::size_t scratch_p2 = kInvalidPair;
+  double scratch_smax = -1.0;
+
+  auto compute_pno_overlap_into = [&](std::size_t p1, std::size_t p2,
+                                      std::vector<double>& s) -> double {
     const std::size_t r1 = pairs[p1].r_pno;
     const std::size_t r2 = pairs[p2].r_pno;
-    auto& s = pno_ov_flat[slot];
     s.assign(r1 * r2, 0.0);
     double smax = 0.0;
     if (p1 == p2) {
@@ -1786,24 +1801,50 @@ void eval_sparse_local_cc_residual(
       }
       for (double v : s) smax = std::max(smax, std::abs(v));
     }
-    pno_ov_smax[slot] = smax;
-    if (p1 != p2 && r1 > 0 && r2 > 0) {
-      const std::size_t rslot = p2 * n_pairs + p1;
-      auto& st_mat = pno_ov_flat[rslot];
-      st_mat.assign(r2 * r1, 0.0);
-      for (std::size_t a = 0; a < r1; ++a) {
-        for (std::size_t b = 0; b < r2; ++b) st_mat[b * r1 + a] = s[a * r2 + b];
-      }
-      pno_ov_smax[rslot] = smax;
-    }
+    return smax;
   };
   auto get_pno_overlap = [&](std::size_t p1, std::size_t p2) -> const std::vector<double>& {
-    ensure_pno_overlap(p1, p2);
-    return pno_ov_flat[p1 * n_pairs + p2];
+    if (ov_cache_enabled) {
+      const std::size_t slot = p1 * n_pairs + p2;
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_flat[slot];
+      const std::size_t r1 = pairs[p1].r_pno;
+      const std::size_t r2 = pairs[p2].r_pno;
+      const std::size_t entry_bytes = ((p1 == p2) ? 1U : 2U) * r1 * r2 * sizeof(double);
+      if (!ov_budget_bounded || (ctx.pno_ov_bytes <= ov_budget_limit &&
+                                 entry_bytes <= ov_budget_limit - ctx.pno_ov_bytes)) {
+        const double smax = compute_pno_overlap_into(p1, p2, pno_ov_flat[slot]);
+        pno_ov_smax[slot] = smax;
+        ctx.pno_ov_bytes += pno_ov_flat[slot].size() * sizeof(double);
+        if (p1 != p2 && r1 > 0 && r2 > 0) {
+          const std::size_t rslot = p2 * n_pairs + p1;
+          auto& st_mat = pno_ov_flat[rslot];
+          st_mat.assign(r2 * r1, 0.0);
+          for (std::size_t a = 0; a < r1; ++a) {
+            for (std::size_t b = 0; b < r2; ++b) st_mat[b * r1 + a] = pno_ov_flat[slot][a * r2 + b];
+          }
+          pno_ov_smax[rslot] = smax;
+          ctx.pno_ov_bytes += st_mat.size() * sizeof(double);
+        }
+        return pno_ov_flat[slot];
+      }
+    }
+    if (scratch_p1 != p1 || scratch_p2 != p2) {
+      scratch_smax = compute_pno_overlap_into(p1, p2, pno_ov_scratch);
+      scratch_p1 = p1;
+      scratch_p2 = p2;
+    }
+    return pno_ov_scratch;
   };
   auto get_pno_overlap_max = [&](std::size_t p1, std::size_t p2) -> double {
-    ensure_pno_overlap(p1, p2);
-    return pno_ov_smax[p1 * n_pairs + p2];
+    if (ov_cache_enabled) {
+      const std::size_t slot = p1 * n_pairs + p2;
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_smax[slot];
+      (void)get_pno_overlap(p1, p2);
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_smax[slot];
+      return scratch_smax;
+    }
+    (void)get_pno_overlap(p1, p2);
+    return scratch_smax;
   };
 
   // --------------------------------------------------------------------------------------------
@@ -2355,14 +2396,41 @@ void eval_sparse_local_cc_residual(
         return std::tie(r_pad, m_pad) < std::tie(o.r_pad, o.m_pad);
       }
     };
+    auto checked_mul_cc = [](std::size_t a, std::size_t b, const char* what) -> std::size_t {
+      if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string("SparseDlpno CUDA overflow in ") + what);
+      }
+      return a * b;
+    };
+    auto checked_ceil_cc = [&](std::size_t x, std::size_t a) -> std::size_t {
+      if (x == 0) return 0;
+      if (a - 1 > std::numeric_limits<std::size_t>::max() - x) {
+        throw std::overflow_error("SparseDlpno CUDA bucket alignment overflow");
+      }
+      return checked_mul_cc((x + a - 1) / a, a, "bucket align");
+    };
     std::map<BucketKey, std::vector<std::size_t>> bucket_map;
+    double exact_work = 0.0;
+    double padded_work = 0.0;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const std::size_t r = pairs[pid].r_pno;
       const std::size_t m = pairs[pid].fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      const std::size_t r_pad = ((r + align - 1) / align) * align;
-      const std::size_t m_pad = ((m + align - 1) / align) * align;
+      const std::size_t r_pad = checked_ceil_cc(r, align);
+      const std::size_t m_pad = checked_ceil_cc(m, align);
+      const std::size_t rr_chk = checked_mul_cc(r_pad, r_pad, "r_pad^2");
+      (void)checked_mul_cc(m_pad, rr_chk, "m_pad*r_pad^2");
       bucket_map[{r_pad, m_pad}].push_back(pid);
+      exact_work += static_cast<double>(m) * static_cast<double>(r) * static_cast<double>(r) *
+                    static_cast<double>(r);
+      padded_work += static_cast<double>(m_pad) * static_cast<double>(r_pad) *
+                     static_cast<double>(r_pad) * static_cast<double>(r_pad);
+    }
+    if (stats_out != nullptr) {
+      stats_out->gpu_bucket_count = bucket_map.size();
+      if (exact_work > 0.0) {
+        stats_out->gpu_padding_overhead_ratio = padded_work / exact_work;
+      }
     }
     std::vector<SparseCudaLadderBucket> gpu_buckets;
     std::vector<std::vector<std::size_t>> bucket_pids;
@@ -4860,18 +4928,34 @@ void eval_sparse_local_cc_residual_vjp(
         return std::tie(r_pad, m_pad) < std::tie(o.r_pad, o.m_pad);
       }
     };
+    auto checked_mul_vjp = [](std::size_t a, std::size_t b, const char* what) -> std::size_t {
+      if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string("SparseDlpno CUDA VJP overflow in ") + what);
+      }
+      return a * b;
+    };
+    auto checked_ceil_vjp = [&](std::size_t x, std::size_t a) -> std::size_t {
+      if (x == 0) return 0;
+      if (a - 1 > std::numeric_limits<std::size_t>::max() - x) {
+        throw std::overflow_error("SparseDlpno CUDA VJP bucket alignment overflow");
+      }
+      return checked_mul_vjp((x + a - 1) / a, a, "vjp bucket align");
+    };
     std::map<VjpBucketKey, std::vector<std::size_t>> bucket_map;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const std::size_t r = pairs[pid].r_pno;
       const std::size_t m = pairs[pid].fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      const std::size_t r_pad = ((r + align - 1) / align) * align;
-      const std::size_t m_pad = ((m + align - 1) / align) * align;
+      const std::size_t r_pad = checked_ceil_vjp(r, align);
+      const std::size_t m_pad = checked_ceil_vjp(m, align);
+      const std::size_t rr_chk = checked_mul_vjp(r_pad, r_pad, "vjp r_pad^2");
+      (void)checked_mul_vjp(m_pad, rr_chk, "vjp m_pad*r_pad^2");
       bucket_map[{r_pad, m_pad}].push_back(pid);
     }
     const std::uint64_t bvv_gen = c.cuda_btvv_generation;
     const bool bvv_already_resident =
-        (bvv_gen != 0) && has_resident_ladder_cuda(st.cuda_ctx, bvv_gen);
+        (bvv_gen != 0) && has_resident_ladder_vjp_cuda(st.cuda_ctx, bvv_gen, need_pp_bar_bt_vv,
+                                                       options.device_memory_budget_bytes);
     std::vector<SparseCudaLadderVjpBucket> gpu_buckets;
     std::vector<std::vector<std::size_t>> bucket_pids;
     for (const auto& [key, pids] : bucket_map) {

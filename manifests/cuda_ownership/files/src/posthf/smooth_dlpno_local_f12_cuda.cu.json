@@ -1,7 +1,14 @@
 {
   "path": "src/posthf/smooth_dlpno_local_f12_cuda.cu",
   "reason": "Device arena staging, stream-ordered layout adapters, and CudaContractionContext/generativeqc_tensor::gemm + compiler-AOT F12 header dispatch for MolecularF12ForceSession and pair-local Smooth DLPNO MP2-F12/CCSD-F12b forward and reverse execution.",
-  "regions": [],
+  "regions": [
+    {
+      "reason": "Closed-shell RHF Coulomb/exchange Fock response composition G_RHF(P) = 2J(P) - K(P) with method-specific spin factors (2.0 Coulomb, -1.0 exchange) for CPHF CG iterations.",
+      "role": "scientific",
+      "start": "// 1. Coulomb: aux_v = 2 * B_mo * p_mo",
+      "stop": "// End RHF Coulomb/exchange response composition."
+    }
+  ],
   "role": "runtime",
   "subsystem": "runtime"
 }

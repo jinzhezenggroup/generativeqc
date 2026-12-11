@@ -28,9 +28,13 @@ using MolF12CudaContextPtr = std::unique_ptr<MolF12CudaContext, MolF12CudaContex
 [[nodiscard]] MolF12CudaContextPtr create_mol_f12_cuda_context(
     int device_id, std::size_t device_memory_budget_bytes = 0);
 
-/** Return the non-owning SparseCudaContextPtr-compatible handle bound to the same CUDA device for
- *  reusing persistent PP-ladder / triples batches without allocating a second cuBLAS handle. */
-[[nodiscard]] local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) noexcept;
+/** Lazily create (within remaining device budget) and return the non-owning SparseCudaContext
+ *  handle bound to the same CUDA device for sparse CC/Λ contractions. */
+[[nodiscard]] local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx);
+
+/** Synchronize and release the lazily created sparse CUDA context (if any) so downstream
+ *  molecular OBS pullback work can use the full caller device budget. */
+void release_sparse_cuda_context(MolF12CudaContext* ctx) noexcept;
 
 /** Synchronize `ctx` and release temporary scratch/CPHF buffers so downstream child engines
  *  (sparse CC/Λ or dense CC) receive maximum device headroom within `device_memory_budget_bytes`.

@@ -243,7 +243,6 @@ struct MolF12CudaContext {
       }
       d_nonfinite.ensure(1);
       record_peak(false);
-      sparse_ctx = local_cc::create_sparse_cuda_context();
     } catch (...) {
       release_all();
       throw;
@@ -303,7 +302,8 @@ struct MolF12CudaContext {
            d_aot_in.capacity_bytes() + d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes() +
            d_nonfinite.capacity_bytes() + d_cphf_bmo.capacity_bytes() +
            d_cphf_bmo_t.capacity_bytes() + d_cphf_p.capacity_bytes() + d_cphf_aux.capacity_bytes() +
-           d_cphf_bp.capacity_bytes() + d_cphf_bp_t.capacity_bytes() + d_cphf_g.capacity_bytes();
+           d_cphf_bp.capacity_bytes() + d_cphf_bp_t.capacity_bytes() + d_cphf_g.capacity_bytes() +
+           local_cc::allocated_bytes_sparse_cuda(sparse_ctx.get());
   }
 
   void check_budget(std::size_t needed_bytes, const char* label) {
@@ -340,8 +340,29 @@ MolF12CudaContextPtr create_mol_f12_cuda_context(int device_id,
   return MolF12CudaContextPtr(new MolF12CudaContext(device_id, device_memory_budget_bytes));
 }
 
-local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) noexcept {
-  return ctx != nullptr ? ctx->sparse_ctx.get() : nullptr;
+local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) {
+  if (ctx == nullptr) return nullptr;
+  if (ctx->sparse_ctx == nullptr) {
+    auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+    runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+    std::size_t rem_budget = 0;
+    if (ctx->budget_bytes > 0) {
+      ctx->check_budget(sizeof(int), "lazy SparseCudaContext");
+      rem_budget = ctx->budget_bytes - ctx->allocated_bytes();
+    }
+    ctx->sparse_ctx = local_cc::create_sparse_cuda_context(rem_budget);
+    ctx->record_peak(false);
+  }
+  return ctx->sparse_ctx.get();
+}
+
+void release_sparse_cuda_context(MolF12CudaContext* ctx) noexcept {
+  if (ctx == nullptr || ctx->sparse_ctx == nullptr) return;
+  int prev = 0;
+  const bool ok = (cudaGetDevice(&prev) == cudaSuccess);
+  if (ok && prev != ctx->device_id) (void)cudaSetDevice(ctx->device_id);
+  ctx->sparse_ctx.reset();
+  if (ok && prev != ctx->device_id) (void)cudaSetDevice(prev);
 }
 
 void release_scratch_cuda(MolF12CudaContext* ctx) {
@@ -1526,6 +1547,7 @@ std::vector<double> apply_rhf_fock_response_mo_cuda(MolF12CudaContext* ctx,
   generativeqc_tensor::gemm(ctx->blas.handle(), 'N', 'T', nmo_i, nmo_i, am_i,
                             ctx->d_cphf_bp_t.data(), ctx->d_cphf_bmo_t.data(), ctx->d_cphf_g.data(),
                             0, 0, 0, 1, -1.0, 1.0);
+  // End RHF Coulomb/exchange response composition.
   const auto t2 = Clock::now();
 
   std::vector<double> g_mo(mm, 0.0);

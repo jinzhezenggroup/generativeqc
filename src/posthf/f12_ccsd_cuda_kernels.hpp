@@ -129,6 +129,14 @@ class RhfCcsdCudaEngine {
                         std::vector<double>& bar_b_vv_t, std::vector<double>& bar_fock_ri,
                         std::size_t& work_acc);
 
+  /** Observed peak device bytes allocated by this engine across forward residual/triples calls
+   *  (0 if no forward method has executed yet). */
+  [[nodiscard]] std::size_t peak_forward_device_bytes() const noexcept;
+
+  /** Observed peak device bytes allocated by this engine across reverse VJP calls
+   *  (0 if no reverse method has executed yet). */
+  [[nodiscard]] std::size_t peak_reverse_device_bytes() const noexcept;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

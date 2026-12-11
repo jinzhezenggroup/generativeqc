@@ -6023,26 +6023,36 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
           const std::size_t rv = comp ? pproj->r_vir() : n_vir;
           const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
           const std::size_t r_ri_p = ro + rv + rc;
+          // Charge slot inputs/outputs AND simultaneously live packed `host_in` + `host_out`
+          // staging inside `run_pair_local_mp2_f12_vjp_batch_cuda` (#3621 §5).
           const std::size_t host_elems =
-              (comp ? 4 : 2) * r_ri_p * r_ri_p + (diag ? 6 : 11) * m_fit * r_ri_p +
-              (fit_ops[pid].use_global_fit ? 4 : 8) * m_fit * m_fit + (diag ? 1 : 2) * ro;
+              (comp ? 8 : 6) * r_ri_p * r_ri_p + 3 * (diag ? 6 : 11) * m_fit * r_ri_p +
+              (fit_ops[pid].use_global_fit ? 12 : 16) * m_fit * m_fit + 2 * (diag ? 1 : 2) * ro;
           pid_to_queue_pos[pid] = vjp_queue.size();
           vjp_queue.push_back(CudaVjpPairRef{i, j, pid, host_elems * sizeof(double)});
         }
       }
     }
-    const std::size_t kHostVjpWindowCapBytes =
+    const std::size_t rem_host_vjp_budget =
         (options.host_memory_budget_bytes > 0)
-            ? std::min<std::size_t>(
-                  64ULL << 20,
-                  std::max<std::size_t>(4ULL << 20, options.host_memory_budget_bytes / 8))
+            ? ((options.host_memory_budget_bytes > estimated_retained_host_bytes)
+                   ? (options.host_memory_budget_bytes - estimated_retained_host_bytes)
+                   : 0)
             : (64ULL << 20);
+    const std::size_t kHostVjpWindowCapBytes =
+        std::min<std::size_t>(64ULL << 20, rem_host_vjp_budget);
     std::vector<CudaPairVjpSlot> cuda_vjp_window;
     std::size_t win_begin = 0;
     std::size_t win_end = 0;
     auto ensure_cuda_vjp_window = [&](std::size_t target_pid) -> CudaPairVjpSlot* {
       const std::size_t qpos = pid_to_queue_pos[target_pid];
       if (qpos == std::numeric_limits<std::size_t>::max()) return nullptr;
+      if (options.host_memory_budget_bytes > 0 &&
+          vjp_queue[qpos].est_host_bytes > kHostVjpWindowCapBytes) {
+        // Fall back to exact single-pair CPU VJP when even one CUDA VJP staging item would
+        // exceed the remaining host_memory_budget_bytes.
+        return nullptr;
+      }
       if (qpos < win_begin || qpos >= win_end) {
         cuda_vjp_window.clear();
         win_begin = qpos;
@@ -6051,9 +6061,13 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         while (win_end < vjp_queue.size()) {
           const std::size_t nb = vjp_queue[win_end].est_host_bytes;
           if (win_end > win_begin && acc_bytes + nb > kHostVjpWindowCapBytes) break;
+          if (options.host_memory_budget_bytes > 0 && acc_bytes + nb > kHostVjpWindowCapBytes) {
+            break;
+          }
           acc_bytes += nb;
           ++win_end;
         }
+        if (win_end == win_begin) return nullptr;
         const std::size_t wlen = win_end - win_begin;
         cuda_vjp_window.resize(wlen);
         std::vector<cuda_ops::PairLocalMp2F12VjpItem> vjp_items;
@@ -6735,6 +6749,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
   double ccsd_res_norm = 0.0;
   std::size_t lam_iters = 0;
   double lam_res_norm = 0.0;
+  bool dense_cc_used_cpu_fallback = false;
   if (options.compute_forces) {
     delta_ccsd_f12b_forces.assign(ncoord, 0.0);
     triples_forces.assign(ncoord, 0.0);
@@ -6815,22 +6830,44 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       sp_opts.linalg_plan = plan;
 #if GENERATIVEQC_HAS_CUDA
       sp_opts.use_cuda = (cuda_ctx != nullptr);
+      std::size_t mol_live_before_sparse = 0;
       if (cuda_ctx != nullptr) {
-        // Release releasable molecular scratch before sparse CC and charge retained molecular
-        // allocations against the shared caller device_memory_budget_bytes (#3621 §5).
+        // Release releasable molecular scratch and any stale sparse context before sparse CC so
+        // `mol_live_before_sparse` reflects only retained molecular allocations (#3621 §5).
+        f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
         f12::cuda_ops::release_scratch_cuda(cuda_ctx);
-        const std::size_t mol_live = f12::cuda_ops::allocated_bytes_cuda(cuda_ctx);
+        mol_live_before_sparse = f12::cuda_ops::allocated_bytes_cuda(cuda_ctx);
         if (options.device_memory_budget_bytes > 0) {
-          if (mol_live >= options.device_memory_budget_bytes) {
+          if (mol_live_before_sparse >= options.device_memory_budget_bytes) {
             throw std::runtime_error(
                 "SmoothPairLocalF12 device_memory_budget_bytes exhausted by retained molecular "
                 "CUDA allocations before sparse CC");
           }
-          sp_opts.device_memory_budget_bytes = options.device_memory_budget_bytes - mol_live;
+          sp_opts.device_memory_budget_bytes =
+              options.device_memory_budget_bytes - mol_live_before_sparse;
         } else {
           sp_opts.device_memory_budget_bytes = 0;
         }
       }
+      auto merge_sparse_cuda_tel = [&](const SparseCudaTelemetry& sp_tel, bool is_reverse) {
+        if (cuda_ctx == nullptr) return;
+        auto* dst = is_reverse ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx)
+                               : f12::cuda_ops::forward_telemetry_mut(cuda_ctx);
+        dst->batches += sp_tel.batches;
+        dst->kernels += sp_tel.kernels;
+        dst->flops += sp_tel.flops;
+        dst->h2d_bytes += sp_tel.h2d_bytes;
+        dst->d2h_bytes += sp_tel.d2h_bytes;
+        dst->sync_count += sp_tel.sync_count;
+        dst->h2d_sec += sp_tel.h2d_sec;
+        dst->kernel_sec += sp_tel.kernel_sec;
+        dst->d2h_sec += sp_tel.d2h_sec;
+        dst->sync_sec += sp_tel.sync_sec;
+        if (sp_tel.peak_device_bytes > 0) {
+          f12::cuda_ops::record_external_peak_cuda(
+              cuda_ctx, mol_live_before_sparse + sp_tel.peak_device_bytes, is_reverse);
+        }
+      };
 #else
       sp_opts.use_cuda = false;
 #endif
@@ -7850,6 +7887,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         std::vector<double> f_oo_tmp;
         const std::vector<std::vector<double>> empty_u_pno;
         const std::size_t w_res0 = total_work;
+#if GENERATIVEQC_HAS_CUDA
+        SparseCudaTelemetry sp_fwd_tel{};
+#endif
         sparse_detail::eval_sparse_local_cc_residual(
             ref_cc, local_cc_ctx, orb_half_ao, orb_aux_slot, l_act, c_vir_obs, f_loc, sp_pairs,
             cc_pair_lookup, cc_neighbors, two_hop_neighbors, overlapping_pairs,
@@ -7858,9 +7898,12 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
 #if GENERATIVEQC_HAS_CUDA
             ,
             cuda_ctx != nullptr ? f12::cuda_ops::get_sparse_cuda_context(cuda_ctx) : nullptr,
-            cuda_ctx != nullptr ? f12::cuda_ops::forward_telemetry_mut(cuda_ctx) : nullptr
+            cuda_ctx != nullptr ? &sp_fwd_tel : nullptr
 #endif
         );
+#if GENERATIVEQC_HAS_CUDA
+        merge_sparse_cuda_tel(sp_fwd_tel, /*is_reverse=*/false);
+#endif
         w_sparse_cc_tot += (total_work - w_res0);
         const std::size_t w_f12r0 = total_work;
 
@@ -8402,6 +8445,12 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       (void)t_lmp2_sec;
 
       // 8s-7. O(N) Sparse PNO CCSD-F12b Lambda solver & exact reverse-mode pullback!
+      local_cc_ctx.clear_pno_overlap_cache();
+      if (!do_cc_forces) {
+#if GENERATIVEQC_HAS_CUDA
+        if (cuda_ctx != nullptr) f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
+#endif
+      }
       if (do_cc_forces) {
         const auto t_rcc0 = Clock::now();
         sparse_detail::SparseLocalCcForwardCache local_cc_cache{};
@@ -8411,6 +8460,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
           std::vector<std::vector<double>> r2_chk;
           eval_sparse_f12_residual(t1, r1_chk, r2_chk, &local_cc_cache, &f12_sm_final,
                                    &f12_sn_final);
+          local_cc_ctx.clear_pno_overlap_cache();
           final_r1_tot = std::move(r1_chk);
           final_r2_tot = std::move(r2_chk);
         }
@@ -8683,14 +8733,20 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
           std::vector<double> br1, diag_t1, bar_t1;
           std::vector<std::vector<double>> br2, diag_t2, bar_t2;
           apply_res_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
+#if GENERATIVEQC_HAS_CUDA
+          SparseCudaTelemetry sp_rev_tel{};
+#endif
           sparse_detail::eval_sparse_local_cc_residual_vjp(
               sp_rev, sp_opts, local_cc_cache, br1, br2, /*need_integral_vjp=*/false, bar_t1,
               bar_t2, nullptr, nullptr, total_work
 #if GENERATIVEQC_HAS_CUDA
               ,
-              cuda_ctx != nullptr ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx) : nullptr
+              cuda_ctx != nullptr ? &sp_rev_tel : nullptr
 #endif
           );
+#if GENERATIVEQC_HAS_CUDA
+          merge_sparse_cuda_tel(sp_rev_tel, /*is_reverse=*/true);
+#endif
           eval_f12_res_vjp(br1, br2, bar_t1, /*need_int=*/false);
 
           double rsq = 0.0;
@@ -8821,14 +8877,24 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         std::vector<double> br1, diag_t1, bar_t1_chk;
         std::vector<std::vector<double>> br2, diag_t2, bar_t2_chk;
         apply_res_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
+#if GENERATIVEQC_HAS_CUDA
+        SparseCudaTelemetry sp_rev_fin_tel{};
+#endif
         sparse_detail::eval_sparse_local_cc_residual_vjp(
             sp_rev, sp_opts, local_cc_cache, br1, br2, /*need_integral_vjp=*/true, bar_t1_chk,
             bar_t2_chk, &pno_adj, &sp_cot, total_work
 #if GENERATIVEQC_HAS_CUDA
             ,
-            cuda_ctx != nullptr ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx) : nullptr
+            cuda_ctx != nullptr ? &sp_rev_fin_tel : nullptr
 #endif
         );
+#if GENERATIVEQC_HAS_CUDA
+        merge_sparse_cuda_tel(sp_rev_fin_tel, /*is_reverse=*/true);
+        // Release sparse device allocations before molecular OBS pullback_forces so combined
+        // allocations cannot exceed device_memory_budget_bytes (#3621 §5).
+        sp_rev.cuda_ctx = nullptr;
+        if (cuda_ctx != nullptr) f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
+#endif
         eval_f12_res_vjp(br1, br2, bar_t1_chk, /*need_int=*/true);
         const std::size_t w_fin1 = total_work;
         const auto t_vtile_v0 = Clock::now();
@@ -10473,8 +10539,8 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
                                                        g_fvv,  g_oooo, g_oovv, g_ovoo, g_ovov,
                                                        g_ovvo, b_oo,   b_ov,   b_vv};
           dense_cc_cuda = std::make_unique<f12::detail::RhfCcsdCudaEngine>(device_id, view);
-          f12::cuda_ops::record_external_peak_cuda(cuda_ctx, mol_live + dense_est_bytes,
-                                                   dense_forces);
+        } else {
+          dense_cc_used_cpu_fallback = true;
         }
       }
 #endif
@@ -10489,6 +10555,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
 #if GENERATIVEQC_HAS_CUDA
         if (dense_cc_cuda != nullptr) {
           dense_cc_cuda->eval_residuals(t1_in, t2_in, e_conv_out, r1_tot, r2_tot, total_work);
+          f12::cuda_ops::record_external_peak_cuda(cuda_ctx,
+                                                   f12::cuda_ops::allocated_bytes_cuda(cuda_ctx) +
+                                                       dense_cc_cuda->peak_forward_device_bytes(),
+                                                   /*is_reverse=*/false);
         } else
 #endif
         {
@@ -11144,6 +11214,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
               dense_cc_cuda->eval_residual_vjp(t1, t2, /*bar_energy=*/0.0, bar_r1_tot, bar_r2_tot,
                                                bt1_cuda, bt2_cuda, /*cot_out=*/nullptr, active_occ,
                                                n_occ_full, n_mo_full, n_ri, plan, total_work);
+              f12::cuda_ops::record_external_peak_cuda(
+                  cuda_ctx,
+                  f12::cuda_ops::allocated_bytes_cuda(cuda_ctx) +
+                      dense_cc_cuda->peak_reverse_device_bytes(),
+                  /*is_reverse=*/true);
               for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += bt1_cuda[k];
               for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += bt2_cuda[k];
             } else
@@ -11711,6 +11786,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
                                      bar_c_raw_cc, bar_v_vv_cc, bar_v_vo_cc, bar_v_ov_cc,
                                      bar_w_pair_cc, bar_w_lo_cc, bar_w_cc_cc, cc_acc, lam_iters,
                                      lam_res_norm);
+#if GENERATIVEQC_HAS_CUDA
+        // Release the dense CC CUDA engine before molecular CUDA pullback work so their device
+        // allocations never overlap against `device_memory_budget_bytes` (#3621 §5).
+        dense_cc_cuda.reset();
+#endif
 
         std::vector<double> bar_g_full_cc(oo * vv, 0.0);
         pullback_virtual_domains_and_seed(bar_g_mp2_cc, std::move(bar_w_lo_cc), bar_w_cc_cc, {},
@@ -11741,6 +11821,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       // 8g. Single-pass local perturbative triples / per-orbital Kállay (T+) on the same session
       //     (#3621 §3a): supports separate df_jk_aux_system and both TPlusF12CoupledAmplitudes and
       //     TPlusConventionalAmplitudes without any second hybrid slot evaluation.
+#if GENERATIVEQC_HAS_CUDA
+      dense_cc_cuda.reset();
+#endif
       if (options.triples_model != SmoothTriplesModel::None) {
         const auto t_tri0 = Clock::now();
         const std::size_t n_mo_act = n_act + n_vir;
@@ -12181,13 +12264,34 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       // Energy contractions/transforms ran on CUDA; nuclear AO derivatives run on CPU alongside
       // GPU VJP/MO<->AO/CPHF pullbacks (matching canonical f12_molecular_cuda convention).
       res.backend_name = "hybrid_cuda";
+      res.execution_backends = f12::F12ExecutionBackends{
+          core::kHybridCudaBackend,
+          dense_cc_used_cpu_fallback ? core::kHybridCudaBackend : core::kCudaBackend,
+          core::kHybridCudaBackend, core::kHybridCudaBackend};
+      if (dense_cc_used_cpu_fallback) {
+        res.cc_backend_name = "hybrid_cuda";
+        res.cc_execution_backends =
+            f12::F12ExecutionBackends{core::kHybridCudaBackend, core::kCpuReferenceBackend,
+                                      core::kCpuReferenceBackend, core::kHybridCudaBackend};
+      } else {
+        res.cc_backend_name = res.backend_name;
+        res.cc_execution_backends = res.execution_backends;
+      }
+    } else if (dense_cc_used_cpu_fallback) {
+      res.backend_name = "hybrid_cuda";
       res.execution_backends =
-          f12::F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend,
-                                    core::kHybridCudaBackend, core::kHybridCudaBackend};
+          f12::F12ExecutionBackends{core::kHybridCudaBackend, core::kHybridCudaBackend,
+                                    core::kCpuReferenceBackend, core::kCpuReferenceBackend};
+      res.cc_backend_name = "cpu";
+      res.cc_execution_backends =
+          f12::F12ExecutionBackends{core::kCpuReferenceBackend, core::kCpuReferenceBackend,
+                                    core::kCpuReferenceBackend, core::kCpuReferenceBackend};
     } else {
       res.backend_name = "cuda";
       res.execution_backends = f12::F12ExecutionBackends{
           core::kCudaBackend, core::kCudaBackend, core::kCudaBackend, core::kCpuReferenceBackend};
+      res.cc_backend_name = res.backend_name;
+      res.cc_execution_backends = res.execution_backends;
     }
   } else
 #endif
@@ -12196,6 +12300,8 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
     res.execution_backends =
         f12::F12ExecutionBackends{core::kCpuReferenceBackend, core::kCpuReferenceBackend,
                                   core::kCpuReferenceBackend, core::kCpuReferenceBackend};
+    res.cc_backend_name = res.backend_name;
+    res.cc_execution_backends = res.execution_backends;
   }
   return res;
 }
