@@ -538,6 +538,65 @@ void test_public_p4_two_cardinal_pair_local_f12() {
           "two-cardinal public P4 directional FD error exceeded 1e-6 Eh/bohr");
 }
 
+/** Test 5 (#3621 §4): Multi-unit AO-factorized compressed-RI (d < n_orb on occ/vir/cabs)
+ * directional FD for both Pair-Local MP2-F12 and Sparse PNO CCSD-F12b + BLAS-GEMM LMP2. */
+void test_ao_factorized_compressed_ri_trimer_fd() {
+  std::cout << "[Test 5] #3621 §4 AO-factorized compressed-RI (H2O)3 directional FD...\n";
+  // Non-planar asymmetric water trimer (breaks C_s mirror-plane and outer-monomer reflection
+  // degeneracies so Pipek-Mezey has a strictly well-conditioned Hessian under every eigensolver).
+  const std::vector<core::Atom> atoms = {
+      core::Atom{8, {0.00, 0.00, 0.00}},    core::Atom{1, {1.46, 1.08, 0.18}},
+      core::Atom{1, {-1.38, 1.19, -0.14}},  core::Atom{8, {5.75, 0.22, 0.35}},
+      core::Atom{1, {7.12, -0.92, 0.56}},   core::Atom{1, {4.35, -0.84, 0.08}},
+      core::Atom{8, {11.85, -0.18, -0.25}}, core::Atom{1, {13.29, 0.89, -0.05}},
+      core::Atom{1, {10.44, 0.96, -0.52}},
+  };
+  const std::size_t coord = 9;  // central O x-coordinate
+  const double h = 1.0e-4;
+  auto run_trimer = [&](const std::vector<core::Atom>& geom, bool with_forces) {
+    const auto g_obs = build_bundled_obs(geom, "6-31G");
+    const auto g_cabs = build_compact_cabs(geom);
+    const auto g_aux = build_aux_system(geom, 1.0);
+    SmoothPairLocalF12Options opts{};
+    opts.slater_beta = 1.0;
+    opts.n_frozen_core = 3;
+    opts.enable_f12 = true;
+    opts.include_ccsd = true;
+    opts.compute_forces = with_forces;
+    opts.localize_occupied = true;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 1.0e-2;
+    opts.enable_local_fitting = true;
+    opts.fit_lo = 1.0e-2;
+    opts.fit_hi = 1.0e-1;
+    opts.fit_gamma = 1.0;
+    opts.enable_local_cabs = true;
+    opts.cabs_lo = 1.0e-2;
+    opts.cabs_hi = 1.0e-1;
+    opts.enable_pno_filter = true;
+    opts.pno_n_lo = 1.0e-4;
+    opts.pno_n_hi = 1.0e-2;
+    return compute_smooth_pair_local_f12_cpu(g_obs, g_cabs, g_aux, opts);
+  };
+  const auto r0 = run_trimer(atoms, true);
+  const auto rp = run_trimer(shift_coord(atoms, coord, +h), false);
+  const auto rm = run_trimer(shift_coord(atoms, coord, -h), false);
+  auto fd = [&](double ep, double em) { return -(ep - em) / (2.0 * h); };
+  const double err_mp2 = std::abs(r0.local_mp2_f12_forces[coord] -
+                                  fd(rp.local_mp2_f12_energy, rm.local_mp2_f12_energy));
+  const double err_dcc =
+      std::abs(r0.delta_local_ccsd_f12b_forces[coord] -
+               fd(rp.delta_local_ccsd_f12b_energy, rm.delta_local_ccsd_f12b_energy));
+  const double err_tot = std::abs(r0.total_forces[coord] - fd(rp.total_energy, rm.total_energy));
+  std::cout << std::scientific << std::setprecision(3)
+            << "  (H2O)3 AO-factorized compressed-RI: E_mp2f12=" << r0.local_mp2_f12_energy
+            << " E_dCC=" << r0.delta_local_ccsd_f12b_energy << " | FD_err(MP2F12=" << err_mp2
+            << ", dCC=" << err_dcc << ", TOT=" << err_tot << ") Eh/bohr\n";
+  require(err_mp2 < 1.0e-6 && err_dcc < 1.0e-6 && err_tot < 1.0e-6,
+          "AO-factorized compressed-RI (H2O)3 directional FD error exceeded 1e-6 Eh/bohr");
+}
+
 }  // namespace
 
 int main() {
@@ -546,6 +605,7 @@ int main() {
     test_mp2_f12_finite_local_domain_fd();
     test_local_ccsd_f12b_limits_and_fd();
     test_public_p4_two_cardinal_pair_local_f12();
+    test_ao_factorized_compressed_ri_trimer_fd();
     std::cout << "ALL test_smooth_dlpno_local_f12 TESTS PASSED!\n";
     return 0;
   } catch (const std::exception& ex) {

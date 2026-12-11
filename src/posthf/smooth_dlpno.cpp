@@ -203,6 +203,13 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
   const std::size_t nbf = one_e.nbf;
   const std::size_t nbf_sq = nbf * nbf;
   const std::size_t naux = df.naux;
+  if (include_derivatives) {
+    // Use identical value-path DF metric and 3-center tensors so E+F and E-only DF-RHF energies
+    // and densities are bit-identical without derivative-vs-value floating-point summation drift.
+    auto df_vals = integrals::build_density_fitting_integrals(obs_system, aux_system, false, 0.0);
+    df.metric = std::move(df_vals.metric);
+    df.three_center = std::move(df_vals.three_center);
+  }
 
   // Symmetric spectral J^{-1/2} and J^{-1} for exact Daleckii-Krein metric differentiation.
   std::vector<double> j_sym = df.metric;
@@ -1982,6 +1989,7 @@ double pullback_cpl_pipek_mezey(const PipekMezeyResult& pm, const std::vector<do
 
     for (std::size_t row = 0; row < npairs; ++row) {
       const auto [p, q] = pair_list[row];
+      if (p != r && p != s && q != r && q != s) continue;
       double val = 0.0;
       for (std::size_t a = 0; a < n_atoms; ++a) {
         const double* qa = pm.mulliken_ops_loc.data() + a * oo;
