@@ -172,6 +172,7 @@ struct SmoothDlpnoFocalComponent {
   std::size_t n_aux_jk{0};
   std::string method_identity;
   std::string backend_name{"cpu"};
+  f12::F12ExecutionBackends execution_backends{};
   double wall_sec{0.0};
   double posthf_sec{0.0};
 };
@@ -231,6 +232,18 @@ struct SmoothDlpnoFocalProvenance {
   std::size_t correlation_work{0};
   /** Aggregated per-stage wall-time breakdown across all evaluated pair-local slots (#3621 §4). */
   SmoothPairLocalF12TimingBreakdown timing{};
+  /** Aggregated CUDA execution telemetry across instrumented Smooth DLPNO focal stages (pair-local
+   *  F12/CC/Λ, local ΔCV, and sparse CC/Λ/triples; #3621 §5). Uninstrumented canonical additive
+   *  stages (`delta_cv`, `delta_sr`) report their executed backend in
+   *  `components[*].execution_backends`. */
+  std::size_t cuda_forward_batches{0};
+  std::size_t cuda_forward_kernels{0};
+  std::size_t cuda_reverse_batches{0};
+  std::size_t cuda_reverse_kernels{0};
+  std::size_t cuda_h2d_bytes{0};
+  std::size_t cuda_d2h_bytes{0};
+  std::size_t cuda_sync_count{0};
+  std::size_t cuda_peak_device_bytes{0};
 };
 
 /** Complete result of a unified Smooth DLPNO focal-point evaluation (energy-only or E+F). */
@@ -273,6 +286,14 @@ struct SmoothDlpnoFocalResult {
  * provenance, forces omitted). Used for independent energy-only finite-difference qualification. */
 [[nodiscard]] SmoothDlpnoFocalResult execute_smooth_dlpno_focal_energy_cpu(
     const SmoothDlpnoFocalRequest& request);
+
+#if GENERATIVEQC_HAS_CUDA
+/** Execute the unified public Smooth DLPNO focal-point route on a CUDA device (#3621 §5),
+ * dispatching pair-local RHF slots, local/canonical ΔCV, ΔSR, hybrid F12, and focal combination
+ * to CUDA while accurately recording per-stage and per-component executed backends. */
+[[nodiscard]] SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cuda_device(
+    const SmoothDlpnoFocalRequest& request, int device_id);
+#endif
 
 }  // namespace generativeqc::local_cc
 

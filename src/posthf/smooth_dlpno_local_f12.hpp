@@ -248,6 +248,22 @@ struct SmoothPairLocalF12Result {
   std::string method_identity;
   std::string low_order_model_identity;
   std::string backend_name{"cpu"};
+  /** Per-stage actual executed backends (energy, response/VJP, nuclear forces, overall; #3621 §5).
+   */
+  f12::F12ExecutionBackends execution_backends{};
+  /** Executed backend attributed specifically to the local CC increment stage (distinguishes a
+   *  CPU dense-CC fallback under a tight device budget from CUDA low-order MP2-F12; #3621 §5). */
+  std::string cc_backend_name{"cpu"};
+  f12::F12ExecutionBackends cc_execution_backends{};
+  /** Cumulative CUDA execution telemetry when executed on CUDA (#3621 §5). */
+  std::size_t cuda_forward_batches{0};
+  std::size_t cuda_forward_kernels{0};
+  std::size_t cuda_reverse_batches{0};
+  std::size_t cuda_reverse_kernels{0};
+  std::size_t cuda_h2d_bytes{0};
+  std::size_t cuda_d2h_bytes{0};
+  std::size_t cuda_sync_count{0};
+  std::size_t cuda_peak_device_bytes{0};
 
   // Reference orbitals and overlap for same-root focal continuity checks:
   std::vector<double> mo_coefficients_obs;
@@ -265,6 +281,16 @@ struct SmoothPairLocalF12Result {
 [[nodiscard]] SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, const SmoothPairLocalF12Options& options = {});
+
+#if GENERATIVEQC_HAS_CUDA
+/** Evaluate closed-shell Pair-Local MP2-F12/3C(FIX) and optional Local CCSD-F12b energy and
+ * relaxed analytic nuclear forces (-dE/dR) on a CUDA device under `device_memory_budget_bytes`
+ * (#3621 §5). */
+[[nodiscard]] SmoothPairLocalF12Result compute_smooth_pair_local_f12_cuda_device(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, int device_id = 0,
+    const SmoothPairLocalF12Options& options = {});
+#endif
 
 }  // namespace generativeqc::local_cc
 

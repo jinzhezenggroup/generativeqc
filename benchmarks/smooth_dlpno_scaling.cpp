@@ -493,6 +493,25 @@ void print_ordinary_summary(const std::vector<OrdinaryRow>& rows,
     }
   }
 
+  std::cout << "\n--- Paired CPU vs RTX5090 Speedup & Parity ---\n";
+  for (const auto& gpu : rows) {
+    if (gpu.backend != "RTX5090") continue;
+    for (const auto& cpu : rows) {
+      if (cpu.backend == "CPU" && cpu.n_c == gpu.n_c && cpu.mode == gpu.mode &&
+          cpu.with_forces == gpu.with_forces) {
+        const double de = std::abs(gpu.res.total_energy - cpu.res.total_energy);
+        const double df =
+            gpu.with_forces ? max_abs_diff(gpu.res.total_forces, cpu.res.total_forces) : 0.0;
+        std::cout << unit_pfx << gpu.n_c << " " << gpu.mode << " "
+                  << (gpu.with_forces ? "E+F" : "E  ") << ": CPU=" << std::fixed
+                  << std::setprecision(3) << cpu.wall_sec << "s RTX5090=" << gpu.wall_sec
+                  << "s speedup=" << (cpu.wall_sec / std::max(1.0e-9, gpu.wall_sec)) << "x"
+                  << " |dE|=" << std::scientific << std::setprecision(2) << de
+                  << " Eh max|dF|=" << df << " Eh/bohr\n";
+      }
+    }
+  }
+
   std::cout << "\n--- Adjacent Exponents p = ln(T2/T1)/ln(N2/N1) (N = orbital AOs) ---\n";
   for (const std::string& bk : {"CPU", "RTX5090"}) {
     for (const std::string& md : {"all_off", "dual_on"}) {
@@ -566,6 +585,7 @@ void print_ordinary_summary(const std::vector<OrdinaryRow>& rows,
 
 struct FocalRow {
   std::size_t n_w{0};
+  std::string backend;
   std::string mode;
   bool with_forces{false};
   std::size_t n_ao_hi{0};
@@ -578,9 +598,10 @@ struct FocalRow {
   double rss_mib{0.0};
 };
 
-FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double water_sep,
-                        const std::string& chain_kind = "apwater", bool focal_pao = false,
-                        int n_trials = 1) {
+FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, bool use_cuda,
+                        double water_sep, const std::string& chain_kind = "apwater",
+                        bool focal_pao = false, int n_trials = 1) {
+  (void)use_cuda;
   const auto atoms =
       (chain_kind == "water")
           ? water_chain_atoms(n_w, water_sep)
@@ -643,7 +664,11 @@ FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double 
   std::vector<f12::F12FocalResult> results;
   auto run_once = [&]() {
     const auto t0 = Clock::now();
-    auto r = f12::execute_f12_focal_cpu(req);
+    auto r =
+#if GENERATIVEQC_HAS_CUDA
+        use_cuda ? f12::execute_f12_focal_cuda_device(req, 0) :
+#endif
+                 f12::execute_f12_focal_cpu(req);
     const double dt = elapsed_sec(t0, Clock::now());
     const double post = std::max(1.0e-9, dt - r.smooth_df_rhf_session_sec -
                                              r.smooth_cabs_singles_sec - r.smooth_reverse_cphf_sec);
@@ -671,6 +696,7 @@ FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double 
   for (const auto& sh : hi.obs_system.shells) n_ao_hi += 2 * sh.angular_momentum + 1;
   FocalRow row{};
   row.n_w = n_w;
+  row.backend = use_cuda ? "RTX5090" : "CPU";
   row.mode = dual_on ? "dual_on" : "all_off";
   row.with_forces = with_forces;
   row.n_ao_hi = n_ao_hi;
@@ -686,19 +712,20 @@ FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double 
 
 void print_focal_summary(const std::vector<FocalRow>& rows) {
   std::cout << "\n=== PUBLIC FOCAL P4 PAIR-LOCAL CCSD-F12b + LOCAL ΔCV SCALING ===\n";
-  std::cout << "Size    | Mode    | EF | nAO_hi nCABS | Wall(s) Jit(s) Sess   CABS   DomFit MP2F12 "
-               "CC     "
-               "revMP2 revCC  CPHFL  PostHF Post/u | CorrWork   CW/u      | mFit  rCABS rPNO  | "
-               "RSS(MiB) | E_HF+CABS    E_MP2F12   E_dCC      E_dCV\n";
+  std::cout
+      << "Size    | Backend | Mode    | EF | nAO_hi nCABS | Wall(s) Jit(s) Sess   CABS   DomFit "
+         "MP2F12 CC     revMP2 revCC  CPHFL  PostHF Post/u | CorrWork   CW/u      | mFit  "
+         "rCABS rPNO  | devMB gpuFB/RB gpuFK/RK H2DMB D2HMB syncs | RSS(MiB)\n";
   for (const auto& r : rows) {
     const double posthf = r.posthf_stats.median;
     const double nw = static_cast<double>(std::max<std::size_t>(1, r.n_w));
     std::cout << "(H2O)" << std::left << std::setw(2) << r.n_w << std::right << " | "
-              << std::setw(7) << r.mode << " | " << (r.with_forces ? "EF" : "E ") << " | "
-              << std::setw(6) << r.n_ao_hi << " " << std::setw(5) << r.n_cabs << " | " << std::fixed
-              << std::setprecision(3) << std::setw(7) << r.wall_sec << " " << std::setw(6)
-              << r.wall_jitter_sec << " " << std::setw(6) << r.res.smooth_df_rhf_session_sec << " "
-              << std::setw(6) << r.res.smooth_cabs_singles_sec << " " << std::setw(6)
+              << std::setw(7) << r.backend << " | " << std::setw(7) << r.mode << " | "
+              << (r.with_forces ? "EF" : "E ") << " | " << std::setw(6) << r.n_ao_hi << " "
+              << std::setw(5) << r.n_cabs << " | " << std::fixed << std::setprecision(3)
+              << std::setw(7) << r.wall_sec << " " << std::setw(6) << r.wall_jitter_sec << " "
+              << std::setw(6) << r.res.smooth_df_rhf_session_sec << " " << std::setw(6)
+              << r.res.smooth_cabs_singles_sec << " " << std::setw(6)
               << r.res.smooth_domain_and_fit_sec << " " << std::setw(6) << r.res.smooth_mp2_f12_sec
               << " " << std::setw(6) << r.res.smooth_ccsd_f12_sec << " " << std::setw(6)
               << r.res.smooth_reverse_mp2_f12_sec << " " << std::setw(6)
@@ -709,15 +736,38 @@ void print_focal_summary(const std::vector<FocalRow>& rows) {
               << (static_cast<double>(r.res.smooth_correlation_work) / nw) << " | "
               << std::setprecision(1) << std::setw(5) << r.res.smooth_mean_local_fit_rank << " "
               << std::setw(5) << r.res.smooth_mean_local_cabs_rank << " " << std::setw(5)
-              << r.res.smooth_mean_pno_rank << " | " << std::setw(8) << r.rss_mib << " | "
-              << std::setprecision(6) << std::setw(12) << r.res.hf_cabs_energy << " "
-              << std::setw(10) << r.res.mp2_f12_corr_energy << " " << std::setw(10)
-              << r.res.delta_ccsd_f12b_energy << " " << std::setw(10) << r.res.delta_cv_energy
-              << "\n";
+              << r.res.smooth_mean_pno_rank << " | " << std::setw(5)
+              << (static_cast<double>(r.res.smooth_cuda_peak_device_bytes) / (1024.0 * 1024.0))
+              << " " << r.res.smooth_cuda_forward_batches << "/"
+              << r.res.smooth_cuda_reverse_batches << " " << r.res.smooth_cuda_forward_kernels
+              << "/" << r.res.smooth_cuda_reverse_kernels << " " << std::setprecision(2)
+              << (static_cast<double>(r.res.smooth_cuda_h2d_bytes) / (1024.0 * 1024.0)) << " "
+              << (static_cast<double>(r.res.smooth_cuda_d2h_bytes) / (1024.0 * 1024.0)) << " "
+              << r.res.smooth_cuda_sync_count << " | " << std::setprecision(1) << std::setw(8)
+              << r.rss_mib << "\n";
+  }
+  std::cout << "\n--- Paired CPU vs RTX5090 Focal Speedup & Parity ---\n";
+  for (const auto& gpu : rows) {
+    if (gpu.backend != "RTX5090") continue;
+    for (const auto& cpu : rows) {
+      if (cpu.backend == "CPU" && cpu.n_w == gpu.n_w && cpu.mode == gpu.mode &&
+          cpu.with_forces == gpu.with_forces) {
+        const double de = std::abs(gpu.res.total_energy - cpu.res.total_energy);
+        const double df =
+            gpu.with_forces ? max_abs_diff(gpu.res.total_forces, cpu.res.total_forces) : 0.0;
+        std::cout << "(H2O)" << gpu.n_w << " " << gpu.mode << " "
+                  << (gpu.with_forces ? "E+F" : "E  ") << ": CPU=" << std::fixed
+                  << std::setprecision(3) << cpu.wall_sec << "s RTX5090=" << gpu.wall_sec
+                  << "s speedup=" << (cpu.wall_sec / std::max(1.0e-9, gpu.wall_sec)) << "x"
+                  << " |dE|=" << std::scientific << std::setprecision(2) << de
+                  << " Eh max|dF|=" << df << " Eh/bohr\n";
+      }
+    }
   }
   std::cout << "\n--- Per-Cardinal / Per-Component Focal Timings ---\n";
   for (const auto& r : rows) {
-    std::cout << "(H2O)" << r.n_w << " " << r.mode << " " << (r.with_forces ? "E+F" : "E  ") << ":";
+    std::cout << "(H2O)" << r.n_w << " " << r.backend << " " << r.mode << " "
+              << (r.with_forces ? "E+F" : "E  ") << ":";
     for (const auto& c : r.res.components) {
       std::cout << " [" << c.name << " X=" << c.cardinal << " wall=" << std::fixed
                 << std::setprecision(3) << c.wall_sec << "s post=" << c.posthf_sec << "s]";
@@ -729,14 +779,15 @@ void print_focal_summary(const std::vector<FocalRow>& rows) {
   for (const auto& on : rows) {
     if (on.mode != "dual_on") continue;
     for (const auto& off : rows) {
-      if (off.mode == "all_off" && off.n_w == on.n_w && off.with_forces == on.with_forces) {
+      if (off.mode == "all_off" && off.n_w == on.n_w && off.backend == on.backend &&
+          off.with_forces == on.with_forces) {
         const double de_meh = 1000.0 * std::abs(on.res.total_energy - off.res.total_energy);
         const double de_per_unit = de_meh / static_cast<double>(std::max<std::size_t>(1, on.n_w));
         const double df_max =
             on.with_forces ? max_abs_diff(on.res.total_forces, off.res.total_forces) : 0.0;
         const bool acc_ok = (de_per_unit <= 2.0) && (!on.with_forces || df_max <= 5.0e-3);
-        std::cout << std::fixed << std::setprecision(3) << "(H2O)" << on.n_w << " "
-                  << (on.with_forces ? "E+F" : "E  ")
+        std::cout << std::fixed << std::setprecision(3) << "(H2O)" << on.n_w << " " << on.backend
+                  << " " << (on.with_forces ? "E+F" : "E  ")
                   << ": off/on_tot=" << (off.wall_sec / std::max(1.0e-9, on.wall_sec))
                   << "x off/on_postHF="
                   << (off.posthf_stats.median / std::max(1.0e-9, on.posthf_stats.median))
@@ -746,65 +797,69 @@ void print_focal_summary(const std::vector<FocalRow>& rows) {
       }
     }
   }
-  for (const std::string& md : {"all_off", "dual_on"}) {
-    for (bool wf : {false, true}) {
-      std::vector<const FocalRow*> ser;
-      for (const auto& r : rows) {
-        if (r.mode == md && r.with_forces == wf) ser.push_back(&r);
-      }
-      for (std::size_t k = 0; k + 1 < ser.size(); ++k) {
-        const auto& a = *ser[k];
-        const auto& b = *ser[k + 1];
-        const double n1 = static_cast<double>(a.n_ao_hi);
-        const double n2 = static_cast<double>(b.n_ao_hi);
-        const double mf_a = a.res.smooth_df_rhf_session_sec + a.res.smooth_cabs_singles_sec +
-                            a.res.smooth_reverse_cphf_sec;
-        const double mf_b = b.res.smooth_df_rhf_session_sec + b.res.smooth_cabs_singles_sec +
-                            b.res.smooth_reverse_cphf_sec;
-        const double p_post =
-            scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
-        const double p_post_ub = exponent_sem_upper_bound(a.posthf_stats, b.posthf_stats, n1, n2);
-        const double p_post_hi =
-            scaling_exponent(a.posthf_stats.min_v, b.posthf_stats.max_v, n1, n2);
-        std::cout << std::fixed << std::setprecision(2) << "Focal " << md << " "
-                  << (wf ? "E+F" : "E  ") << " (H2O)" << a.n_w << "->(H2O)" << b.n_w
-                  << ": p_HF+CABS+CPHF=" << scaling_exponent(mf_a, mf_b, n1, n2) << " p_DomFit="
-                  << scaling_exponent(a.res.smooth_domain_and_fit_sec,
-                                      b.res.smooth_domain_and_fit_sec, n1, n2)
-                  << " p_MP2F12="
-                  << scaling_exponent(a.res.smooth_mp2_f12_sec, b.res.smooth_mp2_f12_sec, n1, n2)
-                  << " p_CC="
-                  << scaling_exponent(a.res.smooth_ccsd_f12_sec, b.res.smooth_ccsd_f12_sec, n1, n2)
-                  << " p_PostHF=" << p_post;
-        if (a.posthf_stats.n > 1 && b.posthf_stats.n > 1) {
-          std::cout << " (ub95=" << p_post_ub << ", max_env=" << p_post_hi << ")";
+  for (const std::string& bk : {"CPU", "RTX5090"}) {
+    for (const std::string& md : {"all_off", "dual_on"}) {
+      for (bool wf : {false, true}) {
+        std::vector<const FocalRow*> ser;
+        for (const auto& r : rows) {
+          if (r.backend == bk && r.mode == md && r.with_forces == wf) ser.push_back(&r);
         }
-        std::cout << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2) << " p_CorrWork="
-                  << scaling_exponent(static_cast<double>(a.res.smooth_correlation_work),
-                                      static_cast<double>(b.res.smooth_correlation_work), n1, n2)
-                  << " p_Work="
-                  << scaling_exponent(static_cast<double>(a.res.contraction_work),
-                                      static_cast<double>(b.res.contraction_work), n1, n2)
-                  << "\n";
-      }
-      if (ser.size() >= 3) {
-        const auto& a = *ser.front();
-        const auto& b = *ser.back();
-        const double n1 = static_cast<double>(a.n_ao_hi);
-        const double n2 = static_cast<double>(b.n_ao_hi);
-        const double p_post =
-            scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
-        const double p_post_ub = exponent_sem_upper_bound(a.posthf_stats, b.posthf_stats, n1, n2);
-        std::cout << std::fixed << std::setprecision(2) << "  [span] Focal " << md << " "
-                  << (wf ? "E+F" : "E  ") << " (H2O)" << a.n_w << "->(H2O)" << b.n_w
-                  << ": p_PostHF=" << p_post;
-        if (a.posthf_stats.n > 1 && b.posthf_stats.n > 1) {
-          std::cout << " (ub95=" << p_post_ub << ")";
+        for (std::size_t k = 0; k + 1 < ser.size(); ++k) {
+          const auto& a = *ser[k];
+          const auto& b = *ser[k + 1];
+          const double n1 = static_cast<double>(a.n_ao_hi);
+          const double n2 = static_cast<double>(b.n_ao_hi);
+          const double mf_a = a.res.smooth_df_rhf_session_sec + a.res.smooth_cabs_singles_sec +
+                              a.res.smooth_reverse_cphf_sec;
+          const double mf_b = b.res.smooth_df_rhf_session_sec + b.res.smooth_cabs_singles_sec +
+                              b.res.smooth_reverse_cphf_sec;
+          const double p_post =
+              scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
+          const double p_post_ub = exponent_sem_upper_bound(a.posthf_stats, b.posthf_stats, n1, n2);
+          const double p_post_hi =
+              scaling_exponent(a.posthf_stats.min_v, b.posthf_stats.max_v, n1, n2);
+          std::cout << std::fixed << std::setprecision(2) << "Focal " << bk << " " << md << " "
+                    << (wf ? "E+F" : "E  ") << " (H2O)" << a.n_w << "->(H2O)" << b.n_w
+                    << ": p_HF+CABS+CPHF=" << scaling_exponent(mf_a, mf_b, n1, n2) << " p_DomFit="
+                    << scaling_exponent(a.res.smooth_domain_and_fit_sec,
+                                        b.res.smooth_domain_and_fit_sec, n1, n2)
+                    << " p_MP2F12="
+                    << scaling_exponent(a.res.smooth_mp2_f12_sec, b.res.smooth_mp2_f12_sec, n1, n2)
+                    << " p_CC="
+                    << scaling_exponent(a.res.smooth_ccsd_f12_sec, b.res.smooth_ccsd_f12_sec, n1,
+                                        n2)
+                    << " p_PostHF=" << p_post;
+          if (a.posthf_stats.n > 1 && b.posthf_stats.n > 1) {
+            std::cout << " (ub95=" << p_post_ub << ", max_env=" << p_post_hi << ")";
+          }
+          std::cout << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2)
+                    << " p_CorrWork="
+                    << scaling_exponent(static_cast<double>(a.res.smooth_correlation_work),
+                                        static_cast<double>(b.res.smooth_correlation_work), n1, n2)
+                    << " p_Work="
+                    << scaling_exponent(static_cast<double>(a.res.contraction_work),
+                                        static_cast<double>(b.res.contraction_work), n1, n2)
+                    << "\n";
         }
-        std::cout << " p_CorrWork="
-                  << scaling_exponent(static_cast<double>(a.res.smooth_correlation_work),
-                                      static_cast<double>(b.res.smooth_correlation_work), n1, n2)
-                  << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2) << "\n";
+        if (ser.size() >= 3) {
+          const auto& a = *ser.front();
+          const auto& b = *ser.back();
+          const double n1 = static_cast<double>(a.n_ao_hi);
+          const double n2 = static_cast<double>(b.n_ao_hi);
+          const double p_post =
+              scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
+          const double p_post_ub = exponent_sem_upper_bound(a.posthf_stats, b.posthf_stats, n1, n2);
+          std::cout << std::fixed << std::setprecision(2) << "  [span] Focal " << bk << " " << md
+                    << " " << (wf ? "E+F" : "E  ") << " (H2O)" << a.n_w << "->(H2O)" << b.n_w
+                    << ": p_PostHF=" << p_post;
+          if (a.posthf_stats.n > 1 && b.posthf_stats.n > 1) {
+            std::cout << " (ub95=" << p_post_ub << ")";
+          }
+          std::cout << " p_CorrWork="
+                    << scaling_exponent(static_cast<double>(a.res.smooth_correlation_work),
+                                        static_cast<double>(b.res.smooth_correlation_work), n1, n2)
+                    << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2) << "\n";
+        }
       }
     }
   }
@@ -892,6 +947,10 @@ int main(int argc, char** argv) {
 
     if (suite == "focal" || suite == "all") {
       std::vector<FocalRow> frows;
+      const std::vector<bool> backends =
+          (backend == "cpu")
+              ? std::vector<bool>{false}
+              : ((backend == "cuda") ? std::vector<bool>{true} : std::vector<bool>{false, true});
       const std::vector<std::size_t> focal_sizes =
           (suite == "focal") ? alkane_sizes : std::vector<std::size_t>{1, 2, 3};
       const std::vector<bool> modes =
@@ -899,15 +958,22 @@ int main(int argc, char** argv) {
       const std::vector<bool> force_flags =
           forces_only ? std::vector<bool>{true}
                       : (run_forces ? std::vector<bool>{false, true} : std::vector<bool>{false});
-      for (std::size_t n_w : focal_sizes) {
-        for (bool dual_on : modes) {
-          for (bool wf : force_flags) {
-            auto row = run_focal_case(n_w, dual_on, wf, water_sep, chain_kind, focal_pao, n_trials);
-            std::cerr << "[done] (H2O)" << n_w << " " << row.mode << " " << (wf ? "E+F" : "E  ")
-                      << " wall=" << std::fixed << std::setprecision(3) << row.wall_sec
-                      << "s (jit=" << row.wall_jitter_sec << "s n=" << row.wall_stats.n << ")\n"
-                      << std::flush;
-            frows.push_back(std::move(row));
+      for (bool use_cuda : backends) {
+#if !GENERATIVEQC_HAS_CUDA
+        if (use_cuda) continue;
+#endif
+        for (std::size_t n_w : focal_sizes) {
+          for (bool dual_on : modes) {
+            for (bool wf : force_flags) {
+              auto row = run_focal_case(n_w, dual_on, wf, use_cuda, water_sep, chain_kind,
+                                        focal_pao, n_trials);
+              std::cerr << "[done] (H2O)" << n_w << " " << row.backend << " " << row.mode << " "
+                        << (wf ? "E+F" : "E  ") << " wall=" << std::fixed << std::setprecision(3)
+                        << row.wall_sec << "s (jit=" << row.wall_jitter_sec
+                        << "s n=" << row.wall_stats.n << ")\n"
+                        << std::flush;
+              frows.push_back(std::move(row));
+            }
           }
         }
       }
