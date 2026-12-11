@@ -158,6 +158,12 @@ struct SparseDlpnoTimingBreakdown {
   double ccsd_sec{0.0};
   double triples_sec{0.0};
   double reverse_triples_sec{0.0};
+  double rev_tri_lfit_sec{0.0};
+  double rev_tri_ov_sec{0.0};
+  double rev_tri_vv_sec{0.0};
+  double rev_tri_oo_sec{0.0};
+  double rev_tri_tno_sec{0.0};
+  double rev_tri_ao_sweep_sec{0.0};
   double reverse_ccsd_lambda_sec{0.0};
   double reverse_lmp2_sec{0.0};
   double reverse_cphf_cpl_sec{0.0};

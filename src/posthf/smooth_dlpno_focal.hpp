@@ -9,6 +9,7 @@
 
 #include "core/types.hpp"
 #include "posthf/f12_focal.hpp"
+#include "posthf/smooth_dlpno_local_f12.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 #include "posthf/smooth_dlpno_uhf.hpp"
 #include "tensor/cpu_linalg.hpp"
@@ -171,6 +172,8 @@ struct SmoothDlpnoFocalComponent {
   std::size_t n_aux_jk{0};
   std::string method_identity;
   std::string backend_name{"cpu"};
+  double wall_sec{0.0};
+  double posthf_sec{0.0};
 };
 
 /** Solver and selector provenance recorded with every focal evaluation. */
@@ -224,6 +227,10 @@ struct SmoothDlpnoFocalProvenance {
   double tplus_cotangent_f12{0.0};
   double tplus_cotangent_triples{0.0};
   std::size_t contraction_work{0};
+  /** Post-HF correlation contraction work across all evaluated pair-local slots (#3621 §4). */
+  std::size_t correlation_work{0};
+  /** Aggregated per-stage wall-time breakdown across all evaluated pair-local slots (#3621 §4). */
+  SmoothPairLocalF12TimingBreakdown timing{};
 };
 
 /** Complete result of a unified Smooth DLPNO focal-point evaluation (energy-only or E+F). */

@@ -128,10 +128,37 @@ struct SmoothPairLocalF12Options {
 
   /** Optional warm-start AO spin-orbital density for cross-basis same-root SCF locking. */
   std::vector<double> initial_density;
+  /** Skip the `session.hf_forces()` analytic DF-RHF gradient when the caller does not consume
+   * `hf_forces` (e.g. dedicated CCSD, triples, or ΔCV slots). */
+  bool skip_hf_forces{false};
+  /** Skip redundant separate ordinary-MP2 CPHF pullback when F12 is active and the caller only
+   * consumes `local_mp2_f12_forces` (used internally by `SmoothDlpnoFocal` to avoid duplicate
+   * CPHF/3c derivative solves). */
+  bool skip_separate_mp2_ord_forces{false};
+  /** Skip low-order CABS singles, ordinary MP2, and MP2-F12 force pullbacks when the caller only
+   * consumes `delta_local_ccsd_f12b_forces` and/or `triples_forces` (e.g. a dedicated CCSD/triples
+   * focal slot). */
+  bool skip_low_order_forces{false};
+  /** Skip the `delta_local_ccsd_f12b_forces` Lambda + CPHF solve when the caller only consumes
+   * `triples_forces` (e.g. an independent triples focal slot). */
+  bool skip_delta_ccsd_forces{false};
   /** Optional host/device memory budgets in bytes (0 = unbounded). */
   std::size_t host_memory_budget_bytes{0};
   std::size_t device_memory_budget_bytes{0};
   tensor::CpuLinalgPlan linalg_plan{};
+};
+
+/** Stage-level wall-time breakdown (seconds) for Pair-Local MP2-F12 / CCSD-F12b (#3621 §4). */
+struct SmoothPairLocalF12TimingBreakdown {
+  double df_rhf_session_sec{0.0};
+  double cabs_singles_sec{0.0};
+  double domain_and_fit_sec{0.0};
+  double mp2_f12_sec{0.0};
+  double ccsd_f12_sec{0.0};
+  double triples_sec{0.0};
+  double reverse_mp2_f12_sec{0.0};
+  double reverse_ccsd_lambda_sec{0.0};
+  double reverse_cphf_sec{0.0};
 };
 
 /** Complete energy breakdown, relaxed analytic nuclear forces, and domain/solver provenance
@@ -216,6 +243,8 @@ struct SmoothPairLocalF12Result {
   double lambda_residual_norm{0.0};
   double cpl_residual_norm{0.0};
   std::size_t contraction_work{0};
+  /** Post-HF correlation contraction work only (excluding global DF-HF/Fock & CPHF mean-field). */
+  std::size_t correlation_work{0};
   std::string method_identity;
   std::string low_order_model_identity;
   std::string backend_name{"cpu"};
@@ -227,6 +256,8 @@ struct SmoothPairLocalF12Result {
   /** Per-active-occupied-orbital ordinary local MP2 & F12/3C(FIX) decomposition (for (T+)). */
   std::vector<double> mp2_occ_energies;
   std::vector<double> f12_occ_energies;
+  /** Per-stage wall-time breakdown separating mean-field/CPHF from post-HF correlation stages. */
+  SmoothPairLocalF12TimingBreakdown timing{};
 };
 
 /** Evaluate closed-shell Pair-Local MP2-F12/3C(FIX) and optional Local CCSD-F12b energy and

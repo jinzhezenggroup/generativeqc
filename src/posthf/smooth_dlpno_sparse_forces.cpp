@@ -6,6 +6,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -141,6 +142,8 @@ void pullback_global_metric_spectral(const SmoothDfRhfRef& ref,
     });
   }
 }
+
+}  // namespace
 
 /** Exact reverse-mode pullback of build_local_fit_factor given cotangent bar_l_fit [m, m].
  *  Handles use_ref_w_metric, full-rank Cholesky, full-rank spectral, and truncated-metric branches.
@@ -357,6 +360,8 @@ void pullback_local_fit_factor(
     }
   }
 }
+
+namespace {
 
 /** Exact reverse-mode pullback of build_compressed_pao_basis. */
 void pullback_compressed_pao_basis(
@@ -609,91 +614,6 @@ void pullback_local_3c_vv(const SmoothDfRhfRef& ref, const std::vector<double>& 
     flops_acc += 2 * (nbf * nbf * (n_a + n_b) + 3 * nbf * n_a * n_b + nbf * nbf * n_b);
   }
 }
-
-/** Exact reverse-mode pullback of local 3-center OO element:
- *    eoo[q] = sum_{mu, nu} L_occ[mu, o1] * (mu nu | active_aux[q]) * L_occ[nu, o2]. */
-void pullback_local_3c_oo(const SmoothDfRhfRef& ref, const std::vector<double>& l_occ,
-                          std::size_t n_occ, const std::vector<std::size_t>& active_aux,
-                          std::size_t o1, std::size_t o2, const std::vector<double>& bar_eoo,
-                          std::vector<double>& bar_l_occ, std::vector<double>& bar_3c_ao_extra,
-                          const tensor::CpuLinalgPlan& plan, std::size_t& flops_acc) {
-  const std::size_t nbf = ref.nbf;
-  const std::size_t naux = ref.naux;
-  const std::size_t m = active_aux.size();
-  if (m == 0) return;
-
-  std::vector<double> l1(nbf, 0.0), l2(nbf, 0.0);
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    l1[mu] = l_occ[mu * n_occ + o1];
-    l2[mu] = l_occ[mu * n_occ + o2];
-  }
-  std::vector<double> ao_slice(nbf * nbf, 0.0), h1(nbf, 0.0), h2(nbf, 0.0);
-  for (std::size_t q = 0; q < m; ++q) {
-    const double bq = bar_eoo[q];
-    if (std::abs(bq) <= 0.0) continue;
-    const std::size_t s = active_aux[q];
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      for (std::size_t nu = 0; nu < nbf; ++nu) {
-        ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
-      }
-    }
-    tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l2.data(), h2.data(), bq, 0.0, plan);
-    tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l1.data(), h1.data(), bq, 0.0, plan);
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      bar_l_occ[mu * n_occ + o1] += h2[mu];
-      bar_l_occ[mu * n_occ + o2] += h1[mu];
-      for (std::size_t nu = 0; nu < nbf; ++nu) {
-        bar_3c_ao_extra[(mu * nbf + nu) * naux + s] += bq * l1[mu] * l2[nu];
-      }
-    }
-    flops_acc += 4 * nbf * nbf + nbf * nbf;
-  }
-}
-
-/** Accumulated MO/AO/domain cotangents ready for CPL + RHF CPHF nuclear gradient assembly. */
-struct SparseOrbitalDomainCotangents {
-  std::vector<double> bar_b_oo;          // [naux, oo] (only when need_global_b_mo && include_ccsd)
-  std::vector<double> bar_b_ov;          // [naux, ov] (only when need_global_b_mo)
-  std::vector<double> bar_b_vv;          // [naux, vv] (only when need_global_b_mo && include_ccsd)
-  std::vector<double> bar_f_loc;         // [n_mo, n_mo]
-  std::vector<double> bar_eps_vir;       // [n_vir]
-  std::vector<double> bar_l_occ;         // [nbf, n_occ]
-  std::vector<double> bar_c_vir;         // [nbf, n_vir]
-  std::vector<double> bar_u_v;           // [nbf, n_vir]
-  std::vector<double> bar_w_pao_i;       // [n_occ, nbf]
-  std::vector<double> bar_w_fit_atom;    // [n_occ, n_atoms]
-  std::vector<double> bar_w_pair;        // [n_pairs]
-  std::vector<double> bar_d_atom_extra;  // [n_occ, n_atoms]
-  std::vector<double> bar_j_ao_extra;    // [naux, naux]
-  std::vector<double> bar_3c_ao_extra;   // [nbf*nbf, naux]
-  std::vector<double> bar_w_metric_extra;  // optional [naux, naux]
-  std::vector<double> bar_p_proj_extra;    // optional [naux, naux]
-  std::vector<double> bar_j_kept_extra;    // optional [naux, naux]
-
-  void init(const SparseReverseState& st, bool include_ccsd) {
-    const std::size_t oo = st.n_occ * st.n_occ;
-    const std::size_t ov = st.n_occ * st.n_vir;
-    const std::size_t vv = st.n_vir * st.n_vir;
-    if (st.need_global_b_mo) {
-      bar_b_ov.assign(st.naux * ov, 0.0);
-      if (include_ccsd) {
-        bar_b_oo.assign(st.naux * oo, 0.0);
-        bar_b_vv.assign(st.naux * vv, 0.0);
-      }
-    }
-    bar_f_loc.assign(st.n_mo * st.n_mo, 0.0);
-    bar_eps_vir.assign(st.n_vir, 0.0);
-    bar_l_occ.assign(st.nbf * st.n_occ, 0.0);
-    bar_c_vir.assign(st.nbf * st.n_vir, 0.0);
-    bar_u_v.assign(st.nbf * st.n_vir, 0.0);
-    bar_w_pao_i.assign(st.n_occ * st.nbf, 0.0);
-    bar_w_fit_atom.assign(st.n_occ * st.n_atoms, 0.0);
-    bar_w_pair.assign(st.pairs->size(), 0.0);
-    bar_d_atom_extra.assign(st.n_occ * st.n_atoms, 0.0);
-    bar_j_ao_extra.assign(st.naux * st.naux, 0.0);
-    bar_3c_ao_extra.assign(st.nbf * st.nbf * st.naux, 0.0);
-  }
-};
 
 /** Pull back accumulated orbital, DF, PAO, local-fit, and spatial cotangents through
  *  Pipek-Mezey CPL and RHF CPHF to obtain dE/dR [3 * n_atoms]. */
@@ -1575,7 +1495,19 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
   }
 
   // 4. Pull back bar_k_pao[pid] (Stage 2 exchange integral assembly) and
-  //    bar_p_pao / bar_p_pao_eff / bar_eps_pao.
+  //    bar_p_pao / bar_p_pao_eff / bar_eps_pao using cached local_3c_orb_half_ao + ONE deferred
+  //    3-center AO sweep (eliminating O(n_pairs * m_aux * nbf^2) per-pair AO recomputation!).
+  const bool has_local_3c_cache =
+      (st.local_3c_orb_half_ao != nullptr && st.local_3c_orb_aux_slot != nullptr &&
+       st.local_3c_orb_half_ao->size() == n_occ &&
+       st.local_3c_orb_aux_slot->size() == n_occ * naux);
+  std::vector<std::vector<double>> bar_h_orb_mp2(has_local_3c_cache ? n_occ : 0);
+  std::vector<unsigned char> bar_h_orb_touched(has_local_3c_cache ? n_occ : 0, 0);
+  if (has_local_3c_cache) {
+    for (std::size_t o = 0; o < n_occ; ++o) {
+      bar_h_orb_mp2[o].assign((*st.local_3c_orb_half_ao)[o].size(), 0.0);
+    }
+  }
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
     const auto& sp = pairs[pid];
     const std::size_t d = sp.d_pao;
@@ -1616,38 +1548,64 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         pull_bov_p(sp.i, bar_bi);
         if (sp.i != sp.j) pull_bov_p(sp.j, bar_bj);
       } else {
-        // Local DF: c_pao = c_vir * p_pao_eff; ei = <active_aux, i | c_pao>; fi = L_fit * ei;
-        // K_pao = fi^T * fj.
+        // Local DF: c_pao = c_vir * p_pao_eff; ei = H_orb[i, active_aux] * c_pao; fi = L_fit * ei;
+        // K_pao = fi^T * fj. Reuse cached st.local_3c_orb_half_ao and defer 3c AO sweep!
         std::vector<double> c_pao(nbf * d, 0.0);
         tensor::cpu_gemm('N', 'N', nbf, d, n_vir, st.c_vir->data(), sp.p_pao_eff.data(),
                          c_pao.data(), 1.0, 0.0, plan);
-        auto project_ov_raw = [&](std::size_t occ_idx, std::vector<double>& e_out) {
-          e_out.assign(m_aux * d, 0.0);
-          std::vector<double> l_col(nbf, 0.0), ao_slice(nbf * nbf, 0.0), h_mu(nbf, 0.0);
-          for (std::size_t nu = 0; nu < nbf; ++nu) l_col[nu] = (*st.l_occ)[nu * n_occ + occ_idx];
-          for (std::size_t q = 0; q < m_aux; ++q) {
-            const std::size_t s = sp.fit.active_aux[q];
-            for (std::size_t mu = 0; mu < nbf; ++mu) {
-              for (std::size_t nu = 0; nu < nbf; ++nu) {
-                ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+        flops_acc += 2 * nbf * d * n_vir;
+        auto gather_h_mp2 = [&](std::size_t occ_idx, std::vector<double>& h_out,
+                                bool& all_cached) {
+          h_out.assign(m_aux * nbf, 0.0);
+          all_cached = has_local_3c_cache;
+          if (all_cached) {
+            const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + occ_idx * naux;
+            const auto& h_orb = (*st.local_3c_orb_half_ao)[occ_idx];
+            for (std::size_t q = 0; q < m_aux; ++q) {
+              const std::size_t sl = slot_row[sp.fit.active_aux[q]];
+              if (sl == kInvalidPair) {
+                all_cached = false;
+                break;
               }
+              std::copy_n(h_orb.data() + sl * nbf, nbf, h_out.data() + q * nbf);
             }
-            tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l_col.data(), h_mu.data(), 1.0, 0.0,
-                             plan);
-            tensor::cpu_gemv('T', nbf, d, c_pao.data(), h_mu.data(), e_out.data() + q * d, 1.0, 0.0,
-                             plan);
+          }
+          if (!all_cached) {
+            std::vector<double> l_col(nbf, 0.0), ao_slice(nbf * nbf, 0.0);
+            for (std::size_t nu = 0; nu < nbf; ++nu) l_col[nu] = (*st.l_occ)[nu * n_occ + occ_idx];
+            for (std::size_t q = 0; q < m_aux; ++q) {
+              const std::size_t s = sp.fit.active_aux[q];
+              for (std::size_t mu = 0; mu < nbf; ++mu) {
+                for (std::size_t nu = 0; nu < nbf; ++nu) {
+                  ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+                }
+              }
+              tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l_col.data(), h_out.data() + q * nbf,
+                               1.0, 0.0, plan);
+            }
+            flops_acc += 2 * m_aux * nbf * nbf;
           }
         };
         const double* l_ptr = sp.fit.use_ref_w_metric ? ref.w_metric.data() : sp.fit.l_fit.data();
-        std::vector<double> ei_p, ej_p;
-        project_ov_raw(sp.i, ei_p);
-        std::vector<double> fi_p(m_aux * d, 0.0), fj_p(m_aux * d, 0.0);
+        std::vector<double> hi_mat, hj_mat;
+        bool hi_cached = false, hj_cached = false;
+        gather_h_mp2(sp.i, hi_mat, hi_cached);
+        std::vector<double> ei_p(m_aux * d, 0.0), fi_p(m_aux * d, 0.0);
+        tensor::cpu_gemm('N', 'N', m_aux, d, nbf, hi_mat.data(), c_pao.data(), ei_p.data(), 1.0,
+                         0.0, plan);
         tensor::cpu_gemm('N', 'N', m_aux, d, m_aux, l_ptr, ei_p.data(), fi_p.data(), 1.0, 0.0,
                          plan);
+        flops_acc += 2 * m_aux * d * (nbf + m_aux);
+        std::vector<double> ej_p, fj_p;
         if (sp.i != sp.j) {
-          project_ov_raw(sp.j, ej_p);
+          gather_h_mp2(sp.j, hj_mat, hj_cached);
+          ej_p.assign(m_aux * d, 0.0);
+          fj_p.assign(m_aux * d, 0.0);
+          tensor::cpu_gemm('N', 'N', m_aux, d, nbf, hj_mat.data(), c_pao.data(), ej_p.data(), 1.0,
+                           0.0, plan);
           tensor::cpu_gemm('N', 'N', m_aux, d, m_aux, l_ptr, ej_p.data(), fj_p.data(), 1.0, 0.0,
                            plan);
+          flops_acc += 2 * m_aux * d * (nbf + m_aux);
         }
         const double* fjp = (sp.i == sp.j) ? fi_p.data() : fj_p.data();
         std::vector<double> bar_fi(m_aux * d, 0.0), bar_fj(m_aux * d, 0.0);
@@ -1665,16 +1623,37 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         tensor::cpu_gemm('T', 'N', m_aux, d, m_aux, l_ptr, bar_fi.data(), bar_ei.data(), 1.0, 0.0,
                          plan);
         std::vector<double> bar_c_pao(nbf * d, 0.0);
-        pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_pao, sp.fit.active_aux, sp.i, d, bar_ei,
-                             cot.bar_l_occ, bar_c_pao, cot.bar_3c_ao_extra, plan, flops_acc);
+        auto defer_or_pull_ov = [&](std::size_t occ_idx, const std::vector<double>& h_mat,
+                                    bool is_cached, const std::vector<double>& bar_e) {
+          if (is_cached) {
+            tensor::cpu_gemm('T', 'N', nbf, d, m_aux, h_mat.data(), bar_e.data(), bar_c_pao.data(),
+                             1.0, 1.0, plan);
+            std::vector<double> bar_h(m_aux * nbf, 0.0);
+            tensor::cpu_gemm('N', 'T', m_aux, nbf, d, bar_e.data(), c_pao.data(), bar_h.data(), 1.0,
+                             0.0, plan);
+            const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + occ_idx * naux;
+            auto& dst_orb = bar_h_orb_mp2[occ_idx];
+            bar_h_orb_touched[occ_idx] = 1;
+            for (std::size_t q = 0; q < m_aux; ++q) {
+              const std::size_t sl = slot_row[sp.fit.active_aux[q]];
+              double* dst = dst_orb.data() + sl * nbf;
+              const double* src = bar_h.data() + q * nbf;
+              for (std::size_t mu = 0; mu < nbf; ++mu) dst[mu] += src[mu];
+            }
+            flops_acc += 4 * m_aux * nbf * d;
+          } else {
+            pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_pao, sp.fit.active_aux, occ_idx, d, bar_e,
+                                 cot.bar_l_occ, bar_c_pao, cot.bar_3c_ao_extra, plan, flops_acc);
+          }
+        };
+        defer_or_pull_ov(sp.i, hi_mat, hi_cached, bar_ei);
         if (sp.i != sp.j) {
           std::vector<double> bar_ej(m_aux * d, 0.0);
           tensor::cpu_gemm('N', 'T', m_aux, m_aux, d, bar_fj.data(), ej_p.data(), bar_l_fit.data(),
                            1.0, 1.0, plan);
           tensor::cpu_gemm('T', 'N', m_aux, d, m_aux, l_ptr, bar_fj.data(), bar_ej.data(), 1.0, 0.0,
                            plan);
-          pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_pao, sp.fit.active_aux, sp.j, d, bar_ej,
-                               cot.bar_l_occ, bar_c_pao, cot.bar_3c_ao_extra, plan, flops_acc);
+          defer_or_pull_ov(sp.j, hj_mat, hj_cached, bar_ej);
         }
         // Pull back c_pao = c_vir * p_pao_eff.
         tensor::cpu_gemm('N', 'T', nbf, n_vir, d, bar_c_pao.data(), sp.p_pao_eff.data(),
@@ -1714,6 +1693,69 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
       }
     }
   }
+
+  // Single batched AO 3-center sweep flushing accumulated bar_h_orb_mp2 -> bar_l_occ & bar_3c_ao_extra!
+  if (has_local_3c_cache) {
+    bool any_touched = false;
+    for (unsigned char t : bar_h_orb_touched) {
+      if (t) {
+        any_touched = true;
+        break;
+      }
+    }
+    if (any_touched) {
+      std::vector<double> ao_slice(nbf * nbf, 0.0), bar_s_mat(nbf * nbf, 0.0);
+      std::vector<std::size_t> orbs_s;
+      std::vector<double> bh_sub, l_sub, bl_sub;
+      for (std::size_t s = 0; s < naux; ++s) {
+        orbs_s.clear();
+        for (std::size_t o = 0; o < n_occ; ++o) {
+          if (!bar_h_orb_touched[o]) continue;
+          const std::size_t sl = (*st.local_3c_orb_aux_slot)[o * naux + s];
+          if (sl == kInvalidPair) continue;
+          const double* row = bar_h_orb_mp2[o].data() + sl * nbf;
+          double rmax = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) rmax = std::max(rmax, std::abs(row[mu]));
+          if (rmax > 0.0) orbs_s.push_back(o);
+        }
+        const std::size_t ks = orbs_s.size();
+        if (ks == 0) continue;
+        bh_sub.assign(nbf * ks, 0.0);
+        l_sub.assign(nbf * ks, 0.0);
+        for (std::size_t c = 0; c < ks; ++c) {
+          const std::size_t o = orbs_s[c];
+          const std::size_t sl = (*st.local_3c_orb_aux_slot)[o * naux + s];
+          const double* bh_row = bar_h_orb_mp2[o].data() + sl * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            bh_sub[mu * ks + c] = bh_row[mu];
+            l_sub[mu * ks + c] = (*st.l_occ)[mu * n_occ + o];
+          }
+        }
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+          }
+        }
+        bl_sub.assign(nbf * ks, 0.0);
+        tensor::cpu_gemm('N', 'N', nbf, ks, nbf, ao_slice.data(), bh_sub.data(), bl_sub.data(), 1.0,
+                         0.0, plan);
+        for (std::size_t c = 0; c < ks; ++c) {
+          const std::size_t o = orbs_s[c];
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            cot.bar_l_occ[nu * n_occ + o] += bl_sub[nu * ks + c];
+          }
+        }
+        tensor::cpu_gemm('N', 'T', nbf, nbf, ks, bh_sub.data(), l_sub.data(), bar_s_mat.data(), 1.0,
+                         0.0, plan);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            cot.bar_3c_ao_extra[(mu * nbf + nu) * naux + s] += bar_s_mat[mu * nbf + nu];
+          }
+        }
+        flops_acc += 4 * nbf * nbf * ks;
+      }
+    }
+  }
 }
 
 /** Precomputed converged Stage 4 forward intermediates for exact reverse-mode CCSD VJP. */
@@ -1740,18 +1782,6 @@ struct SparseCcsdForwardCache {
   std::vector<std::vector<double>> bt_vv_p;           // [n_pairs][m_aux * r * r]
   std::vector<std::vector<std::size_t>> dress_act_k;  // [n_pairs]
   std::vector<std::vector<double>> b_ov_loc_kq;       // [n_pairs][m_aux * nk * r]
-};
-
-/** Accumulator for reverse-mode cotangents produced by Stage R4 (and optionally Stage R5). */
-struct SparseCcsdAdjointOut {
-  std::vector<double> bar_t1;  // [ov]
-  std::vector<std::vector<double>> bar_t2_pno;
-  std::vector<std::vector<double>> bar_q_pno;
-  std::vector<std::vector<double>> bar_w_pno;
-  std::vector<std::vector<double>> bar_pno_occ;
-  std::vector<std::vector<double>> bar_k_pno;
-  std::vector<std::vector<double>> bar_t0_pno;
-  std::vector<double> bar_w_cc_pair;
 };
 
 SparseCcsdForwardCache build_ccsd_forward_cache(const SparseReverseState& st,
@@ -4105,15 +4135,17 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
  *  via Pulay DIIS and perform ONE full integral/PNO/domain VJP pass! */
 void solve_sparse_ccsd_lambda_and_pullback(
     const SparseReverseState& st, const SparseDlpnoOptions& options,
-    const SparseCcsdForwardCache& c, const std::vector<double>& rhs_t1,
-    const std::vector<std::vector<double>>& rhs_t2, SparseCcsdAdjointOut& pno_adj,
-    SparseOrbitalDomainCotangents& cot, std::size_t& lam_iters_out, double& lam_rms_out,
-    std::size_t& flops_acc
+    const SparseCcsdForwardCache* global_c, const SparseLocalCcForwardCache* local_c,
+    const std::vector<double>& rhs_t1, const std::vector<std::vector<double>>& rhs_t2,
+    SparseCcsdAdjointOut& pno_adj, SparseOrbitalDomainCotangents& cot, std::size_t& lam_iters_out,
+    double& lam_rms_out, std::size_t& flops_acc
 #if GENERATIVEQC_HAS_CUDA
     ,
     SparseCudaTelemetry* rev_cuda_tel = nullptr
 #endif
 ) {
+  const auto& r1_ref = st.use_cc_lfit ? local_c->r1 : global_c->r1;
+  const auto& r2_ref = st.use_cc_lfit ? local_c->r2_pno : global_c->r2_pno;
   const auto& plan = options.linalg_plan;
   const auto& pairs = *st.pairs;
   const std::size_t n_pairs = pairs.size();
@@ -4252,13 +4284,24 @@ void solve_sparse_ccsd_lambda_and_pullback(
     std::vector<double> br1, diag_t1, bar_t1;
     std::vector<std::vector<double>> br2, diag_t2, bar_t2;
     apply_residual_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
-    eval_sparse_ccsd_residual_vjp(st, options, c, br1, br2, /*need_integral_vjp=*/false, bar_t1,
-                                  bar_t2, nullptr, nullptr, flops_acc
+    if (st.use_cc_lfit) {
+      eval_sparse_local_cc_residual_vjp(st, options, *local_c, br1, br2,
+                                        /*need_integral_vjp=*/false, bar_t1, bar_t2, nullptr,
+                                        nullptr, flops_acc
 #if GENERATIVEQC_HAS_CUDA
-                                  ,
-                                  rev_cuda_tel
+                                        ,
+                                        rev_cuda_tel
 #endif
-    );
+      );
+    } else {
+      eval_sparse_ccsd_residual_vjp(st, options, *global_c, br1, br2, /*need_integral_vjp=*/false,
+                                    bar_t1, bar_t2, nullptr, nullptr, flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                                    ,
+                                    rev_cuda_tel
+#endif
+      );
+    }
 
     double rsq = 0.0;
     std::vector<double> dlam1(ov, 0.0), lam1_next(ov, 0.0);
@@ -4384,13 +4427,23 @@ void solve_sparse_ccsd_lambda_and_pullback(
   std::vector<double> br1, diag_t1, bar_t1_chk;
   std::vector<std::vector<double>> br2, diag_t2, bar_t2_chk;
   apply_residual_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
-  eval_sparse_ccsd_residual_vjp(st, options, c, br1, br2, /*need_integral_vjp=*/true, bar_t1_chk,
-                                bar_t2_chk, &pno_adj, &cot, flops_acc
+  if (st.use_cc_lfit) {
+    eval_sparse_local_cc_residual_vjp(st, options, *local_c, br1, br2, /*need_integral_vjp=*/true,
+                                      bar_t1_chk, bar_t2_chk, &pno_adj, &cot, flops_acc
 #if GENERATIVEQC_HAS_CUDA
-                                ,
-                                rev_cuda_tel
+                                      ,
+                                      rev_cuda_tel
 #endif
-  );
+    );
+  } else {
+    eval_sparse_ccsd_residual_vjp(st, options, *global_c, br1, br2, /*need_integral_vjp=*/true,
+                                  bar_t1_chk, bar_t2_chk, &pno_adj, &cot, flops_acc
+#if GENERATIVEQC_HAS_CUDA
+                                  ,
+                                  rev_cuda_tel
+#endif
+    );
+  }
 
   // Pull back explicit Step 4.5 weights & T0_pno & Q_ii projections into pno_adj and cot!
   // (a) Singles filter F1 = Q_ii diag((1-w)*kappa) Q_ii^T t1 + (I - Q_ii Q_ii^T) kappa t1
@@ -4406,8 +4459,8 @@ void solve_sparse_ccsd_lambda_and_pullback(
                        0.0, plan);
       tensor::cpu_gemv('T', n_vir, r, sp_ii.q_pno.data(), st.t1->data() + i * n_vir, t1_p.data(),
                        1.0, 0.0, plan);
-      tensor::cpu_gemv('T', n_vir, r, sp_ii.q_pno.data(), c.r1.data() + i * n_vir, r1_p.data(), 1.0,
-                       0.0, plan);
+      tensor::cpu_gemv('T', n_vir, r, sp_ii.q_pno.data(), r1_ref.data() + i * n_vir, r1_p.data(),
+                       1.0, 0.0, plan);
       for (std::size_t p = 0; p < r; ++p) {
         const double w = sp_ii.w_pair * sp_ii.w_pno[p];
         const double df_dw = l_p[p] * (r1_p[p] - options.kappa * t1_p[p]);
@@ -4419,7 +4472,7 @@ void solve_sparse_ccsd_lambda_and_pullback(
         // So the ENTIRE Q_ii-dependent part of <lam1, F1> is simply:
         //   sum_p w_p * (lam1^T q_p) * (q_p^T (r1 - kappa * t1))!
         for (std::size_t a = 0; a < n_vir; ++a) {
-          const double d_a = c.r1[i * n_vir + a] - options.kappa * (*st.t1)[i * n_vir + a];
+          const double d_a = r1_ref[i * n_vir + a] - options.kappa * (*st.t1)[i * n_vir + a];
           const double l_a = lam1[i * n_vir + a];
           pno_adj.bar_q_pno[pid_ii][a * r + p] +=
               w * (l_a * (r1_p[p] - options.kappa * t1_p[p]) + d_a * l_p[p]);
@@ -4443,7 +4496,7 @@ void solve_sparse_ccsd_lambda_and_pullback(
         pno_adj.bar_t0_pno[pid][idx] += -(1.0 - w) * options.kappa * lv;
         if (options.mode != SmoothPnoMode::FullCanonical) {
           const double df_dw =
-              lv * (c.r2_pno[pid][idx] - options.kappa * (sp.t2_pno[idx] - sp.t0_pno[idx]));
+              lv * (r2_ref[pid][idx] - options.kappa * (sp.t2_pno[idx] - sp.t0_pno[idx]));
           pno_adj.bar_w_cc_pair[pid] += df_dw * sp.w_pno[a] * sp.w_pno[b];
           pno_adj.bar_w_pno[pid][a] += df_dw * sp.w_cc_pair * sp.w_pno[b];
           pno_adj.bar_w_pno[pid][b] += df_dw * sp.w_cc_pair * sp.w_pno[a];
@@ -4571,7 +4624,8 @@ double vjp_rect_3leg(const std::vector<double>& s_mat, std::size_t rt, std::size
  *  run_smooth_triples_apply_q_vjp_cpu! */
 void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOptions& options,
                              SparseCcsdAdjointOut& trip_adj, SparseOrbitalDomainCotangents& cot,
-                             std::size_t& t1_lam_iters_out, std::size_t& flops_acc
+                             std::size_t& t1_lam_iters_out, std::size_t& flops_acc,
+                             SparseDlpnoTimingBreakdown* timing_out = nullptr
 #if GENERATIVEQC_HAS_CUDA
                              ,
                              SparseCudaTelemetry* rev_cuda_tel = nullptr
@@ -4999,6 +5053,60 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       {0, 1, 2, 0}, {1, 0, 2, 0}, {0, 2, 1, 1}, {2, 0, 1, 1}, {1, 2, 0, 2}, {2, 1, 0, 2},
   };
 
+  // Precompute exact AO-pair overlap adjacency and sparse deferred accumulators for local-fit
+  // triples so that:
+  //   - eov_t_raw and eoo_sub reuse forward Stage 5's LocalThreeCenterProvider (zero nbf^2 AO
+  //     gathers per triple!),
+  //   - OV and OO 3-center pullbacks accumulate into O(N) sparse per-aux structures flushed in ONE
+  //     aux-outer BLAS-3 sweep at the end of pullback_sparse_triples, and
+  //   - VV forward & reverse share ONE sparse-overlap half-transform tmp_half across all 3 splits.
+  static constexpr std::size_t kInvalidSlot = std::numeric_limits<std::size_t>::max();
+  const bool have_local_3c = (st.local_3c_orb_half_ao != nullptr) &&
+                             (st.local_3c_orb_aux_slot != nullptr) &&
+                             (st.local_3c_orb_half_ao->size() == n_occ) &&
+                             (st.local_3c_orb_aux_slot->size() == n_occ * naux);
+  std::vector<std::vector<std::size_t>> ao_ovlp_nbrs(st.use_trip_lfit ? nbf : 0);
+  std::vector<std::vector<double>> bar_h_occ(st.use_trip_lfit && have_local_3c ? n_occ : 0);
+  std::vector<std::vector<unsigned char>> bar_h_occ_touched(
+      st.use_trip_lfit && have_local_3c ? n_occ : 0);
+  std::vector<std::unordered_map<std::size_t, double>> bar_eoo_by_aux(st.use_trip_lfit ? naux : 0);
+  std::vector<double> l_occ_cols(st.use_trip_lfit ? (n_occ * nbf) : 0, 0.0);
+  const std::size_t n_pairs = pairs.size();
+  std::vector<std::vector<double>> bar_c_pno_ao_trip(st.use_trip_lfit ? n_pairs : 0);
+  std::vector<unsigned char> bar_c_pno_ao_trip_touched(st.use_trip_lfit ? n_pairs : 0, 0);
+  if (st.use_trip_lfit) {
+    for (std::size_t o = 0; o < n_occ; ++o) {
+      for (std::size_t nu = 0; nu < nbf; ++nu) {
+        l_occ_cols[o * nbf + nu] = (*st.l_occ)[nu * n_occ + o];
+      }
+    }
+    if (st.local_cc_ctx != nullptr && st.local_cc_ctx->ao_ovlp_nbrs.size() == nbf) {
+      ao_ovlp_nbrs = st.local_cc_ctx->ao_ovlp_nbrs;
+    } else {
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = mu; nu < nbf; ++nu) {
+          const double* ptr = ref.df.three_center.data() + (mu * nbf + nu) * naux;
+          double mmax = 0.0;
+          for (std::size_t s = 0; s < naux; ++s) mmax = std::max(mmax, std::abs(ptr[s]));
+          if (mmax > 1.0e-15) {
+            ao_ovlp_nbrs[mu].push_back(nu);
+            if (nu != mu) ao_ovlp_nbrs[nu].push_back(mu);
+          }
+        }
+      }
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        std::sort(ao_ovlp_nbrs[mu].begin(), ao_ovlp_nbrs[mu].end());
+      }
+    }
+    if (have_local_3c) {
+      for (std::size_t o = 0; o < n_occ; ++o) {
+        const std::size_t sz = (*st.local_3c_orb_half_ao)[o].size();
+        bar_h_occ[o].assign(sz, 0.0);
+        bar_h_occ_touched[o].assign(nbf > 0 ? (sz / nbf) : 0, 0);
+      }
+    }
+  }
+
   for (std::size_t tid = 0; tid < n_triples; ++tid) {
     const auto& tr = triples[tid];
     const std::size_t rt = tr.r_tno;
@@ -5008,6 +5116,7 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
     const std::size_t occ3[3] = {tr.i, tr.j, tr.k};
 
     // Determine local fit factor (with reverse cache!) for this triple.
+    const auto t_sub_lfit0 = Clock::now();
     std::size_t m_aux_t = naux;
     LocalFitFactor t_fit{};
     bool use_lfit_this_triple = false;
@@ -5030,9 +5139,11 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         }
       }
       if (nz_aux == 0) continue;
-      if (!all_unit) {
+      if (!all_unit || !st.need_global_b_mo) {
         t_fit = build_local_fit_factor(ref.df.metric, naux, w_aux_t, options.fit_gamma, true,
-                                       *st.retained_sub, plan, true, /*record_reverse_cache=*/true);
+                                       *st.retained_sub, plan,
+                                       /*allow_global_df_shortcut=*/st.need_global_b_mo,
+                                       /*record_reverse_cache=*/true);
         if (!t_fit.use_global_df) {
           use_lfit_this_triple = true;
           m_aux_t = t_fit.active_aux.size();
@@ -5040,34 +5151,75 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         }
       }
     }
+    if (timing_out) timing_out->rev_tri_lfit_sec += elapsed_sec(t_sub_lfit0, Clock::now());
 
     // Recompute primal intermediates (bov_t, bvv_ab_t, g_dbc_split, w_raw, v_raw) cleanly.
-    std::vector<double> bov_t[3], eov_t_raw[3];
+    const auto t_sub_ov0 = Clock::now();
+    std::vector<double> bov_t[3], eov_t_raw[3], h_sub_ov[3];
     std::vector<double> bvv_qt, c_t_ao;
+    std::vector<std::size_t> ao_t;
+    bool triple_has_cached_3c = false;
     if (use_lfit_this_triple) {
       c_t_ao.assign(nbf * rt, 0.0);
       tensor::cpu_gemm('N', 'N', nbf, rt, n_vir, st.c_vir->data(), tr.q_tno.data(), c_t_ao.data(),
                        1.0, 0.0, plan);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        double rmax = 0.0;
+        for (std::size_t a = 0; a < rt; ++a) rmax = std::max(rmax, std::abs(c_t_ao[mu * rt + a]));
+        if (rmax > 1.0e-13) ao_t.push_back(mu);
+      }
       const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-      std::vector<double> ao_slice(nbf * nbf, 0.0), l_col(nbf, 0.0), h_mu(nbf, 0.0);
-      for (int m = 0; m < 3; ++m) {
-        eov_t_raw[m].assign(m_aux_t * rt, 0.0);
-        for (std::size_t nu = 0; nu < nbf; ++nu) l_col[nu] = (*st.l_occ)[nu * n_occ + occ3[m]];
-        for (std::size_t q = 0; q < m_aux_t; ++q) {
-          const std::size_t s = t_fit.active_aux[q];
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+      triple_has_cached_3c = have_local_3c;
+      if (triple_has_cached_3c) {
+        for (int m = 0; m < 3 && triple_has_cached_3c; ++m) {
+          const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + occ3[m] * naux;
+          for (std::size_t q = 0; q < m_aux_t; ++q) {
+            if (slot_row[t_fit.active_aux[q]] == kInvalidSlot) {
+              triple_has_cached_3c = false;
+              break;
             }
           }
-          tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l_col.data(), h_mu.data(), 1.0, 0.0,
-                           plan);
-          tensor::cpu_gemv('T', nbf, rt, c_t_ao.data(), h_mu.data(), eov_t_raw[m].data() + q * rt,
-                           1.0, 0.0, plan);
         }
-        bov_t[m].assign(m_aux_t * rt, 0.0);
-        tensor::cpu_gemm('N', 'N', m_aux_t, rt, m_aux_t, l_ptr, eov_t_raw[m].data(),
-                         bov_t[m].data(), 1.0, 0.0, plan);
+      }
+      if (triple_has_cached_3c) {
+        for (int m = 0; m < 3; ++m) {
+          const std::size_t o = occ3[m];
+          h_sub_ov[m].assign(m_aux_t * nbf, 0.0);
+          const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + o * naux;
+          const auto& h_orb = (*st.local_3c_orb_half_ao)[o];
+          for (std::size_t q = 0; q < m_aux_t; ++q) {
+            const std::size_t slot = slot_row[t_fit.active_aux[q]];
+            std::copy_n(h_orb.data() + slot * nbf, nbf, h_sub_ov[m].data() + q * nbf);
+          }
+          eov_t_raw[m].assign(m_aux_t * rt, 0.0);
+          tensor::cpu_gemm('N', 'N', m_aux_t, rt, nbf, h_sub_ov[m].data(), c_t_ao.data(),
+                           eov_t_raw[m].data(), 1.0, 0.0, plan);
+          bov_t[m].assign(m_aux_t * rt, 0.0);
+          tensor::cpu_gemm('N', 'N', m_aux_t, rt, m_aux_t, l_ptr, eov_t_raw[m].data(),
+                           bov_t[m].data(), 1.0, 0.0, plan);
+          flops_acc += 2 * m_aux_t * rt * (nbf + m_aux_t);
+        }
+      } else {
+        std::vector<double> ao_slice(nbf * nbf, 0.0), l_col(nbf, 0.0), h_mu(nbf, 0.0);
+        for (int m = 0; m < 3; ++m) {
+          eov_t_raw[m].assign(m_aux_t * rt, 0.0);
+          for (std::size_t nu = 0; nu < nbf; ++nu) l_col[nu] = (*st.l_occ)[nu * n_occ + occ3[m]];
+          for (std::size_t q = 0; q < m_aux_t; ++q) {
+            const std::size_t s = t_fit.active_aux[q];
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+              for (std::size_t nu = 0; nu < nbf; ++nu) {
+                ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+              }
+            }
+            tensor::cpu_gemv('N', nbf, nbf, ao_slice.data(), l_col.data(), h_mu.data(), 1.0, 0.0,
+                             plan);
+            tensor::cpu_gemv('T', nbf, rt, c_t_ao.data(), h_mu.data(), eov_t_raw[m].data() + q * rt,
+                             1.0, 0.0, plan);
+          }
+          bov_t[m].assign(m_aux_t * rt, 0.0);
+          tensor::cpu_gemm('N', 'N', m_aux_t, rt, m_aux_t, l_ptr, eov_t_raw[m].data(),
+                           bov_t[m].data(), 1.0, 0.0, plan);
+        }
       }
     } else {
       for (int m = 0; m < 3; ++m) {
@@ -5079,15 +5231,79 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       tensor::cpu_gemm('N', 'N', naux * n_vir, rt, n_vir, b_vv.data(), tr.q_tno.data(),
                        bvv_qt.data(), 1.0, 0.0, plan);
     }
+    if (timing_out) timing_out->rev_tri_ov_sec += elapsed_sec(t_sub_ov0, Clock::now());
 
+    const auto t_sub_vv0 = Clock::now();
     std::vector<double> s_split[3], bvv_ab_t_split[3], e3_ab_t_split[3], g_dbc_split[3];
+    std::vector<double> c_ab_u_split[3];
+    std::vector<std::size_t> ao_u_trip;
+    std::vector<unsigned char> is_ao_t(use_lfit_this_triple ? nbf : 0, 0);
+    std::vector<double> tmp_half_trip;
+    const std::size_t m_rt = m_aux_t * rt;
     std::size_t pid_split[3] = {kInvalidPair, kInvalidPair, kInvalidPair};
     for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
       const std::size_t o_a = occ3[kSplits[sp_idx][0]];
       const std::size_t o_b = occ3[kSplits[sp_idx][1]];
+      pid_split[sp_idx] = (*st.pair_lookup)[o_a * n_occ + o_b];
+    }
+    if (use_lfit_this_triple) {
+      // Exact active row set ao_u_trip = (union_{nu in ao_t} ao_ovlp_nbrs[nu]) U (union ao_pno_t).
+      // Any mu outside ao_u_trip has BOTH tmp_half[mu]==0 (hence bar_c_ab[mu]==0) AND
+      // C_ab[mu]==0 across all 3 splits (hence z_half[mu]==0), so forward and reverse VV are
+      // mathematically exact with zero dropped gradient terms!
+      std::vector<unsigned char> mark_u(nbf, 0);
+      for (std::size_t nu : ao_t) {
+        is_ao_t[nu] = 1;
+        for (std::size_t mu : ao_ovlp_nbrs[nu]) mark_u[mu] = 1;
+      }
+      for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
+        const std::size_t pid_ab = pid_split[sp_idx];
+        if (pid_ab == kInvalidPair || pairs[pid_ab].r_pno == 0) continue;
+        if (st.ao_pno_t != nullptr && pid_ab < st.ao_pno_t->size() &&
+            !(*st.ao_pno_t)[pid_ab].empty()) {
+          for (std::size_t mu : (*st.ao_pno_t)[pid_ab]) mark_u[mu] = 1;
+        } else {
+          std::fill(mark_u.begin(), mark_u.end(), 1);
+          break;
+        }
+      }
+      ao_u_trip.reserve(nbf);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        if (mark_u[mu]) ao_u_trip.push_back(mu);
+      }
+      const std::size_t m_u = ao_u_trip.size();
+      if (m_u > 0 && !ao_t.empty()) {
+        tmp_half_trip.assign(m_u * m_rt, 0.0);
+        std::vector<std::size_t> active_nbrs;
+        std::vector<double> g_mat, ct_mat;
+        active_nbrs.reserve(nbf);
+        for (std::size_t u = 0; u < m_u; ++u) {
+          const std::size_t mu = ao_u_trip[u];
+          active_nbrs.clear();
+          for (std::size_t nu : ao_ovlp_nbrs[mu]) {
+            if (is_ao_t[nu]) active_nbrs.push_back(nu);
+          }
+          const std::size_t deg = active_nbrs.size();
+          if (deg == 0) continue;
+          g_mat.resize(deg * m_aux_t);
+          ct_mat.resize(deg * rt);
+          const std::size_t row_off = mu * nbf;
+          for (std::size_t d = 0; d < deg; ++d) {
+            const std::size_t nu = active_nbrs[d];
+            const double* src = ref.df.three_center.data() + (row_off + nu) * naux;
+            double* gd = g_mat.data() + d * m_aux_t;
+            for (std::size_t q = 0; q < m_aux_t; ++q) gd[q] = src[t_fit.active_aux[q]];
+            std::copy_n(c_t_ao.data() + nu * rt, rt, ct_mat.data() + d * rt);
+          }
+          tensor::cpu_gemm('T', 'N', m_aux_t, rt, deg, g_mat.data(), ct_mat.data(),
+                           tmp_half_trip.data() + u * m_rt, 1.0, 0.0, plan);
+          flops_acc += 2 * deg * m_aux_t * rt;
+        }
+      }
+    }
+    for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
       const int m_c = kSplits[sp_idx][2];
-      const std::size_t pid_ab = (*st.pair_lookup)[o_a * n_occ + o_b];
-      pid_split[sp_idx] = pid_ab;
+      const std::size_t pid_ab = pid_split[sp_idx];
       if (pid_ab == kInvalidPair || pairs[pid_ab].r_pno == 0) continue;
       const auto& sp_ab = pairs[pid_ab];
       const std::size_t rab = sp_ab.r_pno;
@@ -5096,37 +5312,117 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
                        s_split[sp_idx].data(), 1.0, 0.0, plan);
       bvv_ab_t_split[sp_idx].assign(m_aux_t * rab * rt, 0.0);
       if (use_lfit_this_triple) {
-        std::vector<double> c_ab(nbf * rab, 0.0);
-        tensor::cpu_gemm('N', 'N', nbf, rab, n_vir, st.c_vir->data(), sp_ab.q_pno.data(),
-                         c_ab.data(), 1.0, 0.0, plan);
+        const std::size_t m_u = ao_u_trip.size();
         e3_ab_t_split[sp_idx].assign(m_aux_t * rab * rt, 0.0);
-        std::vector<double> ao_slice(nbf * nbf, 0.0), tmp_mt(nbf * rt, 0.0);
-        for (std::size_t q = 0; q < m_aux_t; ++q) {
-          const std::size_t s = t_fit.active_aux[q];
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + s];
+        if (m_u > 0) {
+          c_ab_u_split[sp_idx].assign(m_u * rab, 0.0);
+          if (st.c_pno_ao_t != nullptr && pid_ab < st.c_pno_ao_t->size() &&
+              (*st.c_pno_ao_t)[pid_ab].size() == nbf * rab) {
+            const auto& c_ab_full = (*st.c_pno_ao_t)[pid_ab];
+            for (std::size_t u = 0; u < m_u; ++u) {
+              std::copy_n(c_ab_full.data() + ao_u_trip[u] * rab, rab,
+                          c_ab_u_split[sp_idx].data() + u * rab);
+            }
+          } else {
+            std::vector<double> c_ab_full(nbf * rab, 0.0);
+            tensor::cpu_gemm('N', 'N', nbf, rab, n_vir, st.c_vir->data(), sp_ab.q_pno.data(),
+                             c_ab_full.data(), 1.0, 0.0, plan);
+            for (std::size_t u = 0; u < m_u; ++u) {
+              std::copy_n(c_ab_full.data() + ao_u_trip[u] * rab, rab,
+                          c_ab_u_split[sp_idx].data() + u * rab);
             }
           }
-          tensor::cpu_gemm('N', 'N', nbf, rt, nbf, ao_slice.data(), c_t_ao.data(), tmp_mt.data(),
-                           1.0, 0.0, plan);
-          tensor::cpu_gemm('T', 'N', rab, rt, nbf, c_ab.data(), tmp_mt.data(),
-                           e3_ab_t_split[sp_idx].data() + q * rab * rt, 1.0, 0.0, plan);
+          if (!tmp_half_trip.empty()) {
+            std::vector<double> e3_rab_qt(rab * m_rt, 0.0);
+            tensor::cpu_gemm('T', 'N', rab, m_rt, m_u, c_ab_u_split[sp_idx].data(),
+                             tmp_half_trip.data(), e3_rab_qt.data(), 1.0, 0.0, plan);
+            for (std::size_t a = 0; a < rab; ++a) {
+              const double* src_a = e3_rab_qt.data() + a * m_rt;
+              for (std::size_t q = 0; q < m_aux_t; ++q) {
+                std::copy_n(src_a + q * rt, rt, e3_ab_t_split[sp_idx].data() + (q * rab + a) * rt);
+              }
+            }
+            flops_acc += 2 * m_u * rab * m_rt;
+          }
         }
+        g_dbc_split[sp_idx].assign(rab * rt2, 0.0);
         const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-        tensor::cpu_gemm('N', 'N', m_aux_t, rab * rt, m_aux_t, l_ptr, e3_ab_t_split[sp_idx].data(),
-                         bvv_ab_t_split[sp_idx].data(), 1.0, 0.0, plan);
+        std::vector<double> g_ov_mc(m_aux_t * rt, 0.0);
+        tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr, bov_t[m_c].data(), g_ov_mc.data(),
+                         1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', rab * rt, rt, m_aux_t, e3_ab_t_split[sp_idx].data(),
+                         g_ov_mc.data(), g_dbc_split[sp_idx].data(), 1.0, 0.0, plan);
+        flops_acc += 2 * m_aux_t * (m_aux_t * rt + rab * rt2);
       } else {
         for (std::size_t p = 0; p < naux; ++p) {
           tensor::cpu_gemm('T', 'N', rab, rt, n_vir, sp_ab.q_pno.data(),
                            bvv_qt.data() + p * n_vir * rt,
                            bvv_ab_t_split[sp_idx].data() + p * rab * rt, 1.0, 0.0, plan);
         }
+        g_dbc_split[sp_idx].assign(rab * rt2, 0.0);
+        tensor::cpu_gemm('T', 'N', rab * rt, rt, m_aux_t, bvv_ab_t_split[sp_idx].data(),
+                         bov_t[m_c].data(), g_dbc_split[sp_idx].data(), 1.0, 0.0, plan);
       }
-      g_dbc_split[sp_idx].assign(rab * rt2, 0.0);
-      tensor::cpu_gemm('T', 'N', rab * rt, rt, m_aux_t, bvv_ab_t_split[sp_idx].data(),
-                       bov_t[m_c].data(), g_dbc_split[sp_idx].data(), 1.0, 0.0, plan);
     }
+    if (timing_out) timing_out->rev_tri_vv_sec += elapsed_sec(t_sub_vv0, Clock::now());
+
+    // Per-triple cache for local-fit OO projections (eoo_sub, boo_lo1, deferred bar_boo_acc),
+    // eliminating redundant recomputation across use_smooth_w_tno + 6 permutations and deferring
+    // all OO 3-center pullbacks to the single end-of-stage aux-outer sweep!
+    struct TripleOoCacheEntry {
+      std::size_t l{0};
+      std::size_t o1{0};
+      std::vector<double> eoo_sub;
+      std::vector<double> boo_lo1;
+      std::vector<double> bar_boo;
+      bool has_bar{false};
+    };
+    std::unordered_map<std::size_t, TripleOoCacheEntry> trip_oo_cache;
+    auto get_trip_oo_entry = [&](std::size_t l, std::size_t o1) -> TripleOoCacheEntry& {
+      const std::size_t key = l * n_occ + o1;
+      auto it = trip_oo_cache.find(key);
+      if (it != trip_oo_cache.end()) return it->second;
+      auto& entry = trip_oo_cache[key];
+      entry.l = l;
+      entry.o1 = o1;
+      entry.eoo_sub.assign(m_aux_t, 0.0);
+      entry.boo_lo1.assign(m_aux_t, 0.0);
+      const double* l_o1 = l_occ_cols.data() + o1 * nbf;
+      bool cached_l = have_local_3c;
+      if (cached_l) {
+        const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + l * naux;
+        const auto& h_orb = (*st.local_3c_orb_half_ao)[l];
+        for (std::size_t q = 0; q < m_aux_t; ++q) {
+          const std::size_t slot = slot_row[t_fit.active_aux[q]];
+          if (slot == kInvalidSlot) {
+            cached_l = false;
+            break;
+          }
+          const double* hrow = h_orb.data() + slot * nbf;
+          double acc = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) acc += hrow[mu] * l_o1[mu];
+          entry.eoo_sub[q] = acc;
+        }
+      }
+      if (!cached_l) {
+        for (std::size_t q = 0; q < m_aux_t; ++q) {
+          const std::size_t sa = t_fit.active_aux[q];
+          double acc = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            const double lm = l_occ_cols[l * nbf + mu];
+            for (std::size_t nu : ao_ovlp_nbrs[mu]) {
+              acc += lm * ref.df.three_center[(mu * nbf + nu) * naux + sa] * l_o1[nu];
+            }
+          }
+          entry.eoo_sub[q] = acc;
+        }
+      }
+      const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
+      tensor::cpu_gemv('N', m_aux_t, m_aux_t, l_ptr, entry.eoo_sub.data(), entry.boo_lo1.data(),
+                       1.0, 0.0, plan);
+      flops_acc += 2 * m_aux_t * (nbf + m_aux_t);
+      return entry;
+    };
 
     // Recompute raw w_raw, v_raw (needed only if tr.use_smooth_w_tno for apply_q_vjp!).
     std::vector<double> bar_w_raw = bar_w_bar[tid];
@@ -5156,28 +5452,16 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
           const auto& sp0l = pairs[pid0l];
           const std::size_t r0l = sp0l.r_pno;
           std::vector<double> boo_lo1(m_aux_t, 0.0), v_c(rt, 0.0);
+          const auto t_sub_oo0 = Clock::now();
+          const double* boo_ptr = nullptr;
           if (use_lfit_this_triple) {
-            std::vector<double> eoo_sub(m_aux_t, 0.0);
-            for (std::size_t q = 0; q < m_aux_t; ++q) {
-              const std::size_t sa = t_fit.active_aux[q];
-              double acc = 0.0;
-              for (std::size_t mu = 0; mu < nbf; ++mu) {
-                const double lm = (*st.l_occ)[mu * n_occ + l];
-                for (std::size_t nu = 0; nu < nbf; ++nu) {
-                  acc += lm * ref.df.three_center[(mu * nbf + nu) * naux + sa] *
-                         (*st.l_occ)[nu * n_occ + o1];
-                }
-              }
-              eoo_sub[q] = acc;
-            }
-            const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-            tensor::cpu_gemv('N', m_aux_t, m_aux_t, l_ptr, eoo_sub.data(), boo_lo1.data(), 1.0, 0.0,
-                             plan);
+            boo_ptr = get_trip_oo_entry(l, o1).boo_lo1.data();
           } else {
             for (std::size_t p = 0; p < naux; ++p) boo_lo1[p] = b_oo[p * oo + l * n_occ + o1];
+            boo_ptr = boo_lo1.data();
           }
-          tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_lo1.data(), v_c.data(), 1.0, 0.0,
-                           plan);
+          if (timing_out) timing_out->rev_tri_oo_sec += elapsed_sec(t_sub_oo0, Clock::now());
+          tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_ptr, v_c.data(), 1.0, 0.0, plan);
           std::vector<double> tc0l, s_t0l(rt * r0l, 0.0), tmp(rt * r0l, 0.0), t_ab(rt2, 0.0);
           build_coupled_t2(sp0l, tc0l);
           tensor::cpu_gemm('T', 'N', rt, r0l, n_vir, tr.q_tno.data(), sp0l.q_pno.data(),
@@ -5397,28 +5681,19 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
           continue;
         const auto& sp0l = pairs[pid0l];
         const std::size_t r0l = sp0l.r_pno;
-        std::vector<double> boo_lo1(m_aux_t, 0.0), eoo_sub(m_aux_t, 0.0), v_c(rt, 0.0);
+        std::vector<double> boo_lo1(use_lfit_this_triple ? 0 : naux, 0.0), v_c(rt, 0.0);
+        const auto t_sub_oo1 = Clock::now();
+        TripleOoCacheEntry* oo_entry_ptr = nullptr;
+        const double* boo_ptr = nullptr;
         if (use_lfit_this_triple) {
-          for (std::size_t q = 0; q < m_aux_t; ++q) {
-            const std::size_t sa = t_fit.active_aux[q];
-            double acc = 0.0;
-            for (std::size_t mu = 0; mu < nbf; ++mu) {
-              const double lm = (*st.l_occ)[mu * n_occ + l];
-              for (std::size_t nu = 0; nu < nbf; ++nu) {
-                acc += lm * ref.df.three_center[(mu * nbf + nu) * naux + sa] *
-                       (*st.l_occ)[nu * n_occ + o1];
-              }
-            }
-            eoo_sub[q] = acc;
-          }
-          const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-          tensor::cpu_gemv('N', m_aux_t, m_aux_t, l_ptr, eoo_sub.data(), boo_lo1.data(), 1.0, 0.0,
-                           plan);
+          oo_entry_ptr = &get_trip_oo_entry(l, o1);
+          boo_ptr = oo_entry_ptr->boo_lo1.data();
         } else {
           for (std::size_t p = 0; p < naux; ++p) boo_lo1[p] = b_oo[p * oo + l * n_occ + o1];
+          boo_ptr = boo_lo1.data();
         }
-        tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_lo1.data(), v_c.data(), 1.0, 0.0,
-                         plan);
+        if (timing_out) timing_out->rev_tri_oo_sec += elapsed_sec(t_sub_oo1, Clock::now());
+        tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_ptr, v_c.data(), 1.0, 0.0, plan);
         std::vector<double> tc0l, s_t0l(rt * r0l, 0.0), tmp(rt * r0l, 0.0), t_ab(rt2, 0.0);
         build_coupled_t2(sp0l, tc0l);
         tensor::cpu_gemm('T', 'N', rt, r0l, n_vir, tr.q_tno.data(), sp0l.q_pno.data(), s_t0l.data(),
@@ -5445,24 +5720,20 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         tensor::cpu_gemv('N', m_aux_t, rt, bov_t[p2].data(), bar_vc.data(), bar_boo.data(), 1.0,
                          0.0, plan);
         for (std::size_t q = 0; q < m_aux_t; ++q) {
-          for (std::size_t c = 0; c < rt; ++c) bar_bov_t[p2][q * rt + c] += boo_lo1[q] * bar_vc[c];
+          for (std::size_t c = 0; c < rt; ++c) bar_bov_t[p2][q * rt + c] += boo_ptr[q] * bar_vc[c];
         }
+        const auto t_sub_oo2 = Clock::now();
         if (use_lfit_this_triple) {
-          const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-          for (std::size_t q = 0; q < m_aux_t; ++q) {
-            for (std::size_t r = 0; r < m_aux_t; ++r) {
-              bar_l_fit_t[q * m_aux_t + r] += bar_boo[q] * eoo_sub[r];
-            }
+          if (!oo_entry_ptr->has_bar) {
+            oo_entry_ptr->bar_boo.assign(m_aux_t, 0.0);
+            oo_entry_ptr->has_bar = true;
           }
-          std::vector<double> bar_eoo(m_aux_t, 0.0);
-          tensor::cpu_gemv('T', m_aux_t, m_aux_t, l_ptr, bar_boo.data(), bar_eoo.data(), 1.0, 0.0,
-                           plan);
-          pullback_local_3c_oo(ref, *st.l_occ, n_occ, t_fit.active_aux, l, o1, bar_eoo,
-                               cot.bar_l_occ, cot.bar_3c_ao_extra, plan, flops_acc);
+          for (std::size_t q = 0; q < m_aux_t; ++q) oo_entry_ptr->bar_boo[q] += bar_boo[q];
         } else {
           for (std::size_t p = 0; p < naux; ++p)
             cot.bar_b_oo[p * oo + l * n_occ + o1] += bar_boo[p];
         }
+        if (timing_out) timing_out->rev_tri_oo_sec += elapsed_sec(t_sub_oo2, Clock::now());
 
         // Reverse t_ab = s_t0l * op(tc0l) * s_t0l^T
         std::vector<double> bar_tmp(rt * r0l, 0.0), bar_s(rt * r0l, 0.0), bar_tc(r0l * r0l, 0.0);
@@ -5483,8 +5754,52 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       }
     }
 
+    // Flush deferred per-triple OO cotangents in ONE batched DGEMM into bar_l_fit_t and
+    // bar_eoo_by_aux[s] (eliminating repeated pullback_local_3c_oo AO gathers/scatters!).
+    if (use_lfit_this_triple && !trip_oo_cache.empty()) {
+      const auto t_sub_oo3 = Clock::now();
+      std::size_t n_oo_bar = 0;
+      for (const auto& [k_oo, ent] : trip_oo_cache) {
+        (void)k_oo;
+        if (ent.has_bar) ++n_oo_bar;
+      }
+      if (n_oo_bar > 0) {
+        std::vector<double> mat_bar_boo(m_aux_t * n_oo_bar, 0.0);
+        std::vector<double> mat_eoo(m_aux_t * n_oo_bar, 0.0);
+        std::vector<std::size_t> keys_oo;
+        keys_oo.reserve(n_oo_bar);
+        std::size_t col = 0;
+        for (const auto& [k_oo, ent] : trip_oo_cache) {
+          if (!ent.has_bar) continue;
+          keys_oo.push_back(k_oo);
+          for (std::size_t q = 0; q < m_aux_t; ++q) {
+            mat_bar_boo[q * n_oo_bar + col] = ent.bar_boo[q];
+            mat_eoo[q * n_oo_bar + col] = ent.eoo_sub[q];
+          }
+          ++col;
+        }
+        const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
+        tensor::cpu_gemm('N', 'T', m_aux_t, m_aux_t, n_oo_bar, mat_bar_boo.data(), mat_eoo.data(),
+                         bar_l_fit_t.data(), 1.0, 1.0, plan);
+        std::vector<double> mat_bar_eoo(m_aux_t * n_oo_bar, 0.0);
+        tensor::cpu_gemm('T', 'N', m_aux_t, n_oo_bar, m_aux_t, l_ptr, mat_bar_boo.data(),
+                         mat_bar_eoo.data(), 1.0, 0.0, plan);
+        flops_acc += 4 * m_aux_t * m_aux_t * n_oo_bar;
+        for (std::size_t q = 0; q < m_aux_t; ++q) {
+          auto& dst_map = bar_eoo_by_aux[t_fit.active_aux[q]];
+          const double* row_be = mat_bar_eoo.data() + q * n_oo_bar;
+          for (std::size_t c = 0; c < n_oo_bar; ++c) {
+            if (row_be[c] != 0.0) dst_map[keys_oo[c]] += row_be[c];
+          }
+        }
+      }
+      if (timing_out) timing_out->rev_tri_oo_sec += elapsed_sec(t_sub_oo3, Clock::now());
+    }
+
     // Reverse the 3 split caches: g_dbc_split, bvv_ab_t_split, s_split!
     std::vector<double> bar_bvv_qt(use_lfit_this_triple ? 0 : (naux * n_vir * rt), 0.0);
+    std::vector<double> z_half_trip(use_lfit_this_triple ? (ao_u_trip.size() * m_rt) : 0, 0.0);
+    bool z_half_touched = false;
     for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
       const std::size_t pid_ab = pid_split[sp_idx];
       const int m_c = kSplits[sp_idx][2];
@@ -5498,30 +5813,58 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       tensor::cpu_gemm('N', 'N', n_vir, rab, rt, tr.q_tno.data(), bar_s_split[sp_idx].data(),
                        trip_adj.bar_q_pno[pid_ab].data(), 1.0, 1.0, plan);
 
-      // g_dbc = bvv_ab_t^T * bov_t[m_c]
-      std::vector<double> bar_bvv_ab(m_aux_t * rab * rt, 0.0);
-      tensor::cpu_gemm('N', 'T', m_aux_t, rab * rt, rt, bov_t[m_c].data(),
-                       bar_g_dbc_split[sp_idx].data(), bar_bvv_ab.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('N', 'N', m_aux_t, rt, rab * rt, bvv_ab_t_split[sp_idx].data(),
-                       bar_g_dbc_split[sp_idx].data(), bar_bov_t[m_c].data(), 1.0, 1.0, plan);
-
+      const auto t_sub_vv1 = Clock::now();
       if (use_lfit_this_triple) {
+        // g_dbc = e3_ab_t^T * g_ov_mc where g_ov_mc = L_t^T * bov_t[m_c] (avoids O(m_aux_t^2*rab*rt)!).
         const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-        tensor::cpu_gemm('N', 'T', m_aux_t, m_aux_t, rab * rt, bar_bvv_ab.data(),
-                         e3_ab_t_split[sp_idx].data(), bar_l_fit_t.data(), 1.0, 1.0, plan);
+        std::vector<double> g_ov_mc(m_aux_t * rt, 0.0);
+        tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr, bov_t[m_c].data(), g_ov_mc.data(),
+                         1.0, 0.0, plan);
         std::vector<double> bar_e3_ab(m_aux_t * rab * rt, 0.0);
-        tensor::cpu_gemm('T', 'N', m_aux_t, rab * rt, m_aux_t, l_ptr, bar_bvv_ab.data(),
-                         bar_e3_ab.data(), 1.0, 0.0, plan);
-        std::vector<double> c_ab(nbf * rab, 0.0), bar_c_ab(nbf * rab, 0.0);
-        tensor::cpu_gemm('N', 'N', nbf, rab, n_vir, st.c_vir->data(), sp_ab.q_pno.data(),
-                         c_ab.data(), 1.0, 0.0, plan);
-        pullback_local_3c_vv(ref, c_ab, rab, c_t_ao, rt, t_fit.active_aux, bar_e3_ab, bar_c_ab,
-                             bar_c_t_ao, cot.bar_3c_ao_extra, plan, flops_acc);
-        tensor::cpu_gemm('N', 'T', nbf, n_vir, rab, bar_c_ab.data(), sp_ab.q_pno.data(),
-                         cot.bar_c_vir.data(), 1.0, 1.0, plan);
-        tensor::cpu_gemm('T', 'N', n_vir, rab, nbf, st.c_vir->data(), bar_c_ab.data(),
-                         trip_adj.bar_q_pno[pid_ab].data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'T', m_aux_t, rab * rt, rt, g_ov_mc.data(),
+                         bar_g_dbc_split[sp_idx].data(), bar_e3_ab.data(), 1.0, 0.0, plan);
+        std::vector<double> bar_g_ov_mc(m_aux_t * rt, 0.0);
+        tensor::cpu_gemm('N', 'N', m_aux_t, rt, rab * rt, e3_ab_t_split[sp_idx].data(),
+                         bar_g_dbc_split[sp_idx].data(), bar_g_ov_mc.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', m_aux_t, m_aux_t, rt, bov_t[m_c].data(), bar_g_ov_mc.data(),
+                         bar_l_fit_t.data(), 1.0, 1.0, plan);
+        tensor::cpu_gemm('N', 'N', m_aux_t, rt, m_aux_t, l_ptr, bar_g_ov_mc.data(),
+                         bar_bov_t[m_c].data(), 1.0, 1.0, plan);
+        const std::size_t m_u = ao_u_trip.size();
+        if (m_u > 0) {
+          std::vector<double> bar_e3_rab_qt(rab * m_rt, 0.0);
+          for (std::size_t a = 0; a < rab; ++a) {
+            double* dst_a = bar_e3_rab_qt.data() + a * m_rt;
+            for (std::size_t q = 0; q < m_aux_t; ++q) {
+              std::copy_n(bar_e3_ab.data() + (q * rab + a) * rt, rt, dst_a + q * rt);
+            }
+          }
+          if (!tmp_half_trip.empty()) {
+            std::vector<double> bar_c_ab_u(m_u * rab, 0.0);
+            tensor::cpu_gemm('N', 'T', m_u, rab, m_rt, tmp_half_trip.data(), bar_e3_rab_qt.data(),
+                             bar_c_ab_u.data(), 1.0, 0.0, plan);
+            auto& bcp = bar_c_pno_ao_trip[pid_ab];
+            if (bcp.empty()) bcp.assign(nbf * rab, 0.0);
+            bar_c_pno_ao_trip_touched[pid_ab] = 1;
+            for (std::size_t u = 0; u < m_u; ++u) {
+              double* dst = bcp.data() + ao_u_trip[u] * rab;
+              const double* src = bar_c_ab_u.data() + u * rab;
+              for (std::size_t a = 0; a < rab; ++a) dst[a] += src[a];
+            }
+            flops_acc += 2 * m_u * rab * m_rt;
+          }
+          tensor::cpu_gemm('N', 'N', m_u, m_rt, rab, c_ab_u_split[sp_idx].data(),
+                           bar_e3_rab_qt.data(), z_half_trip.data(), 1.0, 1.0, plan);
+          z_half_touched = true;
+          flops_acc += 2 * (m_u * rab * m_rt + 3 * m_aux_t * m_aux_t * rt + 2 * m_aux_t * rab * rt2);
+        }
       } else {
+        // g_dbc = bvv_ab_t^T * bov_t[m_c]
+        std::vector<double> bar_bvv_ab(m_aux_t * rab * rt, 0.0);
+        tensor::cpu_gemm('N', 'T', m_aux_t, rab * rt, rt, bov_t[m_c].data(),
+                         bar_g_dbc_split[sp_idx].data(), bar_bvv_ab.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', m_aux_t, rt, rab * rt, bvv_ab_t_split[sp_idx].data(),
+                         bar_g_dbc_split[sp_idx].data(), bar_bov_t[m_c].data(), 1.0, 1.0, plan);
         for (std::size_t p = 0; p < naux; ++p) {
           const double* bb = bar_bvv_ab.data() + p * rab * rt;
           tensor::cpu_gemm('N', 'T', n_vir, rab, rt, bvv_qt.data() + p * n_vir * rt, bb,
@@ -5530,24 +5873,105 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
                            bar_bvv_qt.data() + p * n_vir * rt, 1.0, 1.0, plan);
         }
       }
+      if (timing_out) timing_out->rev_tri_vv_sec += elapsed_sec(t_sub_vv1, Clock::now());
+    }
+    if (use_lfit_this_triple && z_half_touched) {
+      const auto t_sub_vv2 = Clock::now();
+      const std::size_t m_u = ao_u_trip.size();
+      std::vector<std::size_t> nz_ct_nbrs;
+      nz_ct_nbrs.reserve(nbf);
+      std::vector<double> g_mat, ct_mat, bar_ct_sub, bar_3c_sub;
+      for (std::size_t u = 0; u < m_u; ++u) {
+        const std::size_t mu = ao_u_trip[u];
+        const auto& nbrs = ao_ovlp_nbrs[mu];
+        const std::size_t deg = nbrs.size();
+        if (deg == 0) continue;
+        const double* z_u = z_half_trip.data() + u * m_rt;
+        double zmax = 0.0;
+        for (std::size_t k = 0; k < m_rt; ++k) zmax = std::max(zmax, std::abs(z_u[k]));
+        if (zmax <= 1.0e-18) continue;
+        g_mat.resize(deg * m_aux_t);
+        const std::size_t row_off = mu * nbf;
+        nz_ct_nbrs.clear();
+        for (std::size_t d = 0; d < deg; ++d) {
+          const std::size_t nu = nbrs[d];
+          const double* src = ref.df.three_center.data() + (row_off + nu) * naux;
+          double* gd = g_mat.data() + d * m_aux_t;
+          for (std::size_t q = 0; q < m_aux_t; ++q) gd[q] = src[t_fit.active_aux[q]];
+          if (is_ao_t[nu]) nz_ct_nbrs.push_back(nu);
+        }
+        bar_ct_sub.assign(deg * rt, 0.0);
+        tensor::cpu_gemm('N', 'N', deg, rt, m_aux_t, g_mat.data(), z_u, bar_ct_sub.data(), 1.0, 0.0,
+                         plan);
+        for (std::size_t d = 0; d < deg; ++d) {
+          double* dst_ct = bar_c_t_ao.data() + nbrs[d] * rt;
+          const double* src_ct = bar_ct_sub.data() + d * rt;
+          for (std::size_t b = 0; b < rt; ++b) dst_ct[b] += src_ct[b];
+        }
+        flops_acc += 2 * deg * m_aux_t * rt;
+        const std::size_t deg_ct = nz_ct_nbrs.size();
+        if (deg_ct > 0) {
+          ct_mat.resize(deg_ct * rt);
+          for (std::size_t d = 0; d < deg_ct; ++d) {
+            std::copy_n(c_t_ao.data() + nz_ct_nbrs[d] * rt, rt, ct_mat.data() + d * rt);
+          }
+          bar_3c_sub.assign(deg_ct * m_aux_t, 0.0);
+          tensor::cpu_gemm('N', 'T', deg_ct, m_aux_t, rt, ct_mat.data(), z_u, bar_3c_sub.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t d = 0; d < deg_ct; ++d) {
+            double* dst_3c = cot.bar_3c_ao_extra.data() + (row_off + nz_ct_nbrs[d]) * naux;
+            const double* src_3c = bar_3c_sub.data() + d * m_aux_t;
+            for (std::size_t q = 0; q < m_aux_t; ++q) dst_3c[t_fit.active_aux[q]] += src_3c[q];
+          }
+          flops_acc += 2 * deg_ct * m_aux_t * rt;
+        }
+      }
+      if (timing_out) timing_out->rev_tri_vv_sec += elapsed_sec(t_sub_vv2, Clock::now());
     }
 
     // Reverse bov_t[0..2] and bvv_qt (or c_t_ao + t_fit)!
     if (use_lfit_this_triple) {
+      const auto t_sub_ov1 = Clock::now();
       const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
+      std::vector<double> v_mu_ov(triple_has_cached_3c ? (m_aux_t * nbf) : 0, 0.0);
       for (int m = 0; m < 3; ++m) {
         tensor::cpu_gemm('N', 'T', m_aux_t, m_aux_t, rt, bar_bov_t[m].data(), eov_t_raw[m].data(),
                          bar_l_fit_t.data(), 1.0, 1.0, plan);
         std::vector<double> bar_eov(m_aux_t * rt, 0.0);
         tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr, bar_bov_t[m].data(), bar_eov.data(),
                          1.0, 0.0, plan);
-        pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_t_ao, t_fit.active_aux, occ3[m], rt, bar_eov,
-                             cot.bar_l_occ, bar_c_t_ao, cot.bar_3c_ao_extra, plan, flops_acc);
+        if (triple_has_cached_3c) {
+          // Exact OV pullback using cached h_sub_ov[m] + deferred bar_h_occ[occ3[m]]:
+          //   bar_c_t_ao += h_sub_ov[m]^T * bar_eov
+          //   v_mu_ov[q, mu] = sum_c bar_eov[q, c] * c_t_ao[mu, c] -> bar_h_occ[o, slot(o, s_q)]!
+          tensor::cpu_gemm('T', 'N', nbf, rt, m_aux_t, h_sub_ov[m].data(), bar_eov.data(),
+                           bar_c_t_ao.data(), 1.0, 1.0, plan);
+          tensor::cpu_gemm('N', 'T', m_aux_t, nbf, rt, bar_eov.data(), c_t_ao.data(),
+                           v_mu_ov.data(), 1.0, 0.0, plan);
+          const std::size_t o = occ3[m];
+          const std::size_t* slot_row = st.local_3c_orb_aux_slot->data() + o * naux;
+          auto& bh_orb = bar_h_occ[o];
+          auto& bt_orb = bar_h_occ_touched[o];
+          for (std::size_t q = 0; q < m_aux_t; ++q) {
+            const std::size_t slot = slot_row[t_fit.active_aux[q]];
+            double* dst = bh_orb.data() + slot * nbf;
+            const double* src = v_mu_ov.data() + q * nbf;
+            for (std::size_t mu = 0; mu < nbf; ++mu) dst[mu] += src[mu];
+            bt_orb[slot] = 1;
+          }
+          flops_acc += 4 * m_aux_t * nbf * rt + 4 * m_aux_t * m_aux_t * rt;
+        } else {
+          pullback_local_3c_ov(ref, *st.l_occ, n_occ, c_t_ao, t_fit.active_aux, occ3[m], rt,
+                               bar_eov, cot.bar_l_occ, bar_c_t_ao, cot.bar_3c_ao_extra, plan,
+                               flops_acc);
+        }
       }
       tensor::cpu_gemm('N', 'T', nbf, n_vir, rt, bar_c_t_ao.data(), tr.q_tno.data(),
                        cot.bar_c_vir.data(), 1.0, 1.0, plan);
       tensor::cpu_gemm('T', 'N', n_vir, rt, nbf, st.c_vir->data(), bar_c_t_ao.data(),
                        bar_q_tno[tid].data(), 1.0, 1.0, plan);
+      if (timing_out) timing_out->rev_tri_ov_sec += elapsed_sec(t_sub_ov1, Clock::now());
+      const auto t_sub_lfit1 = Clock::now();
       std::vector<double> bar_w_act;
       pullback_local_fit_factor(t_fit, naux, bar_l_fit_t, cot.bar_j_ao_extra,
                                 cot.bar_w_metric_extra, cot.bar_p_proj_extra, cot.bar_j_kept_extra,
@@ -5563,6 +5987,7 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         cot.bar_w_fit_atom[tr.j * n_atoms + at] += bw * (1.0 - wi) * (1.0 - wk);
         cot.bar_w_fit_atom[tr.k * n_atoms + at] += bw * (1.0 - wi) * (1.0 - wj);
       }
+      if (timing_out) timing_out->rev_tri_lfit_sec += elapsed_sec(t_sub_lfit1, Clock::now());
     } else {
       for (int m = 0; m < 3; ++m) {
         tensor::cpu_gemm('T', 'N', n_vir, rt, naux, b_ov_by_occ[occ3[m]].data(),
@@ -5583,6 +6008,7 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
     }
 
     // 4. Reverse TNO construction (semicanonicalization + Gram eigensolve + X_t stacking)!
+    const auto t_sub_tno0 = Clock::now();
     if (tr.canonical_tno) {
       for (std::size_t a = 0; a < n_vir; ++a) cot.bar_eps_vir[a] += bar_eps_tno[tid][a];
     } else {
@@ -5722,6 +6148,7 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         col_off += sp.r_pno;
       }
     }
+    if (timing_out) timing_out->rev_tri_tno_sec += elapsed_sec(t_sub_tno0, Clock::now());
 
     // 5. Reverse triple screening weight w_trip = w_ijk * w_topo!
     if (bar_w_trip[tid] != 0.0) {
@@ -5766,6 +6193,152 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
         }
       }
     }
+  }
+
+  // 5b. Flush deferred per-pair bar_c_pno_ao_trip ONCE per pair into bar_c_vir & bar_q_pno!
+  if (st.use_trip_lfit) {
+    const auto t_sub_vvf = Clock::now();
+    for (std::size_t pid = 0; pid < n_pairs; ++pid) {
+      if (!bar_c_pno_ao_trip_touched[pid]) continue;
+      const auto& sp = pairs[pid];
+      const std::size_t rab = sp.r_pno;
+      if (rab == 0) continue;
+      tensor::cpu_gemm('N', 'T', nbf, n_vir, rab, bar_c_pno_ao_trip[pid].data(), sp.q_pno.data(),
+                       cot.bar_c_vir.data(), 1.0, 1.0, plan);
+      tensor::cpu_gemm('T', 'N', n_vir, rab, nbf, st.c_vir->data(), bar_c_pno_ao_trip[pid].data(),
+                       trip_adj.bar_q_pno[pid].data(), 1.0, 1.0, plan);
+      flops_acc += 4 * nbf * n_vir * rab;
+    }
+    if (timing_out) timing_out->rev_tri_vv_sec += elapsed_sec(t_sub_vvf, Clock::now());
+  }
+
+  // 6. Single aux-outer BLAS-3 sweep flushing deferred OV (bar_h_occ) and OO (bar_eoo_by_aux)
+  //    3-center pullbacks into cot.bar_l_occ and cot.bar_3c_ao_extra (touches each aux slice ONCE).
+  if (st.use_trip_lfit) {
+    const auto t_sweep0 = Clock::now();
+    std::vector<double> ao_slice(nbf * nbf, 0.0);
+    std::vector<double> bar_ao(nbf * nbf, 0.0);
+    std::vector<std::size_t> ov_orbs;
+    ov_orbs.reserve(n_occ);
+    std::vector<std::size_t> o1_pos(n_occ, kInvalidSlot), o2_pos(n_occ, kInvalidSlot);
+    std::vector<std::size_t> o1_list, o2_list;
+    o1_list.reserve(n_occ);
+    o2_list.reserve(n_occ);
+
+    for (std::size_t sa = 0; sa < naux; ++sa) {
+      ov_orbs.clear();
+      if (have_local_3c) {
+        for (std::size_t o = 0; o < n_occ; ++o) {
+          const std::size_t slot = (*st.local_3c_orb_aux_slot)[o * naux + sa];
+          if (slot != kInvalidSlot && bar_h_occ_touched[o][slot]) ov_orbs.push_back(o);
+        }
+      }
+      const auto& oo_map = bar_eoo_by_aux[sa];
+      if (ov_orbs.empty() && oo_map.empty()) continue;
+
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          ao_slice[mu * nbf + nu] = ref.df.three_center[(mu * nbf + nu) * naux + sa];
+        }
+      }
+      std::fill(bar_ao.begin(), bar_ao.end(), 0.0);
+
+      if (!ov_orbs.empty()) {
+        const std::size_t k_ov = ov_orbs.size();
+        std::vector<double> u_mat(nbf * k_ov, 0.0), l_mat(nbf * k_ov, 0.0), h_nu(nbf * k_ov, 0.0);
+        for (std::size_t c = 0; c < k_ov; ++c) {
+          const std::size_t o = ov_orbs[c];
+          const std::size_t slot = (*st.local_3c_orb_aux_slot)[o * naux + sa];
+          const double* bh = bar_h_occ[o].data() + slot * nbf;
+          const double* lo = l_occ_cols.data() + o * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            u_mat[mu * k_ov + c] = bh[mu];
+            l_mat[mu * k_ov + c] = lo[mu];
+          }
+        }
+        tensor::cpu_gemm('N', 'N', nbf, k_ov, nbf, ao_slice.data(), u_mat.data(), h_nu.data(), 1.0,
+                         0.0, plan);
+        for (std::size_t c = 0; c < k_ov; ++c) {
+          const std::size_t o = ov_orbs[c];
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            cot.bar_l_occ[nu * n_occ + o] += h_nu[nu * k_ov + c];
+          }
+        }
+        tensor::cpu_gemm('N', 'T', nbf, nbf, k_ov, u_mat.data(), l_mat.data(), bar_ao.data(), 1.0,
+                         1.0, plan);
+        flops_acc += 4 * nbf * nbf * k_ov;
+      }
+
+      if (!oo_map.empty()) {
+        o1_list.clear();
+        o2_list.clear();
+        for (const auto& [key, val] : oo_map) {
+          if (val == 0.0) continue;
+          const std::size_t o1 = key / n_occ;
+          const std::size_t o2 = key % n_occ;
+          if (o1_pos[o1] == kInvalidSlot) {
+            o1_pos[o1] = o1_list.size();
+            o1_list.push_back(o1);
+          }
+          if (o2_pos[o2] == kInvalidSlot) {
+            o2_pos[o2] = o2_list.size();
+            o2_list.push_back(o2);
+          }
+        }
+        const std::size_t n1 = o1_list.size();
+        const std::size_t n2 = o2_list.size();
+        if (n1 > 0 && n2 > 0) {
+          std::vector<double> m_oo(n1 * n2, 0.0);
+          for (const auto& [key, val] : oo_map) {
+            if (val == 0.0) continue;
+            const std::size_t o1 = key / n_occ;
+            const std::size_t o2 = key % n_occ;
+            m_oo[o1_pos[o1] * n2 + o2_pos[o2]] += val;
+          }
+          std::vector<double> l1_mat(nbf * n1, 0.0), l2_mat(nbf * n2, 0.0);
+          for (std::size_t r = 0; r < n1; ++r) {
+            const double* lo = l_occ_cols.data() + o1_list[r] * nbf;
+            for (std::size_t mu = 0; mu < nbf; ++mu) l1_mat[mu * n1 + r] = lo[mu];
+          }
+          for (std::size_t c = 0; c < n2; ++c) {
+            const double* lo = l_occ_cols.data() + o2_list[c] * nbf;
+            for (std::size_t mu = 0; mu < nbf; ++mu) l2_mat[mu * n2 + c] = lo[mu];
+          }
+          std::vector<double> w2(nbf * n1, 0.0), w1(nbf * n2, 0.0);
+          tensor::cpu_gemm('N', 'T', nbf, n1, n2, l2_mat.data(), m_oo.data(), w2.data(), 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'N', nbf, n2, n1, l1_mat.data(), m_oo.data(), w1.data(), 1.0, 0.0,
+                           plan);
+          std::vector<double> h_o1(nbf * n1, 0.0), h_o2(nbf * n2, 0.0);
+          tensor::cpu_gemm('N', 'N', nbf, n1, nbf, ao_slice.data(), w2.data(), h_o1.data(), 1.0,
+                           0.0, plan);
+          tensor::cpu_gemm('N', 'N', nbf, n2, nbf, ao_slice.data(), w1.data(), h_o2.data(), 1.0,
+                           0.0, plan);
+          for (std::size_t r = 0; r < n1; ++r) {
+            const std::size_t o1 = o1_list[r];
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+              cot.bar_l_occ[mu * n_occ + o1] += h_o1[mu * n1 + r];
+            }
+          }
+          for (std::size_t c = 0; c < n2; ++c) {
+            const std::size_t o2 = o2_list[c];
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+              cot.bar_l_occ[mu * n_occ + o2] += h_o2[mu * n2 + c];
+            }
+          }
+          tensor::cpu_gemm('N', 'T', nbf, nbf, n1, l1_mat.data(), w2.data(), bar_ao.data(), 1.0,
+                           1.0, plan);
+          flops_acc += 2 * (2 * nbf * n1 * n2 + nbf * nbf * (2 * n1 + n2));
+        }
+        for (std::size_t o1 : o1_list) o1_pos[o1] = kInvalidSlot;
+        for (std::size_t o2 : o2_list) o2_pos[o2] = kInvalidSlot;
+      }
+
+      for (std::size_t mn = 0; mn < nbf * nbf; ++mn) {
+        cot.bar_3c_ao_extra[mn * naux + sa] += bar_ao[mn];
+      }
+    }
+    if (timing_out) timing_out->rev_tri_ao_sweep_sec += elapsed_sec(t_sweep0, Clock::now());
   }
 }
 
@@ -5891,18 +6464,39 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
 
   // 3. Sparse CCSD forces via compiler-owned Lambda solver + integral/PNO/PAO/fit pullback!
   std::size_t cc_cache_est_bytes =
-      (naux * oo + naux * ov + st.n_mo * st.n_mo + oo) * sizeof(double);
+      (st.use_cc_lfit ? (3 * st.n_mo * st.n_mo + 2 * st.nbf * st.n_mo + 2 * st.nbf * st.nbf + oo)
+                      : (naux * oo + naux * ov + st.n_mo * st.n_mo + oo)) *
+      sizeof(double);
   std::size_t cc_stage_rev_bytes = estimate_cot_bytes(true) + 3 * ov * sizeof(double);
   for (const auto& sp : *st.pairs) {
     const std::size_t m_aux = sp.fit.active_aux.size();
+    const std::size_t m_ring = st.use_cc_lfit ? m_aux : naux;
     cc_cache_est_bytes +=
-        (m_aux * sp.r_pno * sp.r_pno + 4 * naux * sp.r_pno + sp.r_pno * sp.r_pno) * sizeof(double);
+        (m_aux * sp.r_pno * sp.r_pno + 4 * m_ring * sp.r_pno + sp.r_pno * sp.r_pno) *
+        sizeof(double);
     cc_stage_rev_bytes +=
-        (6 * sp.r_pno * sp.r_pno + 2 * n_vir * sp.r_pno + 4 * naux * sp.r_pno) * sizeof(double);
+        (6 * sp.r_pno * sp.r_pno + 2 * n_vir * sp.r_pno + 4 * m_ring * sp.r_pno) * sizeof(double);
   }
   check_rev_budget(cc_cache_est_bytes + cc_stage_rev_bytes, "reverse CCSD Lambda allocation");
   const auto t_cc_rev = Clock::now();
-  const auto cc_cache = build_ccsd_forward_cache(st, options, rev_flops);
+  SparseCcsdForwardCache cc_cache;
+  SparseLocalCcForwardCache local_cc_cache;
+  if (st.use_cc_lfit) {
+    std::vector<double> r1_tmp, f_oo_tmp;
+    std::vector<std::vector<double>> r2_tmp;
+    eval_sparse_local_cc_residual(
+        ref, *st.local_cc_ctx, *st.local_3c_orb_half_ao, *st.local_3c_orb_aux_slot, *st.l_occ,
+        *st.c_vir, *st.f_loc, *st.pairs, *st.cc_pair_lookup, *st.cc_neighbors,
+        *st.two_hop_neighbors, *st.overlapping_pairs, st.use_ao_ring, *st.u_pno, *st.t1, options,
+        r1_tmp, r2_tmp, f_oo_tmp, nullptr, rev_flops, &local_cc_cache
+#if GENERATIVEQC_HAS_CUDA
+        ,
+        st.cuda_ctx, &rev_cuda_tel
+#endif
+    );
+  } else {
+    cc_cache = build_ccsd_forward_cache(st, options, rev_flops);
+  }
   const auto& pairs = *st.pairs;
   auto pair_cc_weight = [&](const SparsePair& sp) noexcept -> double {
     return (options.mode == SmoothPnoMode::FullCanonical) ? 1.0 : sp.w_cc_pair;
@@ -5963,7 +6557,12 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     }
     // Direct derivatives of e_t1t1 = sum_p mult * w_cc * sum_P (2 v_ii v_jj - v_ij v_ji),
     // where v[P, i, j] = sum_a b_ov[P, i, a] * t1[j, a].
-    {
+    if (st.use_cc_lfit) {
+      (void)eval_sparse_local_cc_t1t1_energy(
+          ref, *st.local_cc_ctx, *st.local_3c_orb_half_ao, *st.local_3c_orb_aux_slot, *st.c_vir,
+          pairs, *st.t1, options, &de_dt1, &pno_adj_cc, &cot_cc, st.aux_atoms, st.w_fit_atom,
+          rev_flops);
+    } else {
       std::vector<double> v_ij(naux * oo, 0.0), bar_v_ij(naux * oo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
         tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_vir, st.b_ov->data() + p * ov, st.t1->data(),
@@ -6002,12 +6601,13 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
       }
     }
 
-    solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, de_dt1, de_dt2, pno_adj_cc, cot_cc,
-                                          result.ccsd_lambda_iterations,
-                                          result.ccsd_lambda_residual_norm, rev_flops
+    solve_sparse_ccsd_lambda_and_pullback(
+        st, options, st.use_cc_lfit ? nullptr : &cc_cache,
+        st.use_cc_lfit ? &local_cc_cache : nullptr, de_dt1, de_dt2, pno_adj_cc, cot_cc,
+        result.ccsd_lambda_iterations, result.ccsd_lambda_residual_norm, rev_flops
 #if GENERATIVEQC_HAS_CUDA
-                                          ,
-                                          &rev_cuda_tel
+        ,
+        &rev_cuda_tel
 #endif
     );
     result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_rev, Clock::now());
@@ -6050,7 +6650,7 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     auto pno_adj_trip = init_pno_adj();
 
     pullback_sparse_triples(st, options, pno_adj_trip, cot_trip, result.triples_lambda_iterations,
-                            rev_flops
+                            rev_flops, &result.timing
 #if GENERATIVEQC_HAS_CUDA
                             ,
                             &rev_cuda_tel
@@ -6062,12 +6662,13 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     const auto t_cc_trip = Clock::now();
     std::size_t trip_cc_lam_iters = 0;
     double trip_cc_lam_rms = 0.0;
-    solve_sparse_ccsd_lambda_and_pullback(st, options, cc_cache, pno_adj_trip.bar_t1,
-                                          pno_adj_trip.bar_t2_pno, pno_adj_trip, cot_trip,
-                                          trip_cc_lam_iters, trip_cc_lam_rms, rev_flops
+    solve_sparse_ccsd_lambda_and_pullback(
+        st, options, st.use_cc_lfit ? nullptr : &cc_cache,
+        st.use_cc_lfit ? &local_cc_cache : nullptr, pno_adj_trip.bar_t1, pno_adj_trip.bar_t2_pno,
+        pno_adj_trip, cot_trip, trip_cc_lam_iters, trip_cc_lam_rms, rev_flops
 #if GENERATIVEQC_HAS_CUDA
-                                          ,
-                                          &rev_cuda_tel
+        ,
+        &rev_cuda_tel
 #endif
     );
     result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_trip, Clock::now());

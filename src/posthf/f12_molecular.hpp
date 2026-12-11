@@ -525,6 +525,7 @@ struct MolecularF12RiCotangents {
   std::vector<double> bar_s_ri_ao_extra;      // [n_ri_ao, n_ri_ao]
   std::vector<double> bar_c_obs_extra;        // [n_obs_ao, n_mo_obs]
   std::vector<double> bar_s_obs_ao_extra;     // [n_obs_ao, n_obs_ao]
+  std::vector<double> bar_3c_obs_ao_extra;    // [n_obs_ao, n_obs_ao, n_aux]
 
   MolecularF12RiCotangents() = default;
   MolecularF12RiCotangents(std::size_t n_occ, std::size_t n_ri, std::size_t n_aux)
@@ -571,6 +572,7 @@ class MolecularF12ForceSession {
   [[nodiscard]] const std::vector<double>& corr_coulomb_metric_whitener() const;
   [[nodiscard]] std::size_t corr_coulomb_metric_rank() const noexcept;
   [[nodiscard]] const std::vector<double>& raw_coul_obs() const;
+  [[nodiscard]] const std::vector<double>& obs_three_center_corr() const;
   [[nodiscard]] const std::vector<double>& b_mo_corr() const;
   [[nodiscard]] const std::vector<double>& fit_coul_obs() const;
   [[nodiscard]] std::vector<double> hf_forces() const;
