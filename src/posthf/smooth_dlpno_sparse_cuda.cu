@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -25,6 +26,24 @@ class DeviceBuffer {
   ~DeviceBuffer() { release(); }
   DeviceBuffer(const DeviceBuffer&) = delete;
   DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+  DeviceBuffer(DeviceBuffer&& other) noexcept
+      : ptr_(other.ptr_), count_(other.count_), capacity_(other.capacity_) {
+    other.ptr_ = nullptr;
+    other.count_ = 0;
+    other.capacity_ = 0;
+  }
+  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
+    if (this != &other) {
+      release();
+      ptr_ = other.ptr_;
+      count_ = other.count_;
+      capacity_ = other.capacity_;
+      other.ptr_ = nullptr;
+      other.count_ = 0;
+      other.capacity_ = 0;
+    }
+    return *this;
+  }
 
   void ensure(std::size_t count) {
     if (count <= capacity_) {
@@ -64,6 +83,64 @@ class DeviceBuffer {
   std::size_t capacity_{0};
 };
 
+/** Reusable page-locked host staging buffer for high-bandwidth async H2D/D2H transfers across
+ *  CCSD and Lambda iterations, falling back transparently to pageable storage if pinned
+ *  allocation is unavailable. */
+template <typename T>
+class PinnedHostBuffer {
+ public:
+  PinnedHostBuffer() = default;
+  ~PinnedHostBuffer() { release(); }
+  PinnedHostBuffer(const PinnedHostBuffer&) = delete;
+  PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
+
+  void ensure(std::size_t count) {
+    if (count <= capacity_) {
+      count_ = count;
+      return;
+    }
+    release();
+    if (count > 0) {
+      const std::size_t bytes = count * sizeof(T);
+      if (cudaHostAlloc(reinterpret_cast<void**>(&ptr_), bytes, cudaHostAllocDefault) ==
+          cudaSuccess) {
+        pinned_ = true;
+        capacity_ = count;
+        count_ = count;
+        return;
+      }
+      fallback_.resize(count);
+      ptr_ = fallback_.data();
+      pinned_ = false;
+      capacity_ = count;
+      count_ = count;
+    }
+  }
+
+  void release() noexcept {
+    if (pinned_ && ptr_ != nullptr) {
+      (void)cudaFreeHost(ptr_);
+    }
+    fallback_.clear();
+    fallback_.shrink_to_fit();
+    ptr_ = nullptr;
+    pinned_ = false;
+    capacity_ = 0;
+    count_ = 0;
+  }
+
+  T* data() noexcept { return ptr_; }
+  const T* data() const noexcept { return ptr_; }
+  std::size_t size() const noexcept { return count_; }
+
+ private:
+  T* ptr_{nullptr};
+  std::vector<T> fallback_;
+  bool pinned_{false};
+  std::size_t count_{0};
+  std::size_t capacity_{0};
+};
+
 /** Concrete stream-bound contraction context delegating cuBLAS ownership to
  *  generativeqc::tensor::CudaContractionContext and retaining resident GPU workspace buffers
  *  across CCSD/Lambda iterations and triples batches to eliminate per-iteration
@@ -84,6 +161,31 @@ struct SparseCudaContext {
   DeviceBuffer<double> d_aot_out;
   DeviceBuffer<double> d_aot_arena;
   DeviceBuffer<int> d_nonfinite;
+
+  /** Persistent device-resident PP-ladder factors (`d_b` and `d_b_perm`) retained across
+   *  CCSD/Lambda iterations to avoid redundant H2D transfers and transposes (#3621 §5). */
+  struct ResidentLadderBucket {
+    std::size_t n_pairs{0};
+    std::size_t r_pad{0};
+    std::size_t m_pad{0};
+    DeviceBuffer<double> d_b;       // [n_pairs, m_pad, r_pad, r_pad]
+    DeviceBuffer<double> d_b_perm;  // [n_pairs, r_pad, m_pad, r_pad]
+    std::size_t bytes() const noexcept { return d_b.capacity_bytes() + d_b_perm.capacity_bytes(); }
+  };
+  std::vector<ResidentLadderBucket> resident_ladder;
+  std::uint64_t resident_ladder_generation{0};
+
+  /** Persistent device-resident static exchange-ring E_kl[k][ls] table reused across all CC and
+   *  Lambda iterations (#3621 §5). Stored as one contiguous flat buffer with per-key offsets. */
+  DeviceBuffer<double> d_exch_e;
+  std::vector<std::size_t> resident_exch_offsets;
+  std::uint64_t resident_exch_generation{0};
+
+  /** Reusable pinned host staging buffers avoiding pageable H2D/D2H copy bottlenecks. */
+  PinnedHostBuffer<double> h_stage_in0;
+  PinnedHostBuffer<double> h_stage_in1;
+  PinnedHostBuffer<double> h_stage_out0;
+  PinnedHostBuffer<double> h_stage_out1;
 
   SparseCudaContext() {
     const cudaError_t err = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
@@ -109,6 +211,12 @@ struct SparseCudaContext {
   }
 
   ~SparseCudaContext() {
+    release_resident_ladder();
+    release_resident_exch();
+    h_stage_in0.release();
+    h_stage_in1.release();
+    h_stage_out0.release();
+    h_stage_out1.release();
     d_b.release();
     d_x.release();
     d_b_perm.release();
@@ -142,6 +250,25 @@ struct SparseCudaContext {
     return d_aot_in.capacity_bytes() + d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes();
   }
 
+  std::size_t resident_ladder_bytes() const noexcept {
+    std::size_t total = 0;
+    for (const auto& rb : resident_ladder) total += rb.bytes();
+    return total;
+  }
+
+  std::size_t resident_exch_bytes() const noexcept { return d_exch_e.capacity_bytes(); }
+
+  void release_resident_ladder() noexcept {
+    resident_ladder.clear();
+    resident_ladder_generation = 0;
+  }
+
+  void release_resident_exch() noexcept {
+    d_exch_e.release();
+    resident_exch_offsets.clear();
+    resident_exch_generation = 0;
+  }
+
   void release_ladder_buffers() noexcept {
     d_b.release();
     d_x.release();
@@ -164,7 +291,8 @@ struct SparseCudaContext {
   }
 
   std::size_t allocated_bytes() const noexcept {
-    return ladder_bytes() + gemm_bytes() + aot_bytes() + d_nonfinite.capacity_bytes();
+    return ladder_bytes() + gemm_bytes() + aot_bytes() + resident_ladder_bytes() +
+           resident_exch_bytes() + d_nonfinite.capacity_bytes();
   }
 
   SparseCudaContext(const SparseCudaContext&) = delete;
@@ -180,6 +308,11 @@ SparseCudaContextPtr create_sparse_cuda_context() {
 bool has_visible_cuda_device_sparse() noexcept {
   int count = 0;
   return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+}
+
+bool has_resident_ladder_cuda(const SparseCudaContext* ctx, std::uint64_t generation) noexcept {
+  return ctx != nullptr && generation != 0 && ctx->resident_ladder_generation == generation &&
+         !ctx->resident_ladder.empty();
 }
 
 namespace {
@@ -255,6 +388,14 @@ std::size_t prepare_group_budget(SparseCudaContext* ctx, std::size_t budget_byte
     if (active_group != WorkspaceGroup::Gemm) ctx->release_gemm_buffers();
     if (active_group != WorkspaceGroup::Aot) ctx->release_aot_buffers();
     other_live = ctx->allocated_bytes() - group_bytes(active_group);
+    if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
+      ctx->release_resident_exch();
+      other_live = ctx->allocated_bytes() - group_bytes(active_group);
+    }
+    if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
+      ctx->release_resident_ladder();
+      other_live = ctx->allocated_bytes() - group_bytes(active_group);
+    }
   }
   if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
     check_device_budget_item(checked_add_cu(other_live, min_needed_bytes, "device budget total"),
@@ -316,6 +457,49 @@ __global__ void transpose_bmrr_to_brmr_pair_kernel(const double* __restrict__ b_
   x_out[dst_idx] = x_in[tid];
 }
 
+/** Single-tensor transpose [B, m, r, r] -> [B, r, m, r] (used when caching resident B_perm once
+ *  or transposing only X during forward resident PP-ladder). */
+__global__ void transpose_bmrr_to_brmr_single_kernel(const double* __restrict__ in,
+                                                     double* __restrict__ out, std::size_t n_pairs,
+                                                     std::size_t m, std::size_t r) {
+  const std::size_t total = n_pairs * m * r * r;
+  const std::size_t tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (tid >= total) return;
+
+  const std::size_t rr = r * r;
+  const std::size_t mrr = m * rr;
+  const std::size_t p = tid / mrr;
+  const std::size_t rem1 = tid % mrr;
+  const std::size_t q = rem1 / rr;
+  const std::size_t rem2 = rem1 % rr;
+  const std::size_t a = rem2 / r;
+  const std::size_t d = rem2 % r;
+
+  const std::size_t dst_idx = p * mrr + (a * m + q) * r + d;
+  out[dst_idx] = in[tid];
+}
+
+/** Inverse single-tensor transpose [B, r, m, r] -> [B, m, r, r] (used for final bar_B VJP). */
+__global__ void transpose_brmr_to_bmrr_single_kernel(const double* __restrict__ in,
+                                                     double* __restrict__ out, std::size_t n_pairs,
+                                                     std::size_t m, std::size_t r) {
+  const std::size_t total = n_pairs * m * r * r;
+  const std::size_t tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (tid >= total) return;
+
+  const std::size_t rr = r * r;
+  const std::size_t mrr = m * rr;
+  const std::size_t p = tid / mrr;
+  const std::size_t rem1 = tid % mrr;
+  const std::size_t q = rem1 / rr;
+  const std::size_t rem2 = rem1 % rr;
+  const std::size_t a = rem2 / r;
+  const std::size_t d = rem2 % r;
+
+  const std::size_t src_idx = p * mrr + (a * m + q) * r + d;
+  out[tid] = in[src_idx];
+}
+
 void verify_nonfinite_flag(SparseCudaContext* ctx, SparseCudaTelemetry* telemetry,
                            const char* label) {
   int host_flag = 0;
@@ -356,6 +540,201 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
   std::size_t total_flops = 0;
+
+  // Attempt persistent device-resident caching of (d_b, d_b_perm) across all buckets when a
+  // uniform nonzero generation token is supplied and fits inside device_memory_budget_bytes.
+  const std::uint64_t gen = buckets.front().b_vv_generation;
+  bool uniform_gen = (gen != 0 && existing_context != nullptr);
+  for (const auto& b : buckets) {
+    if (b.b_vv_generation != gen) {
+      uniform_gen = false;
+      break;
+    }
+  }
+
+  bool use_resident = false;
+  if (uniform_gen && ctx->resident_ladder_generation == gen &&
+      ctx->resident_ladder.size() == buckets.size()) {
+    use_resident = true;
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      const auto& b = buckets[bi];
+      const auto& rb = ctx->resident_ladder[bi];
+      if (rb.n_pairs != b.n_pairs || rb.r_pad != b.r_pad || rb.m_pad != b.m_pad) {
+        use_resident = false;
+        break;
+      }
+    }
+  } else if (uniform_gen) {
+    std::size_t total_res_bytes = 0;
+    std::size_t max_work_mrr = 0;
+    std::size_t total_rr = 0;
+    bool all_have_b = true;
+    for (const auto& b : buckets) {
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const std::size_t rr = checked_mul_cu(b.r_pad, b.r_pad, "res ladder rr");
+      const std::size_t mrr = checked_mul_cu(b.m_pad, rr, "res ladder mrr");
+      const std::size_t b_elems = checked_mul_cu(b.n_pairs, mrr, "res ladder b");
+      if (b.b_vv.size() != b_elems) {
+        all_have_b = false;
+        break;
+      }
+      total_res_bytes =
+          checked_add_cu(total_res_bytes, checked_mul_cu(2 * b_elems, sizeof(double), "res bytes"),
+                         "total_res_bytes");
+      max_work_mrr = std::max(max_work_mrr, b_elems);
+      total_rr = checked_add_cu(total_rr, checked_mul_cu(b.n_pairs, rr, "res rr"), "total_rr");
+    }
+    const std::size_t work_bytes =
+        checked_mul_cu(checked_add_cu(2 * max_work_mrr, 2 * total_rr, "res work elems"),
+                       sizeof(double), "res work bytes");
+    const std::size_t need_all =
+        checked_add_cu(total_res_bytes, work_bytes, "resident + work bytes");
+    const bool fits_budget =
+        (device_memory_budget_bytes == 0) ||
+        (need_all + ctx->d_nonfinite.capacity_bytes() <= device_memory_budget_bytes);
+    if (all_have_b && fits_budget) {
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(resident init)");
+      ctx->release_resident_ladder();
+      if (device_memory_budget_bytes > 0) {
+        ctx->release_ladder_buffers();
+        ctx->release_gemm_buffers();
+        ctx->release_aot_buffers();
+      }
+      ctx->resident_ladder.resize(buckets.size());
+      std::size_t upload_bytes = 0;
+      std::size_t k_cnt = 0;
+      const auto t_u0 = Clock::now();
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        const auto& b = buckets[bi];
+        auto& rb = ctx->resident_ladder[bi];
+        rb.n_pairs = b.n_pairs;
+        rb.r_pad = b.r_pad;
+        rb.m_pad = b.m_pad;
+        if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+        const std::size_t b_elems = b.b_vv.size();
+        rb.d_b.ensure(b_elems);
+        rb.d_b_perm.ensure(b_elems);
+        check_cuda_call(cudaMemcpyAsync(rb.d_b.data(), b.b_vv.data(), b_elems * sizeof(double),
+                                        cudaMemcpyHostToDevice, stream),
+                        "cudaMemcpyAsync(resident b_vv H2D)");
+        upload_bytes += b_elems * sizeof(double);
+        constexpr int kBlock = 256;
+        const int grid = checked_int_dim((b_elems + kBlock - 1) / kBlock, "res transpose grid");
+        transpose_bmrr_to_brmr_single_kernel<<<grid, kBlock, 0, stream>>>(
+            rb.d_b.data(), rb.d_b_perm.data(), b.n_pairs, b.m_pad, b.r_pad);
+        check_cuda_call(cudaGetLastError(), "transpose_bmrr_to_brmr_single_kernel");
+        ++k_cnt;
+      }
+      const auto t_u1 = Clock::now();
+      ctx->resident_ladder_generation = gen;
+      if (telemetry != nullptr) {
+        telemetry->h2d_bytes += upload_bytes;
+        telemetry->h2d_sec += elapsed_sec(t_u0, t_u1);
+        telemetry->kernels += k_cnt;
+      }
+      use_resident = true;
+    }
+  }
+
+  if (use_resident) {
+    // Fast persistent-resident path: pack ALL buckets' t2 into 1 contiguous H2D, enqueue ALL
+    // buckets' batched GEMMs + X-transpose on the stream, and perform 1 D2H + 1 sync!
+    std::size_t total_rr = 0;
+    std::size_t max_mrr = 0;
+    std::vector<std::size_t> t_offsets(buckets.size(), 0);
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      auto& b = buckets[bi];
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const std::size_t rr = checked_mul_cu(b.r_pad, b.r_pad, "res rr");
+      const std::size_t mrr = checked_mul_cu(b.m_pad, rr, "res mrr");
+      const std::size_t expected_t2 = checked_mul_cu(b.n_pairs, rr, "res t2");
+      if (b.t2.size() != expected_t2) {
+        throw std::invalid_argument("SparseCudaLadderBucket resident t2 dimensions mismatch");
+      }
+      b.r_pp.assign(expected_t2, 0.0);
+      t_offsets[bi] = total_rr;
+      total_rr = checked_add_cu(total_rr, expected_t2, "res total_rr");
+      max_mrr = std::max(max_mrr, checked_mul_cu(b.n_pairs, mrr, "res bucket mrr"));
+    }
+    if (total_rr == 0) return 0;
+
+    std::vector<double> host_t(total_rr, 0.0), host_r(total_rr, 0.0);
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      if (!buckets[bi].t2.empty()) {
+        std::copy(buckets[bi].t2.begin(), buckets[bi].t2.end(), host_t.begin() + t_offsets[bi]);
+      }
+    }
+    ctx->d_x.ensure(max_mrr);
+    ctx->d_x_perm.ensure(max_mrr);
+    ctx->d_t.ensure(total_rr);
+    ctx->d_r.ensure(total_rr);
+    record_peak(telemetry, ctx->allocated_bytes());
+
+    const auto t_h2d0 = Clock::now();
+    check_cuda_call(cudaMemcpyAsync(ctx->d_t.data(), host_t.data(), total_rr * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync(resident t2 H2D)");
+    const auto t_k0 = Clock::now();
+
+    std::size_t k_cnt = 0;
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      const auto& b = buckets[bi];
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const auto& rb = ctx->resident_ladder[bi];
+      const std::size_t r = b.r_pad, m = b.m_pad;
+      const std::size_t rr = r * r, mr = m * r, mrr = m * rr;
+      const int r_i = checked_int_dim(r, "res r");
+      const int mr_i = checked_int_dim(mr, "res mr");
+      const int batch_i = checked_int_dim(b.n_pairs, "res batch");
+      const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
+      const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
+
+      const double* d_t_b = ctx->d_t.data() + t_offsets[bi];
+      double* d_r_b = ctx->d_r.data() + t_offsets[bi];
+
+      generativeqc_tensor::gemm(handle, 'N', 'N', mr_i, r_i, r_i, rb.d_b.data(), d_t_b,
+                                ctx->d_x.data(), stride_mrr, stride_t, stride_mrr, batch_i, 1.0,
+                                0.0);
+      const std::size_t total_elems = b.n_pairs * mrr;
+      constexpr int kBlock = 256;
+      const int grid = checked_int_dim((total_elems + kBlock - 1) / kBlock, "res x transpose");
+      transpose_bmrr_to_brmr_single_kernel<<<grid, kBlock, 0, stream>>>(
+          ctx->d_x.data(), ctx->d_x_perm.data(), b.n_pairs, m, r);
+      check_cuda_call(cudaGetLastError(), "transpose_bmrr_to_brmr_single_kernel(x)");
+      generativeqc_tensor::gemm(handle, 'N', 'T', r_i, r_i, mr_i, ctx->d_x_perm.data(),
+                                rb.d_b_perm.data(), d_r_b, stride_mrr, stride_mrr, stride_t,
+                                batch_i, 1.0, 0.0);
+      k_cnt += 3;
+      total_flops += 4 * b.n_pairs * m * r * r * r;
+    }
+    const auto t_d2h0 = Clock::now();
+    check_cuda_call(cudaMemcpyAsync(host_r.data(), ctx->d_r.data(), total_rr * sizeof(double),
+                                    cudaMemcpyDeviceToHost, stream),
+                    "cudaMemcpyAsync(resident r_pp D2H)");
+    const auto t_sync0 = Clock::now();
+    check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(resident ladder)");
+    const auto t_sync1 = Clock::now();
+
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      if (!buckets[bi].r_pp.empty()) {
+        std::copy_n(host_r.data() + t_offsets[bi], buckets[bi].r_pp.size(),
+                    buckets[bi].r_pp.data());
+      }
+    }
+    if (telemetry != nullptr) {
+      ++telemetry->batches;
+      telemetry->kernels += k_cnt;
+      telemetry->flops += total_flops;
+      telemetry->h2d_bytes += total_rr * sizeof(double);
+      telemetry->d2h_bytes += total_rr * sizeof(double);
+      ++telemetry->sync_count;
+      telemetry->h2d_sec += elapsed_sec(t_h2d0, t_k0);
+      telemetry->kernel_sec += elapsed_sec(t_k0, t_d2h0);
+      telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
+      telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
+    }
+    return total_flops;
+  }
 
   for (auto& bucket : buckets) {
     if (bucket.n_pairs == 0 || bucket.r_pad == 0 || bucket.m_pad == 0) continue;
@@ -476,6 +855,554 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
   return total_flops;
 }
 
+std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
+    std::vector<SparseCudaLadderVjpBucket>& buckets, std::size_t device_memory_budget_bytes,
+    SparseCudaContext* existing_context, SparseCudaTelemetry* telemetry) {
+  if (buckets.empty()) return 0;
+
+  SparseCudaContextPtr owned_ctx;
+  SparseCudaContext* ctx = existing_context;
+  if (ctx == nullptr) {
+    owned_ctx = create_sparse_cuda_context();
+    ctx = owned_ctx.get();
+  }
+  const cudaStream_t stream = ctx->stream;
+  const cublasHandle_t handle = ctx->contraction.handle();
+  std::size_t total_flops = 0;
+
+  // Check / populate persistent device-resident (d_b, d_b_perm) cache across Lambda iterations.
+  const std::uint64_t gen = buckets.front().b_vv_generation;
+  bool uniform_gen = (gen != 0 && existing_context != nullptr);
+  bool any_need_b_vjp = false;
+  for (const auto& b : buckets) {
+    if (b.b_vv_generation != gen) uniform_gen = false;
+    if (b.need_bar_bt_vv) any_need_b_vjp = true;
+  }
+
+  bool use_resident = false;
+  if (uniform_gen && ctx->resident_ladder_generation == gen &&
+      ctx->resident_ladder.size() == buckets.size()) {
+    use_resident = true;
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      const auto& b = buckets[bi];
+      const auto& rb = ctx->resident_ladder[bi];
+      if (rb.n_pairs != b.n_pairs || rb.r_pad != b.r_pad || rb.m_pad != b.m_pad) {
+        use_resident = false;
+        break;
+      }
+    }
+  } else if (uniform_gen) {
+    std::size_t total_res_bytes = 0;
+    std::size_t max_work_mrr = 0;
+    std::size_t total_rr = 0;
+    std::size_t total_b_out = 0;
+    bool all_have_b = true;
+    for (const auto& b : buckets) {
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const std::size_t rr = checked_mul_cu(b.r_pad, b.r_pad, "vjp res rr");
+      const std::size_t mrr = checked_mul_cu(b.m_pad, rr, "vjp res mrr");
+      const std::size_t b_elems = checked_mul_cu(b.n_pairs, mrr, "vjp res b");
+      if (b.b_vv.size() != b_elems) {
+        all_have_b = false;
+        break;
+      }
+      total_res_bytes = checked_add_cu(total_res_bytes,
+                                       checked_mul_cu(2 * b_elems, sizeof(double), "vjp res bytes"),
+                                       "vjp total_res_bytes");
+      max_work_mrr = std::max(max_work_mrr, b_elems);
+      total_rr = checked_add_cu(total_rr, checked_mul_cu(b.n_pairs, rr, "vjp res rr"), "vjp rr");
+      if (b.need_bar_bt_vv) total_b_out = checked_add_cu(total_b_out, b_elems, "vjp b_out");
+    }
+    const std::size_t work_mrr_mult = any_need_b_vjp ? 3 : 1;
+    const std::size_t work_rr_mult = any_need_b_vjp ? 3 : 2;
+    const std::size_t work_bytes = checked_mul_cu(
+        checked_add_cu(work_mrr_mult * max_work_mrr, work_rr_mult * total_rr, "vjp work elems"),
+        sizeof(double), "vjp work bytes");
+    const std::size_t need_all = checked_add_cu(total_res_bytes, work_bytes, "vjp res+work");
+    const bool fits_budget =
+        (device_memory_budget_bytes == 0) ||
+        (need_all + ctx->d_nonfinite.capacity_bytes() <= device_memory_budget_bytes);
+    if (all_have_b && fits_budget) {
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp res init)");
+      ctx->release_resident_ladder();
+      if (device_memory_budget_bytes > 0) {
+        ctx->release_ladder_buffers();
+        ctx->release_gemm_buffers();
+        ctx->release_aot_buffers();
+      }
+      ctx->resident_ladder.resize(buckets.size());
+      std::size_t upload_bytes = 0;
+      std::size_t k_cnt = 0;
+      const auto t_u0 = Clock::now();
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        const auto& b = buckets[bi];
+        auto& rb = ctx->resident_ladder[bi];
+        rb.n_pairs = b.n_pairs;
+        rb.r_pad = b.r_pad;
+        rb.m_pad = b.m_pad;
+        if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+        const std::size_t b_elems = b.b_vv.size();
+        rb.d_b.ensure(b_elems);
+        rb.d_b_perm.ensure(b_elems);
+        check_cuda_call(cudaMemcpyAsync(rb.d_b.data(), b.b_vv.data(), b_elems * sizeof(double),
+                                        cudaMemcpyHostToDevice, stream),
+                        "cudaMemcpyAsync(vjp resident b_vv H2D)");
+        upload_bytes += b_elems * sizeof(double);
+        constexpr int kBlock = 256;
+        const int grid = checked_int_dim((b_elems + kBlock - 1) / kBlock, "vjp res transpose");
+        transpose_bmrr_to_brmr_single_kernel<<<grid, kBlock, 0, stream>>>(
+            rb.d_b.data(), rb.d_b_perm.data(), b.n_pairs, b.m_pad, b.r_pad);
+        check_cuda_call(cudaGetLastError(), "transpose_bmrr_to_brmr_single_kernel(vjp init)");
+        ++k_cnt;
+      }
+      const auto t_u1 = Clock::now();
+      ctx->resident_ladder_generation = gen;
+      if (telemetry != nullptr) {
+        telemetry->h2d_bytes += upload_bytes;
+        telemetry->h2d_sec += elapsed_sec(t_u0, t_u1);
+        telemetry->kernels += k_cnt;
+      }
+      use_resident = true;
+    }
+  }
+
+  if (use_resident && !any_need_b_vjp) {
+    // Ultra-fast Lambda iteration path: 1 packed H2D of bar_r_pp, 2 strided-batched GEMMs per
+    // bucket using resident d_b_perm, 0 transposes, 0 bar_bt_vv D2H, 1 single sync!
+    std::size_t total_rr = 0;
+    std::size_t max_mrr = 0;
+    std::vector<std::size_t> t_offsets(buckets.size(), 0);
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      auto& b = buckets[bi];
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const std::size_t rr = checked_mul_cu(b.r_pad, b.r_pad, "vjp rr");
+      const std::size_t mrr = checked_mul_cu(b.m_pad, rr, "vjp mrr");
+      const std::size_t expected_rr = checked_mul_cu(b.n_pairs, rr, "vjp bar_r");
+      if (b.bar_r_pp.size() != expected_rr) {
+        throw std::invalid_argument("SparseCudaLadderVjpBucket bar_r_pp dimensions mismatch");
+      }
+      b.bar_t2.assign(expected_rr, 0.0);
+      t_offsets[bi] = total_rr;
+      total_rr = checked_add_cu(total_rr, expected_rr, "vjp total_rr");
+      max_mrr = std::max(max_mrr, checked_mul_cu(b.n_pairs, mrr, "vjp max_mrr"));
+    }
+    if (total_rr == 0) return 0;
+
+    std::vector<double> host_br(total_rr, 0.0), host_bt(total_rr, 0.0);
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      if (!buckets[bi].bar_r_pp.empty()) {
+        std::copy(buckets[bi].bar_r_pp.begin(), buckets[bi].bar_r_pp.end(),
+                  host_br.begin() + t_offsets[bi]);
+      }
+    }
+    ctx->d_x.ensure(max_mrr);
+    ctx->d_t.ensure(total_rr);
+    ctx->d_r.ensure(total_rr);
+    record_peak(telemetry, ctx->allocated_bytes());
+
+    const auto t_h2d0 = Clock::now();
+    check_cuda_call(cudaMemcpyAsync(ctx->d_t.data(), host_br.data(), total_rr * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync(vjp bar_r_pp H2D)");
+    const auto t_k0 = Clock::now();
+
+    std::size_t k_cnt = 0;
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      const auto& b = buckets[bi];
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const auto& rb = ctx->resident_ladder[bi];
+      const std::size_t r = b.r_pad, m = b.m_pad;
+      const std::size_t rr = r * r, mr = m * r, mrr = m * rr;
+      const int r_i = checked_int_dim(r, "vjp r");
+      const int mr_i = checked_int_dim(mr, "vjp mr");
+      const int batch_i = checked_int_dim(b.n_pairs, "vjp batch");
+      const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
+      const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
+
+      const double* d_br = ctx->d_t.data() + t_offsets[bi];
+      double* d_bt = ctx->d_r.data() + t_offsets[bi];
+
+      // Z[b, q, c] = sum_a bar_R[a, b] * B_perm[a, q, c]
+      generativeqc_tensor::gemm(handle, 'T', 'N', r_i, mr_i, r_i, d_br, rb.d_b_perm.data(),
+                                ctx->d_x.data(), stride_t, stride_mrr, stride_mrr, batch_i, 1.0,
+                                0.0);
+      // bar_T[c, d] = sum_{b, q} Z[b, q, c] * B_perm[b, q, d]
+      generativeqc_tensor::gemm(handle, 'T', 'N', r_i, r_i, mr_i, ctx->d_x.data(),
+                                rb.d_b_perm.data(), d_bt, stride_mrr, stride_mrr, stride_t, batch_i,
+                                1.0, 0.0);
+      k_cnt += 2;
+      total_flops += 4 * b.n_pairs * m * r * r * r;
+    }
+    const auto t_d2h0 = Clock::now();
+    check_cuda_call(cudaMemcpyAsync(host_bt.data(), ctx->d_r.data(), total_rr * sizeof(double),
+                                    cudaMemcpyDeviceToHost, stream),
+                    "cudaMemcpyAsync(vjp bar_t2 D2H)");
+    const auto t_sync0 = Clock::now();
+    check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp res lambda)");
+    const auto t_sync1 = Clock::now();
+
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      if (!buckets[bi].bar_t2.empty()) {
+        std::copy_n(host_bt.data() + t_offsets[bi], buckets[bi].bar_t2.size(),
+                    buckets[bi].bar_t2.data());
+      }
+    }
+    if (telemetry != nullptr) {
+      ++telemetry->batches;
+      telemetry->kernels += k_cnt;
+      telemetry->flops += total_flops;
+      telemetry->h2d_bytes += total_rr * sizeof(double);
+      telemetry->d2h_bytes += total_rr * sizeof(double);
+      ++telemetry->sync_count;
+      telemetry->h2d_sec += elapsed_sec(t_h2d0, t_k0);
+      telemetry->kernel_sec += elapsed_sec(t_k0, t_d2h0);
+      telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
+      telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
+    }
+    return total_flops;
+  }
+
+  if (use_resident && any_need_b_vjp) {
+    // Single-sync multi-bucket resident VJP path when bar_bt_vv + scratch fit within budget.
+    // Eliminates O(n_buckets) per-bucket stream synchronizations during Lambda iterations.
+    std::size_t total_rr = 0;
+    std::size_t total_mrr = 0;
+    std::size_t max_mrr = 0;
+    std::vector<std::size_t> t_offsets(buckets.size(), 0);
+    std::vector<std::size_t> mrr_offsets(buckets.size(), 0);
+    bool dims_ok = true;
+    for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+      const auto& b = buckets[bi];
+      if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+      const std::size_t rr = checked_mul_cu(b.r_pad, b.r_pad, "vjp res rr");
+      const std::size_t mrr = checked_mul_cu(b.m_pad, rr, "vjp res mrr");
+      const std::size_t exp_rr = checked_mul_cu(b.n_pairs, rr, "vjp res exp_rr");
+      const std::size_t exp_mrr = checked_mul_cu(b.n_pairs, mrr, "vjp res exp_mrr");
+      if (b.bar_r_pp.size() != exp_rr || (b.need_bar_bt_vv && b.t2.size() != exp_rr)) {
+        dims_ok = false;
+        break;
+      }
+      t_offsets[bi] = total_rr;
+      mrr_offsets[bi] = total_mrr;
+      total_rr = checked_add_cu(total_rr, exp_rr, "vjp res total_rr");
+      if (b.need_bar_bt_vv) {
+        total_mrr = checked_add_cu(total_mrr, exp_mrr, "vjp res total_mrr");
+      }
+      max_mrr = std::max(max_mrr, exp_mrr);
+    }
+    const std::size_t scratch_elems = checked_add_cu(
+        checked_add_cu(total_mrr, checked_mul_cu(3, max_mrr, "vjp 3*max_mrr"), "vjp mrr+3max"),
+        checked_mul_cu(3, total_rr, "vjp 3*total_rr"), "vjp scratch elems");
+    const std::size_t scratch_bytes =
+        checked_mul_cu(scratch_elems, sizeof(double), "vjp scratch bytes");
+    const std::size_t live_resident = ctx->resident_ladder_bytes() + ctx->resident_exch_bytes() +
+                                      ctx->d_nonfinite.capacity_bytes();
+    const bool packed_fits = dims_ok && total_rr > 0 &&
+                             (device_memory_budget_bytes == 0 ||
+                              (live_resident <= device_memory_budget_bytes &&
+                               scratch_bytes <= device_memory_budget_bytes - live_resident));
+    if (packed_fits) {
+      if (device_memory_budget_bytes > 0) {
+        check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp packed reclaim)");
+        ctx->release_ladder_buffers();
+        ctx->release_gemm_buffers();
+        ctx->release_aot_buffers();
+      }
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        auto& b = buckets[bi];
+        if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+        const std::size_t rr = b.r_pad * b.r_pad;
+        b.bar_t2.assign(b.n_pairs * rr, 0.0);
+        if (b.need_bar_bt_vv) b.bar_bt_vv.assign(b.n_pairs * b.m_pad * rr, 0.0);
+      }
+      ctx->h_stage_in0.ensure(total_rr);
+      ctx->h_stage_in1.ensure(total_rr);
+      ctx->h_stage_out0.ensure(total_rr);
+      ctx->h_stage_out1.ensure(total_mrr);
+      double* host_br = ctx->h_stage_in0.data();
+      double* host_t2 = ctx->h_stage_in1.data();
+      double* host_bt = ctx->h_stage_out0.data();
+      double* host_bb = ctx->h_stage_out1.data();
+      std::fill_n(host_br, total_rr, 0.0);
+      std::fill_n(host_t2, total_rr, 0.0);
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        const auto& b = buckets[bi];
+        if (!b.bar_r_pp.empty()) {
+          std::copy(b.bar_r_pp.begin(), b.bar_r_pp.end(), host_br + t_offsets[bi]);
+        }
+        if (b.need_bar_bt_vv && !b.t2.empty()) {
+          std::copy(b.t2.begin(), b.t2.end(), host_t2 + t_offsets[bi]);
+        }
+      }
+      ctx->d_t.ensure(total_rr);
+      ctx->d_r.ensure(total_rr);
+      ctx->d_lhs.ensure(total_rr);
+      ctx->d_x.ensure(max_mrr);
+      ctx->d_x_perm.ensure(max_mrr);
+      ctx->d_b.ensure(max_mrr);
+      ctx->d_out.ensure(total_mrr);
+      record_peak(telemetry, ctx->allocated_bytes());
+
+      const auto t_h2d0 = Clock::now();
+      check_cuda_call(cudaMemcpyAsync(ctx->d_t.data(), host_br, total_rr * sizeof(double),
+                                      cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(vjp packed bar_r H2D)");
+      check_cuda_call(cudaMemcpyAsync(ctx->d_lhs.data(), host_t2, total_rr * sizeof(double),
+                                      cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(vjp packed t2 H2D)");
+      const auto t_k0 = Clock::now();
+
+      std::size_t k_cnt = 0;
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        const auto& b = buckets[bi];
+        if (b.n_pairs == 0 || b.r_pad == 0 || b.m_pad == 0) continue;
+        const auto& rb = ctx->resident_ladder[bi];
+        const std::size_t r = b.r_pad, m = b.m_pad;
+        const std::size_t rr = r * r, mr = m * r, mrr = m * rr;
+        const int r_i = checked_int_dim(r, "vjp p r");
+        const int mr_i = checked_int_dim(mr, "vjp p mr");
+        const int batch_i = checked_int_dim(b.n_pairs, "vjp p batch");
+        const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
+        const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
+
+        const double* d_br = ctx->d_t.data() + t_offsets[bi];
+        const double* d_t2 = ctx->d_lhs.data() + t_offsets[bi];
+        double* d_bt = ctx->d_r.data() + t_offsets[bi];
+
+        generativeqc_tensor::gemm(handle, 'T', 'N', r_i, mr_i, r_i, d_br, rb.d_b_perm.data(),
+                                  ctx->d_x.data(), stride_t, stride_mrr, stride_mrr, batch_i, 1.0,
+                                  0.0);
+        generativeqc_tensor::gemm(handle, 'T', 'N', r_i, r_i, mr_i, ctx->d_x.data(),
+                                  rb.d_b_perm.data(), d_bt, stride_mrr, stride_mrr, stride_t,
+                                  batch_i, 1.0, 0.0);
+        k_cnt += 2;
+        total_flops += 4 * b.n_pairs * m * r * r * r;
+
+        if (b.need_bar_bt_vv) {
+          generativeqc_tensor::gemm(handle, 'N', 'N', r_i, mr_i, r_i, d_br, rb.d_b_perm.data(),
+                                    ctx->d_x_perm.data(), stride_t, stride_mrr, stride_mrr, batch_i,
+                                    1.0, 0.0);
+          generativeqc_tensor::gemm(handle, 'N', 'T', mr_i, r_i, r_i, ctx->d_x_perm.data(), d_t2,
+                                    ctx->d_b.data(), stride_mrr, stride_t, stride_mrr, batch_i, 1.0,
+                                    0.0);
+          generativeqc_tensor::gemm(handle, 'N', 'N', mr_i, r_i, r_i, ctx->d_x.data(), d_t2,
+                                    ctx->d_b.data(), stride_mrr, stride_t, stride_mrr, batch_i, 1.0,
+                                    1.0);
+          constexpr int kBlock = 256;
+          const int grid =
+              checked_int_dim((b.n_pairs * mrr + kBlock - 1) / kBlock, "vjp p inv trans");
+          transpose_brmr_to_bmrr_single_kernel<<<grid, kBlock, 0, stream>>>(
+              ctx->d_b.data(), ctx->d_out.data() + mrr_offsets[bi], b.n_pairs, m, r);
+          check_cuda_call(cudaGetLastError(), "transpose_brmr_to_bmrr_single_kernel(vjp packed)");
+          k_cnt += 4;
+          total_flops += 6 * b.n_pairs * m * r * r * r;
+        }
+      }
+      const auto t_d2h0 = Clock::now();
+      check_cuda_call(cudaMemcpyAsync(host_bt, ctx->d_r.data(), total_rr * sizeof(double),
+                                      cudaMemcpyDeviceToHost, stream),
+                      "cudaMemcpyAsync(vjp packed bar_t2 D2H)");
+      if (total_mrr > 0) {
+        check_cuda_call(cudaMemcpyAsync(host_bb, ctx->d_out.data(), total_mrr * sizeof(double),
+                                        cudaMemcpyDeviceToHost, stream),
+                        "cudaMemcpyAsync(vjp packed bar_bt_vv D2H)");
+      }
+      const auto t_sync0 = Clock::now();
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp packed)");
+      const auto t_sync1 = Clock::now();
+
+      for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+        auto& b = buckets[bi];
+        if (!b.bar_t2.empty()) {
+          std::copy_n(host_bt + t_offsets[bi], b.bar_t2.size(), b.bar_t2.data());
+        }
+        if (b.need_bar_bt_vv && !b.bar_bt_vv.empty()) {
+          std::copy_n(host_bb + mrr_offsets[bi], b.bar_bt_vv.size(), b.bar_bt_vv.data());
+        }
+      }
+      if (telemetry != nullptr) {
+        ++telemetry->batches;
+        telemetry->kernels += k_cnt;
+        telemetry->flops += total_flops;
+        telemetry->h2d_bytes += 2 * total_rr * sizeof(double);
+        telemetry->d2h_bytes += (total_rr + total_mrr) * sizeof(double);
+        ++telemetry->sync_count;
+        telemetry->h2d_sec += elapsed_sec(t_h2d0, t_k0);
+        telemetry->kernel_sec += elapsed_sec(t_k0, t_d2h0);
+        telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
+        telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
+      }
+      return total_flops;
+    }
+  }
+
+  // General batched VJP path (handles both resident d_b_perm + full bar_bt_vv AND budget-chunked
+  // streaming when resident cache does not fit).
+  for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
+    auto& bucket = buckets[bi];
+    if (bucket.n_pairs == 0 || bucket.r_pad == 0 || bucket.m_pad == 0) continue;
+    const std::size_t r = bucket.r_pad, m = bucket.m_pad;
+    const std::size_t rr = checked_mul_cu(r, r, "vjp rr");
+    const std::size_t mr = checked_mul_cu(m, r, "vjp mr");
+    const std::size_t mrr = checked_mul_cu(m, rr, "vjp mrr");
+    const std::size_t expected_bvv = checked_mul_cu(bucket.n_pairs, mrr, "vjp b_vv");
+    const std::size_t expected_rr = checked_mul_cu(bucket.n_pairs, rr, "vjp rr_all");
+    if (bucket.bar_r_pp.size() != expected_rr ||
+        (!use_resident && bucket.b_vv.size() != expected_bvv) ||
+        (bucket.need_bar_bt_vv && bucket.t2.size() != expected_rr)) {
+      throw std::invalid_argument("SparseCudaLadderVjpBucket payload dimensions mismatch");
+    }
+    bucket.bar_t2.assign(expected_rr, 0.0);
+    if (bucket.need_bar_bt_vv) bucket.bar_bt_vv.assign(expected_bvv, 0.0);
+
+    const std::size_t mrr_bufs =
+        use_resident ? (bucket.need_bar_bt_vv ? 3 : 1) : (bucket.need_bar_bt_vv ? 4 : 3);
+    const std::size_t rr_bufs = bucket.need_bar_bt_vv ? 3 : 2;
+    const std::size_t bytes_per_pair = checked_mul_cu(
+        checked_add_cu(checked_mul_cu(mrr_bufs, mrr, "vjp mrr_bufs"),
+                       checked_mul_cu(rr_bufs, rr, "vjp rr_bufs"), "vjp elems_per_pair"),
+        sizeof(double), "vjp bytes_per_pair");
+
+    std::size_t chunk_pairs = bucket.n_pairs;
+    if (device_memory_budget_bytes > 0) {
+      const std::size_t avail =
+          prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Ladder,
+                               bytes_per_pair, "a single ladder VJP pair");
+      chunk_pairs = std::min(chunk_pairs, avail / bytes_per_pair);
+      if (chunk_pairs == 0) {
+        check_device_budget_item(bytes_per_pair + ctx->d_nonfinite.capacity_bytes(),
+                                 device_memory_budget_bytes, "a single ladder VJP pair");
+      }
+    }
+
+    const int r_i = checked_int_dim(r, "vjp r");
+    const int mr_i = checked_int_dim(mr, "vjp mr");
+    const auto stride_t = static_cast<generativeqc_tensor::I>(rr);
+    const auto stride_mrr = static_cast<generativeqc_tensor::I>(mrr);
+
+    const std::size_t ch_mrr = checked_mul_cu(chunk_pairs, mrr, "vjp ch_mrr");
+    const std::size_t ch_rr = checked_mul_cu(chunk_pairs, rr, "vjp ch_rr");
+    if (!use_resident) {
+      ctx->d_b.ensure(ch_mrr);
+      ctx->d_b_perm.ensure(ch_mrr);
+    }
+    ctx->d_x.ensure(ch_mrr);
+    if (bucket.need_bar_bt_vv) {
+      ctx->d_x_perm.ensure(ch_mrr);
+      if (use_resident) ctx->d_b.ensure(ch_mrr);
+      ctx->d_lhs.ensure(ch_rr);  // stores t2
+    }
+    ctx->d_t.ensure(ch_rr);  // stores bar_r_pp
+    ctx->d_r.ensure(ch_rr);  // stores bar_t2
+    record_peak(telemetry, ctx->allocated_bytes());
+
+    for (std::size_t offset = 0; offset < bucket.n_pairs; offset += chunk_pairs) {
+      const std::size_t batch = std::min(chunk_pairs, bucket.n_pairs - offset);
+      const int batch_i = checked_int_dim(batch, "vjp batch");
+      std::size_t h2d_bytes = batch * rr * sizeof(double);
+      std::size_t d2h_bytes = batch * rr * sizeof(double);
+      std::size_t k_cnt = 0;
+
+      const auto t_h2d0 = Clock::now();
+      check_cuda_call(cudaMemcpyAsync(ctx->d_t.data(), bucket.bar_r_pp.data() + offset * rr,
+                                      batch * rr * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(vjp bar_r H2D)");
+      if (bucket.need_bar_bt_vv) {
+        check_cuda_call(
+            cudaMemcpyAsync(ctx->d_lhs.data(), bucket.t2.data() + offset * rr,
+                            batch * rr * sizeof(double), cudaMemcpyHostToDevice, stream),
+            "cudaMemcpyAsync(vjp t2 H2D)");
+        h2d_bytes += batch * rr * sizeof(double);
+      }
+      const double* d_bp = nullptr;
+      if (use_resident) {
+        d_bp = ctx->resident_ladder[bi].d_b_perm.data() + offset * mrr;
+      } else {
+        check_cuda_call(
+            cudaMemcpyAsync(ctx->d_b.data(), bucket.b_vv.data() + offset * mrr,
+                            batch * mrr * sizeof(double), cudaMemcpyHostToDevice, stream),
+            "cudaMemcpyAsync(vjp b_vv H2D)");
+        h2d_bytes += batch * mrr * sizeof(double);
+        d_bp = ctx->d_b_perm.data();
+      }
+      const auto t_k0 = Clock::now();
+
+      if (!use_resident) {
+        constexpr int kBlock = 256;
+        const int grid = checked_int_dim((batch * mrr + kBlock - 1) / kBlock, "vjp b trans");
+        transpose_bmrr_to_brmr_single_kernel<<<grid, kBlock, 0, stream>>>(
+            ctx->d_b.data(), ctx->d_b_perm.data(), batch, m, r);
+        check_cuda_call(cudaGetLastError(), "transpose_bmrr_to_brmr_single_kernel(vjp)");
+        ++k_cnt;
+      }
+
+      // 1. Z[b, q, c] = sum_a bar_R[a, b] * B_perm[a, q, c]
+      generativeqc_tensor::gemm(handle, 'T', 'N', r_i, mr_i, r_i, ctx->d_t.data(), d_bp,
+                                ctx->d_x.data(), stride_t, stride_mrr, stride_mrr, batch_i, 1.0,
+                                0.0);
+      // 2. bar_T[c, d] = sum_{b, q} Z[b, q, c] * B_perm[b, q, d]
+      generativeqc_tensor::gemm(handle, 'T', 'N', r_i, r_i, mr_i, ctx->d_x.data(), d_bp,
+                                ctx->d_r.data(), stride_mrr, stride_mrr, stride_t, batch_i, 1.0,
+                                0.0);
+      k_cnt += 2;
+      std::size_t flops = 4 * batch * m * r * r * r;
+
+      if (bucket.need_bar_bt_vv) {
+        // 3. U[a, q, d] = sum_b bar_R[a, b] * B_perm[b, q, d]  (stored in d_x_perm)
+        generativeqc_tensor::gemm(handle, 'N', 'N', r_i, mr_i, r_i, ctx->d_t.data(), d_bp,
+                                  ctx->d_x_perm.data(), stride_t, stride_mrr, stride_mrr, batch_i,
+                                  1.0, 0.0);
+        // 4. bar_B_perm[a, q, c] = U * T^T + Z * T  (stored in d_b; safe because d_b_perm is used)
+        double* d_bar_b_perm = ctx->d_b.data();
+        generativeqc_tensor::gemm(handle, 'N', 'T', mr_i, r_i, r_i, ctx->d_x_perm.data(),
+                                  ctx->d_lhs.data(), d_bar_b_perm, stride_mrr, stride_t, stride_mrr,
+                                  batch_i, 1.0, 0.0);
+        generativeqc_tensor::gemm(handle, 'N', 'N', mr_i, r_i, r_i, ctx->d_x.data(),
+                                  ctx->d_lhs.data(), d_bar_b_perm, stride_mrr, stride_t, stride_mrr,
+                                  batch_i, 1.0, 1.0);
+        // 5. Transpose bar_B_perm [B, r, m, r] -> bar_B [B, m, r, r] (stored in d_x_perm)
+        constexpr int kBlock = 256;
+        const int grid = checked_int_dim((batch * mrr + kBlock - 1) / kBlock, "vjp inv trans");
+        transpose_brmr_to_bmrr_single_kernel<<<grid, kBlock, 0, stream>>>(
+            d_bar_b_perm, ctx->d_x_perm.data(), batch, m, r);
+        check_cuda_call(cudaGetLastError(), "transpose_brmr_to_bmrr_single_kernel(vjp)");
+        k_cnt += 4;
+        flops += 6 * batch * m * r * r * r;
+      }
+
+      const auto t_d2h0 = Clock::now();
+      check_cuda_call(cudaMemcpyAsync(bucket.bar_t2.data() + offset * rr, ctx->d_r.data(),
+                                      batch * rr * sizeof(double), cudaMemcpyDeviceToHost, stream),
+                      "cudaMemcpyAsync(vjp bar_t2 D2H)");
+      if (bucket.need_bar_bt_vv) {
+        check_cuda_call(
+            cudaMemcpyAsync(bucket.bar_bt_vv.data() + offset * mrr, ctx->d_x_perm.data(),
+                            batch * mrr * sizeof(double), cudaMemcpyDeviceToHost, stream),
+            "cudaMemcpyAsync(vjp bar_bt_vv D2H)");
+        d2h_bytes += batch * mrr * sizeof(double);
+      }
+      const auto t_sync0 = Clock::now();
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(vjp chunk)");
+      const auto t_sync1 = Clock::now();
+
+      total_flops += flops;
+      if (telemetry != nullptr) {
+        ++telemetry->batches;
+        telemetry->kernels += k_cnt;
+        telemetry->flops += flops;
+        telemetry->h2d_bytes += h2d_bytes;
+        telemetry->d2h_bytes += d2h_bytes;
+        ++telemetry->sync_count;
+        telemetry->h2d_sec += elapsed_sec(t_h2d0, t_k0);
+        telemetry->kernel_sec += elapsed_sec(t_k0, t_d2h0);
+        telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
+        telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
+      }
+    }
+  }
+  return total_flops;
+}
+
 std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch& batch,
                                                      std::size_t device_memory_budget_bytes,
                                                      SparseCudaContext* existing_context,
@@ -565,6 +1492,241 @@ std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch&
       telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
       telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
     }
+  }
+  return total_flops;
+}
+
+std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
+    bool transpose_e, std::uint64_t exch_e_generation,
+    const std::vector<SparseCudaExchKey>& resident_keys,
+    const std::vector<SparseCudaExchGemmItem>& items, std::size_t device_memory_budget_bytes,
+    SparseCudaContext* existing_context, SparseCudaTelemetry* telemetry) {
+  if (items.empty()) return 0;
+
+  SparseCudaContextPtr owned_ctx;
+  SparseCudaContext* ctx = existing_context;
+  if (ctx == nullptr) {
+    owned_ctx = create_sparse_cuda_context();
+    ctx = owned_ctx.get();
+  }
+  const cudaStream_t stream = ctx->stream;
+  const cublasHandle_t handle = ctx->contraction.handle();
+
+  // Attempt persistent device-resident caching of static E_kl[k][ls] across all CC & Lambda iters.
+  bool use_resident =
+      (exch_e_generation != 0 && ctx->resident_exch_generation == exch_e_generation &&
+       ctx->resident_exch_offsets.size() == resident_keys.size() && !resident_keys.empty());
+  if (!use_resident && exch_e_generation != 0 && !resident_keys.empty()) {
+    std::size_t total_e_elems = 0;
+    bool all_valid = true;
+    for (const auto& rk : resident_keys) {
+      const std::size_t mr = checked_mul_cu(rk.m, rk.r, "exch key mr");
+      if (mr > 0 && rk.e_kl == nullptr) {
+        all_valid = false;
+        break;
+      }
+      total_e_elems = checked_add_cu(total_e_elems, mr, "exch total_e");
+    }
+    std::size_t max_item_work_elems = 0;
+    for (const auto& it : items) {
+      if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
+      const std::size_t io =
+          checked_mul_cu(checked_add_cu(it.m, it.r, "exch m+r"), it.n_cols, "exch io");
+      max_item_work_elems = std::max(max_item_work_elems, io);
+    }
+    const std::size_t total_e_bytes =
+        checked_mul_cu(total_e_elems, sizeof(double), "exch total_e bytes");
+    const std::size_t min_work_bytes =
+        checked_mul_cu(max_item_work_elems, sizeof(double), "exch min_work bytes");
+    const std::size_t fixed_other =
+        ctx->resident_ladder_bytes() + ctx->d_nonfinite.capacity_bytes();
+    const bool fits_resident = all_valid && total_e_elems > 0 &&
+                               (device_memory_budget_bytes == 0 ||
+                                (fixed_other <= device_memory_budget_bytes &&
+                                 checked_add_cu(total_e_bytes, min_work_bytes, "exch res+work") <=
+                                     device_memory_budget_bytes - fixed_other));
+    if (fits_resident) {
+      check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(exch res init)");
+      ctx->release_resident_exch();
+      if (device_memory_budget_bytes > 0) {
+        ctx->release_gemm_buffers();
+        ctx->release_aot_buffers();
+      }
+      std::vector<double> host_e(total_e_elems, 0.0);
+      ctx->resident_exch_offsets.assign(resident_keys.size(), 0);
+      std::size_t off = 0;
+      for (std::size_t ki = 0; ki < resident_keys.size(); ++ki) {
+        const auto& rk = resident_keys[ki];
+        ctx->resident_exch_offsets[ki] = off;
+        const std::size_t mr = rk.m * rk.r;
+        if (mr > 0) {
+          std::copy_n(rk.e_kl, mr, host_e.data() + off);
+          off += mr;
+        }
+      }
+      ctx->d_exch_e.ensure(total_e_elems);
+      record_peak(telemetry, ctx->allocated_bytes());
+      const auto t_u0 = Clock::now();
+      check_cuda_call(cudaMemcpyAsync(ctx->d_exch_e.data(), host_e.data(), total_e_bytes,
+                                      cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(exch resident E_kl H2D)");
+      const auto t_u1 = Clock::now();
+      ctx->resident_exch_generation = exch_e_generation;
+      if (telemetry != nullptr) {
+        telemetry->h2d_bytes += total_e_bytes;
+        telemetry->h2d_sec += elapsed_sec(t_u0, t_u1);
+      }
+      use_resident = true;
+    }
+  }
+
+  std::size_t total_flops = 0;
+  std::size_t pos = 0;
+  while (pos < items.size()) {
+    std::size_t chunk_e = 0, chunk_rhs = 0, chunk_out = 0;
+    std::size_t end = pos;
+    for (; end < items.size(); ++end) {
+      const auto& it = items[end];
+      if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
+      const std::size_t e_sz = use_resident ? 0 : checked_mul_cu(it.m, it.r, "exch e_sz");
+      const std::size_t rhs_sz =
+          checked_mul_cu(transpose_e ? it.m : it.r, it.n_cols, "exch rhs_sz");
+      const std::size_t out_sz =
+          checked_mul_cu(transpose_e ? it.r : it.m, it.n_cols, "exch out_sz");
+      const std::size_t cand_elems =
+          checked_add_cu(checked_add_cu(chunk_e + e_sz, chunk_rhs + rhs_sz, "exch cand er"),
+                         chunk_out + out_sz, "exch cand all");
+      const std::size_t cand_bytes = checked_mul_cu(cand_elems, sizeof(double), "exch cand bytes");
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t avail =
+            (chunk_rhs == 0)
+                ? prepare_group_budget(ctx, device_memory_budget_bytes, WorkspaceGroup::Gemm,
+                                       cand_bytes, "exch ring item")
+                : (device_memory_budget_bytes - (ctx->allocated_bytes() - ctx->gemm_bytes()));
+        // If prepare_group_budget had to evict resident_exch, restart chunk in streaming mode.
+        if (use_resident && ctx->resident_exch_generation != exch_e_generation) {
+          use_resident = false;
+          end = pos;
+          chunk_e = 0;
+          chunk_rhs = 0;
+          chunk_out = 0;
+          break;
+        }
+        if (cand_bytes > avail) break;
+      }
+      chunk_e += e_sz;
+      chunk_rhs += rhs_sz;
+      chunk_out += out_sz;
+    }
+    if (chunk_rhs == 0) {
+      if (end == pos) {
+        if (items[pos].m == 0 || items[pos].r == 0 || items[pos].n_cols == 0) {
+          ++pos;
+        }
+        continue;
+      }
+      pos = end;
+      continue;
+    }
+
+    std::vector<double> host_e(chunk_e, 0.0);
+    ctx->h_stage_in0.ensure(chunk_rhs);
+    ctx->h_stage_out0.ensure(chunk_out);
+    double* host_rhs = ctx->h_stage_in0.data();
+    double* host_out = ctx->h_stage_out0.data();
+    std::vector<std::size_t> e_off(end - pos, 0), rhs_off(end - pos, 0), out_off(end - pos, 0);
+    std::size_t ce = 0, cr = 0, co = 0;
+    for (std::size_t k = pos; k < end; ++k) {
+      const auto& it = items[k];
+      if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
+      e_off[k - pos] = ce;
+      rhs_off[k - pos] = cr;
+      out_off[k - pos] = co;
+      if (!use_resident) {
+        const std::size_t mr = it.m * it.r;
+        std::copy_n(it.e_kl, mr, host_e.data() + ce);
+        ce += mr;
+      }
+      const std::size_t rhs_sz = (transpose_e ? it.m : it.r) * it.n_cols;
+      const std::size_t out_sz = (transpose_e ? it.r : it.m) * it.n_cols;
+      std::copy_n(it.rhs, rhs_sz, host_rhs + cr);
+      cr += rhs_sz;
+      co += out_sz;
+    }
+
+    ensure_three_within_budget(ctx, WorkspaceGroup::Gemm, ctx->d_lhs,
+                               std::max<std::size_t>(chunk_e, 1), ctx->d_rhs, chunk_rhs, ctx->d_out,
+                               chunk_out, device_memory_budget_bytes, "exch ring chunk");
+    record_peak(telemetry, ctx->allocated_bytes());
+
+    const auto t_h2d0 = Clock::now();
+    std::size_t h2d_bytes = chunk_rhs * sizeof(double);
+    if (!use_resident && chunk_e > 0) {
+      check_cuda_call(cudaMemcpyAsync(ctx->d_lhs.data(), host_e.data(), chunk_e * sizeof(double),
+                                      cudaMemcpyHostToDevice, stream),
+                      "cudaMemcpyAsync(exch stream E_kl H2D)");
+      h2d_bytes += chunk_e * sizeof(double);
+    }
+    check_cuda_call(cudaMemcpyAsync(ctx->d_rhs.data(), host_rhs, chunk_rhs * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync(exch rhs H2D)");
+    const auto t_k0 = Clock::now();
+
+    std::size_t k_cnt = 0;
+    std::size_t chunk_flops = 0;
+    for (std::size_t k = pos; k < end; ++k) {
+      const auto& it = items[k];
+      if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
+      const double* d_e = use_resident
+                              ? (ctx->d_exch_e.data() + ctx->resident_exch_offsets[it.key_idx])
+                              : (ctx->d_lhs.data() + e_off[k - pos]);
+      const double* d_b = ctx->d_rhs.data() + rhs_off[k - pos];
+      double* d_c = ctx->d_out.data() + out_off[k - pos];
+      const int m_i = checked_int_dim(it.m, "exch m");
+      const int r_i = checked_int_dim(it.r, "exch r");
+      const int n_i = checked_int_dim(it.n_cols, "exch n");
+      if (transpose_e) {
+        // out[r, n_cols] = E[m, r]^T * rhs[m, n_cols]
+        generativeqc_tensor::gemm(handle, 'T', 'N', r_i, n_i, m_i, d_e, d_b, d_c, 0, 0, 0, 1, 1.0,
+                                  0.0);
+      } else {
+        // out[m, n_cols] = E[m, r] * rhs[r, n_cols]
+        generativeqc_tensor::gemm(handle, 'N', 'N', m_i, n_i, r_i, d_e, d_b, d_c, 0, 0, 0, 1, 1.0,
+                                  0.0);
+      }
+      ++k_cnt;
+      chunk_flops += 2 * it.m * it.r * it.n_cols;
+    }
+    const auto t_d2h0 = Clock::now();
+    const std::size_t d2h_bytes = chunk_out * sizeof(double);
+    check_cuda_call(
+        cudaMemcpyAsync(host_out, ctx->d_out.data(), d2h_bytes, cudaMemcpyDeviceToHost, stream),
+        "cudaMemcpyAsync(exch out D2H)");
+    const auto t_sync0 = Clock::now();
+    check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(exch chunk)");
+    const auto t_sync1 = Clock::now();
+
+    for (std::size_t k = pos; k < end; ++k) {
+      const auto& it = items[k];
+      if (it.m == 0 || it.r == 0 || it.n_cols == 0) continue;
+      const std::size_t out_sz = (transpose_e ? it.r : it.m) * it.n_cols;
+      std::copy_n(host_out + out_off[k - pos], out_sz, it.out);
+    }
+
+    total_flops += chunk_flops;
+    if (telemetry != nullptr) {
+      ++telemetry->batches;
+      telemetry->kernels += k_cnt;
+      telemetry->flops += chunk_flops;
+      telemetry->h2d_bytes += h2d_bytes;
+      telemetry->d2h_bytes += d2h_bytes;
+      ++telemetry->sync_count;
+      telemetry->h2d_sec += elapsed_sec(t_h2d0, t_k0);
+      telemetry->kernel_sec += elapsed_sec(t_k0, t_d2h0);
+      telemetry->d2h_sec += elapsed_sec(t_d2h0, t_sync0);
+      telemetry->sync_sec += elapsed_sec(t_sync0, t_sync1);
+    }
+    pos = end;
   }
   return total_flops;
 }

@@ -1122,7 +1122,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     sreq.device_memory_budget_bytes = request.device_memory_budget_bytes;
     sreq.linalg_plan = request.linalg_plan;
 
-    const auto sres = local_cc::execute_smooth_dlpno_focal_cpu(sreq);
+    const auto sres =
+#if GENERATIVEQC_HAS_CUDA
+        use_cuda ? local_cc::execute_smooth_dlpno_focal_cuda_device(sreq, device_id) :
+#endif
+                 local_cc::execute_smooth_dlpno_focal_cpu(sreq);
     F12FocalResult out{};
     out.total_energy = sres.total_energy;
     out.total_forces = sres.total_forces;
@@ -1157,6 +1161,14 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     out.smooth_reverse_ccsd_lambda_sec = sres.provenance.timing.reverse_ccsd_lambda_sec;
     out.smooth_reverse_cphf_sec = sres.provenance.timing.reverse_cphf_sec;
     out.smooth_correlation_work = sres.provenance.correlation_work;
+    out.smooth_cuda_forward_batches = sres.provenance.cuda_forward_batches;
+    out.smooth_cuda_forward_kernels = sres.provenance.cuda_forward_kernels;
+    out.smooth_cuda_reverse_batches = sres.provenance.cuda_reverse_batches;
+    out.smooth_cuda_reverse_kernels = sres.provenance.cuda_reverse_kernels;
+    out.smooth_cuda_h2d_bytes = sres.provenance.cuda_h2d_bytes;
+    out.smooth_cuda_d2h_bytes = sres.provenance.cuda_d2h_bytes;
+    out.smooth_cuda_sync_count = sres.provenance.cuda_sync_count;
+    out.smooth_cuda_peak_device_bytes = sres.provenance.cuda_peak_device_bytes;
     out.effective_triples_model = sres.provenance.effective_triples_model;
     out.tplus_decomposition_slot = sres.provenance.tplus_decomposition_slot;
     out.tplus_decomposition_weight = sres.provenance.tplus_decomposition_weight;
@@ -1283,7 +1295,11 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       rec.n_aux = c.n_aux;
       rec.n_aux_jk = c.n_aux_jk;
       rec.method_identity = c.method_identity;
-      rec.execution_backends = make_smooth_backends(c.backend_name);
+      rec.execution_backends = c.execution_backends;
+      if (rec.execution_backends.overall_backend == core::kCpuReferenceBackend &&
+          c.backend_name != "cpu") {
+        rec.execution_backends = make_smooth_backends(c.backend_name);
+      }
       rec.wall_sec = c.wall_sec;
       rec.posthf_sec = c.posthf_sec;
       if (first_comp) {

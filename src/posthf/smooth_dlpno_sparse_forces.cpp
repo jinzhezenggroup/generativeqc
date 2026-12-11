@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -1782,6 +1784,7 @@ struct SparseCcsdForwardCache {
   std::vector<std::vector<double>> bt_vv_p;           // [n_pairs][m_aux * r * r]
   std::vector<std::vector<std::size_t>> dress_act_k;  // [n_pairs]
   std::vector<std::vector<double>> b_ov_loc_kq;       // [n_pairs][m_aux * nk * r]
+  std::uint64_t cuda_btvv_generation{0};
 };
 
 SparseCcsdForwardCache build_ccsd_forward_cache(const SparseReverseState& st,
@@ -2490,6 +2493,10 @@ SparseCcsdForwardCache build_ccsd_forward_cache(const SparseReverseState& st,
         }
       }
     }
+  }
+  {
+    static std::atomic<std::uint64_t> g_sparse_force_btvv_gen{0x2000000000000000ULL};
+    c.cuda_btvv_generation = g_sparse_force_btvv_gen.fetch_add(1, std::memory_order_relaxed) + 1;
   }
   return c;
 }
@@ -3276,29 +3283,106 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
   std::vector<std::vector<double>> cuda_bar_bt_vv(options.use_cuda ? n_pairs : 0);
   std::vector<std::vector<double>> cuda_bar_t2_pp(options.use_cuda ? n_pairs : 0);
   if (options.use_cuda) {
-    std::vector<std::vector<double>> t2_self_cache(n_pairs);
-    std::vector<SparseCudaPpLadderVjpItem> pp_items;
-    pp_items.reserve(n_pairs);
+    const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
+    const std::uint64_t btvv_gen = c.cuda_btvv_generation;
+    const bool resident_hit = has_resident_ladder_cuda(st.cuda_ctx, btvv_gen);
+    std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> bucket_pids;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const auto& sp = pairs[pid];
       const std::size_t r = sp.r_pno;
       const std::size_t m = sp.fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      build_self_weighted_t2(sp, t2_self_cache[pid]);
-      cuda_bar_bt_vv[pid].assign(m * r * r, 0.0);
-      cuda_bar_t2_pp[pid].assign(r * r, 0.0);
-      pp_items.push_back(SparseCudaPpLadderVjpItem{
-          .m_aux = m,
-          .r = r,
-          .bar_r_pp = bar_r2_in[pid].data(),
-          .bt_vv = c.bt_vv_p[pid].data(),
-          .t2 = t2_self_cache[pid].data(),
-          .bar_bt_vv_out = cuda_bar_bt_vv[pid].data(),
-          .bar_t2_out = cuda_bar_t2_pp[pid].data(),
-      });
+      const std::size_t r_pad = ((r + align - 1) / align) * align;
+      const std::size_t m_pad = ((m + align - 1) / align) * align;
+      bucket_pids[{r_pad, m_pad}].push_back(pid);
     }
-    flops_acc += run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
-        pp_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    std::vector<SparseCudaLadderVjpBucket> vjp_buckets;
+    std::vector<std::vector<std::size_t>> bucket_pid_lists;
+    vjp_buckets.reserve(bucket_pids.size());
+    bucket_pid_lists.reserve(bucket_pids.size());
+    for (auto& [dims, pids] : bucket_pids) {
+      const std::size_t r_pad = dims.first;
+      const std::size_t m_pad = dims.second;
+      const std::size_t rr = r_pad * r_pad;
+      const std::size_t mrr = m_pad * rr;
+      bool bucket_need_b_vjp = need_integral_vjp;
+      if (!bucket_need_b_vjp) {
+        for (std::size_t pid : pids) {
+          if (!c.dress_act_k[pid].empty()) {
+            bucket_need_b_vjp = true;
+            break;
+          }
+        }
+      }
+      SparseCudaLadderVjpBucket b{};
+      b.n_pairs = pids.size();
+      b.r_pad = r_pad;
+      b.m_pad = m_pad;
+      b.b_vv_generation = btvv_gen;
+      b.need_bar_bt_vv = bucket_need_b_vjp;
+      b.bar_r_pp.assign(b.n_pairs * rr, 0.0);
+      if (bucket_need_b_vjp) b.t2.assign(b.n_pairs * rr, 0.0);
+      if (!resident_hit) b.b_vv.assign(b.n_pairs * mrr, 0.0);
+      for (std::size_t idx = 0; idx < b.n_pairs; ++idx) {
+        const std::size_t pid = pids[idx];
+        const auto& sp = pairs[pid];
+        const std::size_t r = sp.r_pno;
+        const std::size_t m = sp.fit.active_aux.size();
+        double* dst_br = b.bar_r_pp.data() + idx * rr;
+        for (std::size_t a = 0; a < r; ++a) {
+          std::copy_n(bar_r2_in[pid].data() + a * r, r, dst_br + a * r_pad);
+        }
+        if (bucket_need_b_vjp) {
+          std::vector<double> t2_self;
+          build_self_weighted_t2(sp, t2_self);
+          double* dst_t2 = b.t2.data() + idx * rr;
+          for (std::size_t a = 0; a < r; ++a) {
+            std::copy_n(t2_self.data() + a * r, r, dst_t2 + a * r_pad);
+          }
+        }
+        if (!resident_hit) {
+          double* dst_b = b.b_vv.data() + idx * mrr;
+          for (std::size_t q = 0; q < m; ++q) {
+            for (std::size_t a = 0; a < r; ++a) {
+              std::copy_n(c.bt_vv_p[pid].data() + (q * r + a) * r, r,
+                          dst_b + (q * r_pad + a) * r_pad);
+            }
+          }
+        }
+      }
+      vjp_buckets.push_back(std::move(b));
+      bucket_pid_lists.push_back(std::move(pids));
+    }
+    flops_acc += run_sparse_dlpno_ladder_vjp_buckets_cuda(
+        vjp_buckets, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    for (std::size_t bi = 0; bi < vjp_buckets.size(); ++bi) {
+      const auto& b = vjp_buckets[bi];
+      const auto& pids = bucket_pid_lists[bi];
+      const std::size_t r_pad = b.r_pad;
+      const std::size_t rr = r_pad * r_pad;
+      const std::size_t mrr = b.m_pad * rr;
+      for (std::size_t idx = 0; idx < b.n_pairs; ++idx) {
+        const std::size_t pid = pids[idx];
+        const auto& sp = pairs[pid];
+        const std::size_t r = sp.r_pno;
+        const std::size_t m = sp.fit.active_aux.size();
+        cuda_bar_t2_pp[pid].assign(r * r, 0.0);
+        const double* src_bt = b.bar_t2.data() + idx * rr;
+        for (std::size_t a = 0; a < r; ++a) {
+          std::copy_n(src_bt + a * r_pad, r, cuda_bar_t2_pp[pid].data() + a * r);
+        }
+        if (b.need_bar_bt_vv) {
+          cuda_bar_bt_vv[pid].assign(m * r * r, 0.0);
+          const double* src_bb = b.bar_bt_vv.data() + idx * mrr;
+          for (std::size_t q = 0; q < m; ++q) {
+            for (std::size_t a = 0; a < r; ++a) {
+              std::copy_n(src_bb + (q * r_pad + a) * r_pad, r,
+                          cuda_bar_bt_vv[pid].data() + (q * r + a) * r);
+            }
+          }
+        }
+      }
+    }
   }
 #endif
   for (std::size_t pid = 0; pid < n_pairs; ++pid) {
@@ -5511,7 +5595,9 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
       }
 
 #if GENERATIVEQC_HAS_CUDA
-      if (options.use_cuda) {
+      // Avoid 2-item per-triple GPU sync overhead on small TNO cubes (rt < 32); dispatch to CUDA
+      // only when a single triple's 3-leg AOT VJP work amortizes PCIe + sync latency.
+      if (options.use_cuda && rt >= 32) {
         std::vector<SparseCudaTriplesApplyQItem> aq_items;
         aq_items.reserve(2);
         bar_w_raw.assign(rt3, 0.0);

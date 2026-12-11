@@ -2,6 +2,7 @@
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -354,6 +355,11 @@ using SparseCudaContextPtr = std::unique_ptr<SparseCudaContext, SparseCudaContex
 /** Runtime probe returning true iff at least one CUDA device is currently visible. */
 [[nodiscard]] bool has_visible_cuda_device_sparse() noexcept;
 
+/** Return true when `ctx` currently retains device-resident PP-ladder `b_vv`/`b_vv_perm` buffers
+ *  matching `generation` (> 0), allowing callers to skip host packing and H2D upload of `b_vv`. */
+[[nodiscard]] bool has_resident_ladder_cuda(const SparseCudaContext* ctx,
+                                            std::uint64_t generation) noexcept;
+
 /** Cumulative device execution telemetry for stream-ordered forward or reverse CUDA batches. */
 struct SparseCudaTelemetry {
   std::size_t batches{0};
@@ -377,7 +383,11 @@ struct SparseCudaLadderBucket {
   std::size_t n_pairs{0};
   std::size_t r_pad{0};
   std::size_t m_pad{0};
-  std::vector<double> b_vv;  // [n_pairs, m_pad, r_pad, r_pad] row-major
+  /** Optional persistent-cache key (>0). When >0 and `has_resident_ladder_cuda(ctx, gen)` is true,
+   *  `b_vv` may be omitted (empty) and the device-resident `b_vv`/`b_vv_perm` are reused across
+   *  CCSD/Lambda iterations with zero H2D transfer of `b_vv`. */
+  std::uint64_t b_vv_generation{0};
+  std::vector<double> b_vv;  // [n_pairs, m_pad, r_pad, r_pad] row-major (optional if resident)
   std::vector<double> t2;    // [n_pairs, r_pad, r_pad] row-major
   std::vector<double> r_pp;  // [n_pairs, r_pad, r_pad] output
 };
@@ -386,9 +396,34 @@ struct SparseCudaLadderBucket {
  * tensor batched-GEMM provider, enforcing device_memory_budget_bytes (0 = unlimited). All H2D
  * transfers, transpose kernels, batched GEMMs, and D2H transfers execute on the same context
  * stream and synchronize before returning. Optional caller-owned SparseCudaContext avoids
- * per-iteration context creation overhead. Returns contraction FLOPs executed. */
+ * per-iteration context creation overhead and retains resident `b_vv` buffers when
+ * `b_vv_generation` > 0 fits within budget. Returns contraction FLOPs executed. */
 [[nodiscard]] std::size_t run_sparse_dlpno_ladder_buckets_cuda(
     std::vector<SparseCudaLadderBucket>& buckets, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Bucketed CUDA batch payload for sparse particle-particle DF ladder reverse-mode VJP:
+ *   Given forward R_pp[p] = sum_q B[p,q] * T[p] * B[p,q]^T and cotangent bar_R_pp[p]:
+ *   - Always computes bar_T[p] = sum_q B[p,q]^T * bar_R_pp[p] * B[p,q] (2 batched GEMMs).
+ *   - When `need_bar_bt_vv == true`, also computes bar_B[p,q] = bar_R_pp[p]*B[p,q]*T[p]^T
+ *     + bar_R_pp[p]^T*B[p,q]*T[p] (4 batched GEMMs + 1 transpose).
+ *   Reuses persistent device-resident `B_perm` across Lambda iterations when `b_vv_generation` > 0.
+ */
+struct SparseCudaLadderVjpBucket {
+  std::size_t n_pairs{0};
+  std::size_t r_pad{0};
+  std::size_t m_pad{0};
+  std::uint64_t b_vv_generation{0};
+  bool need_bar_bt_vv{true};
+  std::vector<double> b_vv;       // [n_pairs, m_pad, r_pad, r_pad] (optional if resident)
+  std::vector<double> bar_r_pp;   // [n_pairs, r_pad, r_pad]
+  std::vector<double> t2;         // [n_pairs, r_pad, r_pad] (required when need_bar_bt_vv)
+  std::vector<double> bar_t2;     // [n_pairs, r_pad, r_pad] output
+  std::vector<double> bar_bt_vv;  // [n_pairs, m_pad, r_pad, r_pad] output (if need_bar_bt_vv)
+};
+
+[[nodiscard]] std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
+    std::vector<SparseCudaLadderVjpBucket>& buckets, std::size_t device_memory_budget_bytes = 0,
     SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
 
 /** Generic strided-batched row-major GEMM payload on GPU (used for local MP2 exchange K_pao,
@@ -408,6 +443,34 @@ struct SparseCudaStridedGemmBatch {
 
 [[nodiscard]] std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(
     SparseCudaStridedGemmBatch& batch, std::size_t device_memory_budget_bytes = 0,
+    SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
+
+/** Metadata entry for persistent device-resident static exchange-ring E_kl[m, r] factors. */
+struct SparseCudaExchKey {
+  std::size_t m{0};
+  std::size_t r{0};
+  const double* e_kl{nullptr};  // [m * r] row-major
+};
+
+/** Variable-size exchange-ring GEMM item sharing resident E_kl[key_idx] across CC & Lambda:
+ *  - transpose_e == true  (forward): out[r, n_cols] = E_kl[m, r]^T * rhs[m, n_cols]
+ *  - transpose_e == false (reverse): out[m, n_cols] = E_kl[m, r]   * rhs[r, n_cols] */
+struct SparseCudaExchGemmItem {
+  std::size_t key_idx{0};
+  std::size_t m{0};
+  std::size_t r{0};
+  std::size_t n_cols{0};
+  const double* e_kl{nullptr};  // [m * r] (used for streaming fallback when resident cache evicted)
+  const double* rhs{nullptr};   // [transpose_e ? m : r, n_cols]
+  double* out{nullptr};         // [transpose_e ? r : m, n_cols]
+};
+
+/** Execute batched variable-shape exchange-ring E_kl GEMMs on GPU with persistent resident E_kl
+ *  caching keyed by `exch_e_generation`, enforcing `device_memory_budget_bytes` (0 = unlimited). */
+[[nodiscard]] std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
+    bool transpose_e, std::uint64_t exch_e_generation,
+    const std::vector<SparseCudaExchKey>& resident_keys,
+    const std::vector<SparseCudaExchGemmItem>& items, std::size_t device_memory_budget_bytes = 0,
     SparseCudaContext* existing_context = nullptr, SparseCudaTelemetry* telemetry = nullptr);
 
 /** Compiler-generated CUDA AOT batch for localized CCSD forward Coulomb ring:

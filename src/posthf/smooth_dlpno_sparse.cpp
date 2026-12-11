@@ -5359,21 +5359,42 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       }
     }
 
-    // Helper: assemble compressed W_bar[rt, rt, rt] and V_bar[rt, rt, rt] for one active triple t
-    // in O(r_t^3) scratch memory (and strictly O(1) auxiliary/AO work when local fitting is ON!).
-    auto build_triple_wv = [&](std::size_t tid, std::vector<double>& w_out,
-                               std::vector<double>& v_out) {
+    // Helper: assemble compressed W_bar[rt, rt, rt] and V_bar[rt, rt, rt] for a chunk of active
+    // triples in O(chunk * r_t^3) scratch memory, batching CUDA Term-1 GEMMs across the entire
+    // chunk by (r_pad, r_pair_pad) bucket to eliminate per-triple GPU synchronization (#3621 §5).
+    static constexpr int kPerms[6][4] = {
+        {0, 1, 2, 0}, {1, 0, 2, 0}, {0, 2, 1, 1}, {2, 0, 1, 1}, {1, 2, 0, 2}, {2, 1, 0, 2},
+    };
+    struct TripleWvPrep {
+      std::size_t tid{0};
+      std::size_t rt{0};
+      std::size_t m_aux_t{0};
+      LocalFitFactor t_fit{};
+      bool use_lfit{false};
+      bool active{false};
+      std::vector<double> bov_t[3];
+      std::vector<double> s_split[3];
+      std::vector<double> g_dbc_split[3];
+      std::size_t pid_split[3] = {kInvalidPair, kInvalidPair, kInvalidPair};
+      std::vector<double> t_proj[6];
+      std::size_t r01[6] = {0, 0, 0, 0, 0, 0};
+      bool has_term1[6] = {false, false, false, false, false, false};
+      std::vector<double> cuda_wr_term1[6];
+      bool used_cuda_term1{false};
+    };
+
+    auto prep_triple_wv = [&](std::size_t tid, TripleWvPrep& out) {
+      out = TripleWvPrep{};
+      out.tid = tid;
       const auto& tr = triples[tid];
       const std::size_t rt = tr.r_tno;
-      const std::size_t rt2 = rt * rt;
-      const std::size_t rt3 = rt2 * rt;
-      w_out.assign(rt3, 0.0);
-      v_out.assign(rt3, 0.0);
+      out.rt = rt;
       if (rt == 0) return;
+      const std::size_t rt2 = rt * rt;
 
       const std::size_t occ3[3] = {tr.i, tr.j, tr.k};
       std::size_t m_aux_t = naux;
-      LocalFitFactor t_fit{};
+      LocalFitFactor& t_fit = out.t_fit;
       bool use_lfit_this_triple = false;
       if (use_trip_lfit) {
         std::vector<double> w_aux_t(naux, 0.0);
@@ -5408,7 +5429,10 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           }
         }
       }
-      std::vector<double> bov_t[3];
+      out.m_aux_t = m_aux_t;
+      out.use_lfit = use_lfit_this_triple;
+      out.active = true;
+      std::vector<double>(&bov_t)[3] = out.bov_t;
       std::vector<double> bvv_qt;
       std::vector<double> c_t_ao;
       std::vector<std::size_t> ao_t;
@@ -5480,9 +5504,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
       // Precompute the 3 unordered pair splits {(0,1)|2, (0,2)|1, (1,2)|0} ONCE each!
       static constexpr int kSplits[3][3] = {{0, 1, 2}, {0, 2, 1}, {1, 2, 0}};
-      std::vector<double> s_split[3];
-      std::vector<double> g_dbc_split[3];
-      std::size_t pid_split[3] = {kInvalidPair, kInvalidPair, kInvalidPair};
+      std::vector<double>(&s_split)[3] = out.s_split;
+      std::vector<double>(&g_dbc_split)[3] = out.g_dbc_split;
+      std::size_t (&pid_split)[3] = out.pid_split;
 
       // For local-fit triples, build the half-transformed AO-TNO tensor
       //   tmp_half[u, q * rt + b] = sum_{nu in ao_ovlp_nbrs[ao_u[u]] ∩ ao_t} (ao_u[u] nu | s_q)
@@ -5616,21 +5640,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         }
       }
 
-      // The 6 S_3 permutations of (0, 1, 2): perm_list[s] = {p0, p1, p2} with split index.
-      static constexpr int kPerms[6][4] = {
-          {0, 1, 2, 0}, {1, 0, 2, 0}, {0, 2, 1, 1}, {2, 0, 1, 1}, {1, 2, 0, 2}, {2, 1, 0, 2},
-      };
-
 #if GENERATIVEQC_HAS_CUDA
-      // When use_cuda is enabled, execute all active Term-1 contractions for this triple in a
-      // single padded GPU strided-batched GEMM via run_sparse_dlpno_triples_gemm_batch_cuda!
-      std::vector<std::vector<double>> cuda_wr_term1(6);
-      bool used_cuda_term1 = false;
       if (options.use_cuda && rt > 0) {
-        std::vector<int> active_s;
-        std::vector<std::vector<double>> t_proj_list;
-        std::vector<std::size_t> r01_list;
-        std::size_t max_r01 = 0;
         for (int s = 0; s < 6; ++s) {
           const int p0 = kPerms[s][0];
           const int p1 = kPerms[s][1];
@@ -5644,65 +5655,36 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const std::size_t r01 = sp01.r_pno;
           std::vector<double> tc01;
           build_coupled_t2(sp01, tc01);
-          std::vector<double> t_proj(rt * r01, 0.0);
+          out.t_proj[s].assign(rt * r01, 0.0);
           const char tr_t = (o0 <= o1) ? 'N' : 'T';
           tensor::cpu_gemm('N', tr_t, rt, r01, r01, s_split[sp_idx].data(), tc01.data(),
-                           t_proj.data(), 1.0, 0.0, plan);
+                           out.t_proj[s].data(), 1.0, 0.0, plan);
           stats.contraction_flops += 2 * rt * r01 * r01;
-          active_s.push_back(s);
-          t_proj_list.push_back(std::move(t_proj));
-          r01_list.push_back(r01);
-          max_r01 = std::max(max_r01, r01);
-        }
-        if (!active_s.empty() && max_r01 > 0) {
-          const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
-          const std::size_t r_pad = checked_ceil_align(rt, align);
-          const std::size_t r_pair_pad = checked_ceil_align(max_r01, align);
-          const std::size_t m_dim = checked_mul_size(r_pad, r_pad, "CUDA triples r_pad^2");
-          const std::size_t lhs_stride = checked_mul_size(m_dim, r_pair_pad, "CUDA triples lhs");
-          const std::size_t rhs_stride = checked_mul_size(r_pair_pad, r_pad, "CUDA triples rhs");
-          const std::size_t out_stride = checked_mul_size(m_dim, r_pad, "CUDA triples out");
-          SparseCudaTriplesContractionBatch tbatch{};
-          tbatch.n_triples = active_s.size();
-          tbatch.r_pad = r_pad;
-          tbatch.r_pair_pad = r_pair_pad;
-          tbatch.lhs.assign(checked_mul_size(tbatch.n_triples, lhs_stride, "tbatch lhs"), 0.0);
-          tbatch.rhs.assign(checked_mul_size(tbatch.n_triples, rhs_stride, "tbatch rhs"), 0.0);
-          for (std::size_t slot = 0; slot < active_s.size(); ++slot) {
-            const int sp_idx = kPerms[active_s[slot]][3];
-            const std::size_t r01 = r01_list[slot];
-            const auto& g_dbc = g_dbc_split[sp_idx];
-            const auto& t_proj = t_proj_list[slot];
-            double* dst_lhs = tbatch.lhs.data() + slot * lhs_stride;
-            for (std::size_t bc = 0; bc < rt2; ++bc) {
-              for (std::size_t d = 0; d < r01; ++d) {
-                dst_lhs[bc * r_pair_pad + d] = g_dbc[d * rt2 + bc];
-              }
-            }
-            double* dst_rhs = tbatch.rhs.data() + slot * rhs_stride;
-            for (std::size_t d = 0; d < r01; ++d) {
-              for (std::size_t a = 0; a < rt; ++a) {
-                dst_rhs[d * r_pad + a] = t_proj[a * r01 + d];
-              }
-            }
-          }
-          stats.contraction_flops += run_sparse_dlpno_triples_gemm_batch_cuda(
-              tbatch, options.device_memory_budget_bytes, ccsd_cuda_ctx, &fwd_cuda_tel);
-          ++stats.gpu_triples_batches;
-          for (std::size_t slot = 0; slot < active_s.size(); ++slot) {
-            auto& wr_s = cuda_wr_term1[active_s[slot]];
-            wr_s.assign(rt3, 0.0);
-            const double* src_out = tbatch.out.data() + slot * out_stride;
-            for (std::size_t a = 0; a < rt; ++a) {
-              for (std::size_t bc = 0; bc < rt2; ++bc) {
-                wr_s[a * rt2 + bc] = src_out[bc * r_pad + a];
-              }
-            }
-          }
-          used_cuda_term1 = true;
+          out.r01[s] = r01;
+          out.has_term1[s] = true;
         }
       }
 #endif
+    };
+
+    auto finish_triple_wv = [&](const TripleWvPrep& prep, std::vector<double>& w_out,
+                                std::vector<double>& v_out) {
+      const auto& tr = triples[prep.tid];
+      const std::size_t rt = prep.rt;
+      const std::size_t rt2 = rt * rt;
+      const std::size_t rt3 = rt2 * rt;
+      w_out.assign(rt3, 0.0);
+      v_out.assign(rt3, 0.0);
+      if (!prep.active || rt == 0) return;
+
+      const std::size_t occ3[3] = {tr.i, tr.j, tr.k};
+      const std::size_t m_aux_t = prep.m_aux_t;
+      const auto& t_fit = prep.t_fit;
+      const bool use_lfit_this_triple = prep.use_lfit;
+      const auto& bov_t = prep.bov_t;
+      const auto& s_split = prep.s_split;
+      const auto& g_dbc_split = prep.g_dbc_split;
+      const auto& pid_split = prep.pid_split;
 
       std::vector<double> wr(rt3, 0.0);
       for (int s = 0; s < 6; ++s) {
@@ -5716,8 +5698,8 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
         // Term 1: +sum_d T2[o0, o1, a, d] * g_vvov[b, d, o2, c] reusing split cache!
 #if GENERATIVEQC_HAS_CUDA
-        if (used_cuda_term1) {
-          if (!cuda_wr_term1[s].empty()) wr = cuda_wr_term1[s];
+        if (prep.used_cuda_term1) {
+          if (!prep.cuda_wr_term1[s].empty()) wr = prep.cuda_wr_term1[s];
         } else
 #endif
         {
@@ -5839,6 +5821,92 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       }
     };
 
+    auto build_triples_wv_chunk = [&](const std::vector<std::size_t>& chunk_tids,
+                                      std::vector<std::vector<double>>& w_outs,
+                                      std::vector<std::vector<double>>& v_outs) {
+      const std::size_t nc = chunk_tids.size();
+      w_outs.resize(nc);
+      v_outs.resize(nc);
+      std::vector<TripleWvPrep> preps(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        prep_triple_wv(chunk_tids[c], preps[c]);
+      }
+#if GENERATIVEQC_HAS_CUDA
+      if (options.use_cuda) {
+        const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
+        std::map<std::pair<std::size_t, std::size_t>, std::vector<std::pair<std::size_t, int>>>
+            buckets;
+        for (std::size_t c = 0; c < nc; ++c) {
+          if (!preps[c].active || preps[c].rt == 0) continue;
+          const std::size_t r_pad = checked_ceil_align(preps[c].rt, align);
+          for (int s = 0; s < 6; ++s) {
+            if (!preps[c].has_term1[s] || preps[c].r01[s] == 0) continue;
+            const std::size_t r_pair_pad = checked_ceil_align(preps[c].r01[s], align);
+            buckets[{r_pad, r_pair_pad}].emplace_back(c, s);
+            preps[c].used_cuda_term1 = true;
+          }
+        }
+        for (const auto& [dims, entries] : buckets) {
+          const std::size_t r_pad = dims.first;
+          const std::size_t r_pair_pad = dims.second;
+          const std::size_t m_dim = checked_mul_size(r_pad, r_pad, "CUDA triples r_pad^2");
+          const std::size_t lhs_stride = checked_mul_size(m_dim, r_pair_pad, "CUDA triples lhs");
+          const std::size_t rhs_stride = checked_mul_size(r_pair_pad, r_pad, "CUDA triples rhs");
+          const std::size_t out_stride = checked_mul_size(m_dim, r_pad, "CUDA triples out");
+          SparseCudaTriplesContractionBatch tbatch{};
+          tbatch.n_triples = entries.size();
+          tbatch.r_pad = r_pad;
+          tbatch.r_pair_pad = r_pair_pad;
+          tbatch.lhs.assign(checked_mul_size(tbatch.n_triples, lhs_stride, "tbatch lhs"), 0.0);
+          tbatch.rhs.assign(checked_mul_size(tbatch.n_triples, rhs_stride, "tbatch rhs"), 0.0);
+          for (std::size_t slot = 0; slot < entries.size(); ++slot) {
+            const std::size_t c = entries[slot].first;
+            const int s = entries[slot].second;
+            const auto& prep = preps[c];
+            const std::size_t rt = prep.rt;
+            const std::size_t rt2 = rt * rt;
+            const int sp_idx = kPerms[s][3];
+            const std::size_t r01 = prep.r01[s];
+            const auto& g_dbc = prep.g_dbc_split[sp_idx];
+            const auto& t_proj = prep.t_proj[s];
+            double* dst_lhs = tbatch.lhs.data() + slot * lhs_stride;
+            for (std::size_t bc = 0; bc < rt2; ++bc) {
+              for (std::size_t d = 0; d < r01; ++d) {
+                dst_lhs[bc * r_pair_pad + d] = g_dbc[d * rt2 + bc];
+              }
+            }
+            double* dst_rhs = tbatch.rhs.data() + slot * rhs_stride;
+            for (std::size_t d = 0; d < r01; ++d) {
+              for (std::size_t a = 0; a < rt; ++a) {
+                dst_rhs[d * r_pad + a] = t_proj[a * r01 + d];
+              }
+            }
+          }
+          stats.contraction_flops += run_sparse_dlpno_triples_gemm_batch_cuda(
+              tbatch, options.device_memory_budget_bytes, ccsd_cuda_ctx, &fwd_cuda_tel);
+          ++stats.gpu_triples_batches;
+          for (std::size_t slot = 0; slot < entries.size(); ++slot) {
+            const std::size_t c = entries[slot].first;
+            const int s = entries[slot].second;
+            const std::size_t rt = preps[c].rt;
+            const std::size_t rt2 = rt * rt;
+            auto& wr_s = preps[c].cuda_wr_term1[s];
+            wr_s.assign(rt * rt2, 0.0);
+            const double* src_out = tbatch.out.data() + slot * out_stride;
+            for (std::size_t a = 0; a < rt; ++a) {
+              for (std::size_t bc = 0; bc < rt2; ++bc) {
+                wr_s[a * rt2 + bc] = src_out[bc * r_pad + a];
+              }
+            }
+          }
+        }
+      }
+#endif
+      for (std::size_t c = 0; c < nc; ++c) {
+        finish_triple_wv(preps[c], w_outs[c], v_outs[c]);
+      }
+    };
+
     if (options.triples_model == SmoothTriplesModel::LocalT0) {
       // Streaming (T0): O(r_tno^3) scratch memory, ZERO persistent T3 storage!
       const std::size_t max_rt = stats.max_tno_rank;
@@ -5876,30 +5944,60 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           options.host_memory_budget_bytes, "streaming (T0) triples");
 
       double e_t0 = 0.0;
-      std::vector<double> w_bar, v_bar, t3_buf;
+      std::size_t t0_chunk_sz = 1;
+#if GENERATIVEQC_HAS_CUDA
+      if (options.use_cuda) {
+        t0_chunk_sz = 64;
+        if (options.host_memory_budget_bytes > 0) {
+          const std::size_t used_base =
+              base_df_bytes + pno_state_bytes + bvv_pno_bytes + triple_diag_bytes + stream_bytes;
+          const std::size_t per_trip_est =
+              std::max<std::size_t>(1, 3 * max_rt3 * sizeof(double) + wv_ws_bytes);
+          const std::size_t avail = (options.host_memory_budget_bytes > used_base)
+                                        ? (options.host_memory_budget_bytes - used_base)
+                                        : 0;
+          t0_chunk_sz =
+              std::max<std::size_t>(1, std::min<std::size_t>(64, 1 + avail / per_trip_est));
+        }
+      }
+#endif
+      std::vector<double> t3_buf;
+      std::vector<std::size_t> active_tids;
+      active_tids.reserve(n_triples);
       for (std::size_t tid = 0; tid < n_triples; ++tid) {
-        auto& tr = triples[tid];
-        const std::size_t rt = tr.r_tno;
-        if (rt == 0) continue;
-        build_triple_wv(tid, w_bar, v_bar);
-        t3_buf.assign(rt * rt * rt, 0.0);
-        const double f_occ =
-            f_loc[tr.i * n_mo + tr.i] + f_loc[tr.j * n_mo + tr.j] + f_loc[tr.k * n_mo + tr.k];
-        for (std::size_t a = 0; a < rt; ++a) {
-          const double ea = tr.eps_tno[a];
-          for (std::size_t b = 0; b < rt; ++b) {
-            const double eb = tr.eps_tno[b];
-            for (std::size_t c = 0; c < rt; ++c) {
-              const std::size_t idx = (a * rt + b) * rt + c;
-              t3_buf[idx] = w_bar[idx] / (f_occ - ea - eb - tr.eps_tno[c]);
+        if (triples[tid].r_tno > 0) active_tids.push_back(tid);
+      }
+      for (std::size_t off = 0; off < active_tids.size(); off += t0_chunk_sz) {
+        const std::size_t cnt = std::min(t0_chunk_sz, active_tids.size() - off);
+        std::vector<std::size_t> chunk_tids(
+            active_tids.begin() + static_cast<std::ptrdiff_t>(off),
+            active_tids.begin() + static_cast<std::ptrdiff_t>(off + cnt));
+        std::vector<std::vector<double>> w_chunk, v_chunk;
+        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk);
+        for (std::size_t c = 0; c < cnt; ++c) {
+          auto& tr = triples[chunk_tids[c]];
+          const std::size_t rt = tr.r_tno;
+          const auto& w_bar = w_chunk[c];
+          const auto& v_bar = v_chunk[c];
+          t3_buf.assign(rt * rt * rt, 0.0);
+          const double f_occ =
+              f_loc[tr.i * n_mo + tr.i] + f_loc[tr.j * n_mo + tr.j] + f_loc[tr.k * n_mo + tr.k];
+          for (std::size_t a = 0; a < rt; ++a) {
+            const double ea = tr.eps_tno[a];
+            for (std::size_t b = 0; b < rt; ++b) {
+              const double eb = tr.eps_tno[b];
+              for (std::size_t c_idx = 0; c_idx < rt; ++c_idx) {
+                const std::size_t idx = (a * rt + b) * rt + c_idx;
+                t3_buf[idx] = w_bar[idx] / (f_occ - ea - eb - tr.eps_tno[c_idx]);
+              }
             }
           }
-        }
-        e_t0 += tr.mult * tr.w_trip * spin_adapted_triple_energy(t3_buf, v_bar, rt);
-        if (options.compute_forces) {
-          tr.w_block = w_bar;
-          tr.v_block = v_bar;
-          tr.t3_block = t3_buf;
+          e_t0 += tr.mult * tr.w_trip * spin_adapted_triple_energy(t3_buf, v_bar, rt);
+          if (options.compute_forces) {
+            tr.w_block = std::move(w_chunk[c]);
+            tr.v_block = std::move(v_chunk[c]);
+            tr.t3_block = t3_buf;
+          }
         }
       }
       result.triples_energy = e_t0;
@@ -5952,20 +6050,48 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
       std::vector<std::vector<double>> w_blocks(n_triples), v_blocks(n_triples),
           t3_blocks(n_triples);
+      std::size_t t1_chunk_sz = 1;
+#if GENERATIVEQC_HAS_CUDA
+      if (options.use_cuda) {
+        t1_chunk_sz = 64;
+        if (options.host_memory_budget_bytes > 0) {
+          const std::size_t avail = (options.host_memory_budget_bytes > t1_live_with_diis)
+                                        ? (options.host_memory_budget_bytes - t1_live_with_diis)
+                                        : 0;
+          t1_chunk_sz = std::max<std::size_t>(
+              1, std::min<std::size_t>(
+                     64, 1 + avail / std::max<std::size_t>(1, t1_transform_ws_bytes)));
+        }
+      }
+#endif
+      std::vector<std::size_t> active_t1_tids;
+      active_t1_tids.reserve(n_triples);
       for (std::size_t tid = 0; tid < n_triples; ++tid) {
-        const auto& tr = triples[tid];
-        const std::size_t rt = tr.r_tno;
-        if (rt == 0) continue;
-        build_triple_wv(tid, w_blocks[tid], v_blocks[tid]);
-        t3_blocks[tid].assign(rt * rt * rt, 0.0);
-        const double f_occ =
-            f_loc[tr.i * n_mo + tr.i] + f_loc[tr.j * n_mo + tr.j] + f_loc[tr.k * n_mo + tr.k];
-        for (std::size_t a = 0; a < rt; ++a) {
-          for (std::size_t b = 0; b < rt; ++b) {
-            for (std::size_t c = 0; c < rt; ++c) {
-              const std::size_t idx = (a * rt + b) * rt + c;
-              t3_blocks[tid][idx] =
-                  w_blocks[tid][idx] / (f_occ - tr.eps_tno[a] - tr.eps_tno[b] - tr.eps_tno[c]);
+        if (triples[tid].r_tno > 0) active_t1_tids.push_back(tid);
+      }
+      for (std::size_t off = 0; off < active_t1_tids.size(); off += t1_chunk_sz) {
+        const std::size_t cnt = std::min(t1_chunk_sz, active_t1_tids.size() - off);
+        std::vector<std::size_t> chunk_tids(
+            active_t1_tids.begin() + static_cast<std::ptrdiff_t>(off),
+            active_t1_tids.begin() + static_cast<std::ptrdiff_t>(off + cnt));
+        std::vector<std::vector<double>> w_chunk, v_chunk;
+        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk);
+        for (std::size_t c = 0; c < cnt; ++c) {
+          const std::size_t tid = chunk_tids[c];
+          const auto& tr = triples[tid];
+          const std::size_t rt = tr.r_tno;
+          w_blocks[tid] = std::move(w_chunk[c]);
+          v_blocks[tid] = std::move(v_chunk[c]);
+          t3_blocks[tid].assign(rt * rt * rt, 0.0);
+          const double f_occ =
+              f_loc[tr.i * n_mo + tr.i] + f_loc[tr.j * n_mo + tr.j] + f_loc[tr.k * n_mo + tr.k];
+          for (std::size_t a = 0; a < rt; ++a) {
+            for (std::size_t b = 0; b < rt; ++b) {
+              for (std::size_t c_idx = 0; c_idx < rt; ++c_idx) {
+                const std::size_t idx = (a * rt + b) * rt + c_idx;
+                t3_blocks[tid][idx] = w_blocks[tid][idx] /
+                                      (f_occ - tr.eps_tno[a] - tr.eps_tno[b] - tr.eps_tno[c_idx]);
+              }
             }
           }
         }

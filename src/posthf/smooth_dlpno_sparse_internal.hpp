@@ -368,12 +368,21 @@ struct SparseLocalCcContext {
   std::vector<std::vector<std::pair<std::size_t, std::size_t>>> exch_nz_pairs_static;  // [n_occ]
   std::vector<std::vector<std::size_t>> exch_ao_ik_static;                             // [n_occ]
   std::vector<std::vector<std::size_t>> exch_ao_rho_static;                            // [n_occ]
+  /** Monotonic generation token for static undressed b_vv_pno0 on GPU across T1=0 iterations. */
+  std::uint64_t cuda_static_bvv_generation{0};
+  /** Monotonic generation token for static exch_e_kl[k][ls] resident on GPU across CC & Lambda. */
+  std::uint64_t cuda_exch_e_generation{0};
+  /** Flat key offset per orbital k into resident E_kl key table. */
+  std::vector<std::size_t> exch_key_offsets;
+  std::size_t exch_total_keys{0};
   std::size_t total_bytes{0};
 };
 
 /** Compact O(N) forward cache saved at converged CCSD for exact reverse-mode Lambda & pullback. */
 struct SparseLocalCcForwardCache {
   bool t1_nonzero{false};
+  /** Monotonic generation token for converged bt_vv_p on GPU across all Lambda iterations. */
+  std::uint64_t cuda_btvv_generation{0};
   std::vector<double> t1_ao;                     // [n_occ * nbf]
   std::vector<double> lam_p_ao;                  // [n_occ * nbf]
   std::vector<std::vector<double>> h_t1_orb;     // [n_occ][m_union * nbf]
@@ -410,6 +419,10 @@ struct SparseLocalCcForwardCache {
       exch_g1_ksl;  // [n_occ][nj][nl_j][mk * rl]
   std::vector<std::vector<std::vector<std::vector<double>>>>
       exch_g2_ksl;  // [n_occ][nj][nl_j][mk * rl]
+  // Converged exchange-ring W1/W2 tensors [n_occ][nj][act_i_idx][r_ik * r_ij] reused across all
+  // Lambda iterations (!need_integral_vjp), eliminating redundant O(N) forward recomputation.
+  std::vector<std::vector<std::vector<std::vector<double>>>> exch_w1_p;
+  std::vector<std::vector<std::vector<std::vector<double>>>> exch_w2_p;
 };
 
 /** Populate static O(N) caches inside SparseLocalCcContext once local_3c is ready. */

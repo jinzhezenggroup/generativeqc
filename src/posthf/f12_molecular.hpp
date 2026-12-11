@@ -151,6 +151,11 @@ struct MolecularDfMp2F12Options {
   /** Optional host/device memory budgets in bytes (0 = auto, #3602 §5). */
   std::size_t host_memory_budget_bytes{0};
   std::size_t device_memory_budget_bytes{0};
+  /** Enable CUDA acceleration for AO<->MO transforms, extended DF Fock, CABS, Coulomb fit
+   *  response, MO<->AO pullbacks, and CPHF Fock responses inside `MolecularF12ForceSession`
+   *  (#3621 §5). */
+  bool use_cuda{false};
+  int cuda_device_id{0};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
@@ -548,6 +553,12 @@ struct FullMolecularF12Bundle;
 struct FullMolecularUhfF12Bundle;
 }  // namespace detail
 
+#if GENERATIVEQC_HAS_CUDA
+namespace cuda_ops {
+struct MolF12CudaContext;
+}  // namespace cuda_ops
+#endif
+
 /** Reusable closed-shell RHF F12 preparation and exact nuclear-force pullback session (#3530).
  *
  * Allows downstream correlated owners (`f12_ccsd.cpp`) to reuse the identical DF-RHF reference,
@@ -579,6 +590,9 @@ class MolecularF12ForceSession {
   [[nodiscard]] std::vector<double> pullback_forces(const MolecularF12RiCotangents& cot,
                                                     std::size_t& work_acc,
                                                     bool* used_ozaki_out = nullptr) const;
+#if GENERATIVEQC_HAS_CUDA
+  [[nodiscard]] cuda_ops::MolF12CudaContext* cuda_context() const noexcept;
+#endif
 
  private:
   explicit MolecularF12ForceSession(std::shared_ptr<detail::FullMolecularF12Bundle> impl);

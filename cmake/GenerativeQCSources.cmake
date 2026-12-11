@@ -167,6 +167,7 @@ function(generativeqc_add_posthf_cc_sources target)
       src/posthf/smooth_dlpno_spatial_cuda.cu
       src/posthf/smooth_dlpno_triples_cuda.cu
       src/posthf/smooth_dlpno_uhf_cuda.cu
+      src/posthf/smooth_dlpno_local_f12_cuda.cu
       src/posthf/smooth_dlpno_sparse_cuda.cu
       src/cc/df_triples_cuda.cu
       src/cc/df_lambda_cuda.cu
