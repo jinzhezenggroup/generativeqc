@@ -996,22 +996,25 @@ void test_uhf_f12_sr_and_upstream_f12_focal_integration() {
     require(std::isfinite(r_mp2_uhf.total_energy) && r_mp2_uhf.triples_energy == 0.0,
             "MP2-only UHF Smooth request with triples_model=TPlus must skip triples");
 
-    // UHF dedicated CC slot with separate df_jk_aux_system must throw even when do_f12=false.
-    SmoothDlpnoFocalRequest bad_uhf_jk{};
-    bad_uhf_jk.primary_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
-    bad_uhf_jk.ccsd_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
-    bad_uhf_jk.ccsd_slot->df_jk_aux_system = bad_uhf_jk.ccsd_slot->df_aux_system;
-    bad_uhf_jk.enable_f12 = false;
-    bad_uhf_jk.force_uhf = true;
-    bad_uhf_jk.include_ccsd = true;
-    bool uhf_jk_threw = false;
-    try {
-      (void)execute_smooth_dlpno_focal_energy_cpu(bad_uhf_jk);
-    } catch (const std::invalid_argument&) {
-      uhf_jk_threw = true;
-    }
-    require(uhf_jk_threw,
-            "UHF Smooth slot with df_jk_aux_system must throw even when do_f12=false");
+    // UHF dedicated CC slot with separate df_jk_aux_system is now supported natively (#3621 §2c)
+    // and must match the identical combined-aux run cleanly even when enable_f12=false.
+    SmoothDlpnoFocalRequest uhf_jk_req{};
+    uhf_jk_req.primary_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
+    uhf_jk_req.ccsd_slot = build_slot(lih, 0, 1, 2, false, false, 1.0);
+    uhf_jk_req.ccsd_slot->df_jk_aux_system = uhf_jk_req.ccsd_slot->df_aux_system;
+    uhf_jk_req.enable_f12 = false;
+    uhf_jk_req.force_uhf = true;
+    uhf_jk_req.include_ccsd = true;
+    uhf_jk_req.uhf_options.mode = SmoothPnoMode::FullCanonical;
+    const auto r_uhf_jk = execute_smooth_dlpno_focal_energy_cpu(uhf_jk_req);
+    uhf_jk_req.ccsd_slot->df_jk_aux_system.reset();
+    const auto r_uhf_no_jk = execute_smooth_dlpno_focal_energy_cpu(uhf_jk_req);
+    std::cout << "[uhf-jk-parity] E_jk=" << std::setprecision(12) << r_uhf_jk.total_energy
+              << " E_nojk=" << r_uhf_no_jk.total_energy
+              << " diff=" << std::abs(r_uhf_jk.total_energy - r_uhf_no_jk.total_energy) << "\n";
+    require(std::isfinite(r_uhf_jk.total_energy) &&
+                std::abs(r_uhf_jk.total_energy - r_uhf_no_jk.total_energy) < 1.0e-10,
+            "UHF Smooth slot with df_jk_aux_system must match combined-aux energy (#3621 §2c)");
 
     // delta_sr_slot.options.unrestricted=true on closed-shell primary preserves delta_sr_uhf.
     SmoothDlpnoFocalRequest sr_uhf_req{};
