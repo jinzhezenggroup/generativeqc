@@ -457,12 +457,21 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
   std::cout << "[Test 6] #3621 §4 Same-finite-domain nonzero-T1 sparse local-fit vs dense parity "
                "(residual, energy, force)..."
             << std::endl;
-  const auto atoms = make_stretched_h2o_atoms();
+  // Non-planar asymmetric distorted H2O2 so no mirror plane can zero out a lone-pair atomic
+  // population d_atom[i, A] under exact symmetry (guarantees w_fit_atom == 1.0 across every pair
+  // on both LAPACK and scalar Jacobi eigensolvers).
+  const std::vector<core::Atom> atoms = {
+      core::Atom{8, {0.00, 0.00, 0.00}},
+      core::Atom{8, {0.00, 0.00, 2.78}},
+      core::Atom{1, {1.48, 0.36, -0.52}},
+      core::Atom{1, {-0.72, 1.38, 3.31}},
+  };
   auto [obs, aux] = make_system(atoms, "6-31g", "def2-svp-rifit");
 
   auto make_finite_domain_opts = [](bool use_local_fit) {
     SparseDlpnoOptions opts{};
     opts.mode = SmoothPnoMode::SmoothQuintic;
+    opts.n_frozen_core = 2;
     opts.pno_lo = 1.0e-5;
     opts.pno_hi = 5.0e-4;
     opts.kappa = 1.0;
@@ -471,11 +480,11 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
     opts.pao_lo = 1.0e-4;
     opts.pao_hi = 5.0e-2;
     opts.enable_local_fitting = use_local_fit;
-    // Unit fit weights on every atom (d_atom > 1e-30 everywhere on stretched H2O) so the
+    // Unit fit weights on every atom (min d_atom >> 1e-12 on non-planar distorted H2O2) so the
     // local-fit sparse CCSD engine (zero global b_oo/b_ov/b_vv) solves the EXACT same finite
     // PAO+PNO+pair-screened nonzero-T1 algebraic equations as the dense global-T1-dressed path!
     opts.fit_lo = 0.0;
-    opts.fit_hi = 1.0e-30;
+    opts.fit_hi = 1.0e-12;
     opts.fit_gamma = 1.0;
     opts.enable_pair_screening = true;
     opts.pair_lo = 1.0e-4;
@@ -673,6 +682,7 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
                                      0.3, 0.0, 0.1, 0.4, 0.0, -0.1, 0.5};
     auto [obs_c, aux_c] = make_system(complex_atoms, "sto-3g", "def2-svp-rifit");
     auto opts_sub = make_finite_domain_opts(/*use_local_fit=*/true);
+    opts_sub.n_frozen_core = 0;
     opts_sub.fit_lo = 1.0e-2;
     opts_sub.fit_hi = 2.0e-1;
     opts_sub.compute_forces = true;

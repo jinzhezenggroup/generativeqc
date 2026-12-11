@@ -542,14 +542,15 @@ void test_public_p4_two_cardinal_pair_local_f12() {
  * directional FD for both Pair-Local MP2-F12 and Sparse PNO CCSD-F12b + BLAS-GEMM LMP2. */
 void test_ao_factorized_compressed_ri_trimer_fd() {
   std::cout << "[Test 5] #3621 §4 AO-factorized compressed-RI (H2O)3 directional FD...\n";
-  std::vector<core::Atom> atoms;
-  for (int m = 0; m < 3; ++m) {
-    const double x0 = static_cast<double>(m) * 6.0;
-    const double sgn = (m % 2 == 0) ? 1.0 : -1.0;
-    atoms.push_back(core::Atom{8, {x0, 0.0, 0.0}});
-    atoms.push_back(core::Atom{1, {x0 + 1.43, sgn * 1.11, 0.0}});
-    atoms.push_back(core::Atom{1, {x0 - 1.43, sgn * 1.11, 0.0}});
-  }
+  // Non-planar asymmetric water trimer (breaks C_s mirror-plane and outer-monomer reflection
+  // degeneracies so Pipek-Mezey has a strictly well-conditioned Hessian under every eigensolver).
+  const std::vector<core::Atom> atoms = {
+      core::Atom{8, {0.00, 0.00, 0.00}},    core::Atom{1, {1.46, 1.08, 0.18}},
+      core::Atom{1, {-1.38, 1.19, -0.14}},  core::Atom{8, {5.75, 0.22, 0.35}},
+      core::Atom{1, {7.12, -0.92, 0.56}},   core::Atom{1, {4.35, -0.84, 0.08}},
+      core::Atom{8, {11.85, -0.18, -0.25}}, core::Atom{1, {13.29, 0.89, -0.05}},
+      core::Atom{1, {10.44, 0.96, -0.52}},
+  };
   const std::size_t coord = 9;  // central O x-coordinate
   const double h = 1.0e-4;
   auto run_trimer = [&](const std::vector<core::Atom>& geom, bool with_forces) {
