@@ -1983,9 +1983,16 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   f12_opts.device_memory_budget_bytes = options.device_memory_budget_bytes;
   f12_opts.linalg_plan = plan;
 
+  // Only retain the extra OBS-only 3-center panel when the sparse local-CC path can consume it
+  // (never during triples runs, where sparse local-CC is inactive and host budgets remain tight).
+  const bool want_sparse_cc_obs_3c =
+      options.include_ccsd && options.enable_local_fitting &&
+      (options.enable_pair_screening || options.enable_pno_filter || options.enable_pao_domain) &&
+      (options.triples_model == SmoothTriplesModel::None);
   const auto session = f12::MolecularF12ForceSession::prepare(
       obs_system, cabs_system, df_aux_system, options.compute_forces, f12_opts,
-      /*build_obs_corr_df=*/options.include_ccsd, /*retain_local_f12_domain_data=*/true);
+      /*build_obs_corr_df=*/options.include_ccsd, /*retain_local_f12_domain_data=*/true,
+      /*retain_obs_three_center_corr=*/want_sparse_cc_obs_3c);
   const auto& state = session.state();
   const std::size_t n_occ_full = state.n_occ;
   const auto occ_space = f12::resolve_molecular_occupied_space_cpu(
@@ -2030,9 +2037,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     const std::size_t f12_active_est = (options.enable_f12 && n_cabs > 0) ? 1U : 0U;
     // Retained session tensors + per-pair auxiliary/RI slices (7 per occupied side when F12 is
     // active, 1 otherwise) + active dense virtual projectors + O(O^2 V^2) integrals/amplitudes.
-    const std::size_t session_elems =
+    const std::size_t session_elems = checked_add(
         checked_add(checked_mul(n_aux, checked_mul(n_mo_full, n_mo_full)),
-                    checked_mul(n_aux, checked_mul(n_obs_ao, n_obs_ao)));
+                    checked_mul(n_aux, checked_mul(n_obs_ao, n_obs_ao))),
+        session.obs_three_center_corr().size());
     const std::size_t slices_per_pair = f12_active_est ? 7U : 1U;
     const std::size_t pair_slice_elems =
         checked_mul(n_pairs_est, checked_mul(slices_per_pair, checked_mul(n_aux, n_ri)));
@@ -4430,9 +4438,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     const auto& fq_red = diag ? blk.fit_i : blk.fit_j;
     const std::size_t fit_fam = fop.use_global_fit ? 0 : 1;
     const bool has_fit_cache = ri_slice_cache.active && ri_slice_cache.family_present[fit_fam] &&
-                               !ri_slice_cache.aux_union[p_act].empty();
+                               !ri_slice_cache.aux_union[p_act].empty() &&
+                               ops[b1]->fixed_indices.empty();
     const bool has_raw_cache = ri_slice_cache.active && ri_slice_cache.family_present[raw_fam] &&
-                               !ri_slice_cache.aux_union[p_act].empty();
+                               !ri_slice_cache.aux_union[p_act].empty() &&
+                               ops[b1]->fixed_indices.empty();
     if (b_l_r2_n1 != nullptr && r2 > 0 && n1 > 0 && !ops[b1]->use_global &&
         !ops[b1]->active_ao.empty() &&
         std::any_of(b_l_r2_n1, b_l_r2_n1 + r2 * n1, [](double v) { return v != 0.0; })) {
@@ -4473,9 +4483,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         !ops[b2]->active_ao.empty() &&
         std::any_of(b_r_r1_n2, b_r_r1_n2 + r1 * n2, [](double v) { return v != 0.0; })) {
       const bool has_fit_q = ri_slice_cache.active && ri_slice_cache.family_present[fit_fam] &&
-                             !ri_slice_cache.aux_union[q_act].empty();
+                             !ri_slice_cache.aux_union[q_act].empty() &&
+                             ops[b2]->fixed_indices.empty();
       const bool has_raw_q = ri_slice_cache.active && ri_slice_cache.family_present[raw_fam] &&
-                             !ri_slice_cache.aux_union[q_act].empty();
+                             !ri_slice_cache.aux_union[q_act].empty() &&
+                             ops[b2]->fixed_indices.empty();
       std::vector<double> fp1(m_fit * r1, 0.0), rp1(m_fit * r1, 0.0);
       for (std::size_t p = 0; p < m_fit; ++p) {
         std::copy_n(blk.fit_i.data() + p * r_ri + red_offs[b1], r1, fp1.data() + p * r1);

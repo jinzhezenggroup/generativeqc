@@ -1729,8 +1729,10 @@ inline void pullback_slice_right_block_perp_cached(
   const std::size_t n = op.n_orb;
   const std::size_t d = op.active_ao.size();
   if (op.use_global || m == 0 || k_rank == 0 || n == 0 || d == 0) return;
-  const bool cache_ok =
-      scache.active && scache.family_present[fam] && !scache.aux_union[i_act].empty();
+  // scache.xu stores X * U_raw^T (including fixed columns), so route cases with fixed columns
+  // through the exact direct pullback on op.u_act while preserving the cached fast path otherwise.
+  const bool cache_ok = scache.active && scache.family_present[fam] &&
+                        !scache.aux_union[i_act].empty() && op.fixed_indices.empty();
   if (!cache_ok) {
     pullback_slice_right_block_perp(fallback_src, m, src_ld, col_off, a_m, b_n, k_rank, op, u_bar_m,
                                     plan, work_acc);

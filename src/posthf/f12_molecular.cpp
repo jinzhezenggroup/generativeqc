@@ -911,7 +911,8 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
                                                        bool include_derivatives,
                                                        const MolecularDfMp2F12Options& options,
                                                        bool build_obs_corr_df = false,
-                                                       bool retain_local_f12_domain_data = false) {
+                                                       bool retain_local_f12_domain_data = false,
+                                                       bool retain_obs_three_center_corr = false) {
   validate_matching_atoms(obs_system, cabs_system, "CABS");
   validate_matching_atoms(obs_system, df_aux_system, "DF auxiliary");
   integrals::validate_f12_ecp_assignment(obs_system, cabs_system, df_aux_system);
@@ -1302,7 +1303,7 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_s
   bundle.linalg_plan = options.linalg_plan;
   if (build_obs_corr_df) {
     populate_obs_corr_df_tensors(bundle, obs_system, df_aux_system, options.linalg_plan);
-    if (retain_local_f12_domain_data && !bundle.df_coul_corr().three_center.empty()) {
+    if (retain_obs_three_center_corr && !bundle.df_coul_corr().three_center.empty()) {
       const std::size_t n_obs_ao_b = bundle.n_obs_ao;
       const std::size_t n_ri_ao_b = bundle.n_ri_ao;
       const std::size_t n_aux_b = bundle.state.n_aux;
@@ -2735,10 +2736,11 @@ MolecularF12ForceSession MolecularF12ForceSession::prepare(const core::System& o
                                                            bool with_derivatives,
                                                            const MolecularDfMp2F12Options& options,
                                                            bool build_obs_corr_df,
-                                                           bool retain_local_f12_domain_data) {
-  auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(
-      build_full_molecular_f12_bundle(obs_system, cabs_system, df_aux_system, with_derivatives,
-                                      options, build_obs_corr_df, retain_local_f12_domain_data));
+                                                           bool retain_local_f12_domain_data,
+                                                           bool retain_obs_three_center_corr) {
+  auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(build_full_molecular_f12_bundle(
+      obs_system, cabs_system, df_aux_system, with_derivatives, options, build_obs_corr_df,
+      retain_local_f12_domain_data, retain_obs_three_center_corr));
   return MolecularF12ForceSession(std::move(bundle));
 }
 
