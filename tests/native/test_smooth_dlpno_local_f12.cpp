@@ -883,6 +883,7 @@ void test_cuda_pair_local_f12_and_focal_parity_fd_and_budget() {
 
     SmoothPairLocalF12Options bounded_opts = opts;
     bounded_opts.device_memory_budget_bytes = 2ULL * 1024ULL * 1024ULL;
+    bounded_opts.host_memory_budget_bytes = 32ULL * 1024ULL * 1024ULL;
     const auto r_unb = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, opts);
     const auto r_bnd = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, bounded_opts);
     const double de_b = std::abs(r_bnd.total_energy - r_unb.total_energy);

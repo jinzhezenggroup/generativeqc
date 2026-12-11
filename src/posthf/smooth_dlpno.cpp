@@ -840,46 +840,87 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     //                           i, :]
     c.b_t = b_loc;
     if (n_occ > 0 && n_vir > 0 && n_aux > 0) {
-      // Batch auxiliary indices within a 16 MiB scratch cap so we never duplicate the full DF
-      // tensor while keeping a single fast GEMM pair when all `n_aux` fit in one batch.
+      // Batch auxiliary indices within a strict 16 MiB scratch cap by reusing two buffers
+      // (`buf_v` of size `pmo * n_vir` and `buf_o` of size `pmo * n_occ`, combined size exactly
+      // `p_block * n_mo * n_mo * sizeof(double)`) across the ket and bra updates. When a single
+      // auxiliary slice exceeds 16 MiB, tile rows/columns per auxiliary slice so peak scratch stays
+      // strictly <= 16 MiB without duplicating the full DF tensor.
       constexpr std::size_t kBtDressCapBytes = 16ULL << 20;
       const std::size_t bytes_per_p = std::max<std::size_t>(1, n_mo * n_mo * sizeof(double));
-      const std::size_t p_block =
-          std::min(n_aux, std::max<std::size_t>(1, kBtDressCapBytes / bytes_per_p));
-      const std::size_t max_pmo = p_block * n_mo;
-      std::vector<double> b_mo_v(max_pmo * n_vir, 0.0);
-      std::vector<double> d_mo_o(max_pmo * n_occ, 0.0);
-      std::vector<double> tmp_o_pm(n_occ * max_pmo, 0.0);
-      std::vector<double> d_v_pm(n_vir * max_pmo, 0.0);
-      for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
-        const std::size_t pb = std::min(p_block, n_aux - p0);
-        const std::size_t pmo = pb * n_mo;
-        const double* b_blk = b_loc.data() + p0 * n_mo * n_mo;
-        double* bt_blk = c.b_t.data() + p0 * n_mo * n_mo;
-        for (std::size_t r = 0; r < pmo; ++r) {
-          std::copy_n(b_blk + r * n_mo + n_occ, n_vir, b_mo_v.data() + r * n_vir);
-        }
-        tensor::cpu_gemm('N', 'T', pmo, n_occ, n_vir, b_mo_v.data(), t1.data(), d_mo_o.data(), 1.0,
-                         0.0, plan);
-        for (std::size_t r = 0; r < pmo; ++r) {
-          double* dst = bt_blk + r * n_mo;
-          const double* add = d_mo_o.data() + r * n_occ;
-          for (std::size_t i = 0; i < n_occ; ++i) dst[i] += add[i];
-        }
-        for (std::size_t lp = 0; lp < pb; ++lp) {
-          const double* btp = bt_blk + lp * n_mo * n_mo;
-          for (std::size_t i = 0; i < n_occ; ++i) {
-            std::copy_n(btp + i * n_mo, n_mo, tmp_o_pm.data() + (i * pb + lp) * n_mo);
+      if (bytes_per_p <= kBtDressCapBytes) {
+        const std::size_t p_block = std::min(n_aux, kBtDressCapBytes / bytes_per_p);
+        const std::size_t max_pmo = p_block * n_mo;
+        std::vector<double> buf_v(max_pmo * n_vir, 0.0);
+        std::vector<double> buf_o(max_pmo * n_occ, 0.0);
+        for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
+          const std::size_t pb = std::min(p_block, n_aux - p0);
+          const std::size_t pmo = pb * n_mo;
+          const double* b_blk = b_loc.data() + p0 * n_mo * n_mo;
+          double* bt_blk = c.b_t.data() + p0 * n_mo * n_mo;
+          // Ket update: buf_v holds B[:, :, vir] [pmo, n_vir], buf_o holds delta [pmo, n_occ].
+          for (std::size_t r = 0; r < pmo; ++r) {
+            std::copy_n(b_blk + r * n_mo + n_occ, n_vir, buf_v.data() + r * n_vir);
+          }
+          tensor::cpu_gemm('N', 'T', pmo, n_occ, n_vir, buf_v.data(), t1.data(), buf_o.data(), 1.0,
+                           0.0, plan);
+          for (std::size_t r = 0; r < pmo; ++r) {
+            double* dst = bt_blk + r * n_mo;
+            const double* add = buf_o.data() + r * n_occ;
+            for (std::size_t i = 0; i < n_occ; ++i) dst[i] += add[i];
+          }
+          // Bra update: reuse buf_o as tmp_o_pm [n_occ, pmo] and buf_v as d_v_pm [n_vir, pmo].
+          for (std::size_t lp = 0; lp < pb; ++lp) {
+            const double* btp = bt_blk + lp * n_mo * n_mo;
+            for (std::size_t i = 0; i < n_occ; ++i) {
+              std::copy_n(btp + i * n_mo, n_mo, buf_o.data() + (i * pb + lp) * n_mo);
+            }
+          }
+          tensor::cpu_gemm('T', 'N', n_vir, pmo, n_occ, t1.data(), buf_o.data(), buf_v.data(), -1.0,
+                           0.0, plan);
+          for (std::size_t lp = 0; lp < pb; ++lp) {
+            double* btp = bt_blk + lp * n_mo * n_mo;
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              double* dst = btp + (n_occ + a) * n_mo;
+              const double* add = buf_v.data() + (a * pb + lp) * n_mo;
+              for (std::size_t s = 0; s < n_mo; ++s) dst[s] += add[s];
+            }
           }
         }
-        tensor::cpu_gemm('T', 'N', n_vir, pmo, n_occ, t1.data(), tmp_o_pm.data(), d_v_pm.data(),
-                         -1.0, 0.0, plan);
-        for (std::size_t lp = 0; lp < pb; ++lp) {
-          double* btp = bt_blk + lp * n_mo * n_mo;
-          for (std::size_t a = 0; a < n_vir; ++a) {
-            double* dst = btp + (n_occ + a) * n_mo;
-            const double* add = d_v_pm.data() + (a * pb + lp) * n_mo;
-            for (std::size_t s = 0; s < n_mo; ++s) dst[s] += add[s];
+      } else {
+        // Low-scratch row/column-tiled fallback when a single [n_mo, n_mo] slice > 16 MiB.
+        const std::size_t bytes_per_line = std::max<std::size_t>(1, n_mo * sizeof(double));
+        const std::size_t tile =
+            std::min(n_mo, std::max<std::size_t>(1, kBtDressCapBytes / bytes_per_line));
+        std::vector<double> buf_v(tile * n_vir, 0.0);
+        std::vector<double> buf_o(tile * n_occ, 0.0);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          const double* bp = b_loc.data() + p * n_mo * n_mo;
+          double* btp = c.b_t.data() + p * n_mo * n_mo;
+          for (std::size_t r0 = 0; r0 < n_mo; r0 += tile) {
+            const std::size_t rb = std::min(tile, n_mo - r0);
+            for (std::size_t r = 0; r < rb; ++r) {
+              std::copy_n(bp + (r0 + r) * n_mo + n_occ, n_vir, buf_v.data() + r * n_vir);
+            }
+            tensor::cpu_gemm('N', 'T', rb, n_occ, n_vir, buf_v.data(), t1.data(), buf_o.data(), 1.0,
+                             0.0, plan);
+            for (std::size_t r = 0; r < rb; ++r) {
+              double* dst = btp + (r0 + r) * n_mo;
+              const double* add = buf_o.data() + r * n_occ;
+              for (std::size_t i = 0; i < n_occ; ++i) dst[i] += add[i];
+            }
+          }
+          for (std::size_t s0 = 0; s0 < n_mo; s0 += tile) {
+            const std::size_t sb = std::min(tile, n_mo - s0);
+            for (std::size_t i = 0; i < n_occ; ++i) {
+              std::copy_n(btp + i * n_mo + s0, sb, buf_o.data() + i * sb);
+            }
+            tensor::cpu_gemm('T', 'N', n_vir, sb, n_occ, t1.data(), buf_o.data(), buf_v.data(),
+                             -1.0, 0.0, plan);
+            for (std::size_t a = 0; a < n_vir; ++a) {
+              double* dst = btp + (n_occ + a) * n_mo + s0;
+              const double* add = buf_v.data() + a * sb;
+              for (std::size_t s = 0; s < sb; ++s) dst[s] += add[s];
+            }
           }
         }
       }

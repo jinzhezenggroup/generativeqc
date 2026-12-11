@@ -512,6 +512,37 @@ void test_cuda_bucketed_parity_and_budget() {
   require(std::abs(r_chunk.ccsd_corr_energy - r_cpu.ccsd_corr_energy) < 1.0e-11,
           "Chunked GPU device budget parity failed");
 
+  // Tight host_memory_budget_bytes multi-triple parity for both LocalT0 and LocalT1 on CUDA:
+  // exercises dynamic preparation+batch subchunking and overlap accounting (#3621 §5).
+  {
+    auto opts_t0_hb = opts_gpu;
+    opts_t0_hb.host_memory_budget_bytes = 132ULL * 1024ULL * 1024ULL;
+    const auto r_t0_hb = compute_sparse_dlpno_cpu(obs, aux, opts_t0_hb);
+    require(r_t0_hb.stats.gpu_triples_batches > 1,
+            "Expected multi-batch CUDA triples under tight LocalT0 host budget");
+    require(std::abs(r_t0_hb.ccsd_corr_energy - r_cpu.ccsd_corr_energy) < 1.0e-11 &&
+                std::abs(r_t0_hb.triples_energy - r_cpu.triples_energy) < 1.0e-11,
+            "Tight host-budget CUDA LocalT0 parity failed");
+
+    auto opts_t1_cpu = opts_cpu;
+    opts_t1_cpu.triples_model = SmoothTriplesModel::LocalT1;
+    opts_t1_cpu.t1_tolerance = 1.0e-12;
+    const auto r_t1_cpu = compute_sparse_dlpno_cpu(obs, aux, opts_t1_cpu);
+    auto opts_t1_hb = opts_gpu;
+    opts_t1_hb.triples_model = SmoothTriplesModel::LocalT1;
+    opts_t1_hb.t1_tolerance = 1.0e-12;
+    opts_t1_hb.host_memory_budget_bytes = 356ULL * 1024ULL * 1024ULL;
+    const auto r_t1_hb = compute_sparse_dlpno_cpu(obs, aux, opts_t1_hb);
+    const double d_t1_hb = std::abs(r_t1_hb.triples_energy - r_t1_cpu.triples_energy);
+    std::cout << "  Tight host-budget CUDA triples: LocalT0 |dT0|=" << std::scientific
+              << std::setprecision(3) << std::abs(r_t0_hb.triples_energy - r_cpu.triples_energy)
+              << " batches=" << r_t0_hb.stats.gpu_triples_batches << " | LocalT1 |dT1|=" << d_t1_hb
+              << " batches=" << r_t1_hb.stats.gpu_triples_batches << "\n";
+    require(r_t1_hb.stats.gpu_triples_batches > 1,
+            "Expected multi-batch CUDA triples under tight LocalT1 host budget");
+    require(d_t1_hb < 1.0e-11, "Tight host-budget CUDA LocalT1 parity failed");
+  }
+
   // Test fail-closed tiny device budget.
   auto opts_tiny = opts_gpu;
   opts_tiny.device_memory_budget_bytes = 64;

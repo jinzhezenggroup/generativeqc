@@ -1539,11 +1539,13 @@ std::vector<double> apply_rhf_fock_response_mo_cuda(MolF12CudaContext* ctx,
   generativeqc_tensor::gemm(ctx->blas.handle(), 'N', 'N', am_i, nmo_i, nmo_i,
                             ctx->d_cphf_bmo.data(), ctx->d_cphf_p.data(), ctx->d_cphf_bp.data(), 0,
                             0, 0, 1, 1.0, 0.0);
+  // End RHF Coulomb and exchange half-contraction.
   constexpr int kBlock = 256;
   const int grid = checked_int((amm + kBlock - 1) / kBlock, "cphf x trans");
   k_transpose_amm_to_mam<<<grid, kBlock, 0, ctx->stream>>>(ctx->d_cphf_bp.data(),
                                                            ctx->d_cphf_bp_t.data(), naux, n_mo);
   check_cuda(cudaGetLastError(), "k_transpose_amm_to_mam(bp)");
+  // 2b. Exchange final contraction: g -= X_t * B_t^T.
   generativeqc_tensor::gemm(ctx->blas.handle(), 'N', 'T', nmo_i, nmo_i, am_i,
                             ctx->d_cphf_bp_t.data(), ctx->d_cphf_bmo_t.data(), ctx->d_cphf_g.data(),
                             0, 0, 0, 1, -1.0, 1.0);
