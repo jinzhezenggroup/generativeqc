@@ -540,7 +540,26 @@ void test_cuda_bucketed_parity_and_budget() {
               << " batches=" << r_t1_hb.stats.gpu_triples_batches << "\n";
     require(r_t1_hb.stats.gpu_triples_batches > 1,
             "Expected multi-batch CUDA triples under tight LocalT1 host budget");
+    require(r_t0_hb.stats.peak_triples_bytes <= opts_t0_hb.host_memory_budget_bytes &&
+                r_t1_hb.stats.peak_triples_bytes <= opts_t1_hb.host_memory_budget_bytes,
+            "Recorded peak_triples_bytes (including CUDA staging) must remain within host budget");
     require(d_t1_hb < 1.0e-11, "Tight host-budget CUDA LocalT1 parity failed");
+  }
+
+  // Reused unbounded SparseCudaContext must discard optional cuBLAS workspace before rejecting a
+  // tight-budget scalar triples GEMM call (#3621 §5).
+  {
+    auto reused_ctx = generativeqc::local_cc::create_sparse_cuda_context();
+    generativeqc::local_cc::SparseCudaTriplesContractionBatch scalar_b{};
+    scalar_b.n_triples = 1;
+    scalar_b.r_pad = 1;
+    scalar_b.r_pair_pad = 1;
+    scalar_b.lhs = {2.0};
+    scalar_b.rhs = {3.0};
+    const std::size_t sf = generativeqc::local_cc::run_sparse_dlpno_triples_gemm_batch_cuda(
+        scalar_b, /*device_memory_budget_bytes=*/28, reused_ctx.get());
+    require(sf == 2 && scalar_b.out.size() == 1 && std::abs(scalar_b.out[0] - 6.0) < 1.0e-12,
+            "Tight-budget scalar triples GEMM on reused unbounded context failed");
   }
 
   // Test fail-closed tiny device budget.

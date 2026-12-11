@@ -6604,10 +6604,17 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
           const std::size_t pid_ik = (*st.cc_pair_lookup)[i * n_occ + k];
           const std::size_t pid_ij = (*st.cc_pair_lookup)[i * n_occ + j];
           if (pid_ik == kInvalidPair || pid_ij == kInvalidPair) continue;
-          const std::size_t r_ik = (*st.pairs)[pid_ik].r_pno;
-          const std::size_t r_ij = (*st.pairs)[pid_ij].r_pno;
-          if (r_ik == 0 || r_ij == 0) continue;
-          cc_cache_est_bytes += 2 * r_ik * r_ij * sizeof(double);
+          const auto& sp_ik = (*st.pairs)[pid_ik];
+          const auto& sp_ij = (*st.pairs)[pid_ij];
+          const double w_ik =
+              (options.mode == SmoothPnoMode::FullCanonical) ? 1.0 : sp_ik.w_cc_pair;
+          if (sp_ik.r_pno == 0 || sp_ij.r_pno == 0 || w_ik <= 0.0) continue;
+          if (st.local_cc_ctx != nullptr && k < st.local_cc_ctx->exch_i_pos.size() &&
+              i < st.local_cc_ctx->exch_i_pos[k].size() &&
+              st.local_cc_ctx->exch_i_pos[k][i] == std::numeric_limits<std::size_t>::max()) {
+            continue;
+          }
+          cc_cache_est_bytes += 2 * sp_ik.r_pno * sp_ij.r_pno * sizeof(double);
         }
       }
     }

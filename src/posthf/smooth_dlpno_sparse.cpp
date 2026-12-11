@@ -5922,8 +5922,22 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       v_outs.resize(nc);
 
       auto run_prepared_subchunk = [&](std::size_t sub_off, std::vector<TripleWvPrep>& preps,
-                                       std::size_t prep_live_bytes) {
+                                       std::size_t prep_live_bytes,
+                                       std::size_t extra_live_host_bytes) {
         const std::size_t sub_nc = preps.size();
+        std::size_t max_sub_rt = 0;
+        bool any_smooth_filter = false;
+        for (std::size_t c = 0; c < sub_nc; ++c) {
+          max_sub_rt = std::max(max_sub_rt, preps[c].rt);
+          if (preps[c].rt > 0 && triples[preps[c].tid].use_smooth_w_tno) any_smooth_filter = true;
+        }
+        const std::size_t finish_filter_ws_bytes =
+            any_smooth_filter
+                ? checked_mul_size(4 * max_sub_rt * max_sub_rt * max_sub_rt, sizeof(double),
+                                   "triples smooth TNO filter scratch")
+                : 0;
+        const std::size_t sub_base_host = checked_add_size(
+            live_host_base_bytes, extra_live_host_bytes, "triples subchunk base+extra host");
 #if GENERATIVEQC_HAS_CUDA
         if (options.use_cuda) {
           const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
@@ -5939,9 +5953,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
               preps[c].used_cuda_term1 = true;
             }
           }
-          // Account for ALL live host prep buffers + accumulated cuda_wr_term1 outputs and split
-          // each padded bucket before allocating tbatch.{lhs,rhs,out} so neither host nor device
-          // budgets are exceeded (#3621 §5).
+          // Account for ALL live host prep buffers + accumulated cuda_wr_term1 outputs + any live
+          // `next_prep` and split each padded bucket before allocating tbatch.{lhs,rhs,out} so
+          // neither host nor device budgets are exceeded (#3621 §5).
           std::size_t wr_live_bytes = 0;
           for (const auto& [dims, entries] : buckets) {
             const std::size_t r_pad = dims.first;
@@ -5965,10 +5979,6 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                   std::to_string(min_dev_bytes) + " bytes > budget=" +
                   std::to_string(options.device_memory_budget_bytes) + " bytes");
             }
-            const std::size_t wr_upper_bytes =
-                checked_mul_size(out_stride, sizeof(double), "CUDA triples wr_s upper bytes");
-            const std::size_t host_bytes_per_slot =
-                checked_add_size(slot_bytes, wr_upper_bytes, "CUDA triples host slot + wr_s bytes");
             std::size_t max_dev_slots = entries.size();
             if (options.device_memory_budget_bytes > 0) {
               // Bounded SparseCudaContext uses zero optional workspace and
@@ -5984,19 +5994,34 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             }
 
             for (std::size_t slot_off = 0; slot_off < entries.size();) {
-              // Recompute remaining host budget per sub-batch because `wr_live_bytes` grows across
-              // sub-batches and overlaps with `tbatch.out` while unpacking (#3621 §5).
-              std::size_t sub_n = std::min(max_dev_slots, entries.size() - slot_off);
-              const std::size_t cur_host_live =
-                  checked_add_size(live_host_base_bytes, prep_live_bytes + wr_live_bytes,
-                                   "CUDA triples live host bytes");
+              // Recompute remaining host budget per sub-batch using each slot's exact unpadded
+              // `rt^3` output size, because `wr_live_bytes` grows across sub-batches and overlaps
+              // with `tbatch.out` while unpacking (#3621 §5).
+              const std::size_t max_rem = std::min(max_dev_slots, entries.size() - slot_off);
+              const std::size_t cur_host_live = checked_add_size(
+                  sub_base_host, prep_live_bytes + wr_live_bytes, "CUDA triples live host bytes");
+              auto slot_wr_bytes = [&](std::size_t idx) -> std::size_t {
+                const std::size_t rt = preps[entries[idx].first].rt;
+                return rt * rt * rt * sizeof(double);
+              };
+              std::size_t sub_n = max_rem;
               if (options.host_memory_budget_bytes > 0) {
-                check_host_budget(checked_add_size(cur_host_live, host_bytes_per_slot,
+                const std::size_t first_need = checked_add_size(slot_bytes, slot_wr_bytes(slot_off),
+                                                                "CUDA triples first slot + wr_s");
+                check_host_budget(checked_add_size(cur_host_live, first_need,
                                                    "CUDA triples single padded slot + output"),
                                   options.host_memory_budget_bytes,
                                   "CUDA triples padded batch host payload");
                 const std::size_t avail_host = options.host_memory_budget_bytes - cur_host_live;
-                sub_n = std::min(sub_n, std::max<std::size_t>(1, avail_host / host_bytes_per_slot));
+                std::size_t acc_host = 0;
+                sub_n = 0;
+                while (sub_n < max_rem) {
+                  const std::size_t add_b = checked_add_size(
+                      slot_bytes, slot_wr_bytes(slot_off + sub_n), "CUDA triples slot + wr_s");
+                  if (sub_n > 0 && acc_host + add_b > avail_host) break;
+                  acc_host += add_b;
+                  ++sub_n;
+                }
               } else {
                 // Even when unbounded, cap packed host staging per CUDA launch to <= 128 MiB (at
                 // least 1 slot) so large padded ranks never trigger multi-GiB host spikes.
@@ -6035,6 +6060,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
               stats.contraction_flops += run_sparse_dlpno_triples_gemm_batch_cuda(
                   tbatch, options.device_memory_budget_bytes, ccsd_cuda_ctx, &fwd_cuda_tel);
               ++stats.gpu_triples_batches;
+              std::size_t batch_wr_bytes = 0;
               for (std::size_t local = 0; local < sub_n; ++local) {
                 const std::size_t c = entries[slot_off + local].first;
                 const int s = entries[slot_off + local].second;
@@ -6042,7 +6068,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                 const std::size_t rt2 = rt * rt;
                 auto& wr_s = preps[c].cuda_wr_term1[s];
                 wr_s.assign(rt * rt2, 0.0);
-                wr_live_bytes += wr_s.size() * sizeof(double);
+                batch_wr_bytes += wr_s.size() * sizeof(double);
                 const double* src_out = tbatch.out.data() + local * out_stride;
                 for (std::size_t a = 0; a < rt; ++a) {
                   for (std::size_t bc = 0; bc < rt2; ++bc) {
@@ -6050,30 +6076,81 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
                   }
                 }
               }
+              wr_live_bytes += batch_wr_bytes;
+              // Record actual CUDA triples host staging peak (prep + wr + packed launch buffers).
+              const std::size_t staging_bytes =
+                  prep_live_bytes + wr_live_bytes + sub_n * slot_bytes;
+              stats.peak_triples_bytes = std::max(
+                  stats.peak_triples_bytes, tno_basis_bytes + trip_lfit_bytes + staging_bytes);
               slot_off += sub_n;
             }
           }
+          if (options.host_memory_budget_bytes > 0 && finish_filter_ws_bytes > 0) {
+            check_host_budget(
+                checked_add_size(sub_base_host,
+                                 prep_live_bytes + wr_live_bytes + finish_filter_ws_bytes,
+                                 "triples smooth TNO filter live host"),
+                options.host_memory_budget_bytes, "triples smooth TNO filter workspace");
+          }
         }
 #endif
-        (void)live_host_base_bytes;
+        (void)sub_base_host;
         (void)prep_live_bytes;
+        (void)finish_filter_ws_bytes;
         for (std::size_t c = 0; c < sub_nc; ++c) {
           finish_triple_wv(preps[c], w_outs[sub_off + c], v_outs[sub_off + c]);
+          // Release finished triple's preparation and CUDA Term-1 buffers immediately.
+          preps[c] = TripleWvPrep{};
         }
       };
 
-      // Dynamically bound live preparation + batch storage overlap against host_memory_budget_bytes
-      // by flushing and releasing earlier prepared triples before admitting additional ones
-      // (#3621).
+      // Dynamically bound live preparation + batch storage + smooth TNO filter overlap against
+      // host_memory_budget_bytes by flushing earlier prepared triples before preparing the next
+      // triple whenever the conservative estimate would exceed budget (#3621 §5).
+      auto estimate_next_prep_upper_bytes = [&](std::size_t tid) -> std::size_t {
+        const auto& tr = triples[tid];
+        const std::size_t rt = tr.r_tno;
+        if (rt == 0) return 0;
+        const std::size_t rt2 = rt * rt;
+        const std::size_t m_est = naux;
+        const std::size_t pno_est = stats.max_pno_rank;
+        const std::size_t elems = 3 * m_est * rt + 3 * rt2 + nbf * rt + 3 * pno_est * rt +
+                                  3 * pno_est * rt2 + 6 * rt * pno_est +
+                                  (use_trip_lfit ? m_est * m_est : 0);
+        return elems * sizeof(double) + (nbf + m_est) * sizeof(std::size_t);
+      };
       std::size_t sub_off = 0;
       std::vector<TripleWvPrep> preps;
       std::size_t prep_live_bytes = 0;
       std::size_t max_slot_bytes_in_sub = 0;
       std::size_t wr_est_in_sub = 0;
+      std::size_t filter_ws_in_sub = 0;
       for (std::size_t c = 0; c < nc; ++c) {
+        if (options.host_memory_budget_bytes > 0 && !preps.empty()) {
+          const std::size_t est_next = estimate_next_prep_upper_bytes(chunk_tids[c]);
+          const std::size_t pre_cand =
+              checked_add_size(live_host_base_bytes,
+                               prep_live_bytes + wr_est_in_sub +
+                                   std::max(max_slot_bytes_in_sub, filter_ws_in_sub) + est_next,
+                               "CUDA triples pre-prep subchunk estimate");
+          if (pre_cand > options.host_memory_budget_bytes) {
+            // Flush before allocating `next_prep` so zero uncounted preparation overlaps the flush.
+            run_prepared_subchunk(sub_off, preps, prep_live_bytes, /*extra_live_host_bytes=*/0);
+            sub_off += preps.size();
+            preps.clear();
+            prep_live_bytes = 0;
+            max_slot_bytes_in_sub = 0;
+            wr_est_in_sub = 0;
+            filter_ws_in_sub = 0;
+          }
+        }
         TripleWvPrep next_prep{};
         prep_triple_wv(chunk_tids[c], next_prep);
         const std::size_t next_prep_bytes = triple_wv_prep_bytes(next_prep);
+        const std::size_t next_filter_ws =
+            (next_prep.rt > 0 && triples[chunk_tids[c]].use_smooth_w_tno)
+                ? (4 * next_prep.rt * next_prep.rt * next_prep.rt * sizeof(double))
+                : 0;
         std::size_t next_slot_bytes = 0;
         std::size_t next_wr_bytes = 0;
 #if GENERATIVEQC_HAS_CUDA
@@ -6101,25 +6178,30 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const std::size_t cand_prep = prep_live_bytes + next_prep_bytes;
           const std::size_t cand_wr = wr_est_in_sub + next_wr_bytes;
           const std::size_t cand_slot = std::max(max_slot_bytes_in_sub, next_slot_bytes);
-          const std::size_t cand_total =
-              checked_add_size(live_host_base_bytes, cand_prep + cand_wr + cand_slot,
-                               "CUDA triples subchunk total live bytes");
+          const std::size_t cand_filt = std::max(filter_ws_in_sub, next_filter_ws);
+          const std::size_t cand_total = checked_add_size(
+              live_host_base_bytes, cand_prep + cand_wr + std::max(cand_slot, cand_filt),
+              "CUDA triples subchunk total live bytes");
           if (cand_total > options.host_memory_budget_bytes) {
-            run_prepared_subchunk(sub_off, preps, prep_live_bytes);
+            // Pass `next_prep_bytes` as extra live host memory because `next_prep` stays live on
+            // the stack during this fallback flush.
+            run_prepared_subchunk(sub_off, preps, prep_live_bytes, next_prep_bytes);
             sub_off += preps.size();
             preps.clear();
             prep_live_bytes = 0;
             max_slot_bytes_in_sub = 0;
             wr_est_in_sub = 0;
+            filter_ws_in_sub = 0;
           }
         }
         prep_live_bytes += next_prep_bytes;
         max_slot_bytes_in_sub = std::max(max_slot_bytes_in_sub, next_slot_bytes);
         wr_est_in_sub += next_wr_bytes;
+        filter_ws_in_sub = std::max(filter_ws_in_sub, next_filter_ws);
         preps.push_back(std::move(next_prep));
       }
       if (!preps.empty()) {
-        run_prepared_subchunk(sub_off, preps, prep_live_bytes);
+        run_prepared_subchunk(sub_off, preps, prep_live_bytes, /*extra_live_host_bytes=*/0);
       }
     };
 

@@ -1,3 +1,5 @@
+#include <chrono>
+
 #include "f12/generated_f12_df_rccsd_core_cuda.cuh"
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
 #include "f12/generated_f12_rhf_triples_cuda.cuh"
@@ -60,6 +62,13 @@ struct RhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_arena;
   std::size_t peak_forward_bytes{0};
   std::size_t peak_reverse_bytes{0};
+  DenseCcsdCudaTelemetry fwd_tel{};
+  DenseCcsdCudaTelemetry rev_tel{};
+
+  using Clock = std::chrono::steady_clock;
+  static double elapsed_sec(Clock::time_point t0, Clock::time_point t1) noexcept {
+    return std::chrono::duration<double>(t1 - t0).count();
+  }
 
   std::size_t base_allocated_bytes() const noexcept {
     const std::size_t elems = d_foo.size() + d_fov.size() + d_fvv.size() + d_oooo.size() +
@@ -87,7 +96,12 @@ struct RhfCcsdCudaEngine::Impl {
         d_b_oo(upload_span(g.b_oo, ctx.stream)),
         d_b_ov(upload_span(g.b_ov, ctx.stream)),
         d_b_vv(upload_span(g.b_vv, ctx.stream)),
-        d_bar_e(1) {}
+        d_bar_e(1) {
+    const std::size_t init_elems = g.foo.size() + g.fov.size() + g.fvv.size() + g.oooo.size() +
+                                   g.oovv.size() + g.ovoo.size() + g.ovov.size() + g.ovvo.size() +
+                                   g.b_oo.size() + g.b_ov.size() + g.b_vv.size();
+    fwd_tel.h2d_bytes += init_elems * sizeof(double);
+  }
 };
 
 RhfCcsdCudaEngine::RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& g)
@@ -103,6 +117,14 @@ std::size_t RhfCcsdCudaEngine::peak_reverse_device_bytes() const noexcept {
   return impl_ != nullptr ? impl_->peak_reverse_bytes : 0;
 }
 
+DenseCcsdCudaTelemetry RhfCcsdCudaEngine::forward_telemetry() const noexcept {
+  return impl_ != nullptr ? impl_->fwd_tel : DenseCcsdCudaTelemetry{};
+}
+
+DenseCcsdCudaTelemetry RhfCcsdCudaEngine::reverse_telemetry() const noexcept {
+  return impl_ != nullptr ? impl_->rev_tel : DenseCcsdCudaTelemetry{};
+}
+
 void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<const double> t2,
                                        double& e_conv_out, std::vector<double>& r1_out,
                                        std::vector<double>& r2_out, std::size_t& work_acc) {
@@ -111,8 +133,10 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const std::size_t o = st.o, v = st.v, n_aux = st.n_aux;
   const std::size_t ov = o * v, vv = v * v, oovv_sz = o * o * vv;
 
+  const auto t_h2d0 = Impl::Clock::now();
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
+  const auto t_k0 = Impl::Clock::now();
 
   auto d_df_s = make_zero_buf(ov, st.ctx.stream);
   auto d_df_d = make_zero_buf(oovv_sz, st.ctx.stream);
@@ -135,7 +159,8 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
     launch_axpy(d_df_s.data(), vout.df_virtual_singles, ov, st.ctx.stream);
     launch_axpy(d_df_d.data(), vout.df_virtual_doubles, oovv_sz, st.ctx.stream);
   }
-  work_acc += n_aux * core_aot::df_rccsd_virtual_primal_contraction_work(o, v);
+  const std::size_t virt_work = n_aux * core_aot::df_rccsd_virtual_primal_contraction_work(o, v);
+  work_acc += virt_work;
 
   core_aot::df_rccsd_core_primal_Inputs cin{};
   cin.df_virtual_doubles = d_df_d.data();
@@ -153,7 +178,9 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const auto cout = core_aot::run_df_rccsd_core_primal_cuda(
       o, v, cin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(), st.ctx.stream,
       st.ctx.d_nonfinite.data());
-  work_acc += core_aot::df_rccsd_core_primal_contraction_work(o, v);
+  const std::size_t core_work = core_aot::df_rccsd_core_primal_contraction_work(o, v);
+  work_acc += core_work;
+  const auto t_d2h0 = Impl::Clock::now();
 
   r1_out.assign(ov, 0.0);
   r2_out.assign(oovv_sz, 0.0);
@@ -161,8 +188,21 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   download_into(e_host, cout.correlation_energy, st.ctx.stream);
   download_into(r1_out, cout.singles_residual, st.ctx.stream);
   download_into(r2_out, cout.doubles_residual, st.ctx.stream);
+  const auto t_sync0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residuals");
+  const auto t_sync1 = Impl::Clock::now();
   e_conv_out = e_host[0];
+
+  ++st.fwd_tel.batches;
+  st.fwd_tel.kernels += 3 * n_aux + 1;
+  st.fwd_tel.flops += virt_work + core_work;
+  st.fwd_tel.h2d_bytes += (t1.size() + t2.size()) * sizeof(double);
+  st.fwd_tel.d2h_bytes += (1 + ov + oovv_sz) * sizeof(double);
+  ++st.fwd_tel.sync_count;
+  st.fwd_tel.h2d_sec += Impl::elapsed_sec(t_h2d0, t_k0);
+  st.fwd_tel.kernel_sec += Impl::elapsed_sec(t_k0, t_d2h0);
+  st.fwd_tel.d2h_sec += Impl::elapsed_sec(t_d2h0, t_sync0);
+  st.fwd_tel.sync_sec += Impl::elapsed_sec(t_sync0, t_sync1);
 }
 
 void RhfCcsdCudaEngine::eval_residual_vjp(
@@ -177,6 +217,9 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   const std::size_t o = st.o, v = st.v, n_aux = st.n_aux;
   const std::size_t oo = o * o, ov = o * v, vv = v * v, oovv_sz = oo * vv;
 
+  const std::size_t work_start = work_acc;
+  std::size_t rev_kernels = 0;
+  const auto t_rh2d0 = Impl::Clock::now();
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
   upload_into(st.d_bar_r1, bar_r1, st.ctx.stream);
@@ -184,6 +227,10 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   check_cuda(cudaMemcpyAsync(st.d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice,
                              st.ctx.stream),
              "cudaMemcpyAsync bar_energy");
+  const auto t_rk0 = Impl::Clock::now();
+  st.rev_tel.h2d_bytes +=
+      (t1.size() + t2.size() + bar_r1.size() + bar_r2.size() + 1) * sizeof(double);
+  st.rev_tel.h2d_sec += Impl::elapsed_sec(t_rh2d0, t_rk0);
 
   auto d_bt1 = make_zero_buf(ov, st.ctx.stream);
   auto d_bt2 = make_zero_buf(oovv_sz, st.ctx.stream);
@@ -229,6 +276,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     work_acc += core_aot::df_rccsd_core_rhs_contraction_work(o, v);
     launch_axpy(d_bt1.data(), rout.bar_t1, ov, st.ctx.stream);
     launch_axpy(d_bt2.data(), rout.bar_t2, oovv_sz, st.ctx.stream);
+    rev_kernels += 3;
   }
 
   if (has_bar_r) {
@@ -267,16 +315,30 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
       launch_axpy(d_bt2.data(), dout.bar_t2, oovv_sz, st.ctx.stream);
     }
     work_acc += n_aux * core_aot::df_rccsd_virtual_amplitude_vjp_contraction_work(o, v);
+    rev_kernels += 3 + 3 * n_aux;
   }
 
+  const auto t_rd2h0 = Impl::Clock::now();
   download_into(bar_t1_out, d_bt1.data(), st.ctx.stream);
   download_into(bar_t2_out, d_bt2.data(), st.ctx.stream);
+  const auto t_rd2h1 = Impl::Clock::now();
+  st.rev_tel.kernel_sec += Impl::elapsed_sec(t_rk0, t_rd2h0);
+  st.rev_tel.d2h_bytes += (bar_t1_out.size() + bar_t2_out.size()) * sizeof(double);
+  st.rev_tel.d2h_sec += Impl::elapsed_sec(t_rd2h0, t_rd2h1);
 
   if (cot_out == nullptr) {
+    const auto t_rs0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(amp)");
+    const auto t_rs1 = Impl::Clock::now();
+    ++st.rev_tel.batches;
+    st.rev_tel.kernels += rev_kernels;
+    st.rev_tel.flops += (work_acc - work_start);
+    ++st.rev_tel.sync_count;
+    st.rev_tel.sync_sec += Impl::elapsed_sec(t_rs0, t_rs1);
     return;
   }
 
+  const auto t_pk0 = Impl::Clock::now();
   // One-shot parameter cotangent pullback on GPU (Fock + all retained 2e + DF virtual factor VJP).
   std::vector<double> h_foo(oo, 0.0), h_fov(ov, 0.0), h_fvv(vv, 0.0);
   std::vector<double> h_ovov(ov * ov, 0.0), h_ovvo(ov * ov, 0.0);
@@ -435,12 +497,23 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     }
   }
 
+  const auto t_pd2h0 = Impl::Clock::now();
   std::vector<double> bar_b_oo(n_aux * oo, 0.0), bar_b_ov(n_aux * ov, 0.0),
       bar_b_vv(n_aux * vv, 0.0);
   download_into(bar_b_oo, d_bar_b_oo.data(), st.ctx.stream);
   download_into(bar_b_ov, d_bar_b_ov.data(), st.ctx.stream);
   download_into(bar_b_vv, d_bar_b_vv.data(), st.ctx.stream);
+  const auto t_ps0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(param)");
+  const auto t_ps1 = Impl::Clock::now();
+  st.rev_tel.kernel_sec += Impl::elapsed_sec(t_pk0, t_pd2h0);
+  st.rev_tel.d2h_sec += Impl::elapsed_sec(t_pd2h0, t_ps0);
+  st.rev_tel.sync_sec += Impl::elapsed_sec(t_ps0, t_ps1);
+  ++st.rev_tel.sync_count;
+  const std::size_t param_d2h_elems =
+      (has_bar_r ? (oo + vv + ov * ov) : 0) + ov + ov * ov + n_aux * (oo + ov + vv);
+  st.rev_tel.d2h_bytes += param_d2h_elems * sizeof(double);
+  rev_kernels += (has_bar_r ? (5 + (n_aux > 0 ? (8 + 3 * n_aux) : 0)) : 2);
 
   // Scatter Fock & ovov/ovvo cotangents into RI cotangent buffers.
   if (has_bar_r) {
@@ -470,8 +543,10 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     for (std::size_t p = 0; p < ov; ++p)
       for (std::size_t q = 0; q < ov; ++q)
         sym_ovov[p * ov + q] = h_ovov[p * ov + q] + h_ovov[q * ov + p];
+    const auto t_oh2d0 = Impl::Clock::now();
     auto d_sym_ovov = upload_span(sym_ovov, st.ctx.stream);
     auto d_bar_ov_add = make_zero_buf(n_aux * ov, st.ctx.stream);
+    const auto t_ok0 = Impl::Clock::now();
     st.peak_reverse_bytes =
         std::max(st.peak_reverse_bytes,
                  st.base_allocated_bytes() +
@@ -483,11 +558,26 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
                 static_cast<int>(n_aux), static_cast<int>(ov), one, d_sym_ovov.data(),
                 static_cast<int>(ov), st.d_b_ov.data(), static_cast<int>(ov), zero,
                 d_bar_ov_add.data(), static_cast<int>(ov), "cc_col_gemm bar_b_ov from sym_ovov");
+    const auto t_od2h0 = Impl::Clock::now();
     std::vector<double> bar_ov_add(n_aux * ov, 0.0);
     download_into(bar_ov_add, d_bar_ov_add.data(), st.ctx.stream);
+    const auto t_os0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(ovov)");
+    const auto t_os1 = Impl::Clock::now();
+    st.rev_tel.h2d_bytes += sym_ovov.size() * sizeof(double);
+    st.rev_tel.d2h_bytes += bar_ov_add.size() * sizeof(double);
+    st.rev_tel.h2d_sec += Impl::elapsed_sec(t_oh2d0, t_ok0);
+    st.rev_tel.kernel_sec += Impl::elapsed_sec(t_ok0, t_od2h0);
+    st.rev_tel.d2h_sec += Impl::elapsed_sec(t_od2h0, t_os0);
+    st.rev_tel.sync_sec += Impl::elapsed_sec(t_os0, t_os1);
+    ++st.rev_tel.sync_count;
+    ++rev_kernels;
+    st.rev_tel.flops += 2 * ov * ov * n_aux;
     for (std::size_t k = 0; k < bar_b_ov.size(); ++k) bar_b_ov[k] += bar_ov_add[k];
   }
+  ++st.rev_tel.batches;
+  st.rev_tel.kernels += rev_kernels;
+  st.rev_tel.flops += (work_acc - work_start);
 
   for (std::size_t p = 0; p < n_aux; ++p) {
     double* dst = cot_out->bar_b_mo_corr.data() + p * n_mo_full * n_mo_full;

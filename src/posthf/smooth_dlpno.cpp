@@ -1227,12 +1227,13 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     constexpr std::size_t kMaxTileA = 16;
     std::size_t tiled_max_ba = 0;
     if (n_vir > 0 && oo_tri > 0 && n_aux > 0 && n_vir * (n_aux + oo_tri) < 2 * n_aux * oo_tri) {
-      const std::size_t t2_bytes = vv * oo_tri * sizeof(double);
+      // Charge both live `r2_tri` and `t2_cd_t` buffers against the 64 MiB scratch cap.
+      const std::size_t fixed_bytes = 2 * vv * oo_tri * sizeof(double);
       const std::size_t bytes_per_a =
           (n_aux * n_vir + 2 * n_vir * vv + n_vir * oo_tri) * sizeof(double);
-      if (bytes_per_a > 0 && kLadderHostCapBytes > t2_bytes) {
+      if (bytes_per_a > 0 && kLadderHostCapBytes > fixed_bytes) {
         tiled_max_ba = std::min<std::size_t>(
-            kMaxTileA, std::min(n_vir, (kLadderHostCapBytes - t2_bytes) / bytes_per_a));
+            kMaxTileA, std::min(n_vir, (kLadderHostCapBytes - fixed_bytes) / bytes_per_a));
       }
     }
     if (tiled_max_ba > 0) {

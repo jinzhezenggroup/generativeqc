@@ -478,6 +478,12 @@ std::size_t prepare_group_budget(SparseCudaContext* ctx, std::size_t budget_byte
       ctx->release_resident_ladder();
       other_live = ctx->allocated_bytes() - group_bytes(active_group);
     }
+    if (ctx->contraction.workspace_bytes() > 0 &&
+        (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live)) {
+      // Discard optional cuBLAS workspace on a reused context before rejecting the minimum batch.
+      (void)ctx->contraction.release_workspace();
+      other_live = ctx->allocated_bytes() - group_bytes(active_group);
+    }
   }
   if (other_live > budget_bytes || min_needed_bytes > budget_bytes - other_live) {
     check_device_budget_item(checked_add_cu(other_live, min_needed_bytes, "device budget total"),
@@ -1829,27 +1835,27 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
         ctx->release_gemm_buffers();
         ctx->release_aot_buffers();
       }
-      std::vector<double> host_e(total_e_elems, 0.0);
+      // Stream each caller-owned E_kl table directly into `d_exch_e` with zero duplicate host copy,
+      // synchronizing before publishing `resident_exch_generation` (#3621 §5).
       ctx->resident_exch_offsets.assign(resident_keys.size(), 0);
       std::size_t off = 0;
       for (std::size_t ki = 0; ki < resident_keys.size(); ++ki) {
-        const auto& rk = resident_keys[ki];
         ctx->resident_exch_offsets[ki] = off;
-        const std::size_t mr = rk.m * rk.r;
-        if (mr > 0) {
-          std::copy_n(rk.e_kl, mr, host_e.data() + off);
-          off += mr;
-        }
+        off += resident_keys[ki].m * resident_keys[ki].r;
       }
       ctx->d_exch_e.ensure(total_e_elems);
       record_peak(telemetry, ctx->allocated_bytes());
       const auto t_u0 = Clock::now();
-      check_cuda_call(cudaMemcpyAsync(ctx->d_exch_e.data(), host_e.data(), total_e_bytes,
-                                      cudaMemcpyHostToDevice, stream),
-                      "cudaMemcpyAsync(exch resident E_kl H2D)");
+      for (std::size_t ki = 0; ki < resident_keys.size(); ++ki) {
+        const auto& rk = resident_keys[ki];
+        const std::size_t mr = rk.m * rk.r;
+        if (mr == 0) continue;
+        check_cuda_call(
+            cudaMemcpyAsync(ctx->d_exch_e.data() + ctx->resident_exch_offsets[ki], rk.e_kl,
+                            mr * sizeof(double), cudaMemcpyHostToDevice, stream),
+            "cudaMemcpyAsync(exch resident E_kl H2D)");
+      }
       const auto t_u1 = Clock::now();
-      // Synchronize while `host_e` is still alive so the DMA source buffer cannot be freed early,
-      // and publish `resident_exch_generation` only after the transfer succeeds.
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(exch resident E_kl)");
       const auto t_u2 = Clock::now();
       ctx->resident_exch_generation = exch_e_generation;

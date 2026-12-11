@@ -3454,12 +3454,13 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         const std::size_t rv = comp ? pproj->r_vir() : n_vir;
         const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
         const std::size_t r_ri_p = ro + rv + rc;
-        // Charge per-pair scratch + simultaneously live packed host_in/host_out + window out_slot.
+        // Charge per-pair scratch + simultaneously live packed host_in/host_out + window out_slot
+        // + per-pair `in_off`/`out_off` offset entries (`2 * sizeof(std::size_t)`).
         const std::size_t host_elems = (comp ? 4 : 2) * r_ri_p * r_ri_p +
                                        (diag ? 6 : 11) * m_fit * r_ri_p +
                                        (fop.use_global_fit ? 4 : 8) * m_fit * m_fit +
                                        2 * (diag ? 1 : 2) * ro + 6 * rv * rv + 2;
-        const std::size_t nb = host_elems * sizeof(double);
+        const std::size_t nb = host_elems * sizeof(double) + 2 * sizeof(std::size_t);
         if (options.host_memory_budget_bytes > 0 && nb > kHostFwdWindowCapBytes) {
           // Exceeds remaining host budget for GPU staging: consume on bounded CPU path in order.
           flush_gpu_window();
@@ -8150,6 +8151,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       const double amp_tol = std::min(options.amplitude_tolerance, 1.0e-11);
       const double eng_tol = std::min(options.energy_tolerance, 1.0e-12);
       std::vector<std::vector<double>> diis_vecs, diis_errs;
+      // Reserve full 8-pair DIIS history + residual/step vectors before permitting PNO overlap
+      // caching during forward CCSD iterations (#3621 §5).
+      const std::size_t fwd_cc_diis_bytes = 20 * (ov + t2_packed_len) * sizeof(double);
+      set_sparse_cc_overlap_budget(fwd_cc_diis_bytes);
       double prev_e = std::numeric_limits<double>::quiet_NaN();
       bool converged = false;
       std::vector<double> final_r1_tot;
@@ -8279,6 +8284,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         throw std::runtime_error(
             "compute_smooth_pair_local_f12_cpu (sparse CC): local CCSD-F12b failed to converge");
       }
+      // Release forward DIIS history immediately so it does not overlap force rebuild buffers.
+      diis_vecs.clear();
+      diis_vecs.shrink_to_fit();
+      diis_errs.clear();
+      diis_errs.shrink_to_fit();
 
       // 8s-6. Evaluate matched ΔE_CCSD-F12b = E_t1 + E_t1t1 + E_t2_diff + E_v_s_couple and
       // direct energy gradients wrt (t1, t2_pno, Q_p, w_pno, w_pair, V_pno, rhs_pno).
@@ -10599,6 +10609,29 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       std::vector<double> act_sel_m(n_act, 0.0), act_sel_n(n_act, 0.0);
 #if GENERATIVEQC_HAS_CUDA
       std::unique_ptr<f12::detail::RhfCcsdCudaEngine> dense_cc_cuda;
+      auto release_dense_cc_cuda = [&]() {
+        if (dense_cc_cuda == nullptr) return;
+        if (cuda_ctx != nullptr) {
+          auto merge_dense_tel = [&](const f12::detail::DenseCcsdCudaTelemetry& src,
+                                     bool is_reverse) {
+            auto* dst = is_reverse ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx)
+                                   : f12::cuda_ops::forward_telemetry_mut(cuda_ctx);
+            dst->batches += src.batches;
+            dst->kernels += src.kernels;
+            dst->flops += src.flops;
+            dst->h2d_bytes += src.h2d_bytes;
+            dst->d2h_bytes += src.d2h_bytes;
+            dst->sync_count += src.sync_count;
+            dst->h2d_sec += src.h2d_sec;
+            dst->kernel_sec += src.kernel_sec;
+            dst->d2h_sec += src.d2h_sec;
+            dst->sync_sec += src.sync_sec;
+          };
+          merge_dense_tel(dense_cc_cuda->forward_telemetry(), /*is_reverse=*/false);
+          merge_dense_tel(dense_cc_cuda->reverse_telemetry(), /*is_reverse=*/true);
+        }
+        dense_cc_cuda.reset();
+      };
       if (cuda_ctx != nullptr) {
         f12::cuda_ops::release_scratch_cuda(cuda_ctx);
         const std::size_t mol_live = f12::cuda_ops::allocated_bytes_cuda(cuda_ctx);
@@ -11878,9 +11911,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
                                      bar_w_pair_cc, bar_w_lo_cc, bar_w_cc_cc, cc_acc, lam_iters,
                                      lam_res_norm);
 #if GENERATIVEQC_HAS_CUDA
-        // Release the dense CC CUDA engine before molecular CUDA pullback work so their device
-        // allocations never overlap against `device_memory_budget_bytes` (#3621 §5).
-        dense_cc_cuda.reset();
+        // Merge dense CC CUDA telemetry and release the engine before molecular CUDA pullback work
+        // so their device allocations never overlap against `device_memory_budget_bytes` (#3621
+        // §5).
+        release_dense_cc_cuda();
 #endif
 
         std::vector<double> bar_g_full_cc(oo * vv, 0.0);
@@ -11913,7 +11947,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       //     (#3621 §3a): supports separate df_jk_aux_system and both TPlusF12CoupledAmplitudes and
       //     TPlusConventionalAmplitudes without any second hybrid slot evaluation.
 #if GENERATIVEQC_HAS_CUDA
-      dense_cc_cuda.reset();
+      release_dense_cc_cuda();
 #endif
       if (options.triples_model != SmoothTriplesModel::None) {
         const auto t_tri0 = Clock::now();
