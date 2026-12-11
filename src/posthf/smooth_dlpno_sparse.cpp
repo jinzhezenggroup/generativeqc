@@ -5956,10 +5956,12 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
               checked_add_size(slot_bytes, wr_upper_bytes, "CUDA triples host slot + wr_s bytes");
           std::size_t max_dev_slots = entries.size();
           if (options.device_memory_budget_bytes > 0) {
-            const std::size_t dev_fixed =
-                ccsd_cuda_ctx != nullptr ? allocated_bytes_sparse_cuda(ccsd_cuda_ctx) : sizeof(int);
-            const std::size_t avail_dev = (options.device_memory_budget_bytes > dev_fixed)
-                                              ? (options.device_memory_budget_bytes - dev_fixed)
+            // Bounded SparseCudaContext uses zero optional workspace and
+            // `run_sparse_dlpno_triples_gemm_batch_cuda` reuses/reclaims GEMM buffers via
+            // group-aware budget accounting, so only the fixed audit flag (`sizeof(int)`) reduces
+            // per-launch device capacity.
+            const std::size_t avail_dev = (options.device_memory_budget_bytes > sizeof(int))
+                                              ? (options.device_memory_budget_bytes - sizeof(int))
                                               : 0;
             max_dev_slots = std::min(
                 max_dev_slots,

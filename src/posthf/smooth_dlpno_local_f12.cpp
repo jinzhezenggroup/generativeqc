@@ -3046,14 +3046,16 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       std::vector<double> m_f12, m_f12_sq, m_f12_ovr, m_comm;
       std::vector<double> fock_sub, exch_sub, sel_i, sel_j;
     };
-    std::vector<CudaPairMp2Scratch> scratches;
-    scratches.reserve(n_pairs);
-    std::vector<cuda_ops::PairLocalMp2F12ForwardItem> gpu_items;
-    gpu_items.reserve(n_pairs);
+    struct CudaFwdPairRef {
+      std::size_t i{0};
+      std::size_t j{0};
+      std::size_t pid{0};
+      std::size_t est_host_bytes{0};
+    };
+    std::vector<CudaFwdPairRef> fwd_queue;
+    fwd_queue.reserve(n_pairs);
     for (std::size_t i = 0; i < n_act; ++i) {
-      const std::size_t i_full = active_occ[i];
       for (std::size_t j = i; j < n_act; ++j) {
-        const std::size_t j_full = active_occ[j];
         const std::size_t pid = pair_id(i, j);
         if (use_pair_screened_lmp2 && w_pair[pid] == 0.0) continue;
         const bool diag = (i == j);
@@ -3061,6 +3063,61 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         const auto& fop = fit_ops[pid];
         const std::size_t m_fit = blk.m_aux;
         if (m_fit == 0 || !blk.has_f12_blocks) continue;
+        const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
+        const bool comp = (pproj != nullptr && pproj->active);
+        const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+        const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+        const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
+        const std::size_t r_ri_p = ro + rv + rc;
+        // Charge per-pair scratch + simultaneously live packed host_in/host_out + out_slot.
+        const std::size_t host_elems = (comp ? 4 : 2) * r_ri_p * r_ri_p +
+                                       (diag ? 6 : 11) * m_fit * r_ri_p +
+                                       (fop.use_global_fit ? 4 : 8) * m_fit * m_fit +
+                                       2 * (diag ? 1 : 2) * ro + 6 * rv * rv + 2;
+        fwd_queue.push_back(CudaFwdPairRef{i, j, pid, host_elems * sizeof(double)});
+      }
+    }
+    const std::size_t rem_host_fwd_budget =
+        (options.host_memory_budget_bytes > 0)
+            ? ((options.host_memory_budget_bytes > estimated_retained_host_bytes)
+                   ? (options.host_memory_budget_bytes - estimated_retained_host_bytes)
+                   : 0)
+            : (64ULL << 20);
+    const std::size_t kHostFwdWindowCapBytes =
+        std::min<std::size_t>(64ULL << 20, rem_host_fwd_budget);
+    std::size_t pos = 0;
+    while (pos < fwd_queue.size()) {
+      if (options.host_memory_budget_bytes > 0 &&
+          fwd_queue[pos].est_host_bytes > kHostFwdWindowCapBytes) {
+        // Leave valid=false so the consumer loop executes this pair on the bounded CPU path.
+        ++pos;
+        continue;
+      }
+      std::size_t end = pos;
+      std::size_t acc_bytes = 0;
+      while (end < fwd_queue.size()) {
+        const std::size_t nb = fwd_queue[end].est_host_bytes;
+        if (end > pos && acc_bytes + nb > kHostFwdWindowCapBytes) break;
+        if (options.host_memory_budget_bytes > 0 && acc_bytes + nb > kHostFwdWindowCapBytes) break;
+        acc_bytes += nb;
+        ++end;
+      }
+      const std::size_t wlen = end - pos;
+      std::vector<CudaPairMp2Scratch> scratches;
+      scratches.reserve(wlen);
+      std::vector<cuda_ops::PairLocalMp2F12ForwardItem> gpu_items;
+      gpu_items.reserve(wlen);
+      for (std::size_t wi = 0; wi < wlen; ++wi) {
+        const auto& ref = fwd_queue[pos + wi];
+        const std::size_t i = ref.i;
+        const std::size_t j = ref.j;
+        const std::size_t pid = ref.pid;
+        const std::size_t i_full = active_occ[i];
+        const std::size_t j_full = active_occ[j];
+        const bool diag = (i == j);
+        const auto& blk = pair_blocks[pid];
+        const auto& fop = fit_ops[pid];
+        const std::size_t m_fit = blk.m_aux;
         const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
         const bool comp = (pproj != nullptr && pproj->active);
         const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
@@ -3142,8 +3199,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             .inverse_gap_out = out_slot.inverse_gap.data(),
         });
       }
+      cuda_ops::run_pair_local_mp2_f12_forward_batch_cuda(cuda_ctx, gpu_items, total_work);
+      pos = end;
     }
-    cuda_ops::run_pair_local_mp2_f12_forward_batch_cuda(cuda_ctx, gpu_items, total_work);
   }
 #endif
   for (std::size_t i = 0; i < n_act; ++i) {

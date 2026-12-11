@@ -840,37 +840,45 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     //                           i, :]
     c.b_t = b_loc;
     if (n_occ > 0 && n_vir > 0 && n_aux > 0) {
-      const std::size_t n_aux_mo = n_aux * n_mo;
-      {
-        std::vector<double> b_mo_v(n_aux_mo * n_vir, 0.0);
-        for (std::size_t r = 0; r < n_aux_mo; ++r) {
-          std::copy_n(b_loc.data() + r * n_mo + n_occ, n_vir, b_mo_v.data() + r * n_vir);
+      // Batch auxiliary indices within a 16 MiB scratch cap so we never duplicate the full DF
+      // tensor while keeping a single fast GEMM pair when all `n_aux` fit in one batch.
+      constexpr std::size_t kBtDressCapBytes = 16ULL << 20;
+      const std::size_t bytes_per_p = std::max<std::size_t>(1, n_mo * n_mo * sizeof(double));
+      const std::size_t p_block =
+          std::min(n_aux, std::max<std::size_t>(1, kBtDressCapBytes / bytes_per_p));
+      const std::size_t max_pmo = p_block * n_mo;
+      std::vector<double> b_mo_v(max_pmo * n_vir, 0.0);
+      std::vector<double> d_mo_o(max_pmo * n_occ, 0.0);
+      std::vector<double> tmp_o_pm(n_occ * max_pmo, 0.0);
+      std::vector<double> d_v_pm(n_vir * max_pmo, 0.0);
+      for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
+        const std::size_t pb = std::min(p_block, n_aux - p0);
+        const std::size_t pmo = pb * n_mo;
+        const double* b_blk = b_loc.data() + p0 * n_mo * n_mo;
+        double* bt_blk = c.b_t.data() + p0 * n_mo * n_mo;
+        for (std::size_t r = 0; r < pmo; ++r) {
+          std::copy_n(b_blk + r * n_mo + n_occ, n_vir, b_mo_v.data() + r * n_vir);
         }
-        std::vector<double> d_mo_o(n_aux_mo * n_occ, 0.0);
-        tensor::cpu_gemm('N', 'T', n_aux_mo, n_occ, n_vir, b_mo_v.data(), t1.data(), d_mo_o.data(),
-                         1.0, 0.0, plan);
-        for (std::size_t r = 0; r < n_aux_mo; ++r) {
-          double* dst = c.b_t.data() + r * n_mo;
+        tensor::cpu_gemm('N', 'T', pmo, n_occ, n_vir, b_mo_v.data(), t1.data(), d_mo_o.data(), 1.0,
+                         0.0, plan);
+        for (std::size_t r = 0; r < pmo; ++r) {
+          double* dst = bt_blk + r * n_mo;
           const double* add = d_mo_o.data() + r * n_occ;
           for (std::size_t i = 0; i < n_occ; ++i) dst[i] += add[i];
         }
-      }
-      {
-        std::vector<double> tmp_o_pm(n_occ * n_aux_mo, 0.0);
-        for (std::size_t p = 0; p < n_aux; ++p) {
-          const double* btp = c.b_t.data() + p * n_mo * n_mo;
+        for (std::size_t lp = 0; lp < pb; ++lp) {
+          const double* btp = bt_blk + lp * n_mo * n_mo;
           for (std::size_t i = 0; i < n_occ; ++i) {
-            std::copy_n(btp + i * n_mo, n_mo, tmp_o_pm.data() + (i * n_aux + p) * n_mo);
+            std::copy_n(btp + i * n_mo, n_mo, tmp_o_pm.data() + (i * pb + lp) * n_mo);
           }
         }
-        std::vector<double> d_v_pm(n_vir * n_aux_mo, 0.0);
-        tensor::cpu_gemm('T', 'N', n_vir, n_aux_mo, n_occ, t1.data(), tmp_o_pm.data(),
-                         d_v_pm.data(), -1.0, 0.0, plan);
-        for (std::size_t p = 0; p < n_aux; ++p) {
-          double* btp = c.b_t.data() + p * n_mo * n_mo;
+        tensor::cpu_gemm('T', 'N', n_vir, pmo, n_occ, t1.data(), tmp_o_pm.data(), d_v_pm.data(),
+                         -1.0, 0.0, plan);
+        for (std::size_t lp = 0; lp < pb; ++lp) {
+          double* btp = bt_blk + lp * n_mo * n_mo;
           for (std::size_t a = 0; a < n_vir; ++a) {
             double* dst = btp + (n_occ + a) * n_mo;
-            const double* add = d_v_pm.data() + (a * n_aux + p) * n_mo;
+            const double* add = d_v_pm.data() + (a * pb + lp) * n_mo;
             for (std::size_t s = 0; s < n_mo; ++s) dst[s] += add[s];
           }
         }
@@ -969,32 +977,42 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     tensor::cpu_gemm('N', 'T', ov, n_aux, ov, u2_ib_jc.data(), c.bt_ov.data(), x_ib_p.data(), 1.0,
                      0.0, plan);
     // Bound R1 packing buffers via auxiliary blocks (<= 16 MiB); executes as a single GEMM
-    // whenever `n_aux` fits in one block.
+    // whenever `n_aux` fits in one block, and uses zero-copy per-auxiliary slices when a single
+    // slice's packed buffers would exceed 16 MiB.
     constexpr std::size_t kR1PackCapBytes = 16ULL << 20;
     const std::size_t bytes_per_p = std::max<std::size_t>(1, (vv + ov) * sizeof(double));
-    const std::size_t p_block =
-        std::min(n_aux, std::max<std::size_t>(1, kR1PackCapBytes / bytes_per_p));
-    std::vector<double> x_i_pb(n_occ * p_block * n_vir, 0.0);
-    std::vector<double> bt_a_pb(n_vir * p_block * n_vir, 0.0);
-    for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
-      const std::size_t pb = std::min(p_block, n_aux - p0);
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux + p0;
-          for (std::size_t lp = 0; lp < pb; ++lp) {
-            x_i_pb[(i * pb + lp) * n_vir + b] = src[lp];
+    if (bytes_per_p <= kR1PackCapBytes) {
+      const std::size_t p_block = std::min(n_aux, kR1PackCapBytes / bytes_per_p);
+      std::vector<double> x_i_pb(n_occ * p_block * n_vir, 0.0);
+      std::vector<double> bt_a_pb(n_vir * p_block * n_vir, 0.0);
+      for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
+        const std::size_t pb = std::min(p_block, n_aux - p0);
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux + p0;
+            for (std::size_t lp = 0; lp < pb; ++lp) {
+              x_i_pb[(i * pb + lp) * n_vir + b] = src[lp];
+            }
           }
         }
-      }
-      for (std::size_t lp = 0; lp < pb; ++lp) {
-        const std::size_t p = p0 + lp;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
-                      bt_a_pb.data() + (a * pb + lp) * n_vir);
+        for (std::size_t lp = 0; lp < pb; ++lp) {
+          const std::size_t p = p0 + lp;
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
+                        bt_a_pb.data() + (a * pb + lp) * n_vir);
+          }
         }
+        tensor::cpu_gemm('N', 'T', n_occ, n_vir, pb * n_vir, x_i_pb.data(), bt_a_pb.data(),
+                         c.r1.data(), 1.0, (p0 == 0) ? 0.0 : 1.0, plan);
       }
-      tensor::cpu_gemm('N', 'T', n_occ, n_vir, pb * n_vir, x_i_pb.data(), bt_a_pb.data(),
-                       c.r1.data(), 1.0, (p0 == 0) ? 0.0 : 1.0, plan);
+    } else {
+      // Low-scratch path (only O*V slice buffer, zero V*V pack) when one aux slice exceeds 16 MiB.
+      std::vector<double> x_ib_slice(ov, 0.0);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        for (std::size_t ib = 0; ib < ov; ++ib) x_ib_slice[ib] = x_ib_p[ib * n_aux + p];
+        tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_vir, x_ib_slice.data(), c.bt_vv.data() + p * vv,
+                         c.r1.data(), 1.0, (p == 0) ? 0.0 : 1.0, plan);
+      }
     }
 
     // (2) -sum_{k, j, b} g_ooov[k, i, j, b] * u2[k, j, a, b] via single BLAS-3 DGEMM.
@@ -1939,53 +1957,66 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
     tensor::cpu_gemm('N', 'T', ov, n_aux, ov, u2_ib_jc.data(), c.bt_ov.data(), x_ib_p.data(), 1.0,
                      0.0, plan);
     // Bound R1 pullback packing buffers (`bt_a_pb`, `bar_bt_a_pb`, `x_i_pb`, `bar_x_i_pb`) to
-    // <= 16 MiB via auxiliary blocks and scatter directly into `bar_bt_vv` & `bar_x_ib_p`.
+    // <= 16 MiB via auxiliary blocks and scatter directly into `bar_bt_vv` & `bar_x_ib_p`, using
+    // zero-V^2-pack per-auxiliary GEMMs whenever a single slice would exceed 16 MiB.
     // Note: `bar_bt_vv` always feeds `out.bar_t1` via T1-dressing pullback even in Lambda iters.
     constexpr std::size_t kR1VjpPackCapBytes = 16ULL << 20;
     const std::size_t bytes_per_p = std::max<std::size_t>(1, 2 * (vv + ov) * sizeof(double));
-    const std::size_t p_block =
-        std::min(n_aux, std::max<std::size_t>(1, kR1VjpPackCapBytes / bytes_per_p));
-    std::vector<double> x_i_pb(n_occ * p_block * n_vir, 0.0);
-    std::vector<double> bt_a_pb(n_vir * p_block * n_vir, 0.0);
-    std::vector<double> bar_x_i_pb(n_occ * p_block * n_vir, 0.0);
-    std::vector<double> bar_bt_a_pb(n_vir * p_block * n_vir, 0.0);
     std::vector<double> bar_x_ib_p(ov * n_aux, 0.0);
-    for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
-      const std::size_t pb = std::min(p_block, n_aux - p0);
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux + p0;
-          for (std::size_t lp = 0; lp < pb; ++lp) {
-            x_i_pb[(i * pb + lp) * n_vir + b] = src[lp];
-          }
-        }
-      }
-      for (std::size_t lp = 0; lp < pb; ++lp) {
-        const std::size_t p = p0 + lp;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
-                      bt_a_pb.data() + (a * pb + lp) * n_vir);
-        }
-      }
-      tensor::cpu_gemm('N', 'N', n_occ, pb * n_vir, n_vir, bar_r1.data(), bt_a_pb.data(),
-                       bar_x_i_pb.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('T', 'N', n_vir, pb * n_vir, n_occ, bar_r1.data(), x_i_pb.data(),
-                       bar_bt_a_pb.data(), 1.0, 0.0, plan);
-      for (std::size_t lp = 0; lp < pb; ++lp) {
-        const std::size_t p = p0 + lp;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          double* dst = bar_bt_vv.data() + (p * n_vir + a) * n_vir;
-          const double* src = bar_bt_a_pb.data() + (a * pb + lp) * n_vir;
-          for (std::size_t b = 0; b < n_vir; ++b) dst[b] += src[b];
-        }
-      }
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        for (std::size_t lp = 0; lp < pb; ++lp) {
-          const double* src = bar_x_i_pb.data() + (i * pb + lp) * n_vir;
+    if (bytes_per_p <= kR1VjpPackCapBytes) {
+      const std::size_t p_block = std::min(n_aux, kR1VjpPackCapBytes / bytes_per_p);
+      std::vector<double> x_i_pb(n_occ * p_block * n_vir, 0.0);
+      std::vector<double> bt_a_pb(n_vir * p_block * n_vir, 0.0);
+      std::vector<double> bar_x_i_pb(n_occ * p_block * n_vir, 0.0);
+      std::vector<double> bar_bt_a_pb(n_vir * p_block * n_vir, 0.0);
+      for (std::size_t p0 = 0; p0 < n_aux; p0 += p_block) {
+        const std::size_t pb = std::min(p_block, n_aux - p0);
+        for (std::size_t i = 0; i < n_occ; ++i) {
           for (std::size_t b = 0; b < n_vir; ++b) {
-            bar_x_ib_p[(i * n_vir + b) * n_aux + (p0 + lp)] = src[b];
+            const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux + p0;
+            for (std::size_t lp = 0; lp < pb; ++lp) {
+              x_i_pb[(i * pb + lp) * n_vir + b] = src[lp];
+            }
           }
         }
+        for (std::size_t lp = 0; lp < pb; ++lp) {
+          const std::size_t p = p0 + lp;
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
+                        bt_a_pb.data() + (a * pb + lp) * n_vir);
+          }
+        }
+        tensor::cpu_gemm('N', 'N', n_occ, pb * n_vir, n_vir, bar_r1.data(), bt_a_pb.data(),
+                         bar_x_i_pb.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, pb * n_vir, n_occ, bar_r1.data(), x_i_pb.data(),
+                         bar_bt_a_pb.data(), 1.0, 0.0, plan);
+        for (std::size_t lp = 0; lp < pb; ++lp) {
+          const std::size_t p = p0 + lp;
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            double* dst = bar_bt_vv.data() + (p * n_vir + a) * n_vir;
+            const double* src = bar_bt_a_pb.data() + (a * pb + lp) * n_vir;
+            for (std::size_t b = 0; b < n_vir; ++b) dst[b] += src[b];
+          }
+        }
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          for (std::size_t lp = 0; lp < pb; ++lp) {
+            const double* src = bar_x_i_pb.data() + (i * pb + lp) * n_vir;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              bar_x_ib_p[(i * n_vir + b) * n_aux + (p0 + lp)] = src[b];
+            }
+          }
+        }
+      }
+    } else {
+      // Low-scratch per-auxiliary pullback (only 2*O*V slice buffers, zero V*V pack).
+      std::vector<double> x_ib_slice(ov, 0.0), bar_x_slice(ov, 0.0);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        for (std::size_t ib = 0; ib < ov; ++ib) x_ib_slice[ib] = x_ib_p[ib * n_aux + p];
+        tensor::cpu_gemm('N', 'N', n_occ, n_vir, n_vir, bar_r1.data(), c.bt_vv.data() + p * vv,
+                         bar_x_slice.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n_vir, n_vir, n_occ, bar_r1.data(), x_ib_slice.data(),
+                         bar_bt_vv.data() + p * vv, 1.0, 1.0, plan);
+        for (std::size_t ib = 0; ib < ov; ++ib) bar_x_ib_p[ib * n_aux + p] = bar_x_slice[ib];
       }
     }
     std::vector<double> bar_u2_ib_jc(ov * ov, 0.0);

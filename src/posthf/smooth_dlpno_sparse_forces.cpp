@@ -6593,6 +6593,25 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     cc_stage_rev_bytes +=
         (6 * sp.r_pno * sp.r_pno + 2 * n_vir * sp.r_pno + 4 * m_ring * sp.r_pno) * sizeof(double);
   }
+  if (st.use_cc_lfit && st.two_hop_neighbors != nullptr && st.cc_neighbors != nullptr &&
+      st.cc_pair_lookup != nullptr) {
+    // Charge retained Step 4.4e `exch_w1_p_cache` and `exch_w2_p_cache` (`w1_list` / `w2_list`)
+    // entries to `cc_cache_est_bytes` so both `check_rev_budget` and PNO overlap headroom include
+    // them before rebuilding the converged local CC cache (#3621 §5).
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t j : (*st.two_hop_neighbors)[k]) {
+        for (std::size_t i : (*st.cc_neighbors)[j]) {
+          const std::size_t pid_ik = (*st.cc_pair_lookup)[i * n_occ + k];
+          const std::size_t pid_ij = (*st.cc_pair_lookup)[i * n_occ + j];
+          if (pid_ik == kInvalidPair || pid_ij == kInvalidPair) continue;
+          const std::size_t r_ik = (*st.pairs)[pid_ik].r_pno;
+          const std::size_t r_ij = (*st.pairs)[pid_ij].r_pno;
+          if (r_ik == 0 || r_ij == 0) continue;
+          cc_cache_est_bytes += 2 * r_ik * r_ij * sizeof(double);
+        }
+      }
+    }
+  }
   check_rev_budget(cc_cache_est_bytes + cc_stage_rev_bytes, "reverse CCSD Lambda allocation");
   const auto t_cc_rev = Clock::now();
   SparseCcsdForwardCache cc_cache;

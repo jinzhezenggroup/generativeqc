@@ -221,10 +221,9 @@ struct SparseCudaContext {
     }
     try {
       const std::size_t opt_ws = tensor::CudaContractionContext::kOptionalWorkspaceBytes;
-      const std::size_t req_ws = (budget_bytes == 0 || (budget_bytes > opt_ws + sizeof(int) &&
-                                                        budget_bytes - opt_ws >= (4ULL << 20)))
-                                     ? opt_ws
-                                     : 0;
+      // Use zero optional workspace on bounded contexts so any input whose streaming scratch plus
+      // nonfinite audit flag fits `budget_bytes` is never rejected by optional cuBLAS overhead.
+      const std::size_t req_ws = (budget_bytes == 0) ? opt_ws : 0;
       if (!contraction.prepare(stream, req_ws)) {
         throw std::runtime_error(
             "SparseDlpno failed to prepare CudaContractionContext within provider allowance");

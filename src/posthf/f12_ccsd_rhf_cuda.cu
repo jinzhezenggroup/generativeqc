@@ -472,6 +472,12 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
         sym_ovov[p * ov + q] = h_ovov[p * ov + q] + h_ovov[q * ov + p];
     auto d_sym_ovov = upload_span(sym_ovov, st.ctx.stream);
     auto d_bar_ov_add = make_zero_buf(n_aux * ov, st.ctx.stream);
+    st.peak_reverse_bytes =
+        std::max(st.peak_reverse_bytes,
+                 st.base_allocated_bytes() +
+                     (d_bt1.size() + d_bt2.size() + d_bar_b_oo.size() + d_bar_b_ov.size() +
+                      d_bar_b_vv.size() + d_sym_ovov.size() + d_bar_ov_add.size()) *
+                         sizeof(double));
     const double one = 1.0, zero = 0.0;
     cc_col_gemm(st.ctx.blas_ctx.handle(), false, false, static_cast<int>(ov),
                 static_cast<int>(n_aux), static_cast<int>(ov), one, d_sym_ovov.data(),
