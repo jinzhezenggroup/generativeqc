@@ -905,14 +905,11 @@ void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle, const core::Sy
                    bundle.b_mo_corr.data(), bundle.fit_coul_obs.data(), 1.0, 0.0, plan);
 }
 
-FullMolecularF12Bundle build_full_molecular_f12_bundle(const core::System& obs_system,
-                                                       const core::System& cabs_system,
-                                                       const core::System& df_aux_system,
-                                                       bool include_derivatives,
-                                                       const MolecularDfMp2F12Options& options,
-                                                       bool build_obs_corr_df = false,
-                                                       bool retain_local_f12_domain_data = false,
-                                                       bool retain_obs_three_center_corr = false) {
+FullMolecularF12Bundle build_full_molecular_f12_bundle(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, bool include_derivatives,
+    const MolecularDfMp2F12Options& options, bool build_obs_corr_df = false,
+    bool retain_local_f12_domain_data = false, bool retain_obs_three_center_corr = false) {
   validate_matching_atoms(obs_system, cabs_system, "CABS");
   validate_matching_atoms(obs_system, df_aux_system, "DF auxiliary");
   integrals::validate_f12_ecp_assignment(obs_system, cabs_system, df_aux_system);
@@ -2730,14 +2727,11 @@ MolecularF12ForceSession::MolecularF12ForceSession(
     std::shared_ptr<detail::FullMolecularF12Bundle> impl)
     : impl_(std::move(impl)) {}
 
-MolecularF12ForceSession MolecularF12ForceSession::prepare(const core::System& obs_system,
-                                                           const core::System& cabs_system,
-                                                           const core::System& df_aux_system,
-                                                           bool with_derivatives,
-                                                           const MolecularDfMp2F12Options& options,
-                                                           bool build_obs_corr_df,
-                                                           bool retain_local_f12_domain_data,
-                                                           bool retain_obs_three_center_corr) {
+MolecularF12ForceSession MolecularF12ForceSession::prepare(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, bool with_derivatives,
+    const MolecularDfMp2F12Options& options, bool build_obs_corr_df,
+    bool retain_local_f12_domain_data, bool retain_obs_three_center_corr) {
   auto bundle = std::make_shared<detail::FullMolecularF12Bundle>(build_full_molecular_f12_bundle(
       obs_system, cabs_system, df_aux_system, with_derivatives, options, build_obs_corr_df,
       retain_local_f12_domain_data, retain_obs_three_center_corr));

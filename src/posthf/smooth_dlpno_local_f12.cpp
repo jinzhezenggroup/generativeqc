@@ -2037,10 +2037,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     const std::size_t f12_active_est = (options.enable_f12 && n_cabs > 0) ? 1U : 0U;
     // Retained session tensors + per-pair auxiliary/RI slices (7 per occupied side when F12 is
     // active, 1 otherwise) + active dense virtual projectors + O(O^2 V^2) integrals/amplitudes.
-    const std::size_t session_elems = checked_add(
-        checked_add(checked_mul(n_aux, checked_mul(n_mo_full, n_mo_full)),
-                    checked_mul(n_aux, checked_mul(n_obs_ao, n_obs_ao))),
-        session.obs_three_center_corr().size());
+    const std::size_t session_elems =
+        checked_add(checked_add(checked_mul(n_aux, checked_mul(n_mo_full, n_mo_full)),
+                                checked_mul(n_aux, checked_mul(n_obs_ao, n_obs_ao))),
+                    session.obs_three_center_corr().size());
     const std::size_t slices_per_pair = f12_active_est ? 7U : 1U;
     const std::size_t pair_slice_elems =
         checked_mul(n_pairs_est, checked_mul(slices_per_pair, checked_mul(n_aux, n_ri)));
