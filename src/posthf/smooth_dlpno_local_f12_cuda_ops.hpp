@@ -32,6 +32,19 @@ using MolF12CudaContextPtr = std::unique_ptr<MolF12CudaContext, MolF12CudaContex
  *  reusing persistent PP-ladder / triples batches without allocating a second cuBLAS handle. */
 [[nodiscard]] local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) noexcept;
 
+/** Synchronize `ctx` and release temporary scratch/CPHF buffers so downstream child engines
+ *  (sparse CC/Λ or dense CC) receive maximum device headroom within `device_memory_budget_bytes`.
+ */
+void release_scratch_cuda(MolF12CudaContext* ctx);
+
+/** Return exact live allocated device bytes held by `ctx` (including cuBLAS workspace). */
+[[nodiscard]] std::size_t allocated_bytes_cuda(const MolF12CudaContext* ctx) noexcept;
+
+/** Fold an external child device peak (e.g. sparse CC or dense CC engine running concurrently with
+ *  `ctx`'s retained buffers) into `ctx`'s forward/reverse telemetry peaks. */
+void record_external_peak_cuda(MolF12CudaContext* ctx, std::size_t combined_peak_bytes,
+                               bool is_reverse) noexcept;
+
 /** Read cumulative forward/reverse telemetry recorded on `ctx`. */
 [[nodiscard]] const local_cc::SparseCudaTelemetry& forward_telemetry(
     const MolF12CudaContext* ctx) noexcept;

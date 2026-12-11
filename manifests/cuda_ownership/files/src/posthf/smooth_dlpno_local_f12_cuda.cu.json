@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_local_f12_cuda.cu",
+  "reason": "Device arena staging, stream-ordered layout adapters, and CudaContractionContext/generativeqc_tensor::gemm + compiler-AOT F12 header dispatch for MolecularF12ForceSession and pair-local Smooth DLPNO MP2-F12/CCSD-F12b forward and reverse execution.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

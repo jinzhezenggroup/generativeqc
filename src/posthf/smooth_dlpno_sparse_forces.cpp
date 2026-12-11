@@ -3305,7 +3305,9 @@ void eval_sparse_ccsd_residual_vjp(const SparseReverseState& st, const SparseDlp
       const std::size_t m_pad = dims.second;
       const std::size_t rr = r_pad * r_pad;
       const std::size_t mrr = m_pad * rr;
-      bool bucket_need_b_vjp = need_integral_vjp;
+      // Also request bar_bt_vv when !c.t1_nonzero because the zero-T1 dressing VJP still
+      // differentiates bt_vv w.r.t. T1 at T1=0 (#3621 §5).
+      bool bucket_need_b_vjp = need_integral_vjp || !c.t1_nonzero;
       if (!bucket_need_b_vjp) {
         for (std::size_t pid : pids) {
           if (!c.dress_act_k[pid].empty()) {

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "f12/generated_f12_cabs_singles_cuda.cuh"
+#include "f12/generated_f12_coulomb_fit_cuda.cuh"
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
 #include "f12/generated_smooth_local_f12_cuda.cuh"
 #include "runtime/cuda_device_scope.hpp"
@@ -43,6 +44,13 @@ std::size_t checked_mul(std::size_t a, std::size_t b, const char* what) {
     throw std::overflow_error(std::string("MolF12Cuda size overflow in ") + what);
   }
   return a * b;
+}
+
+std::size_t checked_add(std::size_t a, std::size_t b, const char* what) {
+  if (b > std::numeric_limits<std::size_t>::max() - a) {
+    throw std::overflow_error(std::string("MolF12Cuda size overflow in ") + what);
+  }
+  return a + b;
 }
 
 int checked_int(std::size_t v, const char* what) {
@@ -206,16 +214,35 @@ struct MolF12CudaContext {
   local_cc::SparseCudaTelemetry rev_tel{};
 
   MolF12CudaContext(int dev_id, std::size_t budget) : device_id(dev_id), budget_bytes(budget) {
+    if (budget_bytes > 0 && sizeof(int) > budget_bytes) {
+      throw std::runtime_error(
+          "MolF12Cuda device_memory_budget_bytes too small for nonfinite audit flag: budget=" +
+          std::to_string(budget_bytes) + " bytes");
+    }
     auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
     runtime::CudaDeviceScope scope(device_id, cuda_throw);
     check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
                "cudaStreamCreateWithFlags");
     try {
-      if (!blas.prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
-          blas.handle() == nullptr) {
+      // Request optional 4 MiB cuBLAS workspace only when unbounded or when ample headroom
+      // remains above the workspace; otherwise use the supported zero-workspace configuration so
+      // tight budgets are never exceeded before the first kernel runs.
+      const std::size_t opt_ws = tensor::CudaContractionContext::kOptionalWorkspaceBytes;
+      const std::size_t req_ws = (budget_bytes == 0 || (budget_bytes > opt_ws + sizeof(int) &&
+                                                        budget_bytes - opt_ws >= (4ULL << 20)))
+                                     ? opt_ws
+                                     : 0;
+      if (!blas.prepare(stream, req_ws) || blas.handle() == nullptr) {
         throw std::runtime_error("MolF12Cuda failed to prepare CudaContractionContext");
       }
+      if (budget_bytes > 0 && blas.workspace_bytes() + sizeof(int) > budget_bytes) {
+        throw std::runtime_error(
+            "MolF12Cuda device_memory_budget_bytes exceeded by cuBLAS workspace: workspace=" +
+            std::to_string(blas.workspace_bytes()) +
+            " bytes, budget=" + std::to_string(budget_bytes) + " bytes");
+      }
       d_nonfinite.ensure(1);
+      record_peak(false);
       sparse_ctx = local_cc::create_sparse_cuda_context();
     } catch (...) {
       release_all();
@@ -270,10 +297,10 @@ struct MolF12CudaContext {
   }
 
   std::size_t allocated_bytes() const noexcept {
-    return d_raw_ao.capacity_bytes() + d_batch_ao.capacity_bytes() + d_c1.capacity_bytes() +
-           d_c2.capacity_bytes() + d_tmp1.capacity_bytes() + d_tmp2.capacity_bytes() +
-           d_out.capacity_bytes() + d_accum.capacity_bytes() + d_aot_in.capacity_bytes() +
-           d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes() +
+    return blas.workspace_bytes() + d_raw_ao.capacity_bytes() + d_batch_ao.capacity_bytes() +
+           d_c1.capacity_bytes() + d_c2.capacity_bytes() + d_tmp1.capacity_bytes() +
+           d_tmp2.capacity_bytes() + d_out.capacity_bytes() + d_accum.capacity_bytes() +
+           d_aot_in.capacity_bytes() + d_aot_out.capacity_bytes() + d_aot_arena.capacity_bytes() +
            d_nonfinite.capacity_bytes() + d_cphf_bmo.capacity_bytes() +
            d_cphf_bmo_t.capacity_bytes() + d_cphf_p.capacity_bytes() + d_cphf_aux.capacity_bytes() +
            d_cphf_bp.capacity_bytes() + d_cphf_bp_t.capacity_bytes() + d_cphf_g.capacity_bytes();
@@ -315,6 +342,28 @@ MolF12CudaContextPtr create_mol_f12_cuda_context(int device_id,
 
 local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) noexcept {
   return ctx != nullptr ? ctx->sparse_ctx.get() : nullptr;
+}
+
+void release_scratch_cuda(MolF12CudaContext* ctx) {
+  if (ctx == nullptr) return;
+  auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+  runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  check_cuda(cudaStreamSynchronize(ctx->stream), "cudaStreamSynchronize(release_scratch)");
+  ctx->release_scratch();
+  ctx->release_cphf();
+}
+
+std::size_t allocated_bytes_cuda(const MolF12CudaContext* ctx) noexcept {
+  return ctx != nullptr ? ctx->allocated_bytes() : 0;
+}
+
+void record_external_peak_cuda(MolF12CudaContext* ctx, std::size_t combined_peak_bytes,
+                               bool is_reverse) noexcept {
+  if (ctx == nullptr) return;
+  ctx->fwd_tel.peak_device_bytes = std::max(ctx->fwd_tel.peak_device_bytes, combined_peak_bytes);
+  if (is_reverse) {
+    ctx->rev_tel.peak_device_bytes = std::max(ctx->rev_tel.peak_device_bytes, combined_peak_bytes);
+  }
 }
 
 const local_cc::SparseCudaTelemetry& forward_telemetry(const MolF12CudaContext* ctx) noexcept {
@@ -882,6 +931,21 @@ void coulomb_fit_response_cuda(MolF12CudaContext* ctx, std::size_t n_aux, std::s
                                std::vector<double>& three_center_bar_out, std::size_t& work_acc) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  namespace fit_aot = generativeqc::f12::coulomb_fit_cuda_aot;
+  const std::size_t aux_pairs = checked_mul(n_aux, n_pairs, "coulomb_fit_response aux*pairs");
+  const std::size_t aux_sq = checked_mul(n_aux, n_aux, "coulomb_fit_response aux^2");
+  const std::size_t arena_e = fit_aot::coulomb_fit_response_arena_elements(n_aux, n_pairs);
+  const std::size_t delegate_elems =
+      checked_add(checked_add(checked_mul(2, aux_pairs, "fit_response 2*aux_pairs"), aux_sq,
+                              "fit_response inputs"),
+                  arena_e, "fit_response arena");
+  const std::size_t delegate_bytes =
+      checked_add(checked_mul(delegate_elems, sizeof(double), "fit_response bytes"), sizeof(int),
+                  "fit_response flag");
+  ctx->check_budget(delegate_bytes, "coulomb_fit_response_cuda");
+  const std::size_t combined_peak = ctx->allocated_bytes() + delegate_bytes;
+  ctx->fwd_tel.peak_device_bytes = std::max(ctx->fwd_tel.peak_device_bytes, combined_peak);
+  ctx->rev_tel.peak_device_bytes = std::max(ctx->rev_tel.peak_device_bytes, combined_peak);
   const auto t0 = Clock::now();
   const auto r = evaluate_coulomb_fit_response_cuda(n_aux, n_pairs, fit_bar, metric_whitener,
                                                     three_center, ctx->blas.handle(), ctx->stream);
@@ -905,6 +969,27 @@ CabsSinglesResult solve_cabs_singles_ctx_cuda(MolF12CudaContext* ctx, std::size_
                                               const tensor::CpuLinalgPlan& plan) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  if (n_ri > n_occ) {
+    namespace cabs_aot = generativeqc::f12::cabs_cuda_generated;
+    const std::size_t n_ext = n_ri - n_occ;
+    constexpr std::size_t kUnusedAux = 1;
+    const std::size_t solve_ar =
+        cabs_aot::cabs_singles_solve_arena_elements(n_occ, n_ext, kUnusedAux);
+    const std::size_t eval_ar =
+        cabs_aot::cabs_singles_eval_arena_elements(n_occ, n_ext, kUnusedAux);
+    const std::size_t vjp_ar =
+        compute_fock_vjp ? cabs_aot::cabs_singles_fock_vjp_arena_elements(n_occ, n_ext, kUnusedAux)
+                         : 0;
+    const std::size_t delegate_elems = std::max({solve_ar, eval_ar, vjp_ar}) + n_ri * n_ri + n_occ +
+                                       n_ext + n_occ * n_occ + n_ext * n_ext + n_occ * n_ext +
+                                       (compute_fock_vjp ? 1 : 0);
+    const std::size_t delegate_bytes =
+        checked_add(checked_mul(delegate_elems, sizeof(double), "cabs_singles bytes"), sizeof(int),
+                    "cabs_singles flag");
+    ctx->check_budget(delegate_bytes, "solve_cabs_singles_ctx_cuda");
+    const std::size_t combined_peak = ctx->allocated_bytes() + delegate_bytes;
+    ctx->fwd_tel.peak_device_bytes = std::max(ctx->fwd_tel.peak_device_bytes, combined_peak);
+  }
   const auto t0 = Clock::now();
   auto r = solve_cabs_singles_cuda(n_occ, n_ri, fock_ri, ctx->blas.handle(), ctx->stream,
                                    compute_fock_vjp, plan);
@@ -1499,9 +1584,19 @@ void run_pair_local_mp2_f12_forward_batch_cuda(f12::cuda_ops::MolF12CudaContext*
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
       const std::size_t limit = (budget > 0) ? budget : (256ULL << 20);
-      if (cand_bytes + ctx->d_nonfinite.capacity_bytes() > limit) {
+      const std::size_t fixed_bytes =
+          ctx->blas.workspace_bytes() + ctx->d_nonfinite.capacity_bytes();
+      if (cand_bytes + fixed_bytes > limit) {
         if (chunk_in == 0) {
-          ctx->check_budget(cand_bytes, "pair_local_mp2_f12_forward item");
+          if (budget > 0) {
+            ctx->check_budget(cand_bytes, "pair_local_mp2_f12_forward item");
+          }
+          // Unbounded mode: allow a single large pair to exceed the automatic 256 MiB chunk target
+          // rather than returning with unwritten outputs.
+          chunk_in += in_e;
+          chunk_out += out_e;
+          max_arena = cand_arena;
+          ++end;
         }
         break;
       }
@@ -1509,7 +1604,10 @@ void run_pair_local_mp2_f12_forward_batch_cuda(f12::cuda_ops::MolF12CudaContext*
       chunk_out += out_e;
       max_arena = cand_arena;
     }
-    if (chunk_in == 0) break;
+    if (chunk_in == 0) {
+      throw std::runtime_error(
+          "run_pair_local_mp2_f12_forward_batch_cuda: empty chunk (device budget exceeded)");
+    }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
@@ -1719,9 +1817,19 @@ void run_pair_local_mp2_f12_vjp_batch_cuda(f12::cuda_ops::MolF12CudaContext* ctx
       const std::size_t cand_bytes =
           (chunk_in + in_e + chunk_out + out_e + cand_arena) * sizeof(double);
       const std::size_t limit = (budget > 0) ? budget : (256ULL << 20);
-      if (cand_bytes + ctx->d_nonfinite.capacity_bytes() > limit) {
+      const std::size_t fixed_bytes =
+          ctx->blas.workspace_bytes() + ctx->d_nonfinite.capacity_bytes();
+      if (cand_bytes + fixed_bytes > limit) {
         if (chunk_in == 0) {
-          ctx->check_budget(cand_bytes, "pair_local_mp2_f12_vjp item");
+          if (budget > 0) {
+            ctx->check_budget(cand_bytes, "pair_local_mp2_f12_vjp item");
+          }
+          // Unbounded mode: allow a single large VJP pair to exceed the automatic 256 MiB chunk
+          // target rather than returning with unpopulated output slots.
+          chunk_in += in_e;
+          chunk_out += out_e;
+          max_arena = cand_arena;
+          ++end;
         }
         break;
       }
@@ -1729,7 +1837,10 @@ void run_pair_local_mp2_f12_vjp_batch_cuda(f12::cuda_ops::MolF12CudaContext* ctx
       chunk_out += out_e;
       max_arena = cand_arena;
     }
-    if (chunk_in == 0) break;
+    if (chunk_in == 0) {
+      throw std::runtime_error(
+          "run_pair_local_mp2_f12_vjp_batch_cuda: empty chunk (device budget exceeded)");
+    }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);

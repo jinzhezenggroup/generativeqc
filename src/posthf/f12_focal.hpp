@@ -401,7 +401,10 @@ struct F12FocalResult {
   double smooth_reverse_ccsd_lambda_sec{0.0};
   double smooth_reverse_cphf_sec{0.0};
   std::size_t smooth_correlation_work{0};
-  /** Aggregated CUDA execution telemetry across Smooth DLPNO focal slots (#3621 §5). */
+  /** Aggregated CUDA execution telemetry across instrumented Smooth DLPNO focal stages (pair-local
+   *  F12/CC/Λ, local ΔCV, and sparse CC/Λ/triples; #3621 §5). Uninstrumented canonical additive
+   *  stages (`delta_cv`, `delta_sr`) report their executed backend in
+   *  `components[*].execution_backends` and `execution_backends`. */
   std::size_t smooth_cuda_forward_batches{0};
   std::size_t smooth_cuda_forward_kernels{0};
   std::size_t smooth_cuda_reverse_batches{0};

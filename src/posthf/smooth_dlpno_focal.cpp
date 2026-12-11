@@ -793,9 +793,14 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         f12_opts.host_memory_budget_bytes = req.host_memory_budget_bytes;
         f12_opts.device_memory_budget_bytes = req.device_memory_budget_bytes;
         f12_opts.linalg_plan = req.linalg_plan;
+        // Keep occupied-reference-matched or callback-weighted hybrid F12 evaluations on CPU until
+        // `compute_molecular_df_mp2_f12_cuda_device` supports those matching options (#3621 §5).
+        const bool f12_cuda_eligible = use_cuda && f12_opts.active_occupied_rotation.empty() &&
+                                       f12_opts.reference_active_occ_mo.empty() &&
+                                       !static_cast<bool>(f12_opts.f12_orbital_weight_callback);
         const auto fr =
 #if GENERATIVEQC_HAS_CUDA
-            use_cuda
+            f12_cuda_eligible
                 ? f12::compute_molecular_df_mp2_f12_cuda_device(
                       slot.obs_system, *slot.cabs_system, slot.df_aux_system, device_id, f12_opts)
                 :

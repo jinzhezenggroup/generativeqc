@@ -232,7 +232,10 @@ struct SmoothDlpnoFocalProvenance {
   std::size_t correlation_work{0};
   /** Aggregated per-stage wall-time breakdown across all evaluated pair-local slots (#3621 §4). */
   SmoothPairLocalF12TimingBreakdown timing{};
-  /** Aggregated CUDA execution telemetry across all evaluated slots (#3621 §5). */
+  /** Aggregated CUDA execution telemetry across instrumented Smooth DLPNO focal stages (pair-local
+   *  F12/CC/Λ, local ΔCV, and sparse CC/Λ/triples; #3621 §5). Uninstrumented canonical additive
+   *  stages (`delta_cv`, `delta_sr`) report their executed backend in
+   *  `components[*].execution_backends`. */
   std::size_t cuda_forward_batches{0};
   std::size_t cuda_forward_kernels{0};
   std::size_t cuda_reverse_batches{0};

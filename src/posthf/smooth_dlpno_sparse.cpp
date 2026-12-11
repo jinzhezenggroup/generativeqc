@@ -5823,13 +5823,21 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
 
     auto build_triples_wv_chunk = [&](const std::vector<std::size_t>& chunk_tids,
                                       std::vector<std::vector<double>>& w_outs,
-                                      std::vector<std::vector<double>>& v_outs) {
+                                      std::vector<std::vector<double>>& v_outs,
+                                      std::size_t live_host_base_bytes) {
       const std::size_t nc = chunk_tids.size();
       w_outs.resize(nc);
       v_outs.resize(nc);
       std::vector<TripleWvPrep> preps(nc);
+      std::size_t prep_live_bytes = 0;
       for (std::size_t c = 0; c < nc; ++c) {
         prep_triple_wv(chunk_tids[c], preps[c]);
+        for (int sp_i = 0; sp_i < 3; ++sp_i) {
+          prep_live_bytes += preps[c].g_dbc_split[sp_i].size() * sizeof(double);
+        }
+        for (int s = 0; s < 6; ++s) {
+          prep_live_bytes += preps[c].t_proj[s].size() * sizeof(double);
+        }
       }
 #if GENERATIVEQC_HAS_CUDA
       if (options.use_cuda) {
@@ -5846,6 +5854,10 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             preps[c].used_cuda_term1 = true;
           }
         }
+        // Account for live host prep + accumulated cuda_wr_term1 outputs and split each padded
+        // bucket before allocating tbatch.{lhs,rhs,out} so neither host nor device budgets are
+        // exceeded (#3621 §5).
+        std::size_t wr_live_bytes = 0;
         for (const auto& [dims, entries] : buckets) {
           const std::size_t r_pad = dims.first;
           const std::size_t r_pair_pad = dims.second;
@@ -5853,55 +5865,98 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           const std::size_t lhs_stride = checked_mul_size(m_dim, r_pair_pad, "CUDA triples lhs");
           const std::size_t rhs_stride = checked_mul_size(r_pair_pad, r_pad, "CUDA triples rhs");
           const std::size_t out_stride = checked_mul_size(m_dim, r_pad, "CUDA triples out");
-          SparseCudaTriplesContractionBatch tbatch{};
-          tbatch.n_triples = entries.size();
-          tbatch.r_pad = r_pad;
-          tbatch.r_pair_pad = r_pair_pad;
-          tbatch.lhs.assign(checked_mul_size(tbatch.n_triples, lhs_stride, "tbatch lhs"), 0.0);
-          tbatch.rhs.assign(checked_mul_size(tbatch.n_triples, rhs_stride, "tbatch rhs"), 0.0);
-          for (std::size_t slot = 0; slot < entries.size(); ++slot) {
-            const std::size_t c = entries[slot].first;
-            const int s = entries[slot].second;
-            const auto& prep = preps[c];
-            const std::size_t rt = prep.rt;
-            const std::size_t rt2 = rt * rt;
-            const int sp_idx = kPerms[s][3];
-            const std::size_t r01 = prep.r01[s];
-            const auto& g_dbc = prep.g_dbc_split[sp_idx];
-            const auto& t_proj = prep.t_proj[s];
-            double* dst_lhs = tbatch.lhs.data() + slot * lhs_stride;
-            for (std::size_t bc = 0; bc < rt2; ++bc) {
-              for (std::size_t d = 0; d < r01; ++d) {
-                dst_lhs[bc * r_pair_pad + d] = g_dbc[d * rt2 + bc];
-              }
-            }
-            double* dst_rhs = tbatch.rhs.data() + slot * rhs_stride;
-            for (std::size_t d = 0; d < r01; ++d) {
-              for (std::size_t a = 0; a < rt; ++a) {
-                dst_rhs[d * r_pad + a] = t_proj[a * r01 + d];
-              }
-            }
+          const std::size_t slot_elems = checked_add_size(
+              checked_add_size(lhs_stride, rhs_stride, "CUDA triples slot lhs+rhs"), out_stride,
+              "CUDA triples slot total");
+          const std::size_t slot_bytes =
+              checked_mul_size(slot_elems, sizeof(double), "CUDA triples slot bytes");
+          const std::size_t min_dev_bytes =
+              checked_add_size(slot_bytes, sizeof(int), "CUDA triples min dev bytes");
+          if (options.device_memory_budget_bytes > 0 &&
+              min_dev_bytes > options.device_memory_budget_bytes) {
+            throw std::runtime_error(
+                "SparseDlpno CUDA device_memory_budget_bytes too small for a single padded "
+                "triples slot: needed=" +
+                std::to_string(min_dev_bytes) +
+                " bytes > budget=" + std::to_string(options.device_memory_budget_bytes) + " bytes");
           }
-          stats.contraction_flops += run_sparse_dlpno_triples_gemm_batch_cuda(
-              tbatch, options.device_memory_budget_bytes, ccsd_cuda_ctx, &fwd_cuda_tel);
-          ++stats.gpu_triples_batches;
-          for (std::size_t slot = 0; slot < entries.size(); ++slot) {
-            const std::size_t c = entries[slot].first;
-            const int s = entries[slot].second;
-            const std::size_t rt = preps[c].rt;
-            const std::size_t rt2 = rt * rt;
-            auto& wr_s = preps[c].cuda_wr_term1[s];
-            wr_s.assign(rt * rt2, 0.0);
-            const double* src_out = tbatch.out.data() + slot * out_stride;
-            for (std::size_t a = 0; a < rt; ++a) {
+          std::size_t max_slots = entries.size();
+          const std::size_t cur_host_live =
+              checked_add_size(live_host_base_bytes, prep_live_bytes + wr_live_bytes,
+                               "CUDA triples live host bytes");
+          if (options.host_memory_budget_bytes > 0) {
+            check_host_budget(
+                checked_add_size(cur_host_live, slot_bytes, "CUDA triples single padded slot"),
+                options.host_memory_budget_bytes, "CUDA triples padded batch host payload");
+            const std::size_t avail_host = options.host_memory_budget_bytes - cur_host_live;
+            max_slots = std::min(max_slots, std::max<std::size_t>(1, avail_host / slot_bytes));
+          } else {
+            // Even when unbounded, cap packed host staging per CUDA launch to <= 128 MiB (at
+            // least 1 slot) so large padded ranks never trigger multi-GiB host spikes.
+            constexpr std::size_t kAutoHostCapBytes = 128ULL << 20;
+            max_slots =
+                std::min(max_slots, std::max<std::size_t>(1, kAutoHostCapBytes / slot_bytes));
+          }
+          if (options.device_memory_budget_bytes > 0) {
+            const std::size_t avail_dev = options.device_memory_budget_bytes - sizeof(int);
+            max_slots = std::min(max_slots, std::max<std::size_t>(1, avail_dev / slot_bytes));
+          }
+
+          for (std::size_t slot_off = 0; slot_off < entries.size(); slot_off += max_slots) {
+            const std::size_t sub_n = std::min(max_slots, entries.size() - slot_off);
+            SparseCudaTriplesContractionBatch tbatch{};
+            tbatch.n_triples = sub_n;
+            tbatch.r_pad = r_pad;
+            tbatch.r_pair_pad = r_pair_pad;
+            tbatch.lhs.assign(checked_mul_size(sub_n, lhs_stride, "tbatch lhs"), 0.0);
+            tbatch.rhs.assign(checked_mul_size(sub_n, rhs_stride, "tbatch rhs"), 0.0);
+            for (std::size_t local = 0; local < sub_n; ++local) {
+              const std::size_t c = entries[slot_off + local].first;
+              const int s = entries[slot_off + local].second;
+              const auto& prep = preps[c];
+              const std::size_t rt = prep.rt;
+              const std::size_t rt2 = rt * rt;
+              const int sp_idx = kPerms[s][3];
+              const std::size_t r01 = prep.r01[s];
+              const auto& g_dbc = prep.g_dbc_split[sp_idx];
+              const auto& t_proj = prep.t_proj[s];
+              double* dst_lhs = tbatch.lhs.data() + local * lhs_stride;
               for (std::size_t bc = 0; bc < rt2; ++bc) {
-                wr_s[a * rt2 + bc] = src_out[bc * r_pad + a];
+                for (std::size_t d = 0; d < r01; ++d) {
+                  dst_lhs[bc * r_pair_pad + d] = g_dbc[d * rt2 + bc];
+                }
+              }
+              double* dst_rhs = tbatch.rhs.data() + local * rhs_stride;
+              for (std::size_t d = 0; d < r01; ++d) {
+                for (std::size_t a = 0; a < rt; ++a) {
+                  dst_rhs[d * r_pad + a] = t_proj[a * r01 + d];
+                }
+              }
+            }
+            stats.contraction_flops += run_sparse_dlpno_triples_gemm_batch_cuda(
+                tbatch, options.device_memory_budget_bytes, ccsd_cuda_ctx, &fwd_cuda_tel);
+            ++stats.gpu_triples_batches;
+            for (std::size_t local = 0; local < sub_n; ++local) {
+              const std::size_t c = entries[slot_off + local].first;
+              const int s = entries[slot_off + local].second;
+              const std::size_t rt = preps[c].rt;
+              const std::size_t rt2 = rt * rt;
+              auto& wr_s = preps[c].cuda_wr_term1[s];
+              wr_s.assign(rt * rt2, 0.0);
+              wr_live_bytes += wr_s.size() * sizeof(double);
+              const double* src_out = tbatch.out.data() + local * out_stride;
+              for (std::size_t a = 0; a < rt; ++a) {
+                for (std::size_t bc = 0; bc < rt2; ++bc) {
+                  wr_s[a * rt2 + bc] = src_out[bc * r_pad + a];
+                }
               }
             }
           }
         }
       }
 #endif
+      (void)live_host_base_bytes;
+      (void)prep_live_bytes;
       for (std::size_t c = 0; c < nc; ++c) {
         finish_triple_wv(preps[c], w_outs[c], v_outs[c]);
       }
@@ -5944,21 +5999,28 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
           options.host_memory_budget_bytes, "streaming (T0) triples");
 
       double e_t0 = 0.0;
+      const std::size_t t0_live_base =
+          base_df_bytes + pno_state_bytes + bvv_pno_bytes + triple_diag_bytes + stream_bytes;
       std::size_t t0_chunk_sz = 1;
 #if GENERATIVEQC_HAS_CUDA
       if (options.use_cuda) {
-        t0_chunk_sz = 64;
-        if (options.host_memory_budget_bytes > 0) {
-          const std::size_t used_base =
-              base_df_bytes + pno_state_bytes + bvv_pno_bytes + triple_diag_bytes + stream_bytes;
-          const std::size_t per_trip_est =
-              std::max<std::size_t>(1, 3 * max_rt3 * sizeof(double) + wv_ws_bytes);
-          const std::size_t avail = (options.host_memory_budget_bytes > used_base)
-                                        ? (options.host_memory_budget_bytes - used_base)
-                                        : 0;
-          t0_chunk_sz =
-              std::max<std::size_t>(1, std::min<std::size_t>(64, 1 + avail / per_trip_est));
-        }
+        const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
+        const std::size_t r_pad_max = checked_ceil_align(max_rt, align);
+        const std::size_t r_pno_pad_max = checked_ceil_align(stats.max_pno_rank, align);
+        const std::size_t padded_per_trip =
+            6 * (r_pad_max * r_pad_max * (r_pno_pad_max + r_pad_max) + r_pno_pad_max * r_pad_max) *
+                sizeof(double) +
+            (3 * stats.max_pno_rank * max_rt * max_rt + 9 * max_rt3) * sizeof(double);
+        const std::size_t per_trip_est = std::max<std::size_t>(
+            1, std::max(padded_per_trip, 3 * max_rt3 * sizeof(double) + wv_ws_bytes));
+        const std::size_t target_cap =
+            (options.host_memory_budget_bytes > 0)
+                ? ((options.host_memory_budget_bytes > t0_live_base)
+                       ? (options.host_memory_budget_bytes - t0_live_base)
+                       : 0)
+                : (128ULL << 20);
+        t0_chunk_sz =
+            std::max<std::size_t>(1, std::min<std::size_t>(64, target_cap / per_trip_est));
       }
 #endif
       std::vector<double> t3_buf;
@@ -5973,7 +6035,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             active_tids.begin() + static_cast<std::ptrdiff_t>(off),
             active_tids.begin() + static_cast<std::ptrdiff_t>(off + cnt));
         std::vector<std::vector<double>> w_chunk, v_chunk;
-        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk);
+        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk, t0_live_base);
         for (std::size_t c = 0; c < cnt; ++c) {
           auto& tr = triples[chunk_tids[c]];
           const std::size_t rt = tr.r_tno;
@@ -6053,15 +6115,23 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       std::size_t t1_chunk_sz = 1;
 #if GENERATIVEQC_HAS_CUDA
       if (options.use_cuda) {
-        t1_chunk_sz = 64;
-        if (options.host_memory_budget_bytes > 0) {
-          const std::size_t avail = (options.host_memory_budget_bytes > t1_live_with_diis)
-                                        ? (options.host_memory_budget_bytes - t1_live_with_diis)
-                                        : 0;
-          t1_chunk_sz = std::max<std::size_t>(
-              1, std::min<std::size_t>(
-                     64, 1 + avail / std::max<std::size_t>(1, t1_transform_ws_bytes)));
-        }
+        const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
+        const std::size_t r_pad_max = checked_ceil_align(max_rt, align);
+        const std::size_t r_pno_pad_max = checked_ceil_align(stats.max_pno_rank, align);
+        const std::size_t padded_per_trip =
+            6 * (r_pad_max * r_pad_max * (r_pno_pad_max + r_pad_max) + r_pno_pad_max * r_pad_max) *
+                sizeof(double) +
+            (3 * stats.max_pno_rank * max_rt * max_rt + 9 * max_rt3) * sizeof(double);
+        const std::size_t per_trip_est =
+            std::max<std::size_t>(1, std::max(padded_per_trip, t1_transform_ws_bytes));
+        const std::size_t target_cap =
+            (options.host_memory_budget_bytes > 0)
+                ? ((options.host_memory_budget_bytes > t1_live_with_diis)
+                       ? (options.host_memory_budget_bytes - t1_live_with_diis)
+                       : 0)
+                : (128ULL << 20);
+        t1_chunk_sz =
+            std::max<std::size_t>(1, std::min<std::size_t>(64, target_cap / per_trip_est));
       }
 #endif
       std::vector<std::size_t> active_t1_tids;
@@ -6075,7 +6145,7 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             active_t1_tids.begin() + static_cast<std::ptrdiff_t>(off),
             active_t1_tids.begin() + static_cast<std::ptrdiff_t>(off + cnt));
         std::vector<std::vector<double>> w_chunk, v_chunk;
-        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk);
+        build_triples_wv_chunk(chunk_tids, w_chunk, v_chunk, t1_live_with_diis);
         for (std::size_t c = 0; c < cnt; ++c) {
           const std::size_t tid = chunk_tids[c];
           const auto& tr = triples[tid];
