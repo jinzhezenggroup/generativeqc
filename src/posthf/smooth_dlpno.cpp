@@ -832,16 +832,55 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
 
   c.b_t.assign(n_aux * n_mo * n_mo, 0.0);
   {
+    // Exact sparse-block T1 dressing: L_ket = I + [0,0; T1^T,0], L_bra = I - [0,T1; 0,0].
+    //   1. tmp = B * L_ket: tmp[p, r, i] = B[p, r, i] + sum_a B[p, r, n_occ+a] * t1[i, a]
+    //                       tmp[p, r, n_occ+a] = B[p, r, n_occ+a]
+    //   2. B_t = L_bra^T * tmp: B_t[p, i, :] = tmp[p, i, :]
+    //                           B_t[p, n_occ+a, :] = tmp[p, n_occ+a, :] - sum_i t1[i, a] * tmp[p,
+    //                           i, :]
+    c.b_t = b_loc;
+    if (n_occ > 0 && n_vir > 0 && n_aux > 0) {
+      const std::size_t n_aux_mo = n_aux * n_mo;
+      {
+        std::vector<double> b_mo_v(n_aux_mo * n_vir, 0.0);
+        for (std::size_t r = 0; r < n_aux_mo; ++r) {
+          std::copy_n(b_loc.data() + r * n_mo + n_occ, n_vir, b_mo_v.data() + r * n_vir);
+        }
+        std::vector<double> d_mo_o(n_aux_mo * n_occ, 0.0);
+        tensor::cpu_gemm('N', 'T', n_aux_mo, n_occ, n_vir, b_mo_v.data(), t1.data(), d_mo_o.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t r = 0; r < n_aux_mo; ++r) {
+          double* dst = c.b_t.data() + r * n_mo;
+          const double* add = d_mo_o.data() + r * n_occ;
+          for (std::size_t i = 0; i < n_occ; ++i) dst[i] += add[i];
+        }
+      }
+      {
+        std::vector<double> tmp_o_pm(n_occ * n_aux_mo, 0.0);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          const double* btp = c.b_t.data() + p * n_mo * n_mo;
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            std::copy_n(btp + i * n_mo, n_mo, tmp_o_pm.data() + (i * n_aux + p) * n_mo);
+          }
+        }
+        std::vector<double> d_v_pm(n_vir * n_aux_mo, 0.0);
+        tensor::cpu_gemm('T', 'N', n_vir, n_aux_mo, n_occ, t1.data(), tmp_o_pm.data(),
+                         d_v_pm.data(), -1.0, 0.0, plan);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          double* btp = c.b_t.data() + p * n_mo * n_mo;
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            double* dst = btp + (n_occ + a) * n_mo;
+            const double* add = d_v_pm.data() + (a * n_aux + p) * n_mo;
+            for (std::size_t s = 0; s < n_mo; ++s) dst[s] += add[s];
+          }
+        }
+      }
+    }
     std::vector<double> tr_coul(n_aux, 0.0);
     std::vector<double> bt_mo_ko(n_mo * n_aux * n_occ, 0.0);
     std::vector<double> bt_ko_mo(n_aux * n_occ * n_mo, 0.0);
     for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* bp = b_loc.data() + p * n_mo * n_mo;
-      double* btp = c.b_t.data() + p * n_mo * n_mo;
-      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, c.l_ket.data(), tmp_mo.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), tmp_mo.data(), btp, 1.0, 0.0,
-                       plan);
+      const double* btp = c.b_t.data() + p * n_mo * n_mo;
       double tr_oo = 0.0;
       for (std::size_t k = 0; k < n_occ; ++k) {
         tr_oo += btp[k * n_mo + k];
@@ -1377,69 +1416,178 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
     if (pair_symmetric) {
       // Closed-shell pair symmetry t2[i,j,a,b] == t2[j,i,b,a] and bar_r2[i,j,a,b] ==
       // bar_r2[j,i,b,a] makes the second B^P factor pullback identically equal to the first
-      // (summed over all i, j), eliminating 2 of the 5 O(N_aux O^2 V^3) ladder GEMMs, while
-      // bar_t2 only needs the upper-triangular oo_tri pairs i <= j.
+      // (summed over all i, j), while bar_t2 only needs the upper-triangular oo_tri pairs i <= j.
+      // When fewer FLOPs and within the 64 MiB host scratch cap, use the bounded a-tile V_abcd
+      // pullback (zero O(V^4) allocation).
       const std::size_t oo_tri = n_occ * (n_occ + 1) / 2;
-      std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
-      for (std::size_t ij = 0; ij < oo; ++ij) {
-        const double* tij = t2.data() + ij * vv;
-        for (std::size_t ch = 0; ch < n_vir; ++ch) {
-          std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo + ij) * n_vir);
+      constexpr std::size_t kLadderVjpHostCapBytes = 64ULL << 20;
+      constexpr std::size_t kMaxTileA = 16;
+      std::size_t tiled_max_ba = 0;
+      if (n_vir > 0 && oo_tri > 0 && n_aux > 0 &&
+          n_vir * (2 * n_aux + oo + oo_tri) < n_aux * (2 * oo + oo_tri)) {
+        const std::size_t fixed_bytes = (2 * oo + oo_tri) * vv * sizeof(double);
+        const std::size_t bytes_per_a =
+            (2 * n_aux * n_vir + 2 * n_vir * vv + n_vir * (oo + oo_tri)) * sizeof(double);
+        if (bytes_per_a > 0 && kLadderVjpHostCapBytes > fixed_bytes) {
+          tiled_max_ba = std::min<std::size_t>(
+              kMaxTileA, std::min(n_vir, (kLadderVjpHostCapBytes - fixed_bytes) / bytes_per_a));
         }
       }
-      std::vector<double> bar_x_ija_d(oo * vv, 0.0);
-      std::vector<double> bar_x_a_ijd(n_vir * oo * n_vir, 0.0);
-      std::vector<double> bar_x_a_trid(n_vir * oo_tri * n_vir, 0.0);
-      std::vector<double> tmp_c_trid(n_vir * oo_tri * n_vir, 0.0);
-      for (std::size_t p = 0; p < n_aux; ++p) {
-        const double* bp = c.bt_vv.data() + p * vv;
-        double* bar_bp = bar_bt_vv.data() + p * vv;
-        // 1. bar_x[ij, a, d] = sum_b bar_r2[ij, a, b] * bp[b, d].
-        tensor::cpu_gemm('N', 'N', oo * n_vir, n_vir, n_vir, bar_r2.data(), bp, bar_x_ija_d.data(),
-                         1.0, 0.0, plan);
-        std::size_t tri = 0;
-        for (std::size_t i = 0; i < n_occ; ++i) {
-          for (std::size_t j = 0; j < n_occ; ++j) {
-            const std::size_t ij = i * n_occ + j;
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              const double* src = bar_x_ija_d.data() + (ij * n_vir + a) * n_vir;
-              std::copy_n(src, n_vir, bar_x_a_ijd.data() + (a * oo + ij) * n_vir);
-              if (i <= j) {
-                std::copy_n(src, n_vir, bar_x_a_trid.data() + (a * oo_tri + tri) * n_vir);
-              }
-            }
-            if (i <= j) ++tri;
+      if (tiled_max_ba > 0) {
+        std::vector<double> t2_cd_all(vv * oo, 0.0);
+        std::vector<double> br_ab_all(vv * oo, 0.0);
+        std::vector<double> bt2_cd_t(vv * oo_tri, 0.0);
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+          const double* tij = t2.data() + ij * vv;
+          const double* brij = bar_r2.data() + ij * vv;
+          for (std::size_t cd = 0; cd < vv; ++cd) {
+            t2_cd_all[cd * oo + ij] = tij[cd];
+            br_ab_all[cd * oo + ij] = brij[cd];
           }
         }
-        // 2. bar_bp[a, c] += 2 * sum_{ij, d} bar_x[a, ij, d] * t2[c, ij, d].
-        tensor::cpu_gemm('N', 'T', n_vir, n_vir, oo * n_vir, bar_x_a_ijd.data(), t2_c_ijd.data(),
-                         bar_bp, 2.0, 1.0, plan);
-        // 3. bar_t2[c, tri, d] += sum_a bp[a, c] * bar_x[a, tri, d] (scatter to (i,j) and (j,i)).
-        tensor::cpu_gemm('T', 'N', n_vir, oo_tri * n_vir, n_vir, bp, bar_x_a_trid.data(),
-                         tmp_c_trid.data(), 1.0, 0.0, plan);
-        tri = 0;
+        const std::size_t max_ba = tiled_max_ba;
+        std::vector<double> bt_tile(n_aux * max_ba * n_vir, 0.0);
+        std::vector<double> bar_bt_tile(n_aux * max_ba * n_vir, 0.0);
+        std::vector<double> v_ac_bd(max_ba * n_vir * vv, 0.0);
+        std::vector<double> v_ab_cd(max_ba * n_vir * vv, 0.0);
+        std::vector<double> br_tile_tri(max_ba * n_vir * oo_tri, 0.0);
+        for (std::size_t a0 = 0; a0 < n_vir; a0 += max_ba) {
+          const std::size_t ba = std::min(max_ba, n_vir - a0);
+          const std::size_t bav = ba * n_vir;
+          for (std::size_t p = 0; p < n_aux; ++p) {
+            std::copy_n(c.bt_vv.data() + p * vv + a0 * n_vir, bav, bt_tile.data() + p * bav);
+          }
+          // 1. V[da, c, b, d] = sum_P bt_vv[P, da, c] * bt_vv[P, b, d], permute -> V_ab_cd.
+          tensor::cpu_gemm('T', 'N', bav, vv, n_aux, bt_tile.data(), c.bt_vv.data(), v_ac_bd.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t da = 0; da < ba; ++da) {
+            for (std::size_t ch = 0; ch < n_vir; ++ch) {
+              const double* src_ac = v_ac_bd.data() + (da * n_vir + ch) * vv;
+              for (std::size_t b = 0; b < n_vir; ++b) {
+                std::copy_n(src_ac + b * n_vir, n_vir,
+                            v_ab_cd.data() + (da * n_vir + b) * vv + ch * n_vir);
+              }
+            }
+          }
+          // 2. Gather upper-triangular bar_r2 tile [bav, oo_tri] and contract into bt2_cd_t.
+          for (std::size_t da = 0; da < ba; ++da) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const std::size_t ab = (a0 + da) * n_vir + b;
+              const double* src = br_ab_all.data() + ab * oo;
+              double* dst = br_tile_tri.data() + (da * n_vir + b) * oo_tri;
+              std::size_t t = 0;
+              for (std::size_t i = 0; i < n_occ; ++i) {
+                for (std::size_t j = i; j < n_occ; ++j, ++t) {
+                  dst[t] = src[i * n_occ + j];
+                }
+              }
+            }
+          }
+          tensor::cpu_gemm('T', 'N', vv, oo_tri, bav, v_ab_cd.data(), br_tile_tri.data(),
+                           bt2_cd_t.data(), 1.0, 1.0, plan);
+          // 3. Full-oo bar_V[da, b, c, d] = sum_{i,j} bar_r2[i,j,a,b] * t2[i,j,c,d], which
+          //    satisfies exact symmetry bar_V[a,c,b,d] == bar_V[b,d,a,c] under pair symmetry!
+          const double* br_tile_all = br_ab_all.data() + a0 * n_vir * oo;
+          tensor::cpu_gemm('N', 'T', bav, vv, oo, br_tile_all, t2_cd_all.data(), v_ab_cd.data(),
+                           1.0, 0.0, plan);
+          for (std::size_t da = 0; da < ba; ++da) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const double* src_ab = v_ab_cd.data() + (da * n_vir + b) * vv;
+              for (std::size_t ch = 0; ch < n_vir; ++ch) {
+                std::copy_n(src_ab + ch * n_vir, n_vir,
+                            v_ac_bd.data() + (da * n_vir + ch) * vv + b * n_vir);
+              }
+            }
+          }
+          tensor::cpu_gemm('N', 'T', n_aux, bav, vv, c.bt_vv.data(), v_ac_bd.data(),
+                           bar_bt_tile.data(), 2.0, 0.0, plan);
+          for (std::size_t p = 0; p < n_aux; ++p) {
+            double* dst = bar_bt_vv.data() + p * vv + a0 * n_vir;
+            const double* src = bar_bt_tile.data() + p * bav;
+            for (std::size_t k = 0; k < bav; ++k) dst[k] += src[k];
+          }
+        }
+        std::size_t tri = 0;
         for (std::size_t i = 0; i < n_occ; ++i) {
           for (std::size_t j = i; j < n_occ; ++j, ++tri) {
             double* bt_ij = out.bar_t2.data() + (i * n_occ + j) * vv;
             if (i == j) {
-              for (std::size_t ch = 0; ch < n_vir; ++ch) {
-                const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
-                for (std::size_t d = 0; d < n_vir; ++d) bt_ij[ch * n_vir + d] += src[d];
-              }
+              for (std::size_t cd = 0; cd < vv; ++cd) bt_ij[cd] += bt2_cd_t[cd * oo_tri + tri];
             } else {
               double* bt_ji = out.bar_t2.data() + (j * n_occ + i) * vv;
               for (std::size_t ch = 0; ch < n_vir; ++ch) {
-                const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
                 for (std::size_t d = 0; d < n_vir; ++d) {
-                  bt_ij[ch * n_vir + d] += src[d];
-                  bt_ji[d * n_vir + ch] += src[d];
+                  const double val = bt2_cd_t[(ch * n_vir + d) * oo_tri + tri];
+                  bt_ij[ch * n_vir + d] += val;
+                  bt_ji[d * n_vir + ch] += val;
                 }
               }
             }
           }
         }
+        work_acc += vv * vv * (2 * n_aux + oo + oo_tri);
+      } else {
+        std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+          const double* tij = t2.data() + ij * vv;
+          for (std::size_t ch = 0; ch < n_vir; ++ch) {
+            std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo + ij) * n_vir);
+          }
+        }
+        std::vector<double> bar_x_ija_d(oo * vv, 0.0);
+        std::vector<double> bar_x_a_ijd(n_vir * oo * n_vir, 0.0);
+        std::vector<double> bar_x_a_trid(n_vir * oo_tri * n_vir, 0.0);
+        std::vector<double> tmp_c_trid(n_vir * oo_tri * n_vir, 0.0);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          const double* bp = c.bt_vv.data() + p * vv;
+          double* bar_bp = bar_bt_vv.data() + p * vv;
+          // 1. bar_x[ij, a, d] = sum_b bar_r2[ij, a, b] * bp[b, d].
+          tensor::cpu_gemm('N', 'N', oo * n_vir, n_vir, n_vir, bar_r2.data(), bp,
+                           bar_x_ija_d.data(), 1.0, 0.0, plan);
+          std::size_t tri = 0;
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            for (std::size_t j = 0; j < n_occ; ++j) {
+              const std::size_t ij = i * n_occ + j;
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                const double* src = bar_x_ija_d.data() + (ij * n_vir + a) * n_vir;
+                std::copy_n(src, n_vir, bar_x_a_ijd.data() + (a * oo + ij) * n_vir);
+                if (i <= j) {
+                  std::copy_n(src, n_vir, bar_x_a_trid.data() + (a * oo_tri + tri) * n_vir);
+                }
+              }
+              if (i <= j) ++tri;
+            }
+          }
+          // 2. bar_bp[a, c] += 2 * sum_{ij, d} bar_x[a, ij, d] * t2[c, ij, d].
+          tensor::cpu_gemm('N', 'T', n_vir, n_vir, oo * n_vir, bar_x_a_ijd.data(), t2_c_ijd.data(),
+                           bar_bp, 2.0, 1.0, plan);
+          // 3. bar_t2[c, tri, d] += sum_a bp[a, c] * bar_x[a, tri, d] (scatter to (i,j) and (j,i)).
+          tensor::cpu_gemm('T', 'N', n_vir, oo_tri * n_vir, n_vir, bp, bar_x_a_trid.data(),
+                           tmp_c_trid.data(), 1.0, 0.0, plan);
+          tri = 0;
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            for (std::size_t j = i; j < n_occ; ++j, ++tri) {
+              double* bt_ij = out.bar_t2.data() + (i * n_occ + j) * vv;
+              if (i == j) {
+                for (std::size_t ch = 0; ch < n_vir; ++ch) {
+                  const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
+                  for (std::size_t d = 0; d < n_vir; ++d) bt_ij[ch * n_vir + d] += src[d];
+                }
+              } else {
+                double* bt_ji = out.bar_t2.data() + (j * n_occ + i) * vv;
+                for (std::size_t ch = 0; ch < n_vir; ++ch) {
+                  const double* src = tmp_c_trid.data() + (ch * oo_tri + tri) * n_vir;
+                  for (std::size_t d = 0; d < n_vir; ++d) {
+                    bt_ij[ch * n_vir + d] += src[d];
+                    bt_ji[d * n_vir + ch] += src[d];
+                  }
+                }
+              }
+            }
+          }
+        }
+        work_acc += n_aux * (2 * oo + oo_tri) * n_vir * n_vir * n_vir;
       }
-      work_acc += n_aux * (2 * oo + oo_tri) * n_vir * n_vir * n_vir;
     } else {
       std::vector<double> t2_c_ijd(n_vir * oo * n_vir, 0.0);
       std::vector<double> br_b_ija(n_vir * oo * n_vir, 0.0);
