@@ -5373,6 +5373,9 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       bool use_lfit{false};
       bool active{false};
       std::vector<double> bov_t[3];
+      std::vector<double> g_ov_t[3];
+      std::vector<std::size_t> ao_t;
+      std::vector<double> c_t_ao_sub;
       std::vector<double> s_split[3];
       std::vector<double> g_dbc_split[3];
       std::size_t pid_split[3] = {kInvalidPair, kInvalidPair, kInvalidPair};
@@ -5508,16 +5511,39 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       std::vector<double>(&g_dbc_split)[3] = out.g_dbc_split;
       std::size_t (&pid_split)[3] = out.pid_split;
 
+      // Precompute g_ov_t[m] = L_t^T * bov_t[m] ONCE per triple; reused for BOTH g_dbc_split
+      // (contracting auxiliary index q FIRST on symmetric mu <= nu AO pairs!) AND Term-2 v_c
+      // (eliminating repeated O(m_aux_t^2) L_t * eoo_sub GEMVs in finish_triple_wv).
+      std::vector<double>(&g_ov_t)[3] = out.g_ov_t;
+      if (use_lfit_this_triple) {
+        const double* l_ptr_t = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
+        for (int m = 0; m < 3; ++m) {
+          g_ov_t[m].assign(m_aux_t * rt, 0.0);
+          tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr_t, bov_t[m].data(),
+                           g_ov_t[m].data(), 1.0, 0.0, plan);
+        }
+        stats.contraction_flops += 6 * m_aux_t * m_aux_t * rt;
+      }
+
       // For local-fit triples, build the half-transformed AO-TNO tensor
       //   tmp_half[u, q * rt + b] = sum_{nu in ao_ovlp_nbrs[ao_u[u]] ∩ ao_t} (ao_u[u] nu | s_q)
       //   C_t[nu, b]
-      // ONCE per triple (shared across all 3 pair splits!) using exact shell-pair overlap sparsity!
+      // ONCE per triple (shared across all 3 pair splits!) using exact shell-pair overlap sparsity
+      // and contiguous active_aux runs for vectorized gathering.
       std::vector<std::size_t> ao_u;
       std::vector<double> tmp_half;
+      std::vector<double> ct_sub;
+      const std::size_t m_t = ao_t.size();
       const std::size_t m_rt = m_aux_t * rt;
-      if (use_lfit_this_triple && !ao_t.empty()) {
+      if (use_lfit_this_triple && m_t > 0) {
+        out.ao_t = ao_t;
+        ct_sub.assign(m_t * rt, 0.0);
         std::vector<unsigned char> is_ao_t(nbf, 0);
-        for (std::size_t nu : ao_t) is_ao_t[nu] = 1;
+        for (std::size_t t = 0; t < m_t; ++t) {
+          is_ao_t[ao_t[t]] = 1;
+          std::copy_n(c_t_ao.data() + ao_t[t] * rt, rt, ct_sub.data() + t * rt);
+        }
+        out.c_t_ao_sub = ct_sub;
         std::vector<unsigned char> mark_u(nbf, 0);
         for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
           const std::size_t pid_ab =
@@ -5531,6 +5557,15 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         }
         const std::size_t m_u = ao_u.size();
         if (m_u > 0) {
+          std::vector<std::pair<std::size_t, std::size_t>> aux_runs;
+          aux_runs.reserve(n_atoms);
+          for (std::size_t q = 0; q < m_aux_t;) {
+            const std::size_t start = t_fit.active_aux[q];
+            std::size_t len = 1;
+            while (q + len < m_aux_t && t_fit.active_aux[q + len] == start + len) ++len;
+            aux_runs.emplace_back(start, len);
+            q += len;
+          }
           tmp_half.assign(m_u * m_rt, 0.0);
           std::vector<std::size_t> active_nbrs;
           std::vector<double> g_mat, ct_mat;
@@ -5550,7 +5585,11 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
               const std::size_t nu = active_nbrs[d];
               const double* src = ref.df.three_center.data() + (row_off + nu) * naux;
               double* gd = g_mat.data() + d * m_aux_t;
-              for (std::size_t q = 0; q < m_aux_t; ++q) gd[q] = src[t_fit.active_aux[q]];
+              std::size_t off = 0;
+              for (const auto& [start, len] : aux_runs) {
+                std::copy_n(src + start, len, gd + off);
+                off += len;
+              }
               std::copy_n(c_t_ao.data() + nu * rt, rt, ct_mat.data() + d * rt);
             }
             tensor::cpu_gemm('T', 'N', m_aux_t, rt, deg, g_mat.data(), ct_mat.data(),
@@ -5558,19 +5597,6 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
             stats.contraction_flops += 2 * deg * m_aux_t * rt;
           }
         }
-      }
-
-      // Precompute g_ov_t[m] = L_t^T * bov_t[m] ONCE per triple so g_dbc = e3_ab_t^T * g_ov_t[m_c]
-      // avoids the 3x expensive O(m_aux_t^2 * rab * rt) L_t * e3_ab_t GEMMs!
-      std::vector<double> g_ov_t[3];
-      if (use_lfit_this_triple) {
-        const double* l_ptr_t = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-        for (int m = 0; m < 3; ++m) {
-          g_ov_t[m].assign(m_aux_t * rt, 0.0);
-          tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr_t, bov_t[m].data(),
-                           g_ov_t[m].data(), 1.0, 0.0, plan);
-        }
-        stats.contraction_flops += 6 * m_aux_t * m_aux_t * rt;
       }
 
       for (int sp_idx = 0; sp_idx < 3; ++sp_idx) {
@@ -5586,16 +5612,14 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         s_split[sp_idx].assign(rt * rab, 0.0);
         if (use_lfit_this_triple && use_cc_lfit && !ao_t.empty() && ao_t.size() < n_vir &&
             pid_ab < local_cc_ctx.s_c_pno.size() && !local_cc_ctx.s_c_pno[pid_ab].empty()) {
-          const std::size_t dt = ao_t.size();
-          std::vector<double> ct_sub(dt * rt, 0.0), sc_sub(dt * rab, 0.0);
-          for (std::size_t u = 0; u < dt; ++u) {
-            std::copy_n(c_t_ao.data() + ao_t[u] * rt, rt, ct_sub.data() + u * rt);
+          std::vector<double> sc_sub(m_t * rab, 0.0);
+          for (std::size_t u = 0; u < m_t; ++u) {
             std::copy_n(local_cc_ctx.s_c_pno[pid_ab].data() + ao_t[u] * rab, rab,
                         sc_sub.data() + u * rab);
           }
-          tensor::cpu_gemm('T', 'N', rt, rab, dt, ct_sub.data(), sc_sub.data(),
+          tensor::cpu_gemm('T', 'N', rt, rab, m_t, ct_sub.data(), sc_sub.data(),
                            s_split[sp_idx].data(), 1.0, 0.0, plan);
-          stats.contraction_flops += 2 * dt * rt * rab;
+          stats.contraction_flops += 2 * m_t * rt * rab;
         } else {
           tensor::cpu_gemm('T', 'N', rt, rab, n_vir, tr.q_tno.data(), sp_ab.q_pno.data(),
                            s_split[sp_idx].data(), 1.0, 0.0, plan);
@@ -5686,6 +5710,18 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       const auto& g_dbc_split = prep.g_dbc_split;
       const auto& pid_split = prep.pid_split;
 
+      // Cache T_ab[p0][l_idx] across the two permutations sharing the same p0 orbital!
+      std::vector<std::vector<double>> tab_cache[3];
+      std::vector<unsigned char> tab_ready[3];
+      for (int m = 0; m < 3; ++m) {
+        const std::size_t nl = cc_neighbors[occ3[m]].size();
+        tab_cache[m].resize(nl);
+        tab_ready[m].assign(nl, 0);
+      }
+      const bool use_compact_s_t0l =
+          use_lfit_this_triple && use_cc_lfit && !prep.ao_t.empty() && prep.ao_t.size() < n_vir;
+      std::vector<double> sc_sub_t0l;
+
       std::vector<double> wr(rt3, 0.0);
       for (int s = 0; s < 6; ++s) {
         const int p0 = kPerms[s][0];
@@ -5722,50 +5758,69 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
         }
 
         // Term 2: -sum_{l in cc_neighbors[o0]} T2[o0, l, a, b] * g_ooov[l, o1, o2, c]
-        for (std::size_t l : cc_neighbors[o0]) {
+        const auto& nbrs_o0 = cc_neighbors[o0];
+        for (std::size_t l_idx = 0; l_idx < nbrs_o0.size(); ++l_idx) {
+          const std::size_t l = nbrs_o0[l_idx];
           const std::size_t pid0l = cc_pair_lookup[o0 * n_occ + l];
           if (pid0l == kInvalidPair || pairs[pid0l].r_pno == 0) continue;
           const auto& sp0l = pairs[pid0l];
           if (pair_cc_weight(sp0l) <= 0.0) continue;
           const std::size_t r0l = sp0l.r_pno;
 
-          // v_c[c] = sum_P b_oo[P, l, o1] * bov_t[p2][P, c] (using local m_aux_t when local fit
-          // ON).
-          std::vector<double> boo_lo1(m_aux_t, 0.0), v_c(rt, 0.0);
+          // v_c[c] = sum_P b_oo[P, l, o1] * bov_t[p2][P, c] = g_ov_t[p2]^T * eoo_sub (local fit).
+          std::vector<double> v_c(rt, 0.0);
           if (use_lfit_this_triple) {
             std::vector<double> eoo_sub;
             local_3c.project_oo_elem(l, o1, t_fit.active_aux, eoo_sub, stats.contraction_flops);
-            const double* l_ptr_t =
-                t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
-            tensor::cpu_gemv('N', m_aux_t, m_aux_t, l_ptr_t, eoo_sub.data(), boo_lo1.data(), 1.0,
-                             0.0, plan);
+            tensor::cpu_gemv('T', m_aux_t, rt, prep.g_ov_t[p2].data(), eoo_sub.data(), v_c.data(),
+                             1.0, 0.0, plan);
           } else {
+            std::vector<double> boo_lo1(m_aux_t, 0.0);
             for (std::size_t p = 0; p < naux; ++p) boo_lo1[p] = b_oo[p * oo + l * n_occ + o1];
+            tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_lo1.data(), v_c.data(), 1.0,
+                             0.0, plan);
           }
-          tensor::cpu_gemv('T', m_aux_t, rt, bov_t[p2].data(), boo_lo1.data(), v_c.data(), 1.0, 0.0,
-                           plan);
           double vc_max = 0.0;
           for (double v : v_c) vc_max = std::max(vc_max, std::abs(v));
           if (vc_max <= 1.0e-15) continue;
 
-          // T_t [rt, rt] = S_{t, 0l} * T_dir(o0, l) * S_{t, 0l}^T.
-          std::vector<double> tc0l;
-          build_coupled_t2(sp0l, tc0l);
-          std::vector<double> s_t0l(rt * r0l, 0.0), tmp(rt * r0l, 0.0), t_ab(rt2, 0.0);
-          tensor::cpu_gemm('T', 'N', rt, r0l, n_vir, tr.q_tno.data(), sp0l.q_pno.data(),
-                           s_t0l.data(), 1.0, 0.0, plan);
-          const char tr_t = (o0 <= l) ? 'N' : 'T';
-          tensor::cpu_gemm('N', tr_t, rt, r0l, r0l, s_t0l.data(), tc0l.data(), tmp.data(), 1.0, 0.0,
-                           plan);
-          tensor::cpu_gemm('N', 'T', rt, rt, r0l, tmp.data(), s_t0l.data(), t_ab.data(), 1.0, 0.0,
-                           plan);
+          // T_t [rt, rt] = S_{t, 0l} * T_dir(o0, l) * S_{t, 0l}^T (cached per (p0, l_idx)!).
+          if (!tab_ready[p0][l_idx]) {
+            std::vector<double> tc0l;
+            build_coupled_t2(sp0l, tc0l);
+            std::vector<double> s_t0l(rt * r0l, 0.0), tmp(rt * r0l, 0.0);
+            if (use_compact_s_t0l && pid0l < local_cc_ctx.s_c_pno.size() &&
+                !local_cc_ctx.s_c_pno[pid0l].empty()) {
+              const std::size_t m_t = prep.ao_t.size();
+              sc_sub_t0l.resize(m_t * r0l);
+              for (std::size_t u = 0; u < m_t; ++u) {
+                std::copy_n(local_cc_ctx.s_c_pno[pid0l].data() + prep.ao_t[u] * r0l, r0l,
+                            sc_sub_t0l.data() + u * r0l);
+              }
+              tensor::cpu_gemm('T', 'N', rt, r0l, m_t, prep.c_t_ao_sub.data(), sc_sub_t0l.data(),
+                               s_t0l.data(), 1.0, 0.0, plan);
+              stats.contraction_flops += 2 * m_t * rt * r0l;
+            } else {
+              tensor::cpu_gemm('T', 'N', rt, r0l, n_vir, tr.q_tno.data(), sp0l.q_pno.data(),
+                               s_t0l.data(), 1.0, 0.0, plan);
+              stats.contraction_flops += 2 * rt * r0l * n_vir;
+            }
+            const char tr_t = (o0 <= l) ? 'N' : 'T';
+            tensor::cpu_gemm('N', tr_t, rt, r0l, r0l, s_t0l.data(), tc0l.data(), tmp.data(), 1.0,
+                             0.0, plan);
+            tab_cache[p0][l_idx].assign(rt2, 0.0);
+            tensor::cpu_gemm('N', 'T', rt, rt, r0l, tmp.data(), s_t0l.data(),
+                             tab_cache[p0][l_idx].data(), 1.0, 0.0, plan);
+            tab_ready[p0][l_idx] = 1;
+            stats.contraction_flops += 2 * (rt * r0l * r0l + rt2 * r0l);
+          }
+          const auto& t_ab = tab_cache[p0][l_idx];
           for (std::size_t ab = 0; ab < rt2; ++ab) {
             const double tab = t_ab[ab];
             double* dst = wr.data() + ab * rt;
             for (std::size_t c = 0; c < rt; ++c) dst[c] -= tab * v_c[c];
           }
-          stats.contraction_flops +=
-              2 * (naux * rt + rt * r0l * n_vir + rt * r0l * r0l + rt2 * r0l + rt3);
+          stats.contraction_flops += 2 * (m_aux_t * rt + rt3);
         }
 
         // Accumulate wr(a, b, c) into w_out at canonical positions (p0->a, p1->b, p2->c).
@@ -5833,8 +5888,10 @@ SparseDlpnoResult compute_sparse_dlpno_cpu(const core::System& obs_system,
       for (std::size_t c = 0; c < nc; ++c) {
         prep_triple_wv(chunk_tids[c], preps[c]);
         for (int sp_i = 0; sp_i < 3; ++sp_i) {
-          prep_live_bytes += preps[c].g_dbc_split[sp_i].size() * sizeof(double);
+          prep_live_bytes +=
+              (preps[c].g_dbc_split[sp_i].size() + preps[c].g_ov_t[sp_i].size()) * sizeof(double);
         }
+        prep_live_bytes += preps[c].c_t_ao_sub.size() * sizeof(double);
         for (int s = 0; s < 6; ++s) {
           prep_live_bytes += preps[c].t_proj[s].size() * sizeof(double);
         }

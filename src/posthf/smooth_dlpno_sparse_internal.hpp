@@ -375,6 +375,10 @@ struct SparseLocalCcContext {
   /** Flat key offset per orbital k into resident E_kl key table. */
   std::vector<std::size_t> exch_key_offsets;
   std::size_t exch_total_keys{0};
+  /** Lazily populated static PNO overlap cache S_{p, q} = Q_p^T Q_q reused across CC iterations. */
+  mutable std::vector<std::vector<double>> pno_ov_flat;
+  mutable std::vector<double> pno_ov_smax;
+  mutable std::size_t pno_ov_n_pairs{0};
   std::size_t total_bytes{0};
 };
 

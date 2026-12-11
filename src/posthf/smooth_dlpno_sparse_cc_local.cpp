@@ -1747,9 +1747,15 @@ void eval_sparse_local_cc_residual(
     }
   }
 
-  // Helper: Flat O(1) PNO overlap cache S_{p, q} = Q_p^T Q_q (plus max|S_{p, q}|).
-  std::vector<std::vector<double>> pno_ov_flat(n_pairs * n_pairs);
-  std::vector<double> pno_ov_smax(n_pairs * n_pairs, -1.0);
+  // Helper: Flat O(1) PNO overlap cache S_{p, q} = Q_p^T Q_q (plus max|S_{p, q}|), persisted on
+  // ctx across all CCSD iterations because Q_p is static once PNOs are built.
+  if (ctx.pno_ov_n_pairs != n_pairs) {
+    ctx.pno_ov_flat.assign(n_pairs * n_pairs, {});
+    ctx.pno_ov_smax.assign(n_pairs * n_pairs, -1.0);
+    ctx.pno_ov_n_pairs = n_pairs;
+  }
+  auto& pno_ov_flat = ctx.pno_ov_flat;
+  auto& pno_ov_smax = ctx.pno_ov_smax;
   auto ensure_pno_overlap = [&](std::size_t p1, std::size_t p2) {
     const std::size_t slot = p1 * n_pairs + p2;
     if (pno_ov_smax[slot] >= 0.0) return;
@@ -2896,12 +2902,25 @@ void eval_sparse_local_cc_residual(
     for (std::size_t u = 0; u < d_ik_k; ++u) ik_pos[ao_ik_k[u]] = u;
     for (std::size_t u = 0; u < d_rho_k; ++u) rho_pos[ao_rho_k[u]] = u;
 
+    // Group sorted active_aux into contiguous spans for vectorized memcpy gathering into t_k_nz.
+    std::vector<std::pair<std::size_t, std::size_t>> aux_runs;
+    for (std::size_t q = 0; q < mk;) {
+      const std::size_t start = ofit.active_aux[q];
+      std::size_t len = 1;
+      while (q + len < mk && ofit.active_aux[q + len] == start + len) ++len;
+      aux_runs.emplace_back(start, len);
+      q += len;
+    }
     std::vector<double> t_k_nz(n_nz * mk, 0.0);
     for (std::size_t idx = 0; idx < n_nz; ++idx) {
       const auto [rho, nu] = nz_pairs[idx];
       const double* src = ref.df.three_center.data() + (rho * nbf + nu) * naux;
       double* dst = t_k_nz.data() + idx * mk;
-      for (std::size_t q = 0; q < mk; ++q) dst[q] = src[ofit.active_aux[q]];
+      std::size_t off = 0;
+      for (const auto& [start, len] : aux_runs) {
+        std::copy_n(src + start, len, dst + off);
+        off += len;
+      }
     }
 
     std::vector<double> lp_j_sub(nj * d_hk, 0.0);
@@ -3008,7 +3027,6 @@ void eval_sparse_local_cc_residual(
       exch_w2_p_cache[k].resize(nj);
     }
     std::vector<double> g_ao_sub(d_rho_k * d_ik_k, 0.0);
-    std::vector<double> m1_i, m2_i;
     for (std::size_t s = 0; s < nj; ++s) {
       const std::size_t j = j_list[s];
       const auto& nbrs_j = cc_neighbors[j];
@@ -3040,6 +3058,7 @@ void eval_sparse_local_cc_residual(
         w2_list[ii].assign(act_i[ii].r_ik * act_i[ii].r_ij, 0.0);
       }
 
+      std::vector<double> m1_i, m2_i;
       for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
         const auto& sl = sl_slices[s][l_idx];
         if (sl.ls == kInvalidSlot || m_cat[sl.ls].empty()) continue;

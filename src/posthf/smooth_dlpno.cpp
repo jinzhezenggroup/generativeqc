@@ -788,24 +788,26 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
 
   CcsdResidualCache c;
   c.h_eff = f_loc;
-  for (std::size_t p = 0; p < n_aux; ++p) {
-    const double* bp = b_loc.data() + p * n_mo * n_mo;
-    double tr_oo = 0.0;
-    for (std::size_t k = 0; k < n_occ; ++k) {
-      tr_oo += bp[k * n_mo + k];
-    }
-    for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
-      c.h_eff[pq] -= 2.0 * tr_oo * bp[pq];
-    }
-    for (std::size_t r = 0; r < n_mo; ++r) {
-      for (std::size_t s = 0; s < n_mo; ++s) {
-        double acc = 0.0;
-        for (std::size_t k = 0; k < n_occ; ++k) {
-          acc += bp[r * n_mo + k] * bp[k * n_mo + s];
-        }
-        c.h_eff[r * n_mo + s] += acc;
+  {
+    std::vector<double> tr_coul(n_aux, 0.0);
+    std::vector<double> b_mo_ko(n_mo * n_aux * n_occ, 0.0);
+    std::vector<double> b_ko_mo(n_aux * n_occ * n_mo, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double* bp = b_loc.data() + p * n_mo * n_mo;
+      double tr_oo = 0.0;
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        tr_oo += bp[k * n_mo + k];
+        std::copy_n(bp + k * n_mo, n_mo, b_ko_mo.data() + (p * n_occ + k) * n_mo);
+      }
+      tr_coul[p] = -2.0 * tr_oo;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        std::copy_n(bp + r * n_mo, n_occ, b_mo_ko.data() + r * (n_aux * n_occ) + p * n_occ);
       }
     }
+    tensor::cpu_gemv('T', n_aux, n_mo * n_mo, b_loc.data(), tr_coul.data(), c.h_eff.data(), 1.0,
+                     1.0, plan);
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_aux * n_occ, b_mo_ko.data(), b_ko_mo.data(),
+                     c.h_eff.data(), 1.0, 1.0, plan);
   }
 
   c.l_bra.assign(n_mo * n_mo, 0.0);
@@ -829,28 +831,31 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
                    0.0, plan);
 
   c.b_t.assign(n_aux * n_mo * n_mo, 0.0);
-  for (std::size_t p = 0; p < n_aux; ++p) {
-    const double* bp = b_loc.data() + p * n_mo * n_mo;
-    double* btp = c.b_t.data() + p * n_mo * n_mo;
-    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, c.l_ket.data(), tmp_mo.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), tmp_mo.data(), btp, 1.0, 0.0,
-                     plan);
-    double tr_oo = 0.0;
-    for (std::size_t k = 0; k < n_occ; ++k) {
-      tr_oo += btp[k * n_mo + k];
-    }
-    for (std::size_t pq = 0; pq < n_mo * n_mo; ++pq) {
-      c.f_t[pq] += 2.0 * tr_oo * btp[pq];
-    }
-    for (std::size_t r = 0; r < n_mo; ++r) {
-      for (std::size_t s = 0; s < n_mo; ++s) {
-        double acc = 0.0;
-        for (std::size_t k = 0; k < n_occ; ++k) {
-          acc += btp[r * n_mo + k] * btp[k * n_mo + s];
-        }
-        c.f_t[r * n_mo + s] -= acc;
+  {
+    std::vector<double> tr_coul(n_aux, 0.0);
+    std::vector<double> bt_mo_ko(n_mo * n_aux * n_occ, 0.0);
+    std::vector<double> bt_ko_mo(n_aux * n_occ * n_mo, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double* bp = b_loc.data() + p * n_mo * n_mo;
+      double* btp = c.b_t.data() + p * n_mo * n_mo;
+      tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_mo, bp, c.l_ket.data(), tmp_mo.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_mo, c.l_bra.data(), tmp_mo.data(), btp, 1.0, 0.0,
+                       plan);
+      double tr_oo = 0.0;
+      for (std::size_t k = 0; k < n_occ; ++k) {
+        tr_oo += btp[k * n_mo + k];
+        std::copy_n(btp + k * n_mo, n_mo, bt_ko_mo.data() + (p * n_occ + k) * n_mo);
+      }
+      tr_coul[p] = 2.0 * tr_oo;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        std::copy_n(btp + r * n_mo, n_occ, bt_mo_ko.data() + r * (n_aux * n_occ) + p * n_occ);
       }
     }
+    tensor::cpu_gemv('T', n_aux, n_mo * n_mo, c.b_t.data(), tr_coul.data(), c.f_t.data(), 1.0, 1.0,
+                     plan);
+    tensor::cpu_gemm('N', 'N', n_mo, n_mo, n_aux * n_occ, bt_mo_ko.data(), bt_ko_mo.data(),
+                     c.f_t.data(), -1.0, 1.0, plan);
   }
 
   c.bt_oo.assign(n_aux * oo, 0.0);
@@ -881,7 +886,6 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
   c.g_vvoo.assign(vv * oo, 0.0);
   c.g_oooo.assign(oo * oo, 0.0);
   c.g_ooov.assign(oo * ov, 0.0);
-  c.g_vvov.assign(vv * ov, 0.0);
   tensor::cpu_gemm('T', 'N', ov, ov, n_aux, c.bt_ov.data(), c.bt_ov.data(), c.g_ovov.data(), 1.0,
                    0.0, plan);
   tensor::cpu_gemm('T', 'N', ov, ov, n_aux, c.bt_vo.data(), c.bt_vo.data(), c.g_vovo.data(), 1.0,
@@ -893,8 +897,6 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
   tensor::cpu_gemm('T', 'N', oo, oo, n_aux, c.bt_oo.data(), c.bt_oo.data(), c.g_oooo.data(), 1.0,
                    0.0, plan);
   tensor::cpu_gemm('T', 'N', oo, ov, n_aux, c.bt_oo.data(), c.bt_ov.data(), c.g_ooov.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemm('T', 'N', vv, ov, n_aux, c.bt_vv.data(), c.bt_ov.data(), c.g_vvov.data(), 1.0,
                    0.0, plan);
 
   c.u2.assign(oo * vv, 0.0);
@@ -910,44 +912,77 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     }
   }
 
-  // R1[i, a] (vectorized O^2 V^3 via BLAS DGEMM)
+  // R1[i, a] via factored DF contraction (eliminates O(n_aux * O * V^3) g_vvov assembly)
+  // plus BLAS-3 g_ooov * u2 pullback.
   c.r1.assign(ov, 0.0);
   {
-    std::vector<double> u2_i_jbc(n_occ * n_occ * vv, 0.0);
-    std::vector<double> g_a_jbc(n_vir * n_occ * vv, 0.0);
+    // (1) sum_{j, b, ch, P} u2[i, j, b, ch] * bt_ov[P, j, ch] * bt_vv[P, a, b]
+    std::vector<double> u2_ib_jc(ov * ov, 0.0);
     for (std::size_t i = 0; i < n_occ; ++i) {
-      std::copy_n(c.u2.data() + i * n_occ * vv, n_occ * vv, u2_i_jbc.data() + i * n_occ * vv);
-    }
-    for (std::size_t a = 0; a < n_vir; ++a) {
       for (std::size_t j = 0; j < n_occ; ++j) {
+        const double* uij = c.u2.data() + (i * n_occ + j) * vv;
         for (std::size_t b = 0; b < n_vir; ++b) {
-          for (std::size_t ch = 0; ch < n_vir; ++ch) {
-            g_a_jbc[(a * n_occ + j) * vv + b * n_vir + ch] =
-                c.g_vvov[(a * n_vir + b) * ov + (j * n_vir + ch)];
-          }
+          std::copy_n(uij + b * n_vir, n_vir, u2_ib_jc.data() + (i * n_vir + b) * ov + j * n_vir);
         }
       }
     }
-    tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_occ * vv, u2_i_jbc.data(), g_a_jbc.data(),
+    std::vector<double> x_ib_p(ov * n_aux, 0.0);
+    tensor::cpu_gemm('N', 'T', ov, n_aux, ov, u2_ib_jc.data(), c.bt_ov.data(), x_ib_p.data(), 1.0,
+                     0.0, plan);
+    std::vector<double> x_i_pb(n_occ * n_aux * n_vir, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux;
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          x_i_pb[(i * n_aux + p) * n_vir + b] = src[p];
+        }
+      }
+    }
+    std::vector<double> bt_a_pb(n_vir * n_aux * n_vir, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
+                    bt_a_pb.data() + (a * n_aux + p) * n_vir);
+      }
+    }
+    tensor::cpu_gemm('N', 'T', n_occ, n_vir, n_aux * n_vir, x_i_pb.data(), bt_a_pb.data(),
                      c.r1.data(), 1.0, 0.0, plan);
+
+    // (2) -sum_{k, j, b} g_ooov[k, i, j, b] * u2[k, j, a, b] via single BLAS-3 DGEMM.
+    std::vector<double> gooov_i_kjb(n_occ * oo * n_vir, 0.0);
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        std::copy_n(c.g_ooov.data() + (k * n_occ + i) * ov, ov,
+                    gooov_i_kjb.data() + (i * n_occ + k) * ov);
+      }
+    }
+    std::vector<double> u2_a_kjb(n_vir * oo * n_vir, 0.0);
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        const std::size_t kj = k * n_occ + j;
+        const double* ukj = c.u2.data() + kj * vv;
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          std::copy_n(ukj + a * n_vir, n_vir, u2_a_kjb.data() + (a * oo + kj) * n_vir);
+        }
+      }
+    }
+    tensor::cpu_gemm('N', 'T', n_occ, n_vir, oo * n_vir, gooov_i_kjb.data(), u2_a_kjb.data(),
+                     c.r1.data(), -1.0, 1.0, plan);
+
+    // (3) + f_t[a, i] + sum_{j, b} f_t[j, b] * u2[i, j, a, b]
+    std::vector<double> f_ov_vec(ov, 0.0);
+    for (std::size_t j = 0; j < n_occ; ++j) {
+      std::copy_n(c.f_t.data() + j * n_mo + n_occ, n_vir, f_ov_vec.data() + j * n_vir);
+    }
+    tensor::cpu_gemv('N', ov, ov, u2_ib_jc.data(), f_ov_vec.data(), c.r1.data(), 1.0, 1.0, plan);
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t a = 0; a < n_vir; ++a) {
-        double val = c.f_t[(n_occ + a) * n_mo + i];
-        for (std::size_t j = 0; j < n_occ; ++j) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            val += c.f_t[j * n_mo + (n_occ + b)] * c.u2[(i * n_occ + j) * vv + a * n_vir + b];
-            for (std::size_t k = 0; k < n_occ; ++k) {
-              val -= c.g_ooov[(k * n_occ + i) * ov + (j * n_vir + b)] *
-                     c.u2[(k * n_occ + j) * vv + a * n_vir + b];
-            }
-          }
-        }
-        c.r1[i * n_vir + a] += val;
+        c.r1[i * n_vir + a] += c.f_t[(n_occ + a) * n_mo + i];
       }
     }
   }
 
-  // Intermediates F_vv (BLAS O^2 V^3), F_oo, W_oooo (BLAS O^4 V^2)
+  // Intermediates F_vv (BLAS O^2 V^3), F_oo (BLAS O^3 V^2), W_oooo (BLAS O^4 V^2)
   c.f_vv.assign(vv, 0.0);
   {
     std::vector<double> u2_a_kld(n_vir * oo * n_vir, 0.0);
@@ -972,18 +1007,23 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     }
   }
   c.f_oo.assign(oo, 0.0);
-  for (std::size_t k = 0; k < n_occ; ++k) {
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      double val = c.f_t[k * n_mo + i];
-      for (std::size_t l = 0; l < n_occ; ++l) {
-        for (std::size_t ch = 0; ch < n_vir; ++ch) {
-          for (std::size_t d = 0; d < n_vir; ++d) {
-            val += c.g_ovov[(k * n_vir + ch) * ov + (l * n_vir + d)] *
-                   c.u2[(i * n_occ + l) * vv + ch * n_vir + d];
-          }
+  {
+    std::vector<double> g_k_lcd(n_occ * n_occ * vv, 0.0);
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t ch = 0; ch < n_vir; ++ch) {
+        const double* grow = c.g_ovov.data() + (k * n_vir + ch) * ov;
+        for (std::size_t l = 0; l < n_occ; ++l) {
+          std::copy_n(grow + l * n_vir, n_vir,
+                      g_k_lcd.data() + ((k * n_occ + l) * n_vir + ch) * n_vir);
         }
       }
-      c.f_oo[k * n_occ + i] = val;
+    }
+    tensor::cpu_gemm('N', 'T', n_occ, n_occ, n_occ * vv, g_k_lcd.data(), c.u2.data(), c.f_oo.data(),
+                     1.0, 0.0, plan);
+    for (std::size_t k = 0; k < n_occ; ++k) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        c.f_oo[k * n_occ + i] += c.f_t[k * n_mo + i];
+      }
     }
   }
   c.w_oooo.assign(oo * oo, 0.0);
@@ -1066,41 +1106,92 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
     }
   }
 
-  // 4-virtual DF ladder via closed-shell BLAS DGEMM with pair symmetry i <= j:
+  // 4-virtual DF ladder via closed-shell BLAS-3 DGEMM with pair symmetry i <= j:
   //   R2_ladder[ij, a, b] = sum_{P, c, d} bt_vv[P, a, c] * t2[ij, c, d] * bt_vv[P, b, d].
-  // Zero O(V^4) ERI tensor allocation; bounded O(O^2 V^2) scratch.
+  // Uses a bounded a-tile V_abcd contraction (<= 16 * V^3 scratch, zero O(V^4) allocation)
+  // whenever it performs fewer FLOPs than looping over individual auxiliary functions P.
   (void)ladder_aux_tile;
   c.r2.assign(oo * vv, 0.0);
   {
     const std::size_t oo_tri = n_occ * (n_occ + 1) / 2;
-    std::vector<double> t2_c_ijd(n_vir * oo_tri * n_vir, 0.0);
-    std::size_t tri = 0;
-    for (std::size_t i = 0; i < n_occ; ++i) {
-      for (std::size_t j = i; j < n_occ; ++j, ++tri) {
-        const double* tij = t2.data() + (i * n_occ + j) * vv;
-        for (std::size_t ch = 0; ch < n_vir; ++ch) {
-          std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo_tri + tri) * n_vir);
-        }
-      }
-    }
-    std::vector<double> x_a_ijd(n_vir * oo_tri * n_vir, 0.0);
-    std::vector<double> x_ija_d(oo_tri * vv, 0.0);
     std::vector<double> r2_tri(oo_tri * vv, 0.0);
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      const double* bp = c.bt_vv.data() + p * vv;
-      tensor::cpu_gemm('N', 'N', n_vir, oo_tri * n_vir, n_vir, bp, t2_c_ijd.data(), x_a_ijd.data(),
-                       1.0, 0.0, plan);
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t t = 0; t < oo_tri; ++t) {
-          std::copy_n(x_a_ijd.data() + (a * oo_tri + t) * n_vir, n_vir,
-                      x_ija_d.data() + (t * n_vir + a) * n_vir);
+    if (n_vir > 0 && oo_tri > 0 && n_aux > 0 && n_vir * (n_aux + oo_tri) < 2 * n_aux * oo_tri) {
+      std::vector<double> t2_cd_t(vv * oo_tri, 0.0);
+      std::size_t tri = 0;
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = i; j < n_occ; ++j, ++tri) {
+          const double* tij = t2.data() + (i * n_occ + j) * vv;
+          for (std::size_t cd = 0; cd < vv; ++cd) {
+            t2_cd_t[cd * oo_tri + tri] = tij[cd];
+          }
         }
       }
-      tensor::cpu_gemm('N', 'T', oo_tri * n_vir, n_vir, n_vir, x_ija_d.data(), bp, r2_tri.data(),
-                       1.0, 1.0, plan);
+      constexpr std::size_t kMaxTileA = 16;
+      const std::size_t max_ba = std::min(kMaxTileA, n_vir);
+      std::vector<double> bt_tile(n_aux * max_ba * n_vir, 0.0);
+      std::vector<double> v_ac_bd(max_ba * n_vir * vv, 0.0);
+      std::vector<double> v_ab_cd(max_ba * n_vir * vv, 0.0);
+      std::vector<double> r_ab_t(max_ba * n_vir * oo_tri, 0.0);
+      for (std::size_t a0 = 0; a0 < n_vir; a0 += kMaxTileA) {
+        const std::size_t ba = std::min(kMaxTileA, n_vir - a0);
+        const std::size_t bav = ba * n_vir;
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          std::copy_n(c.bt_vv.data() + p * vv + a0 * n_vir, bav, bt_tile.data() + p * bav);
+        }
+        tensor::cpu_gemm('T', 'N', bav, vv, n_aux, bt_tile.data(), c.bt_vv.data(), v_ac_bd.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t da = 0; da < ba; ++da) {
+          for (std::size_t ch = 0; ch < n_vir; ++ch) {
+            const double* src_ac = v_ac_bd.data() + (da * n_vir + ch) * vv;
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              std::copy_n(src_ac + b * n_vir, n_vir,
+                          v_ab_cd.data() + (da * n_vir + b) * vv + ch * n_vir);
+            }
+          }
+        }
+        tensor::cpu_gemm('N', 'N', bav, oo_tri, vv, v_ab_cd.data(), t2_cd_t.data(), r_ab_t.data(),
+                         1.0, 0.0, plan);
+        for (std::size_t da = 0; da < ba; ++da) {
+          const std::size_t a = a0 + da;
+          for (std::size_t b = 0; b < n_vir; ++b) {
+            const double* src = r_ab_t.data() + (da * n_vir + b) * oo_tri;
+            const std::size_t ab = a * n_vir + b;
+            for (std::size_t t = 0; t < oo_tri; ++t) {
+              r2_tri[t * vv + ab] = src[t];
+            }
+          }
+        }
+      }
+      work_acc += 2 * vv * vv * (n_aux + oo_tri);
+    } else {
+      std::vector<double> t2_c_ijd(n_vir * oo_tri * n_vir, 0.0);
+      std::size_t tri = 0;
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        for (std::size_t j = i; j < n_occ; ++j, ++tri) {
+          const double* tij = t2.data() + (i * n_occ + j) * vv;
+          for (std::size_t ch = 0; ch < n_vir; ++ch) {
+            std::copy_n(tij + ch * n_vir, n_vir, t2_c_ijd.data() + (ch * oo_tri + tri) * n_vir);
+          }
+        }
+      }
+      std::vector<double> x_a_ijd(n_vir * oo_tri * n_vir, 0.0);
+      std::vector<double> x_ija_d(oo_tri * vv, 0.0);
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        const double* bp = c.bt_vv.data() + p * vv;
+        tensor::cpu_gemm('N', 'N', n_vir, oo_tri * n_vir, n_vir, bp, t2_c_ijd.data(),
+                         x_a_ijd.data(), 1.0, 0.0, plan);
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          for (std::size_t t = 0; t < oo_tri; ++t) {
+            std::copy_n(x_a_ijd.data() + (a * oo_tri + t) * n_vir, n_vir,
+                        x_ija_d.data() + (t * n_vir + a) * n_vir);
+          }
+        }
+        tensor::cpu_gemm('N', 'T', oo_tri * n_vir, n_vir, n_vir, x_ija_d.data(), bp, r2_tri.data(),
+                         1.0, 1.0, plan);
+      }
+      work_acc += 2 * n_aux * oo_tri * n_vir * n_vir * n_vir;
     }
-    work_acc += 2 * n_aux * oo_tri * n_vir * n_vir * n_vir;
-    tri = 0;
+    std::size_t tri = 0;
     for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = i; j < n_occ; ++j, ++tri) {
         const double* src = r2_tri.data() + tri * vv;
@@ -1156,19 +1247,21 @@ CcsdResidualCache eval_t1_dressed_ccsd_residual(
                    plan);
 
   std::vector<double> r2_half(oo * vv, 0.0);
+  for (std::size_t ij = 0; ij < oo; ++ij) {
+    tensor::cpu_gemm('N', 'N', n_vir, n_vir, n_vir, c.f_vv.data(), t2.data() + ij * vv,
+                     r2_half.data() + ij * vv, 1.0, 0.0, plan);
+  }
+  tensor::cpu_gemm('T', 'N', n_occ, n_occ * vv, n_occ, c.f_oo.data(), t2.data(), r2_half.data(),
+                   -1.0, 1.0, plan);
   for (std::size_t i = 0; i < n_occ; ++i) {
     for (std::size_t j = 0; j < n_occ; ++j) {
+      double* rh = r2_half.data() + (i * n_occ + j) * vv;
       for (std::size_t a = 0; a < n_vir; ++a) {
+        const double* r1_row = ring1.data() + (i * n_vir + a) * ov + j * n_vir;
+        const double* r2_row = ring2.data() + (j * n_vir + a) * ov + i * n_vir;
+        double* rh_a = rh + a * n_vir;
         for (std::size_t b = 0; b < n_vir; ++b) {
-          double h = ring1[(i * n_vir + a) * ov + (j * n_vir + b)] +
-                     ring2[(j * n_vir + a) * ov + (i * n_vir + b)];
-          for (std::size_t ch = 0; ch < n_vir; ++ch) {
-            h += c.f_vv[a * n_vir + ch] * t2[(i * n_occ + j) * vv + ch * n_vir + b];
-          }
-          for (std::size_t k = 0; k < n_occ; ++k) {
-            h -= c.f_oo[k * n_occ + i] * t2[(k * n_occ + j) * vv + a * n_vir + b];
-          }
-          r2_half[(i * n_occ + j) * vv + a * n_vir + b] = h;
+          rh_a[b] += r1_row[b] + r2_row[b];
         }
       }
     }
@@ -1212,7 +1305,7 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
   std::vector<double> bar_g_vvoo(vv * oo, 0.0);
   std::vector<double> bar_g_oooo(oo * oo, 0.0);
   std::vector<double> bar_g_ooov(oo * ov, 0.0);
-  std::vector<double> bar_g_vvov(vv * ov, 0.0);
+  std::vector<double> bar_bt_ov(n_aux * ov, 0.0);
 
   // Step 10 pullback: R2[i,j,a,b] = g_vovo + ladder + W_oooo*t2 + r2_half + r2_half^T.
   std::vector<double> bh(oo * vv, 0.0);
@@ -1662,31 +1755,70 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
     }
   }
 
-  // Step 7 pullback: R1 (vectorized O^2 V^3 via BLAS DGEMM).
+  // Step 7 pullback: R1 via factored DF contraction (directly into bar_u2, bar_bt_vv, bar_bt_ov).
   {
-    std::vector<double> g_a_jbc(n_vir * n_occ * vv, 0.0);
-    for (std::size_t a = 0; a < n_vir; ++a) {
+    std::vector<double> u2_ib_jc(ov * ov, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
       for (std::size_t j = 0; j < n_occ; ++j) {
+        const double* uij = c.u2.data() + (i * n_occ + j) * vv;
         for (std::size_t b = 0; b < n_vir; ++b) {
-          for (std::size_t ch = 0; ch < n_vir; ++ch) {
-            g_a_jbc[(a * n_occ + j) * vv + b * n_vir + ch] =
-                c.g_vvov[(a * n_vir + b) * ov + (j * n_vir + ch)];
-          }
+          std::copy_n(uij + b * n_vir, n_vir, u2_ib_jc.data() + (i * n_vir + b) * ov + j * n_vir);
         }
       }
     }
-    std::vector<double> bg_a_jbc(n_vir * n_occ * vv, 0.0);
-    tensor::cpu_gemm('T', 'N', n_vir, n_occ * vv, n_occ, bar_r1.data(), c.u2.data(),
-                     bg_a_jbc.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'N', n_occ, n_occ * vv, n_vir, bar_r1.data(), g_a_jbc.data(),
-                     bar_u2.data(), 1.0, 1.0, plan);
-    for (std::size_t a = 0; a < n_vir; ++a) {
-      for (std::size_t j = 0; j < n_occ; ++j) {
+    std::vector<double> x_ib_p(ov * n_aux, 0.0);
+    tensor::cpu_gemm('N', 'T', ov, n_aux, ov, u2_ib_jc.data(), c.bt_ov.data(), x_ib_p.data(), 1.0,
+                     0.0, plan);
+    std::vector<double> x_i_pb(n_occ * n_aux * n_vir, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        const double* src = x_ib_p.data() + (i * n_vir + b) * n_aux;
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          x_i_pb[(i * n_aux + p) * n_vir + b] = src[p];
+        }
+      }
+    }
+    std::vector<double> bt_a_pb(n_vir * n_aux * n_vir, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        std::copy_n(c.bt_vv.data() + (p * n_vir + a) * n_vir, n_vir,
+                    bt_a_pb.data() + (a * n_aux + p) * n_vir);
+      }
+    }
+    std::vector<double> bar_x_i_pb(n_occ * n_aux * n_vir, 0.0);
+    std::vector<double> bar_bt_a_pb(n_vir * n_aux * n_vir, 0.0);
+    tensor::cpu_gemm('N', 'N', n_occ, n_aux * n_vir, n_vir, bar_r1.data(), bt_a_pb.data(),
+                     bar_x_i_pb.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_vir, n_aux * n_vir, n_occ, bar_r1.data(), x_i_pb.data(),
+                     bar_bt_a_pb.data(), 1.0, 0.0, plan);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      for (std::size_t a = 0; a < n_vir; ++a) {
+        double* dst = bar_bt_vv.data() + (p * n_vir + a) * n_vir;
+        const double* src = bar_bt_a_pb.data() + (a * n_aux + p) * n_vir;
+        for (std::size_t b = 0; b < n_vir; ++b) dst[b] += src[b];
+      }
+    }
+    std::vector<double> bar_x_ib_p(ov * n_aux, 0.0);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        const double* src = bar_x_i_pb.data() + (i * n_aux + p) * n_vir;
         for (std::size_t b = 0; b < n_vir; ++b) {
-          for (std::size_t ch = 0; ch < n_vir; ++ch) {
-            bar_g_vvov[(a * n_vir + b) * ov + (j * n_vir + ch)] +=
-                bg_a_jbc[(a * n_occ + j) * vv + b * n_vir + ch];
-          }
+          bar_x_ib_p[(i * n_vir + b) * n_aux + p] = src[b];
+        }
+      }
+    }
+    std::vector<double> bar_u2_ib_jc(ov * ov, 0.0);
+    tensor::cpu_gemm('N', 'N', ov, ov, n_aux, bar_x_ib_p.data(), c.bt_ov.data(),
+                     bar_u2_ib_jc.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_aux, ov, ov, bar_x_ib_p.data(), u2_ib_jc.data(), bar_bt_ov.data(),
+                     1.0, 1.0, plan);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      for (std::size_t j = 0; j < n_occ; ++j) {
+        double* buij = bar_u2.data() + (i * n_occ + j) * vv;
+        for (std::size_t b = 0; b < n_vir; ++b) {
+          const double* src = bar_u2_ib_jc.data() + (i * n_vir + b) * ov + j * n_vir;
+          double* dst = buij + b * n_vir;
+          for (std::size_t ch = 0; ch < n_vir; ++ch) dst[ch] += src[ch];
         }
       }
     }
@@ -1725,7 +1857,6 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
 
   // Step 5 pullback: g_* -> bar_bt_*.
   std::vector<double> bar_bt_oo(n_aux * oo, 0.0);
-  std::vector<double> bar_bt_ov(n_aux * ov, 0.0);
   std::vector<double> bar_bt_vo(n_aux * ov, 0.0);
   auto sym_add = [](const std::vector<double>& m, std::size_t d) {
     std::vector<double> s(d * d, 0.0);
@@ -1759,11 +1890,6 @@ CcsdResidualVjpResult vjp_t1_dressed_ccsd_residual(
   tensor::cpu_gemm('N', 'T', n_aux, oo, ov, c.bt_ov.data(), bar_g_ooov.data(), bar_bt_oo.data(),
                    1.0, 1.0, plan);
   tensor::cpu_gemm('N', 'N', n_aux, ov, oo, c.bt_oo.data(), bar_g_ooov.data(), bar_bt_ov.data(),
-                   1.0, 1.0, plan);
-  // g_vvov = bt_vv^T bt_ov
-  tensor::cpu_gemm('N', 'T', n_aux, vv, ov, c.bt_ov.data(), bar_g_vvov.data(), bar_bt_vv.data(),
-                   1.0, 1.0, plan);
-  tensor::cpu_gemm('N', 'N', n_aux, ov, vv, c.bt_vv.data(), bar_g_vvov.data(), bar_bt_ov.data(),
                    1.0, 1.0, plan);
 
   std::vector<double> bar_b_t(n_aux * n_mo * n_mo, 0.0);
