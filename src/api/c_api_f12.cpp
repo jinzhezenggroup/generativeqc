@@ -35,6 +35,30 @@ struct generativeqc_f12_focal_report_v1 {
   std::vector<double> tplus_f12_occ_beta;
   std::vector<double> tplus_triples_occ_beta;
   std::vector<double> tplus_scale_factors_beta;
+  // Smooth DLPNO provenance & telemetry (#3621 §3b):
+  bool used_smooth_dlpno{false};
+  bool is_hybrid_f12_conventional_cc{false};
+  bool is_pair_local_f12{false};
+  bool used_local_delta_cv{false};
+  bool smooth_pao_domain_active{false};
+  bool smooth_mp2_pno_active{false};
+  bool smooth_cc_pno_active{false};
+  std::string smooth_f12_method_identity;
+  std::string smooth_low_order_model_identity;
+  double smooth_mean_pao_rank{0.0};
+  double smooth_mean_mp2_pno_rank{0.0};
+  double smooth_mean_pno_rank{0.0};
+  double smooth_mean_local_fit_rank{0.0};
+  double smooth_mean_local_cabs_rank{0.0};
+  std::size_t smooth_correlation_work{0};
+  std::size_t smooth_cuda_forward_batches{0};
+  std::size_t smooth_cuda_forward_kernels{0};
+  std::size_t smooth_cuda_reverse_batches{0};
+  std::size_t smooth_cuda_reverse_kernels{0};
+  std::size_t smooth_cuda_h2d_bytes{0};
+  std::size_t smooth_cuda_d2h_bytes{0};
+  std::size_t smooth_cuda_sync_count{0};
+  std::size_t smooth_cuda_peak_device_bytes{0};
 };
 
 namespace {
@@ -321,10 +345,12 @@ generativeqc_status convert_additive_slot(const generativeqc_f12_additive_slot_v
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
-std::size_t expected_focal_component_count(
-    const generativeqc_f12_focal_request_v1* request) noexcept {
+std::size_t expected_focal_component_count(const generativeqc_f12_focal_request_v1* request,
+                                           bool smooth_enabled = false) noexcept {
   std::size_t count = request->high_cardinal_slot != nullptr ? 4u : 2u;
-  if (request->ccsd_slot != nullptr) {
+  const bool has_cc =
+      (request->ccsd_slot != nullptr) || (smooth_enabled && request->high_ccsd_slot != nullptr);
+  if (has_cc) {
     const std::size_t cc_endpoints = request->high_ccsd_slot != nullptr ? 2u : 1u;
     count += cc_endpoints;
     if (request->triples_slot == nullptr &&
@@ -338,6 +364,115 @@ std::size_t expected_focal_component_count(
   if (request->delta_cv_slot != nullptr) count += 1u;
   if (request->delta_sr_slot != nullptr) count += 1u;
   return count;
+}
+
+generativeqc_status convert_smooth_dlpno_options(
+    const generativeqc_f12_focal_smooth_dlpno_options_v1* c_opts,
+    generativeqc::f12::F12FocalSmoothDlpnoOptions& out, std::string& err) {
+  out = generativeqc::f12::F12FocalSmoothDlpnoOptions{};
+  if (c_opts == nullptr) {
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+  if (!generativeqc::api::valid_descriptor(c_opts)) {
+    err = "F12 focal smooth_dlpno options ABI mismatch";
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (c_opts->reserved != 0u) {
+    err = "F12 focal smooth_dlpno options reserved field must be zero";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  constexpr uint32_t kKnownSmoothFlags =
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLED | GENERATIVEQC_F12_SMOOTH_DLPNO_FULL_CANONICAL |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_DISABLE_LOCALIZE_OCCUPIED |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_MP2_PNO |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAO_DOMAIN |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_FITTING |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAIR_SCREENING |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_T1 | GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TNO_FILTER |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_SCREENING |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_LOCAL_FITTING |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_USE_PAIR_LOCAL_F12 |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_CABS |
+      GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_DELTA_CV;
+  if ((c_opts->flags & ~kKnownSmoothFlags) != 0u) {
+    err = "F12 focal smooth_dlpno options contains unknown flags";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const double all_floats[] = {
+      c_opts->pno_n_lo,      c_opts->pno_n_hi,         c_opts->mp2_n_lo,  c_opts->mp2_n_hi,
+      c_opts->pao_lo,        c_opts->pao_hi,           c_opts->fit_lo,    c_opts->fit_hi,
+      c_opts->fit_gamma,     c_opts->pair_lo,          c_opts->pair_hi,   c_opts->tno_lo,
+      c_opts->tno_hi,        c_opts->triple_lo,        c_opts->triple_hi, c_opts->triple_fit_lo,
+      c_opts->triple_fit_hi, c_opts->triple_fit_gamma, c_opts->cabs_lo,   c_opts->cabs_hi,
+  };
+  for (double v : all_floats) {
+    if (!std::isfinite(v) || v < 0.0) {
+      err = "F12 focal smooth_dlpno options contains non-finite or negative floating-point value";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  }
+  const bool enabled = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLED) != 0u;
+  if (!enabled) {
+    bool any_nonzero = (c_opts->flags != 0u || c_opts->n_frozen_core != 0u);
+    for (double v : all_floats) {
+      if (v != 0.0) any_nonzero = true;
+    }
+    if (any_nonzero) {
+      err =
+          "F12 focal smooth_dlpno options sets Smooth DLPNO parameters without "
+          "GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLED";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  out.enabled = true;
+  out.full_canonical = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_FULL_CANONICAL) != 0u;
+  out.localize_occupied =
+      (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_DISABLE_LOCALIZE_OCCUPIED) == 0u;
+  out.n_frozen_core = static_cast<std::size_t>(c_opts->n_frozen_core);
+  out.enable_mp2_pno = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_MP2_PNO) != 0u;
+  out.enable_pao_domain = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAO_DOMAIN) != 0u;
+  out.enable_local_fitting =
+      (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_FITTING) != 0u;
+  out.enable_pair_screening =
+      (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAIR_SCREENING) != 0u;
+  out.use_local_t1 = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_T1) != 0u;
+  out.enable_tno_filter = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TNO_FILTER) != 0u;
+  out.enable_triple_screening =
+      (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_SCREENING) != 0u;
+  out.enable_triple_local_fitting =
+      (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_LOCAL_FITTING) != 0u;
+  out.use_pair_local_f12 = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_USE_PAIR_LOCAL_F12) != 0u;
+  out.enable_local_cabs = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_CABS) != 0u;
+  out.use_local_delta_cv = (c_opts->flags & GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_DELTA_CV) != 0u;
+
+  auto apply_window = [&](double raw_lo, double raw_hi, double& dst_lo, double& dst_hi,
+                          const char* name) -> bool {
+    if (raw_lo == 0.0 && raw_hi == 0.0) return true;
+    if (raw_lo != 0.0) dst_lo = raw_lo;
+    if (raw_hi != 0.0) dst_hi = raw_hi;
+    if (!(dst_lo < dst_hi)) {
+      err = std::string("F12 focal smooth_dlpno invalid window ") + name + " (requires lo < hi)";
+      return false;
+    }
+    return true;
+  };
+  if (!apply_window(c_opts->pno_n_lo, c_opts->pno_n_hi, out.pno_n_lo, out.pno_n_hi, "pno") ||
+      !apply_window(c_opts->mp2_n_lo, c_opts->mp2_n_hi, out.mp2_n_lo, out.mp2_n_hi, "mp2_pno") ||
+      !apply_window(c_opts->pao_lo, c_opts->pao_hi, out.pao_lo, out.pao_hi, "pao") ||
+      !apply_window(c_opts->fit_lo, c_opts->fit_hi, out.fit_lo, out.fit_hi, "fit") ||
+      !apply_window(c_opts->pair_lo, c_opts->pair_hi, out.pair_lo, out.pair_hi, "pair") ||
+      !apply_window(c_opts->tno_lo, c_opts->tno_hi, out.tno_lo, out.tno_hi, "tno") ||
+      !apply_window(c_opts->triple_lo, c_opts->triple_hi, out.triple_lo, out.triple_hi, "triple") ||
+      !apply_window(c_opts->triple_fit_lo, c_opts->triple_fit_hi, out.triple_fit_lo,
+                    out.triple_fit_hi, "triple_fit") ||
+      !apply_window(c_opts->cabs_lo, c_opts->cabs_hi, out.cabs_lo, out.cabs_hi, "cabs")) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (c_opts->fit_gamma != 0.0) out.fit_gamma = c_opts->fit_gamma;
+  if (c_opts->triple_fit_gamma != 0.0) out.triple_fit_gamma = c_opts->triple_fit_gamma;
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 }  // namespace
@@ -811,6 +946,7 @@ namespace {
 generativeqc_status execute_f12_focal_common(
     generativeqc_context* context, const generativeqc_f12_focal_request_v1* request,
     uint64_t host_memory_budget_bytes, uint64_t device_memory_budget_bytes,
+    const generativeqc_f12_focal_smooth_dlpno_options_v1* smooth_dlpno,
     generativeqc_f12_focal_result_v1* output, size_t component_capacity,
     generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
     double* component_forces, generativeqc_f12_focal_report_v1** out_report) {
@@ -850,11 +986,22 @@ generativeqc_status execute_f12_focal_common(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
 
+  generativeqc::f12::F12FocalSmoothDlpnoOptions cpp_smooth{};
+  {
+    std::string smooth_err;
+    const auto sm_st = convert_smooth_dlpno_options(smooth_dlpno, cpp_smooth, smooth_err);
+    if (sm_st != GENERATIVEQC_STATUS_SUCCESS) {
+      generativeqc::api::set_detail_nothrow(&context->last_detail, smooth_err.c_str());
+      return sm_st;
+    }
+  }
+
   const bool compute_forces = (request->flags & GENERATIVEQC_F12_FOCAL_COMPUTE_FORCES) != 0u;
   const bool ccsd_enable_f12 = (request->flags & GENERATIVEQC_F12_FOCAL_CCSD_DISABLE_F12) == 0u;
   const bool triples_enable_f12 =
       (request->flags & GENERATIVEQC_F12_FOCAL_TRIPLES_ENABLE_F12) != 0u;
-  const std::size_t expected_components = expected_focal_component_count(request);
+  const std::size_t expected_components =
+      expected_focal_component_count(request, cpp_smooth.enabled);
   if ((components != nullptr || component_forces != nullptr) &&
       component_capacity < expected_components) {
     generativeqc::api::set_detail_nothrow(
@@ -1023,6 +1170,7 @@ generativeqc_status execute_f12_focal_common(
     cpp_req.n_frozen_core = static_cast<std::size_t>(request->n_frozen_core);
     cpp_req.host_memory_budget_bytes = static_cast<std::size_t>(host_memory_budget_bytes);
     cpp_req.device_memory_budget_bytes = static_cast<std::size_t>(device_memory_budget_bytes);
+    cpp_req.smooth_dlpno = cpp_smooth;
 
     if (!std::isfinite(request->hf_cbs_alpha) || !std::isfinite(request->hf_cbs_exponent) ||
         !std::isfinite(request->corr_cbs_exponent) || !std::isfinite(request->ccsd_cbs_exponent) ||
@@ -1149,6 +1297,29 @@ generativeqc_status execute_f12_focal_common(
       report->tplus_f12_occ_beta = res.tplus_f12_occ_beta;
       report->tplus_triples_occ_beta = res.tplus_triples_occ_beta;
       report->tplus_scale_factors_beta = res.tplus_scale_factors_beta;
+      report->used_smooth_dlpno = res.used_smooth_dlpno;
+      report->is_hybrid_f12_conventional_cc = res.is_hybrid_f12_conventional_cc;
+      report->is_pair_local_f12 = res.is_pair_local_f12;
+      report->used_local_delta_cv = res.used_local_delta_cv;
+      report->smooth_pao_domain_active = res.smooth_pao_domain_active;
+      report->smooth_mp2_pno_active = res.smooth_mp2_pno_active;
+      report->smooth_cc_pno_active = res.smooth_cc_pno_active;
+      report->smooth_f12_method_identity = res.smooth_f12_method_identity;
+      report->smooth_low_order_model_identity = res.smooth_low_order_model_identity;
+      report->smooth_mean_pao_rank = res.smooth_mean_pao_rank;
+      report->smooth_mean_mp2_pno_rank = res.smooth_mean_mp2_pno_rank;
+      report->smooth_mean_pno_rank = res.smooth_mean_pno_rank;
+      report->smooth_mean_local_fit_rank = res.smooth_mean_local_fit_rank;
+      report->smooth_mean_local_cabs_rank = res.smooth_mean_local_cabs_rank;
+      report->smooth_correlation_work = res.smooth_correlation_work;
+      report->smooth_cuda_forward_batches = res.smooth_cuda_forward_batches;
+      report->smooth_cuda_forward_kernels = res.smooth_cuda_forward_kernels;
+      report->smooth_cuda_reverse_batches = res.smooth_cuda_reverse_batches;
+      report->smooth_cuda_reverse_kernels = res.smooth_cuda_reverse_kernels;
+      report->smooth_cuda_h2d_bytes = res.smooth_cuda_h2d_bytes;
+      report->smooth_cuda_d2h_bytes = res.smooth_cuda_d2h_bytes;
+      report->smooth_cuda_sync_count = res.smooth_cuda_sync_count;
+      report->smooth_cuda_peak_device_bytes = res.smooth_cuda_peak_device_bytes;
     }
 
     output->backends = to_c_backends(res.execution_backends);
@@ -1241,8 +1412,8 @@ generativeqc_status generativeqc_f12_focal_execute_v1(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
-  return execute_f12_focal_common(context, request, 0u, 0u, output, component_capacity, components,
-                                  force_count, total_forces, component_forces, nullptr);
+  return execute_f12_focal_common(context, request, 0u, 0u, nullptr, output, component_capacity,
+                                  components, force_count, total_forces, component_forces, nullptr);
 }
 
 generativeqc_status generativeqc_f12_focal_execute_v2(
@@ -1268,9 +1439,38 @@ generativeqc_status generativeqc_f12_focal_execute_v2(
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   }
   return execute_f12_focal_common(context, &request->base, request->host_memory_budget_bytes,
-                                  request->device_memory_budget_bytes, output, component_capacity,
-                                  components, force_count, total_forces, component_forces,
-                                  out_report);
+                                  request->device_memory_budget_bytes, nullptr, output,
+                                  component_capacity, components, force_count, total_forces,
+                                  component_forces, out_report);
+}
+
+generativeqc_status generativeqc_f12_focal_execute_v3(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v3* request,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
+    double* component_forces, generativeqc_f12_focal_report_v1** out_report) {
+  if (out_report != nullptr) {
+    *out_report = nullptr;
+  }
+  if (context == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (request == nullptr || output == nullptr) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal v3 request and output must be non-null");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(request) ||
+      !generativeqc::api::valid_descriptor(&request->base)) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal v3 request ABI mismatch");
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  return execute_f12_focal_common(
+      context, &request->base.base, request->base.host_memory_budget_bytes,
+      request->base.device_memory_budget_bytes, request->smooth_dlpno, output, component_capacity,
+      components, force_count, total_forces, component_forces, out_report);
 }
 
 void generativeqc_f12_focal_report_destroy_v1(generativeqc_f12_focal_report_v1* report) {
@@ -1500,6 +1700,48 @@ generativeqc_status generativeqc_f12_focal_report_get_tplus_orbitals_v1(
   } else if (capacity > 0) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_f12_focal_report_get_smooth_dlpno_v1(
+    const generativeqc_f12_focal_report_v1* report,
+    generativeqc_f12_focal_smooth_dlpno_report_v1* out_smooth) {
+  if (report == nullptr || out_smooth == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(out_smooth)) {
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  const uint32_t saved_size = out_smooth->struct_size;
+  const uint32_t saved_abi = out_smooth->abi_version;
+  std::memset(out_smooth, 0, sizeof(*out_smooth));
+  out_smooth->struct_size = saved_size;
+  out_smooth->abi_version = saved_abi;
+  out_smooth->used_smooth_dlpno = report->used_smooth_dlpno ? 1u : 0u;
+  out_smooth->is_hybrid_f12_conventional_cc = report->is_hybrid_f12_conventional_cc ? 1u : 0u;
+  out_smooth->is_pair_local_f12 = report->is_pair_local_f12 ? 1u : 0u;
+  out_smooth->used_local_delta_cv = report->used_local_delta_cv ? 1u : 0u;
+  out_smooth->pao_domain_active = report->smooth_pao_domain_active ? 1u : 0u;
+  out_smooth->mp2_pno_active = report->smooth_mp2_pno_active ? 1u : 0u;
+  out_smooth->cc_pno_active = report->smooth_cc_pno_active ? 1u : 0u;
+  std::snprintf(out_smooth->method_identity, sizeof(out_smooth->method_identity), "%s",
+                report->smooth_f12_method_identity.c_str());
+  std::snprintf(out_smooth->low_order_model_identity, sizeof(out_smooth->low_order_model_identity),
+                "%s", report->smooth_low_order_model_identity.c_str());
+  out_smooth->mean_pao_rank = report->smooth_mean_pao_rank;
+  out_smooth->mean_mp2_pno_rank = report->smooth_mean_mp2_pno_rank;
+  out_smooth->mean_pno_rank = report->smooth_mean_pno_rank;
+  out_smooth->mean_local_fit_rank = report->smooth_mean_local_fit_rank;
+  out_smooth->mean_local_cabs_rank = report->smooth_mean_local_cabs_rank;
+  out_smooth->correlation_work = static_cast<uint64_t>(report->smooth_correlation_work);
+  out_smooth->cuda_forward_batches = static_cast<uint64_t>(report->smooth_cuda_forward_batches);
+  out_smooth->cuda_forward_kernels = static_cast<uint64_t>(report->smooth_cuda_forward_kernels);
+  out_smooth->cuda_reverse_batches = static_cast<uint64_t>(report->smooth_cuda_reverse_batches);
+  out_smooth->cuda_reverse_kernels = static_cast<uint64_t>(report->smooth_cuda_reverse_kernels);
+  out_smooth->cuda_h2d_bytes = static_cast<uint64_t>(report->smooth_cuda_h2d_bytes);
+  out_smooth->cuda_d2h_bytes = static_cast<uint64_t>(report->smooth_cuda_d2h_bytes);
+  out_smooth->cuda_sync_count = static_cast<uint64_t>(report->smooth_cuda_sync_count);
+  out_smooth->cuda_peak_device_bytes = static_cast<uint64_t>(report->smooth_cuda_peak_device_bytes);
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
