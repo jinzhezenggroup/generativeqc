@@ -1,0 +1,20 @@
+{
+  "path": "src/posthf/smooth_dlpno_local_f12_cuda.cu",
+  "reason": "Device arena staging, stream-ordered layout adapters, and CudaContractionContext/generativeqc_tensor::gemm + compiler-AOT F12 header dispatch for MolecularF12ForceSession and pair-local Smooth DLPNO MP2-F12/CCSD-F12b forward and reverse execution.",
+  "regions": [
+    {
+      "reason": "Closed-shell RHF Coulomb 2J(P) and exchange half-contraction X = B * P for CPHF CG iterations.",
+      "role": "scientific",
+      "start": "// 1. Coulomb: aux_v = 2 * B_mo * p_mo",
+      "stop": "// End RHF Coulomb and exchange half-contraction."
+    },
+    {
+      "reason": "Closed-shell RHF exchange subtraction G_RHF(P) -= K(P) with method-specific spin factor -1.0 for CPHF CG iterations.",
+      "role": "scientific",
+      "start": "// 2b. Exchange final contraction: g -= X_t * B_t^T.",
+      "stop": "// End RHF Coulomb/exchange response composition."
+    }
+  ],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

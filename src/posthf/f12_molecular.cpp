@@ -21,6 +21,9 @@
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_runtime.hpp"
+#if GENERATIVEQC_HAS_CUDA
+#include "posthf/smooth_dlpno_local_f12_cuda_ops.hpp"
+#endif
 #include "tensor/cpu_gemm_compensated.hpp"
 
 namespace generativeqc::f12 {
@@ -801,6 +804,9 @@ struct FullMolecularF12Bundle {
   std::vector<AuxShellTile> jk_aux_tiles;
   std::vector<AuxShellTile> corr_aux_tiles;
   tensor::CpuLinalgPlan linalg_plan{};
+#if GENERATIVEQC_HAS_CUDA
+  cuda_ops::MolF12CudaContextPtr cuda_ctx;
+#endif
 
   // Systems and Slater fit retained only when include_derivatives == true so weighted DF
   // derivatives can be contracted directly without coordinate-major derivative tensors.
@@ -864,16 +870,25 @@ void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle, const core::Sy
   std::vector<double> ao_slice(n_obs_ao * n_obs_ao, 0.0);
   std::vector<double> half(n_obs_ao * n_mo, 0.0);
   if (!df_corr.three_center.empty()) {
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-        for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
-          ao_slice[mu * n_obs_ao + nu] = df_corr.three_center[(mu * n_ri_ao + nu) * n_aux + p];
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr) {
+      cuda_ops::transform_obs_3c_cuda(bundle.cuda_ctx.get(), df_corr.three_center, n_ri_ao,
+                                      n_obs_ao, n_aux, bundle.state.mo_coefficients_obs, n_mo,
+                                      bundle.raw_coul_obs, 0);
+    } else
+#endif
+    {
+      for (std::size_t p = 0; p < n_aux; ++p) {
+        for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+          for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
+            ao_slice[mu * n_obs_ao + nu] = df_corr.three_center[(mu * n_ri_ao + nu) * n_aux + p];
+          }
         }
+        tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
+                         bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(),
+                         half.data(), bundle.raw_coul_obs.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
       }
-      tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
-                       bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
-      tensor::cpu_gemm('T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(),
-                       half.data(), bundle.raw_coul_obs.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
     }
   } else {
     // Support host_budget_mib / max_aux_tile_rows auxiliary-row tiling for CCSD and triples
@@ -882,27 +897,48 @@ void populate_obs_corr_df_tensors(FullMolecularF12Bundle& bundle, const core::Sy
       const auto sub_aux = make_aux_tile_system(df_aux_system, tile);
       const auto df_tile =
           integrals::build_density_fitting_integrals(obs_system, sub_aux, false, 0.0);
-      for (std::size_t lp = 0; lp < tile.row_count; ++lp) {
-        for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
-          for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
-            ao_slice[mu * n_obs_ao + nu] =
-                df_tile.three_center[(mu * n_obs_ao + nu) * tile.row_count + lp];
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        cuda_ops::transform_obs_3c_cuda(bundle.cuda_ctx.get(), df_tile.three_center, n_obs_ao,
+                                        n_obs_ao, tile.row_count, bundle.state.mo_coefficients_obs,
+                                        n_mo, bundle.raw_coul_obs, tile.row_begin);
+      } else
+#endif
+      {
+        for (std::size_t lp = 0; lp < tile.row_count; ++lp) {
+          for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
+            for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
+              ao_slice[mu * n_obs_ao + nu] =
+                  df_tile.three_center[(mu * n_obs_ao + nu) * tile.row_count + lp];
+            }
           }
+          tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
+                           bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm(
+              'T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(), half.data(),
+              bundle.raw_coul_obs.data() + (tile.row_begin + lp) * n_mo * n_mo, 1.0, 0.0, plan);
         }
-        tensor::cpu_gemm('N', 'N', n_obs_ao, n_mo, n_obs_ao, ao_slice.data(),
-                         bundle.state.mo_coefficients_obs.data(), half.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm(
-            'T', 'N', n_mo, n_mo, n_obs_ao, bundle.state.mo_coefficients_obs.data(), half.data(),
-            bundle.raw_coul_obs.data() + (tile.row_begin + lp) * n_mo * n_mo, 1.0, 0.0, plan);
       }
     }
   }
   bundle.b_mo_corr.assign(n_aux * n_mo * n_mo, 0.0);
-  tensor::cpu_gemm('N', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                   bundle.raw_coul_obs.data(), bundle.b_mo_corr.data(), 1.0, 0.0, plan);
   bundle.fit_coul_obs.assign(n_aux * n_mo * n_mo, 0.0);
-  tensor::cpu_gemm('T', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                   bundle.b_mo_corr.data(), bundle.fit_coul_obs.data(), 1.0, 0.0, plan);
+#if GENERATIVEQC_HAS_CUDA
+  if (bundle.cuda_ctx != nullptr && !metric_corr.used_inverse_cholesky) {
+    cuda_ops::gemm_rm_cuda(bundle.cuda_ctx.get(), false, false, n_aux, n_mo * n_mo, n_aux,
+                           metric_corr.inverse_square_root.data(), bundle.raw_coul_obs.data(),
+                           bundle.b_mo_corr.data(), 1.0, 0.0, false);
+    cuda_ops::gemm_rm_cuda(bundle.cuda_ctx.get(), true, false, n_aux, n_mo * n_mo, n_aux,
+                           metric_corr.inverse_square_root.data(), bundle.b_mo_corr.data(),
+                           bundle.fit_coul_obs.data(), 1.0, 0.0, false);
+  } else
+#endif
+  {
+    tensor::cpu_gemm('N', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
+                     bundle.raw_coul_obs.data(), bundle.b_mo_corr.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
+                     bundle.b_mo_corr.data(), bundle.fit_coul_obs.data(), 1.0, 0.0, plan);
+  }
 }
 
 FullMolecularF12Bundle build_full_molecular_f12_bundle(
@@ -942,6 +978,12 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
   bundle.metric_relative_threshold = options.metric_relative_threshold;
   bundle.ozaki_col_norm_threshold = options.ozaki_cabs_frame_col_norm_threshold;
   bundle.ozaki_cond_threshold = options.ozaki_cabs_overlap_cond_threshold;
+#if GENERATIVEQC_HAS_CUDA
+  if (options.use_cuda) {
+    bundle.cuda_ctx = cuda_ops::create_mol_f12_cuda_context(options.cuda_device_id,
+                                                            options.device_memory_budget_bytes);
+  }
+#endif
 
   // Preflight host-budget admission & whole-shell auxiliary tile planning BEFORE constructing
   // any dense [n_ri_ao^2, n_aux] AO panels (#3531).
@@ -1093,17 +1135,25 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
                                                       options.metric_relative_threshold,
                                                       include_derivatives, options.linalg_plan);
     raw_coulomb_all.assign(n_aux_jk * n_ri * n_ri, 0.0);
-    for (std::size_t p = 0; p < n_aux_jk; ++p) {
-      for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
-        for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
-          ao_slice[mu * n_ri_ao + nu] =
-              bundle.df_coul_jk.three_center[(mu * n_ri_ao + nu) * n_aux_jk + p];
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr) {
+      cuda_ops::transform_ri_all_3c_cuda(bundle.cuda_ctx.get(), bundle.df_coul_jk.three_center,
+                                         n_ri_ao, n_aux_jk, bundle.c_ri, n_ri, raw_coulomb_all, 0);
+    } else
+#endif
+    {
+      for (std::size_t p = 0; p < n_aux_jk; ++p) {
+        for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
+          for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
+            ao_slice[mu * n_ri_ao + nu] =
+                bundle.df_coul_jk.three_center[(mu * n_ri_ao + nu) * n_aux_jk + p];
+          }
         }
+        tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
+                         half_all.data(), 1.0, 0.0, options.linalg_plan);
+        tensor::cpu_gemm('T', 'N', n_ri, n_ri, n_ri_ao, bundle.c_ri.data(), half_all.data(),
+                         raw_coulomb_all.data() + p * n_ri * n_ri, 1.0, 0.0, options.linalg_plan);
       }
-      tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
-                       half_all.data(), 1.0, 0.0, options.linalg_plan);
-      tensor::cpu_gemm('T', 'N', n_ri, n_ri, n_ri_ao, bundle.c_ri.data(), half_all.data(),
-                       raw_coulomb_all.data() + p * n_ri * n_ri, 1.0, 0.0, options.linalg_plan);
     }
   } else {
     auto metric_only =
@@ -1120,18 +1170,27 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
       const auto sub_aux = make_aux_tile_system(jk_aux_system, tile);
       const auto df_tile =
           integrals::build_density_fitting_integrals(ri_system, sub_aux, false, 0.0);
-      for (std::size_t lp = 0; lp < tile.row_count; ++lp) {
-        for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
-          for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
-            ao_slice[mu * n_ri_ao + nu] =
-                df_tile.three_center[(mu * n_ri_ao + nu) * tile.row_count + lp];
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        cuda_ops::transform_ri_all_3c_cuda(bundle.cuda_ctx.get(), df_tile.three_center, n_ri_ao,
+                                           tile.row_count, bundle.c_ri, n_ri, raw_coulomb_all,
+                                           tile.row_begin);
+      } else
+#endif
+      {
+        for (std::size_t lp = 0; lp < tile.row_count; ++lp) {
+          for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
+            for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
+              ao_slice[mu * n_ri_ao + nu] =
+                  df_tile.three_center[(mu * n_ri_ao + nu) * tile.row_count + lp];
+            }
           }
+          tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
+                           half_all.data(), 1.0, 0.0, options.linalg_plan);
+          tensor::cpu_gemm('T', 'N', n_ri, n_ri, n_ri_ao, bundle.c_ri.data(), half_all.data(),
+                           raw_coulomb_all.data() + (tile.row_begin + lp) * n_ri * n_ri, 1.0, 0.0,
+                           options.linalg_plan);
         }
-        tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
-                         half_all.data(), 1.0, 0.0, options.linalg_plan);
-        tensor::cpu_gemm('T', 'N', n_ri, n_ri, n_ri_ao, bundle.c_ri.data(), half_all.data(),
-                         raw_coulomb_all.data() + (tile.row_begin + lp) * n_ri * n_ri, 1.0, 0.0,
-                         options.linalg_plan);
       }
     }
   }
@@ -1169,9 +1228,19 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
       bundle.df_coul_corr_storage =
           integrals::build_density_fitting_integrals(ri_system, df_aux_system, false, 0.0);
       n_aux = bundle.df_coul_corr_storage.naux;
-      raw_coulomb_by_occ = transform_occ_ri_three_center(
-          bundle.df_coul_corr_storage.three_center, n_ri_ao, n_aux, bundle.c_occ_ri, bundle.c_ri,
-          n_occ, n_ri, options.linalg_plan);
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        raw_coulomb_by_occ.assign(n_occ, std::vector<double>(n_aux * n_ri, 0.0));
+        cuda_ops::transform_occ_ri_3c_cuda(
+            bundle.cuda_ctx.get(), bundle.df_coul_corr_storage.three_center, n_ri_ao, n_aux,
+            bundle.c_occ_ri, bundle.c_ri, n_occ, n_ri, raw_coulomb_by_occ, 0);
+      } else
+#endif
+      {
+        raw_coulomb_by_occ = transform_occ_ri_three_center(
+            bundle.df_coul_corr_storage.three_center, n_ri_ao, n_aux, bundle.c_occ_ri, bundle.c_ri,
+            n_occ, n_ri, options.linalg_plan);
+      }
     } else {
       auto metric_only =
           integrals::build_density_fitting_integrals(proxy_obs, df_aux_system, false, 0.0);
@@ -1184,12 +1253,21 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
         const auto sub_aux = make_aux_tile_system(df_aux_system, tile);
         const auto df_tile =
             integrals::build_density_fitting_integrals(ri_system, sub_aux, false, 0.0);
-        const auto tile_by_occ = transform_occ_ri_three_center(
-            df_tile.three_center, n_ri_ao, tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ,
-            n_ri, options.linalg_plan);
-        for (std::size_t i = 0; i < n_occ; ++i) {
-          std::copy_n(tile_by_occ[i].data(), tile.row_count * n_ri,
-                      raw_coulomb_by_occ[i].data() + tile.row_begin * n_ri);
+#if GENERATIVEQC_HAS_CUDA
+        if (bundle.cuda_ctx != nullptr) {
+          cuda_ops::transform_occ_ri_3c_cuda(bundle.cuda_ctx.get(), df_tile.three_center, n_ri_ao,
+                                             tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ,
+                                             n_ri, raw_coulomb_by_occ, tile.row_begin);
+        } else
+#endif
+        {
+          const auto tile_by_occ = transform_occ_ri_three_center(
+              df_tile.three_center, n_ri_ao, tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ,
+              n_ri, options.linalg_plan);
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            std::copy_n(tile_by_occ[i].data(), tile.row_count * n_ri,
+                        raw_coulomb_by_occ[i].data() + tile.row_begin * n_ri);
+          }
         }
       }
     }
@@ -1263,9 +1341,19 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
     if (!tile_corr) {
       auto df_op = integrals::build_f12_density_fitting_integrals(ri_system, df_aux_system, op,
                                                                   slater, slater, false);
-      raw_by_occ_out =
-          transform_occ_ri_three_center(df_op.three_center, n_ri_ao, n_aux, bundle.c_occ_ri,
-                                        bundle.c_ri, n_occ, n_ri, options.linalg_plan);
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        raw_by_occ_out.assign(n_occ, std::vector<double>(n_aux * n_ri, 0.0));
+        cuda_ops::transform_occ_ri_3c_cuda(bundle.cuda_ctx.get(), df_op.three_center, n_ri_ao,
+                                           n_aux, bundle.c_occ_ri, bundle.c_ri, n_occ, n_ri,
+                                           raw_by_occ_out, 0);
+      } else
+#endif
+      {
+        raw_by_occ_out =
+            transform_occ_ri_three_center(df_op.three_center, n_ri_ao, n_aux, bundle.c_occ_ri,
+                                          bundle.c_ri, n_occ, n_ri, options.linalg_plan);
+      }
       metric_out = std::move(df_op.metric);
       return;
     }
@@ -1277,12 +1365,21 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
       const auto sub_aux = make_aux_tile_system(df_aux_system, tile);
       const auto df_tile = integrals::build_f12_density_fitting_integrals(ri_system, sub_aux, op,
                                                                           slater, slater, false);
-      const auto tile_by_occ = transform_occ_ri_three_center(
-          df_tile.three_center, n_ri_ao, tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ, n_ri,
-          options.linalg_plan);
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        std::copy_n(tile_by_occ[i].data(), tile.row_count * n_ri,
-                    raw_by_occ_out[i].data() + tile.row_begin * n_ri);
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        cuda_ops::transform_occ_ri_3c_cuda(bundle.cuda_ctx.get(), df_tile.three_center, n_ri_ao,
+                                           tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ,
+                                           n_ri, raw_by_occ_out, tile.row_begin);
+      } else
+#endif
+      {
+        const auto tile_by_occ = transform_occ_ri_three_center(
+            df_tile.three_center, n_ri_ao, tile.row_count, bundle.c_occ_ri, bundle.c_ri, n_occ,
+            n_ri, options.linalg_plan);
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          std::copy_n(tile_by_occ[i].data(), tile.row_count * n_ri,
+                      raw_by_occ_out[i].data() + tile.row_begin * n_ri);
+        }
       }
     }
   };
@@ -1660,21 +1757,33 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   namespace fit_aot = generativeqc::f12::coulomb_fit_aot;
 
   // Step 1: Pull back bar_fock through build-time AOT extended_df_fock_vjp and bar_exchange.
-  std::vector<double> fock_vjp_arena(
-      cabs_aot::extended_df_fock_vjp_arena_elements(n_occ, n_ext, n_aux_jk), 0.0);
-  cabs_aot::extended_df_fock_vjp_Inputs fv_in{};
-  fv_in.bar_fock = cot.bar_fock.data();
-  fv_in.fit = st.fit_occ.data();
-  fv_in.raw_coulomb_all = st.raw_coulomb_all.data();
-  const auto fv_out =
-      cabs_aot::run_extended_df_fock_vjp_cpu(n_occ, n_ext, n_aux_jk, fv_in, fock_vjp_arena.data(),
-                                             fock_vjp_arena.size(), &dispatch_mol_gemm);
-  work_acc += cabs_aot::extended_df_fock_vjp_contraction_work(n_occ, n_ext, n_aux_jk);
+  std::vector<double> bar_hcore_ri;
+  std::vector<double> bar_fit_jk;
+  std::vector<double> bar_raw_coul_jk_all;
+#if GENERATIVEQC_HAS_CUDA
+  if (bundle.cuda_ctx != nullptr && !use_compensated) {
+    cuda_ops::extended_df_fock_vjp_cuda(bundle.cuda_ctx.get(), n_occ, n_ext, n_aux_jk, cot.bar_fock,
+                                        st.fit_occ, st.raw_coulomb_all, bar_hcore_ri, bar_fit_jk,
+                                        bar_raw_coul_jk_all, work_acc);
+  } else
+#endif
+  {
+    std::vector<double> fock_vjp_arena(
+        cabs_aot::extended_df_fock_vjp_arena_elements(n_occ, n_ext, n_aux_jk), 0.0);
+    cabs_aot::extended_df_fock_vjp_Inputs fv_in{};
+    fv_in.bar_fock = cot.bar_fock.data();
+    fv_in.fit = st.fit_occ.data();
+    fv_in.raw_coulomb_all = st.raw_coulomb_all.data();
+    const auto fv_out =
+        cabs_aot::run_extended_df_fock_vjp_cpu(n_occ, n_ext, n_aux_jk, fv_in, fock_vjp_arena.data(),
+                                               fock_vjp_arena.size(), &dispatch_mol_gemm);
+    work_acc += cabs_aot::extended_df_fock_vjp_contraction_work(n_occ, n_ext, n_aux_jk);
 
-  std::vector<double> bar_hcore_ri(fv_out.bar_hcore, fv_out.bar_hcore + n_ri * n_ri);
-  std::vector<double> bar_fit_jk(fv_out.bar_fit, fv_out.bar_fit + n_aux_jk * n_occ * n_ri);
-  std::vector<double> bar_raw_coul_jk_all(fv_out.bar_raw_coulomb_all,
-                                          fv_out.bar_raw_coulomb_all + n_aux_jk * n_ri * n_ri);
+    bar_hcore_ri.assign(fv_out.bar_hcore, fv_out.bar_hcore + n_ri * n_ri);
+    bar_fit_jk.assign(fv_out.bar_fit, fv_out.bar_fit + n_aux_jk * n_occ * n_ri);
+    bar_raw_coul_jk_all.assign(fv_out.bar_raw_coulomb_all,
+                               fv_out.bar_raw_coulomb_all + n_aux_jk * n_ri * n_ri);
+  }
 
   // Pull back bar_exchange: exchange[p, q] = sum_{A, i} fit_jk[A, i, p] * raw_coul_jk_all[A, i, q].
   {
@@ -1727,23 +1836,35 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   std::vector<double> bar_metric_jk(n_aux_jk * n_aux_jk, 0.0);
   {
     const std::size_t pairs = n_occ * n_ri;
-    std::vector<double> fit_arena(fit_aot::coulomb_fit_response_arena_elements(n_aux_jk, pairs),
-                                  0.0);
-    fit_aot::coulomb_fit_response_Inputs cf_in{};
-    cf_in.fit_bar = bar_fit_jk.data();
-    cf_in.metric_whitener = bundle.coul_metric_jk.inverse_square_root.data();
-    cf_in.three_center = bundle.raw_coulomb_jk_occ.data();
-    const auto cf_out = fit_aot::run_coulomb_fit_response_cpu(
-        n_aux_jk, pairs, cf_in, fit_arena.data(), fit_arena.size(), &dispatch_mol_gemm);
-    work_acc += fit_aot::coulomb_fit_response_contraction_work(n_aux_jk, pairs);
-    std::copy_n(cf_out.metric_bar, n_aux_jk * n_aux_jk, bar_metric_jk.begin());
+    std::vector<double> three_c_bar;
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr && !use_compensated) {
+      cuda_ops::coulomb_fit_response_cuda(bundle.cuda_ctx.get(), n_aux_jk, pairs, bar_fit_jk,
+                                          bundle.coul_metric_jk.inverse_square_root,
+                                          bundle.raw_coulomb_jk_occ, bar_metric_jk, three_c_bar,
+                                          work_acc);
+    } else
+#endif
+    {
+      std::vector<double> fit_arena(fit_aot::coulomb_fit_response_arena_elements(n_aux_jk, pairs),
+                                    0.0);
+      fit_aot::coulomb_fit_response_Inputs cf_in{};
+      cf_in.fit_bar = bar_fit_jk.data();
+      cf_in.metric_whitener = bundle.coul_metric_jk.inverse_square_root.data();
+      cf_in.three_center = bundle.raw_coulomb_jk_occ.data();
+      const auto cf_out = fit_aot::run_coulomb_fit_response_cpu(
+          n_aux_jk, pairs, cf_in, fit_arena.data(), fit_arena.size(), &dispatch_mol_gemm);
+      work_acc += fit_aot::coulomb_fit_response_contraction_work(n_aux_jk, pairs);
+      std::copy_n(cf_out.metric_bar, n_aux_jk * n_aux_jk, bar_metric_jk.begin());
+      three_c_bar.assign(cf_out.three_center_bar, cf_out.three_center_bar + n_aux_jk * pairs);
+    }
     apply_cutoff_metric_pullback_if_truncated(bundle.df_coul_jk, bundle.coul_metric_jk, bar_fit_jk,
                                               bundle.raw_coulomb_jk_occ, n_aux_jk, pairs,
                                               bar_metric_jk);
     for (std::size_t a = 0; a < n_aux_jk; ++a) {
       for (std::size_t i = 0; i < n_occ; ++i) {
         double* dst = bar_raw_coul_jk_all.data() + (a * n_ri + i) * n_ri;
-        const double* src = cf_out.three_center_bar + (a * n_occ + i) * n_ri;
+        const double* src = three_c_bar.data() + (a * n_occ + i) * n_ri;
         for (std::size_t q = 0; q < n_ri; ++q) {
           dst[q] += src[q];
         }
@@ -1756,21 +1877,34 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   if (!cot.bar_fit_corr.empty() && std::any_of(cot.bar_fit_corr.begin(), cot.bar_fit_corr.end(),
                                                [](double x) { return x != 0.0; })) {
     const std::size_t pairs = n_occ * n_ri;
-    std::vector<double> fit_arena(fit_aot::coulomb_fit_response_arena_elements(n_aux, pairs), 0.0);
-    fit_aot::coulomb_fit_response_Inputs cf_in{};
-    cf_in.fit_bar = cot.bar_fit_corr.data();
-    cf_in.metric_whitener = bundle.coul_metric_corr().inverse_square_root.data();
-    cf_in.three_center = bundle.raw_coulomb_corr_occ.data();
-    const auto cf_out = fit_aot::run_coulomb_fit_response_cpu(n_aux, pairs, cf_in, fit_arena.data(),
-                                                              fit_arena.size(), &dispatch_mol_gemm);
-    work_acc += fit_aot::coulomb_fit_response_contraction_work(n_aux, pairs);
-    std::copy_n(cf_out.metric_bar, n_aux * n_aux, bar_metric_corr.begin());
+    std::vector<double> three_c_bar;
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr && !use_compensated) {
+      cuda_ops::coulomb_fit_response_cuda(bundle.cuda_ctx.get(), n_aux, pairs, cot.bar_fit_corr,
+                                          bundle.coul_metric_corr().inverse_square_root,
+                                          bundle.raw_coulomb_corr_occ, bar_metric_corr, three_c_bar,
+                                          work_acc);
+    } else
+#endif
+    {
+      std::vector<double> fit_arena(fit_aot::coulomb_fit_response_arena_elements(n_aux, pairs),
+                                    0.0);
+      fit_aot::coulomb_fit_response_Inputs cf_in{};
+      cf_in.fit_bar = cot.bar_fit_corr.data();
+      cf_in.metric_whitener = bundle.coul_metric_corr().inverse_square_root.data();
+      cf_in.three_center = bundle.raw_coulomb_corr_occ.data();
+      const auto cf_out = fit_aot::run_coulomb_fit_response_cpu(
+          n_aux, pairs, cf_in, fit_arena.data(), fit_arena.size(), &dispatch_mol_gemm);
+      work_acc += fit_aot::coulomb_fit_response_contraction_work(n_aux, pairs);
+      std::copy_n(cf_out.metric_bar, n_aux * n_aux, bar_metric_corr.begin());
+      three_c_bar.assign(cf_out.three_center_bar, cf_out.three_center_bar + n_aux * pairs);
+    }
     apply_cutoff_metric_pullback_if_truncated(bundle.df_coul_corr(), bundle.coul_metric_corr(),
                                               cot.bar_fit_corr, bundle.raw_coulomb_corr_occ, n_aux,
                                               pairs, bar_metric_corr);
     if (bar_raw_coul_corr.empty()) bar_raw_coul_corr.assign(n_aux * pairs, 0.0);
     for (std::size_t k = 0; k < bar_raw_coul_corr.size(); ++k) {
-      bar_raw_coul_corr[k] += cf_out.three_center_bar[k];
+      bar_raw_coul_corr[k] += three_c_bar[k];
     }
   }
 
@@ -1833,6 +1967,14 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
 
     auto accumulate_jk_tile = [&](const std::vector<double>& ao_3c, std::size_t row_begin,
                                   std::size_t row_count, std::vector<double>& bar_3c_ao_tile) {
+#if GENERATIVEQC_HAS_CUDA
+      if (bundle.cuda_ctx != nullptr) {
+        cuda_ops::pullback_jk_3c_tile_cuda(bundle.cuda_ctx.get(), ao_3c, bar_raw_coul_jk_all,
+                                           row_begin, row_count, n_ri_ao, n_ri, bundle.c_ri,
+                                           bar_c_ri, bar_3c_ao_tile);
+        return;
+      }
+#endif
       bar_3c_ao_tile.assign(n_ri_ao_sq * row_count, 0.0);
       for (std::size_t la = 0; la < row_count; ++la) {
         const std::size_t a = row_begin + la;
@@ -1899,52 +2041,61 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
 
   // 3c. Helper to accumulate MO-coefficient cotangent bar_c_ri and AO 3-center weights from
   //     occupied-left 3-center cotangents: T_occ[A, i, p] = (C_occ_ri^T AO[A] C_ri)[i, p].
-  auto build_occ_3c_pullback_tile =
-      [&](const std::vector<double>& bar_t_occ, const std::vector<double>& ao_three_center,
-          std::size_t row_begin, std::size_t row_count, std::vector<double>& bar_3c_ao_out) {
-        const std::size_t n_ri_ao_sq = n_ri_ao * n_ri_ao;
-        std::vector<double> ao_slice(n_ri_ao_sq, 0.0);
-        std::vector<double> ao_c_ri(n_ri_ao * n_ri, 0.0);
-        std::vector<double> ao_c_occ(n_ri_ao * n_occ, 0.0);
-        std::vector<double> bar_c_occ_add(n_ri_ao * n_occ, 0.0);
-        std::vector<double> tmp_occ_ao(n_ri_ao * n_ri, 0.0);
-        std::vector<double> bar_ao_slice(n_ri_ao_sq, 0.0);
-        bar_3c_ao_out.assign(n_ri_ao_sq * row_count, 0.0);
+  auto build_occ_3c_pullback_tile = [&](const std::vector<double>& bar_t_occ,
+                                        const std::vector<double>& ao_three_center,
+                                        std::size_t row_begin, std::size_t row_count,
+                                        std::vector<double>& bar_3c_ao_out) {
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr) {
+      cuda_ops::pullback_occ_3c_tile_cuda(bundle.cuda_ctx.get(), ao_three_center, bar_t_occ,
+                                          row_begin, row_count, n_ri_ao, n_occ, n_ri,
+                                          bundle.c_occ_ri, bundle.c_ri, bar_c_ri, bar_3c_ao_out);
+      return;
+    }
+#endif
+    const std::size_t n_ri_ao_sq = n_ri_ao * n_ri_ao;
+    std::vector<double> ao_slice(n_ri_ao_sq, 0.0);
+    std::vector<double> ao_c_ri(n_ri_ao * n_ri, 0.0);
+    std::vector<double> ao_c_occ(n_ri_ao * n_occ, 0.0);
+    std::vector<double> bar_c_occ_add(n_ri_ao * n_occ, 0.0);
+    std::vector<double> tmp_occ_ao(n_ri_ao * n_ri, 0.0);
+    std::vector<double> bar_ao_slice(n_ri_ao_sq, 0.0);
+    bar_3c_ao_out.assign(n_ri_ao_sq * row_count, 0.0);
 
-        for (std::size_t la = 0; la < row_count; ++la) {
-          const std::size_t a = row_begin + la;
-          const double* bt = bar_t_occ.data() + a * n_occ * n_ri;
-          for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
-            for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
-              ao_slice[mu * n_ri_ao + nu] = ao_three_center[(mu * n_ri_ao + nu) * row_count + la];
-            }
-          }
-          // bar_c_occ += AO[A] * C_ri * bt^T
-          tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
-                           ao_c_ri.data(), 1.0, 0.0, plan);
-          tensor::cpu_gemm('N', 'T', n_ri_ao, n_occ, n_ri, ao_c_ri.data(), bt, bar_c_occ_add.data(),
-                           1.0, 0.0, plan);
-          for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
-            for (std::size_t i = 0; i < n_occ; ++i) {
-              bar_c_ri[mu * n_ri + i] += bar_c_occ_add[mu * n_occ + i];
-            }
-          }
-          // bar_c_ri += AO[A] * C_occ_ri * bt
-          tensor::cpu_gemm('N', 'N', n_ri_ao, n_occ, n_ri_ao, ao_slice.data(),
-                           bundle.c_occ_ri.data(), ao_c_occ.data(), 1.0, 0.0, plan);
-          tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_occ, ao_c_occ.data(), bt, bar_c_ri.data(),
-                           1.0, 1.0, plan);
-
-          // bar_ao_slice = C_occ_ri * bt * C_ri^T
-          tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_occ, bundle.c_occ_ri.data(), bt,
-                           tmp_occ_ao.data(), 1.0, 0.0, plan);
-          tensor::cpu_gemm('N', 'T', n_ri_ao, n_ri_ao, n_ri, tmp_occ_ao.data(), bundle.c_ri.data(),
-                           bar_ao_slice.data(), 1.0, 0.0, plan);
-          for (std::size_t mn = 0; mn < n_ri_ao_sq; ++mn) {
-            bar_3c_ao_out[mn * row_count + la] = bar_ao_slice[mn];
-          }
+    for (std::size_t la = 0; la < row_count; ++la) {
+      const std::size_t a = row_begin + la;
+      const double* bt = bar_t_occ.data() + a * n_occ * n_ri;
+      for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
+        for (std::size_t nu = 0; nu < n_ri_ao; ++nu) {
+          ao_slice[mu * n_ri_ao + nu] = ao_three_center[(mu * n_ri_ao + nu) * row_count + la];
         }
-      };
+      }
+      // bar_c_occ += AO[A] * C_ri * bt^T
+      tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_ri_ao, ao_slice.data(), bundle.c_ri.data(),
+                       ao_c_ri.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', n_ri_ao, n_occ, n_ri, ao_c_ri.data(), bt, bar_c_occ_add.data(),
+                       1.0, 0.0, plan);
+      for (std::size_t mu = 0; mu < n_ri_ao; ++mu) {
+        for (std::size_t i = 0; i < n_occ; ++i) {
+          bar_c_ri[mu * n_ri + i] += bar_c_occ_add[mu * n_occ + i];
+        }
+      }
+      // bar_c_ri += AO[A] * C_occ_ri * bt
+      tensor::cpu_gemm('N', 'N', n_ri_ao, n_occ, n_ri_ao, ao_slice.data(), bundle.c_occ_ri.data(),
+                       ao_c_occ.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_occ, ao_c_occ.data(), bt, bar_c_ri.data(), 1.0,
+                       1.0, plan);
+
+      // bar_ao_slice = C_occ_ri * bt * C_ri^T
+      tensor::cpu_gemm('N', 'N', n_ri_ao, n_ri, n_occ, bundle.c_occ_ri.data(), bt,
+                       tmp_occ_ao.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('N', 'T', n_ri_ao, n_ri_ao, n_ri, tmp_occ_ao.data(), bundle.c_ri.data(),
+                       bar_ao_slice.data(), 1.0, 0.0, plan);
+      for (std::size_t mn = 0; mn < n_ri_ao_sq; ++mn) {
+        bar_3c_ao_out[mn * row_count + la] = bar_ao_slice[mn];
+      }
+    }
+  };
 
   // Correlation Coulomb pullback (occupied RI + optional full-OBS CCSD/(T)/V_sp DF tensors,
   // tiled over whole auxiliary shells when host_budget_mib / max_aux_tile_rows is active).
@@ -2020,6 +2171,14 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   auto accumulate_obs_3c_pullback_tile = [&](const std::vector<double>& ao_3c_tile,
                                              std::size_t row_begin, std::size_t row_count,
                                              std::vector<double>& bar_3c_ao_out) {
+#if GENERATIVEQC_HAS_CUDA
+    if (bundle.cuda_ctx != nullptr) {
+      cuda_ops::pullback_obs_3c_tile_cuda(
+          bundle.cuda_ctx.get(), ao_3c_tile, bar_raw_obs_total, row_begin, row_count, n_ri_ao,
+          n_obs_ao, n_mo_obs, bundle.rhf.mo_coefficients, n_ri, bar_c_ri, bar_3c_ao_out);
+      return;
+    }
+#endif
     std::vector<double> ao_obs(n_obs_ao * n_obs_ao, 0.0);
     std::vector<double> ao_c(n_obs_ao * n_mo_obs, 0.0);
     std::vector<double> bar_sym(obs_mo_sq, 0.0);
@@ -2426,7 +2585,23 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   fill_canonical_block(n_occ, n_mo_obs);
 
   // Build CPHF Z-vector RHS Y[a, i] = (L[a, i] - L[i, a]) + 2 * G_RHF(P_mo)[a, i].
-  const auto g_p_rot = apply_rhf_fock_response_mo(bundle.rhf, p_mo, plan);
+  bool use_cuda_cphf = false;
+#if GENERATIVEQC_HAS_CUDA
+  if (bundle.cuda_ctx != nullptr) {
+    use_cuda_cphf = cuda_ops::prepare_rhf_fock_response_cuda(bundle.cuda_ctx.get(), bundle.rhf.b_mo,
+                                                             bundle.rhf.naux, bundle.rhf.n_mo);
+  }
+#endif
+  auto eval_rhf_fock_resp = [&](const std::vector<double>& p_in) -> std::vector<double> {
+#if GENERATIVEQC_HAS_CUDA
+    if (use_cuda_cphf) {
+      return cuda_ops::apply_rhf_fock_response_mo_cuda(bundle.cuda_ctx.get(), p_in, bundle.rhf.naux,
+                                                       bundle.rhf.n_mo);
+    }
+#endif
+    return apply_rhf_fock_response_mo(bundle.rhf, p_in, plan);
+  };
+  const auto g_p_rot = eval_rhf_fock_resp(p_mo);
   const std::size_t ov = n_vir * n_occ;
   std::vector<double> rhs_vo(ov, 0.0);
   for (std::size_t a = 0; a < n_vir; ++a) {
@@ -2493,7 +2668,7 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
           sym_p[i * n_mo_obs + (n_occ + a)] = p_cg[a * n_occ + i];
         }
       }
-      const auto g_sym_p = apply_rhf_fock_response_mo(bundle.rhf, sym_p, plan);
+      const auto g_sym_p = eval_rhf_fock_resp(sym_p);
       double pap = 0.0;
       for (std::size_t a = 0; a < n_vir; ++a) {
         const std::size_t pa = n_occ + a;
@@ -2550,7 +2725,7 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
   // Build exact OBS overlap response matrix bar_s_obs_mo:
   //   -0.5 * sym(L) - 0.5 * (eps_p + eps_q) * P_tot[p, q]
   //   - G_RHF(P_tot)[oo] - 0.5 * G_RHF(P_tot)[vo, ov].
-  const auto g_p_tot = apply_rhf_fock_response_mo(bundle.rhf, p_mo, plan);
+  const auto g_p_tot = eval_rhf_fock_resp(p_mo);
   std::vector<double> bar_s_obs_mo(n_mo_obs * n_mo_obs, 0.0);
   for (std::size_t p = 0; p < n_mo_obs; ++p) {
     for (std::size_t q = 0; q < n_mo_obs; ++q) {
@@ -2783,6 +2958,11 @@ std::vector<double> MolecularF12ForceSession::pullback_forces(const MolecularF12
   return pullback_ri_cotangents_to_forces(*impl_, cot, impl_->linalg_plan, work_acc,
                                           used_ozaki_out);
 }
+#if GENERATIVEQC_HAS_CUDA
+cuda_ops::MolF12CudaContext* MolecularF12ForceSession::cuda_context() const noexcept {
+  return impl_ != nullptr ? impl_->cuda_ctx.get() : nullptr;
+}
+#endif
 
 void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std::size_t n_ri,
                                                   std::size_t n_occ,

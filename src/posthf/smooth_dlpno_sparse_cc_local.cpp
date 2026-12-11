@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -18,6 +20,7 @@ namespace {
 
 using namespace detail;
 static constexpr std::size_t kInvalidSlot = std::numeric_limits<std::size_t>::max();
+static std::atomic<std::uint64_t> g_next_cuda_bvv_gen{1};
 
 void ensure_arena(std::vector<double>& arena, std::size_t required) {
   if (arena.size() < required) arena.resize(required, 0.0);
@@ -604,6 +607,7 @@ void populate_sparse_local_cc_static_caches(
   const std::size_t n_vir = ref.n_vir;
   const std::size_t n_mo = n_occ + n_vir;
   std::size_t extra_bytes = 0;
+  ctx.cuda_static_bvv_generation = g_next_cuda_bvv_gen.fetch_add(1, std::memory_order_relaxed);
 
   // 0. Compact O(1) AO support lists for L_occ[:, o] and actual nonzero columns of H_o!
   //    Using actual max_slot |H_o[slot, mu]| > 1e-13 avoids 2-hop 1e-13 * 1e-15 = 1e-28 bloat!
@@ -1084,8 +1088,17 @@ void populate_sparse_local_cc_static_caches(
     for (std::size_t rho = 0; rho < nbf; ++rho) {
       if (mark_rho[rho]) ctx.exch_ao_rho_static[k].push_back(rho);
     }
+    ctx.exch_ao_ik_static[k].shrink_to_fit();
     extra_bytes += ctx.exch_nz_pairs_static[k].size() * sizeof(std::pair<std::size_t, std::size_t>);
   }
+  ctx.exch_key_offsets.assign(n_occ, 0);
+  std::size_t total_exch_keys = 0;
+  for (std::size_t k = 0; k < n_occ; ++k) {
+    ctx.exch_key_offsets[k] = total_exch_keys;
+    total_exch_keys += ctx.exch_e_kl[k].size();
+  }
+  ctx.exch_total_keys = total_exch_keys;
+  ctx.cuda_exch_e_generation = g_next_cuda_bvv_gen.fetch_add(1, std::memory_order_relaxed);
 
   // 5. Static precomputed g_ov_kp = g_h_k_sub[k] * C_pno[pid][ao_h_orb[k], :] + packed PNO overlap
   //    matrix fvv_s_all[k] [r_sum_k, r_tot] for batched BLAS-3 O(N) Step 4.3(3)!
@@ -1734,15 +1747,36 @@ void eval_sparse_local_cc_residual(
     }
   }
 
-  // Helper: Flat O(1) PNO overlap cache S_{p, q} = Q_p^T Q_q (plus max|S_{p, q}|).
-  std::vector<std::vector<double>> pno_ov_flat(n_pairs * n_pairs);
-  std::vector<double> pno_ov_smax(n_pairs * n_pairs, -1.0);
-  auto ensure_pno_overlap = [&](std::size_t p1, std::size_t p2) {
-    const std::size_t slot = p1 * n_pairs + p2;
-    if (pno_ov_smax[slot] >= 0.0) return;
+  // Helper: Flat O(1) PNO overlap cache S_{p, q} = Q_p^T Q_q (plus max|S_{p, q}|), persisted on
+  // ctx across CCSD iterations when within host budget; falls back to bounded on-demand scratch
+  // when host_memory_budget_bytes does not leave headroom for the table or a matrix entry (#3621).
+  const bool ov_budget_bounded =
+      ctx.pno_ov_budget_bounded || (options.host_memory_budget_bytes > 0);
+  const std::size_t ov_budget_limit =
+      ctx.pno_ov_budget_bounded ? ctx.pno_ov_budget_bytes : (options.host_memory_budget_bytes / 8);
+  const std::size_t ov_slots = n_pairs * n_pairs;
+  const std::size_t ov_table_bytes = ov_slots * (sizeof(std::vector<double>) + sizeof(double));
+  bool ov_cache_enabled = !ov_budget_bounded || (ov_table_bytes <= ov_budget_limit);
+  if (!ov_cache_enabled) {
+    ctx.clear_pno_overlap_cache();
+  } else if (ctx.pno_ov_n_pairs != n_pairs) {
+    ctx.clear_pno_overlap_cache();
+    ctx.pno_ov_flat.assign(ov_slots, {});
+    ctx.pno_ov_smax.assign(ov_slots, -1.0);
+    ctx.pno_ov_n_pairs = n_pairs;
+    ctx.pno_ov_bytes = ov_table_bytes;
+  }
+  auto& pno_ov_flat = ctx.pno_ov_flat;
+  auto& pno_ov_smax = ctx.pno_ov_smax;
+  std::vector<double> pno_ov_scratch;
+  std::size_t scratch_p1 = kInvalidPair;
+  std::size_t scratch_p2 = kInvalidPair;
+  double scratch_smax = -1.0;
+
+  auto compute_pno_overlap_into = [&](std::size_t p1, std::size_t p2,
+                                      std::vector<double>& s) -> double {
     const std::size_t r1 = pairs[p1].r_pno;
     const std::size_t r2 = pairs[p2].r_pno;
-    auto& s = pno_ov_flat[slot];
     s.assign(r1 * r2, 0.0);
     double smax = 0.0;
     if (p1 == p2) {
@@ -1767,24 +1801,50 @@ void eval_sparse_local_cc_residual(
       }
       for (double v : s) smax = std::max(smax, std::abs(v));
     }
-    pno_ov_smax[slot] = smax;
-    if (p1 != p2 && r1 > 0 && r2 > 0) {
-      const std::size_t rslot = p2 * n_pairs + p1;
-      auto& st_mat = pno_ov_flat[rslot];
-      st_mat.assign(r2 * r1, 0.0);
-      for (std::size_t a = 0; a < r1; ++a) {
-        for (std::size_t b = 0; b < r2; ++b) st_mat[b * r1 + a] = s[a * r2 + b];
-      }
-      pno_ov_smax[rslot] = smax;
-    }
+    return smax;
   };
   auto get_pno_overlap = [&](std::size_t p1, std::size_t p2) -> const std::vector<double>& {
-    ensure_pno_overlap(p1, p2);
-    return pno_ov_flat[p1 * n_pairs + p2];
+    if (ov_cache_enabled) {
+      const std::size_t slot = p1 * n_pairs + p2;
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_flat[slot];
+      const std::size_t r1 = pairs[p1].r_pno;
+      const std::size_t r2 = pairs[p2].r_pno;
+      const std::size_t entry_bytes = ((p1 == p2) ? 1U : 2U) * r1 * r2 * sizeof(double);
+      if (!ov_budget_bounded || (ctx.pno_ov_bytes <= ov_budget_limit &&
+                                 entry_bytes <= ov_budget_limit - ctx.pno_ov_bytes)) {
+        const double smax = compute_pno_overlap_into(p1, p2, pno_ov_flat[slot]);
+        pno_ov_smax[slot] = smax;
+        ctx.pno_ov_bytes += pno_ov_flat[slot].size() * sizeof(double);
+        if (p1 != p2 && r1 > 0 && r2 > 0) {
+          const std::size_t rslot = p2 * n_pairs + p1;
+          auto& st_mat = pno_ov_flat[rslot];
+          st_mat.assign(r2 * r1, 0.0);
+          for (std::size_t a = 0; a < r1; ++a) {
+            for (std::size_t b = 0; b < r2; ++b) st_mat[b * r1 + a] = pno_ov_flat[slot][a * r2 + b];
+          }
+          pno_ov_smax[rslot] = smax;
+          ctx.pno_ov_bytes += st_mat.size() * sizeof(double);
+        }
+        return pno_ov_flat[slot];
+      }
+    }
+    if (scratch_p1 != p1 || scratch_p2 != p2) {
+      scratch_smax = compute_pno_overlap_into(p1, p2, pno_ov_scratch);
+      scratch_p1 = p1;
+      scratch_p2 = p2;
+    }
+    return pno_ov_scratch;
   };
   auto get_pno_overlap_max = [&](std::size_t p1, std::size_t p2) -> double {
-    ensure_pno_overlap(p1, p2);
-    return pno_ov_smax[p1 * n_pairs + p2];
+    if (ov_cache_enabled) {
+      const std::size_t slot = p1 * n_pairs + p2;
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_smax[slot];
+      (void)get_pno_overlap(p1, p2);
+      if (pno_ov_smax[slot] >= 0.0) return pno_ov_smax[slot];
+      return scratch_smax;
+    }
+    (void)get_pno_overlap(p1, p2);
+    return scratch_smax;
   };
 
   // --------------------------------------------------------------------------------------------
@@ -2336,26 +2396,60 @@ void eval_sparse_local_cc_residual(
         return std::tie(r_pad, m_pad) < std::tie(o.r_pad, o.m_pad);
       }
     };
+    auto checked_mul_cc = [](std::size_t a, std::size_t b, const char* what) -> std::size_t {
+      if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string("SparseDlpno CUDA overflow in ") + what);
+      }
+      return a * b;
+    };
+    auto checked_ceil_cc = [&](std::size_t x, std::size_t a) -> std::size_t {
+      if (x == 0) return 0;
+      if (a - 1 > std::numeric_limits<std::size_t>::max() - x) {
+        throw std::overflow_error("SparseDlpno CUDA bucket alignment overflow");
+      }
+      return checked_mul_cc((x + a - 1) / a, a, "bucket align");
+    };
     std::map<BucketKey, std::vector<std::size_t>> bucket_map;
+    double exact_work = 0.0;
+    double padded_work = 0.0;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       const std::size_t r = pairs[pid].r_pno;
       const std::size_t m = pairs[pid].fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      const std::size_t r_pad = ((r + align - 1) / align) * align;
-      const std::size_t m_pad = ((m + align - 1) / align) * align;
+      const std::size_t r_pad = checked_ceil_cc(r, align);
+      const std::size_t m_pad = checked_ceil_cc(m, align);
+      const std::size_t rr_chk = checked_mul_cc(r_pad, r_pad, "r_pad^2");
+      (void)checked_mul_cc(m_pad, rr_chk, "m_pad*r_pad^2");
       bucket_map[{r_pad, m_pad}].push_back(pid);
+      exact_work += static_cast<double>(m) * static_cast<double>(r) * static_cast<double>(r) *
+                    static_cast<double>(r);
+      padded_work += static_cast<double>(m_pad) * static_cast<double>(r_pad) *
+                     static_cast<double>(r_pad) * static_cast<double>(r_pad);
+    }
+    if (stats_out != nullptr) {
+      stats_out->gpu_bucket_count = bucket_map.size();
+      if (exact_work > 0.0) {
+        stats_out->gpu_padding_overhead_ratio = padded_work / exact_work;
+      }
     }
     std::vector<SparseCudaLadderBucket> gpu_buckets;
     std::vector<std::vector<std::size_t>> bucket_pids;
     std::vector<double> bt_vv_p;
+    // When T1 == 0, bt_vv == sp.b_vv_pno0 is invariant across iterations; reuse device-resident
+    // (d_b, d_b_perm) keyed by ctx.cuda_static_bvv_generation to eliminate repeated packing & H2D.
+    const std::uint64_t bvv_gen = (!t1_nonzero) ? ctx.cuda_static_bvv_generation : 0;
+    const bool bvv_already_resident = (bvv_gen != 0) && has_resident_ladder_cuda(cuda_ctx, bvv_gen);
     for (const auto& [key, pids] : bucket_map) {
       SparseCudaLadderBucket b{};
       b.n_pairs = pids.size();
       b.r_pad = key.r_pad;
       b.m_pad = key.m_pad;
+      b.b_vv_generation = bvv_gen;
       const std::size_t rr_pad = b.r_pad * b.r_pad;
       const std::size_t mrr_pad = b.m_pad * rr_pad;
-      b.b_vv.assign(b.n_pairs * mrr_pad, 0.0);
+      if (!bvv_already_resident) {
+        b.b_vv.assign(b.n_pairs * mrr_pad, 0.0);
+      }
       b.t2.assign(b.n_pairs * rr_pad, 0.0);
       b.r_pp.assign(b.n_pairs * rr_pad, 0.0);
       for (std::size_t slot = 0; slot < pids.size(); ++slot) {
@@ -2363,17 +2457,21 @@ void eval_sparse_local_cc_residual(
         const auto& sp = pairs[pid];
         const std::size_t r = sp.r_pno;
         const std::size_t m = sp.fit.active_aux.size();
-        build_pair_bt_vv(pid, bt_vv_p);
-        if (cache_out) bt_vv_p_cache[pid] = bt_vv_p;
+        if (!bvv_already_resident || cache_out != nullptr) {
+          build_pair_bt_vv(pid, bt_vv_p);
+          if (cache_out) bt_vv_p_cache[pid] = bt_vv_p;
+        }
         std::vector<double> t2_self;
         build_self_weighted_t2_local(sp, options, t2_self);
         double* dst_t = b.t2.data() + slot * rr_pad;
         for (std::size_t a = 0; a < r; ++a)
           std::copy_n(t2_self.data() + a * r, r, dst_t + a * b.r_pad);
-        double* dst_b = b.b_vv.data() + slot * mrr_pad;
-        for (std::size_t q = 0; q < m; ++q) {
-          for (std::size_t a = 0; a < r; ++a) {
-            std::copy_n(bt_vv_p.data() + (q * r + a) * r, r, dst_b + q * rr_pad + a * b.r_pad);
+        if (!bvv_already_resident) {
+          double* dst_b = b.b_vv.data() + slot * mrr_pad;
+          for (std::size_t q = 0; q < m; ++q) {
+            for (std::size_t a = 0; a < r; ++a) {
+              std::copy_n(bt_vv_p.data() + (q * r + a) * r, r, dst_b + q * rr_pad + a * b.r_pad);
+            }
           }
         }
       }
@@ -2799,6 +2897,25 @@ void eval_sparse_local_cc_residual(
                                                                                          : 0);
   std::vector<std::vector<std::vector<std::vector<double>>>> exch_g2_ksl_cache(cache_out ? n_occ
                                                                                          : 0);
+  std::vector<std::vector<std::vector<std::vector<double>>>> exch_w1_p_cache(cache_out ? n_occ : 0);
+  std::vector<std::vector<std::vector<std::vector<double>>>> exch_w2_p_cache(cache_out ? n_occ : 0);
+
+#if GENERATIVEQC_HAS_CUDA
+  std::vector<SparseCudaExchKey> exch_resident_keys;
+  if (options.use_cuda && cuda_ctx != nullptr && ctx.exch_total_keys > 0) {
+    exch_resident_keys.resize(ctx.exch_total_keys);
+    for (std::size_t ko = 0; ko < n_occ; ++ko) {
+      const std::size_t mko = ctx.orb_fit[ko].active_aux.size();
+      const std::size_t rko = ctx.exch_i_rtot[ko];
+      const std::size_t base = ctx.exch_key_offsets[ko];
+      for (std::size_t ls = 0; ls < ctx.exch_e_kl[ko].size(); ++ls) {
+        const auto& ek = ctx.exch_e_kl[ko][ls];
+        exch_resident_keys[base + ls] = SparseCudaExchKey{
+            .m = ek.empty() ? 0 : mko, .r = ek.empty() ? 0 : rko, .e_kl = ek.data()};
+      }
+    }
+  }
+#endif
 
   for (std::size_t k = 0; k < n_occ; ++k) {
     const auto& j_list = two_hop_neighbors[k];
@@ -2853,12 +2970,25 @@ void eval_sparse_local_cc_residual(
     for (std::size_t u = 0; u < d_ik_k; ++u) ik_pos[ao_ik_k[u]] = u;
     for (std::size_t u = 0; u < d_rho_k; ++u) rho_pos[ao_rho_k[u]] = u;
 
+    // Group sorted active_aux into contiguous spans for vectorized memcpy gathering into t_k_nz.
+    std::vector<std::pair<std::size_t, std::size_t>> aux_runs;
+    for (std::size_t q = 0; q < mk;) {
+      const std::size_t start = ofit.active_aux[q];
+      std::size_t len = 1;
+      while (q + len < mk && ofit.active_aux[q + len] == start + len) ++len;
+      aux_runs.emplace_back(start, len);
+      q += len;
+    }
     std::vector<double> t_k_nz(n_nz * mk, 0.0);
     for (std::size_t idx = 0; idx < n_nz; ++idx) {
       const auto [rho, nu] = nz_pairs[idx];
       const double* src = ref.df.three_center.data() + (rho * nbf + nu) * naux;
       double* dst = t_k_nz.data() + idx * mk;
-      for (std::size_t q = 0; q < mk; ++q) dst[q] = src[ofit.active_aux[q]];
+      std::size_t off = 0;
+      for (const auto& [start, len] : aux_runs) {
+        std::copy_n(src + start, len, dst + off);
+        off += len;
+      }
     }
 
     std::vector<double> lp_j_sub(nj * d_hk, 0.0);
@@ -2879,8 +3009,91 @@ void eval_sparse_local_cc_residual(
       flops_acc += 2 * nj * n_nz * mk;
     }
 
-    // 3) Batched BLAS-3 assembly of w1_p, w2_p in compact O(1) aux & PNO spaces!
+    // 3) Batched BLAS-3 (or resident-E_kl GPU) assembly of w1_p, w2_p across all (s, l) per k!
     const std::size_t r_k_tot = ctx.exch_i_rtot[k];
+    const std::size_t n_ls = ctx.exch_e_kl[k].size();
+    struct ExchColSlice {
+      std::size_t ls{kInvalidSlot};
+      std::size_t col_off{0};
+      std::size_t qid{kInvalidPair};
+      std::size_t rl{0};
+    };
+    std::vector<std::size_t> ls_ncols(n_ls, 0);
+    std::vector<std::vector<ExchColSlice>> sl_slices(nj);
+    for (std::size_t s = 0; s < nj; ++s) {
+      const std::size_t j = j_list[s];
+      const auto& nbrs_j = cc_neighbors[j];
+      sl_slices[s].resize(nbrs_j.size());
+      for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+        if (g1_ksl[s][l_idx].empty()) continue;
+        const std::size_t l = nbrs_j[l_idx];
+        const std::size_t ls = ctx.exch_l_pos[k][l];
+        if (ls == kInvalidSlot || ls >= n_ls || ctx.exch_e_kl[k][ls].empty()) continue;
+        const std::size_t qid = cc_pair_lookup[j * n_occ + l];
+        const std::size_t rl = pairs[qid].r_pno;
+        sl_slices[s][l_idx] = ExchColSlice{ls, ls_ncols[ls], qid, rl};
+        ls_ncols[ls] += 2 * rl;
+      }
+    }
+    std::vector<std::vector<double>> g_cat(n_ls), m_cat(n_ls);
+    for (std::size_t ls = 0; ls < n_ls; ++ls) {
+      if (ls_ncols[ls] > 0 && r_k_tot > 0) {
+        g_cat[ls].assign(mk * ls_ncols[ls], 0.0);
+        m_cat[ls].assign(r_k_tot * ls_ncols[ls], 0.0);
+      }
+    }
+    for (std::size_t s = 0; s < nj; ++s) {
+      const auto& nbrs_j = cc_neighbors[j_list[s]];
+      for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+        const auto& sl = sl_slices[s][l_idx];
+        if (sl.ls == kInvalidSlot || g_cat[sl.ls].empty()) continue;
+        const std::size_t ncol = ls_ncols[sl.ls];
+        const double* g1p = g1_ksl[s][l_idx].data();
+        const double* g2p = g2_ksl[s][l_idx].data();
+        double* dst = g_cat[sl.ls].data();
+        for (std::size_t q = 0; q < mk; ++q) {
+          std::copy_n(g1p + q * sl.rl, sl.rl, dst + q * ncol + sl.col_off);
+          std::copy_n(g2p + q * sl.rl, sl.rl, dst + q * ncol + sl.col_off + sl.rl);
+        }
+      }
+    }
+#if GENERATIVEQC_HAS_CUDA
+    if (options.use_cuda && cuda_ctx != nullptr && r_k_tot > 0 && n_ls > 0) {
+      std::vector<SparseCudaExchGemmItem> gpu_items;
+      gpu_items.reserve(n_ls);
+      const std::size_t key_base = ctx.exch_key_offsets[k];
+      for (std::size_t ls = 0; ls < n_ls; ++ls) {
+        if (ls_ncols[ls] == 0 || m_cat[ls].empty()) continue;
+        gpu_items.push_back(SparseCudaExchGemmItem{
+            .key_idx = key_base + ls,
+            .m = mk,
+            .r = r_k_tot,
+            .n_cols = ls_ncols[ls],
+            .e_kl = ctx.exch_e_kl[k][ls].data(),
+            .rhs = g_cat[ls].data(),
+            .out = m_cat[ls].data(),
+        });
+      }
+      if (!gpu_items.empty()) {
+        flops_acc += run_sparse_dlpno_exch_ring_batch_cuda(
+            /*transpose_e=*/true, ctx.cuda_exch_e_generation, exch_resident_keys, gpu_items,
+            options.device_memory_budget_bytes, cuda_ctx, fwd_cuda_tel);
+      }
+    } else
+#endif
+    {
+      for (std::size_t ls = 0; ls < n_ls; ++ls) {
+        if (ls_ncols[ls] == 0 || m_cat[ls].empty()) continue;
+        tensor::cpu_gemm('T', 'N', r_k_tot, ls_ncols[ls], mk, ctx.exch_e_kl[k][ls].data(),
+                         g_cat[ls].data(), m_cat[ls].data(), 1.0, 0.0, plan);
+        flops_acc += 2 * r_k_tot * mk * ls_ncols[ls];
+      }
+    }
+
+    if (cache_out) {
+      exch_w1_p_cache[k].resize(nj);
+      exch_w2_p_cache[k].resize(nj);
+    }
     std::vector<double> g_ao_sub(d_rho_k * d_ik_k, 0.0);
     for (std::size_t s = 0; s < nj; ++s) {
       const std::size_t j = j_list[s];
@@ -2913,41 +3126,29 @@ void eval_sparse_local_cc_residual(
         w2_list[ii].assign(act_i[ii].r_ik * act_i[ii].r_ij, 0.0);
       }
 
-      // Batched exchange ring over l_idx: ONE E_kl_sub^T * g1_ksl [r_ik_tot, mk] * [mk, rl] GEMM!
-      std::vector<double> e_kl_sub, m1_all, m2_all;
+      std::vector<double> m1_i, m2_i;
       for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
-        if (g1_ksl[s][l_idx].empty()) continue;
-        const std::size_t l = nbrs_j[l_idx];
-        const std::size_t ls = ctx.exch_l_pos[k][l];
-        if (ls == kInvalidSlot || ctx.exch_e_kl[k].empty()) continue;
-        const std::size_t qid = cc_pair_lookup[j * n_occ + l];
-        const std::size_t rl = pairs[qid].r_pno;
-        const auto& e_kl_full = ctx.exch_e_kl[k][ls];
-        e_kl_sub.assign(mk * r_ik_tot, 0.0);
-        for (std::size_t q = 0; q < mk; ++q) {
-          const double* srow = e_kl_full.data() + q * r_k_tot;
-          double* drow = e_kl_sub.data() + q * r_ik_tot;
-          for (const auto& ai : act_i) {
-            std::copy_n(srow + ai.k_off, ai.r_ik, drow + ai.off_ik);
-          }
-        }
-        m1_all.assign(r_ik_tot * rl, 0.0);
-        m2_all.assign(r_ik_tot * rl, 0.0);
-        tensor::cpu_gemm('T', 'N', r_ik_tot, rl, mk, e_kl_sub.data(), g1_ksl[s][l_idx].data(),
-                         m1_all.data(), 1.0, 0.0, plan);
-        tensor::cpu_gemm('T', 'N', r_ik_tot, rl, mk, e_kl_sub.data(), g2_ksl[s][l_idx].data(),
-                         m2_all.data(), 1.0, 0.0, plan);
-        flops_acc += 4 * r_ik_tot * mk * rl;
+        const auto& sl = sl_slices[s][l_idx];
+        if (sl.ls == kInvalidSlot || m_cat[sl.ls].empty()) continue;
+        const std::size_t ncol = ls_ncols[sl.ls];
+        const double* mbase = m_cat[sl.ls].data();
         for (std::size_t ii = 0; ii < act_i.size(); ++ii) {
           const auto& ai = act_i[ii];
-          const double smax = get_pno_overlap_max(qid, ai.pid_ij);
+          const double smax = get_pno_overlap_max(sl.qid, ai.pid_ij);
           if (smax <= 1.0e-15) continue;
-          const auto& s_ql_ij = get_pno_overlap(qid, ai.pid_ij);
-          tensor::cpu_gemm('N', 'N', ai.r_ik, ai.r_ij, rl, m1_all.data() + ai.off_ik * rl,
-                           s_ql_ij.data(), w1_list[ii].data(), 1.0, 1.0, plan);
-          tensor::cpu_gemm('N', 'N', ai.r_ik, ai.r_ij, rl, m2_all.data() + ai.off_ik * rl,
-                           s_ql_ij.data(), w2_list[ii].data(), 1.0, 1.0, plan);
-          flops_acc += 4 * ai.r_ik * ai.r_ij * rl;
+          const auto& s_ql_ij = get_pno_overlap(sl.qid, ai.pid_ij);
+          m1_i.resize(ai.r_ik * sl.rl);
+          m2_i.resize(ai.r_ik * sl.rl);
+          for (std::size_t a = 0; a < ai.r_ik; ++a) {
+            const double* mrow = mbase + (ai.k_off + a) * ncol + sl.col_off;
+            std::copy_n(mrow, sl.rl, m1_i.data() + a * sl.rl);
+            std::copy_n(mrow + sl.rl, sl.rl, m2_i.data() + a * sl.rl);
+          }
+          tensor::cpu_gemm('N', 'N', ai.r_ik, ai.r_ij, sl.rl, m1_i.data(), s_ql_ij.data(),
+                           w1_list[ii].data(), 1.0, 1.0, plan);
+          tensor::cpu_gemm('N', 'N', ai.r_ik, ai.r_ij, sl.rl, m2_i.data(), s_ql_ij.data(),
+                           w2_list[ii].data(), 1.0, 1.0, plan);
+          flops_acc += 4 * ai.r_ik * ai.r_ij * sl.rl;
         }
       }
 
@@ -3036,6 +3237,10 @@ void eval_sparse_local_cc_residual(
           stats_out->ccsd_transferred_elements += r_ij * r_ik;
         }
       }
+      if (cache_out) {
+        exch_w1_p_cache[k][s] = std::move(w1_list);
+        exch_w2_p_cache[k][s] = std::move(w2_list);
+      }
     }
     (void)lk;
     if (cache_out) {
@@ -3094,6 +3299,7 @@ void eval_sparse_local_cc_residual(
     cache_out->bt_oo_i = std::move(bt_oo_i_cache);
     cache_out->bt_oo_j = std::move(bt_oo_j_cache);
     cache_out->bt_vv_p = std::move(bt_vv_p_cache);
+    cache_out->cuda_btvv_generation = g_next_cuda_bvv_gen.fetch_add(1, std::memory_order_relaxed);
     cache_out->dress_act_k = std::move(dress_act_k_cache);
     cache_out->b_ov_loc_kq = std::move(b_ov_loc_kq_cache);
     cache_out->exch_nz_pairs = std::move(exch_nz_pairs_cache);
@@ -3101,6 +3307,8 @@ void eval_sparse_local_cc_residual(
     cache_out->exch_g_nz_all = std::move(exch_g_nz_all_cache);
     cache_out->exch_g1_ksl = std::move(exch_g1_ksl_cache);
     cache_out->exch_g2_ksl = std::move(exch_g2_ksl_cache);
+    cache_out->exch_w1_p = std::move(exch_w1_p_cache);
+    cache_out->exch_w2_p = std::move(exch_w2_p_cache);
   }
 }
 
@@ -3324,6 +3532,22 @@ void eval_sparse_local_cc_residual_vjp(
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
       if (pairs[pid].r_pno > 0) bar_c_eff[pid].assign(nbf * pairs[pid].r_pno, 0.0);
     }
+#if GENERATIVEQC_HAS_CUDA
+    std::vector<SparseCudaExchKey> rev_exch_resident_keys;
+    if (options.use_cuda && st.cuda_ctx != nullptr && ctx.exch_total_keys > 0) {
+      rev_exch_resident_keys.resize(ctx.exch_total_keys);
+      for (std::size_t ko = 0; ko < n_occ; ++ko) {
+        const std::size_t mko = ctx.orb_fit[ko].active_aux.size();
+        const std::size_t rko = ctx.exch_i_rtot[ko];
+        const std::size_t base = ctx.exch_key_offsets[ko];
+        for (std::size_t ls = 0; ls < ctx.exch_e_kl[ko].size(); ++ls) {
+          const auto& ek = ctx.exch_e_kl[ko][ls];
+          rev_exch_resident_keys[base + ls] = SparseCudaExchKey{
+              .m = ek.empty() ? 0 : mko, .r = ek.empty() ? 0 : rko, .e_kl = ek.data()};
+        }
+      }
+    }
+#endif
     for (std::size_t k = 0; k < n_occ; ++k) {
       const auto& j_list = (*st.two_hop_neighbors)[k];
       const std::size_t nj = j_list.size();
@@ -3435,11 +3659,107 @@ void eval_sparse_local_cc_residual_vjp(
         }
       }
 
+      // Build batched column layout across all (s, l_idx) per unique ls for orbital k so both
+      // forward M_cat = E_kl^T * G_cat (when need_integral_vjp) and reverse bar_G_cat = E_kl *
+      // BM_cat execute as single batched BLAS-3 / resident-E_kl GPU calls per orbital k!
+      const std::size_t n_ls = ctx.exch_e_kl[k].size();
+      struct RevExchColSlice {
+        std::size_t ls{kInvalidSlot};
+        std::size_t col_off{0};
+        std::size_t qid{kInvalidPair};
+        std::size_t rl{0};
+      };
+      std::vector<std::size_t> ls_ncols(n_ls, 0);
+      std::vector<std::vector<RevExchColSlice>> sl_slices(nj);
+      for (std::size_t s = 0; s < nj; ++s) {
+        const std::size_t j = j_list[s];
+        const auto& nbrs_j = (*st.cc_neighbors)[j];
+        sl_slices[s].resize(nbrs_j.size());
+        for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+          if (g1_ksl[s][l_idx].empty()) continue;
+          const std::size_t l = nbrs_j[l_idx];
+          const std::size_t ls = ctx.exch_l_pos[k][l];
+          if (ls == kInvalidSlot || ls >= n_ls || ctx.exch_e_kl[k][ls].empty()) continue;
+          const std::size_t qid = (*st.cc_pair_lookup)[j * n_occ + l];
+          const std::size_t rl = pairs[qid].r_pno;
+          sl_slices[s][l_idx] = RevExchColSlice{ls, ls_ncols[ls], qid, rl};
+          ls_ncols[ls] += 2 * rl;
+        }
+      }
+
+      const bool have_cached_w = (!need_integral_vjp && k < c.exch_w1_p.size() &&
+                                  c.exch_w1_p[k].size() == nj && c.exch_w2_p[k].size() == nj);
+      std::vector<std::vector<double>> g_cat(n_ls), m_cat(n_ls);
+      if (!have_cached_w && r_k_tot > 0 && n_ls > 0) {
+        for (std::size_t ls = 0; ls < n_ls; ++ls) {
+          if (ls_ncols[ls] > 0) {
+            g_cat[ls].assign(mk * ls_ncols[ls], 0.0);
+            m_cat[ls].assign(r_k_tot * ls_ncols[ls], 0.0);
+          }
+        }
+        for (std::size_t s = 0; s < nj; ++s) {
+          const auto& nbrs_j = (*st.cc_neighbors)[j_list[s]];
+          for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+            const auto& sl = sl_slices[s][l_idx];
+            if (sl.ls == kInvalidSlot || g_cat[sl.ls].empty()) continue;
+            const std::size_t ncol = ls_ncols[sl.ls];
+            const double* g1p = g1_ksl[s][l_idx].data();
+            const double* g2p = g2_ksl[s][l_idx].data();
+            double* dst = g_cat[sl.ls].data();
+            for (std::size_t q = 0; q < mk; ++q) {
+              std::copy_n(g1p + q * sl.rl, sl.rl, dst + q * ncol + sl.col_off);
+              std::copy_n(g2p + q * sl.rl, sl.rl, dst + q * ncol + sl.col_off + sl.rl);
+            }
+          }
+        }
+#if GENERATIVEQC_HAS_CUDA
+        if (options.use_cuda && st.cuda_ctx != nullptr) {
+          std::vector<SparseCudaExchGemmItem> gpu_fwd_items;
+          gpu_fwd_items.reserve(n_ls);
+          const std::size_t key_base = ctx.exch_key_offsets[k];
+          for (std::size_t ls = 0; ls < n_ls; ++ls) {
+            if (ls_ncols[ls] == 0 || m_cat[ls].empty()) continue;
+            gpu_fwd_items.push_back(SparseCudaExchGemmItem{
+                .key_idx = key_base + ls,
+                .m = mk,
+                .r = r_k_tot,
+                .n_cols = ls_ncols[ls],
+                .e_kl = ctx.exch_e_kl[k][ls].data(),
+                .rhs = g_cat[ls].data(),
+                .out = m_cat[ls].data(),
+            });
+          }
+          if (!gpu_fwd_items.empty()) {
+            flops_acc += run_sparse_dlpno_exch_ring_batch_cuda(
+                /*transpose_e=*/true, ctx.cuda_exch_e_generation, rev_exch_resident_keys,
+                gpu_fwd_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+          }
+        } else
+#endif
+        {
+          for (std::size_t ls = 0; ls < n_ls; ++ls) {
+            if (ls_ncols[ls] == 0 || m_cat[ls].empty()) continue;
+            tensor::cpu_gemm('T', 'N', r_k_tot, ls_ncols[ls], mk, ctx.exch_e_kl[k][ls].data(),
+                             g_cat[ls].data(), m_cat[ls].data(), 1.0, 0.0, plan);
+            flops_acc += 2 * r_k_tot * mk * ls_ncols[ls];
+          }
+        }
+      }
+
+      std::vector<std::vector<double>> bm_cat(n_ls);
+      for (std::size_t ls = 0; ls < n_ls; ++ls) {
+        if (ls_ncols[ls] > 0 && r_k_tot > 0) {
+          bm_cat[ls].assign(r_k_tot * ls_ncols[ls], 0.0);
+        }
+      }
+
+      std::vector<double> m1_i, m2_i, bm1, bm2;
       for (std::size_t s = 0; s < nj; ++s) {
         const std::size_t j = j_list[s];
         const double* g_nz_s = g_nz_all.data() + s * n_nz;
         double* bg_nz_s = bar_g_nz_all.data() + s * n_nz;
         const auto& nbrs_j = (*st.cc_neighbors)[j];
+        std::size_t act_ii = 0;
         for (std::size_t i : nbrs_j) {
           const std::size_t pid_ik = (*st.cc_pair_lookup)[i * n_occ + k];
           const std::size_t pid_ij = (*st.cc_pair_lookup)[i * n_occ + j];
@@ -3451,43 +3771,12 @@ void eval_sparse_local_cc_residual_vjp(
           const std::size_t k_idx = ctx.exch_i_pos[k][i];
           if (k_idx == kInvalidSlot) continue;
           const std::size_t k_off = ctx.exch_i_offs[k][k_idx];
+          const std::size_t ii_cur = act_ii++;
 
-          std::vector<double> w1_p(r_ik * r_ij, 0.0), w2_p(r_ik * r_ij, 0.0);
-          std::vector<std::vector<double>> s_ql_cache(nbrs_j.size());
-          std::vector<std::vector<double>> ekl_i_cache(nbrs_j.size());
-          std::vector<std::vector<double>> m1_cache(need_integral_vjp ? nbrs_j.size() : 0);
-          std::vector<std::vector<double>> m2_cache(need_integral_vjp ? nbrs_j.size() : 0);
-          for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
-            if (g1_ksl[s][l_idx].empty()) continue;
-            const std::size_t l = nbrs_j[l_idx];
-            const std::size_t ls = ctx.exch_l_pos[k][l];
-            if (ls == kInvalidSlot || ctx.exch_e_kl[k].empty()) continue;
-            const std::size_t qid = (*st.cc_pair_lookup)[j * n_occ + l];
-            const std::size_t rl = pairs[qid].r_pno;
-            s_ql_cache[l_idx] = compute_pno_overlap(qid, pid_ij);
-            ekl_i_cache[l_idx].assign(mk * r_ik, 0.0);
-            const auto& e_kl_full = ctx.exch_e_kl[k][ls];
-            for (std::size_t q = 0; q < mk; ++q) {
-              std::copy_n(e_kl_full.data() + q * r_k_tot + k_off, r_ik,
-                          ekl_i_cache[l_idx].data() + q * r_ik);
-            }
-            std::vector<double> m1(r_ik * rl, 0.0), m2(r_ik * rl, 0.0);
-            tensor::cpu_gemm('T', 'N', r_ik, rl, mk, ekl_i_cache[l_idx].data(),
-                             g1_ksl[s][l_idx].data(), m1.data(), 1.0, 0.0, plan);
-            tensor::cpu_gemm('N', 'N', r_ik, r_ij, rl, m1.data(), s_ql_cache[l_idx].data(),
-                             w1_p.data(), 1.0, 1.0, plan);
-            tensor::cpu_gemm('T', 'N', r_ik, rl, mk, ekl_i_cache[l_idx].data(),
-                             g2_ksl[s][l_idx].data(), m2.data(), 1.0, 0.0, plan);
-            tensor::cpu_gemm('N', 'N', r_ik, r_ij, rl, m2.data(), s_ql_cache[l_idx].data(),
-                             w2_p.data(), 1.0, 1.0, plan);
-            if (need_integral_vjp) {
-              m1_cache[l_idx] = std::move(m1);
-              m2_cache[l_idx] = std::move(m2);
-            }
-          }
-
-          std::vector<double> gc_ik(d_rho_k * r_ik, 0.0), ceff_sub(d_rho_k * r_ij, 0.0);
+          std::vector<double> gc_ik, ceff_sub;
           if (n_nz > 0) {
+            gc_ik.assign(d_rho_k * r_ik, 0.0);
+            ceff_sub.assign(d_rho_k * r_ij, 0.0);
             const double* cik_full = ctx.c_pno_ao[pid_ik].data();
             for (std::size_t idx = 0; idx < n_nz; ++idx) {
               const double gval = g_nz_s[idx];
@@ -3502,8 +3791,42 @@ void eval_sparse_local_cc_residual_vjp(
             for (std::size_t u = 0; u < d_rho_k; ++u) {
               std::copy_n(ceff_full + ao_rho_k[u] * r_ij, r_ij, ceff_sub.data() + u * r_ij);
             }
-            tensor::cpu_gemm('T', 'N', r_ik, r_ij, d_rho_k, gc_ik.data(), ceff_sub.data(),
-                             w2_p.data(), 1.0, 1.0, plan);
+          }
+
+          std::vector<double> w1_local, w2_local;
+          const double* w1_ptr = nullptr;
+          const double* w2_ptr = nullptr;
+          if (have_cached_w && ii_cur < c.exch_w1_p[k][s].size()) {
+            w1_ptr = c.exch_w1_p[k][s][ii_cur].data();
+            w2_ptr = c.exch_w2_p[k][s][ii_cur].data();
+          } else {
+            w1_local.assign(r_ik * r_ij, 0.0);
+            w2_local.assign(r_ik * r_ij, 0.0);
+            for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+              const auto& sl = sl_slices[s][l_idx];
+              if (sl.ls == kInvalidSlot || m_cat[sl.ls].empty()) continue;
+              const auto& s_ql = compute_pno_overlap(sl.qid, pid_ij);
+              const std::size_t ncol = ls_ncols[sl.ls];
+              const double* mbase = m_cat[sl.ls].data();
+              m1_i.resize(r_ik * sl.rl);
+              m2_i.resize(r_ik * sl.rl);
+              for (std::size_t a = 0; a < r_ik; ++a) {
+                const double* mrow = mbase + (k_off + a) * ncol + sl.col_off;
+                std::copy_n(mrow, sl.rl, m1_i.data() + a * sl.rl);
+                std::copy_n(mrow + sl.rl, sl.rl, m2_i.data() + a * sl.rl);
+              }
+              tensor::cpu_gemm('N', 'N', r_ik, r_ij, sl.rl, m1_i.data(), s_ql.data(),
+                               w1_local.data(), 1.0, 1.0, plan);
+              tensor::cpu_gemm('N', 'N', r_ik, r_ij, sl.rl, m2_i.data(), s_ql.data(),
+                               w2_local.data(), 1.0, 1.0, plan);
+              flops_acc += 4 * r_ik * r_ij * sl.rl;
+            }
+            if (n_nz > 0) {
+              tensor::cpu_gemm('T', 'N', r_ik, r_ij, d_rho_k, gc_ik.data(), ceff_sub.data(),
+                               w2_local.data(), 1.0, 1.0, plan);
+            }
+            w1_ptr = w1_local.data();
+            w2_ptr = w2_local.data();
           }
 
           const auto& s_ij_ik = compute_pno_overlap(pid_ij, pid_ik);
@@ -3524,51 +3847,53 @@ void eval_sparse_local_cc_residual_vjp(
                                                                   .bar_h_ji = bh_ji.data(),
                                                                   .s_pq = s_ij_ik.data(),
                                                                   .t_q = t_ik.data(),
-                                                                  .w1_qp = w1_p.data(),
-                                                                  .w2_qp = w2_p.data()},
+                                                                  .w1_qp = w1_ptr,
+                                                                  .w2_qp = w2_ptr},
               aot_arena.data(), aot_arena.size(), &dispatch_sparse_aot_gemm);
           flops_acc +=
               sparse_aot::sparse_cc_pair_exchange_ring_vjp_contraction_work(1, 1, r_ij, r_ik);
           accum_bar_s_pq(pid_ij, pid_ik, exv.bar_s_pq);
           accum_bar_tc(pid_ik, exv.bar_t_q, /*transposed=*/(i > k));
 
-          // Reverse w1_p, w2_p -> bar_g1_ksl, bar_g2_ksl (+ bar_e_kl, bar_s_ql when VJP!).
+          // Accumulate bm1, bm2 into batched bm_cat[ls][k_off:k_off+r_ik, col_off:col_off+2*rl]!
           for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
-            if (g1_ksl[s][l_idx].empty() || ekl_i_cache[l_idx].empty()) continue;
-            const std::size_t l = nbrs_j[l_idx];
-            const std::size_t ls = ctx.exch_l_pos[k][l];
-            const std::size_t qid = (*st.cc_pair_lookup)[j * n_occ + l];
-            const std::size_t rl = pairs[qid].r_pno;
-            std::vector<double> bm1(r_ik * rl, 0.0), bm2(r_ik * rl, 0.0);
-            tensor::cpu_gemm('N', 'T', r_ik, rl, r_ij, exv.bar_w1_qp, s_ql_cache[l_idx].data(),
-                             bm1.data(), 1.0, 0.0, plan);
-            tensor::cpu_gemm('N', 'N', mk, rl, r_ik, ekl_i_cache[l_idx].data(), bm1.data(),
-                             bar_g1_ksl[s][l_idx].data(), 1.0, 1.0, plan);
-            tensor::cpu_gemm('N', 'T', r_ik, rl, r_ij, exv.bar_w2_qp, s_ql_cache[l_idx].data(),
-                             bm2.data(), 1.0, 0.0, plan);
-            tensor::cpu_gemm('N', 'N', mk, rl, r_ik, ekl_i_cache[l_idx].data(), bm2.data(),
-                             bar_g2_ksl[s][l_idx].data(), 1.0, 1.0, plan);
-            flops_acc += 4 * (r_ik * r_ij * rl + mk * r_ik * rl);
-            if (need_integral_vjp) {
-              std::vector<double> bar_s_ql(rl * r_ij, 0.0);
-              tensor::cpu_gemm('T', 'N', rl, r_ij, r_ik, m1_cache[l_idx].data(), exv.bar_w1_qp,
-                               bar_s_ql.data(), 1.0, 0.0, plan);
-              tensor::cpu_gemm('T', 'N', rl, r_ij, r_ik, m2_cache[l_idx].data(), exv.bar_w2_qp,
-                               bar_s_ql.data(), 1.0, 1.0, plan);
-              accum_bar_s_pq(qid, pid_ij, bar_s_ql.data());
-              std::vector<double> bar_e_i(mk * r_ik, 0.0);
-              tensor::cpu_gemm('N', 'T', mk, r_ik, rl, g1_ksl[s][l_idx].data(), bm1.data(),
-                               bar_e_i.data(), 1.0, 0.0, plan);
-              tensor::cpu_gemm('N', 'T', mk, r_ik, rl, g2_ksl[s][l_idx].data(), bm2.data(),
-                               bar_e_i.data(), 1.0, 1.0, plan);
-              auto& bek = bar_e_kl[ls];
-              for (std::size_t q = 0; q < mk; ++q) {
-                double* dst = bek.data() + q * r_k_tot + k_off;
-                const double* src = bar_e_i.data() + q * r_ik;
-                for (std::size_t a = 0; a < r_ik; ++a) dst[a] += src[a];
+            const auto& sl = sl_slices[s][l_idx];
+            if (sl.ls == kInvalidSlot || bm_cat[sl.ls].empty()) continue;
+            const auto& s_ql = compute_pno_overlap(sl.qid, pid_ij);
+            bm1.assign(r_ik * sl.rl, 0.0);
+            bm2.assign(r_ik * sl.rl, 0.0);
+            tensor::cpu_gemm('N', 'T', r_ik, sl.rl, r_ij, exv.bar_w1_qp, s_ql.data(), bm1.data(),
+                             1.0, 0.0, plan);
+            tensor::cpu_gemm('N', 'T', r_ik, sl.rl, r_ij, exv.bar_w2_qp, s_ql.data(), bm2.data(),
+                             1.0, 0.0, plan);
+            flops_acc += 4 * r_ik * r_ij * sl.rl;
+            const std::size_t ncol = ls_ncols[sl.ls];
+            double* bbase = bm_cat[sl.ls].data();
+            for (std::size_t a = 0; a < r_ik; ++a) {
+              double* brow = bbase + (k_off + a) * ncol + sl.col_off;
+              const double* s1 = bm1.data() + a * sl.rl;
+              const double* s2 = bm2.data() + a * sl.rl;
+              for (std::size_t c_idx = 0; c_idx < sl.rl; ++c_idx) {
+                brow[c_idx] += s1[c_idx];
+                brow[sl.rl + c_idx] += s2[c_idx];
               }
-              bar_e_kl_touched[ls] = 1;
-              flops_acc += 4 * r_ik * rl * (r_ij + mk);
+            }
+            if (need_integral_vjp) {
+              const double* mbase = m_cat[sl.ls].data();
+              m1_i.resize(r_ik * sl.rl);
+              m2_i.resize(r_ik * sl.rl);
+              for (std::size_t a = 0; a < r_ik; ++a) {
+                const double* mrow = mbase + (k_off + a) * ncol + sl.col_off;
+                std::copy_n(mrow, sl.rl, m1_i.data() + a * sl.rl);
+                std::copy_n(mrow + sl.rl, sl.rl, m2_i.data() + a * sl.rl);
+              }
+              std::vector<double> bar_s_ql(sl.rl * r_ij, 0.0);
+              tensor::cpu_gemm('T', 'N', sl.rl, r_ij, r_ik, m1_i.data(), exv.bar_w1_qp,
+                               bar_s_ql.data(), 1.0, 0.0, plan);
+              tensor::cpu_gemm('T', 'N', sl.rl, r_ij, r_ik, m2_i.data(), exv.bar_w2_qp,
+                               bar_s_ql.data(), 1.0, 1.0, plan);
+              accum_bar_s_pq(sl.qid, pid_ij, bar_s_ql.data());
+              flops_acc += 4 * r_ik * sl.rl * r_ij;
             }
           }
 
@@ -3616,6 +3941,73 @@ void eval_sparse_local_cc_residual_vjp(
               for (std::size_t a = 0; a < r_ik; ++a) dst[a] += gv * src[a];
             }
             flops_acc += 2 * (d_vrho * r_ik * r_ij + n_vjp * r_ik);
+          }
+        }
+      }
+
+      // Batched E_kl * bm_cat -> bar_g1_ksl, bar_g2_ksl (+ single-GEMM bar_e_kl when VJP)!
+      if (r_k_tot > 0 && n_ls > 0) {
+        std::vector<std::vector<double>> bar_g_cat(n_ls);
+        for (std::size_t ls = 0; ls < n_ls; ++ls) {
+          if (ls_ncols[ls] > 0 && !bm_cat[ls].empty()) {
+            bar_g_cat[ls].assign(mk * ls_ncols[ls], 0.0);
+          }
+        }
+#if GENERATIVEQC_HAS_CUDA
+        if (options.use_cuda && st.cuda_ctx != nullptr) {
+          std::vector<SparseCudaExchGemmItem> gpu_rev_items;
+          gpu_rev_items.reserve(n_ls);
+          const std::size_t key_base = ctx.exch_key_offsets[k];
+          for (std::size_t ls = 0; ls < n_ls; ++ls) {
+            if (ls_ncols[ls] == 0 || bar_g_cat[ls].empty()) continue;
+            gpu_rev_items.push_back(SparseCudaExchGemmItem{
+                .key_idx = key_base + ls,
+                .m = mk,
+                .r = r_k_tot,
+                .n_cols = ls_ncols[ls],
+                .e_kl = ctx.exch_e_kl[k][ls].data(),
+                .rhs = bm_cat[ls].data(),
+                .out = bar_g_cat[ls].data(),
+            });
+          }
+          if (!gpu_rev_items.empty()) {
+            flops_acc += run_sparse_dlpno_exch_ring_batch_cuda(
+                /*transpose_e=*/false, ctx.cuda_exch_e_generation, rev_exch_resident_keys,
+                gpu_rev_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+          }
+        } else
+#endif
+        {
+          for (std::size_t ls = 0; ls < n_ls; ++ls) {
+            if (ls_ncols[ls] == 0 || bar_g_cat[ls].empty()) continue;
+            tensor::cpu_gemm('N', 'N', mk, ls_ncols[ls], r_k_tot, ctx.exch_e_kl[k][ls].data(),
+                             bm_cat[ls].data(), bar_g_cat[ls].data(), 1.0, 0.0, plan);
+            flops_acc += 2 * mk * r_k_tot * ls_ncols[ls];
+          }
+        }
+        for (std::size_t s = 0; s < nj; ++s) {
+          const auto& nbrs_j = (*st.cc_neighbors)[j_list[s]];
+          for (std::size_t l_idx = 0; l_idx < nbrs_j.size(); ++l_idx) {
+            const auto& sl = sl_slices[s][l_idx];
+            if (sl.ls == kInvalidSlot || bar_g_cat[sl.ls].empty()) continue;
+            const std::size_t ncol = ls_ncols[sl.ls];
+            const double* src = bar_g_cat[sl.ls].data();
+            double* bg1 = bar_g1_ksl[s][l_idx].data();
+            double* bg2 = bar_g2_ksl[s][l_idx].data();
+            for (std::size_t q = 0; q < mk; ++q) {
+              const double* srow = src + q * ncol + sl.col_off;
+              std::copy_n(srow, sl.rl, bg1 + q * sl.rl);
+              std::copy_n(srow + sl.rl, sl.rl, bg2 + q * sl.rl);
+            }
+          }
+        }
+        if (need_integral_vjp) {
+          for (std::size_t ls = 0; ls < n_ls; ++ls) {
+            if (ls_ncols[ls] == 0 || g_cat[ls].empty() || bm_cat[ls].empty()) continue;
+            tensor::cpu_gemm('N', 'T', mk, r_k_tot, ls_ncols[ls], g_cat[ls].data(),
+                             bm_cat[ls].data(), bar_e_kl[ls].data(), 1.0, 1.0, plan);
+            bar_e_kl_touched[ls] = 1;
+            flops_acc += 2 * mk * r_k_tot * ls_ncols[ls];
           }
         }
       }
@@ -4525,29 +4917,115 @@ void eval_sparse_local_cc_residual_vjp(
 #if GENERATIVEQC_HAS_CUDA
   std::vector<std::vector<double>> cuda_bar_bt_vv(options.use_cuda ? n_pairs : 0);
   std::vector<std::vector<double>> cuda_bar_t2_pp(options.use_cuda ? n_pairs : 0);
+  // bar_bt_vv is always needed for d(bt_vv)/d(t1) = -b_ov (even at t1==0) and integral VJP.
+  constexpr bool need_pp_bar_bt_vv = true;
   if (options.use_cuda && st.cuda_ctx != nullptr) {
-    std::vector<std::vector<double>> t2_self_cache(n_pairs);
-    std::vector<SparseCudaPpLadderVjpItem> pp_items;
-    pp_items.reserve(n_pairs);
+    const std::size_t align = std::max<std::size_t>(1, options.gpu_bucket_alignment);
+    struct VjpBucketKey {
+      std::size_t r_pad;
+      std::size_t m_pad;
+      bool operator<(const VjpBucketKey& o) const noexcept {
+        return std::tie(r_pad, m_pad) < std::tie(o.r_pad, o.m_pad);
+      }
+    };
+    auto checked_mul_vjp = [](std::size_t a, std::size_t b, const char* what) -> std::size_t {
+      if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string("SparseDlpno CUDA VJP overflow in ") + what);
+      }
+      return a * b;
+    };
+    auto checked_ceil_vjp = [&](std::size_t x, std::size_t a) -> std::size_t {
+      if (x == 0) return 0;
+      if (a - 1 > std::numeric_limits<std::size_t>::max() - x) {
+        throw std::overflow_error("SparseDlpno CUDA VJP bucket alignment overflow");
+      }
+      return checked_mul_vjp((x + a - 1) / a, a, "vjp bucket align");
+    };
+    std::map<VjpBucketKey, std::vector<std::size_t>> bucket_map;
     for (std::size_t pid = 0; pid < n_pairs; ++pid) {
-      const auto& sp = pairs[pid];
-      const std::size_t r = sp.r_pno, m = sp.fit.active_aux.size();
+      const std::size_t r = pairs[pid].r_pno;
+      const std::size_t m = pairs[pid].fit.active_aux.size();
       if (r == 0 || m == 0) continue;
-      build_self_weighted_t2_local(sp, options, t2_self_cache[pid]);
-      cuda_bar_bt_vv[pid].assign(m * r * r, 0.0);
-      cuda_bar_t2_pp[pid].assign(r * r, 0.0);
-      pp_items.push_back(SparseCudaPpLadderVjpItem{
-          .m_aux = m,
-          .r = r,
-          .bar_r_pp = bar_r2_in[pid].data(),
-          .bt_vv = c.bt_vv_p[pid].data(),
-          .t2 = t2_self_cache[pid].data(),
-          .bar_bt_vv_out = cuda_bar_bt_vv[pid].data(),
-          .bar_t2_out = cuda_bar_t2_pp[pid].data(),
-      });
+      const std::size_t r_pad = checked_ceil_vjp(r, align);
+      const std::size_t m_pad = checked_ceil_vjp(m, align);
+      const std::size_t rr_chk = checked_mul_vjp(r_pad, r_pad, "vjp r_pad^2");
+      (void)checked_mul_vjp(m_pad, rr_chk, "vjp m_pad*r_pad^2");
+      bucket_map[{r_pad, m_pad}].push_back(pid);
     }
-    flops_acc += run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
-        pp_items, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    const std::uint64_t bvv_gen = c.cuda_btvv_generation;
+    const bool bvv_already_resident =
+        (bvv_gen != 0) && has_resident_ladder_vjp_cuda(st.cuda_ctx, bvv_gen, need_pp_bar_bt_vv,
+                                                       options.device_memory_budget_bytes);
+    std::vector<SparseCudaLadderVjpBucket> gpu_buckets;
+    std::vector<std::vector<std::size_t>> bucket_pids;
+    for (const auto& [key, pids] : bucket_map) {
+      SparseCudaLadderVjpBucket b{};
+      b.n_pairs = pids.size();
+      b.r_pad = key.r_pad;
+      b.m_pad = key.m_pad;
+      b.b_vv_generation = bvv_gen;
+      b.need_bar_bt_vv = need_pp_bar_bt_vv;
+      const std::size_t rr_pad = b.r_pad * b.r_pad;
+      const std::size_t mrr_pad = b.m_pad * rr_pad;
+      if (!bvv_already_resident) b.b_vv.assign(b.n_pairs * mrr_pad, 0.0);
+      b.bar_r_pp.assign(b.n_pairs * rr_pad, 0.0);
+      if (need_pp_bar_bt_vv) b.t2.assign(b.n_pairs * rr_pad, 0.0);
+      for (std::size_t slot = 0; slot < pids.size(); ++slot) {
+        const std::size_t pid = pids[slot];
+        const auto& sp = pairs[pid];
+        const std::size_t r = sp.r_pno, m = sp.fit.active_aux.size();
+        double* dst_br = b.bar_r_pp.data() + slot * rr_pad;
+        for (std::size_t a = 0; a < r; ++a) {
+          std::copy_n(bar_r2_in[pid].data() + a * r, r, dst_br + a * b.r_pad);
+        }
+        if (need_pp_bar_bt_vv) {
+          std::vector<double> t2_self;
+          build_self_weighted_t2_local(sp, options, t2_self);
+          double* dst_t = b.t2.data() + slot * rr_pad;
+          for (std::size_t a = 0; a < r; ++a) {
+            std::copy_n(t2_self.data() + a * r, r, dst_t + a * b.r_pad);
+          }
+        }
+        if (!bvv_already_resident) {
+          double* dst_b = b.b_vv.data() + slot * mrr_pad;
+          for (std::size_t q = 0; q < m; ++q) {
+            for (std::size_t a = 0; a < r; ++a) {
+              std::copy_n(c.bt_vv_p[pid].data() + (q * r + a) * r, r,
+                          dst_b + q * rr_pad + a * b.r_pad);
+            }
+          }
+        }
+      }
+      gpu_buckets.push_back(std::move(b));
+      bucket_pids.push_back(pids);
+    }
+    flops_acc += run_sparse_dlpno_ladder_vjp_buckets_cuda(
+        gpu_buckets, options.device_memory_budget_bytes, st.cuda_ctx, rev_cuda_tel);
+    for (std::size_t bi = 0; bi < gpu_buckets.size(); ++bi) {
+      const auto& b = gpu_buckets[bi];
+      const auto& pids = bucket_pids[bi];
+      const std::size_t rr_pad = b.r_pad * b.r_pad;
+      const std::size_t mrr_pad = b.m_pad * rr_pad;
+      for (std::size_t slot = 0; slot < pids.size(); ++slot) {
+        const std::size_t pid = pids[slot];
+        const std::size_t r = pairs[pid].r_pno, m = pairs[pid].fit.active_aux.size();
+        cuda_bar_t2_pp[pid].assign(r * r, 0.0);
+        const double* src_t = b.bar_t2.data() + slot * rr_pad;
+        for (std::size_t a = 0; a < r; ++a) {
+          std::copy_n(src_t + a * b.r_pad, r, cuda_bar_t2_pp[pid].data() + a * r);
+        }
+        if (need_pp_bar_bt_vv) {
+          cuda_bar_bt_vv[pid].assign(m * r * r, 0.0);
+          const double* src_b = b.bar_bt_vv.data() + slot * mrr_pad;
+          for (std::size_t q = 0; q < m; ++q) {
+            for (std::size_t a = 0; a < r; ++a) {
+              std::copy_n(src_b + q * rr_pad + a * b.r_pad, r,
+                          cuda_bar_bt_vv[pid].data() + (q * r + a) * r);
+            }
+          }
+        }
+      }
+    }
   }
 #endif
 

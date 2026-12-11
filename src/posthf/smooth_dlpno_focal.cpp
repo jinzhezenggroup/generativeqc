@@ -184,10 +184,52 @@ struct SlotEval {
   std::string solver_identity;
   std::string low_order_model_identity;
   std::string backend_name{"cpu"};
+  f12::F12ExecutionBackends execution_backends{};
+  std::string cc_backend_name;
+  f12::F12ExecutionBackends cc_execution_backends{};
+  bool has_cc_backend{false};
   std::size_t work{0};
   std::size_t corr_work{0};
   SmoothPairLocalF12TimingBreakdown timing{};
+  std::size_t cuda_forward_batches{0};
+  std::size_t cuda_forward_kernels{0};
+  std::size_t cuda_reverse_batches{0};
+  std::size_t cuda_reverse_kernels{0};
+  std::size_t cuda_h2d_bytes{0};
+  std::size_t cuda_d2h_bytes{0};
+  std::size_t cuda_sync_count{0};
+  std::size_t cuda_peak_device_bytes{0};
 };
+
+std::string backend_name_from_enum(core::Backend b) {
+  if (b == core::kCudaBackend) return "cuda";
+  if (b == core::kHybridCudaBackend) return "hybrid_cuda";
+  return "cpu";
+}
+
+core::Backend merge_smooth_backend(core::Backend a, core::Backend b) noexcept {
+  if (a == b) return a;
+  if (a == core::kHybridCudaBackend || b == core::kHybridCudaBackend) {
+    return core::kHybridCudaBackend;
+  }
+  if ((a == core::kCudaBackend && b == core::kCpuReferenceBackend) ||
+      (a == core::kCpuReferenceBackend && b == core::kCudaBackend)) {
+    return core::kHybridCudaBackend;
+  }
+  return core::kHybridCudaBackend;
+}
+
+f12::F12ExecutionBackends merge_smooth_exec_backends(const f12::F12ExecutionBackends& a,
+                                                     const f12::F12ExecutionBackends& b,
+                                                     bool compute_forces) noexcept {
+  f12::F12ExecutionBackends out{};
+  out.energy_backend = merge_smooth_backend(a.energy_backend, b.energy_backend);
+  out.response_backend = merge_smooth_backend(a.response_backend, b.response_backend);
+  out.force_backend = compute_forces ? merge_smooth_backend(a.force_backend, b.force_backend)
+                                     : core::kCpuReferenceBackend;
+  out.overall_backend = merge_smooth_backend(a.overall_backend, b.overall_backend);
+  return out;
+}
 
 void add_local_f12_timing(SmoothPairLocalF12TimingBreakdown& dst,
                           const SmoothPairLocalF12TimingBreakdown& src) {
@@ -219,7 +261,10 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
                    bool compute_forces, bool contribute_f12_energy, bool slot_enable_f12,
                    bool triples_only_slot = false,
                    SlotSeedPolicy seed_policy = SlotSeedPolicy::InheritCaller,
-                   const std::vector<double>* warm_density = nullptr) {
+                   const std::vector<double>* warm_density = nullptr, bool use_cuda = false,
+                   int device_id = 0) {
+  (void)use_cuda;
+  (void)device_id;
   const std::size_t ncoord = slot.obs_system.atoms.size() * 3;
   SlotEval out{};
   out.cardinal = slot.cardinal;
@@ -321,8 +366,19 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       f12_opts.host_memory_budget_bytes = req.host_memory_budget_bytes;
       f12_opts.device_memory_budget_bytes = req.device_memory_budget_bytes;
       f12_opts.linalg_plan = req.linalg_plan;
-      const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
-                                                            slot.df_aux_system, f12_opts);
+      const auto fr =
+#if GENERATIVEQC_HAS_CUDA
+          use_cuda
+              ? f12::compute_molecular_df_mp2_f12_cuda_device(
+                    slot.obs_system, *slot.cabs_system, slot.df_aux_system, device_id, f12_opts)
+              :
+#endif
+              f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
+                                                    slot.df_aux_system, f12_opts);
+      const f12::F12ExecutionBackends cpu_eb{};
+      out.execution_backends =
+          merge_smooth_exec_backends(cpu_eb, fr.execution_backends, compute_forces);
+      out.backend_name = backend_name_from_enum(out.execution_backends.overall_backend);
       const double hf_diff = std::abs(fr.hf_energy - ur.hf_energy);
       if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
         throw std::runtime_error(
@@ -524,7 +580,13 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     }
 
     const auto lr =
-        compute_smooth_pair_local_f12_cpu(slot.obs_system, cabs_ref, slot.df_aux_system, lopts);
+#if GENERATIVEQC_HAS_CUDA
+        use_cuda
+            ? compute_smooth_pair_local_f12_cuda_device(slot.obs_system, cabs_ref,
+                                                        slot.df_aux_system, device_id, lopts)
+            :
+#endif
+            compute_smooth_pair_local_f12_cpu(slot.obs_system, cabs_ref, slot.df_aux_system, lopts);
     out.used_f12 = lr.f12_active;
     out.used_pair_local_f12 = true;
     out.solver_identity = lr.method_identity;
@@ -538,6 +600,18 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     out.mean_local_fit_rank = lr.mean_local_fit_rank;
     out.mean_local_cabs_rank = lr.mean_local_cabs_rank;
     out.backend_name = lr.backend_name;
+    out.execution_backends = lr.execution_backends;
+    out.cc_backend_name = lr.cc_backend_name;
+    out.cc_execution_backends = lr.cc_execution_backends;
+    out.has_cc_backend = true;
+    out.cuda_forward_batches += lr.cuda_forward_batches;
+    out.cuda_forward_kernels += lr.cuda_forward_kernels;
+    out.cuda_reverse_batches += lr.cuda_reverse_batches;
+    out.cuda_reverse_kernels += lr.cuda_reverse_kernels;
+    out.cuda_h2d_bytes += lr.cuda_h2d_bytes;
+    out.cuda_d2h_bytes += lr.cuda_d2h_bytes;
+    out.cuda_sync_count += lr.cuda_sync_count;
+    out.cuda_peak_device_bytes = std::max(out.cuda_peak_device_bytes, lr.cuda_peak_device_bytes);
     out.hf_energy = lr.hf_energy;
     out.n_occ = lr.n_occ_full;
     out.n_occ_beta = 0;
@@ -585,7 +659,24 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       tp_opts.skip_low_order_forces = true;
       tp_opts.skip_delta_ccsd_forces = true;
       const auto tpr =
-          compute_smooth_pair_local_f12_cpu(slot.obs_system, cabs_ref, slot.df_aux_system, tp_opts);
+#if GENERATIVEQC_HAS_CUDA
+          use_cuda ? compute_smooth_pair_local_f12_cuda_device(
+                         slot.obs_system, cabs_ref, slot.df_aux_system, device_id, tp_opts)
+                   :
+#endif
+                   compute_smooth_pair_local_f12_cpu(slot.obs_system, cabs_ref, slot.df_aux_system,
+                                                     tp_opts);
+      out.execution_backends = merge_smooth_exec_backends(out.execution_backends,
+                                                          tpr.execution_backends, compute_forces);
+      out.backend_name = backend_name_from_enum(out.execution_backends.overall_backend);
+      out.cuda_forward_batches += tpr.cuda_forward_batches;
+      out.cuda_forward_kernels += tpr.cuda_forward_kernels;
+      out.cuda_reverse_batches += tpr.cuda_reverse_batches;
+      out.cuda_reverse_kernels += tpr.cuda_reverse_kernels;
+      out.cuda_h2d_bytes += tpr.cuda_h2d_bytes;
+      out.cuda_d2h_bytes += tpr.cuda_d2h_bytes;
+      out.cuda_sync_count += tpr.cuda_sync_count;
+      out.cuda_peak_device_bytes = std::max(out.cuda_peak_device_bytes, tpr.cuda_peak_device_bytes);
       out.triples_e = tpr.triples_energy;
       out.effective_triples_model = tpr.effective_triples_model;
       out.tplus_scale = tpr.tplus_scale_factor;
@@ -618,6 +709,10 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         topts.spatial_cc_options.ccsd_options.initial_density = lopts.initial_density;
       }
       const auto tr = compute_smooth_local_triples_cpu(slot.obs_system, slot.df_aux_system, topts);
+      const f12::F12ExecutionBackends cpu_eb{};
+      out.execution_backends =
+          merge_smooth_exec_backends(out.execution_backends, cpu_eb, compute_forces);
+      out.backend_name = backend_name_from_enum(out.execution_backends.overall_backend);
       const double hf_diff = std::abs(tr.hf_energy - lr.hf_energy);
       if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
         throw std::runtime_error(
@@ -704,8 +799,24 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
         f12_opts.host_memory_budget_bytes = req.host_memory_budget_bytes;
         f12_opts.device_memory_budget_bytes = req.device_memory_budget_bytes;
         f12_opts.linalg_plan = req.linalg_plan;
-        const auto fr = f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
-                                                              slot.df_aux_system, f12_opts);
+        // Keep occupied-reference-matched or callback-weighted hybrid F12 evaluations on CPU until
+        // `compute_molecular_df_mp2_f12_cuda_device` supports those matching options (#3621 §5).
+        const bool f12_cuda_eligible = use_cuda && f12_opts.active_occupied_rotation.empty() &&
+                                       f12_opts.reference_active_occ_mo.empty() &&
+                                       !static_cast<bool>(f12_opts.f12_orbital_weight_callback);
+        const auto fr =
+#if GENERATIVEQC_HAS_CUDA
+            f12_cuda_eligible
+                ? f12::compute_molecular_df_mp2_f12_cuda_device(
+                      slot.obs_system, *slot.cabs_system, slot.df_aux_system, device_id, f12_opts)
+                :
+#endif
+                f12::compute_molecular_df_mp2_f12_cpu(slot.obs_system, *slot.cabs_system,
+                                                      slot.df_aux_system, f12_opts);
+        const f12::F12ExecutionBackends cpu_eb{};
+        out.execution_backends =
+            merge_smooth_exec_backends(cpu_eb, fr.execution_backends, compute_forces);
+        out.backend_name = backend_name_from_enum(out.execution_backends.overall_backend);
         const double hf_diff = std::abs(fr.hf_energy - ref_hf_e);
         if (!std::isfinite(hf_diff) || hf_diff > 1.0e-8) {
           throw std::runtime_error(
@@ -958,7 +1069,12 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
 }  // namespace
 
-SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequest& request) {
+namespace {
+
+SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalRequest& request,
+                                                       bool use_cuda, int device_id) {
+  (void)use_cuda;
+  (void)device_id;
   const core::System& ref_sys = request.primary_slot.obs_system;
   validate_slot(ref_sys, request.primary_slot, "primary_slot");
   if (request.high_cardinal_slot.has_value()) {
@@ -1095,6 +1211,15 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   auto record_slot_prov = [&](const SlotEval& ev) {
     res.provenance.correlation_work += ev.corr_work;
     add_local_f12_timing(res.provenance.timing, ev.timing);
+    res.provenance.cuda_forward_batches += ev.cuda_forward_batches;
+    res.provenance.cuda_forward_kernels += ev.cuda_forward_kernels;
+    res.provenance.cuda_reverse_batches += ev.cuda_reverse_batches;
+    res.provenance.cuda_reverse_kernels += ev.cuda_reverse_kernels;
+    res.provenance.cuda_h2d_bytes += ev.cuda_h2d_bytes;
+    res.provenance.cuda_d2h_bytes += ev.cuda_d2h_bytes;
+    res.provenance.cuda_sync_count += ev.cuda_sync_count;
+    res.provenance.cuda_peak_device_bytes =
+        std::max(res.provenance.cuda_peak_device_bytes, ev.cuda_peak_device_bytes);
     if (!ev.solver_identity.empty()) {
       res.provenance.slot_solver_identities.push_back(ev.solver_identity);
     } else if (ev.used_f12) {
@@ -1135,7 +1260,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       [&](std::string name, double weight, double energy, const std::vector<double>& forces,
           double& bucket_e, std::vector<double>& bucket_f, int cardinal, std::size_t n_obs_ao,
           std::size_t n_cabs, std::size_t n_aux, std::size_t n_aux_jk, std::string method_id,
-          std::string backend, double comp_wall_sec = 0.0, double comp_posthf_sec = 0.0) {
+          std::string backend, const f12::F12ExecutionBackends& exec_backends,
+          double comp_wall_sec = 0.0, double comp_posthf_sec = 0.0) {
         bucket_e += weight * energy;
         if (do_forces) {
           for (std::size_t c = 0; c < ncoord; ++c) bucket_f[c] += weight * forces[c];
@@ -1143,7 +1269,7 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         res.components.push_back(SmoothDlpnoFocalComponent{
             std::move(name), weight, energy, do_forces ? forces : std::vector<double>{}, cardinal,
             n_obs_ao, n_cabs, n_aux, n_aux_jk, std::move(method_id), std::move(backend),
-            comp_wall_sec, comp_posthf_sec});
+            exec_backends, comp_wall_sec, comp_posthf_sec});
       };
 
   const bool cc_on_primary = !request.ccsd_slot.has_value();
@@ -1202,7 +1328,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
                               /*run_ccsd=*/run_cc_in_primary,
                               run_cc_in_primary ? cc_slot_triples : SmoothFocalTriplesModel::None,
                               use_uhf, do_forces, /*contribute_f12_energy=*/true,
-                              /*slot_enable_f12=*/request.enable_f12);
+                              /*slot_enable_f12=*/request.enable_f12, false,
+                              SlotSeedPolicy::InheritCaller, nullptr, use_cuda, device_id);
   record_slot_prov(prim);
   res.primary_hf_energy = prim.hf_energy;
   res.provenance.n_frozen_core = prim.n_frozen_core;
@@ -1251,21 +1378,25 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
     if (!use_uhf && !caller_seed.empty() &&
         same_obs_basis(request.primary_slot.obs_system, slot.obs_system)) {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
-                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::InheritCaller, nullptr);
+                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::InheritCaller, nullptr,
+                       use_cuda, device_id);
     }
     const auto warm = try_warm_density(slot.obs_system);
     if (warm.empty()) {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
-                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::ForceCold, nullptr);
+                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::ForceCold, nullptr,
+                       use_cuda, device_id);
     }
     try {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
-                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::UseProjected, &warm);
+                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::UseProjected, &warm,
+                       use_cuda, device_id);
     } catch (const generativeqc::Error&) {
       throw;
     } catch (const std::runtime_error&) {
       return eval_slot(slot, request, run_ccsd, t_model, use_uhf, do_forces, contribute_f12_energy,
-                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::ForceCold, nullptr);
+                       slot_enable_f12, triples_only_slot, SlotSeedPolicy::ForceCold, nullptr,
+                       use_cuda, device_id);
     }
   };
 
@@ -1281,35 +1412,35 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
 
     push_comp("hf_cabs_low", w_hf_lo, prim.hf_cabs_e, prim.hf_cabs_f, res.hf_cabs_energy,
               res.hf_cabs_forces, prim.cardinal, prim.n_obs_ao, prim.cabs_rank, prim.n_aux,
-              prim.n_aux_jk, prim.solver_identity, prim.backend_name,
+              prim.n_aux_jk, prim.solver_identity, prim.backend_name, prim.execution_backends,
               prim.timing.df_rhf_session_sec + prim.timing.cabs_singles_sec +
                   prim.timing.reverse_cphf_sec,
               0.0);
     push_comp(
         "hf_cabs_high", w_hf_hi, hi.hf_cabs_e, hi.hf_cabs_f, res.hf_cabs_energy, res.hf_cabs_forces,
         hi.cardinal, hi.n_obs_ao, hi.cabs_rank, hi.n_aux, hi.n_aux_jk, hi.solver_identity,
-        hi.backend_name,
+        hi.backend_name, hi.execution_backends,
         hi.timing.df_rhf_session_sec + hi.timing.cabs_singles_sec + hi.timing.reverse_cphf_sec,
         0.0);
     push_comp("local_mp2_f12_low", w_mp2_lo, prim.mp2_f12_e, prim.mp2_f12_f,
               res.local_mp2_f12_energy, res.local_mp2_f12_forces, prim.cardinal, prim.n_obs_ao,
               prim.cabs_rank, prim.n_aux, prim.n_aux_jk, prim.solver_identity, prim.backend_name,
-              slot_wall_sec(prim.timing), slot_posthf_sec(prim.timing));
+              prim.execution_backends, slot_wall_sec(prim.timing), slot_posthf_sec(prim.timing));
     push_comp("local_mp2_f12_high", w_mp2_hi, hi.mp2_f12_e, hi.mp2_f12_f, res.local_mp2_f12_energy,
               res.local_mp2_f12_forces, hi.cardinal, hi.n_obs_ao, hi.cabs_rank, hi.n_aux,
-              hi.n_aux_jk, hi.solver_identity, hi.backend_name, slot_wall_sec(hi.timing),
-              slot_posthf_sec(hi.timing));
+              hi.n_aux_jk, hi.solver_identity, hi.backend_name, hi.execution_backends,
+              slot_wall_sec(hi.timing), slot_posthf_sec(hi.timing));
   } else {
     push_comp("hf_cabs", 1.0, prim.hf_cabs_e, prim.hf_cabs_f, res.hf_cabs_energy,
               res.hf_cabs_forces, prim.cardinal, prim.n_obs_ao, prim.cabs_rank, prim.n_aux,
-              prim.n_aux_jk, prim.solver_identity, prim.backend_name,
+              prim.n_aux_jk, prim.solver_identity, prim.backend_name, prim.execution_backends,
               prim.timing.df_rhf_session_sec + prim.timing.cabs_singles_sec +
                   prim.timing.reverse_cphf_sec,
               0.0);
     push_comp("local_mp2_f12", 1.0, prim.mp2_f12_e, prim.mp2_f12_f, res.local_mp2_f12_energy,
               res.local_mp2_f12_forces, prim.cardinal, prim.n_obs_ao, prim.cabs_rank, prim.n_aux,
-              prim.n_aux_jk, prim.solver_identity, prim.backend_name, slot_wall_sec(prim.timing),
-              slot_posthf_sec(prim.timing));
+              prim.n_aux_jk, prim.solver_identity, prim.backend_name, prim.execution_backends,
+              slot_wall_sec(prim.timing), slot_posthf_sec(prim.timing));
   }
 
   auto record_triples_prov = [&](const SlotEval& tev, const char* slot_name, double weight,
@@ -1363,11 +1494,15 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       push_comp("local_cc_increment_low", w_cc_lo, cc_lo.cc_inc_e, cc_lo.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_lo.cardinal,
                 cc_lo.n_obs_ao, cc_lo.cabs_rank, cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity,
-                cc_lo.backend_name);
+                cc_lo.has_cc_backend ? cc_lo.cc_backend_name : cc_lo.backend_name,
+                cc_lo.has_cc_backend ? cc_lo.cc_execution_backends : cc_lo.execution_backends,
+                slot_wall_sec(cc_lo.timing), slot_posthf_sec(cc_lo.timing));
       push_comp("local_cc_increment_high", w_cc_hi, cc_hi.cc_inc_e, cc_hi.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_hi.cardinal,
                 cc_hi.n_obs_ao, cc_hi.cabs_rank, cc_hi.n_aux, cc_hi.n_aux_jk, cc_hi.solver_identity,
-                cc_hi.backend_name);
+                cc_hi.has_cc_backend ? cc_hi.cc_backend_name : cc_hi.backend_name,
+                cc_hi.has_cc_backend ? cc_hi.cc_execution_backends : cc_hi.execution_backends,
+                slot_wall_sec(cc_hi.timing), slot_posthf_sec(cc_hi.timing));
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         res.provenance.cbs_triples_active = true;
         if (w_tri_hi == 0.0 && w_tri_lo != 0.0) {
@@ -1380,22 +1515,25 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         push_comp("local_triples_low", w_tri_lo, cc_lo.triples_e, cc_lo.triples_f,
                   res.local_triples_energy, res.local_triples_forces, cc_lo.cardinal,
                   cc_lo.n_obs_ao, cc_lo.cabs_rank, cc_lo.n_aux, cc_lo.n_aux_jk,
-                  cc_lo.solver_identity, cc_lo.backend_name);
+                  cc_lo.solver_identity, cc_lo.backend_name, cc_lo.execution_backends);
         push_comp("local_triples_high", w_tri_hi, cc_hi.triples_e, cc_hi.triples_f,
                   res.local_triples_energy, res.local_triples_forces, cc_hi.cardinal,
                   cc_hi.n_obs_ao, cc_hi.cabs_rank, cc_hi.n_aux, cc_hi.n_aux_jk,
-                  cc_hi.solver_identity, cc_hi.backend_name);
+                  cc_hi.solver_identity, cc_hi.backend_name, cc_hi.execution_backends);
       }
     } else {
       push_comp("local_cc_increment", 1.0, cc_lo.cc_inc_e, cc_lo.cc_inc_f,
                 res.local_cc_increment_energy, res.local_cc_increment_forces, cc_lo.cardinal,
                 cc_lo.n_obs_ao, cc_lo.cabs_rank, cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity,
-                cc_lo.backend_name, slot_wall_sec(cc_lo.timing), slot_posthf_sec(cc_lo.timing));
+                cc_lo.has_cc_backend ? cc_lo.cc_backend_name : cc_lo.backend_name,
+                cc_lo.has_cc_backend ? cc_lo.cc_execution_backends : cc_lo.execution_backends,
+                slot_wall_sec(cc_lo.timing), slot_posthf_sec(cc_lo.timing));
       if (!independent_triples && request.triples_model != SmoothFocalTriplesModel::None) {
         record_triples_prov(cc_lo, "ccsd", 1.0);
         push_comp("local_triples", 1.0, cc_lo.triples_e, cc_lo.triples_f, res.local_triples_energy,
                   res.local_triples_forces, cc_lo.cardinal, cc_lo.n_obs_ao, cc_lo.cabs_rank,
-                  cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity, cc_lo.backend_name);
+                  cc_lo.n_aux, cc_lo.n_aux_jk, cc_lo.solver_identity, cc_lo.backend_name,
+                  cc_lo.execution_backends);
       }
     }
   }
@@ -1428,16 +1566,17 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       push_comp("local_triples_low", w_tri_lo, tri_lo.triples_e, tri_lo.triples_f,
                 res.local_triples_energy, res.local_triples_forces, tri_lo.cardinal,
                 tri_lo.n_obs_ao, tri_lo.cabs_rank, tri_lo.n_aux, tri_lo.n_aux_jk,
-                tri_lo.solver_identity, tri_lo.backend_name);
+                tri_lo.solver_identity, tri_lo.backend_name, tri_lo.execution_backends);
       push_comp("local_triples_high", w_tri_hi, tri_hi.triples_e, tri_hi.triples_f,
                 res.local_triples_energy, res.local_triples_forces, tri_hi.cardinal,
                 tri_hi.n_obs_ao, tri_hi.cabs_rank, tri_hi.n_aux, tri_hi.n_aux_jk,
-                tri_hi.solver_identity, tri_hi.backend_name);
+                tri_hi.solver_identity, tri_hi.backend_name, tri_hi.execution_backends);
     } else {
       record_triples_prov(tri_lo, "triples", 1.0);
       push_comp("local_triples", 1.0, tri_lo.triples_e, tri_lo.triples_f, res.local_triples_energy,
                 res.local_triples_forces, tri_lo.cardinal, tri_lo.n_obs_ao, tri_lo.cabs_rank,
-                tri_lo.n_aux, tri_lo.n_aux_jk, tri_lo.solver_identity, tri_lo.backend_name);
+                tri_lo.n_aux, tri_lo.n_aux_jk, tri_lo.solver_identity, tri_lo.backend_name,
+                tri_lo.execution_backends);
     }
   }
 
@@ -1502,16 +1641,24 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       core::System empty_cabs = cv_slot.obs_system;
       empty_cabs.shells.clear();
       auto run_local_cv = [&](SmoothPairLocalF12Options opts) -> SmoothPairLocalF12Result {
-        try {
+        auto dispatch_lcv = [&](const SmoothPairLocalF12Options& o) -> SmoothPairLocalF12Result {
+#if GENERATIVEQC_HAS_CUDA
+          if (use_cuda) {
+            return compute_smooth_pair_local_f12_cuda_device(cv_slot.obs_system, empty_cabs,
+                                                             cv_slot.df_aux_system, device_id, o);
+          }
+#endif
           return compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, empty_cabs,
-                                                   cv_slot.df_aux_system, opts);
+                                                   cv_slot.df_aux_system, o);
+        };
+        try {
+          return dispatch_lcv(opts);
         } catch (const generativeqc::Error&) {
           throw;
         } catch (const std::runtime_error&) {
           if (!injected_warm) throw;
           opts.initial_density.clear();
-          return compute_smooth_pair_local_f12_cpu(cv_slot.obs_system, empty_cabs,
-                                                   cv_slot.df_aux_system, opts);
+          return dispatch_lcv(opts);
         }
       };
       lcv.n_frozen_core = resolved_cv_opts->n_frozen_cv;
@@ -1536,15 +1683,28 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       }
       res.provenance.contraction_work += r_cv.contraction_work + r_val.contraction_work;
       res.provenance.correlation_work += r_cv.correlation_work + r_val.correlation_work;
+      res.provenance.cuda_forward_batches += r_cv.cuda_forward_batches + r_val.cuda_forward_batches;
+      res.provenance.cuda_forward_kernels += r_cv.cuda_forward_kernels + r_val.cuda_forward_kernels;
+      res.provenance.cuda_reverse_batches += r_cv.cuda_reverse_batches + r_val.cuda_reverse_batches;
+      res.provenance.cuda_reverse_kernels += r_cv.cuda_reverse_kernels + r_val.cuda_reverse_kernels;
+      res.provenance.cuda_h2d_bytes += r_cv.cuda_h2d_bytes + r_val.cuda_h2d_bytes;
+      res.provenance.cuda_d2h_bytes += r_cv.cuda_d2h_bytes + r_val.cuda_d2h_bytes;
+      res.provenance.cuda_sync_count += r_cv.cuda_sync_count + r_val.cuda_sync_count;
+      res.provenance.cuda_peak_device_bytes =
+          std::max({res.provenance.cuda_peak_device_bytes, r_cv.cuda_peak_device_bytes,
+                    r_val.cuda_peak_device_bytes});
       add_local_f12_timing(res.provenance.timing, r_cv.timing);
       add_local_f12_timing(res.provenance.timing, r_val.timing);
       SmoothPairLocalF12TimingBreakdown cv_tm{};
       add_local_f12_timing(cv_tm, r_cv.timing);
       add_local_f12_timing(cv_tm, r_val.timing);
+      const auto cv_eb =
+          merge_smooth_exec_backends(r_cv.execution_backends, r_val.execution_backends, do_forces);
       res.provenance.used_local_delta_cv = true;
       push_comp("delta_cv_local", 1.0, e_dcv, f_dcv, res.delta_cv_energy, res.delta_cv_forces, 0,
-                cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "pair_local_delta_cv_mp2", r_cv.backend_name,
-                slot_wall_sec(cv_tm), slot_posthf_sec(cv_tm));
+                cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "pair_local_delta_cv_mp2",
+                backend_name_from_enum(cv_eb.overall_backend), cv_eb, slot_wall_sec(cv_tm),
+                slot_posthf_sec(cv_tm));
     } else if (!use_uhf) {
       f12::F12CorrectionOptions cv_opts = *resolved_cv_opts;
       if (cv_slot.df_jk_aux_system.has_value()) {
@@ -1560,19 +1720,29 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
         cv_opts.initial_density = try_warm_density(cv_slot.obs_system);
         injected_warm = !cv_opts.initial_density.empty();
       }
+      auto dispatch_cv = [&](const f12::F12CorrectionOptions& o) -> f12::DeltaCvResult {
+#if GENERATIVEQC_HAS_CUDA
+        if (use_cuda) {
+          return f12::compute_delta_cv_df_mp2_cuda_device(cv_slot.obs_system, cv_slot.df_aux_system,
+                                                          device_id, o);
+        }
+#endif
+        return f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, o);
+      };
       f12::DeltaCvResult cv{};
       try {
-        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+        cv = dispatch_cv(cv_opts);
       } catch (const generativeqc::Error&) {
         throw;
       } catch (const std::runtime_error&) {
         if (!injected_warm) throw;
         cv_opts.initial_density.clear();
-        cv = f12::compute_delta_cv_df_mp2_cpu(cv_slot.obs_system, cv_slot.df_aux_system, cv_opts);
+        cv = dispatch_cv(cv_opts);
       }
-      push_comp("delta_cv", 1.0, cv.delta_cv_energy, cv.delta_cv_forces, res.delta_cv_energy,
-                res.delta_cv_forces, 0, cv_n_obs, 0, cv_n_aux, cv_n_aux_jk,
-                "canonical_delta_cv_mp2", "cpu");
+      push_comp(
+          "delta_cv", 1.0, cv.delta_cv_energy, cv.delta_cv_forces, res.delta_cv_energy,
+          res.delta_cv_forces, 0, cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "canonical_delta_cv_mp2",
+          backend_name_from_enum(cv.execution_backends.overall_backend), cv.execution_backends);
     } else {
       if (cv_slot.df_jk_aux_system.has_value() || cv_slot.options.df_jk_aux_system != nullptr) {
         throw std::invalid_argument(
@@ -1607,7 +1777,8 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       }
       res.provenance.contraction_work += r_cv.contraction_work + r_val.contraction_work;
       push_comp("delta_cv_uhf", 1.0, e_dcv, f_dcv, res.delta_cv_energy, res.delta_cv_forces, 0,
-                cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "smooth_uhf_delta_cv_mp2", "cpu");
+                cv_n_obs, 0, cv_n_aux, cv_n_aux_jk, "smooth_uhf_delta_cv_mp2", "cpu",
+                f12::F12ExecutionBackends{});
     }
   }
 
@@ -1641,20 +1812,29 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
       sr_opts.initial_density = try_warm_density(sr_slot.obs_system);
       injected_warm = !sr_opts.initial_density.empty();
     }
+    auto dispatch_sr = [&](const f12::F12CorrectionOptions& o) -> f12::DeltaSrResult {
+#if GENERATIVEQC_HAS_CUDA
+      if (use_cuda) {
+        return f12::compute_delta_sr_df_mp2_cuda_device(sr_slot.obs_system, sr_slot.df_aux_system,
+                                                        device_id, o);
+      }
+#endif
+      return f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, o);
+    };
     f12::DeltaSrResult sr{};
     try {
-      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+      sr = dispatch_sr(sr_opts);
     } catch (const generativeqc::Error&) {
       throw;
     } catch (const std::runtime_error&) {
       if (!injected_warm) throw;
       sr_opts.initial_density.clear();
-      sr = f12::compute_delta_sr_df_mp2_cpu(sr_slot.obs_system, sr_slot.df_aux_system, sr_opts);
+      sr = dispatch_sr(sr_opts);
     }
     push_comp(sr.is_unrestricted ? "delta_sr_uhf" : "delta_sr", 1.0, sr.delta_sr_total_energy,
               sr.delta_sr_total_forces, res.delta_sr_energy, res.delta_sr_forces, 0, sr_n_obs, 0,
               sr_n_aux, sr_n_aux_jk, sr.is_unrestricted ? "x2c_delta_sr_uhf" : "x2c_delta_sr_rhf",
-              "cpu");
+              backend_name_from_enum(sr.execution_backends.overall_backend), sr.execution_backends);
   }
 
   res.provenance.is_pair_local_f12 =
@@ -1689,8 +1869,14 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
                 comp_forces.begin() + static_cast<std::ptrdiff_t>(k * ncoord));
     }
   }
-  const auto combined = f12::combine_focal_components_cpu(
-      weights, energies, comp_forces, do_forces ? ncoord : 1, request.linalg_plan);
+  const auto combined =
+#if GENERATIVEQC_HAS_CUDA
+      use_cuda ? f12::combine_focal_components_cuda_device(weights, energies, comp_forces,
+                                                           do_forces ? ncoord : 1, device_id)
+               :
+#endif
+               f12::combine_focal_components_cpu(weights, energies, comp_forces,
+                                                 do_forces ? ncoord : 1, request.linalg_plan);
   res.total_energy = combined.total_energy;
   res.provenance.contraction_work += combined.contraction_work;
   if (do_forces) {
@@ -1698,6 +1884,19 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   }
   return res;
 }
+
+}  // namespace
+
+SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequest& request) {
+  return execute_smooth_dlpno_focal_impl(request, false, 0);
+}
+
+#if GENERATIVEQC_HAS_CUDA
+SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cuda_device(
+    const SmoothDlpnoFocalRequest& request, int device_id) {
+  return execute_smooth_dlpno_focal_impl(request, true, device_id);
+}
+#endif
 
 SmoothDlpnoFocalResult execute_smooth_dlpno_focal_energy_cpu(
     const SmoothDlpnoFocalRequest& request) {

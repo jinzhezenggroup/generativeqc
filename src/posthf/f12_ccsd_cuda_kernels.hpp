@@ -85,6 +85,20 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     MolecularF12RiCotangents* vjp_cot_out, std::size_t device_memory_budget_bytes,
     std::size_t& work_acc);
 
+/** Cumulative GPU telemetry for a device-resident dense CC CUDA engine (#3621 §5). */
+struct DenseCcsdCudaTelemetry {
+  std::size_t batches{0};
+  std::size_t kernels{0};
+  std::size_t flops{0};
+  std::size_t h2d_bytes{0};
+  std::size_t d2h_bytes{0};
+  std::size_t sync_count{0};
+  double h2d_sec{0.0};
+  double kernel_sec{0.0};
+  double d2h_sec{0.0};
+  double sync_sec{0.0};
+};
+
 /**
  * Device-resident CUDA engine for closed-shell DF-RCCSD, Lambda Jacobian-transpose-vector
  * products, parameter VJPs, and S3-symmetric (T)/(T+) triples + VJP (#3602 §4).
@@ -128,6 +142,20 @@ class RhfCcsdCudaEngine {
                         std::vector<double>& bar_vo_oov, std::vector<double>& bar_b_ov_t,
                         std::vector<double>& bar_b_vv_t, std::vector<double>& bar_fock_ri,
                         std::size_t& work_acc);
+
+  /** Observed peak device bytes allocated by this engine across forward residual/triples calls
+   *  (0 if no forward method has executed yet). */
+  [[nodiscard]] std::size_t peak_forward_device_bytes() const noexcept;
+
+  /** Observed peak device bytes allocated by this engine across reverse VJP calls
+   *  (0 if no reverse method has executed yet). */
+  [[nodiscard]] std::size_t peak_reverse_device_bytes() const noexcept;
+
+  /** Cumulative forward CUDA telemetry (initial integral upload + residual evaluations). */
+  [[nodiscard]] DenseCcsdCudaTelemetry forward_telemetry() const noexcept;
+
+  /** Cumulative reverse CUDA telemetry (residual/parameter VJP evaluations). */
+  [[nodiscard]] DenseCcsdCudaTelemetry reverse_telemetry() const noexcept;
 
  private:
   struct Impl;

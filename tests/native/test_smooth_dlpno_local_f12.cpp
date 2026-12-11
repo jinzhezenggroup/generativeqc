@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "generativeqc/generativeqc.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/basis_catalog.hpp"
 #include "posthf/f12_ccsd.hpp"
@@ -15,6 +16,7 @@
 #include "posthf/f12_molecular.hpp"
 #include "posthf/smooth_dlpno_focal.hpp"
 #include "posthf/smooth_dlpno_local_f12.hpp"
+#include "posthf/smooth_dlpno_sparse.hpp"
 
 namespace {
 
@@ -597,6 +599,361 @@ void test_ao_factorized_compressed_ri_trimer_fd() {
           "AO-factorized compressed-RI (H2O)3 directional FD error exceeded 1e-6 Eh/bohr");
 }
 
+#if GENERATIVEQC_HAS_CUDA
+/** Test 6 (#3621 §5): End-to-end CUDA acceleration & public focal device dispatch qualification:
+ *  (a) RHF P4 H2O two-cardinal pair-local E+F CPU-vs-GPU parity (<1e-11 Eh, <1e-10 Eh/bohr),
+ *      exact per-stage & per-component execution_backends, and GPU 4-point Richardson FD (<1e-8);
+ *  (b) Dedicated nonzero GPU parity + 4-point Richardson FD for delta_cv_local, canonical delta_cv,
+ *      and delta_sr;
+ *  (c) Compressed-RI (H2O)3 sparse PNO CCSD-F12b E+F CPU-vs-GPU parity;
+ *  (d) Explicit device_memory_budget_bytes fail-closed enforcement and bounded-budget parity. */
+void test_cuda_pair_local_f12_and_focal_parity_fd_and_budget() {
+  std::cout << "[Test 6] #3621 §5 End-to-end CUDA Pair-Local F12 & Public P4 Focal parity, FD & "
+               "budget...\n";
+  const auto atoms = make_asymmetric_h2o();
+  const std::size_t coord = 4;  // H1 y-coordinate
+  const double h1 = 2.0e-4;
+  const double h2 = 1.0e-4;
+
+  auto build_p4_req = [&](const std::vector<core::Atom>& geom, bool with_forces, bool with_local_cv,
+                          bool with_sr) {
+    f12::F12FocalRequest req{};
+    req.primary_slot.obs_system = build_bundled_obs(geom, "STO-3G");
+    req.primary_slot.cabs_system = build_compact_cabs(geom);
+    req.primary_slot.df_aux_system = build_aux_system(geom, 1.0);
+    req.primary_slot.cardinal = 2;
+    req.primary_slot.slater_beta = 0.9;
+
+    f12::F12BasisSlot hi{};
+    hi.obs_system = build_bundled_obs(geom, "6-31G");
+    hi.cabs_system = build_compact_cabs(geom);
+    hi.df_aux_system = build_aux_system(geom, 1.0);
+    hi.cardinal = 3;
+    hi.slater_beta = 1.0;
+    req.high_cardinal_slot = hi;
+
+    f12::F12BasisSlot cc_slot = hi;
+    cc_slot.cardinal = 2;
+    req.ccsd_slot = cc_slot;
+    req.ccsd_enable_f12 = true;
+    req.n_frozen_core = 1;
+    req.compute_forces = with_forces;
+    req.enforce_internal_stability = false;
+    req.cross_basis_warm_start = true;
+
+    f12::F12AdditiveSlot cv{};
+    cv.obs_system = build_bundled_obs(geom, "6-31G");
+    cv.df_aux_system = build_aux_system(geom, 1.0);
+    cv.options.n_frozen_cv = 0;
+    cv.options.n_frozen_valence = 1;
+    req.delta_cv_slot = cv;
+
+    if (with_sr) {
+      f12::F12AdditiveSlot sr{};
+      sr.obs_system = build_bundled_obs(geom, "STO-3G");
+      sr.df_aux_system = build_aux_system(geom, 1.0);
+      sr.options.n_frozen_valence = 1;
+      req.delta_sr_slot = sr;
+    }
+
+    req.smooth_dlpno.enabled = true;
+    req.smooth_dlpno.use_pair_local_f12 = true;
+    req.smooth_dlpno.use_local_delta_cv = with_local_cv;
+    req.smooth_dlpno.localize_occupied = true;
+    req.smooth_dlpno.enable_pair_screening = true;
+    req.smooth_dlpno.pair_lo = 0.05;
+    req.smooth_dlpno.pair_hi = 0.65;
+    req.smooth_dlpno.enable_local_fitting = true;
+    req.smooth_dlpno.fit_lo = 0.05;
+    req.smooth_dlpno.fit_hi = 0.55;
+    req.smooth_dlpno.fit_gamma = 1.0;
+    req.smooth_dlpno.enable_local_cabs = true;
+    req.smooth_dlpno.cabs_lo = 0.05;
+    req.smooth_dlpno.cabs_hi = 0.55;
+    req.smooth_dlpno.pno_n_lo = 1.0e-4;
+    req.smooth_dlpno.pno_n_hi = 1.0e-2;
+    return req;
+  };
+
+  auto richardson_fd = [&](auto eval_e) {
+    const double ep1 = eval_e(shift_coord(atoms, coord, +h1));
+    const double em1 = eval_e(shift_coord(atoms, coord, -h1));
+    const double ep2 = eval_e(shift_coord(atoms, coord, +h2));
+    const double em2 = eval_e(shift_coord(atoms, coord, -h2));
+    const double d1 = -(ep1 - em1) / (2.0 * h1);
+    const double d2 = -(ep2 - em2) / (2.0 * h2);
+    return (4.0 * d2 - d1) / 3.0;
+  };
+
+  // (a) Full two-cardinal Public P4 pair-local F12b + delta_cv_local + delta_sr: E-only & E+F.
+  const auto cpu_e = f12::execute_f12_focal_cpu(build_p4_req(atoms, false, true, true));
+  const auto gpu_e = f12::execute_f12_focal_cuda_device(build_p4_req(atoms, false, true, true), 0);
+  require(std::abs(gpu_e.mp2_f12_corr_energy) > 1.0e-3 &&
+              std::abs(gpu_e.delta_ccsd_f12b_energy) > 1.0e-4 &&
+              std::abs(gpu_e.delta_cv_energy) > 1.0e-5 && std::abs(gpu_e.delta_sr_energy) > 1.0e-5,
+          "expected nonzero F12, dCC, local dCV, and dSR in CUDA P4 test");
+  require(std::abs(gpu_e.total_energy - cpu_e.total_energy) < 1.0e-11,
+          "CUDA vs CPU P4 E-only total_energy parity exceeded 1e-11 Eh");
+  require(gpu_e.execution_backends.overall_backend == core::kCudaBackend &&
+              gpu_e.execution_backends.energy_backend == core::kCudaBackend &&
+              gpu_e.execution_backends.force_backend == core::kCpuReferenceBackend,
+          "CUDA P4 E-only execution_backends mismatch");
+  require(gpu_e.smooth_cuda_forward_kernels > 0 && gpu_e.smooth_cuda_peak_device_bytes > 0,
+          "expected positive CUDA forward telemetry on P4 E-only");
+
+  const auto cpu_f = f12::execute_f12_focal_cpu(build_p4_req(atoms, true, true, true));
+  const auto gpu_f = f12::execute_f12_focal_cuda_device(build_p4_req(atoms, true, true, true), 0);
+  const double de_tot = std::abs(gpu_f.total_energy - cpu_f.total_energy);
+  const double de_f12 = std::abs(gpu_f.mp2_f12_corr_energy - cpu_f.mp2_f12_corr_energy);
+  const double de_dcc = std::abs(gpu_f.delta_ccsd_f12b_energy - cpu_f.delta_ccsd_f12b_energy);
+  const double de_lcv = std::abs(gpu_f.delta_cv_energy - cpu_f.delta_cv_energy);
+  const double de_sr = std::abs(gpu_f.delta_sr_energy - cpu_f.delta_sr_energy);
+  const double df_tot = max_abs_diff(gpu_f.total_forces, cpu_f.total_forces);
+  require(de_tot < 1.0e-11 && de_f12 < 1.0e-11 && de_dcc < 1.0e-11 && de_lcv < 1.0e-11 &&
+              de_sr < 1.0e-11,
+          "CUDA vs CPU P4 E+F energy parity exceeded 1e-11 Eh");
+  require(df_tot < 1.0e-10, "CUDA vs CPU P4 E+F total force parity exceeded 1e-10 Eh/bohr");
+  require(gpu_f.execution_backends.energy_backend == core::kCudaBackend &&
+              gpu_f.execution_backends.overall_backend == core::kHybridCudaBackend,
+          "CUDA P4 E+F execution_backends must report energy=CUDA, overall=HYBRID_CUDA");
+  require(gpu_f.smooth_cuda_forward_kernels > 0 && gpu_f.smooth_cuda_reverse_kernels > 0 &&
+              gpu_f.smooth_cuda_peak_device_bytes > 0,
+          "expected positive CUDA forward & reverse telemetry on P4 E+F");
+
+  // Component-level parity & GPU 4-point Richardson FD for total, delta_cv_local, and delta_sr.
+  const auto gp1 = f12::execute_f12_focal_cuda_device(
+      build_p4_req(shift_coord(atoms, coord, +h1), false, true, true), 0);
+  const auto gm1 = f12::execute_f12_focal_cuda_device(
+      build_p4_req(shift_coord(atoms, coord, -h1), false, true, true), 0);
+  const auto gp2 = f12::execute_f12_focal_cuda_device(
+      build_p4_req(shift_coord(atoms, coord, +h2), false, true, true), 0);
+  const auto gm2 = f12::execute_f12_focal_cuda_device(
+      build_p4_req(shift_coord(atoms, coord, -h2), false, true, true), 0);
+  auto rich = [&](double ep1, double em1, double ep2, double em2) {
+    const double d1 = -(ep1 - em1) / (2.0 * h1);
+    const double d2 = -(ep2 - em2) / (2.0 * h2);
+    return (4.0 * d2 - d1) / 3.0;
+  };
+  double ana_lcv_f = 0.0, ana_sr_f = 0.0;
+  double df_lcv_cpu_gpu = 0.0, df_sr_cpu_gpu = 0.0;
+  for (std::size_t k = 0; k < gpu_f.components.size(); ++k) {
+    const auto& gc = gpu_f.components[k];
+    const auto& cc = cpu_f.components[k];
+    require(gc.execution_backends.energy_backend == core::kCudaBackend,
+            "expected CUDA energy_backend on GPU focal component " + gc.name);
+    if (gc.name == "delta_cv_local") {
+      ana_lcv_f = gc.forces[coord];
+      df_lcv_cpu_gpu = max_abs_diff(gc.forces, cc.forces);
+    } else if (gc.name == "delta_sr") {
+      ana_sr_f = gc.forces[coord];
+      df_sr_cpu_gpu = max_abs_diff(gc.forces, cc.forces);
+    }
+  }
+  const double fd_gpu_tot =
+      rich(gp1.total_energy, gm1.total_energy, gp2.total_energy, gm2.total_energy);
+  const double fd_gpu_lcv =
+      rich(gp1.delta_cv_energy, gm1.delta_cv_energy, gp2.delta_cv_energy, gm2.delta_cv_energy);
+  const double fd_gpu_sr =
+      rich(gp1.delta_sr_energy, gm1.delta_sr_energy, gp2.delta_sr_energy, gm2.delta_sr_energy);
+  const double err_gpu_tot = std::abs(gpu_f.total_forces[coord] - fd_gpu_tot);
+  const double err_gpu_lcv = std::abs(ana_lcv_f - fd_gpu_lcv);
+  const double err_gpu_sr = std::abs(ana_sr_f - fd_gpu_sr);
+  std::cout << std::scientific << std::setprecision(3) << "  (a) P4 H2O GPU parity: |dE|=" << de_tot
+            << " max|dF|=" << df_tot << " | GPU FD err(TOT=" << err_gpu_tot
+            << ", local_dCV=" << err_gpu_lcv << ", dSR=" << err_gpu_sr
+            << ") Eh/bohr | kernels(F/R)=" << gpu_f.smooth_cuda_forward_kernels << "/"
+            << gpu_f.smooth_cuda_reverse_kernels << " syncs=" << gpu_f.smooth_cuda_sync_count
+            << "\n";
+  require(df_lcv_cpu_gpu < 1.0e-10 && df_sr_cpu_gpu < 1.0e-10,
+          "delta_cv_local / delta_sr GPU vs CPU force parity exceeded 1e-10 Eh/bohr");
+  require(err_gpu_tot < 1.0e-8 && err_gpu_lcv < 1.0e-8 && err_gpu_sr < 1.0e-8,
+          "GPU P4 / local_dCV / dSR 4-point Richardson FD error exceeded 1e-8 Eh/bohr");
+
+  // (b) Dedicated canonical delta_cv GPU parity + GPU 4-point Richardson FD.
+  {
+    const auto cpu_cv = f12::execute_f12_focal_cpu(build_p4_req(atoms, true, false, false));
+    const auto gpu_cv =
+        f12::execute_f12_focal_cuda_device(build_p4_req(atoms, true, false, false), 0);
+    require(std::abs(gpu_cv.delta_cv_energy) > 1.0e-5, "expected nonzero canonical delta_cv");
+    const double de_cv = std::abs(gpu_cv.delta_cv_energy - cpu_cv.delta_cv_energy);
+    double ana_cv = 0.0, df_cv = 0.0;
+    for (std::size_t k = 0; k < gpu_cv.components.size(); ++k) {
+      if (gpu_cv.components[k].name == "delta_cv") {
+        ana_cv = gpu_cv.components[k].forces[coord];
+        df_cv = max_abs_diff(gpu_cv.components[k].forces, cpu_cv.components[k].forces);
+        require(gpu_cv.components[k].execution_backends.energy_backend == core::kCudaBackend,
+                "canonical delta_cv must report CUDA energy_backend");
+      }
+    }
+    const double fd_cv = richardson_fd([&](const std::vector<core::Atom>& g) {
+      return f12::execute_f12_focal_cuda_device(build_p4_req(g, false, false, false), 0)
+          .delta_cv_energy;
+    });
+    const double err_cv_fd = std::abs(ana_cv - fd_cv);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  (b) Canonical delta_cv GPU: |dE|=" << de_cv << " max|dF|=" << df_cv
+              << " GPU FD err=" << err_cv_fd << " Eh/bohr\n";
+    require(de_cv < 1.0e-11 && df_cv < 1.0e-10 && err_cv_fd < 1.0e-8,
+            "canonical delta_cv GPU parity or FD failed");
+  }
+
+  // (c) Compressed-RI (H2O)3 sparse PNO CCSD-F12b E+F CPU-vs-GPU parity.
+  {
+    std::vector<core::Atom> tri_atoms;
+    for (int m = 0; m < 3; ++m) {
+      const double x0 = static_cast<double>(m) * 6.0;
+      const double sgn = (m % 2 == 0) ? 1.0 : -1.0;
+      tri_atoms.push_back(core::Atom{8, {x0, 0.0, 0.0}});
+      tri_atoms.push_back(core::Atom{1, {x0 + 1.43, sgn * 1.11, 0.0}});
+      tri_atoms.push_back(core::Atom{1, {x0 - 1.43, sgn * 1.11, 0.0}});
+    }
+    const auto g_obs = build_bundled_obs(tri_atoms, "6-31G");
+    const auto g_cabs = build_compact_cabs(tri_atoms);
+    const auto g_aux = build_aux_system(tri_atoms, 1.0);
+    SmoothPairLocalF12Options opts{};
+    opts.slater_beta = 1.0;
+    opts.n_frozen_core = 3;
+    opts.enable_f12 = true;
+    opts.include_ccsd = true;
+    opts.compute_forces = true;
+    opts.localize_occupied = true;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 1.0e-2;
+    opts.enable_local_fitting = true;
+    opts.fit_lo = 1.0e-2;
+    opts.fit_hi = 1.0e-1;
+    opts.fit_gamma = 1.0;
+    opts.enable_local_cabs = true;
+    opts.cabs_lo = 1.0e-2;
+    opts.cabs_hi = 1.0e-1;
+    opts.enable_pno_filter = true;
+    opts.pno_n_lo = 1.0e-4;
+    opts.pno_n_hi = 1.0e-2;
+    const auto r_cpu = compute_smooth_pair_local_f12_cpu(g_obs, g_cabs, g_aux, opts);
+    const auto r_gpu = compute_smooth_pair_local_f12_cuda_device(g_obs, g_cabs, g_aux, 0, opts);
+    const double de_t = std::abs(r_gpu.total_energy - r_cpu.total_energy);
+    const double de_c =
+        std::abs(r_gpu.delta_local_ccsd_f12b_energy - r_cpu.delta_local_ccsd_f12b_energy);
+    const double df_t = max_abs_diff(r_gpu.total_forces, r_cpu.total_forces);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  (c) (H2O)3 compressed-RI sparse CCSD-F12b GPU: |dE_tot|=" << de_t
+              << " |dE_dCC|=" << de_c << " max|dF|=" << df_t
+              << " kernels(F/R)=" << r_gpu.cuda_forward_kernels << "/" << r_gpu.cuda_reverse_kernels
+              << "\n";
+    require(de_t < 1.0e-11 && de_c < 1.0e-11 && df_t < 1.0e-10,
+            "(H2O)3 compressed-RI sparse CCSD-F12b GPU parity failed");
+    require(r_gpu.cuda_forward_kernels > 0 && r_gpu.cuda_reverse_kernels > 0,
+            "expected positive forward/reverse CUDA kernels on (H2O)3 sparse CCSD-F12b");
+  }
+
+  // (d) Explicit device_memory_budget_bytes fail-closed enforcement and bounded-chunk parity.
+  {
+    const auto obs = build_bundled_obs(atoms, "6-31G");
+    const auto cabs = build_compact_cabs(atoms);
+    const auto aux = build_aux_system(atoms, 1.0);
+    SmoothPairLocalF12Options opts{};
+    opts.slater_beta = 1.0;
+    opts.n_frozen_core = 1;
+    opts.enable_f12 = true;
+    opts.include_ccsd = true;
+    opts.compute_forces = true;
+    opts.localize_occupied = true;
+    opts.enable_local_fitting = true;
+    opts.fit_lo = 0.05;
+    opts.fit_hi = 0.55;
+    opts.enable_local_cabs = true;
+    opts.cabs_lo = 0.05;
+    opts.cabs_hi = 0.55;
+    opts.enable_pno_filter = true;
+    opts.pno_n_lo = 1.0e-4;
+    opts.pno_n_hi = 1.0e-2;
+
+    SmoothPairLocalF12Options tiny_opts = opts;
+    tiny_opts.device_memory_budget_bytes = 256;
+    bool threw_oom = false;
+    try {
+      (void)compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, tiny_opts);
+    } catch (const generativeqc::Error& err) {
+      threw_oom = (err.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+    } catch (const std::runtime_error&) {
+      threw_oom = true;
+    }
+    require(threw_oom, "tiny device_memory_budget_bytes must fail closed");
+
+    SmoothPairLocalF12Options tiny_host = opts;
+    tiny_host.host_memory_budget_bytes = 256;
+    bool threw_host = false;
+    try {
+      (void)compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, tiny_host);
+    } catch (const std::runtime_error&) {
+      threw_host = true;
+    }
+    require(threw_host, "tiny host_memory_budget_bytes must fail closed");
+
+    SmoothPairLocalF12Options bounded_opts = opts;
+    bounded_opts.device_memory_budget_bytes = 2ULL * 1024ULL * 1024ULL;
+    bounded_opts.host_memory_budget_bytes = 8ULL * 1024ULL * 1024ULL;
+    const auto r_unb = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, opts);
+    const auto r_bnd = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, bounded_opts);
+    const double de_b = std::abs(r_bnd.total_energy - r_unb.total_energy);
+    const double df_b = max_abs_diff(r_bnd.total_forces, r_unb.total_forces);
+
+    // Also test dense-CC path (enable_local_fitting=false, enable_pno_filter=false) at:
+    //  (i) 2 MiB: forces CPU dense-CC fallback cleanly and reports it on cc_execution_backends;
+    //  (ii) 6 MiB: admits RhfCcsdCudaEngine (~4 MiB workspace + integrals) and releases it before
+    //       session.pullback_forces so combined peak stays <= 6 MiB.
+    SmoothPairLocalF12Options dense_opts = opts;
+    dense_opts.enable_local_fitting = false;
+    dense_opts.enable_pno_filter = false;
+    SmoothPairLocalF12Options dense_2m = dense_opts;
+    dense_2m.device_memory_budget_bytes = 2ULL * 1024ULL * 1024ULL;
+    SmoothPairLocalF12Options dense_6m = dense_opts;
+    dense_6m.device_memory_budget_bytes = 6ULL * 1024ULL * 1024ULL;
+    const auto r_dunb = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_opts);
+    const auto r_dfall = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_2m);
+    const auto r_dmid = compute_smooth_pair_local_f12_cuda_device(obs, cabs, aux, 0, dense_6m);
+    const double de_df = std::abs(r_dfall.total_energy - r_dunb.total_energy);
+    const double df_df = max_abs_diff(r_dfall.total_forces, r_dunb.total_forces);
+    const double de_dm = std::abs(r_dmid.total_energy - r_dunb.total_energy);
+    const double df_dm = max_abs_diff(r_dmid.total_forces, r_dunb.total_forces);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  (d) device_memory_budget_bytes: tiny OOM OK | sparse 2 MiB + 8 MiB host |dE|="
+              << de_b << " max|dF|=" << df_b << " peak=" << r_bnd.cuda_peak_device_bytes
+              << " B | dense 2 MiB fallback |dE|=" << de_df << " max|dF|=" << df_df
+              << " peak=" << r_dfall.cuda_peak_device_bytes
+              << " B (F=" << r_dfall.cuda_forward_batches << "/" << r_dfall.cuda_forward_kernels
+              << ",R=" << r_dfall.cuda_reverse_batches << "/" << r_dfall.cuda_reverse_kernels
+              << ",h2d=" << r_dfall.cuda_h2d_bytes << ") | dense 6 MiB CUDA+pullback |dE|=" << de_dm
+              << " max|dF|=" << df_dm << " peak=" << r_dmid.cuda_peak_device_bytes
+              << " B (F=" << r_dmid.cuda_forward_batches << "/" << r_dmid.cuda_forward_kernels
+              << ",R=" << r_dmid.cuda_reverse_batches << "/" << r_dmid.cuda_reverse_kernels
+              << ",h2d=" << r_dmid.cuda_h2d_bytes << ")\n";
+    require(de_b < 1.0e-11 && df_b < 1.0e-10,
+            "2 MiB bounded sparse GPU run diverged from unbounded");
+    require(r_bnd.cuda_peak_device_bytes <= bounded_opts.device_memory_budget_bytes,
+            "2 MiB bounded sparse run exceeded device_memory_budget_bytes");
+    require(de_df < 1.0e-11 && df_df < 1.0e-10,
+            "2 MiB dense CPU-fallback run diverged from unbounded");
+    require(r_dfall.cuda_peak_device_bytes <= dense_2m.device_memory_budget_bytes,
+            "2 MiB dense CPU-fallback run exceeded device_memory_budget_bytes");
+    require(r_dfall.cc_execution_backends.energy_backend == core::kCpuReferenceBackend,
+            "2 MiB tight budget should report CPU dense-CC fallback on cc_execution_backends");
+    require(de_dm < 1.0e-11 && df_dm < 1.0e-10,
+            "6 MiB dense-CUDA+pullback bounded run diverged from unbounded");
+    require(r_dmid.cuda_peak_device_bytes <= dense_6m.device_memory_budget_bytes,
+            "6 MiB dense-CUDA+pullback run exceeded device_memory_budget_bytes");
+    require(r_dmid.cc_execution_backends.energy_backend == core::kCudaBackend,
+            "6 MiB budget should admit dense CUDA CC engine and release it before pullback");
+    require(r_dmid.cuda_forward_kernels > r_dfall.cuda_forward_kernels &&
+                r_dmid.cuda_reverse_kernels > r_dfall.cuda_reverse_kernels &&
+                r_dmid.cuda_h2d_bytes > r_dfall.cuda_h2d_bytes &&
+                r_dmid.cuda_d2h_bytes > r_dfall.cuda_d2h_bytes,
+            "Dense CUDA CC engine must publish forward/reverse kernels and transfers");
+  }
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -606,6 +963,14 @@ int main() {
     test_local_ccsd_f12b_limits_and_fd();
     test_public_p4_two_cardinal_pair_local_f12();
     test_ao_factorized_compressed_ri_trimer_fd();
+#if GENERATIVEQC_HAS_CUDA
+    if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
+      test_cuda_pair_local_f12_and_focal_parity_fd_and_budget();
+    } else {
+      std::cout << "[Test 6] Skipped live CUDA pair-local F12/focal test (no visible CUDA "
+                   "device).\n";
+    }
+#endif
     std::cout << "ALL test_smooth_dlpno_local_f12 TESTS PASSED!\n";
     return 0;
   } catch (const std::exception& ex) {

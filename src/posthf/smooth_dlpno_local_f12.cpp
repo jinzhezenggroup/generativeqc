@@ -22,6 +22,10 @@
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/s_integrals.hpp"
 #include "posthf/f12_runtime.hpp"
+#if GENERATIVEQC_HAS_CUDA
+#include "posthf/f12_ccsd_cuda_kernels.hpp"
+#include "posthf/smooth_dlpno_local_f12_cuda_ops.hpp"
+#endif
 #include "posthf/smooth_dlpno.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 #include "posthf/smooth_dlpno_local_f12_proj.hpp"
@@ -1896,9 +1900,17 @@ f12::MolecularF12RiCotangents finalize_canonical_cotangents(
 
 }  // namespace
 
-SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
+SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
     const core::System& obs_system, const core::System& cabs_system,
-    const core::System& df_aux_system, const SmoothPairLocalF12Options& options) {
+    const core::System& df_aux_system, const SmoothPairLocalF12Options& options, bool use_cuda,
+    int device_id) {
+#if !GENERATIVEQC_HAS_CUDA
+  if (use_cuda) {
+    throw std::runtime_error(
+        "compute_smooth_pair_local_f12_cuda_device requires a CUDA-enabled build");
+  }
+#endif
+  (void)device_id;
   if (obs_system.multiplicity != 1) {
     throw std::invalid_argument(
         "compute_smooth_pair_local_f12_cpu currently requires closed-shell RHF (multiplicity == "
@@ -1981,6 +1993,8 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   f12_opts.allow_empty_cabs = !options.enable_f12;
   f12_opts.host_memory_budget_bytes = options.host_memory_budget_bytes;
   f12_opts.device_memory_budget_bytes = options.device_memory_budget_bytes;
+  f12_opts.use_cuda = use_cuda;
+  f12_opts.cuda_device_id = device_id;
   f12_opts.linalg_plan = plan;
 
   // Only retain the extra OBS-only 3-center panel when the sparse local-CC path can consume it
@@ -1993,6 +2007,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       obs_system, cabs_system, df_aux_system, options.compute_forces, f12_opts,
       /*build_obs_corr_df=*/options.include_ccsd, /*retain_local_f12_domain_data=*/true,
       /*retain_obs_three_center_corr=*/want_sparse_cc_obs_3c);
+#if GENERATIVEQC_HAS_CUDA
+  f12::cuda_ops::MolF12CudaContext* cuda_ctx = use_cuda ? session.cuda_context() : nullptr;
+#endif
   const auto& state = session.state();
   const std::size_t n_occ_full = state.n_occ;
   const auto occ_space = f12::resolve_molecular_occupied_space_cpu(
@@ -2092,26 +2109,46 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   // 2. Extended DF Fock, exchange, and CABS singles on the shared RI frame.
   const auto t_cabs0 = Clock::now();
   namespace cabs_aot = generativeqc::f12::cabs_generated;
-  std::vector<double> fock_arena(
-      cabs_aot::extended_df_fock_arena_elements(n_occ_full, n_ext, n_aux_jk), 0.0);
-  cabs_aot::extended_df_fock_Inputs fock_in{};
-  fock_in.fit = state.fit_occ.data();
-  fock_in.hcore = state.hcore_ri.data();
-  fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
-  const auto fock_out =
-      cabs_aot::run_extended_df_fock_cpu(n_occ_full, n_ext, n_aux_jk, fock_in, fock_arena.data(),
-                                         fock_arena.size(), &detail::dispatch_smooth_gemm);
-  mean_field_work += cabs_aot::extended_df_fock_contraction_work(n_occ_full, n_ext, n_aux_jk);
-  std::vector<double> fock_ri(fock_out.fock, fock_out.fock + n_ri * n_ri);
+  std::vector<double> fock_ri;
+  std::vector<double> exchange_ri;
+#if GENERATIVEQC_HAS_CUDA
+  if (cuda_ctx != nullptr && !state.used_inverse_cholesky_whitening) {
+    f12::cuda_ops::extended_df_fock_cuda(cuda_ctx, n_occ_full, n_ext, n_aux_jk, state.fit_occ,
+                                         state.hcore_ri, state.raw_coulomb_all, fock_ri,
+                                         exchange_ri, mean_field_work);
+  } else
+#endif
+  {
+    std::vector<double> fock_arena(
+        cabs_aot::extended_df_fock_arena_elements(n_occ_full, n_ext, n_aux_jk), 0.0);
+    cabs_aot::extended_df_fock_Inputs fock_in{};
+    fock_in.fit = state.fit_occ.data();
+    fock_in.hcore = state.hcore_ri.data();
+    fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
+    const auto fock_out =
+        cabs_aot::run_extended_df_fock_cpu(n_occ_full, n_ext, n_aux_jk, fock_in, fock_arena.data(),
+                                           fock_arena.size(), &detail::dispatch_smooth_gemm);
+    mean_field_work += cabs_aot::extended_df_fock_contraction_work(n_occ_full, n_ext, n_aux_jk);
+    fock_ri.assign(fock_out.fock, fock_out.fock + n_ri * n_ri);
+    exchange_ri.assign(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
+  }
   f12::validate_and_symmetrize_extended_df_fock_cpu(
       fock_ri, n_ri, n_occ_full, state.orbital_energies_obs, state.jk_metric_condition_number);
-  const std::vector<double> exchange_ri(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
 
   f12::CabsSinglesResult cabs_res{};
   std::vector<double> cabs_singles_forces;
   const bool need_low_order_forces = options.compute_forces && !options.skip_low_order_forces;
   if (f12_active) {
-    cabs_res = f12::solve_cabs_singles_cpu(n_occ_full, n_ri, fock_ri, need_low_order_forces, plan);
+#if GENERATIVEQC_HAS_CUDA
+    if (cuda_ctx != nullptr) {
+      cabs_res = f12::cuda_ops::solve_cabs_singles_ctx_cuda(cuda_ctx, n_occ_full, n_ri, fock_ri,
+                                                            need_low_order_forces, plan);
+    } else
+#endif
+    {
+      cabs_res =
+          f12::solve_cabs_singles_cpu(n_occ_full, n_ri, fock_ri, need_low_order_forces, plan);
+    }
     mean_field_work += cabs_res.contraction_work;
     timing.cabs_singles_sec += elapsed_sec(t_cabs0, Clock::now());
     if (need_low_order_forces) {
@@ -2994,33 +3031,46 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   std::vector<double> select_i(n_occ_full, 0.0), select_j(n_occ_full, 0.0);
 
   double e_f12_uncoupled_total = 0.0;
-  for (std::size_t i = 0; i < n_act; ++i) {
+  struct CudaPairMp2F12Out {
+    bool valid{false};
+    double pair_energy{0.0};
+    std::vector<double> g;
+    std::vector<double> c_direct;
+    std::vector<double> inverse_gap;
+  };
+  auto consume_pair = [&](std::size_t i, std::size_t j, const CudaPairMp2F12Out* cuda_out) {
     const std::size_t i_full = active_occ[i];
-    std::fill(select_i.begin(), select_i.end(), 0.0);
-    select_i[i_full] = 1.0;
+    const std::size_t j_full = active_occ[j];
+    const std::size_t pid = pair_id(i, j);
+    if (use_pair_screened_lmp2 && w_pair[pid] == 0.0) return;
+    const bool diag = (i == j);
+    const auto& blk = pair_blocks[pid];
+    const auto& fop = fit_ops[pid];
+    const std::size_t m_fit = blk.m_aux;
+    const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
+    const bool comp = (pproj != nullptr && pproj->active);
 
-    for (std::size_t j = i; j < n_act; ++j) {
-      const std::size_t j_full = active_occ[j];
-      const std::size_t pid = pair_id(i, j);
-      if (use_pair_screened_lmp2 && w_pair[pid] == 0.0) continue;
-      const bool diag = (i == j);
-      const auto& blk = pair_blocks[pid];
-      const auto& fop = fit_ops[pid];
-      const std::size_t m_fit = blk.m_aux;
-      const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
-      const bool comp = (pproj != nullptr && pproj->active);
+    if (use_pair_screened_lmp2) c_raw[pid].assign(vv, 0.0);
+    std::vector<double> g_ij(vv, 0.0);
+    double e_f12_raw = 0.0;
+    double e_c_diagfock = 0.0;
 
-      if (use_pair_screened_lmp2) c_raw[pid].assign(vv, 0.0);
-      std::vector<double> g_ij(vv, 0.0);
-      double e_f12_raw = 0.0;
-      double e_c_diagfock = 0.0;
-
-      if (m_fit > 0 && blk.has_f12_blocks) {
-        std::vector<double> m_f12_buf, m_f12_sq_buf, m_f12_ovr_buf, m_comm_buf;
-        const double* p_f12 = state.metric_f12.data();
-        const double* p_f12_sq = state.metric_f12_squared.data();
-        const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
-        const double* p_comm = state.metric_double_commutator.data();
+    if (m_fit > 0 && blk.has_f12_blocks) {
+      const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+      const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+      const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
+      const bool have_cuda = (cuda_out != nullptr && cuda_out->valid);
+      std::vector<double> m_f12_buf, m_f12_sq_buf, m_f12_ovr_buf, m_comm_buf;
+      const double* p_f12 = state.metric_f12.data();
+      const double* p_f12_sq = state.metric_f12_squared.data();
+      const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
+      const double* p_comm = state.metric_double_commutator.data();
+      std::vector<double> fock_sub, exch_sub, sel_i_sub, sel_j_sub;
+      const double* p_fock = fock_rot.data();
+      const double* p_exch = exch_rot.data();
+      const double* p_seli = select_i.data();
+      const double* p_selj = select_j.data();
+      if (!have_cuda) {
         if (!fop.use_global_fit) {
           m_f12_buf = gather_aux_submatrix(state.metric_f12, n_aux, fop);
           m_f12_sq_buf = gather_aux_submatrix(state.metric_f12_squared, n_aux, fop);
@@ -3031,14 +3081,6 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
           p_f12_ovr = m_f12_ovr_buf.data();
           p_comm = m_comm_buf.data();
         }
-        const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
-        const std::size_t rv = comp ? pproj->r_vir() : n_vir;
-        const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
-        std::vector<double> fock_sub, exch_sub, sel_i_sub, sel_j_sub;
-        const double* p_fock = fock_rot.data();
-        const double* p_exch = exch_rot.data();
-        const double* p_seli = select_i.data();
-        const double* p_selj = select_j.data();
         if (comp) {
           fock_sub = f12_proj_detail::project_mat_ri_fast(fock_ao_cache, ri_ao_basis, *pproj, plan,
                                                           total_work);
@@ -3054,14 +3096,28 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
           p_exch = exch_sub.data();
           p_seli = sel_i_sub.data();
           p_selj = sel_j_sub.data();
-        } else if (!diag) {
-          std::fill(select_j.begin(), select_j.end(), 0.0);
-          select_j[j_full] = 1.0;
+        } else {
+          std::fill(select_i.begin(), select_i.end(), 0.0);
+          select_i[i_full] = 1.0;
+          if (!diag) {
+            std::fill(select_j.begin(), select_j.end(), 0.0);
+            select_j[j_full] = 1.0;
+          }
         }
-        auto unrot_vir_block = [&](const double* mat_loc, std::vector<double>& mat_can) {
-          f12_proj_detail::unproject_sym_basis_mat(pproj->vir, mat_loc, mat_can, plan);
-        };
-        if (diag) {
+      }
+      auto unrot_vir_block = [&](const double* mat_loc, std::vector<double>& mat_can) {
+        f12_proj_detail::unproject_sym_basis_mat(pproj->vir, mat_loc, mat_can, plan);
+      };
+      if (diag) {
+        const double* g_ptr = nullptr;
+        const double* c_ptr = nullptr;
+        const double* invg_ptr = nullptr;
+        if (have_cuda) {
+          e_f12_raw = cuda_out->pair_energy;
+          g_ptr = cuda_out->g.data();
+          c_ptr = cuda_out->c_direct.data();
+          invg_ptr = cuda_out->inverse_gap.data();
+        } else {
           pair_aot::mp2_f12_diag_Inputs din{};
           din.exchange = p_exch;
           din.fit_i = blk.fit_i.data();
@@ -3081,31 +3137,44 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
                                              pair_arena.size(), &detail::dispatch_smooth_gemm);
           total_work += pair_aot::mp2_f12_diag_contraction_work(ro, rv, rc, m_fit);
           e_f12_raw = dout.pair_energy[0];
-          if (comp) {
-            g_loc_pair[pid].assign(dout.g, dout.g + rv * rv);
-            c_loc_pair[pid].assign(dout.c_direct, dout.c_direct + rv * rv);
-            inv_gap_loc_pair[pid].assign(dout.inverse_gap, dout.inverse_gap + rv * rv);
-            for (std::size_t ab = 0; ab < rv * rv; ++ab) {
-              const double gab = g_loc_pair[pid][ab];
-              const double cv = 0.5 * c_loc_pair[pid][ab];
-              e_c_diagfock -= (2.0 * gab * cv + cv * cv) * inv_gap_loc_pair[pid][ab];
-            }
-            unrot_vir_block(g_loc_pair[pid].data(), g_ij);
-            unrot_vir_block(c_loc_pair[pid].data(), c_raw[pid]);
-            for (std::size_t ab = 0; ab < vv; ++ab) {
-              c_sp_raw[(i * n_act + i) * vv + ab] = 0.5 * c_raw[pid][ab];
-            }
-          } else {
-            std::copy_n(dout.g, vv, g_ij.data());
-            std::copy_n(dout.c_direct, vv, c_raw[pid].data());
-            std::copy_n(dout.inverse_gap, vv, inv_gap_diagfock.data() + pid * vv);
-            for (std::size_t ab = 0; ab < vv; ++ab) {
-              const double gab = g_ij[ab];
-              const double cv = 0.5 * c_raw[pid][ab];
-              c_sp_raw[(i * n_act + i) * vv + ab] = cv;
-              e_c_diagfock -= (2.0 * gab * cv + cv * cv) * inv_gap_diagfock[pid * vv + ab];
-            }
+          g_ptr = dout.g;
+          c_ptr = dout.c_direct;
+          invg_ptr = dout.inverse_gap;
+        }
+        if (comp) {
+          g_loc_pair[pid].assign(g_ptr, g_ptr + rv * rv);
+          c_loc_pair[pid].assign(c_ptr, c_ptr + rv * rv);
+          inv_gap_loc_pair[pid].assign(invg_ptr, invg_ptr + rv * rv);
+          for (std::size_t ab = 0; ab < rv * rv; ++ab) {
+            const double gab = g_loc_pair[pid][ab];
+            const double cv = 0.5 * c_loc_pair[pid][ab];
+            e_c_diagfock -= (2.0 * gab * cv + cv * cv) * inv_gap_loc_pair[pid][ab];
           }
+          unrot_vir_block(g_loc_pair[pid].data(), g_ij);
+          unrot_vir_block(c_loc_pair[pid].data(), c_raw[pid]);
+          for (std::size_t ab = 0; ab < vv; ++ab) {
+            c_sp_raw[(i * n_act + i) * vv + ab] = 0.5 * c_raw[pid][ab];
+          }
+        } else {
+          std::copy_n(g_ptr, vv, g_ij.data());
+          std::copy_n(c_ptr, vv, c_raw[pid].data());
+          std::copy_n(invg_ptr, vv, inv_gap_diagfock.data() + pid * vv);
+          for (std::size_t ab = 0; ab < vv; ++ab) {
+            const double gab = g_ij[ab];
+            const double cv = 0.5 * c_raw[pid][ab];
+            c_sp_raw[(i * n_act + i) * vv + ab] = cv;
+            e_c_diagfock -= (2.0 * gab * cv + cv * cv) * inv_gap_diagfock[pid * vv + ab];
+          }
+        }
+      } else {
+        const double* g_ptr = nullptr;
+        const double* c_ptr = nullptr;
+        const double* invg_ptr = nullptr;
+        if (have_cuda) {
+          e_f12_raw = cuda_out->pair_energy;
+          g_ptr = cuda_out->g.data();
+          c_ptr = cuda_out->c_direct.data();
+          invg_ptr = cuda_out->inverse_gap.data();
         } else {
           pair_aot::mp2_f12_offdiag_Inputs oin{};
           oin.exchange = p_exch;
@@ -3132,101 +3201,286 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
                                                 pair_arena.size(), &detail::dispatch_smooth_gemm);
           total_work += pair_aot::mp2_f12_offdiag_contraction_work(ro, rv, rc, m_fit);
           e_f12_raw = oout.pair_energy[0];
-          if (comp) {
-            g_loc_pair[pid].assign(oout.g, oout.g + rv * rv);
-            c_loc_pair[pid].assign(oout.c_direct, oout.c_direct + rv * rv);
-            inv_gap_loc_pair[pid].assign(oout.inverse_gap, oout.inverse_gap + rv * rv);
-            for (std::size_t a = 0; a < rv; ++a) {
-              for (std::size_t b = 0; b < rv; ++b) {
-                const std::size_t ab = a * rv + b;
-                const std::size_t ba = b * rv + a;
-                const double gab = g_loc_pair[pid][ab];
-                const double gba = g_loc_pair[pid][ba];
-                const double cab = 0.375 * c_loc_pair[pid][ab] + 0.125 * c_loc_pair[pid][ba];
-                const double cba = 0.375 * c_loc_pair[pid][ba] + 0.125 * c_loc_pair[pid][ab];
-                e_c_diagfock -=
-                    2.0 *
-                    ((2.0 * (gab + cab) - (gba + cba)) * (gab + cab) - (2.0 * gab - gba) * gab) *
-                    inv_gap_loc_pair[pid][ab];
-              }
-            }
-            unrot_vir_block(g_loc_pair[pid].data(), g_ij);
-            unrot_vir_block(c_loc_pair[pid].data(), c_raw[pid]);
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              for (std::size_t b = 0; b < n_vir; ++b) {
-                const std::size_t ab = a * n_vir + b;
-                const std::size_t ba = b * n_vir + a;
-                const double cab = 0.375 * c_raw[pid][ab] + 0.125 * c_raw[pid][ba];
-                c_sp_raw[(i * n_act + j) * vv + ab] = cab;
-                c_sp_raw[(j * n_act + i) * vv + ba] = cab;
-              }
-            }
-          } else {
-            std::copy_n(oout.g, vv, g_ij.data());
-            std::copy_n(oout.c_direct, vv, c_raw[pid].data());
-            std::copy_n(oout.inverse_gap, vv, inv_gap_diagfock.data() + pid * vv);
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              for (std::size_t b = 0; b < n_vir; ++b) {
-                const std::size_t ab = a * n_vir + b;
-                const std::size_t ba = b * n_vir + a;
-                const double gab = g_ij[ab];
-                const double gba = g_ij[ba];
-                const double cab = 0.375 * c_raw[pid][ab] + 0.125 * c_raw[pid][ba];
-                const double cba = 0.375 * c_raw[pid][ba] + 0.125 * c_raw[pid][ab];
-                c_sp_raw[(i * n_act + j) * vv + ab] = cab;
-                c_sp_raw[(j * n_act + i) * vv + ba] = cab;
-                e_c_diagfock -=
-                    2.0 *
-                    ((2.0 * (gab + cab) - (gba + cba)) * (gab + cab) - (2.0 * gab - gba) * gab) *
-                    inv_gap_diagfock[pid * vv + ab];
-              }
-            }
-          }
-        }
-      } else if (m_fit > 0) {
-        // Ordinary local MP2 pair integral g_ij = fit_i[:, vir]^T * raw_coul_j[:, vir].
-        const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
-        const std::size_t rv = comp ? pproj->r_vir() : n_vir;
-        const std::size_t rri = comp ? pproj->r_ri() : n_ri;
-        std::vector<double> fi(m_fit * rv, 0.0), rj(m_fit * rv, 0.0);
-        const auto& rc_j = diag ? blk.raw_coul_i : blk.raw_coul_j;
-        for (std::size_t p = 0; p < m_fit; ++p) {
-          std::copy_n(blk.fit_i.data() + p * rri + ro, rv, fi.data() + p * rv);
-          std::copy_n(rc_j.data() + p * rri + ro, rv, rj.data() + p * rv);
+          g_ptr = oout.g;
+          c_ptr = oout.c_direct;
+          invg_ptr = oout.inverse_gap;
         }
         if (comp) {
-          std::vector<double> g_loc(rv * rv, 0.0);
-          tensor::cpu_gemm('T', 'N', rv, rv, m_fit, fi.data(), rj.data(), g_loc.data(), 1.0, 0.0,
-                           plan);
-          total_work += 2 * m_fit * rv * rv;
-          f12_proj_detail::unproject_sym_basis_mat(pproj->vir, g_loc.data(), g_ij, plan);
+          g_loc_pair[pid].assign(g_ptr, g_ptr + rv * rv);
+          c_loc_pair[pid].assign(c_ptr, c_ptr + rv * rv);
+          inv_gap_loc_pair[pid].assign(invg_ptr, invg_ptr + rv * rv);
+          for (std::size_t a = 0; a < rv; ++a) {
+            for (std::size_t b = 0; b < rv; ++b) {
+              const std::size_t ab = a * rv + b;
+              const std::size_t ba = b * rv + a;
+              const double gab = g_loc_pair[pid][ab];
+              const double gba = g_loc_pair[pid][ba];
+              const double cab = 0.375 * c_loc_pair[pid][ab] + 0.125 * c_loc_pair[pid][ba];
+              const double cba = 0.375 * c_loc_pair[pid][ba] + 0.125 * c_loc_pair[pid][ab];
+              e_c_diagfock -=
+                  2.0 *
+                  ((2.0 * (gab + cab) - (gba + cba)) * (gab + cab) - (2.0 * gab - gba) * gab) *
+                  inv_gap_loc_pair[pid][ab];
+            }
+          }
+          unrot_vir_block(g_loc_pair[pid].data(), g_ij);
+          unrot_vir_block(c_loc_pair[pid].data(), c_raw[pid]);
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const std::size_t ab = a * n_vir + b;
+              const std::size_t ba = b * n_vir + a;
+              const double cab = 0.375 * c_raw[pid][ab] + 0.125 * c_raw[pid][ba];
+              c_sp_raw[(i * n_act + j) * vv + ab] = cab;
+              c_sp_raw[(j * n_act + i) * vv + ba] = cab;
+            }
+          }
         } else {
-          tensor::cpu_gemm('T', 'N', n_vir, n_vir, m_fit, fi.data(), rj.data(), g_ij.data(), 1.0,
-                           0.0, plan);
-          total_work += 2 * m_fit * vv;
-        }
-      }
-
-      const double g_scale = use_pair_screened_lmp2 ? w_pair[pid] : 1.0;
-      if (use_pair_screened_lmp2) g_raw_pair[pid] = g_ij;
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t b = 0; b < n_vir; ++b) {
-          const double gval = g_scale * g_ij[a * n_vir + b];
-          g_full[(i * n_act + j) * vv + a * n_vir + b] = gval;
-          if (!diag) {
-            g_full[(j * n_act + i) * vv + b * n_vir + a] = gval;
+          std::copy_n(g_ptr, vv, g_ij.data());
+          std::copy_n(c_ptr, vv, c_raw[pid].data());
+          std::copy_n(invg_ptr, vv, inv_gap_diagfock.data() + pid * vv);
+          for (std::size_t a = 0; a < n_vir; ++a) {
+            for (std::size_t b = 0; b < n_vir; ++b) {
+              const std::size_t ab = a * n_vir + b;
+              const std::size_t ba = b * n_vir + a;
+              const double gab = g_ij[ab];
+              const double gba = g_ij[ba];
+              const double cab = 0.375 * c_raw[pid][ab] + 0.125 * c_raw[pid][ba];
+              const double cba = 0.375 * c_raw[pid][ba] + 0.125 * c_raw[pid][ab];
+              c_sp_raw[(i * n_act + j) * vv + ab] = cab;
+              c_sp_raw[(j * n_act + i) * vv + ba] = cab;
+              e_c_diagfock -=
+                  2.0 *
+                  ((2.0 * (gab + cab) - (gba + cba)) * (gab + cab) - (2.0 * gab - gba) * gab) *
+                  inv_gap_diagfock[pid * vv + ab];
+            }
           }
         }
       }
-      e_f12_raw_pair[pid] = e_f12_raw;
-      e_f12_uncoupled_pair[pid] = f12_active ? (e_f12_raw - e_c_diagfock) : 0.0;
-      const double contrib_unc = w_pair[pid] * e_f12_uncoupled_pair[pid];
-      e_f12_uncoupled_total += contrib_unc;
-      if (diag) {
-        e_f12_occ[i] += contrib_unc;
+    } else if (m_fit > 0) {
+      // Ordinary local MP2 pair integral g_ij = fit_i[:, vir]^T * raw_coul_j[:, vir].
+      const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+      const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+      const std::size_t rri = comp ? pproj->r_ri() : n_ri;
+      std::vector<double> fi(m_fit * rv, 0.0), rj(m_fit * rv, 0.0);
+      const auto& rc_j = diag ? blk.raw_coul_i : blk.raw_coul_j;
+      for (std::size_t p = 0; p < m_fit; ++p) {
+        std::copy_n(blk.fit_i.data() + p * rri + ro, rv, fi.data() + p * rv);
+        std::copy_n(rc_j.data() + p * rri + ro, rv, rj.data() + p * rv);
+      }
+      if (comp) {
+        std::vector<double> g_loc(rv * rv, 0.0);
+        tensor::cpu_gemm('T', 'N', rv, rv, m_fit, fi.data(), rj.data(), g_loc.data(), 1.0, 0.0,
+                         plan);
+        total_work += 2 * m_fit * rv * rv;
+        f12_proj_detail::unproject_sym_basis_mat(pproj->vir, g_loc.data(), g_ij, plan);
       } else {
-        e_f12_occ[i] += 0.5 * contrib_unc;
-        e_f12_occ[j] += 0.5 * contrib_unc;
+        tensor::cpu_gemm('T', 'N', n_vir, n_vir, m_fit, fi.data(), rj.data(), g_ij.data(), 1.0, 0.0,
+                         plan);
+        total_work += 2 * m_fit * vv;
+      }
+    }
+
+    const double g_scale = use_pair_screened_lmp2 ? w_pair[pid] : 1.0;
+    if (use_pair_screened_lmp2) g_raw_pair[pid] = g_ij;
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        const double gval = g_scale * g_ij[a * n_vir + b];
+        g_full[(i * n_act + j) * vv + a * n_vir + b] = gval;
+        if (!diag) {
+          g_full[(j * n_act + i) * vv + b * n_vir + a] = gval;
+        }
+      }
+    }
+    e_f12_raw_pair[pid] = e_f12_raw;
+    e_f12_uncoupled_pair[pid] = f12_active ? (e_f12_raw - e_c_diagfock) : 0.0;
+    const double contrib_unc = w_pair[pid] * e_f12_uncoupled_pair[pid];
+    e_f12_uncoupled_total += contrib_unc;
+    if (diag) {
+      e_f12_occ[i] += contrib_unc;
+    } else {
+      e_f12_occ[i] += 0.5 * contrib_unc;
+      e_f12_occ[j] += 0.5 * contrib_unc;
+    }
+  };
+
+#if GENERATIVEQC_HAS_CUDA
+  // Windowed GPU execution of active pairs' MP2-F12/3C(FIX) forward AOT kernels (#3621 §5).
+  // Each window's scratch and output buffers are consumed and released before admitting the next
+  // window so peak host staging stays strictly bounded across windows while preserving canonical
+  // (i, j) pair summation order.
+  if (cuda_ctx != nullptr && f12_active) {
+    struct CudaPairMp2Scratch {
+      std::vector<double> m_f12, m_f12_sq, m_f12_ovr, m_comm;
+      std::vector<double> fock_sub, exch_sub, sel_i, sel_j;
+    };
+    struct CudaFwdPairRef {
+      std::size_t i{0};
+      std::size_t j{0};
+      std::size_t pid{0};
+    };
+    const std::size_t rem_host_fwd_budget =
+        (options.host_memory_budget_bytes > 0)
+            ? ((options.host_memory_budget_bytes > estimated_retained_host_bytes)
+                   ? (options.host_memory_budget_bytes - estimated_retained_host_bytes)
+                   : 0)
+            : (64ULL << 20);
+    const std::size_t kHostFwdWindowCapBytes =
+        std::min<std::size_t>(64ULL << 20, rem_host_fwd_budget);
+    std::vector<CudaFwdPairRef> win_refs;
+    std::size_t acc_bytes = 0;
+
+    auto flush_gpu_window = [&]() {
+      if (win_refs.empty()) return;
+      const std::size_t wlen = win_refs.size();
+      std::vector<CudaPairMp2Scratch> scratches(wlen);
+      std::vector<CudaPairMp2F12Out> win_outs(wlen);
+      std::vector<cuda_ops::PairLocalMp2F12ForwardItem> gpu_items;
+      gpu_items.reserve(wlen);
+      for (std::size_t wi = 0; wi < wlen; ++wi) {
+        const auto& ref = win_refs[wi];
+        const std::size_t i = ref.i;
+        const std::size_t j = ref.j;
+        const std::size_t pid = ref.pid;
+        const std::size_t i_full = active_occ[i];
+        const std::size_t j_full = active_occ[j];
+        const bool diag = (i == j);
+        const auto& blk = pair_blocks[pid];
+        const auto& fop = fit_ops[pid];
+        const std::size_t m_fit = blk.m_aux;
+        const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
+        const bool comp = (pproj != nullptr && pproj->active);
+        const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+        const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+        const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
+
+        auto& sc = scratches[wi];
+        const double* p_f12 = state.metric_f12.data();
+        const double* p_f12_sq = state.metric_f12_squared.data();
+        const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
+        const double* p_comm = state.metric_double_commutator.data();
+        if (!fop.use_global_fit) {
+          sc.m_f12 = gather_aux_submatrix(state.metric_f12, n_aux, fop);
+          sc.m_f12_sq = gather_aux_submatrix(state.metric_f12_squared, n_aux, fop);
+          sc.m_f12_ovr = gather_aux_submatrix(state.metric_f12_over_coulomb, n_aux, fop);
+          sc.m_comm = gather_aux_submatrix(state.metric_double_commutator, n_aux, fop);
+          p_f12 = sc.m_f12.data();
+          p_f12_sq = sc.m_f12_sq.data();
+          p_f12_ovr = sc.m_f12_ovr.data();
+          p_comm = sc.m_comm.data();
+        }
+        const double* p_fock = fock_rot.data();
+        const double* p_exch = exch_rot.data();
+        sc.sel_i.assign(ro, 0.0);
+        if (comp) {
+          sc.fock_sub = f12_proj_detail::project_mat_ri_fast(fock_ao_cache, ri_ao_basis, *pproj,
+                                                             plan, total_work);
+          sc.exch_sub = f12_proj_detail::project_mat_ri_fast(exch_ao_cache, ri_ao_basis, *pproj,
+                                                             plan, total_work);
+          sc.sel_i[pproj->local_i] = 1.0;
+          if (!diag) {
+            sc.sel_j.assign(ro, 0.0);
+            sc.sel_j[pproj->local_j] = 1.0;
+          }
+          p_fock = sc.fock_sub.data();
+          p_exch = sc.exch_sub.data();
+        } else {
+          sc.sel_i[i_full] = 1.0;
+          if (!diag) {
+            sc.sel_j.assign(ro, 0.0);
+            sc.sel_j[j_full] = 1.0;
+          }
+        }
+        auto& out_slot = win_outs[wi];
+        out_slot.valid = true;
+        out_slot.g.assign(rv * rv, 0.0);
+        out_slot.c_direct.assign(rv * rv, 0.0);
+        out_slot.inverse_gap.assign(rv * rv, 0.0);
+        gpu_items.push_back(cuda_ops::PairLocalMp2F12ForwardItem{
+            .diagonal = diag,
+            .ro = ro,
+            .rv = rv,
+            .rc = rc,
+            .m_fit = m_fit,
+            .fock = p_fock,
+            .exchange = p_exch,
+            .fit_i = blk.fit_i.data(),
+            .fit_j = diag ? nullptr : blk.fit_j.data(),
+            .raw_coul_i = diag ? blk.raw_coul_i.data() : nullptr,
+            .raw_coul_j = diag ? nullptr : blk.raw_coul_j.data(),
+            .raw_f12_i = blk.raw_f12_i.data(),
+            .raw_f12_j = diag ? nullptr : blk.raw_f12_j.data(),
+            .raw_f12_sq_i = blk.raw_f12_sq_i.data(),
+            .raw_f12_sq_j = diag ? nullptr : blk.raw_f12_sq_j.data(),
+            .raw_f12_over_i = blk.raw_f12_over_i.data(),
+            .raw_f12_over_j = diag ? nullptr : blk.raw_f12_over_j.data(),
+            .raw_comm_i = blk.raw_comm_i.data(),
+            .raw_comm_j = diag ? nullptr : blk.raw_comm_j.data(),
+            .metric_f12 = p_f12,
+            .metric_f12_sq = p_f12_sq,
+            .metric_f12_over = p_f12_ovr,
+            .metric_comm = p_comm,
+            .select_i = sc.sel_i.data(),
+            .select_j = diag ? nullptr : sc.sel_j.data(),
+            .pair_energy_out = &out_slot.pair_energy,
+            .g_out = out_slot.g.data(),
+            .c_direct_out = out_slot.c_direct.data(),
+            .inverse_gap_out = out_slot.inverse_gap.data(),
+        });
+      }
+      cuda_ops::run_pair_local_mp2_f12_forward_batch_cuda(cuda_ctx, gpu_items, total_work);
+      for (std::size_t wi = 0; wi < wlen; ++wi) {
+        consume_pair(win_refs[wi].i, win_refs[wi].j, &win_outs[wi]);
+      }
+      win_refs.clear();
+      acc_bytes = 0;
+    };
+
+    for (std::size_t i = 0; i < n_act; ++i) {
+      for (std::size_t j = i; j < n_act; ++j) {
+        const std::size_t pid = pair_id(i, j);
+        if (use_pair_screened_lmp2 && w_pair[pid] == 0.0) continue;
+        const bool diag = (i == j);
+        const auto& blk = pair_blocks[pid];
+        const auto& fop = fit_ops[pid];
+        const std::size_t m_fit = blk.m_aux;
+        if (m_fit == 0 || !blk.has_f12_blocks) {
+          flush_gpu_window();
+          consume_pair(i, j, nullptr);
+          continue;
+        }
+        const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
+        const bool comp = (pproj != nullptr && pproj->active);
+        const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+        const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+        const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
+        const std::size_t r_ri_p = ro + rv + rc;
+        // Charge per-pair scratch + simultaneously live packed host_in/host_out + window out_slot
+        // + per-pair `in_off`/`out_off` offset entries (`2 * sizeof(std::size_t)`).
+        const std::size_t host_elems = (comp ? 4 : 2) * r_ri_p * r_ri_p +
+                                       (diag ? 6 : 11) * m_fit * r_ri_p +
+                                       (fop.use_global_fit ? 4 : 8) * m_fit * m_fit +
+                                       2 * (diag ? 1 : 2) * ro + 6 * rv * rv + 2;
+        const std::size_t nb = host_elems * sizeof(double) + 2 * sizeof(std::size_t);
+        if (options.host_memory_budget_bytes > 0 && nb > kHostFwdWindowCapBytes) {
+          // Exceeds remaining host budget for GPU staging: consume on bounded CPU path in order.
+          flush_gpu_window();
+          consume_pair(i, j, nullptr);
+          continue;
+        }
+        if (!win_refs.empty() && acc_bytes + nb > kHostFwdWindowCapBytes) {
+          flush_gpu_window();
+        }
+        win_refs.push_back(CudaFwdPairRef{i, j, pid});
+        acc_bytes += nb;
+      }
+    }
+    flush_gpu_window();
+  } else
+#endif
+  {
+    for (std::size_t i = 0; i < n_act; ++i) {
+      for (std::size_t j = i; j < n_act; ++j) {
+        consume_pair(i, j, nullptr);
       }
     }
   }
@@ -5800,6 +6054,204 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
     f12_proj_detail::RiMatAoAdj fock_madj(ri_ao_basis);
     f12_proj_detail::RiMatAoAdj exch_madj(ri_ao_basis);
     f12_proj_detail::RiSliceAoAdj gc_slice_adj(ri_slice_cache, ri_ao_basis);
+#if GENERATIVEQC_HAS_CUDA
+    struct CudaPairVjpSlot {
+      bool populated{false};
+      std::vector<double> m_f12_buf, m_f12_sq_buf, m_f12_ovr_buf, m_comm_buf;
+      std::vector<double> fock_sub, exch_sub, sel_i_sub, sel_j_sub;
+      std::vector<double> bar_fock, bar_exchange;
+      std::vector<double> bar_fit_i, bar_fit_j;
+      std::vector<double> bar_rc_i, bar_rc_j;
+      std::vector<double> bar_f12_i, bar_f12_j;
+      std::vector<double> bar_f12_sq_i, bar_f12_sq_j;
+      std::vector<double> bar_f12_ovr_i, bar_f12_ovr_j;
+      std::vector<double> bar_comm_i, bar_comm_j;
+      std::vector<double> bar_m_f12, bar_m_f12_sq, bar_m_f12_ovr, bar_m_comm;
+    };
+    struct CudaVjpPairRef {
+      std::size_t i{0};
+      std::size_t j{0};
+      std::size_t pid{0};
+      std::size_t est_host_bytes{0};
+    };
+    std::vector<CudaVjpPairRef> vjp_queue;
+    std::vector<std::size_t> pid_to_queue_pos(n_pairs, std::numeric_limits<std::size_t>::max());
+    if (cuda_ctx != nullptr && !bar_w_pair_f12_unc.empty()) {
+      vjp_queue.reserve(n_pairs);
+      for (std::size_t i = 0; i < n_act; ++i) {
+        for (std::size_t j = i; j < n_act; ++j) {
+          const std::size_t pid = pair_id(i, j);
+          if (use_pair_screened_lmp2 && w_pair[pid] == 0.0) continue;
+          const auto& blk = pair_blocks[pid];
+          const std::size_t m_fit = blk.m_aux;
+          const double w_unc = bar_w_pair_f12_unc[pid];
+          if (m_fit == 0 || !blk.has_f12_blocks || w_unc == 0.0) continue;
+          const bool diag = (i == j);
+          const SmoothRiPairProj* pproj = use_pair_compressed_ri ? &pair_proj[pid] : nullptr;
+          const bool comp = (pproj != nullptr && pproj->active);
+          const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
+          const std::size_t rv = comp ? pproj->r_vir() : n_vir;
+          const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
+          const std::size_t r_ri_p = ro + rv + rc;
+          // Charge slot inputs/outputs AND simultaneously live packed `host_in` + `host_out`
+          // staging inside `run_pair_local_mp2_f12_vjp_batch_cuda` (#3621 §5).
+          const std::size_t host_elems =
+              (comp ? 8 : 6) * r_ri_p * r_ri_p + 3 * (diag ? 6 : 11) * m_fit * r_ri_p +
+              (fit_ops[pid].use_global_fit ? 12 : 16) * m_fit * m_fit + 2 * (diag ? 1 : 2) * ro;
+          pid_to_queue_pos[pid] = vjp_queue.size();
+          vjp_queue.push_back(CudaVjpPairRef{i, j, pid, host_elems * sizeof(double)});
+        }
+      }
+    }
+    const std::size_t rem_host_vjp_budget =
+        (options.host_memory_budget_bytes > 0)
+            ? ((options.host_memory_budget_bytes > estimated_retained_host_bytes)
+                   ? (options.host_memory_budget_bytes - estimated_retained_host_bytes)
+                   : 0)
+            : (64ULL << 20);
+    const std::size_t kHostVjpWindowCapBytes =
+        std::min<std::size_t>(64ULL << 20, rem_host_vjp_budget);
+    std::vector<CudaPairVjpSlot> cuda_vjp_window;
+    std::size_t win_begin = 0;
+    std::size_t win_end = 0;
+    auto ensure_cuda_vjp_window = [&](std::size_t target_pid) -> CudaPairVjpSlot* {
+      const std::size_t qpos = pid_to_queue_pos[target_pid];
+      if (qpos == std::numeric_limits<std::size_t>::max()) return nullptr;
+      if (options.host_memory_budget_bytes > 0 &&
+          vjp_queue[qpos].est_host_bytes > kHostVjpWindowCapBytes) {
+        // Fall back to exact single-pair CPU VJP when even one CUDA VJP staging item would
+        // exceed the remaining host_memory_budget_bytes.
+        return nullptr;
+      }
+      if (qpos < win_begin || qpos >= win_end) {
+        cuda_vjp_window.clear();
+        win_begin = qpos;
+        std::size_t acc_bytes = 0;
+        win_end = qpos;
+        while (win_end < vjp_queue.size()) {
+          const std::size_t nb = vjp_queue[win_end].est_host_bytes;
+          if (win_end > win_begin && acc_bytes + nb > kHostVjpWindowCapBytes) break;
+          if (options.host_memory_budget_bytes > 0 && acc_bytes + nb > kHostVjpWindowCapBytes) {
+            break;
+          }
+          acc_bytes += nb;
+          ++win_end;
+        }
+        if (win_end == win_begin) return nullptr;
+        const std::size_t wlen = win_end - win_begin;
+        cuda_vjp_window.resize(wlen);
+        std::vector<cuda_ops::PairLocalMp2F12VjpItem> vjp_items;
+        vjp_items.reserve(wlen);
+        for (std::size_t wi = 0; wi < wlen; ++wi) {
+          const auto& ref = vjp_queue[win_begin + wi];
+          const std::size_t qi = ref.i;
+          const std::size_t qj = ref.j;
+          const std::size_t qpid = ref.pid;
+          const std::size_t qi_full = active_occ[qi];
+          const std::size_t qj_full = active_occ[qj];
+          const bool qdiag = (qi == qj);
+          const auto& qblk = pair_blocks[qpid];
+          const std::size_t qm_fit = qblk.m_aux;
+          const double qw_unc = bar_w_pair_f12_unc[qpid];
+          const auto& qfop = fit_ops[qpid];
+          const SmoothRiPairProj* qpproj = use_pair_compressed_ri ? &pair_proj[qpid] : nullptr;
+          const bool qcomp = (qpproj != nullptr && qpproj->active);
+          const std::size_t qro = qcomp ? qpproj->r_occ() : n_occ_full;
+          const std::size_t qrv = qcomp ? qpproj->r_vir() : n_vir;
+          const std::size_t qrc = qcomp ? qpproj->r_cabs() : n_cabs;
+          auto& slot = cuda_vjp_window[wi];
+          slot.populated = true;
+          const double* p_f12 = state.metric_f12.data();
+          const double* p_f12_sq = state.metric_f12_squared.data();
+          const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
+          const double* p_comm = state.metric_double_commutator.data();
+          if (!qfop.use_global_fit) {
+            slot.m_f12_buf = gather_aux_submatrix(state.metric_f12, n_aux, qfop);
+            slot.m_f12_sq_buf = gather_aux_submatrix(state.metric_f12_squared, n_aux, qfop);
+            slot.m_f12_ovr_buf = gather_aux_submatrix(state.metric_f12_over_coulomb, n_aux, qfop);
+            slot.m_comm_buf = gather_aux_submatrix(state.metric_double_commutator, n_aux, qfop);
+            p_f12 = slot.m_f12_buf.data();
+            p_f12_sq = slot.m_f12_sq_buf.data();
+            p_f12_ovr = slot.m_f12_ovr_buf.data();
+            p_comm = slot.m_comm_buf.data();
+          }
+          const double* p_fock = fock_rot.data();
+          const double* p_exch = exch_rot.data();
+          if (qcomp) {
+            slot.fock_sub = f12_proj_detail::project_mat_ri_fast(fock_ao_cache, ri_ao_basis,
+                                                                 *qpproj, plan, total_work);
+            slot.exch_sub = f12_proj_detail::project_mat_ri_fast(exch_ao_cache, ri_ao_basis,
+                                                                 *qpproj, plan, total_work);
+            slot.sel_i_sub.assign(qro, 0.0);
+            slot.sel_i_sub[qpproj->local_i] = 1.0;
+            if (!qdiag) {
+              slot.sel_j_sub.assign(qro, 0.0);
+              slot.sel_j_sub[qpproj->local_j] = 1.0;
+            }
+            p_fock = slot.fock_sub.data();
+            p_exch = slot.exch_sub.data();
+          } else {
+            slot.sel_i_sub.assign(qro, 0.0);
+            slot.sel_i_sub[qi_full] = 1.0;
+            if (!qdiag) {
+              slot.sel_j_sub.assign(qro, 0.0);
+              slot.sel_j_sub[qj_full] = 1.0;
+            }
+          }
+          cuda_ops::PairLocalMp2F12VjpItem item{};
+          item.diagonal = qdiag;
+          item.ro = qro;
+          item.rv = qrv;
+          item.rc = qrc;
+          item.m_fit = qm_fit;
+          item.bar_pair_energy = qw_unc;
+          item.fock = p_fock;
+          item.exchange = p_exch;
+          item.fit_i = qblk.fit_i.data();
+          item.fit_j = qdiag ? nullptr : qblk.fit_j.data();
+          item.raw_coul_i = qdiag ? qblk.raw_coul_i.data() : nullptr;
+          item.raw_coul_j = qdiag ? nullptr : qblk.raw_coul_j.data();
+          item.raw_f12_i = qblk.raw_f12_i.data();
+          item.raw_f12_j = qdiag ? nullptr : qblk.raw_f12_j.data();
+          item.raw_f12_sq_i = qblk.raw_f12_sq_i.data();
+          item.raw_f12_sq_j = qdiag ? nullptr : qblk.raw_f12_sq_j.data();
+          item.raw_f12_over_i = qblk.raw_f12_over_i.data();
+          item.raw_f12_over_j = qdiag ? nullptr : qblk.raw_f12_over_j.data();
+          item.raw_comm_i = qblk.raw_comm_i.data();
+          item.raw_comm_j = qdiag ? nullptr : qblk.raw_comm_j.data();
+          item.metric_f12 = p_f12;
+          item.metric_f12_sq = p_f12_sq;
+          item.metric_f12_over = p_f12_ovr;
+          item.metric_comm = p_comm;
+          item.select_i = slot.sel_i_sub.data();
+          item.select_j = qdiag ? nullptr : slot.sel_j_sub.data();
+          item.bar_fock_out = &slot.bar_fock;
+          item.bar_exchange_out = &slot.bar_exchange;
+          item.bar_fit_i_out = &slot.bar_fit_i;
+          item.bar_fit_j_out = qdiag ? nullptr : &slot.bar_fit_j;
+          item.bar_raw_coul_i_out = qdiag ? &slot.bar_rc_i : nullptr;
+          item.bar_raw_coul_j_out = qdiag ? nullptr : &slot.bar_rc_j;
+          item.bar_raw_f12_i_out = &slot.bar_f12_i;
+          item.bar_raw_f12_j_out = qdiag ? nullptr : &slot.bar_f12_j;
+          item.bar_raw_f12_sq_i_out = &slot.bar_f12_sq_i;
+          item.bar_raw_f12_sq_j_out = qdiag ? nullptr : &slot.bar_f12_sq_j;
+          item.bar_raw_f12_over_i_out = &slot.bar_f12_ovr_i;
+          item.bar_raw_f12_over_j_out = qdiag ? nullptr : &slot.bar_f12_ovr_j;
+          item.bar_raw_comm_i_out = &slot.bar_comm_i;
+          item.bar_raw_comm_j_out = qdiag ? nullptr : &slot.bar_comm_j;
+          item.bar_metric_f12_out = &slot.bar_m_f12;
+          item.bar_metric_f12_sq_out = &slot.bar_m_f12_sq;
+          item.bar_metric_f12_over_out = &slot.bar_m_f12_ovr;
+          item.bar_metric_comm_out = &slot.bar_m_comm;
+          vjp_items.push_back(item);
+        }
+        if (!vjp_items.empty()) {
+          cuda_ops::run_pair_local_mp2_f12_vjp_batch_cuda(cuda_ctx, vjp_items, total_work);
+        }
+      }
+      return &cuda_vjp_window[qpos - win_begin];
+    };
+#endif
     for (std::size_t i = 0; i < n_act; ++i) {
       const std::size_t i_full = active_occ[i];
       std::fill(select_i.begin(), select_i.end(), 0.0);
@@ -5933,49 +6385,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         // Optional pullback of `w_unc * (e_f12_raw - e_c_diagfock)` (for local MP2-F12!).
         const double w_unc = bar_w_pair_f12_unc.empty() ? 0.0 : bar_w_pair_f12_unc[pid];
         if (has_f12 && w_unc != 0.0) {
-          std::vector<double> m_f12_buf, m_f12_sq_buf, m_f12_ovr_buf, m_comm_buf;
-          const double* p_f12 = state.metric_f12.data();
-          const double* p_f12_sq = state.metric_f12_squared.data();
-          const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
-          const double* p_comm = state.metric_double_commutator.data();
-          if (!fop.use_global_fit) {
-            m_f12_buf = gather_aux_submatrix(state.metric_f12, n_aux, fop);
-            m_f12_sq_buf = gather_aux_submatrix(state.metric_f12_squared, n_aux, fop);
-            m_f12_ovr_buf = gather_aux_submatrix(state.metric_f12_over_coulomb, n_aux, fop);
-            m_comm_buf = gather_aux_submatrix(state.metric_double_commutator, n_aux, fop);
-            p_f12 = m_f12_buf.data();
-            p_f12_sq = m_f12_sq_buf.data();
-            p_f12_ovr = m_f12_ovr_buf.data();
-            p_comm = m_comm_buf.data();
-          }
           const std::size_t ro = comp ? pproj->r_occ() : n_occ_full;
           const std::size_t rc = comp ? pproj->r_cabs() : n_cabs;
-          std::vector<double> fock_sub, exch_sub, sel_i_sub, sel_j_sub;
           std::vector<double> bar_fock_sub(comp ? (r_ri * r_ri) : 0, 0.0);
           std::vector<double> bar_exch_sub(comp ? (r_ri * r_ri) : 0, 0.0);
-          const double* p_fock = fock_rot.data();
-          const double* p_exch = exch_rot.data();
-          const double* p_seli = select_i.data();
-          const double* p_selj = select_j.data();
-          if (comp) {
-            fock_sub = f12_proj_detail::project_mat_ri_fast(fock_ao_cache, ri_ao_basis, *pproj,
-                                                            plan, total_work);
-            exch_sub = f12_proj_detail::project_mat_ri_fast(exch_ao_cache, ri_ao_basis, *pproj,
-                                                            plan, total_work);
-            sel_i_sub.assign(ro, 0.0);
-            sel_i_sub[pproj->local_i] = 1.0;
-            if (!diag) {
-              sel_j_sub.assign(ro, 0.0);
-              sel_j_sub[pproj->local_j] = 1.0;
-            }
-            p_fock = fock_sub.data();
-            p_exch = exch_sub.data();
-            p_seli = sel_i_sub.data();
-            p_selj = sel_j_sub.data();
-          } else if (!diag) {
-            std::fill(select_j.begin(), select_j.end(), 0.0);
-            select_j[j_full] = 1.0;
-          }
           auto accum_fe = [&](const double* bf_sub, const double* be_sub) {
             if (comp) {
               for (std::size_t k = 0; k < r_ri * r_ri; ++k) {
@@ -5989,45 +6402,174 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
               }
             }
           };
-          // Part A: +w_unc * d(e_f12_raw) via compiler-generated mp2_f12_{diag,offdiag}_vjp.
-          if (diag) {
-            pair_aot::mp2_f12_diag_vjp_Inputs dv{};
-            dv.bar_pair_energy = &w_unc;
-            dv.exchange = p_exch;
-            dv.fit_i = blk.fit_i.data();
-            dv.fock = p_fock;
-            dv.metric_double_commutator = p_comm;
-            dv.metric_f12 = p_f12;
-            dv.metric_f12_over_coulomb = p_f12_ovr;
-            dv.metric_f12_squared = p_f12_sq;
-            dv.raw_coulomb_i = blk.raw_coul_i.data();
-            dv.raw_double_commutator_i = blk.raw_comm_i.data();
-            dv.raw_f12_i = blk.raw_f12_i.data();
-            dv.raw_f12_over_coulomb_i = blk.raw_f12_over_i.data();
-            dv.raw_f12_squared_i = blk.raw_f12_sq_i.data();
-            dv.select_i = p_seli;
-            const auto dvo = pair_aot::run_mp2_f12_diag_vjp_cpu(
-                ro, rv, rc, m_fit, dv, pair_arena.data(), pair_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(ro, rv, rc, m_fit);
-            accum_fe(dvo.bar_fock, dvo.bar_exchange);
-            for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
-              bar_fit_i[k] += dvo.bar_fit_i[k];
-              bar_rc_i[k] += dvo.bar_raw_coulomb_i[k];
-              bar_f12_i[k] += dvo.bar_raw_f12_i[k];
-              bar_f12_sq_i[k] += dvo.bar_raw_f12_squared_i[k];
-              bar_f12_ovr_i[k] += dvo.bar_raw_f12_over_coulomb_i[k];
-              bar_comm_i[k] += dvo.bar_raw_double_commutator_i[k];
+          bool used_cuda_vjp = false;
+#if GENERATIVEQC_HAS_CUDA
+          if (auto* slot_ptr = ensure_cuda_vjp_window(pid);
+              slot_ptr != nullptr && slot_ptr->populated) {
+            auto& slot = *slot_ptr;
+            accum_fe(slot.bar_fock.data(), slot.bar_exchange.data());
+            if (diag) {
+              for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
+                bar_fit_i[k] += slot.bar_fit_i[k];
+                bar_rc_i[k] += slot.bar_rc_i[k];
+                bar_f12_i[k] += slot.bar_f12_i[k];
+                bar_f12_sq_i[k] += slot.bar_f12_sq_i[k];
+                bar_f12_ovr_i[k] += slot.bar_f12_ovr_i[k];
+                bar_comm_i[k] += slot.bar_comm_i[k];
+              }
+            } else {
+              for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
+                bar_fit_i[k] += slot.bar_fit_i[k];
+                bar_fit_j[k] += slot.bar_fit_j[k];
+                bar_rc_j[k] += slot.bar_rc_j[k];
+                bar_f12_i[k] += slot.bar_f12_i[k];
+                bar_f12_j[k] += slot.bar_f12_j[k];
+                bar_f12_sq_i[k] += slot.bar_f12_sq_i[k];
+                bar_f12_sq_j[k] += slot.bar_f12_sq_j[k];
+                bar_f12_ovr_i[k] += slot.bar_f12_ovr_i[k];
+                bar_f12_ovr_j[k] += slot.bar_f12_ovr_j[k];
+                bar_comm_i[k] += slot.bar_comm_i[k];
+                bar_comm_j[k] += slot.bar_comm_j[k];
+              }
             }
-            scatter_aux_submatrix_add(dvo.bar_metric_f12, fop, n_aux, acc.bar_metric_f12);
-            scatter_aux_submatrix_add(dvo.bar_metric_f12_squared, fop, n_aux,
-                                      acc.bar_metric_f12_sq);
-            scatter_aux_submatrix_add(dvo.bar_metric_f12_over_coulomb, fop, n_aux,
+            scatter_aux_submatrix_add(slot.bar_m_f12.data(), fop, n_aux, acc.bar_metric_f12);
+            scatter_aux_submatrix_add(slot.bar_m_f12_sq.data(), fop, n_aux, acc.bar_metric_f12_sq);
+            scatter_aux_submatrix_add(slot.bar_m_f12_ovr.data(), fop, n_aux,
                                       acc.bar_metric_f12_ovr);
-            scatter_aux_submatrix_add(dvo.bar_metric_double_commutator, fop, n_aux,
-                                      acc.bar_metric_comm);
-            // Part B: -w_unc * d(e_c_diagfock) cancels diagonal-Fock coupling in the exact same
-            // reduced basis before pullback_mat_ri!
+            scatter_aux_submatrix_add(slot.bar_m_comm.data(), fop, n_aux, acc.bar_metric_comm);
+            slot = CudaPairVjpSlot{};
+            used_cuda_vjp = true;
+          }
+#endif
+          if (!used_cuda_vjp) {
+            std::vector<double> m_f12_buf, m_f12_sq_buf, m_f12_ovr_buf, m_comm_buf;
+            const double* p_f12 = state.metric_f12.data();
+            const double* p_f12_sq = state.metric_f12_squared.data();
+            const double* p_f12_ovr = state.metric_f12_over_coulomb.data();
+            const double* p_comm = state.metric_double_commutator.data();
+            if (!fop.use_global_fit) {
+              m_f12_buf = gather_aux_submatrix(state.metric_f12, n_aux, fop);
+              m_f12_sq_buf = gather_aux_submatrix(state.metric_f12_squared, n_aux, fop);
+              m_f12_ovr_buf = gather_aux_submatrix(state.metric_f12_over_coulomb, n_aux, fop);
+              m_comm_buf = gather_aux_submatrix(state.metric_double_commutator, n_aux, fop);
+              p_f12 = m_f12_buf.data();
+              p_f12_sq = m_f12_sq_buf.data();
+              p_f12_ovr = m_f12_ovr_buf.data();
+              p_comm = m_comm_buf.data();
+            }
+            std::vector<double> fock_sub, exch_sub, sel_i_sub, sel_j_sub;
+            const double* p_fock = fock_rot.data();
+            const double* p_exch = exch_rot.data();
+            const double* p_seli = select_i.data();
+            const double* p_selj = select_j.data();
+            if (comp) {
+              fock_sub = f12_proj_detail::project_mat_ri_fast(fock_ao_cache, ri_ao_basis, *pproj,
+                                                              plan, total_work);
+              exch_sub = f12_proj_detail::project_mat_ri_fast(exch_ao_cache, ri_ao_basis, *pproj,
+                                                              plan, total_work);
+              sel_i_sub.assign(ro, 0.0);
+              sel_i_sub[pproj->local_i] = 1.0;
+              if (!diag) {
+                sel_j_sub.assign(ro, 0.0);
+                sel_j_sub[pproj->local_j] = 1.0;
+              }
+              p_fock = fock_sub.data();
+              p_exch = exch_sub.data();
+              p_seli = sel_i_sub.data();
+              p_selj = sel_j_sub.data();
+            } else if (!diag) {
+              std::fill(select_j.begin(), select_j.end(), 0.0);
+              select_j[j_full] = 1.0;
+            }
+            // Part A: +w_unc * d(e_f12_raw) via compiler-generated mp2_f12_{diag,offdiag}_vjp.
+            if (diag) {
+              pair_aot::mp2_f12_diag_vjp_Inputs dv{};
+              dv.bar_pair_energy = &w_unc;
+              dv.exchange = p_exch;
+              dv.fit_i = blk.fit_i.data();
+              dv.fock = p_fock;
+              dv.metric_double_commutator = p_comm;
+              dv.metric_f12 = p_f12;
+              dv.metric_f12_over_coulomb = p_f12_ovr;
+              dv.metric_f12_squared = p_f12_sq;
+              dv.raw_coulomb_i = blk.raw_coul_i.data();
+              dv.raw_double_commutator_i = blk.raw_comm_i.data();
+              dv.raw_f12_i = blk.raw_f12_i.data();
+              dv.raw_f12_over_coulomb_i = blk.raw_f12_over_i.data();
+              dv.raw_f12_squared_i = blk.raw_f12_sq_i.data();
+              dv.select_i = p_seli;
+              const auto dvo = pair_aot::run_mp2_f12_diag_vjp_cpu(
+                  ro, rv, rc, m_fit, dv, pair_arena.data(), pair_arena.size(),
+                  &detail::dispatch_smooth_gemm);
+              total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(ro, rv, rc, m_fit);
+              accum_fe(dvo.bar_fock, dvo.bar_exchange);
+              for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
+                bar_fit_i[k] += dvo.bar_fit_i[k];
+                bar_rc_i[k] += dvo.bar_raw_coulomb_i[k];
+                bar_f12_i[k] += dvo.bar_raw_f12_i[k];
+                bar_f12_sq_i[k] += dvo.bar_raw_f12_squared_i[k];
+                bar_f12_ovr_i[k] += dvo.bar_raw_f12_over_coulomb_i[k];
+                bar_comm_i[k] += dvo.bar_raw_double_commutator_i[k];
+              }
+              scatter_aux_submatrix_add(dvo.bar_metric_f12, fop, n_aux, acc.bar_metric_f12);
+              scatter_aux_submatrix_add(dvo.bar_metric_f12_squared, fop, n_aux,
+                                        acc.bar_metric_f12_sq);
+              scatter_aux_submatrix_add(dvo.bar_metric_f12_over_coulomb, fop, n_aux,
+                                        acc.bar_metric_f12_ovr);
+              scatter_aux_submatrix_add(dvo.bar_metric_double_commutator, fop, n_aux,
+                                        acc.bar_metric_comm);
+            } else {
+              pair_aot::mp2_f12_offdiag_vjp_Inputs ov_in{};
+              ov_in.bar_pair_energy = &w_unc;
+              ov_in.exchange = p_exch;
+              ov_in.fit_i = blk.fit_i.data();
+              ov_in.fit_j = blk.fit_j.data();
+              ov_in.fock = p_fock;
+              ov_in.metric_double_commutator = p_comm;
+              ov_in.metric_f12 = p_f12;
+              ov_in.metric_f12_over_coulomb = p_f12_ovr;
+              ov_in.metric_f12_squared = p_f12_sq;
+              ov_in.raw_coulomb_j = blk.raw_coul_j.data();
+              ov_in.raw_double_commutator_i = blk.raw_comm_i.data();
+              ov_in.raw_double_commutator_j = blk.raw_comm_j.data();
+              ov_in.raw_f12_i = blk.raw_f12_i.data();
+              ov_in.raw_f12_j = blk.raw_f12_j.data();
+              ov_in.raw_f12_over_coulomb_i = blk.raw_f12_over_i.data();
+              ov_in.raw_f12_over_coulomb_j = blk.raw_f12_over_j.data();
+              ov_in.raw_f12_squared_i = blk.raw_f12_sq_i.data();
+              ov_in.raw_f12_squared_j = blk.raw_f12_sq_j.data();
+              ov_in.select_i = p_seli;
+              ov_in.select_j = p_selj;
+              const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
+                  ro, rv, rc, m_fit, ov_in, pair_arena.data(), pair_arena.size(),
+                  &detail::dispatch_smooth_gemm);
+              total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(ro, rv, rc, m_fit);
+              accum_fe(ovo.bar_fock, ovo.bar_exchange);
+              for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
+                bar_fit_i[k] += ovo.bar_fit_i[k];
+                bar_fit_j[k] += ovo.bar_fit_j[k];
+                bar_rc_j[k] += ovo.bar_raw_coulomb_j[k];
+                bar_f12_i[k] += ovo.bar_raw_f12_i[k];
+                bar_f12_j[k] += ovo.bar_raw_f12_j[k];
+                bar_f12_sq_i[k] += ovo.bar_raw_f12_squared_i[k];
+                bar_f12_sq_j[k] += ovo.bar_raw_f12_squared_j[k];
+                bar_f12_ovr_i[k] += ovo.bar_raw_f12_over_coulomb_i[k];
+                bar_f12_ovr_j[k] += ovo.bar_raw_f12_over_coulomb_j[k];
+                bar_comm_i[k] += ovo.bar_raw_double_commutator_i[k];
+                bar_comm_j[k] += ovo.bar_raw_double_commutator_j[k];
+              }
+              scatter_aux_submatrix_add(ovo.bar_metric_f12, fop, n_aux, acc.bar_metric_f12);
+              scatter_aux_submatrix_add(ovo.bar_metric_f12_squared, fop, n_aux,
+                                        acc.bar_metric_f12_sq);
+              scatter_aux_submatrix_add(ovo.bar_metric_f12_over_coulomb, fop, n_aux,
+                                        acc.bar_metric_f12_ovr);
+              scatter_aux_submatrix_add(ovo.bar_metric_double_commutator, fop, n_aux,
+                                        acc.bar_metric_comm);
+            }
+          }
+          // Part B: -w_unc * d(e_c_diagfock) cancels diagonal-Fock coupling in the exact same
+          // reduced basis before pullback_mat_ri!
+          if (diag) {
             const std::size_t li_f = comp ? pproj->local_i : i_full;
             auto& bf_diag = comp ? bar_fock_sub : acc.bar_fock_rot;
             const std::size_t f_ld = comp ? r_ri : n_ri;
@@ -6053,52 +6595,6 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
               }
             }
           } else {
-            pair_aot::mp2_f12_offdiag_vjp_Inputs ov_in{};
-            ov_in.bar_pair_energy = &w_unc;
-            ov_in.exchange = p_exch;
-            ov_in.fit_i = blk.fit_i.data();
-            ov_in.fit_j = blk.fit_j.data();
-            ov_in.fock = p_fock;
-            ov_in.metric_double_commutator = p_comm;
-            ov_in.metric_f12 = p_f12;
-            ov_in.metric_f12_over_coulomb = p_f12_ovr;
-            ov_in.metric_f12_squared = p_f12_sq;
-            ov_in.raw_coulomb_j = blk.raw_coul_j.data();
-            ov_in.raw_double_commutator_i = blk.raw_comm_i.data();
-            ov_in.raw_double_commutator_j = blk.raw_comm_j.data();
-            ov_in.raw_f12_i = blk.raw_f12_i.data();
-            ov_in.raw_f12_j = blk.raw_f12_j.data();
-            ov_in.raw_f12_over_coulomb_i = blk.raw_f12_over_i.data();
-            ov_in.raw_f12_over_coulomb_j = blk.raw_f12_over_j.data();
-            ov_in.raw_f12_squared_i = blk.raw_f12_sq_i.data();
-            ov_in.raw_f12_squared_j = blk.raw_f12_sq_j.data();
-            ov_in.select_i = p_seli;
-            ov_in.select_j = p_selj;
-            const auto ovo = pair_aot::run_mp2_f12_offdiag_vjp_cpu(
-                ro, rv, rc, m_fit, ov_in, pair_arena.data(), pair_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(ro, rv, rc, m_fit);
-            accum_fe(ovo.bar_fock, ovo.bar_exchange);
-            for (std::size_t k = 0; k < m_fit * r_ri; ++k) {
-              bar_fit_i[k] += ovo.bar_fit_i[k];
-              bar_fit_j[k] += ovo.bar_fit_j[k];
-              bar_rc_j[k] += ovo.bar_raw_coulomb_j[k];
-              bar_f12_i[k] += ovo.bar_raw_f12_i[k];
-              bar_f12_j[k] += ovo.bar_raw_f12_j[k];
-              bar_f12_sq_i[k] += ovo.bar_raw_f12_squared_i[k];
-              bar_f12_sq_j[k] += ovo.bar_raw_f12_squared_j[k];
-              bar_f12_ovr_i[k] += ovo.bar_raw_f12_over_coulomb_i[k];
-              bar_f12_ovr_j[k] += ovo.bar_raw_f12_over_coulomb_j[k];
-              bar_comm_i[k] += ovo.bar_raw_double_commutator_i[k];
-              bar_comm_j[k] += ovo.bar_raw_double_commutator_j[k];
-            }
-            scatter_aux_submatrix_add(ovo.bar_metric_f12, fop, n_aux, acc.bar_metric_f12);
-            scatter_aux_submatrix_add(ovo.bar_metric_f12_squared, fop, n_aux,
-                                      acc.bar_metric_f12_sq);
-            scatter_aux_submatrix_add(ovo.bar_metric_f12_over_coulomb, fop, n_aux,
-                                      acc.bar_metric_f12_ovr);
-            scatter_aux_submatrix_add(ovo.bar_metric_double_commutator, fop, n_aux,
-                                      acc.bar_metric_comm);
             const std::size_t li_f = comp ? pproj->local_i : i_full;
             const std::size_t lj_f = comp ? pproj->local_j : j_full;
             auto& bf_diag = comp ? bar_fock_sub : acc.bar_fock_rot;
@@ -6323,6 +6819,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   double ccsd_res_norm = 0.0;
   std::size_t lam_iters = 0;
   double lam_res_norm = 0.0;
+  bool dense_cc_used_cpu_fallback = false;
   if (options.compute_forces) {
     delta_ccsd_f12b_forces.assign(ncoord, 0.0);
     triples_forces.assign(ncoord, 0.0);
@@ -6400,8 +6897,51 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       sp_opts.filter_singles = cc_vir_active;
       sp_opts.kappa = options.kappa;
       sp_opts.compute_forces = do_cc_forces;
+      sp_opts.host_memory_budget_bytes = options.host_memory_budget_bytes;
       sp_opts.linalg_plan = plan;
+#if GENERATIVEQC_HAS_CUDA
+      sp_opts.use_cuda = (cuda_ctx != nullptr);
+      std::size_t mol_live_before_sparse = 0;
+      if (cuda_ctx != nullptr) {
+        // Release releasable molecular scratch and any stale sparse context before sparse CC so
+        // `mol_live_before_sparse` reflects only retained molecular allocations (#3621 §5).
+        f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
+        f12::cuda_ops::release_scratch_cuda(cuda_ctx);
+        mol_live_before_sparse = f12::cuda_ops::allocated_bytes_cuda(cuda_ctx);
+        if (options.device_memory_budget_bytes > 0) {
+          if (mol_live_before_sparse >= options.device_memory_budget_bytes) {
+            throw std::runtime_error(
+                "SmoothPairLocalF12 device_memory_budget_bytes exhausted by retained molecular "
+                "CUDA allocations before sparse CC");
+          }
+          sp_opts.device_memory_budget_bytes =
+              options.device_memory_budget_bytes - mol_live_before_sparse;
+        } else {
+          sp_opts.device_memory_budget_bytes = 0;
+        }
+      }
+      auto merge_sparse_cuda_tel = [&](const SparseCudaTelemetry& sp_tel, bool is_reverse) {
+        if (cuda_ctx == nullptr) return;
+        auto* dst = is_reverse ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx)
+                               : f12::cuda_ops::forward_telemetry_mut(cuda_ctx);
+        dst->batches += sp_tel.batches;
+        dst->kernels += sp_tel.kernels;
+        dst->flops += sp_tel.flops;
+        dst->h2d_bytes += sp_tel.h2d_bytes;
+        dst->d2h_bytes += sp_tel.d2h_bytes;
+        dst->sync_count += sp_tel.sync_count;
+        dst->h2d_sec += sp_tel.h2d_sec;
+        dst->kernel_sec += sp_tel.kernel_sec;
+        dst->d2h_sec += sp_tel.d2h_sec;
+        dst->sync_sec += sp_tel.sync_sec;
+        if (sp_tel.peak_device_bytes > 0) {
+          f12::cuda_ops::record_external_peak_cuda(
+              cuda_ctx, mol_live_before_sparse + sp_tel.peak_device_bytes, is_reverse);
+        }
+      };
+#else
       sp_opts.use_cuda = false;
+#endif
 
       // 8s-2. Compress W_cc[pid] -> orthonormal PNO basis (Q_p [n_vir, r_p], w_pno [r_p]) and
       // build pair LocalFitFactor for active pairs (w_pair[pid] > 0).
@@ -6855,6 +7395,20 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
           ref_cc, orb_half_ao, orb_aux_slot, f_loc, sp_pairs, overlapping_pairs, cc_neighbors,
           two_hop_neighbors, sp_opts, local_cc_ctx, total_work);
       const std::size_t w_after_cc_ctx = total_work;
+      // Bound the static PNO overlap cache from remaining host headroom (#3621 §5).
+      auto set_sparse_cc_overlap_budget = [&](std::size_t extra_live_bytes) {
+        if (options.host_memory_budget_bytes == 0) {
+          local_cc_ctx.set_pno_overlap_budget(/*bounded=*/false, 0);
+          return;
+        }
+        const std::size_t known_live =
+            estimated_retained_host_bytes + local_cc_ctx.total_bytes + extra_live_bytes;
+        const std::size_t rem = (options.host_memory_budget_bytes > known_live)
+                                    ? (options.host_memory_budget_bytes - known_live)
+                                    : 0;
+        local_cc_ctx.set_pno_overlap_budget(/*bounded=*/true, rem);
+      };
+      set_sparse_cc_overlap_budget(0);
 
       // 8s-4. Build PNO-compressed F12b V_vv_pno [r_p, r_p], V_vo_pno [r_p, n_act], V_ov_pno
       // [n_act, r_p] via compiler-owned cc_f12_v_tile in each active pair's (m_fit, r_p) basis.
@@ -7418,11 +7972,23 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         std::vector<double> f_oo_tmp;
         const std::vector<std::vector<double>> empty_u_pno;
         const std::size_t w_res0 = total_work;
+#if GENERATIVEQC_HAS_CUDA
+        SparseCudaTelemetry sp_fwd_tel{};
+#endif
         sparse_detail::eval_sparse_local_cc_residual(
             ref_cc, local_cc_ctx, orb_half_ao, orb_aux_slot, l_act, c_vir_obs, f_loc, sp_pairs,
             cc_pair_lookup, cc_neighbors, two_hop_neighbors, overlapping_pairs,
             /*use_ao_ring=*/false, empty_u_pno, t1_in, sp_opts, r1_tot_out, r2_tot_pno_out,
-            f_oo_tmp, /*stats_out=*/nullptr, total_work, cc_cache_out);
+            f_oo_tmp, /*stats_out=*/nullptr, total_work, cc_cache_out
+#if GENERATIVEQC_HAS_CUDA
+            ,
+            cuda_ctx != nullptr ? f12::cuda_ops::get_sparse_cuda_context(cuda_ctx) : nullptr,
+            cuda_ctx != nullptr ? &sp_fwd_tel : nullptr
+#endif
+        );
+#if GENERATIVEQC_HAS_CUDA
+        merge_sparse_cuda_tel(sp_fwd_tel, /*is_reverse=*/false);
+#endif
         w_sparse_cc_tot += (total_work - w_res0);
         const std::size_t w_f12r0 = total_work;
 
@@ -7585,6 +8151,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       const double amp_tol = std::min(options.amplitude_tolerance, 1.0e-11);
       const double eng_tol = std::min(options.energy_tolerance, 1.0e-12);
       std::vector<std::vector<double>> diis_vecs, diis_errs;
+      // Reserve full 8-pair DIIS history + residual/step vectors before permitting PNO overlap
+      // caching during forward CCSD iterations (#3621 §5).
+      const std::size_t fwd_cc_diis_bytes = 20 * (ov + t2_packed_len) * sizeof(double);
+      set_sparse_cc_overlap_budget(fwd_cc_diis_bytes);
       double prev_e = std::numeric_limits<double>::quiet_NaN();
       bool converged = false;
       std::vector<double> final_r1_tot;
@@ -7714,6 +8284,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         throw std::runtime_error(
             "compute_smooth_pair_local_f12_cpu (sparse CC): local CCSD-F12b failed to converge");
       }
+      // Release forward DIIS history immediately so it does not overlap force rebuild buffers.
+      diis_vecs.clear();
+      diis_vecs.shrink_to_fit();
+      diis_errs.clear();
+      diis_errs.shrink_to_fit();
 
       // 8s-6. Evaluate matched ΔE_CCSD-F12b = E_t1 + E_t1t1 + E_t2_diff + E_v_s_couple and
       // direct energy gradients wrt (t1, t2_pno, Q_p, w_pno, w_pair, V_pno, rhs_pno).
@@ -7964,15 +8539,29 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       (void)t_lmp2_sec;
 
       // 8s-7. O(N) Sparse PNO CCSD-F12b Lambda solver & exact reverse-mode pullback!
+      local_cc_ctx.clear_pno_overlap_cache();
+      if (!do_cc_forces) {
+#if GENERATIVEQC_HAS_CUDA
+        if (cuda_ctx != nullptr) f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
+#endif
+      }
       if (do_cc_forces) {
         const auto t_rcc0 = Clock::now();
         sparse_detail::SparseLocalCcForwardCache local_cc_cache{};
         std::vector<std::vector<double>> f12_sm_final, f12_sn_final;
         {
+          // Charge converged-rebuild force cotangents and residual caches against remaining host
+          // headroom before allowing PNO overlap caching during the converged rebuild (#3621 §5).
+          std::size_t rebuild_extra_bytes =
+              (n_obs_ao * n_obs_ao * n_aux + n_aux * n_aux + n_mo_act * n_mo_act +
+               n_obs_ao * n_act + n_act * n_atoms + 2 * ov + 2 * t2_packed_len) *
+              sizeof(double);
+          set_sparse_cc_overlap_budget(rebuild_extra_bytes);
           std::vector<double> r1_chk;
           std::vector<std::vector<double>> r2_chk;
           eval_sparse_f12_residual(t1, r1_chk, r2_chk, &local_cc_cache, &f12_sm_final,
                                    &f12_sn_final);
+          local_cc_ctx.clear_pno_overlap_cache();
           final_r1_tot = std::move(r1_chk);
           final_r2_tot = std::move(r2_chk);
         }
@@ -8007,6 +8596,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         sp_rev.local_3c_orb_half_ao = &orb_half_ao;
         sp_rev.local_3c_orb_aux_slot = &orb_aux_slot;
         sp_rev.local_cc_ctx = &local_cc_ctx;
+#if GENERATIVEQC_HAS_CUDA
+        sp_rev.cuda_ctx =
+            cuda_ctx != nullptr ? f12::cuda_ops::get_sparse_cuda_context(cuda_ctx) : nullptr;
+#endif
 
         auto apply_res_weights =
             [&](const std::vector<double>& l1, const std::vector<std::vector<double>>& l2,
@@ -8241,9 +8834,20 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
           std::vector<double> br1, diag_t1, bar_t1;
           std::vector<std::vector<double>> br2, diag_t2, bar_t2;
           apply_res_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
-          sparse_detail::eval_sparse_local_cc_residual_vjp(sp_rev, sp_opts, local_cc_cache, br1,
-                                                           br2, /*need_integral_vjp=*/false, bar_t1,
-                                                           bar_t2, nullptr, nullptr, total_work);
+#if GENERATIVEQC_HAS_CUDA
+          SparseCudaTelemetry sp_rev_tel{};
+#endif
+          sparse_detail::eval_sparse_local_cc_residual_vjp(
+              sp_rev, sp_opts, local_cc_cache, br1, br2, /*need_integral_vjp=*/false, bar_t1,
+              bar_t2, nullptr, nullptr, total_work
+#if GENERATIVEQC_HAS_CUDA
+              ,
+              cuda_ctx != nullptr ? &sp_rev_tel : nullptr
+#endif
+          );
+#if GENERATIVEQC_HAS_CUDA
+          merge_sparse_cuda_tel(sp_rev_tel, /*is_reverse=*/true);
+#endif
           eval_f12_res_vjp(br1, br2, bar_t1, /*need_int=*/false);
 
           double rsq = 0.0;
@@ -8374,9 +8978,24 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
         std::vector<double> br1, diag_t1, bar_t1_chk;
         std::vector<std::vector<double>> br2, diag_t2, bar_t2_chk;
         apply_res_weights(lam1, lam2, br1, br2, diag_t1, diag_t2);
-        sparse_detail::eval_sparse_local_cc_residual_vjp(sp_rev, sp_opts, local_cc_cache, br1, br2,
-                                                         /*need_integral_vjp=*/true, bar_t1_chk,
-                                                         bar_t2_chk, &pno_adj, &sp_cot, total_work);
+#if GENERATIVEQC_HAS_CUDA
+        SparseCudaTelemetry sp_rev_fin_tel{};
+#endif
+        sparse_detail::eval_sparse_local_cc_residual_vjp(
+            sp_rev, sp_opts, local_cc_cache, br1, br2, /*need_integral_vjp=*/true, bar_t1_chk,
+            bar_t2_chk, &pno_adj, &sp_cot, total_work
+#if GENERATIVEQC_HAS_CUDA
+            ,
+            cuda_ctx != nullptr ? &sp_rev_fin_tel : nullptr
+#endif
+        );
+#if GENERATIVEQC_HAS_CUDA
+        merge_sparse_cuda_tel(sp_rev_fin_tel, /*is_reverse=*/true);
+        // Release sparse device allocations before molecular OBS pullback_forces so combined
+        // allocations cannot exceed device_memory_budget_bytes (#3621 §5).
+        sp_rev.cuda_ctx = nullptr;
+        if (cuda_ctx != nullptr) f12::cuda_ops::release_sparse_cuda_context(cuda_ctx);
+#endif
         eval_f12_res_vjp(br1, br2, bar_t1_chk, /*need_int=*/true);
         const std::size_t w_fin1 = total_work;
         const auto t_vtile_v0 = Clock::now();
@@ -9988,46 +10607,121 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       };
 
       std::vector<double> act_sel_m(n_act, 0.0), act_sel_n(n_act, 0.0);
+#if GENERATIVEQC_HAS_CUDA
+      std::unique_ptr<f12::detail::RhfCcsdCudaEngine> dense_cc_cuda;
+      auto release_dense_cc_cuda = [&]() {
+        if (dense_cc_cuda == nullptr) return;
+        if (cuda_ctx != nullptr) {
+          auto merge_dense_tel = [&](const f12::detail::DenseCcsdCudaTelemetry& src,
+                                     bool is_reverse) {
+            auto* dst = is_reverse ? f12::cuda_ops::reverse_telemetry_mut(cuda_ctx)
+                                   : f12::cuda_ops::forward_telemetry_mut(cuda_ctx);
+            dst->batches += src.batches;
+            dst->kernels += src.kernels;
+            dst->flops += src.flops;
+            dst->h2d_bytes += src.h2d_bytes;
+            dst->d2h_bytes += src.d2h_bytes;
+            dst->sync_count += src.sync_count;
+            dst->h2d_sec += src.h2d_sec;
+            dst->kernel_sec += src.kernel_sec;
+            dst->d2h_sec += src.d2h_sec;
+            dst->sync_sec += src.sync_sec;
+          };
+          merge_dense_tel(dense_cc_cuda->forward_telemetry(), /*is_reverse=*/false);
+          merge_dense_tel(dense_cc_cuda->reverse_telemetry(), /*is_reverse=*/true);
+        }
+        dense_cc_cuda.reset();
+      };
+      if (cuda_ctx != nullptr) {
+        f12::cuda_ops::release_scratch_cuda(cuda_ctx);
+        const std::size_t mol_live = f12::cuda_ops::allocated_bytes_cuda(cuda_ctx);
+        const std::size_t dense_int_elems = g_foo.size() + g_fov.size() + g_fvv.size() +
+                                            g_oooo.size() + g_oovv.size() + g_ovoo.size() +
+                                            g_ovov.size() + g_ovvo.size() + b_oo.size() +
+                                            b_ov.size() + b_vv.size() + 1;
+        const bool dense_forces = options.compute_forces;
+        const std::size_t dense_work_elems =
+            (dense_forces ? 3 : 2) * (ov + oo * vv) +
+            std::max({core_aot::df_rccsd_virtual_primal_arena_elements(n_act, n_vir),
+                      core_aot::df_rccsd_core_primal_arena_elements(n_act, n_vir),
+                      dense_forces ? core_aot::df_rccsd_core_transpose_arena_elements(n_act, n_vir)
+                                   : std::size_t{0},
+                      dense_forces
+                          ? core_aot::df_rccsd_virtual_amplitude_vjp_arena_elements(n_act, n_vir)
+                          : std::size_t{0}});
+        // RhfCcsdCudaEngine creates its own CudaContractionContext (default 4 MiB optional
+        // workspace) + nonfinite audit flag. Only construct it when within the caller budget;
+        // otherwise fall back to the exact bounded CPU dense-CC path.
+        constexpr std::size_t kDenseEngineFixedBytes = (4ULL << 20) + sizeof(int);
+        const std::size_t dense_est_bytes =
+            (dense_int_elems + dense_work_elems) * sizeof(double) + kDenseEngineFixedBytes;
+        const bool dense_fits = (options.device_memory_budget_bytes == 0) ||
+                                (mol_live <= options.device_memory_budget_bytes &&
+                                 dense_est_bytes <= options.device_memory_budget_bytes - mol_live);
+        if (dense_fits) {
+          const f12::detail::RccsdDfIntegralsView view{n_act,  n_vir,  n_aux,  g_foo,  g_fov,
+                                                       g_fvv,  g_oooo, g_oovv, g_ovoo, g_ovov,
+                                                       g_ovvo, b_oo,   b_ov,   b_vv};
+          dense_cc_cuda = std::make_unique<f12::detail::RhfCcsdCudaEngine>(device_id, view);
+        } else {
+          dense_cc_used_cpu_fallback = true;
+        }
+      }
+#endif
       auto eval_local_ccsd_f12_residual = [&](const std::vector<double>& t1_in,
                                               const std::vector<double>& t2_in, double& e_conv_out,
                                               std::vector<double>& r1_out,
                                               std::vector<double>& r2_out,
                                               std::vector<double>* r1_tot_save = nullptr,
                                               std::vector<double>* inc_r2_save = nullptr) {
-        std::vector<double> df_s(ov, 0.0), df_d(oo * vv, 0.0);
-        for (std::size_t q = 0; q < n_aux; ++q) {
-          core_aot::df_rccsd_virtual_primal_Inputs vin{};
-          vin.bov = b_ov.data() + q * ov;
-          vin.bvv = b_vv.data() + q * vv;
-          vin.t1 = t1_in.data();
-          vin.t2 = t2_in.data();
-          const auto vout = core_aot::run_df_rccsd_virtual_primal_cpu(
-              n_act, n_vir, vin, virt_arena.data(), virt_arena.size(),
-              &detail::dispatch_smooth_gemm);
-          for (std::size_t k = 0; k < ov; ++k) df_s[k] += vout.df_virtual_singles[k];
-          for (std::size_t k = 0; k < oo * vv; ++k) df_d[k] += vout.df_virtual_doubles[k];
-        }
-        total_work += n_aux * core_aot::df_rccsd_virtual_primal_contraction_work(n_act, n_vir);
+        std::vector<double> r1_tot;
+        std::vector<double> r2_tot;
+#if GENERATIVEQC_HAS_CUDA
+        if (dense_cc_cuda != nullptr) {
+          dense_cc_cuda->eval_residuals(t1_in, t2_in, e_conv_out, r1_tot, r2_tot, total_work);
+          f12::cuda_ops::record_external_peak_cuda(cuda_ctx,
+                                                   f12::cuda_ops::allocated_bytes_cuda(cuda_ctx) +
+                                                       dense_cc_cuda->peak_forward_device_bytes(),
+                                                   /*is_reverse=*/false);
+        } else
+#endif
+        {
+          std::vector<double> df_s(ov, 0.0), df_d(oo * vv, 0.0);
+          for (std::size_t q = 0; q < n_aux; ++q) {
+            core_aot::df_rccsd_virtual_primal_Inputs vin{};
+            vin.bov = b_ov.data() + q * ov;
+            vin.bvv = b_vv.data() + q * vv;
+            vin.t1 = t1_in.data();
+            vin.t2 = t2_in.data();
+            const auto vout = core_aot::run_df_rccsd_virtual_primal_cpu(
+                n_act, n_vir, vin, virt_arena.data(), virt_arena.size(),
+                &detail::dispatch_smooth_gemm);
+            for (std::size_t k = 0; k < ov; ++k) df_s[k] += vout.df_virtual_singles[k];
+            for (std::size_t k = 0; k < oo * vv; ++k) df_d[k] += vout.df_virtual_doubles[k];
+          }
+          total_work += n_aux * core_aot::df_rccsd_virtual_primal_contraction_work(n_act, n_vir);
 
-        core_aot::df_rccsd_core_primal_Inputs cin{};
-        cin.df_virtual_doubles = df_d.data();
-        cin.df_virtual_singles = df_s.data();
-        cin.foo = g_foo.data();
-        cin.fov = g_fov.data();
-        cin.fvv = g_fvv.data();
-        cin.oooo = g_oooo.data();
-        cin.oovv = g_oovv.data();
-        cin.ovoo = g_ovoo.data();
-        cin.ovov = g_ovov.data();
-        cin.ovvo = g_ovvo.data();
-        cin.t1 = t1_in.data();
-        cin.t2 = t2_in.data();
-        const auto cout = core_aot::run_df_rccsd_core_primal_cpu(
-            n_act, n_vir, cin, core_arena.data(), core_arena.size(), &detail::dispatch_smooth_gemm);
-        total_work += core_aot::df_rccsd_core_primal_contraction_work(n_act, n_vir);
-        e_conv_out = *cout.correlation_energy;
-        std::vector<double> r1_tot(cout.singles_residual, cout.singles_residual + ov);
-        std::vector<double> r2_tot(cout.doubles_residual, cout.doubles_residual + oo * vv);
+          core_aot::df_rccsd_core_primal_Inputs cin{};
+          cin.df_virtual_doubles = df_d.data();
+          cin.df_virtual_singles = df_s.data();
+          cin.foo = g_foo.data();
+          cin.fov = g_fov.data();
+          cin.fvv = g_fvv.data();
+          cin.oooo = g_oooo.data();
+          cin.oovv = g_oovv.data();
+          cin.ovoo = g_ovoo.data();
+          cin.ovov = g_ovov.data();
+          cin.ovvo = g_ovvo.data();
+          cin.t1 = t1_in.data();
+          cin.t2 = t2_in.data();
+          const auto cout = core_aot::run_df_rccsd_core_primal_cpu(
+              n_act, n_vir, cin, core_arena.data(), core_arena.size(),
+              &detail::dispatch_smooth_gemm);
+          total_work += core_aot::df_rccsd_core_primal_contraction_work(n_act, n_vir);
+          e_conv_out = *cout.correlation_energy;
+          r1_tot.assign(cout.singles_residual, cout.singles_residual + ov);
+          r2_tot.assign(cout.doubles_residual, cout.doubles_residual + oo * vv);
+        }
 
         if (f12_cc_active) {
           // Add matched low-order C-coupling `c_eff_full` directly so it cancels cleanly from
@@ -10113,7 +10807,6 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
           }
         }
         if (r1_tot_save != nullptr) *r1_tot_save = std::move(r1_tot);
-
         // Smooth MP2-anchored local doubles residual:
         //   R2_loc[i,j] = r2_mp2_lin[i,j] + w_pair[p] * W_cc[p] (r2_tot[i,j] - r2_mp2_lin[i,j])
         //   W_cc[p].
@@ -10639,42 +11332,59 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
 
           // Core DF-RCCSD amplitude transpose and optional parameter/integral pullbacks.
           if (!need_integral_vjp) {
-            core_aot::df_rccsd_core_transpose_Inputs tin{};
-            tin.bar_doubles_residual = bar_r2_tot.data();
-            tin.bar_singles_residual = bar_r1_tot.data();
-            tin.foo = g_foo.data();
-            tin.fov = g_fov.data();
-            tin.fvv = g_fvv.data();
-            tin.oooo = g_oooo.data();
-            tin.oovv = g_oovv.data();
-            tin.ovoo = g_ovoo.data();
-            tin.ovov = g_ovov.data();
-            tin.ovvo = g_ovvo.data();
-            tin.t1 = t1.data();
-            tin.t2 = t2.data();
-            const auto tout = core_aot::run_df_rccsd_core_transpose_cpu(
-                n_act, n_vir, tin, core_arena.data(), core_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            total_work += core_aot::df_rccsd_core_transpose_contraction_work(n_act, n_vir);
-            for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += tout.bar_t1[k];
-            for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += tout.bar_t2[k];
-
-            for (std::size_t q = 0; q < n_aux; ++q) {
-              core_aot::df_rccsd_virtual_amplitude_vjp_Inputs vvin{};
-              vvin.bar_df_virtual_doubles = bar_r2_tot.data();
-              vvin.bar_df_virtual_singles = bar_r1_tot.data();
-              vvin.bov = b_ov.data() + q * ov;
-              vvin.bvv = b_vv.data() + q * vv;
-              vvin.t1 = t1.data();
-              vvin.t2 = t2.data();
-              const auto vvout = core_aot::run_df_rccsd_virtual_amplitude_vjp_cpu(
-                  n_act, n_vir, vvin, virt_arena.data(), virt_arena.size(),
+#if GENERATIVEQC_HAS_CUDA
+            if (dense_cc_cuda != nullptr) {
+              std::vector<double> bt1_cuda(ov, 0.0), bt2_cuda(oo * vv, 0.0);
+              dense_cc_cuda->eval_residual_vjp(t1, t2, /*bar_energy=*/0.0, bar_r1_tot, bar_r2_tot,
+                                               bt1_cuda, bt2_cuda, /*cot_out=*/nullptr, active_occ,
+                                               n_occ_full, n_mo_full, n_ri, plan, total_work);
+              f12::cuda_ops::record_external_peak_cuda(
+                  cuda_ctx,
+                  f12::cuda_ops::allocated_bytes_cuda(cuda_ctx) +
+                      dense_cc_cuda->peak_reverse_device_bytes(),
+                  /*is_reverse=*/true);
+              for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += bt1_cuda[k];
+              for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += bt2_cuda[k];
+            } else
+#endif
+            {
+              core_aot::df_rccsd_core_transpose_Inputs tin{};
+              tin.bar_doubles_residual = bar_r2_tot.data();
+              tin.bar_singles_residual = bar_r1_tot.data();
+              tin.foo = g_foo.data();
+              tin.fov = g_fov.data();
+              tin.fvv = g_fvv.data();
+              tin.oooo = g_oooo.data();
+              tin.oovv = g_oovv.data();
+              tin.ovoo = g_ovoo.data();
+              tin.ovov = g_ovov.data();
+              tin.ovvo = g_ovvo.data();
+              tin.t1 = t1.data();
+              tin.t2 = t2.data();
+              const auto tout = core_aot::run_df_rccsd_core_transpose_cpu(
+                  n_act, n_vir, tin, core_arena.data(), core_arena.size(),
                   &detail::dispatch_smooth_gemm);
-              for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += vvout.bar_t1[k];
-              for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += vvout.bar_t2[k];
+              total_work += core_aot::df_rccsd_core_transpose_contraction_work(n_act, n_vir);
+              for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += tout.bar_t1[k];
+              for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += tout.bar_t2[k];
+
+              for (std::size_t q = 0; q < n_aux; ++q) {
+                core_aot::df_rccsd_virtual_amplitude_vjp_Inputs vvin{};
+                vvin.bar_df_virtual_doubles = bar_r2_tot.data();
+                vvin.bar_df_virtual_singles = bar_r1_tot.data();
+                vvin.bov = b_ov.data() + q * ov;
+                vvin.bvv = b_vv.data() + q * vv;
+                vvin.t1 = t1.data();
+                vvin.t2 = t2.data();
+                const auto vvout = core_aot::run_df_rccsd_virtual_amplitude_vjp_cpu(
+                    n_act, n_vir, vvin, virt_arena.data(), virt_arena.size(),
+                    &detail::dispatch_smooth_gemm);
+                for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += vvout.bar_t1[k];
+                for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += vvout.bar_t2[k];
+              }
+              total_work +=
+                  n_aux * core_aot::df_rccsd_virtual_amplitude_vjp_contraction_work(n_act, n_vir);
             }
-            total_work +=
-                n_aux * core_aot::df_rccsd_virtual_amplitude_vjp_contraction_work(n_act, n_vir);
           } else {
             {
               core_aot::df_rccsd_core_parameter_foo_Inputs in{};
@@ -11200,6 +11910,12 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
                                      bar_c_raw_cc, bar_v_vv_cc, bar_v_vo_cc, bar_v_ov_cc,
                                      bar_w_pair_cc, bar_w_lo_cc, bar_w_cc_cc, cc_acc, lam_iters,
                                      lam_res_norm);
+#if GENERATIVEQC_HAS_CUDA
+        // Merge dense CC CUDA telemetry and release the engine before molecular CUDA pullback work
+        // so their device allocations never overlap against `device_memory_budget_bytes` (#3621
+        // §5).
+        release_dense_cc_cuda();
+#endif
 
         std::vector<double> bar_g_full_cc(oo * vv, 0.0);
         pullback_virtual_domains_and_seed(bar_g_mp2_cc, std::move(bar_w_lo_cc), bar_w_cc_cc, {},
@@ -11230,6 +11946,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
       // 8g. Single-pass local perturbative triples / per-orbital Kállay (T+) on the same session
       //     (#3621 §3a): supports separate df_jk_aux_system and both TPlusF12CoupledAmplitudes and
       //     TPlusConventionalAmplitudes without any second hybrid slot evaluation.
+#if GENERATIVEQC_HAS_CUDA
+      release_dense_cc_cuda();
+#endif
       if (options.triples_model != SmoothTriplesModel::None) {
         const auto t_tri0 = Clock::now();
         const std::size_t n_mo_act = n_act + n_vir;
@@ -11654,7 +12373,78 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
   res.mp2_occ_energies = std::move(e_mp2_occ);
   res.f12_occ_energies = std::move(e_f12_occ);
   res.timing = timing;
+#if GENERATIVEQC_HAS_CUDA
+  if (cuda_ctx != nullptr) {
+    const auto& ft = f12::cuda_ops::forward_telemetry(cuda_ctx);
+    const auto& rt = f12::cuda_ops::reverse_telemetry(cuda_ctx);
+    res.cuda_forward_batches = ft.batches;
+    res.cuda_forward_kernels = ft.kernels;
+    res.cuda_reverse_batches = rt.batches;
+    res.cuda_reverse_kernels = rt.kernels;
+    res.cuda_h2d_bytes = ft.h2d_bytes + rt.h2d_bytes;
+    res.cuda_d2h_bytes = ft.d2h_bytes + rt.d2h_bytes;
+    res.cuda_sync_count = ft.sync_count + rt.sync_count;
+    res.cuda_peak_device_bytes = std::max(ft.peak_device_bytes, rt.peak_device_bytes);
+    if (options.compute_forces) {
+      // Energy contractions/transforms ran on CUDA; nuclear AO derivatives run on CPU alongside
+      // GPU VJP/MO<->AO/CPHF pullbacks (matching canonical f12_molecular_cuda convention).
+      res.backend_name = "hybrid_cuda";
+      res.execution_backends = f12::F12ExecutionBackends{
+          core::kHybridCudaBackend,
+          dense_cc_used_cpu_fallback ? core::kHybridCudaBackend : core::kCudaBackend,
+          core::kHybridCudaBackend, core::kHybridCudaBackend};
+      if (dense_cc_used_cpu_fallback) {
+        res.cc_backend_name = "hybrid_cuda";
+        res.cc_execution_backends =
+            f12::F12ExecutionBackends{core::kHybridCudaBackend, core::kCpuReferenceBackend,
+                                      core::kCpuReferenceBackend, core::kHybridCudaBackend};
+      } else {
+        res.cc_backend_name = res.backend_name;
+        res.cc_execution_backends = res.execution_backends;
+      }
+    } else if (dense_cc_used_cpu_fallback) {
+      res.backend_name = "hybrid_cuda";
+      res.execution_backends =
+          f12::F12ExecutionBackends{core::kHybridCudaBackend, core::kHybridCudaBackend,
+                                    core::kCpuReferenceBackend, core::kCpuReferenceBackend};
+      res.cc_backend_name = "cpu";
+      res.cc_execution_backends =
+          f12::F12ExecutionBackends{core::kCpuReferenceBackend, core::kCpuReferenceBackend,
+                                    core::kCpuReferenceBackend, core::kCpuReferenceBackend};
+    } else {
+      res.backend_name = "cuda";
+      res.execution_backends = f12::F12ExecutionBackends{
+          core::kCudaBackend, core::kCudaBackend, core::kCudaBackend, core::kCpuReferenceBackend};
+      res.cc_backend_name = res.backend_name;
+      res.cc_execution_backends = res.execution_backends;
+    }
+  } else
+#endif
+  {
+    res.backend_name = "cpu";
+    res.execution_backends =
+        f12::F12ExecutionBackends{core::kCpuReferenceBackend, core::kCpuReferenceBackend,
+                                  core::kCpuReferenceBackend, core::kCpuReferenceBackend};
+    res.cc_backend_name = res.backend_name;
+    res.cc_execution_backends = res.execution_backends;
+  }
   return res;
 }
+
+SmoothPairLocalF12Result compute_smooth_pair_local_f12_cpu(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, const SmoothPairLocalF12Options& options) {
+  return compute_smooth_pair_local_f12_impl(obs_system, cabs_system, df_aux_system, options, false,
+                                            0);
+}
+
+#if GENERATIVEQC_HAS_CUDA
+SmoothPairLocalF12Result compute_smooth_pair_local_f12_cuda_device(
+    const core::System& obs_system, const core::System& cabs_system,
+    const core::System& df_aux_system, int device_id, const SmoothPairLocalF12Options& options) {
+  return compute_smooth_pair_local_f12_impl(obs_system, cabs_system, df_aux_system, options, true,
+                                            device_id);
+}
+#endif
 
 }  // namespace generativeqc::local_cc
